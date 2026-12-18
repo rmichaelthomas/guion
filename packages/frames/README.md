@@ -15,7 +15,7 @@ fn main() -> Unit:
 
 ## Columns
 
-A column has a name and one of ten kinds: `i64`, `f64`, `bool`, `text`, `timestamp`, `bytes`, `list`, `struct`, `map` or `json`. Text columns are stored as integer codes into a dictionary of distinct values, so grouping, joining and sorting compare integers. Any value can be missing.
+A column has a name and one of these kinds: `i64`, `f64`, `bool`, `text`, `timestamp`, `bytes`, `list`, `struct`, `map` and `json`, and (see "Round 2" below) `category`, `date`, `time`, `duration`, `period`, `interval`, `decimal`, the narrow integers and floats and `sparse`. Text columns are stored as integer codes into a dictionary of distinct values, so grouping, joining and sorting compare integers. Any value can be missing.
 
 - Build: `column_i64(name, values)`, `column_f64`, `column_bool`, `column_text`; `column_i64_opt(name, List[Option[Int]])` and the `_opt` forms for the other kinds; `column_from_i64(name, Array[i64], valid: Array[bool])` and the other `column_from_` forms (an empty `valid` means nothing is missing). `column_from_codes(name, codes, dictionary, valid)` returns `Result[Column, StdError]`: a present row whose code is outside `0..len(dictionary)` is `E_FRAME_SHAPE`.
 - Bytes, lists, structs and maps (a Guion with artifact format 112): a `bytes` column holds a `Bytes` value a row (`column_bytes(name, List[Bytes])`, `column_bytes_opt`, `column_from_bytes(name, offsets, data, valid)`); a `list` column holds a list of one kind a row (`column_list_i64`, `column_list_f64`, `column_list_bool`, `column_list_text` from a list of lists, or `column_from_list(name, offsets, child, valid)` for a list of anything); a `struct` column holds one child column per field (`column_from_struct(name, fields, valid)`); a `map` column holds keys and values (`column_from_map(name, offsets, keys, values, valid)`). The layout is Arrow's: `offsets` has one more entry than the column has rows, starts at 0 and never goes down, and row `r` is the child values from `offsets[r]` to `offsets[r + 1]` (for `bytes`, the bytes of `data`); a struct's fields are as long as the struct; a child is itself a column, so the kinds nest to any depth. The `column_from_` forms return `Result[Column, StdError]` and refuse offsets that do not fit, fields of different lengths, two fields of one name, a struct with no field and a missing map key with `E_FRAME_SHAPE`. Read a row with `column_get_bytes(column, row) -> Option[Bytes]`, `column_get_list(column, row) -> Option[Column]` (the elements, named like the list), `column_get_struct(column, row) -> Option[Map[Text, Column]]` (each field to a one-row column) and `column_get_map(column, row) -> Option[Column]` (a `struct` column with the fields `key` and `value`, one row an entry); `None` for a missing row or another kind. `column_children`, `column_offsets` and `column_data` give the parts. `column_equal(a, b)` compares name, kind, length and values structurally, a missing value equal to a missing value whatever a missing row holds underneath. `column_cell_text` shows `0x00ff` for bytes, `[1, 2]` for a list, `{a: 1, b: "x"}` for a struct and `{"k": 1}` for a map (text inside one is quoted, a missing element is `NA`), and the CSV writer writes that text; `frame_write_jsonl` writes a list as an array, a struct as an object, a map as an object (a key that is not text is written as its display text) and bytes as the string `"0x..."` (`column_json_cell(column, row)` gives one cell). Take, filter, slice, concat and join keep them (a left join's unmatched rows are missing); sorting, grouping, joining or pivoting on one is `E_FRAME_KIND`, arithmetic and the numeric summaries refuse them, and `column_cast(column, "text")` gives the display text.
@@ -74,6 +74,418 @@ Every operation that names a column or can meet bad input returns `Result[..., S
 
 `reduce.gu` holds the numeric reducers the column, group and window functions share, over the present values as `Array[f64]`: `reduce_values(values, had_missing, func, options)` (`sum prod mean median min max std var sem skew kurt count nunique`) and `column_reduce(column, func, options)` with `ReduceOptions` (`reduce_options()`, `reduce_with_skipna`, `reduce_with_min_count`, `reduce_with_ddof`: `skipna` false makes a missing value give a missing result, `min_count` is what `sum` and `prod` need, `ddof` is the divisor of `std`, `var` and `sem`); `reduce_skew` and `reduce_kurt` (pandas' bias-corrected `G1` and `G2`; missing for fewer than 3 or 4 values or all values equal), `reduce_sem`, `reduce_std`, `reduce_var`, `reduce_prod`, `reduce_median`, `reduce_quantile(values, q, interpolation)` (`linear`, `lower`, `higher`, `midpoint`, `nearest` as numpy; `quantile_sorted(sorted, q, interpolation)` for values already sorted and arguments already checked), `reduce_mode(values)` (every most frequent value, ascending) and `rank_values(values, valid, options)` (`Series.rank` with `RankOptions`: methods `average`, `min`, `max`, `first`, `dense`, `na_option` `keep`, `top`, `bottom`, `pct`; the result is a `Ranked` of `ranks` and `valid`). Every value is checked against pandas 3.1.1 (`evaluation/development/frames/expected_reduce.py`).
 
+## Round 2: kinds, arithmetic, text, dates, missing data, ordering, statistics
+
+The functions below were added with the new column kinds (`category`, `date`, `time`, `duration`, `period`, `interval`, `decimal`, the narrow integers and floats, `sparse`). Each file is listed with its public functions and what they do; every function that can meet bad input returns `Result[..., StdError]` with the codes above. Results are checked against pandas 3.1.1 in `tests.gu` (the generators are `expected_*.py` in [evaluation/development/frames](../../evaluation/development/frames/README.md)).
+
+### Calendar helpers and shared helpers
+
+**`src/core_calendar.gu`** Calendar arithmetic on single integers, for the kinds that count days, times of day, spans and periods: `date` (days since 1970-01-01), `time` (microseconds since midnight), `duration` (signed microseconds, or another unit) and `period` (an ordinal and a frequency). Nothing here knows about columns, so `column.gu` can use it to show a cell.
+
+- `cal_zpad(value: Int, width: Int) -> Text` — `value` as decimal digits left-padded with zeros to `width` (a minus sign first for a negative value).
+- `cal_days_from_civil(year: Int, month: Int, day: Int) -> Int` — The day number (days since 1970-01-01) of a year, month (1 to 12) and day.
+- `cal_civil_from_days(days: Int) -> List[Int]`, `cal_is_leap(year: Int) -> Bool`, `cal_days_in_month(year: Int, month: Int) -> Int` — `[year, month, day]` of a day number.
+- `cal_weekday(days: Int) -> Int`, `cal_date_text(days: Int) -> Text` — Monday is 0, Sunday 6 (1970-01-01 was a Thursday).
+- `cal_time_text(micros: Int) -> Text` — The time of day as pandas shows it:
+- `cal_unit_per_second(unit: Text) -> Int` — How many of a unit make one microsecond, or the other way:
+- `cal_duration_text(value: Int, unit: Text) -> Text`, `record Freq` — A span of `value` units as pandas shows a Timedelta:
+- `cal_month_of_name(name: Text) -> Int`, `cal_weekday_of_name(name: Text) -> Int` — The month number of a three-letter month name, 0 when it is not one.
+- `cal_freq_parse(text: Text) -> Freq`, `cal_freq_text(freq: Freq) -> Text` — Reads a period frequency:
+- `cal_freq_micros(base: Text) -> Int` — Microseconds in one step of the frequency, for the clock frequencies;
+- `cal_period_of(freq: Freq, micros: Int) -> Int` — The ordinal of the period of `freq` that holds the instant `micros` (pandas' `Period.ordinal`).
+- `cal_period_first_day(freq: Freq, ordinal: Int) -> Int` — The first day (a day number) of a period whose frequency counts whole days or more.
+- `cal_period_after_day(freq: Freq, ordinal: Int) -> Int` — The first day after a period.
+- `cal_period_start_micros(freq: Freq, ordinal: Int) -> Int` — The first instant of a period, in microseconds.
+- `cal_period_end_micros(freq: Freq, ordinal: Int) -> Int` — The last microsecond of a period.
+- `cal_period_text(freq: Freq, ordinal: Int) -> Text` — A period as pandas shows it:
+- `dec_pack(value: Int, width: Int) -> Bytes` — The unscaled value of a decimal as `width` little-endian two's-complement bytes (16 for decimal128, 32 for decimal256), as Arrow lays it out.
+- `dec_unpack(data: Bytes, start: Int, width: Int) -> Int` — The unscaled value stored in the `width` bytes of `data` from `start`.
+- `dec_text(unscaled: Int, scale: Int) -> Text` — An unscaled value shown with `scale` digits after the point (`150` with scale 2 is `1.50`).
+
+**`src/common.gu`** Helpers the column functions share: reading any numeric kind as `i64` or `f64` values, errors, and finding where values sit in a list of keys. Everything here takes columns and returns plain arrays, so a function written against these works on `i64`, `f64`, the narrow kinds and the kinds that count (`date`, `time`, `duration`, `period`, `timestamp`) alike.
+
+- `value_error(message: Text) -> StdError`, `kind_failure(column: Column, wanted: Text) -> StdError`, `shape_failure(message: Text) -> StdError` — The `StdError` frames returns for a bad value (`E_FRAME_VALUE`), a wrong kind (`kind_failure`, `E_FRAME_KIND`) and a wrong shape (`shape_failure`, `E_FRAME_SHAPE`).
+- `kind_is_floating(kind: Text) -> Bool` — `f32` and `f64`.
+- `kind_is_integral(kind: Text) -> Bool` — The integer kinds whose values are numbers:
+- `kind_is_numeric_value(kind: Text) -> Bool`, `column_is_numeric_value(column: Column) -> Bool` — A kind that holds numbers:
+- `column_has_int_view(column: Column) -> Bool`, `column_int_view(column: Column) -> Array[i64]` — The stored integers of a column of an integer kind, `0` in every missing slot:
+- `column_float_view(column: Column) -> Array[f64]` — The values of a numeric column as `f64` (`i64` and the narrow integers converted, a `u64` above the `i64` range as the number it is, `bool` as 0.0 and 1.0), `0.0` in every missing slot.
+- `column_present_floats(column: Column) -> Array[f64]` — The present values of a numeric column as `f64`.
+- `joint_valid(a: Column, b: Column) -> Array[bool]` — The mask of the rows present in both columns (empty when none is missing in either).
+- `column_keys(column: Column) -> List[Text]` — A text of the cells of a column, one per row, in the form used to look values up (`NA` for a missing one).
+- `column_lookup(values: Column, keys: Column) -> Array[i64]` — For each row of `values`, the position of its value among the rows of `keys` (a column of distinct values of the same kind), or -1 when it is not there or is missing.
+- `ints_mod_scalar(values: Array[i64], modulus: Int) -> Array[i64]` — The remainder of each value divided by `modulus`, with the sign of the divisor (Python's `%`).
+
+**`src/factorize.gu`** `pd.factorize` over a column: codes and the distinct values.
+
+- `record Factorized` — The result of `column_factorize`:
+- `column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdError]` — `pd.factorize`: each value's position among the distinct values, as codes. `uniques` lists the distinct values in the order they first appear (ascending when `sort`), a missing value getting the code -1 and no place in `uniques`. The kinds that can be keys (`i64`, `f64`, `bool`, `timestamp`, `text`, `json`) work; another kind...
+
+**`src/scalar.gu`** A value of any kind, and reading and writing single cells.
+
+- `record Scalar`, `scalar_i64(value: Int) -> Scalar`, `scalar_f64(value: Float64) -> Scalar`, `scalar_bool(value: Bool) -> Scalar`, `scalar_text(value: Text) -> Scalar`, `scalar_timestamp(value: Instant) -> Scalar` — One value of any kind:
+- `scalar_duration(micros: Int) -> Scalar` — A span of time as signed microseconds.
+- `scalar_date(days: Int) -> Scalar`, `scalar_time(micros: Int) -> Scalar` — A calendar day as days since 1970-01-01, and a time of day as microseconds since midnight.
+- `scalar_decimal(digits: Text) -> Scalar`, `scalar_bytes(value: Bytes) -> Scalar` — A decimal from its digits (`1.50`, `-0.005`, `42`).
+- `scalar_json(value: Json) -> Scalar` — Any JSON value; a JSON `null` is `scalar_missing()`.
+- `scalar_missing() -> Scalar`, `scalar_is_missing(scalar: Scalar) -> Bool` — No value (pandas' `pd.NA` / `NaN` / `None`).
+- `column_get(column: Column, row: Int) -> Scalar` — The cell at `row` of `column`, as a scalar:
+- `column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdError]`, `scalar_text_of(scalar: Scalar) -> Text` — A column of `rows` copies of `scalar`.
+- `column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, StdError]` — One row replaced. The scalar must fit the column: the same kind, a missing scalar in any column, an `i64` scalar in an `f64` column, or an `f64` scalar in an `i64` column (the whole column becomes `f64`, as pandas upcasts). A column of any other kind takes a scalar of another kind by becoming a `json` column (pandas' `object`...
+- `frame_get(frame: Frame, row: Int, name: Text) -> Result[Scalar, StdError]` — The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.
+- `frame_set(frame: Frame, row: Int, name: Text, scalar: Scalar) -> Result[Frame, StdError]` — The frame with the cell at `row` of the column `name` replaced (see `column_set` for what a scalar of another kind does to the column).
+
+### Column kinds
+
+**`src/kinds_category.gu`** The `category` kind (pandas' `CategoricalDtype`): each row is a code into a fixed list of categories, kept in `dictionary` as the categories' display text (and, for categories that are not text, in `children[0]` as a column of their kind), with the `ordered` flag in the meta. Categories can be unused. A value not among the categories is missing, as pandas.
+
+- `column_category_with(column: Column, categories: Column, ordered: Bool) -> Result[Column, StdError]` — A `category` column from a column's values and the categories (a column of distinct values of the same kind, in category order).
+- `column_category(column: Column, categories: List[Text], ordered: Bool) -> Result[Column, StdError]` — A `category` column from a text column and a list of categories.
+- `column_category_values(column: Column) -> Column` — The values of a categorical column as a column of the categories' kind (`astype` from category back to the underlying values):
+- `column_as_category(column: Column) -> Result[Column, StdError]` — `astype("category")`:
+- `column_category_from_codes_with(name: Text, codes: Array[i64], categories: Column, ordered: Bool) -> Result[Column, StdError]`, `column_category_from_codes(name: Text, codes: Array[i64], categories: List[Text], ordered: Bool) -> Result[Column, StdError]`, `column_categories(column: Column) -> Result[Column, StdError]` — `Categorical.from_codes`:
+- `column_category_codes(column: Column) -> Result[Column, StdError]`, `column_is_ordered(column: Column) -> Bool` — The code of each row as an `i64` column, -1 for a missing row, as `cat.codes`.
+- `column_rename_categories(column: Column, names: List[Text]) -> Result[Column, StdError]` — The category column with the labels `names` for the categories, in order (`rename_categories` with a list).
+- `column_rename_categories_map(column: Column, mapping: Map[Text, Text]) -> Result[Column, StdError]` — `rename_categories` with a mapping from old label to new;
+- `column_rename_categories_fn(column: Column, change: fn(Text) -> Text) -> Result[Column, StdError]` — `rename_categories` with a function from old label to new.
+- `column_reorder_categories(column: Column, order: List[Text], ordered: Bool) -> Result[Column, StdError]` — The new categories are the old ones in another order, and the column is ordered or not as `ordered` says (`reorder_categories`).
+- `column_add_categories(column: Column, added: List[Text]) -> Result[Column, StdError]` — `add_categories`: new categories after the old ones (text categories only).
+- `column_remove_categories(column: Column, removed: List[Text]) -> Result[Column, StdError]` — `remove_categories`: the rows holding a removed category become missing. A label that is not a category is `E_FRAME_VALUE`.
+- `column_remove_unused_categories(column: Column) -> Result[Column, StdError]` — `remove_unused_categories`.
+- `column_set_categories(column: Column, names: List[Text], ordered: Bool, rename: Bool) -> Result[Column, StdError]` — `set_categories`: exactly `names` become the categories. With `rename` false a row keeps its label (and is missing when the label is not among the new ones); with `rename` true the old categories are relabelled by position (`names` must not be shorter).
+- `column_as_ordered(column: Column) -> Result[Column, StdError]`, `column_as_unordered(column: Column) -> Result[Column, StdError]` — `as_ordered` and `as_unordered`.
+
+**`src/kinds_date.gu`** The `date` kind (days since 1970-01-01, pyarrow's `date32`) and the `time` kind (microseconds since midnight, `time64[us]`). A date shows as `2024-03-01`, a time as `10:20:30` or `10:20:30.500000`.
+
+- `column_date(name: Text, values: List[Date]) -> Result[Column, StdError]`, `column_date_opt(name: Text, values: List[Option[Date]]) -> Result[Column, StdError]` — A `date` column from calendar dates;
+- `column_from_days(name: Text, days: Array[i64], valid: Array[bool]) -> Column` — A `date` column from day numbers (days since 1970-01-01) and a mask.
+- `column_days(column: Column) -> Array[i64]`, `column_get_date(column: Column, row: Int) -> Option[Date]` — The day numbers of a `date` column.
+- `column_time(name: Text, micros: List[Int]) -> Result[Column, StdError]`, `column_from_micros_of_day(name: Text, micros: Array[i64], valid: Array[bool]) -> Result[Column, StdError]`, `column_get_time(column: Column, row: Int) -> Option[Int]` — A `time` column from microseconds since midnight (0 up to a day);
+
+**`src/kinds_duration.gu`** The `duration` kind (pandas' `timedelta64`): a signed count of the column's unit (`us` by default, or `s`, `ms`, `ns` in the meta). It shows as `1 days 02:03:04.000005`.
+
+- `column_duration(name: Text, micros: List[Int]) -> Column`, `column_duration_opt(name: Text, micros: List[Option[Int]]) -> Column` — A `duration` column in microseconds.
+- `column_duration_units(name: Text, counts: Array[i64], valid: Array[bool], unit: Text) -> Result[Column, StdError]` — A `duration` column from counts of `unit` (`s`, `ms`, `us` or `ns`;
+- `column_get_duration(column: Column, row: Int) -> Option[Int]` — The count of the column's unit at `row`.
+- `column_micros(column: Column) -> Array[i64]` — The values of a duration (or timestamp) column in microseconds (rounded down), whatever its unit.
+
+**`src/kinds_units.gu`** Units of time on `timestamp` and `duration` columns (`datetime64[s|ms|us|ns]`, `as_unit`, `dt.unit`). The unit is `meta.unit` (`us` when absent). The values count that unit since 1970-01-01 UTC (a timestamp) or are spans (a duration); a column in `ns` holds nanoseconds, so like pandas it covers the years 1677 to 2262 and a value outside is `E_FRAME_VALUE`.
+
+- `column_get_unit(column: Column) -> Result[Text, StdError]` — The unit of a timestamp or duration column (`us` when it names none).
+- `column_as_unit(column: Column, unit: Text) -> Result[Column, StdError]` — The column in another unit.
+
+**`src/kinds_period.gu`** The `period` kind (pandas' `PeriodDtype`): an `i64` ordinal and the frequency in `meta.freq` (`Y-DEC`, `Q-DEC`, `M`, `W-SUN`, `D`, `B`, `h`, `min`, `s`, `ms`, `us`; the year, quarter and week frequencies take an anchor, `Y-JUN`, `W-MON`). A period shows as `2024Q1`, `2024-03`, `2024-02-26/2024-03-03`.
+
+- `column_period_ordinals(name: Text, ordinals: Array[i64], valid: Array[bool], freq: Text) -> Result[Column, StdError]`, `column_get_period(column: Column, row: Int) -> Option[Int]` — A `period` column from ordinals (periods since 1970 of the frequency) and a frequency.
+- `column_period_freq_text(column: Column) -> Result[Text, StdError]` — The frequency of a `period` column, as `Y-DEC`, `M` or `W-SUN`.
+- `column_to_period(column: Column, freq: Text) -> Result[Column, StdError]` — `dt.to_period(freq)`:
+- `column_period_to_timestamp(column: Column, how: Text) -> Result[Column, StdError]`, `column_period_start(column: Column) -> Result[Column, StdError]`, `column_period_end(column: Column) -> Result[Column, StdError]` — `PeriodIndex.to_timestamp(how)`:
+- `column_period_asfreq(column: Column, freq: Text, how: Text) -> Result[Column, StdError]` — `asfreq(freq, how)`: each period as a period of another frequency, taken from its first (`start`) or last (`end`) instant.
+- `column_period_shift(column: Column, count: Int) -> Result[Column, StdError]` — The periods `count` steps later (earlier when negative):
+
+**`src/kinds_interval.gu`** The `interval` kind (pandas' `IntervalDtype`, the result of `cut`): two child columns `left` and `right` of one kind (`i64`, `f64` or `timestamp`) and `meta.closed` (`right`, `left`, `both` or `neither`). It shows as `(0, 10]`.
+
+- `column_interval(name: Text, left: Column, right: Column, closed: Text) -> Result[Column, StdError]`, `column_interval_closed(column: Column) -> Result[Text, StdError]`, `column_interval_left(column: Column) -> Result[Column, StdError]`, `column_interval_right(column: Column) -> Result[Column, StdError]` — An `interval` column from the left and right ends.
+- `column_interval_mid(column: Column) -> Result[Column, StdError]` — The midpoint of each interval:
+- `column_interval_length(column: Column) -> Result[Column, StdError]` — The length (`right - left`) of each interval:
+- `column_interval_contains(column: Column, value: Scalar) -> Result[Array[bool], StdError]` — A mask, true where the interval holds `value` (a missing interval is false).
+- `column_interval_overlaps(column: Column, low: Scalar, high: Scalar, closed: Text) -> Result[Array[bool], StdError]` — A mask, true where the interval overlaps the interval from `low` to `high` that is `closed` on the sides `closed` names (the same rule as `Interval.overlaps`:
+
+**`src/kinds_decimal.gu`** The `decimal` kind (pyarrow's `decimal128(p, s)` and `decimal256`): exact base-10 numbers kept as Arrow lays them out, each value 16 bytes (32 for precision above 38) of little-endian two's-complement unscaled integer in `data`, with `meta.precision` and `meta.scale`. A value shows with its scale's digits (`1.50`).
+
+- `column_decimal_unscaled(name: Text, values: List[Option[Int]], precision: Int, scale: Int) -> Result[Column, StdError]` — A `decimal` column from unscaled integers (`150` with scale 2 is 1.50);
+- `column_decimal_opt(name: Text, values: List[Option[Decimal]], precision: Int, scale: Int) -> Result[Column, StdError]`, `column_decimal(name: Text, values: List[Decimal], precision: Int, scale: Int) -> Result[Column, StdError]`, `column_decimal_precision(column: Column) -> Int` — A `decimal` column from `Decimal` values rescaled to `scale` digits;
+- `column_get_decimal(column: Column, row: Int) -> Option[Decimal]` — The value at `row` as a `Decimal` (`None` for a missing row or another kind).
+- `decimal_unscaled_values(column: Column) -> List[Int]` — The unscaled integers of a decimal column, 0 in a missing slot.
+- `column_decimal_to_f64(column: Column) -> Column` — The values as `f64` (lossy past 15 digits).
+- `decimal_rescale(unscaled: Int, from: Int, to: Int) -> Int`, `decimal_pow10(count: Int) -> Int` — The unscaled integers rescaled to `scale` (digits are lost by rounding half away from zero when it is smaller).
+
+**`src/kinds_narrow.gu`** The narrow numeric kinds (`int8`/`int16`/`int32`, `uint8`/`uint16`/`uint32`/`uint64`, `float32`): `i8 i16 i32 u8 u16 u32 u64 f32`. A column keeps its values as little-endian bytes of the real width in `data`, so a million `i8` take a million bytes. Compute widens them (`narrow_ints`, `narrow_floats`); arithmetic follows numpy's promotion (`kind_common`) and a result that does not fit its kind is `E_FRAME_VALUE`.
+
+- `column_narrow(name: Text, kind: Text, values: List[Int]) -> Result[Column, StdError]`, `column_narrow_opt(name: Text, kind: Text, values: List[Option[Int]]) -> Result[Column, StdError]`, `column_f32(name: Text, values: List[Float64]) -> Column` — A column of `kind` (`i8`, `i16`, `i32`, `u8`, `u16`, `u32`) from integers;
+- `column_get_narrow(column: Column, row: Int) -> Option[Int]`, `column_get_f32(column: Column, row: Int) -> Option[Float64]` — The integer at `row` of a narrow integer column (a `u64` above 9223372036854775807 as its exact value).
+- `column_widen(column: Column) -> Result[Column, StdError]` — The column as `i64` (or `f64` for `f32`), as the `widen` option of Parquet reading does.
+- `column_downcast(column: Column, downcast: Text) -> Result[Column, StdError]` — `pd.to_numeric(downcast=)`:
+
+**`src/kinds_sparse.gu`** The `sparse` kind (pandas' `SparseDtype`): a column that stores only the rows that differ from a fill value. `offsets` hold the positions of the stored rows, `children[0]` the stored values and then, as its last row, the fill value; `ints[0]` is the length. Operations that are not specialised densify first, as pandas does.
+
+- `column_to_sparse(column: Column, fill: Scalar) -> Result[Column, StdError]`, `column_to_dense(column: Column) -> Column` — `Series.astype(SparseDtype(kind, fill))`:
+- `column_sparse_density(column: Column) -> Result[Float64, StdError]`, `column_sparse_fill_value(column: Column) -> Result[Scalar, StdError]` — The share of rows that are stored (`Series.sparse.density`).
+- `column_sparse_positions(column: Column) -> Result[Array[i64], StdError]` — The positions of the stored rows.
+- `column_sparse_stored(column: Column) -> Result[Int, StdError]` — The number of stored rows.
+- `record Coo`, `frame_sparse_to_coo(frame: Frame) -> Result[Coo, StdError]` — The nonzero entries of a frame of numeric columns as coordinates (`Series.sparse.to_coo`):
+- `frame_from_coo(coo: Coo, names: List[Text]) -> Result[Frame, StdError]` — A frame of `f64` columns named `names` from coordinates (`from_coo`);
+
+### Arithmetic, comparison and element-wise math
+
+**`src/arith.gu`** Arithmetic, comparison and element-wise math on columns of every numeric kind and on the kinds that count time. Python's rules throughout: `//` rounds down, `%` takes the sign of the divisor, `**` of two integers is an integer. A missing row is missing in the result (`fill` forms replace a missing value by a number first). Where pandas gives `inf` or `NaN`, which a `Float64` column cannot hold, the function is `E_FRAME_VALUE` naming the row, or missing under `_or_missing`.
+
+- `column_binary(a: Column, op: Text, b: Column) -> Result[Column, StdError]` — `a op b` for `op` one of `+ - * / // % **`, element by element.
+- `column_binary_fill(a: Column, op: Text, b: Column, fill: Scalar) -> Result[Column, StdError]` — `s.add(t, fill_value=...)` and the other methods:
+- `column_binary_or_missing(a: Column, op: Text, b: Column) -> Result[Column, StdError]`, `column_floordiv(a: Column, b: Column) -> Result[Column, StdError]`, `column_mod(a: Column, b: Column) -> Result[Column, StdError]`, `column_pow(a: Column, b: Column) -> Result[Column, StdError]` — The same, but a division by zero (and a power that is not a real number) is missing instead of `E_FRAME_VALUE`.
+- `column_floordiv_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_floordiv_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_mod_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_mod_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_pow_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_pow_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_rsub_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_rsub_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_rdiv_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_rdiv_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_rfloordiv_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_rfloordiv_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_rmod_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_rmod_f64(column: Column, value: Float64) -> Result[Column, StdError]`, `column_rpow_i64(column: Column, value: Int) -> Result[Column, StdError]`, `column_rpow_f64(column: Column, value: Float64) -> Result[Column, StdError]` — Scalar forms for the operators with no form in `math.gu`:
+- `column_scalar_operation(column: Column, op: Text, scalar: Scalar) -> Result[Column, StdError]` — `+ - * /` of a narrow or other non-`i64`/`f64` numeric column and a number:
+- `column_compare_columns(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]` — A mask of rows where `a op b` holds (`op` one of `< <= > >= == !=`);
+- `column_compare_columns_column(a: Column, op: Text, b: Column) -> Result[Column, StdError]` — `column_compare_columns` as a nullable `bool` column:
+- `column_compare_column(column: Column, op: Text, value: Float64) -> Result[Column, StdError]` — `column_compare` (a `Float64` against a number column) as a nullable `bool` column.
+- `column_compare_text(column: Column, op: Text, value: Text) -> Result[Array[bool], StdError]` — A mask of rows whose text compares true against `value` by Unicode scalar order (`<`, `<=`, `>`, `>=`, `==`, `!=`);
+- `column_abs(column: Column) -> Result[Column, StdError]` — `abs`: the same kind (the most negative integer of a kind has no absolute value there: `E_FRAME_VALUE`).
+- `column_round(column: Column, decimals: Int) -> Result[Column, StdError]` — `round(decimals)`: halves go to the even neighbour, as numpy. Negative `decimals` round integers to tens, hundreds, and so on. A decimal column keeps its type.
+- `column_clip(column: Column, low: Option[Float64], high: Option[Float64]) -> Result[Column, StdError]` — `clip(lower, upper)`:
+- `column_math(column: Column, fname: Text) -> Result[Column, StdError]` — `np.<fname>(series)` for `sqrt exp expm1 log log10 log2 log1p sin cos tan asin acos atan sinh cosh tanh floor ceil trunc sign neg`.
+- `mask_xor(a: Column, b: Column) -> Result[Column, StdError]` — Exclusive or of two `bool` columns, three-valued:
+- `column_any_with(column: Column, skipna: Bool) -> Result[Option[Bool], StdError]`, `column_all_with(column: Column, skipna: Bool) -> Result[Option[Bool], StdError]`, `column_any(column: Column) -> Result[Bool, StdError]`, `column_all(column: Column) -> Result[Bool, StdError]` — `Series.any(skipna)` and `all`:
+- `column_combine_f64(a: Column, b: Column, f: fn(Float64, Float64) -> Float64) -> Result[Column, StdError]`, `column_combine_i64(a: Column, b: Column, f: fn(Int, Int) -> Int) -> Result[Column, StdError]`, `column_combine_text(a: Column, b: Column, f: fn(Text, Text) -> Text) -> Result[Column, StdError]` — `Series.combine(other, func)`:
+- `record CaseWhen` — One case of `case_when`:
+- `column_case_when(column: Column, cases: List[CaseWhen]) -> Result[Column, StdError]` — `Series.case_when(caselist)`:
+
+**`src/frame_arith.gu`** Arithmetic, comparison and matrix products between whole frames, and between a frame and a scalar, a row or a column.
+
+- `frame_binary(a: Frame, op: Text, b: Frame) -> Result[Frame, StdError]` — `df1 + df2` and the other operators (`+ - * / // % **`):
+- `frame_binary_fill(a: Frame, op: Text, b: Frame, fill: Scalar) -> Result[Frame, StdError]` — `df1.add(df2, fill_value=...)`:
+- `frame_binary_scalar(frame: Frame, op: Text, scalar: Scalar, names: List[Text]) -> Result[Frame, StdError]` — `df * 2`: the operator and the scalar applied to the named data columns (all of them that do arithmetic when `names` is empty). Other columns are kept.
+- `frame_binary_row(frame: Frame, op: Text, row: Map[Text, Scalar]) -> Result[Frame, StdError]` — `df - row` (a Series on the columns):
+- `frame_binary_column(frame: Frame, op: Text, column: Column) -> Result[Frame, StdError]` — `df.sub(series, axis=0)`:
+- `frame_compare(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]` — `df > 0`: every data column compared with the scalar (`< <= > >= == !=`), as a frame of `bool` columns (a missing value stays missing); the index columns are kept.
+- `frame_abs(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — `df.abs()` of the named columns (every column that does arithmetic when `names` is empty).
+- `frame_round(frame: Frame, decimals: Map[Text, Int]) -> Result[Frame, StdError]` — `df.round({column: decimals})`: the columns named in `decimals` rounded, the others kept.
+- `frame_round_all(frame: Frame, decimals: Int) -> Result[Frame, StdError]` — `df.round(decimals)` of every data column that does arithmetic.
+- `frame_clip(frame: Frame, low: Option[Float64], high: Option[Float64], names: List[Text]) -> Result[Frame, StdError]` — `df.clip(lower, upper)` of the named columns (every numeric column when `names` is empty).
+- `column_dot(a: Column, b: Column) -> Result[Float64, StdError]` — `a.dot(b)` as `Series.dot`:
+- `frame_dot(a: Frame, b: Frame) -> Result[Frame, StdError]` — `a.dot(b)` as `DataFrame.dot`:
+
+### Text methods
+
+**`src/text.gu`** String methods on text columns. Each works on the column's dictionary of distinct values and gathers the result by code, so a column of a million rows with a hundred distinct values does a hundred text operations.
+
+- `column_contains(column: Column, needle: Text) -> Result[Array[bool], StdError]`, `column_starts_with(column: Column, prefix: Text) -> Result[Array[bool], StdError]`, `column_ends_with(column: Column, suffix: Text) -> Result[Array[bool], StdError]` — True where the text holds `needle` (a literal, not a pattern;
+- `column_lower(column: Column) -> Result[Column, StdError]`, `column_upper(column: Column) -> Result[Column, StdError]`, `column_strip(column: Column) -> Result[Column, StdError]` — Lowercase, uppercase and whitespace-stripped text, as pandas' `str.lower`, `str.upper` and `str.strip`.
+- `record TextOptions` — Options of `column_contains_with` (pandas `str.contains(pat, case, flags, na, regex)`).
+- `text_options() -> TextOptions`, `text_with_regex(options: TextOptions, value: Bool) -> TextOptions`, `text_with_case_sensitive(options: TextOptions, value: Bool) -> TextOptions` — pandas' defaults: a pattern is a regular expression, case matters, no flags, a missing row is false.
+- `text_with_flags(options: TextOptions, value: Int) -> TextOptions` — flags: `std:regex` flags, for example `regex_multiline()` (`flags`).
+- `text_with_na(options: TextOptions, value: Bool) -> TextOptions` — na: the result for a missing row (`na`).
+- `column_contains_with(column: Column, pattern: Text, options: TextOptions) -> Result[Array[bool], StdError]` — `str.contains(pat, case, flags, na, regex)`:
+- `column_match(column: Column, pattern: Text) -> Result[Array[bool], StdError]`, `column_fullmatch(column: Column, pattern: Text) -> Result[Array[bool], StdError]` — `str.match(pat)`: the pattern matches at the start of the text. `str.fullmatch(pat)`: it matches the whole text. A missing row is false.
+- `column_starts_with_with(column: Column, prefix: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]`, `column_ends_with_with(column: Column, suffix: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]`, `column_contains_text_with(column: Column, needle: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]` — `starts_with` / `ends_with` / `contains` with `case_sensitive` false compare case-folded text.
+- `column_equals_with(column: Column, value: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]` — True where the text equals `value` (case-folded when `case_sensitive` is false).
+- `column_starts_with_any(column: Column, prefixes: List[Text]) -> Result[Array[bool], StdError]`, `column_ends_with_any(column: Column, suffixes: List[Text]) -> Result[Array[bool], StdError]` — `str.startswith(("a", "b"))`:
+- `column_replace_text(column: Column, old: Text, new: Text, count: Int) -> Result[Column, StdError]` — `str.replace(old, new, n, regex=False)`:
+- `column_replace_pattern(column: Column, pattern: Text, repl: Text, count: Int) -> Result[Column, StdError]` — `str.replace(pat, repl, n, regex=True)`:
+- `column_replace_pattern_fn(column: Column, pattern: Text, f: fn(RegexMatch) -> Text) -> Result[Column, StdError]` — The same with a function from the match to the replacement text (pandas' callable `repl`).
+- `column_split(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]`, `column_rsplit(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]` — `str.split(sep, n)` as a `list` of text column:
+- `column_split_pattern(column: Column, pattern: Text, limit: Int) -> Result[Column, StdError]` — `str.split(pat, n, regex=True)`:
+- `column_split_expand(column: Column, sep: Text, limit: Int) -> Result[Frame, StdError]`, `column_rsplit_expand(column: Column, sep: Text, limit: Int) -> Result[Frame, StdError]` — `str.split(sep, n, expand=True)`:
+- `column_partition(column: Column, sep: Text) -> Result[Frame, StdError]`, `column_rpartition(column: Column, sep: Text) -> Result[Frame, StdError]` — `str.partition(sep)` and `str.rpartition(sep)`:
+- `column_extract(column: Column, pattern: Text) -> Result[Frame, StdError]` — `str.extract(pat)`: one text column per group (named groups give their names, the others `0`, `1`, ...) from the first match in each row; no match is missing. A pattern without a group gives the whole match in a column `0`.
+- `column_extract_all(column: Column, pattern: Text) -> Result[Frame, StdError]` — `str.extractall(pat)`:
+- `column_findall(column: Column, pattern: Text) -> Result[Column, StdError]` — `str.findall(pat)`: the matches of each row as a `list` of text column (the first group of each match when the pattern has one group, as Python's `re.findall`).
+- `column_count_pattern(column: Column, pattern: Text) -> Result[Column, StdError]` — `str.count(pat)`: the number of non-overlapping matches of a regular expression in each row.
+- `column_find(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]`, `column_rfind(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]` — `str.find(sub, start, end)`:
+- `column_index_of(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]`, `column_rindex_of(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]` — `str.index` and `str.rindex`:
+- `column_text_len(column: Column) -> Result[Column, StdError]` — `str.len()`: the number of Unicode scalars of each row.
+- `column_slice_text(column: Column, start: Option[Int], stop: Option[Int], step: Int) -> Result[Column, StdError]` — `str.slice(start, stop, step)` with Python's negative indices;
+- `column_char_at(column: Column, index: Int) -> Result[Column, StdError]` — `str.get(i)` / `str[i]`:
+- `column_slice_replace(column: Column, start: Option[Int], stop: Option[Int], repl: Text) -> Result[Column, StdError]` — `str.slice_replace(start, stop, repl)`:
+- `column_lstrip(column: Column) -> Result[Column, StdError]`, `column_rstrip(column: Column) -> Result[Column, StdError]` — `str.strip()`, `lstrip()`, `rstrip()`:
+- `column_strip_chars(column: Column, chars: Text) -> Result[Column, StdError]`, `column_lstrip_chars(column: Column, chars: Text) -> Result[Column, StdError]`, `column_rstrip_chars(column: Column, chars: Text) -> Result[Column, StdError]` — `str.strip(to_strip)`, `lstrip(to_strip)`, `rstrip(to_strip)`:
+- `column_remove_prefix(column: Column, prefix: Text) -> Result[Column, StdError]`, `column_remove_suffix(column: Column, suffix: Text) -> Result[Column, StdError]` — `str.removeprefix(prefix)` and `str.removesuffix(suffix)`.
+- `column_title(column: Column) -> Result[Column, StdError]`, `column_capitalize(column: Column) -> Result[Column, StdError]`, `column_swapcase(column: Column) -> Result[Column, StdError]`, `column_casefold(column: Column) -> Result[Column, StdError]` — `str.title()`, `str.capitalize()`, `str.swapcase()` and `str.casefold()` by Python's rules (`title` capitalises after every uncased scalar, `capitalize` lowers the rest).
+- `column_pad(column: Column, width: Int, side: Text, fill: Text) -> Result[Column, StdError]`, `column_center(column: Column, width: Int, fill: Text) -> Result[Column, StdError]`, `column_ljust(column: Column, width: Int, fill: Text) -> Result[Column, StdError]`, `column_rjust(column: Column, width: Int, fill: Text) -> Result[Column, StdError]` — `str.pad(width, side, fillchar)`:
+- `column_zfill(column: Column, width: Int) -> Result[Column, StdError]` — `str.zfill(width)`: zeros on the left, after a leading sign.
+- `column_is_text_class(column: Column, class: Text) -> Result[Array[bool], StdError]` — `str.isalnum`, `isalpha`, `isdigit`, `isspace`, `islower`, `isupper`, `istitle`, `isnumeric`, `isdecimal` and `isascii` by Python's definitions (an empty text is false except for `isascii`).
+- `column_concat_text(columns: List[Column], sep: Text, na_rep: Option[Text]) -> Result[Column, StdError]` — `str.cat(others, sep, na_rep)`:
+- `column_cat_all(column: Column, sep: Text) -> Result[Text, StdError]` — `str.cat(sep=sep)`: the whole column joined into one text; missing rows are left out.
+- `column_list_join(column: Column, sep: Text) -> Result[Column, StdError]` — `str.join(sep)` on a `list` of text column:
+- `column_repeat(column: Column, times: Int) -> Result[Column, StdError]` — `str.repeat(n)`: each text `n` times.
+- `column_encode(column: Column, encoding: Text, errors: Text) -> Result[Column, StdError]` — `str.encode(encoding, errors)`:
+- `column_decode(column: Column, encoding: Text, errors: Text) -> Result[Column, StdError]` — `bytes.decode(encoding, errors)`:
+- `column_normalize(column: Column, form: Text) -> Result[Column, StdError]` — `str.normalize(form)`:
+- `column_translate(column: Column, table: Map[Text, Text]) -> Result[Column, StdError]` — `str.translate(table)`:
+- `column_wrap(column: Column, width: Int) -> Result[Column, StdError]` — `str.wrap(width)`: Python's `textwrap.fill`: breaks at white space and after hyphens, splits words longer than `width`, drops the white space at the line ends and joins the lines with a line feed.
+- `column_text_dummies(column: Column, sep: Text) -> Result[Frame, StdError]` — `str.get_dummies(sep)`:
+
+### Dates and times
+
+**`src/timestamp.gu`** Timestamp columns: the parts of a date and time (UTC), and the earliest and latest value.
+
+- `column_year(column: Column) -> Result[Column, StdError]`, `column_month(column: Column) -> Result[Column, StdError]`, `column_day(column: Column) -> Result[Column, StdError]`, `column_hour(column: Column) -> Result[Column, StdError]`, `column_minute(column: Column) -> Result[Column, StdError]`, `column_second(column: Column) -> Result[Column, StdError]`, `column_weekday(column: Column) -> Result[Column, StdError]` — Each part of a `timestamp` column in UTC, as an `i64` column named like the source (a missing row stays missing):
+- `column_min_instant(column: Column) -> Option[Instant]`, `column_max_instant(column: Column) -> Option[Instant]` — The earliest and latest present value of a `timestamp` column as an `Instant`;
+- `column_microsecond(column: Column) -> Result[Column, StdError]`, `column_nanosecond(column: Column) -> Result[Column, StdError]` — `dt.microsecond` (0 to 999999) and `dt.nanosecond` (0 to 999, nonzero only for a `ns` column).
+- `column_day_of_year(column: Column) -> Result[Column, StdError]`, `column_quarter(column: Column) -> Result[Column, StdError]`, `column_days_in_month(column: Column) -> Result[Column, StdError]`, `column_is_leap_year(column: Column) -> Result[Column, StdError]` — `dt.dayofyear` / `day_of_year` (1 to 366), `dt.quarter`, `dt.days_in_month`, `dt.is_leap_year`.
+- `column_day_of_week(column: Column) -> Result[Column, StdError]` — `dt.dayofweek` under its other name (Monday is 0).
+- `column_isocalendar(column: Column) -> Result[Frame, StdError]`, `column_is_month_start(column: Column) -> Result[Column, StdError]`, `column_is_month_end(column: Column) -> Result[Column, StdError]`, `column_is_quarter_start(column: Column) -> Result[Column, StdError]`, `column_is_quarter_end(column: Column) -> Result[Column, StdError]`, `column_is_year_start(column: Column) -> Result[Column, StdError]`, `column_is_year_end(column: Column) -> Result[Column, StdError]` — `dt.isocalendar()`: a frame of `year`, `week` (1 to 53) and `day` (Monday is 1) by ISO 8601.
+- `column_day_name(column: Column) -> Result[Column, StdError]`, `column_month_name(column: Column) -> Result[Column, StdError]` — `dt.day_name()` and `dt.month_name()` in English, pandas' default locale.
+- `column_day_name_in(column: Column, locale: Text) -> Result[Column, StdError]`, `column_month_name_in(column: Column, locale: Text) -> Result[Column, StdError]` — The `locale` forms accept the English locales (`en`, `en_US`, `en_GB`, `C`);
+- `column_strftime(column: Column, format: Text) -> Result[Column, StdError]` — `dt.strftime(format)` with Python's directives (`%Y %y %C %m %d %e %H %I %M %S %f %p %a %A %b %B %h %j %U %W %w %u %G %g %V %z %Z %% %n %t %F %D %T %R %c %x %X`;
+- `column_floor_time(column: Column, freq: Text) -> Result[Column, StdError]`, `column_ceil_time(column: Column, freq: Text) -> Result[Column, StdError]`, `column_round_time(column: Column, freq: Text) -> Result[Column, StdError]`, `column_normalize_time(column: Column) -> Result[Column, StdError]` — `dt.floor(freq)`, `dt.ceil(freq)`, `dt.round(freq)` for fixed frequencies from the Unix epoch, and `dt.normalize()` (midnight of the same day).
+- `column_date_part(column: Column) -> Result[Column, StdError]`, `column_time_part(column: Column) -> Result[Column, StdError]` — `dt.date`: the day of each timestamp as a `date` column; `dt.time`: the time of day as a `time` column.
+- `column_duration_days(column: Column) -> Result[Column, StdError]`, `column_duration_seconds(column: Column) -> Result[Column, StdError]`, `column_duration_microseconds(column: Column) -> Result[Column, StdError]`, `column_duration_nanoseconds(column: Column) -> Result[Column, StdError]` — `dt.days`, `dt.seconds` (0 to 86399), `dt.microseconds` (0 to 999999), `dt.nanoseconds` (0 to 999) of a duration:
+- `column_duration_components(column: Column) -> Result[Frame, StdError]` — `dt.components`: a frame of `days hours minutes seconds milliseconds microseconds nanoseconds`.
+- `column_total_seconds(column: Column) -> Result[Column, StdError]` — `dt.total_seconds()`:
+- `column_epoch(column: Column, unit: Text) -> Result[Column, StdError]` — The time since 1970-01-01 in `unit` (`s`, `ms`, `us`, `ns`), rounded down, as an `i64` column.
+- `column_from_epoch(column: Column, unit: Text) -> Result[Column, StdError]` — `to_datetime(values, unit=...)`:
+- `record BusinessCalendar` — Which weekdays count (Monday first) and which days do not (days since 1970-01-01), as numpy's `busdaycalendar`.
+- `business_calendar() -> BusinessCalendar`, `calendar_with_weekmask(calendar: BusinessCalendar, weekmask: List[Bool]) -> BusinessCalendar`, `calendar_with_holidays(calendar: BusinessCalendar, holidays: List[Int]) -> BusinessCalendar` — Monday to Friday, no holidays.
+- `column_is_business_day(column: Column, calendar: BusinessCalendar) -> Result[Column, StdError]` — `np.is_busday` over a `timestamp` or `date` column:
+
+**`src/timestamp_parse.gu`** `pd.to_datetime` in full: strptime formats of Python's directives (`%Y %y %m %d %e %H %I %M %S %f %p %a %A %b %B %h %j %z %Z %U %W %w %u %G %g %V %%`, `%T %F %D %R`), ISO 8601, `mixed` (each value read on its own, `dayfirst` and `yearfirst` deciding the order of ambiguous numbers), numbers since an origin in a unit (Excel serial dates are `unit` `D` from `1899-12-30`), a frame of year/month/day columns, `errors` of `raise` or `coerce`. Pure Guion: no dependence on `std:time`'s parser.
+
+- `record DatetimeOptions`, `datetime_options() -> DatetimeOptions`, `datetime_with_format(options: DatetimeOptions, value: Text) -> DatetimeOptions`, `datetime_with_errors(options: DatetimeOptions, value: Text) -> DatetimeOptions`, `datetime_with_dayfirst(options: DatetimeOptions, value: Bool) -> DatetimeOptions`, `datetime_with_yearfirst(options: DatetimeOptions, value: Bool) -> DatetimeOptions`, `datetime_with_utc(options: DatetimeOptions, value: Bool) -> DatetimeOptions`, `datetime_with_unit(options: DatetimeOptions, value: Text) -> DatetimeOptions`, `datetime_with_origin(options: DatetimeOptions, value: Text) -> DatetimeOptions`, `datetime_with_exact(options: DatetimeOptions, value: Bool) -> DatetimeOptions` — `format`: empty (ISO 8601 and the common layouts), `ISO8601`, `mixed` or a strptime format. `errors`: `raise` (the first value that does not read is `E_FRAME_VALUE`) or `coerce` (missing). `dayfirst` / `yearfirst` order ambiguous numbers. `utc` tags the result UTC. `unit` (`D s ms us ns`, empty is `ns`) and `origin` (`unix` o...
+- `column_to_datetime_with(column: Column, options: DatetimeOptions) -> Result[Column, StdError]` — `pd.to_datetime(column, ...)` of a text column (read by `format`), a number column (read by `unit` and `origin`), a `date` column or a `timestamp` column (kept;
+- `column_to_datetime(column: Column) -> Result[Column, StdError]` — `pd.to_datetime(column)` with pandas' defaults:
+- `frame_to_datetime(frame: Frame, part_names: Map[Text, Text]) -> Result[Column, StdError]` — `pd.to_datetime(frame)`:
+- `column_from_excel_dates(column: Column) -> Result[Column, StdError]` — Excel's serial dates (days since 1899-12-30, a fraction is the time of day) as a `timestamp` column.
+
+### Missing data
+
+**`src/missing.gu`** Missing data: fill, forward and backward fill, drop with options, replace, row counts, combine_first and update. Interpolation is in `interpolate.gu`.
+
+- `column_fill(column: Column, scalar: Scalar) -> Result[Column, StdError]` — `fillna(value)`: a missing row takes `scalar`, of any kind. A category column only takes one of its categories (`E_FRAME_VALUE` otherwise, as pandas).
+- `column_fill_column(column: Column, other: Column) -> Result[Column, StdError]` — `Series.fillna(other)`:
+- `column_fill_limit(column: Column, scalar: Scalar, limit: Int) -> Result[Column, StdError]` — `fillna(value, limit=n)`:
+- `frame_fill(frame: Frame, values: Map[Text, Scalar]) -> Result[Frame, StdError]` — `DataFrame.fillna({"a":
+- `column_ffill(column: Column) -> Result[Column, StdError]`, `column_bfill(column: Column) -> Result[Column, StdError]` — `ffill()` and `bfill()`:
+- `column_ffill_with(column: Column, limit: Option[Int], limit_area: Text) -> Result[Column, StdError]`, `column_bfill_with(column: Column, limit: Option[Int], limit_area: Text) -> Result[Column, StdError]` — `ffill(limit=, limit_area=)`:
+- `frame_ffill(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`, `frame_bfill(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — `DataFrame.ffill()` / `bfill()` over the named columns (all when `names` is empty).
+- `frame_drop_missing_with(frame: Frame, names: List[Text], how: Text, thresh: Option[Int]) -> Result[Frame, StdError]` — `dropna(how=, thresh=, subset=)`:
+- `frame_drop_missing_columns(frame: Frame, how: Text, thresh: Option[Int]) -> Result[Frame, StdError]`, `column_has_missing(column: Column) -> Bool` — `dropna(axis=1, how=, thresh=)`:
+- `frame_count_rows(frame: Frame, names: List[Text]) -> Result[Column, StdError]` — `DataFrame.count(axis=1)`:
+- `column_replace(column: Column, old: Scalar, new: Scalar) -> Result[Column, StdError]` — `replace(old, new)`: every cell equal to `old` becomes `new` (a missing `old` replaces the missing cells).
+- `column_replace_map(column: Column, olds: List[Scalar], news: List[Scalar]) -> Result[Column, StdError]` — `replace([a, b], [x, y])` and `replace({a:
+- `column_replace_regex(column: Column, pattern: Text, repl: Text) -> Result[Column, StdError]` — `replace(pattern, repl, regex=True)`:
+- `frame_replace_column(frame: Frame, name: Text, old: Scalar, new: Scalar) -> Result[Frame, StdError]` — `df.replace({"col": {old: new}})` for one column.
+- `frame_replace(frame: Frame, names: List[Text], old: Scalar, new: Scalar) -> Result[Frame, StdError]` — `df.replace(old, new)` over every column (`names` empty) or the named ones.
+- `frame_combine_first(a: Frame, b: Frame) -> Result[Frame, StdError]` — `a.combine_first(b)`:
+- `frame_update(frame: Frame, other: Frame, overwrite: Bool) -> Result[Frame, StdError]` — `a.update(b, overwrite=)`:
+
+**`src/interpolate.gu`** `Series.interpolate`: the NaN-filling methods of pandas and the spline family of SciPy, in Guion.
+
+- `record InterpolateOptions` — What `column_interpolate_with` does:
+- `interpolate_options() -> InterpolateOptions`, `interpolate_with_method(options: InterpolateOptions, value: Text) -> InterpolateOptions` — method `linear`, no limit (-1), direction `forward`, area unrestricted (empty).
+- `interpolate_with_order(options: InterpolateOptions, value: Int) -> InterpolateOptions` — order: the degree of `spline` and `polynomial` (`order`).
+- `interpolate_with_limit(options: InterpolateOptions, value: Int) -> InterpolateOptions` — limit: the most consecutive missing rows filled, -1 for no limit (`limit`).
+- `interpolate_with_limit_direction(options: InterpolateOptions, value: Text) -> InterpolateOptions` — limit_direction: `forward`, `backward` or `both` (`limit_direction`); empty is `forward` (`backward` for `bfill`).
+- `interpolate_with_limit_area(options: InterpolateOptions, value: Text) -> InterpolateOptions` — limit_area: `inside` fills only between present values, `outside` only beyond them (`limit_area`).
+- `column_interpolate_with(column: Column, x: Column, options: InterpolateOptions) -> Result[Column, StdError]` — `Series.interpolate(method, limit, limit_direction, limit_area)` with `x` the index values for the methods that use them (an empty column, or any column of another length, means the row positions 0, 1, 2, ...).
+- `column_interpolate(column: Column, method: Text) -> Result[Column, StdError]` — `interpolate(method)` on the row positions with no limit.
+- `frame_interpolate(frame: Frame, names: List[Text], options: InterpolateOptions) -> Result[Frame, StdError]` — `DataFrame.interpolate(method)` over the named numeric columns (all the numeric columns when `names` is empty).
+
+### Sorting, ranking and selection by order
+
+**`src/rank.gu`** Ordering a column: sort, argsort, rank, searchsorted, monotonic and unique tests, and the position of the smallest and largest value.
+
+- `record OrderKey`, `order_key(column: Column) -> Result[OrderKey, StdError]` — A number per row that orders the rows like the values, equal for equal values, and which rows are present.
+- `column_sort_order(column: Column, ascending: Bool, na_first: Bool) -> Result[Array[i64], StdError]` — The row positions in order:
+- `column_sort(column: Column, ascending: Bool, na_first: Bool) -> Result[Column, StdError]` — `Series.sort_values(ascending, na_position)`:
+- `column_argsort(column: Column, ascending: Bool) -> Result[Array[i64], StdError]` — `Series.argsort()`: the row positions in sorted order, ties by position, missing rows last (pandas 3.1; `ascending` false gives the descending order, the missing rows still last).
+- `column_rank(column: Column, options: RankOptions) -> Result[Column, StdError]` — `Series.rank(method, ascending, na_option, pct)` as an `f64` column (a missing value is missing under `na_option` `keep`).
+- `frame_rank(frame: Frame, names: List[Text], options: RankOptions) -> Result[Frame, StdError]` — `DataFrame.rank(...)` of the named columns (all when `names` is empty;
+- `column_searchsorted(column: Column, values: Column, side: Text) -> Result[Array[i64], StdError]` — `Series.searchsorted(values, side)`:
+- `column_is_monotonic(column: Column, increasing: Bool, strict: Bool) -> Result[Bool, StdError]` — `is_monotonic_increasing` / `is_monotonic_decreasing`, and with `strict` the same without equal neighbours (`is_unique` as well when sorted).
+- `column_is_unique(column: Column) -> Result[Bool, StdError]` — `Series.is_unique`: no value appears twice (a missing value counts as a value).
+- `column_argmin(column: Column) -> Result[Option[Int], StdError]`, `column_argmax(column: Column) -> Result[Option[Int], StdError]` — `Series.argmin()` / `argmax()` (skipna):
+- `column_idxmin(column: Column, index: Column) -> Result[Scalar, StdError]`, `column_idxmax(column: Column, index: Column) -> Result[Scalar, StdError]` — `Series.idxmin()` / `idxmax()`:
+- `frame_idxmin(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`, `frame_idxmax(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — `DataFrame.idxmin()` / `idxmax()`:
+
+### Statistics
+
+**`src/stats.gu`** Statistics of one column: reductions with options (skipna, min_count, ddof), quantiles, mode, distinct values and their counts, minimum, maximum, sum and mean of every kind that has them, `between`, duplicates, and shifted and differenced columns.
+
+- `column_stat_with(column: Column, func: Text, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_sum_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_prod_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_mean_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_median_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_min_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_max_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_std_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_var_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_sem_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_skew_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]`, `column_kurt_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]` — The reduction `func` (`sum prod mean median min max std var sem skew kurt count nunique`) with the options of `ReduceOptions` (`skipna`, `min_count`, `ddof`), as pandas'.
+- `column_prod(column: Column, min_count: Int) -> Result[Option[Float64], StdError]` — `prod(min_count)`: the product of the present values (1.0 for none unless `min_count` asks for more).
+- `column_sem(column: Column, ddof: Int) -> Result[Option[Float64], StdError]`, `column_skew(column: Column) -> Result[Option[Float64], StdError]`, `column_kurt(column: Column) -> Result[Option[Float64], StdError]` — `sem(ddof)`, `skew()`, `kurt()`:
+- `column_std_ddof(column: Column, ddof: Int) -> Result[Option[Float64], StdError]`, `column_var_ddof(column: Column, ddof: Int) -> Result[Option[Float64], StdError]` — `std(ddof)` and `var(ddof)`.
+- `column_dense_codes(column: Column) -> Result[Array[i64], StdError]` — One code per row, equal for equal values, numbered by first appearance;
+- `column_nunique(column: Column, dropna: Bool) -> Result[Int, StdError]` — `Series.nunique(dropna)`:
+- `frame_nunique(frame: Frame) -> Result[Frame, StdError]` — `DataFrame.nunique()`:
+- `column_mode(column: Column, dropna: Bool) -> Result[Column, StdError]` — `Series.mode(dropna)`:
+- `frame_mode(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — `DataFrame.mode()`: a frame with each named column's modes (all columns when `names` is empty); shorter columns are missing at the end.
+- `column_quantiles(column: Column, qs: List[Float64], interpolation: Text) -> Result[Column, StdError]` — `Series.quantile(q)` for several `q`:
+- `frame_quantile(frame: Frame, names: List[Text], qs: List[Float64], interpolation: Text) -> Result[Frame, StdError]` — `DataFrame.quantile(q)`:
+- `column_value_counts_with(column: Column, options: ValueCountsOptions) -> Result[Frame, StdError]` — `Series.value_counts(...)` with its options.
+- `column_min_scalar(column: Column) -> Result[Scalar, StdError]`, `column_max_scalar(column: Column) -> Result[Scalar, StdError]` — `Series.min()` / `max()` (skipna) as a scalar of the column's kind:
+- `column_sum_scalar(column: Column) -> Result[Scalar, StdError]` — `Series.sum()` (skipna) as a scalar:
+- `column_mean_scalar(column: Column) -> Result[Scalar, StdError]` — `Series.mean()` (skipna) as a scalar:
+- `column_median_scalar(column: Column) -> Result[Scalar, StdError]` — `Series.median()` of a timestamp, date, time or duration column (the midpoint of the two middle values, rounded to the unit), or of a number column as an `f64`;
+- `column_between_with(column: Column, low: Scalar, high: Scalar, inclusive: Text) -> Result[Column, StdError]` — `Series.between(left, right, inclusive)`:
+- `column_duplicated(column: Column, keep: Text) -> Result[Array[bool], StdError]` — `Series.duplicated(keep)`:
+- `column_drop_duplicates(column: Column, keep: Text) -> Result[Column, StdError]` — `Series.drop_duplicates(keep)`:
+- `column_shift(column: Column, periods: Int, fill: Option[Scalar]) -> Result[Column, StdError]` — `Series.shift(periods, fill_value)`:
+- `column_diff(column: Column, periods: Int) -> Result[Column, StdError]` — `Series.diff(periods)`:
+- `column_pct_change(column: Column, periods: Int) -> Result[Column, StdError]` — `Series.pct_change(periods)`:
+- `frame_shift(frame: Frame, names: List[Text], periods: Int) -> Result[Frame, StdError]` — `DataFrame.shift(periods)` of the named columns (all columns when `names` is empty);
+- `frame_shift_many(frame: Frame, name: Text, periods: List[Int]) -> Result[Frame, StdError]` — `Series.shift(periods=[...])` (pandas 2.1+):
+
+**`src/correlate.gu`** Correlation and covariance between columns and between the columns of a frame.
+
+- `column_corr_with(a: Column, b: Column, method: Text, min_periods: Int) -> Result[Option[Float64], StdError]`, `column_corr(a: Column, b: Column, method: Text) -> Result[Option[Float64], StdError]` — `Series.corr(other, method, min_periods)`.
+- `column_cov_with(a: Column, b: Column, ddof: Int, min_periods: Int) -> Result[Option[Float64], StdError]`, `column_cov(a: Column, b: Column, ddof: Int) -> Result[Option[Float64], StdError]` — `Series.cov(other, min_periods, ddof)`.
+- `column_autocorr(column: Column, lag: Int) -> Result[Option[Float64], StdError]` — `Series.autocorr(lag)`:
+- `frame_corr(frame: Frame, method: Text, min_periods: Int) -> Result[Frame, StdError]` — `DataFrame.corr(method, min_periods)`:
+- `frame_cov(frame: Frame, min_periods: Int, ddof: Int) -> Result[Frame, StdError]` — `DataFrame.cov(min_periods, ddof)`.
+- `frame_corrwith(frame: Frame, other: Frame, method: Text) -> Result[Frame, StdError]` — `DataFrame.corrwith(other, method)` (axis 0, `drop` false):
+
+**`src/describe.gu`** Describing a frame: `describe` with its options, whole-frame and row-wise reductions, `info`, memory usage, and counts of present values.
+
+- `frame_describe_with(frame: Frame, options: DescribeOptions) -> Result[Frame, StdError]` — `DataFrame.describe(percentiles, include, exclude)`.
+- `column_describe(column: Column) -> Result[Frame, StdError]` — `Series.describe()`: the statistics of one column, as a frame of `statistic` and one column named like it.
+- `frame_reduce_columns(frame: Frame, names: List[Text], func: Text, options: ReduceOptions) -> Result[Frame, StdError]`, `frame_reduce(frame: Frame, func: Text, options: ReduceOptions) -> Result[Frame, StdError]` — `df.sum()`, `mean`, `min`, `max`, `std`, `var`, `median`, `count`, `prod`, `sem`, `skew`, `kurt`, `nunique` over the named columns (the number and `bool` columns when `names` is empty):
+- `frame_count(frame: Frame) -> Result[Frame, StdError]` — `DataFrame.count()`: a frame of `column` and `count` (the number of present values of each column).
+- `frame_row_reduce(frame: Frame, names: List[Text], func: Text, options: ReduceOptions) -> Result[Column, StdError]` — `df.sum(axis=1)` and the others:
+- `column_memory_bytes(column: Column) -> Int` — The bytes the column holds:
+- `frame_memory_usage(frame: Frame) -> Result[Frame, StdError]` — `DataFrame.memory_usage()`:
+- `frame_size(frame: Frame) -> Int` — `DataFrame.size`: rows times columns.
+- `frame_is_empty(frame: Frame) -> Bool` — `DataFrame.empty`: no rows or no columns.
+- `frame_info_with(frame: Frame, counts: Bool) -> Text`, `frame_info(frame: Frame) -> Text` — `DataFrame.info()` as text, laid out as pandas':
+
+**`src/hash.gu`** Row hashes that equal pandas' `hash_array` and `hash_pandas_object` bit for bit.
+
+- `siphash24(data: Bytes) -> Int` — SipHash-2-4 of `data` under the 16-byte key `0123456789123456`.
+- `column_hash(column: Column) -> Result[Array[i64], StdError]` — `pd.util.hash_array` of the column as signed `i64` (see the file comment).
+- `frame_hash_rows(frame: Frame, names: List[Text]) -> Result[Array[i64], StdError]` — `pd.util.hash_pandas_object(df, index=False)`:
+
+### Running computations
+
+**`src/window.gu`** Running and rolling computations over a numeric column.
+
+- `column_cumsum(column: Column) -> Result[Column, StdError]` — The running total of a numeric column.
+- `column_rolling_sum(column: Column, window: Int) -> Result[Column, StdError]`, `column_rolling_mean(column: Column, window: Int) -> Result[Column, StdError]` — The sum of each run of `window` rows, ending at the row;
+- `column_cumsum_with(column: Column, skipna: Bool) -> Result[Column, StdError]` — `cumsum(skipna)`: like `column_cumsum`, and with `skipna` false every row from the first missing one on is missing.
+- `column_cumprod_with(column: Column, skipna: Bool) -> Result[Column, StdError]`, `column_cumprod(column: Column) -> Result[Column, StdError]` — `cumprod(skipna)`: the running product of an `i64` or `f64` column (`i64` stays `i64`; a product outside the 64-bit range raises `R_ARRAY_OVERFLOW`). A missing row stays missing and is skipped; with `skipna` false every row from the first missing one on is missing.
+- `column_cummax_with(column: Column, skipna: Bool) -> Result[Column, StdError]`, `column_cummin_with(column: Column, skipna: Bool) -> Result[Column, StdError]`, `column_cummax(column: Column) -> Result[Column, StdError]`, `column_cummin(column: Column) -> Result[Column, StdError]` — `cummax(skipna)` / `cummin(skipna)`:
+- `column_cumcount(column: Column, ascending: Bool) -> Column` — `cumcount(ascending)`:
+- `frame_cumsum(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`, `frame_cumprod(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`, `frame_cummax(frame: Frame, names: List[Text]) -> Result[Frame, StdError]`, `frame_cummin(frame: Frame, names: List[Text]) -> Result[Frame, StdError]` — The frame forms: the named columns (all numeric ones when `names` is empty) replaced by their running values.
+
+### Nested kinds
+
+**`src/nested.gu`** Accessors for the nested kinds: the `.list` accessor on `list` columns, the `.struct` accessor on `struct` columns, key and value access on `map` columns, and building nested columns from others.
+
+- `column_list_len(column: Column) -> Result[Column, StdError]` — `.list.len()`: the number of elements of each list (missing for a missing row), as `i64`.
+- `column_list_get(column: Column, index: Int) -> Result[Column, StdError]` — `.list[i]`: the element at position `index` of each list, counted from the end when negative. A present list with no such position is `E_FRAME_VALUE` (pyarrow's `IndexError`); a missing list gives a missing element.
+- `column_list_slice(column: Column, start: Int, stop: Option[Int], step: Int) -> Result[Column, StdError]` — `.list[start:stop:step]`:
+- `column_list_flatten(column: Column) -> Result[Column, StdError]` — `.list.flatten()`: the elements of every list one after another; a missing list gives none.
+- `column_struct_kinds(column: Column) -> Result[Map[Text, Text], StdError]` — `.struct.dtypes`: each field's name and kind.
+- `column_struct_names(column: Column) -> Result[List[Text], StdError]` — The field names of a struct, in order.
+- `column_struct_field(column: Column, name: Text) -> Result[Column, StdError]` — `.struct.field(name)`:
+- `column_struct_field_at(column: Column, index: Int) -> Result[Column, StdError]` — `.struct.field(index)`:
+- `column_struct_field_path(column: Column, path: List[Text]) -> Result[Column, StdError]` — `.struct.field([a, b, c])`:
+- `column_struct_explode(column: Column) -> Result[Frame, StdError]` — `.struct.explode()`: a frame with one column per field.
+- `frame_to_struct(frame: Frame, names: List[Text], name: Text) -> Result[Column, StdError]` — Combine columns into a `struct` column of the given name, one field each (no missing rows).
+- `column_from_lists(name: Text, rows: List[Option[Column]]) -> Result[Column, StdError]` — A `list` column from a column per row (a missing row is `None`), for every element kind.
+- `column_map_keys(column: Column) -> Result[Column, StdError]`, `column_map_values(column: Column) -> Result[Column, StdError]` — Key access on a `map` column.
+- `column_map_lookup(column: Column, key: Scalar) -> Result[Column, StdError]` — `.map` lookup: the value of `key` in each row's map (the first entry with that key), missing where the row is missing or has no such key.
+
+### Round 2: how missing values and options behave, and where Guion differs from pandas
+
+- Missing values (NA-12): `i64` is nullable, so `i64 / i64` is `f64` with a missing value where either side is missing, and `i64 + i64` stays `i64` with a missing value; a comparison that gives a `bool` column (`column_compare_columns_column`, `column_compare_column`, `frame_compare`) is missing where either side is missing (`missing == missing` is missing, not true), while the `Array[bool]` mask forms (`column_compare_columns`, `column_compare`) are false there. Reductions skip missing values unless `ReduceOptions.skipna` is false; `min_count` and `ddof` act as in pandas. Every `_with` reduction in `stats.gu` takes a `ReduceOptions`.
+- Division by zero is `E_FRAME_VALUE` (pandas gives `inf` or `NaN`); the `_or_missing` forms and `column_pct_change` give a missing value instead.
+- `str` methods work on `text` and on a `category` of text (K-12), as pandas applies `.str` to a categorical; the result of a method that returns text is a `text` column.
+- `column_argsort` follows pandas 3.1: the row positions in sorted order, the missing rows last. `column_rank` returns `f64` for every method (pandas gives `UInt64` for `min`, `max`, `first` and `dense` of nullable data; the values are equal). `frame_describe_with` does not add a 50% row to a percentile list that lacks it (pandas 3.1.1 does not either).
+- `column_interpolate` `spline` is the interpolating spline (`UnivariateSpline` with `s=0`); pandas 3.1.1 leaves SciPy's smoothing factor on for `spline`, so compare with `spline(order=k, s=0)`. Float arrays cannot hold NaN, so a spline value that is not defined outside the present points is left missing.
+- `frame_cov` and `column_cov`: as pandas, `ddof` of `frame_cov` is ignored (the divisor is `n - 1`) when any column has a missing value.
+- `column_strftime` implements Python's directives itself; `column_day_name` and `column_month_name_in` know the English locales only; the parts of a time-zone-aware timestamp are read in UTC until the zone lookup from an instant exists.
+- Hashes (`column_hash`, `frame_hash_rows`) equal `pd.util.hash_array` and `hash_pandas_object(index=False)` bit for bit for the kinds pandas hashes (integers, floats, `bool`, text, category, timestamp, duration); the others hash their stored integers.
+
 ## Files
 
 - `frame_read_csv(path)` reads a file with a header row. Each column's kind is the first of `i64`, `f64`, `bool` (`true`/`false`) and `text` that holds every non-empty value; integers beyond the `i64` range make the column `f64`, and an unquoted empty field is missing (a column with no values at all is `text`; a quoted `""` is missing in a numeric or bool column and is the empty text in a `text` column). Blank lines are skipped, except that in a one-column file a blank line is a missing value; a leading UTF-8 byte-order mark is not part of the first column name. `frame_read_csv_with(path, {"name": "kind"})` fixes kinds; a value that does not fit is `E_FRAME_PARSE`.
@@ -96,7 +508,7 @@ Every operation that names a column or can meet bad input returns `Result[..., S
 
 `frame_read_csv` streams the file, so there is no file-size limit for CSV (a single record is still bounded by `max_file_bytes`). Memory is limited by `allocation_limit_bytes` (256 MiB by default); raise it under `[runtime]` in `guion.toml` for very large files.
 
-Not yet provided: time zones other than a fixed offset in the text; regular-expression, `split`, `replace` and `len` string methods; rolling functions other than `sum` and `mean`, and `min_periods`, `center` and time-based windows; `cumprod`, `cummax` and `cummin`; `shift`, `diff`, `rank` and forward or backward fill; element-wise `abs`, `round`, `sqrt` and `clip` (use `column_map_f64`); joins on key columns with different names, `merge_asof` and `resample`; `groupby` with `transform` or `apply`; a pivot that aggregates repeated cells (`pivot_table`); `describe` of text, bool and timestamp columns; and Arrow files.
+Not yet provided: time zones other than a fixed offset in the text (and the time-zone lookup from an instant; `column_hour` and the other parts read UTC); rolling functions other than `sum` and `mean`, and `min_periods`, `center` and time-based windows; joins on key columns with different names, `merge_asof` and `resample`; `groupby` with `transform` or `apply`; a pivot that aggregates repeated cells (`pivot_table`); and Arrow files. The column kinds, text methods, date and time parts and formatting, parsing, missing-data fills and interpolation, ordering, statistics, hashing, frame arithmetic and nested accessors that this paragraph used to list are in the next section.
 
 ## Speed
 

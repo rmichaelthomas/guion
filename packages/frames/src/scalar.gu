@@ -30,6 +30,9 @@ import "frame.gu"
 import "kinds_category.gu"
 import "kinds_decimal.gu"
 
+# One value of any kind: `kind` names it, the field for that kind holds it (`int` for `i64`, `date`, `time`,
+# `duration`, `timestamp` microseconds and the like, `float`, `flag`, `text`, `bytes`, `json`), `missing` is true for
+# a missing value.
 pub record Scalar:
     kind: Text
     int: Int

@@ -25,6 +25,11 @@ import "src/interpolate.gu"
 import "src/rank.gu"
 import "src/nested.gu"
 import "src/window.gu"
+import "src/frame_arith.gu"
+import "src/stats.gu"
+import "src/correlate.gu"
+import "src/describe.gu"
+import "src/hash.gu"
 import "std:regex"
 import "std:text"
 import "std:time"
@@ -5598,3 +5603,1481 @@ fn test_window_pandas_frame_cum() -> Unit:
 fn test_window_pandas_frame_cummax() -> Unit:
     assert(cells(gcol(unwrap(frame_cummax(unwrap(frame_new([column_i64("a", [3, 1, 5]), column_text("t", ["x", "y", "z"])])), ["a", "t"])), "t")) == ["x", "y", "z"])
 # <<< window
+
+# >>> frame_arith
+fn farith_row() -> Map[Text, Scalar]:
+    var row: Map[Text, Scalar] = {}
+    set row = map_set(row, "a", scalar_f64(1.0))
+    set row = map_set(row, "b", scalar_f64(2.0))
+    set row = map_set(row, "zz", scalar_f64(5.0))
+    return row
+
+fn farith_round() -> Map[Text, Int]:
+    var places: Map[Text, Int] = {}
+    set places = map_set(places, "a", 1)
+    return places
+
+fn frame_error_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn frame_is(frame: Frame, specs: List[List[Text]]) -> Bool:
+    if frame_width(frame) != len(specs):
+        return false
+    for spec in specs:
+        match frame_column(frame, spec[0]):
+            Ok(column):
+                let expected = list_slice(spec, 2, len(spec))
+                if spec[1] == "n":
+                    if not close_cells(column, expected):
+                        return false
+                else:
+                    if cells(column) != expected:
+                        return false
+            Err(problem):
+                return false
+    return true
+
+fn test_farith_pandas_different_index_add() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "+", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "NA", "NA", "NA", "5.5", "NA"], ["y", "n", "NA", "NA", "NA", "NA", "NA"], ["z", "n", "NA", "NA", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_different_index_sub() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "-", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "NA", "NA", "NA", "2.5", "NA"], ["y", "n", "NA", "NA", "NA", "NA", "NA"], ["z", "n", "NA", "NA", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_different_index_mul() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "*", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "NA", "NA", "NA", "6.0", "NA"], ["y", "n", "NA", "NA", "NA", "NA", "NA"], ["z", "n", "NA", "NA", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_different_index_truediv() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "/", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "NA", "NA", "NA", "2.6666666666666665", "NA"], ["y", "n", "NA", "NA", "NA", "NA", "NA"], ["z", "n", "NA", "NA", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_fill_add() -> Unit:
+    assert(frame_is(unwrap(frame_binary_fill(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "+", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])), scalar_f64(100.0))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "101.0", "102.0", "100.5", "5.5", "102.5"], ["y", "n", "110.0", "120.0", "130.0", "140.0", "NA"], ["z", "n", "NA", "NA", "107.0", "108.0", "109.0"]]))
+
+fn test_farith_pandas_fill_mul() -> Unit:
+    assert(frame_is(unwrap(frame_binary_fill(unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(0), Some(1), Some(2), Some(3)]), column_f64_opt("x", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64_opt("y", [Some(10), Some(20), Some(30), Some(40)])])), ["k"])), "*", unwrap(frame_with_index(unwrap(frame_new([column_i64_opt("k", [Some(2), Some(3), Some(4)]), column_f64_opt("x", [Some(0.5), Some(1.5), Some(2.5)]), column_i64_opt("z", [Some(7), Some(8), Some(9)])])), ["k"])), scalar_f64(2.0))), [["k", "n", "0", "1", "2", "3", "4"], ["x", "n", "2.0", "4.0", "1.0", "6.0", "5.0"], ["y", "n", "20.0", "40.0", "60.0", "80.0", "NA"], ["z", "n", "NA", "NA", "14.0", "16.0", "18.0"]]))
+
+fn test_farith_pandas_same_add() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "+", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "11", "22", "33"], ["b", "n", "4.5", "5.25", "8.0"]]))
+
+fn test_farith_pandas_same_sub() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "-", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "-9", "-18", "-27"], ["b", "n", "3.5", "4.75", "4.0"]]))
+
+fn test_farith_pandas_same_mul() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "*", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "10", "40", "90"], ["b", "n", "2.0", "1.25", "12.0"]]))
+
+fn test_farith_pandas_same_truediv() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "/", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "0.1", "0.1", "0.1"], ["b", "n", "8.0", "20.0", "3.0"]]))
+
+fn test_farith_pandas_same_floordiv() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "//", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "0", "0", "0"], ["b", "n", "8.0", "20.0", "3.0"]]))
+
+fn test_farith_pandas_same_mod() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "%", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "1", "2", "3"], ["b", "n", "0.0", "0.0", "0.0"]]))
+
+fn test_farith_pandas_same_pow() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "**", unwrap(frame_new([column_i64_opt("a", [Some(10), Some(20), Some(30)]), column_f64_opt("b", [Some(0.5), Some(0.25), Some(2.0)])])))), [["a", "n", "1", "1048576", "205891132094649"], ["b", "n", "2.0", "1.4953487812212205", "36.0"]]))
+
+fn test_farith_pandas_positional_longer() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4)]), column_f64_opt("c", [Some(1.0), Some(2.0), Some(3.0), Some(4.0)])])), "+", unwrap(frame_new([column_i64_opt("a", [Some(5), Some(6)]), column_f64_opt("b", [Some(7.0), Some(8.0)])])))), [["a", "n", "6.0", "8.0", "NA", "NA"], ["b", "n", "NA", "NA", "NA", "NA"], ["c", "n", "NA", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_text_index() -> Unit:
+    assert(frame_is(unwrap(frame_binary(unwrap(frame_with_index(unwrap(frame_new([column_text("id", ["b", "a", "c"]), column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0)])])), ["id"])), "+", unwrap(frame_with_index(unwrap(frame_new([column_text("id", ["c", "d", "a"]), column_f64_opt("v", [Some(10.0), Some(20.0), Some(30.0)])])), ["id"])))), [["id", "t", "a", "b", "c", "d"], ["v", "n", "32.0", "NA", "13.0", "NA"]]))
+
+fn test_farith_pandas_scalar_mul_2() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "*", scalar_i64(2), [])), [["a", "n", "2", "4", "6"], ["b", "n", "8.0", "10.0", "12.0"]]))
+
+fn test_farith_pandas_scalar_sub_1_5() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "-", scalar_f64(1.5), [])), [["a", "n", "-0.5", "0.5", "1.5"], ["b", "n", "2.5", "3.5", "4.5"]]))
+
+fn test_farith_pandas_scalar_pow_2() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "**", scalar_i64(2), [])), [["a", "n", "1", "4", "9"], ["b", "n", "16.0", "25.0", "36.0"]]))
+
+fn test_farith_pandas_scalar_floordiv_2() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "//", scalar_i64(2), [])), [["a", "n", "0", "1", "1"], ["b", "n", "2.0", "2.0", "3.0"]]))
+
+fn test_farith_pandas_scalar_add_10() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "+", scalar_i64(10), [])), [["a", "n", "11", "12", "13"], ["b", "n", "14.0", "15.0", "16.0"]]))
+
+fn test_farith_pandas_scalar_named() -> Unit:
+    assert(frame_is(unwrap(frame_binary_scalar(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "*", scalar_i64(3), ["a"])), [["a", "n", "3", "6", "9"], ["b", "n", "4.0", "5.0", "6.0"]]))
+
+fn test_farith_pandas_row_sub() -> Unit:
+    assert(frame_is(unwrap(frame_binary_row(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "-", farith_row())), [["a", "n", "0.0", "1.0", "2.0"], ["b", "n", "2.0", "3.0", "4.0"], ["zz", "n", "NA", "NA", "NA"]]))
+
+fn test_farith_pandas_column_sub() -> Unit:
+    assert(frame_is(unwrap(frame_binary_column(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "-", column_f64_opt("s", [Some(1.0), Some(2.0), Some(3.0)]))), [["a", "n", "0.0", "0.0", "0.0"], ["b", "n", "3.0", "3.0", "3.0"]]))
+
+fn test_farith_pandas_column_mul() -> Unit:
+    assert(frame_is(unwrap(frame_binary_column(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "*", column_f64_opt("s", [Some(1.0), Some(2.0), Some(3.0)]))), [["a", "n", "1.0", "4.0", "9.0"], ["b", "n", "4.0", "10.0", "18.0"]]))
+
+fn test_farith_pandas_compare_gt() -> Unit:
+    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), ">", scalar_f64(2.0))), [["a", "t", "false", "false", "true"], ["b", "t", "true", "true", "true"]]))
+
+fn test_farith_pandas_compare_le() -> Unit:
+    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "<=", scalar_f64(2.0))), [["a", "t", "true", "true", "false"], ["b", "t", "false", "false", "false"]]))
+
+fn test_farith_pandas_compare_eq() -> Unit:
+    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "==", scalar_f64(2.0))), [["a", "t", "false", "true", "false"], ["b", "t", "false", "false", "false"]]))
+
+fn test_farith_pandas_compare_ne() -> Unit:
+    assert(frame_is(unwrap(frame_compare(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), "!=", scalar_f64(2.0))), [["a", "t", "true", "false", "true"], ["b", "t", "true", "true", "true"]]))
+
+fn test_farith_pandas_abs() -> Unit:
+    assert(frame_is(unwrap(frame_abs(unwrap(frame_new([column_f64_opt("a", [Some(-1.5), Some(2.25), Some(-3.75)]), column_i64_opt("b", [Some(-1), Some(2), Some(-3)])])), [])), [["a", "n", "1.5", "2.25", "3.75"], ["b", "n", "1", "2", "3"]]))
+
+fn test_farith_pandas_round_dict() -> Unit:
+    assert(frame_is(unwrap(frame_round(unwrap(frame_new([column_f64_opt("a", [Some(-1.5), Some(2.25), Some(-3.75)]), column_i64_opt("b", [Some(-1), Some(2), Some(-3)])])), farith_round())), [["a", "n", "-1.5", "2.2", "-3.8"], ["b", "n", "-1", "2", "-3"]]))
+
+fn test_farith_pandas_round_all() -> Unit:
+    assert(frame_is(unwrap(frame_round_all(unwrap(frame_new([column_f64_opt("a", [Some(-1.5), Some(2.25), Some(-3.75)]), column_i64_opt("b", [Some(-1), Some(2), Some(-3)])])), 1)), [["a", "n", "-1.5", "2.2", "-3.8"], ["b", "n", "-1", "2", "-3"]]))
+
+fn test_farith_pandas_clip() -> Unit:
+    assert(frame_is(unwrap(frame_clip(unwrap(frame_new([column_f64_opt("a", [Some(-1.5), Some(2.25), Some(-3.75)]), column_i64_opt("b", [Some(-1), Some(2), Some(-3)])])), Some(-2.0), Some(2.0), [])), [["a", "n", "-1.5", "2.0", "-2.0"], ["b", "n", "-1", "2", "-2"]]))
+
+fn test_farith_pandas_dot_labels() -> Unit:
+    assert(frame_is(unwrap(frame_dot(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), unwrap(frame_with_index(unwrap(frame_new([column_text("i", ["b", "a"]), column_f64_opt("p", [Some(0.5), Some(1.0)]), column_f64_opt("q", [Some(2.0), Some(0.0)])])), ["i"])))), [["p", "n", "3.0", "4.5", "6.0"], ["q", "n", "8.0", "10.0", "12.0"]]))
+
+fn test_farith_pandas_dot_positional() -> Unit:
+    assert(frame_is(unwrap(frame_dot(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), unwrap(frame_new([column_f64_opt("p", [Some(1.0), Some(0.5)]), column_f64_opt("q", [Some(0.0), Some(2.0)])])))), [["p", "n", "3.0", "4.5", "6.0"], ["q", "n", "8.0", "10.0", "12.0"]]))
+
+fn test_farith_pandas_series_dot() -> Unit:
+    assert(unwrap(column_dot(column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)]))) == 32.0)
+
+fn test_farith_pandas_dot_errors() -> Unit:
+    assert(frame_error_code(frame_dot(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0)]), column_f64_opt("b", [Some(4.0), Some(5.0), Some(6.0)])])), unwrap(frame_new([column_f64_opt("p", [Some(1.0)])])))) == "E_FRAME_SHAPE")
+# <<< frame_arith
+
+# >>> stats
+fn is_none(value: Option[Float64]) -> Bool:
+    match value:
+        Some(found):
+            return false
+        None:
+            return true
+
+fn stat_code(result: Result[Option[Float64], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn scalar_code(result: Result[Scalar, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn dup_code(result: Result[Array[bool], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn near_opt(value: Option[Float64], expected: Option[Float64]) -> Bool:
+    match value:
+        Some(found):
+            match expected:
+                Some(want):
+                    var scale = 1.0
+                    if want > 1.0 or want < -1.0:
+                        set scale = want
+                        if scale < 0.0:
+                            set scale = -scale
+                    var gap = found - want
+                    if gap < 0.0:
+                        set gap = -gap
+                    return gap <= 1.0e-9 * scale
+                None:
+                    return false
+        None:
+            match expected:
+                Some(want):
+                    return false
+                None:
+                    return true
+
+fn scalar_cell(scalar: Scalar) -> Text:
+    return scalar_text_of(scalar)
+
+fn near_scalar(scalar: Scalar, expected: Float64) -> Bool:
+    return near_opt(Some(scalar.float), Some(expected))
+
+fn column_from_scalar(scalar: Scalar) -> Column:
+    return unwrap(column_full("v", scalar, 1))
+
+fn bools_text(values: Array[bool]) -> List[Text]:
+    var out: List[Text] = []
+    for value in array_to_list(values):
+        if value:
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+    return out
+
+fn durations_micros(column: Column) -> List[Option[Int]]:
+    var out: List[Option[Int]] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_get_duration(column, row))
+        set row = row + 1
+    return out
+
+fn vc_is(frame: Frame, values: List[Text], counts: List[Text], count_name: Text) -> Bool:
+    if frame_names(frame) != ["value", count_name]:
+        return false
+    return cells(gcol(frame, "value")) == values and close_cells(gcol(frame, count_name), counts)
+
+
+fn test_stats_pandas_stat_sum_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(23.5)))
+
+fn test_stats_pandas_stat_sum_skip_d1_m3() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 3), 1))), Some(23.5)))
+
+fn test_stats_pandas_stat_sum_skip_d1_m20() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 20), 1))), None))
+
+fn test_stats_pandas_stat_sum_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_sum_keep_d1_m3() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 3), 1))), None))
+
+fn test_stats_pandas_stat_sum_keep_d1_m20() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sum", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 20), 1))), None))
+
+fn test_stats_pandas_stat_prod_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(-760.0)))
+
+fn test_stats_pandas_stat_prod_skip_d1_m3() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 3), 1))), Some(-760.0)))
+
+fn test_stats_pandas_stat_prod_skip_d1_m20() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 20), 1))), None))
+
+fn test_stats_pandas_stat_prod_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_prod_keep_d1_m3() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 3), 1))), None))
+
+fn test_stats_pandas_stat_prod_keep_d1_m20() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "prod", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 20), 1))), None))
+
+fn test_stats_pandas_stat_mean_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "mean", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(3.357142857142857)))
+
+fn test_stats_pandas_stat_mean_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "mean", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_median_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "median", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(4.0)))
+
+fn test_stats_pandas_stat_median_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "median", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_min_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "min", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(-1.0)))
+
+fn test_stats_pandas_stat_min_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "min", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_max_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "max", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(9.5)))
+
+fn test_stats_pandas_stat_max_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "max", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_std_skip_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 0))), Some(3.0904725218262765)))
+
+fn test_stats_pandas_stat_std_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(3.338091841585121)))
+
+fn test_stats_pandas_stat_std_skip_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 2))), Some(3.6566964013202643)))
+
+fn test_stats_pandas_stat_std_keep_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 0))), None))
+
+fn test_stats_pandas_stat_std_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_std_keep_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "std", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 2))), None))
+
+fn test_stats_pandas_stat_var_skip_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 0))), Some(9.551020408163266)))
+
+fn test_stats_pandas_stat_var_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(11.142857142857144)))
+
+fn test_stats_pandas_stat_var_skip_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 2))), Some(13.371428571428572)))
+
+fn test_stats_pandas_stat_var_keep_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 0))), None))
+
+fn test_stats_pandas_stat_var_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_var_keep_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "var", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 2))), None))
+
+fn test_stats_pandas_stat_sem_skip_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 0))), Some(1.168088818061566)))
+
+fn test_stats_pandas_stat_sem_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(1.261680123761121)))
+
+fn test_stats_pandas_stat_sem_skip_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 2))), Some(1.3821013282797514)))
+
+fn test_stats_pandas_stat_sem_keep_d0_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 0))), None))
+
+fn test_stats_pandas_stat_sem_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_sem_keep_d2_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "sem", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 2))), None))
+
+fn test_stats_pandas_stat_skew_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "skew", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(0.7899300257439408)))
+
+fn test_stats_pandas_stat_skew_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "skew", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_stat_kurt_skip_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "kurt", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), true), 0), 1))), Some(1.5607905982905972)))
+
+fn test_stats_pandas_stat_kurt_keep_d1_m0() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "kurt", reduce_with_ddof(reduce_with_min_count(reduce_with_skipna(reduce_options(), false), 0), 1))), None))
+
+fn test_stats_pandas_named_wrappers() -> Unit:
+    assert(near_opt(unwrap(column_sum_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), reduce_options())), Some(23.5)) and near_opt(unwrap(column_prod(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), 0)), Some(-760.0)) and near_opt(unwrap(column_sem(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), 1)), Some(1.261680123761121)) and near_opt(unwrap(column_skew(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]))), Some(0.7899300257439408)) and near_opt(unwrap(column_kurt(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]))), Some(1.5607905982905972)) and near_opt(unwrap(column_std_ddof(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), 0)), Some(3.0904725218262765)) and near_opt(unwrap(column_var_ddof(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), 0)), Some(9.551020408163266)))
+
+fn test_stats_pandas_stat_empty() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_f64_opt("v", [None, None]), "sum", reduce_options())), Some(0.0)) and is_none(unwrap(column_stat_with(column_f64_opt("v", [None]), "mean", reduce_options()))) and is_none(unwrap(column_stat_with(column_f64_opt("v", [Some(1.0)]), "std", reduce_options()))))
+
+fn test_stats_pandas_stat_kind_error() -> Unit:
+    assert(stat_code(column_stat_with(column_text("t", ["a"]), "sum", reduce_options())) == "E_FRAME_KIND" and stat_code(column_stat_with(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), "median2", reduce_options())) == "E_FRAME_VALUE")
+
+fn test_stats_pandas_stat_bool_sum() -> Unit:
+    assert(near_opt(unwrap(column_stat_with(column_bool("b", [true, false, true]), "sum", reduce_options())), Some(2.0)))
+
+fn test_stats_pandas_quantile_linear() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "linear")), ["-1.0", "-0.09999999999999987", "1.5", "4.0", "6.200000000000002", "9.5"]))
+
+fn test_stats_pandas_quantile_int_linear() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "linear")), ["1.0", "1.0", "1.5", "5.0", "7.0", "7.0"]))
+
+fn test_stats_pandas_quantile_lower() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "lower")), ["-1.0", "-1.0", "0.5", "4.0", "4.0", "9.5"]))
+
+fn test_stats_pandas_quantile_int_lower() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "lower")), ["1.0", "1.0", "1.0", "3.0", "7.0", "7.0"]))
+
+fn test_stats_pandas_quantile_higher() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "higher")), ["-1.0", "0.5", "2.5", "4.0", "9.5", "9.5"]))
+
+fn test_stats_pandas_quantile_int_higher() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "higher")), ["1.0", "1.0", "3.0", "7.0", "7.0", "7.0"]))
+
+fn test_stats_pandas_quantile_midpoint() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "midpoint")), ["-1.0", "-0.25", "1.5", "4.0", "6.75", "9.5"]))
+
+fn test_stats_pandas_quantile_int_midpoint() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "midpoint")), ["1.0", "1.0", "2.0", "5.0", "7.0", "7.0"]))
+
+fn test_stats_pandas_quantile_nearest() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "nearest")), ["-1.0", "0.5", "2.5", "4.0", "4.0", "9.5"]))
+
+fn test_stats_pandas_quantile_int_nearest() -> Unit:
+    assert(close_cells(unwrap(column_quantiles(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), [0.0, 0.1, 0.25, 0.5, 0.9, 1.0], "nearest")), ["1.0", "1.0", "1.0", "3.0", "7.0", "7.0"]))
+
+fn test_stats_pandas_quantile_ts_linear() -> Unit:
+    assert(cells(unwrap(column_quantiles(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:00:00Z"), None, Some("2024-01-02T06:00:00Z"), Some("2024-02-01T00:00:00Z")]), "timestamp")), [0.0, 0.3, 0.5, 1.0], "linear"))) == ["2024-01-01 00:00:00", "2024-01-02 03:00:00", "2024-01-02 21:00:00", "2024-02-01 00:00:00"])
+
+fn test_stats_pandas_quantile_ts_nearest() -> Unit:
+    assert(cells(unwrap(column_quantiles(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:00:00Z"), None, Some("2024-01-02T06:00:00Z"), Some("2024-02-01T00:00:00Z")]), "timestamp")), [0.0, 0.3, 0.5, 1.0], "nearest"))) == ["2024-01-01 00:00:00", "2024-01-02 06:00:00", "2024-01-03 12:00:00", "2024-02-01 00:00:00"])
+
+fn test_stats_pandas_quantile_ts_lower() -> Unit:
+    assert(cells(unwrap(column_quantiles(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:00:00Z"), None, Some("2024-01-02T06:00:00Z"), Some("2024-02-01T00:00:00Z")]), "timestamp")), [0.0, 0.3, 0.5, 1.0], "lower"))) == ["2024-01-01 00:00:00", "2024-01-01 00:00:00", "2024-01-02 06:00:00", "2024-02-01 00:00:00"])
+
+fn test_stats_pandas_quantile_duration() -> Unit:
+    assert(column_kind(unwrap(column_quantiles(column_duration_opt("v", [Some(1000000), Some(2000000), Some(7000000), None, Some(20000000)]), [0.25, 0.5], "linear"))) == "duration" and unwrap(column_get_duration(unwrap(column_quantiles(column_duration_opt("v", [Some(1000000), Some(2000000), Some(7000000), None, Some(20000000)]), [0.25, 0.5], "linear")), 1)) == 4500000)
+
+fn test_stats_pandas_quantile_errors() -> Unit:
+    assert(column_error_code(column_quantiles(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), [1.5], "linear")) == "E_FRAME_VALUE" and column_error_code(column_quantiles(column_text("t", ["a"]), [0.5], "linear")) == "E_FRAME_KIND")
+
+fn test_stats_pandas_frame_quantile() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_quantile(unwrap(frame_new([column_f64("a", [1.0, 2.0, 3.0, 4.0]), column_f64_opt("b", [Some(10.0), None, Some(30.0), Some(50.0)]), column_text("t", ["w", "x", "y", "z"])])), [], [0.25, 0.5, 0.9], "linear")), "a"), ["1.75", "2.5", "3.7"]) and close_cells(gcol(unwrap(frame_quantile(unwrap(frame_new([column_f64("a", [1.0, 2.0, 3.0, 4.0]), column_f64_opt("b", [Some(10.0), None, Some(30.0), Some(50.0)]), column_text("t", ["w", "x", "y", "z"])])), [], [0.25, 0.5, 0.9], "linear")), "b"), ["20.0", "30.0", "46.0"]))
+
+fn test_stats_pandas_mode_ints() -> Unit:
+    assert(cells(unwrap(column_mode(column_i64_opt("v", [Some(1), Some(2), Some(2), Some(3), Some(3), None]), true))) == ["2", "3"])
+
+fn test_stats_pandas_mode_ints_na() -> Unit:
+    assert(cells(unwrap(column_mode(column_i64_opt("v", [Some(1), Some(2), Some(2), Some(3), Some(3), None]), false))) == ["2", "3"])
+
+fn test_stats_pandas_mode_na_wins() -> Unit:
+    assert(cells(unwrap(column_mode(column_i64_opt("v", [Some(1), None, None, Some(2)]), false))) == ["NA"])
+
+fn test_stats_pandas_mode_na_tie() -> Unit:
+    assert(cells(unwrap(column_mode(column_i64_opt("v", [Some(1), Some(1), None, None, Some(2)]), false))) == ["1", "NA"])
+
+fn test_stats_pandas_mode_text() -> Unit:
+    assert(cells(unwrap(column_mode(column_text("v", ["b", "a", "b", "a", "c"]), true))) == ["a", "b"])
+
+fn test_stats_pandas_mode_floats() -> Unit:
+    assert(cells(unwrap(column_mode(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)]), true))) == ["4.0"])
+
+fn test_stats_pandas_mode_all_missing() -> Unit:
+    assert(column_len(unwrap(column_mode(column_f64_opt("v", [None, None]), true))) == 0)
+
+fn test_stats_pandas_mode_date() -> Unit:
+    assert(cells(unwrap(column_mode(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true))) == ["2023-01-05", "2024-03-01"])
+
+fn test_stats_pandas_mode_duration() -> Unit:
+    assert(cells(unwrap(column_mode(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true))) == ["0 days 00:00:00.000100", "0 days 00:00:05"])
+
+fn test_stats_pandas_mode_bool() -> Unit:
+    assert(cells(unwrap(column_mode(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true))) == ["false", "true"])
+
+fn test_stats_pandas_mode_category() -> Unit:
+    assert(cells(unwrap(column_mode(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true))) == ["lo", "mid", "hi"])
+
+fn test_stats_pandas_mode_i8() -> Unit:
+    assert(cells(unwrap(column_mode(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true))) == ["1", "3"])
+
+fn test_stats_pandas_frame_mode() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_mode(unwrap(frame_new([column_i64("a", [1, 1, 2, 2, 3]), column_i64("b", [5, 5, 5, 6, 6])])), [])), "a"), ["1", "2"]) and close_cells(gcol(unwrap(frame_mode(unwrap(frame_new([column_i64("a", [1, 1, 2, 2, 3]), column_i64("b", [5, 5, 5, 6, 6])])), [])), "b"), ["5.0", "NA"]))
+
+fn test_stats_pandas_nunique_f64_drop() -> Unit:
+    assert(unwrap(column_nunique(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), true)) == 4)
+
+fn test_stats_pandas_nunique_f64_keep() -> Unit:
+    assert(unwrap(column_nunique(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), false)) == 5)
+
+fn test_stats_pandas_nunique_i64_drop() -> Unit:
+    assert(unwrap(column_nunique(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), true)) == 4)
+
+fn test_stats_pandas_nunique_i64_keep() -> Unit:
+    assert(unwrap(column_nunique(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), false)) == 5)
+
+fn test_stats_pandas_nunique_text_drop() -> Unit:
+    assert(unwrap(column_nunique(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), true)) == 4)
+
+fn test_stats_pandas_nunique_text_keep() -> Unit:
+    assert(unwrap(column_nunique(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), false)) == 5)
+
+fn test_stats_pandas_nunique_bool_drop() -> Unit:
+    assert(unwrap(column_nunique(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), true)) == 2)
+
+fn test_stats_pandas_nunique_bool_keep() -> Unit:
+    assert(unwrap(column_nunique(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), false)) == 3)
+
+fn test_stats_pandas_nunique_date_drop() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), true)) == 4)
+
+fn test_stats_pandas_nunique_date_keep() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), false)) == 5)
+
+fn test_stats_pandas_nunique_timestamp_drop() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), true)) == 4)
+
+fn test_stats_pandas_nunique_timestamp_keep() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), false)) == 5)
+
+fn test_stats_pandas_nunique_duration_drop() -> Unit:
+    assert(unwrap(column_nunique(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), true)) == 4)
+
+fn test_stats_pandas_nunique_duration_keep() -> Unit:
+    assert(unwrap(column_nunique(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), false)) == 5)
+
+fn test_stats_pandas_nunique_decimal_drop() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), true)) == 4)
+
+fn test_stats_pandas_nunique_decimal_keep() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), false)) == 5)
+
+fn test_stats_pandas_nunique_category_drop() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), true)) == 3)
+
+fn test_stats_pandas_nunique_category_keep() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), false)) == 4)
+
+fn test_stats_pandas_nunique_i8_drop() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), true)) == 4)
+
+fn test_stats_pandas_nunique_i8_keep() -> Unit:
+    assert(unwrap(column_nunique(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), false)) == 5)
+
+fn test_stats_pandas_frame_nunique() -> Unit:
+    assert(cells(gcol(unwrap(frame_nunique(unwrap(frame_new([column_i64("a", [1, 1, 2]), column_text("t", ["x", "y", "z"])])))), "nunique")) == ["2", "3"])
+
+fn test_stats_pandas_vc_default() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_options())), ["1.0", "3.0", "2.0"], ["3", "3", "2"], "count"))
+
+fn test_stats_pandas_vc_dropna_false() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_with_dropna(value_counts_options(), false))), ["1.0", "3.0", "NA", "2.0"], ["3", "3", "3", "2"], "count"))
+
+fn test_stats_pandas_vc_normalize() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_with_normalize(value_counts_options(), true))), ["1.0", "3.0", "2.0"], ["0.375", "0.375", "0.25"], "proportion"))
+
+fn test_stats_pandas_vc_normalize_na() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_with_dropna(value_counts_with_normalize(value_counts_options(), true), false))), ["1.0", "3.0", "NA", "2.0"], ["0.2727272727272727", "0.2727272727272727", "0.2727272727272727", "0.18181818181818182"], "proportion"))
+
+fn test_stats_pandas_vc_unsorted() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_with_sort(value_counts_options(), false))), ["1.0", "2.0", "3.0"], ["3", "2", "3"], "count"))
+
+fn test_stats_pandas_vc_ascending() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), None, None, None, Some(1.0), Some(1.0), Some(3.0), Some(3.0)]), value_counts_with_ascending(value_counts_options(), true))), ["2.0", "1.0", "3.0"], ["2", "3", "3"], "count"))
+
+fn test_stats_pandas_vc_text_True() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_text_opt("v", [Some("b"), Some("a"), Some("b"), None, Some("c"), Some("a"), Some("b")]), value_counts_with_dropna(value_counts_options(), true))), ["b", "a", "c"], ["3", "2", "1"], "count"))
+
+fn test_stats_pandas_vc_text_False() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_text_opt("v", [Some("b"), Some("a"), Some("b"), None, Some("c"), Some("a"), Some("b")]), value_counts_with_dropna(value_counts_options(), false))), ["b", "a", "NA", "c"], ["3", "2", "1", "1"], "count"))
+
+fn test_stats_pandas_vc_bins_2() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_bins(value_counts_options(), 2))), ["(0.99, 5.5]", "(5.5, 10.0]"], ["6", "3"], "count"))
+
+fn test_stats_pandas_vc_bins_2_unsorted() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_sort(value_counts_with_bins(value_counts_options(), 2), false))), ["(0.99, 5.5]", "(5.5, 10.0]"], ["6", "3"], "count"))
+
+fn test_stats_pandas_vc_bins_3() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_bins(value_counts_options(), 3))), ["(0.99, 4.0]", "(7.0, 10.0]", "(4.0, 7.0]"], ["5", "3", "1"], "count"))
+
+fn test_stats_pandas_vc_bins_3_unsorted() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_sort(value_counts_with_bins(value_counts_options(), 3), false))), ["(0.99, 4.0]", "(4.0, 7.0]", "(7.0, 10.0]"], ["5", "1", "3"], "count"))
+
+fn test_stats_pandas_vc_bins_4() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_bins(value_counts_options(), 4))), ["(0.99, 3.25]", "(7.75, 10.0]", "(3.25, 5.5]", "(5.5, 7.75]"], ["4", "3", "2", "0"], "count"))
+
+fn test_stats_pandas_vc_bins_4_unsorted() -> Unit:
+    assert(vc_is(unwrap(column_value_counts_with(column_f64("v", [1.0, 2.0, 2.5, 3.0, 8.0, 9.5, 10.0, 4.0, 4.5]), value_counts_with_sort(value_counts_with_bins(value_counts_options(), 4), false))), ["(0.99, 3.25]", "(3.25, 5.5]", "(5.5, 7.75]", "(7.75, 10.0]"], ["4", "2", "0", "3"], "count"))
+
+fn test_stats_pandas_min_scalar_f64() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)])))) == "-2.0")
+
+fn test_stats_pandas_max_scalar_f64() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)])))) == "9.0")
+
+fn test_stats_pandas_min_scalar_i64() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)])))) == "-2")
+
+fn test_stats_pandas_max_scalar_i64() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)])))) == "9")
+
+fn test_stats_pandas_min_scalar_text() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")])))) == "Zed")
+
+fn test_stats_pandas_max_scalar_text() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")])))) == "pear")
+
+fn test_stats_pandas_min_scalar_bool() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)])))) == "false")
+
+fn test_stats_pandas_max_scalar_bool() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)])))) == "true")
+
+fn test_stats_pandas_min_scalar_date() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date"))))) == "1999-12-31")
+
+fn test_stats_pandas_max_scalar_date() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date"))))) == "2030-07-04")
+
+fn test_stats_pandas_min_scalar_timestamp() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp"))))) == "1999-12-31 10:20:30")
+
+fn test_stats_pandas_max_scalar_timestamp() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp"))))) == "2030-07-04 10:20:30")
+
+fn test_stats_pandas_min_scalar_duration() -> Unit:
+    assert(unwrap(column_get_duration(column_from_scalar(unwrap(column_min_scalar(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)])))), 0)) == -300)
+
+fn test_stats_pandas_max_scalar_duration() -> Unit:
+    assert(unwrap(column_get_duration(column_from_scalar(unwrap(column_max_scalar(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)])))), 0)) == 99999999999)
+
+fn test_stats_pandas_min_scalar_decimal() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2))))) == "-2.00")
+
+fn test_stats_pandas_max_scalar_decimal() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2))))) == "9.00")
+
+fn test_stats_pandas_min_scalar_category() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true))))) == "lo")
+
+fn test_stats_pandas_max_scalar_category() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true))))) == "hi")
+
+fn test_stats_pandas_min_scalar_i8() -> Unit:
+    assert(scalar_cell(unwrap(column_min_scalar(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)]))))) == "-2")
+
+fn test_stats_pandas_max_scalar_i8() -> Unit:
+    assert(scalar_cell(unwrap(column_max_scalar(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)]))))) == "100")
+
+fn test_stats_pandas_min_scalar_empty() -> Unit:
+    assert(scalar_is_missing(unwrap(column_min_scalar(column_f64_opt("v", [None])))))
+
+fn test_stats_pandas_min_scalar_unordered_category() -> Unit:
+    assert(scalar_code(column_min_scalar(unwrap(column_category(column_text("v", ["a", "b"]), ["a", "b"], false)))) == "E_FRAME_KIND")
+
+fn test_stats_pandas_sum_i64() -> Unit:
+    assert(scalar_cell(unwrap(column_sum_scalar(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7)])))) == "12")
+
+fn test_stats_pandas_sum_f64() -> Unit:
+    assert(scalar_cell(unwrap(column_sum_scalar(column_f64_opt("v", [Some(2.5), None, Some(4.0), Some(4.0), Some(-1.0), Some(9.5), None, Some(4.0), Some(0.5)])))) == "23.5")
+
+fn test_stats_pandas_sum_bool() -> Unit:
+    assert(scalar_cell(unwrap(column_sum_scalar(column_bool_opt("v", [Some(true), Some(false), Some(true), None])))) == "2")
+
+fn test_stats_pandas_mean_bool() -> Unit:
+    assert(near_scalar(unwrap(column_mean_scalar(column_bool_opt("v", [Some(true), Some(false), Some(true), None]))), 0.6666666666666666))
+
+fn test_stats_pandas_sum_narrow() -> Unit:
+    assert(scalar_cell(unwrap(column_sum_scalar(unwrap(column_narrow_opt("v", "i8", [Some(100), Some(100), Some(100), None]))))) == "300")
+
+fn test_stats_pandas_mean_narrow() -> Unit:
+    assert(near_scalar(unwrap(column_mean_scalar(unwrap(column_narrow_opt("v", "i8", [Some(100), Some(100), Some(100), None])))), 100.0))
+
+fn test_stats_pandas_sum_duration() -> Unit:
+    assert(unwrap(column_get_duration(column_from_scalar(unwrap(column_sum_scalar(column_duration("v", [1000000, 2000000, 4000000])))), 0)) == 7000000)
+
+fn test_stats_pandas_mean_duration() -> Unit:
+    assert(unwrap(column_get_duration(column_from_scalar(unwrap(column_mean_scalar(column_duration("v", [1000000, 2000000, 4000000])))), 0)) == 2333333)
+
+fn test_stats_pandas_median_duration() -> Unit:
+    assert(unwrap(column_get_duration(column_from_scalar(unwrap(column_median_scalar(column_duration("v", [1000000, 2000000, 4000000])))), 0)) == 2000000)
+
+fn test_stats_pandas_mean_timestamp() -> Unit:
+    assert(scalar_cell(unwrap(column_mean_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:00:00Z"), None, Some("2024-01-02T00:00:00Z")]), "timestamp"))))) == "2024-01-02 04:00:00")
+
+fn test_stats_pandas_median_timestamp() -> Unit:
+    assert(scalar_cell(unwrap(column_median_scalar(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:00:00Z"), None, Some("2024-01-02T00:00:00Z")]), "timestamp"))))) == "2024-01-02 00:00:00")
+
+fn test_stats_pandas_sum_decimal() -> Unit:
+    assert(scalar_cell(unwrap(column_sum_scalar(unwrap(column_decimal_unscaled("v", [Some(125), Some(250), Some(-135), None], 10, 2))))) == "2.40")
+
+fn test_stats_pandas_mean_decimal() -> Unit:
+    assert(scalar_cell(unwrap(column_mean_scalar(unwrap(column_decimal_unscaled("v", [Some(125), Some(250), Some(-135), None], 10, 2))))) == "0.80")
+
+fn test_stats_pandas_sum_text_error() -> Unit:
+    assert(scalar_code(column_sum_scalar(column_text("t", ["a"]))) == "E_FRAME_KIND")
+
+fn test_stats_pandas_between_both() -> Unit:
+    assert(cells(unwrap(column_between_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), None, Some(5.0), Some(2.0)]), scalar_f64(2.0), scalar_f64(5.0), "both"))) == ["false", "true", "true", "NA", "true", "true"])
+
+fn test_stats_pandas_between_neither() -> Unit:
+    assert(cells(unwrap(column_between_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), None, Some(5.0), Some(2.0)]), scalar_f64(2.0), scalar_f64(5.0), "neither"))) == ["false", "false", "true", "NA", "false", "false"])
+
+fn test_stats_pandas_between_left() -> Unit:
+    assert(cells(unwrap(column_between_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), None, Some(5.0), Some(2.0)]), scalar_f64(2.0), scalar_f64(5.0), "left"))) == ["false", "true", "true", "NA", "false", "true"])
+
+fn test_stats_pandas_between_right() -> Unit:
+    assert(cells(unwrap(column_between_with(column_f64_opt("v", [Some(1.0), Some(2.0), Some(3.0), None, Some(5.0), Some(2.0)]), scalar_f64(2.0), scalar_f64(5.0), "right"))) == ["false", "false", "true", "NA", "true", "false"])
+
+fn test_stats_pandas_between_text() -> Unit:
+    assert(cells(unwrap(column_between_with(column_text_opt("v", [Some("apple"), Some("fig"), None, Some("pear"), Some("zed")]), scalar_text("b"), scalar_text("q"), "both"))) == ["false", "true", "NA", "true", "false"])
+
+fn test_stats_pandas_between_error() -> Unit:
+    assert(column_error_code(column_between_with(column_f64("v", [1.0]), scalar_f64(0.0), scalar_f64(2.0), "xx")) == "E_FRAME_VALUE")
+
+fn test_stats_pandas_duplicated_f64_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_f64_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_f64_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_f64_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "first"))) == ["3.5", "NA", "1.0", "-2.0", "9.0"])
+
+fn test_stats_pandas_drop_duplicates_f64_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "last"))) == ["3.5", "-2.0", "NA", "1.0", "9.0"])
+
+fn test_stats_pandas_drop_duplicates_f64_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_f64_opt("v", [Some(3.5), None, Some(1.0), Some(3.5), Some(-2.0), None, Some(1.0), Some(9.0)]), "none"))) == ["-2.0", "9.0"])
+
+fn test_stats_pandas_duplicated_i64_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_i64_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_i64_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_i64_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "first"))) == ["3", "NA", "1", "-2", "9"])
+
+fn test_stats_pandas_drop_duplicates_i64_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "last"))) == ["3", "-2", "NA", "1", "9"])
+
+fn test_stats_pandas_drop_duplicates_i64_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), "none"))) == ["-2", "9"])
+
+fn test_stats_pandas_duplicated_text_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_text_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_text_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_text_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "first"))) == ["pear", "NA", "apple", "Zed", "fig"])
+
+fn test_stats_pandas_drop_duplicates_text_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "last"))) == ["pear", "Zed", "NA", "apple", "fig"])
+
+fn test_stats_pandas_drop_duplicates_text_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_text_opt("v", [Some("pear"), None, Some("apple"), Some("pear"), Some("Zed"), None, Some("apple"), Some("fig")]), "none"))) == ["Zed", "fig"])
+
+fn test_stats_pandas_duplicated_bool_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "first"))) == ["false", "false", "false", "true", "true", "true", "true", "true"])
+
+fn test_stats_pandas_duplicated_bool_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "last"))) == ["true", "true", "true", "true", "true", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_bool_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "none"))) == ["true", "true", "true", "true", "true", "true", "true", "true"])
+
+fn test_stats_pandas_drop_duplicates_bool_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "first"))) == ["true", "NA", "false"])
+
+fn test_stats_pandas_drop_duplicates_bool_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "last"))) == ["NA", "false", "true"])
+
+fn test_stats_pandas_drop_duplicates_bool_none() -> Unit:
+    assert(column_len(unwrap(column_drop_duplicates(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), "none"))) == 0)
+
+fn test_stats_pandas_duplicated_date_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_date_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_date_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_date_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "first"))) == ["2024-03-01", "NA", "2023-01-05", "1999-12-31", "2030-07-04"])
+
+fn test_stats_pandas_drop_duplicates_date_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "last"))) == ["2024-03-01", "1999-12-31", "NA", "2023-01-05", "2030-07-04"])
+
+fn test_stats_pandas_drop_duplicates_date_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), "none"))) == ["1999-12-31", "2030-07-04"])
+
+fn test_stats_pandas_duplicated_timestamp_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_timestamp_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_timestamp_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_timestamp_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "first"))) == ["2024-03-01 10:20:30", "NA", "2023-01-05 10:20:30", "1999-12-31 10:20:30", "2030-07-04 10:20:30"])
+
+fn test_stats_pandas_drop_duplicates_timestamp_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "last"))) == ["2024-03-01 10:20:30", "1999-12-31 10:20:30", "NA", "2023-01-05 10:20:30", "2030-07-04 10:20:30"])
+
+fn test_stats_pandas_drop_duplicates_timestamp_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), "none"))) == ["1999-12-31 10:20:30", "2030-07-04 10:20:30"])
+
+fn test_stats_pandas_duplicated_duration_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_duration_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_duration_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_duration_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "first"))) == ["0 days 00:00:05", "NA", "0 days 00:00:00.000100", "-1 days +23:59:59.999700", "1 days 03:46:39.999999"])
+
+fn test_stats_pandas_drop_duplicates_duration_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "last"))) == ["0 days 00:00:05", "-1 days +23:59:59.999700", "NA", "0 days 00:00:00.000100", "1 days 03:46:39.999999"])
+
+fn test_stats_pandas_drop_duplicates_duration_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), "none"))) == ["-1 days +23:59:59.999700", "1 days 03:46:39.999999"])
+
+fn test_stats_pandas_duplicated_decimal_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_decimal_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_decimal_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_decimal_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "first"))) == ["3.50", "NA", "1.00", "-2.00", "9.00"])
+
+fn test_stats_pandas_drop_duplicates_decimal_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "last"))) == ["3.50", "-2.00", "NA", "1.00", "9.00"])
+
+fn test_stats_pandas_drop_duplicates_decimal_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_decimal_unscaled("v", [Some(350), None, Some(100), Some(350), Some(-200), None, Some(100), Some(900)], 10, 2)), "none"))) == ["-2.00", "9.00"])
+
+fn test_stats_pandas_duplicated_category_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "true"])
+
+fn test_stats_pandas_duplicated_category_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "last"))) == ["true", "true", "true", "false", "true", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_category_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "none"))) == ["true", "true", "true", "true", "true", "true", "true", "true"])
+
+fn test_stats_pandas_drop_duplicates_category_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "first"))) == ["mid", "NA", "lo", "hi"])
+
+fn test_stats_pandas_drop_duplicates_category_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "last"))) == ["mid", "NA", "lo", "hi"])
+
+fn test_stats_pandas_drop_duplicates_category_none() -> Unit:
+    assert(column_len(unwrap(column_drop_duplicates(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), "none"))) == 0)
+
+fn test_stats_pandas_duplicated_i8_first() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "first"))) == ["false", "false", "false", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_duplicated_i8_last() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "last"))) == ["true", "true", "true", "false", "false", "false", "false", "false"])
+
+fn test_stats_pandas_duplicated_i8_none() -> Unit:
+    assert(bools_text(unwrap(column_duplicated(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "none"))) == ["true", "true", "true", "true", "false", "true", "true", "false"])
+
+fn test_stats_pandas_drop_duplicates_i8_first() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "first"))) == ["3", "NA", "1", "-2", "100"])
+
+fn test_stats_pandas_drop_duplicates_i8_last() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "last"))) == ["3", "-2", "NA", "1", "100"])
+
+fn test_stats_pandas_drop_duplicates_i8_none() -> Unit:
+    assert(cells(unwrap(column_drop_duplicates(unwrap(column_narrow_opt("v", "i8", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(100)])), "none"))) == ["-2", "100"])
+
+fn test_stats_pandas_duplicated_errors() -> Unit:
+    assert(dup_code(column_duplicated(column_i64("a", [1]), "all")) == "E_FRAME_VALUE" and dup_code(column_duplicated(unwrap(column_from_list("l", array_i64([0, 1]), column_i64("e", [1]), array_bool([true]))), "first")) == "E_FRAME_KIND")
+
+fn test_stats_pandas_shift_1() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 1, None))) == ["NA", "1.0", "2.5", "NA", "4.0"])
+
+fn test_stats_pandas_shift_2() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 2, None))) == ["NA", "NA", "1.0", "2.5", "NA"])
+
+fn test_stats_pandas_shift_neg1() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), -1, None))) == ["2.5", "NA", "4.0", "8.0", "NA"])
+
+fn test_stats_pandas_shift_neg3() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), -3, None))) == ["4.0", "8.0", "NA", "NA", "NA"])
+
+fn test_stats_pandas_shift_0() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 0, None))) == ["1.0", "2.5", "NA", "4.0", "8.0"])
+
+fn test_stats_pandas_shift_7() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 7, None))) == ["NA", "NA", "NA", "NA", "NA"])
+
+fn test_stats_pandas_shift_fill() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 2, Some(scalar_f64(-1.0))))) == ["-1.0", "-1.0", "1.0", "2.5", "NA"])
+
+fn test_stats_pandas_shift_fill_neg() -> Unit:
+    assert(cells(unwrap(column_shift(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), -2, Some(scalar_f64(-1.0))))) == ["NA", "4.0", "8.0", "-1.0", "-1.0"])
+
+fn test_stats_pandas_shift_text() -> Unit:
+    assert(cells(unwrap(column_shift(column_text("t", ["a", "b", "c"]), 1, Some(scalar_text("z"))))) == ["z", "a", "b"])
+
+fn test_stats_pandas_shift_kind_i64() -> Unit:
+    assert(cells(unwrap(column_shift(column_i64_opt("v", [Some(3), None, Some(1), Some(3), Some(-2), None, Some(1), Some(9)]), 2, None))) == ["NA", "NA", "3", "NA", "1", "3", "-2", "NA"])
+
+fn test_stats_pandas_shift_kind_date() -> Unit:
+    assert(cells(unwrap(column_shift(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01"), None, Some("2023-01-05"), Some("2024-03-01"), Some("1999-12-31"), None, Some("2023-01-05"), Some("2030-07-04")]), "date")), 2, None))) == ["NA", "NA", "2024-03-01", "NA", "2023-01-05", "2024-03-01", "1999-12-31", "NA"])
+
+fn test_stats_pandas_shift_kind_timestamp() -> Unit:
+    assert(cells(unwrap(column_shift(unwrap(column_cast(column_text_opt("v", [Some("2024-03-01T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2024-03-01T10:20:30Z"), Some("1999-12-31T10:20:30Z"), None, Some("2023-01-05T10:20:30Z"), Some("2030-07-04T10:20:30Z")]), "timestamp")), 2, None))) == ["NA", "NA", "2024-03-01 10:20:30", "NA", "2023-01-05 10:20:30", "2024-03-01 10:20:30", "1999-12-31 10:20:30", "NA"])
+
+fn test_stats_pandas_shift_kind_duration() -> Unit:
+    assert(cells(unwrap(column_shift(column_duration_opt("v", [Some(5000000), None, Some(100), Some(5000000), Some(-300), None, Some(100), Some(99999999999)]), 2, None))) == ["NA", "NA", "0 days 00:00:05", "NA", "0 days 00:00:00.000100", "0 days 00:00:05", "-1 days +23:59:59.999700", "NA"])
+
+fn test_stats_pandas_shift_kind_bool() -> Unit:
+    assert(cells(unwrap(column_shift(column_bool_opt("v", [Some(true), None, Some(false), Some(true), Some(false), None, Some(false), Some(true)]), 2, None))) == ["NA", "NA", "true", "NA", "false", "true", "false", "NA"])
+
+fn test_stats_pandas_shift_kind_category() -> Unit:
+    assert(cells(unwrap(column_shift(unwrap(column_category(column_text_opt("v", [Some("mid"), None, Some("lo"), Some("mid"), Some("hi"), None, Some("lo"), Some("hi")]), ["lo", "mid", "hi"], true)), 2, None))) == ["NA", "NA", "mid", "NA", "lo", "mid", "hi", "NA"])
+
+fn test_stats_pandas_diff_f64_1() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 1)), ["NA", "1.5", "NA", "NA", "4.0"]))
+
+fn test_stats_pandas_diff_i64_1() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), 1)), ["NA", "-2", "NA", "NA", "6", "0", "0"]))
+
+fn test_stats_pandas_pct_f64_1() -> Unit:
+    assert(close_cells(unwrap(column_pct_change(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 1)), ["NA", "1.5", "NA", "NA", "1.0"]))
+
+fn test_stats_pandas_diff_f64_2() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 2)), ["NA", "NA", "NA", "1.5", "NA"]))
+
+fn test_stats_pandas_diff_i64_2() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), 2)), ["NA", "NA", "NA", "0", "NA", "6", "0"]))
+
+fn test_stats_pandas_pct_f64_2() -> Unit:
+    assert(close_cells(unwrap(column_pct_change(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), 2)), ["NA", "NA", "NA", "0.6000000000000001", "NA"]))
+
+fn test_stats_pandas_diff_f64_neg1() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), -1)), ["-1.5", "NA", "NA", "-4.0", "NA"]))
+
+fn test_stats_pandas_diff_i64_neg1() -> Unit:
+    assert(close_cells(unwrap(column_diff(column_i64_opt("v", [Some(3), Some(1), None, Some(1), Some(7), Some(7), Some(7)]), -1)), ["2", "NA", "NA", "-6", "0", "0", "NA"]))
+
+fn test_stats_pandas_pct_f64_neg1() -> Unit:
+    assert(close_cells(unwrap(column_pct_change(column_f64_opt("v", [Some(1.0), Some(2.5), None, Some(4.0), Some(8.0)]), -1)), ["-0.6", "NA", "NA", "-0.5", "NA"]))
+
+fn test_stats_pandas_diff_timestamp() -> Unit:
+    assert(column_missing(unwrap(column_diff(unwrap(column_cast(column_text("v", ["2024-01-01T00:00:00Z", "2024-01-03T12:00:00Z", "2024-01-04T00:00:00Z"]), "timestamp")), 1))) == 1 and unwrap(column_get_duration(unwrap(column_diff(unwrap(column_cast(column_text("v", ["2024-01-01T00:00:00Z", "2024-01-03T12:00:00Z", "2024-01-04T00:00:00Z"]), "timestamp")), 1)), 1)) == 216000000000 and unwrap(column_get_duration(unwrap(column_diff(unwrap(column_cast(column_text("v", ["2024-01-01T00:00:00Z", "2024-01-03T12:00:00Z", "2024-01-04T00:00:00Z"]), "timestamp")), 1)), 2)) == 43200000000)
+
+fn test_stats_pandas_diff_bool() -> Unit:
+    assert(cells(unwrap(column_diff(column_bool("b", [true, false, true, true]), 1))) == ["NA", "true", "true", "false"])
+
+fn test_stats_pandas_pct_zero_base() -> Unit:
+    assert(cells(unwrap(column_pct_change(column_f64("v", [0.0, 5.0]), 1))) == ["NA", "NA"])
+
+fn test_stats_pandas_shift_many() -> Unit:
+    assert(frame_names(unwrap(frame_shift_many(unwrap(frame_new([column_i64("a", [1, 2, 3])])), "a", [1, -1]))) == ["a_1", "a_-1"] and cells(gcol(unwrap(frame_shift_many(unwrap(frame_new([column_i64("a", [1, 2, 3])])), "a", [1, -1])), "a_-1")) == ["2", "3", "NA"])
+
+fn test_stats_pandas_frame_shift() -> Unit:
+    assert(cells(gcol(unwrap(frame_shift(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("t", ["x", "y", "z"])])), ["a"], 1)), "a")) == ["NA", "1", "2"] and cells(gcol(unwrap(frame_shift(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("t", ["x", "y", "z"])])), ["a"], 1)), "t")) == ["x", "y", "z"])
+# <<< stats
+
+# >>> correlate
+fn corr_code(result: Result[Option[Float64], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn close_opt_cells(column: Column, expected: List[Text]) -> Bool:
+    return close_cells(column, expected)
+
+fn test_correlate_pandas_corr_pearson() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "pearson")), Some(0.9620665770118327)))
+
+fn test_correlate_pandas_corr_ties_pearson() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), Some(3.0), Some(3.0), Some(4.0), Some(5.0)]), column_f64_opt("y", [Some(5.0), Some(4.0), Some(4.0), Some(4.0), Some(2.0), Some(1.0), Some(1.0), Some(0.0)]), "pearson")), Some(-0.8921164148579624)))
+
+fn test_correlate_pandas_corr_min_pearson_3() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "pearson", 3)), Some(0.9620665770118327)))
+
+fn test_correlate_pandas_corr_min_pearson_9() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "pearson", 9)), None))
+
+fn test_correlate_pandas_corr_min_pearson_10() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "pearson", 10)), None))
+
+fn test_correlate_pandas_corr_spearman() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "spearman")), Some(0.9285714285714287)))
+
+fn test_correlate_pandas_corr_ties_spearman() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), Some(3.0), Some(3.0), Some(4.0), Some(5.0)]), column_f64_opt("y", [Some(5.0), Some(4.0), Some(4.0), Some(4.0), Some(2.0), Some(1.0), Some(1.0), Some(0.0)]), "spearman")), Some(-0.9113924050632912)))
+
+fn test_correlate_pandas_corr_min_spearman_3() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "spearman", 3)), Some(0.9285714285714287)))
+
+fn test_correlate_pandas_corr_min_spearman_9() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "spearman", 9)), None))
+
+fn test_correlate_pandas_corr_min_spearman_10() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "spearman", 10)), None))
+
+fn test_correlate_pandas_corr_kendall() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "kendall")), Some(0.7857142857142856)))
+
+fn test_correlate_pandas_corr_ties_kendall() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(2.0), Some(2.0), Some(3.0), Some(3.0), Some(3.0), Some(4.0), Some(5.0)]), column_f64_opt("y", [Some(5.0), Some(4.0), Some(4.0), Some(4.0), Some(2.0), Some(1.0), Some(1.0), Some(0.0)]), "kendall")), Some(-0.8750000000000001)))
+
+fn test_correlate_pandas_corr_min_kendall_3() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "kendall", 3)), Some(0.7857142857142856)))
+
+fn test_correlate_pandas_corr_min_kendall_9() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "kendall", 9)), None))
+
+fn test_correlate_pandas_corr_min_kendall_10() -> Unit:
+    assert(near_opt(unwrap(column_corr_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), "kendall", 10)), None))
+
+fn test_correlate_pandas_corr_constant() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_f64_opt("x", [Some(1.0), Some(1.0), Some(1.0)]), column_f64_opt("y", [Some(1.0), Some(2.0), Some(3.0)]), "pearson")), None))
+
+fn test_correlate_pandas_cov_ddof0() -> Unit:
+    assert(near_opt(unwrap(column_cov(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 0)), Some(14.640625)))
+
+fn test_correlate_pandas_cov_ddof1() -> Unit:
+    assert(near_opt(unwrap(column_cov(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 1)), Some(16.732142857142858)))
+
+fn test_correlate_pandas_cov_ddof2() -> Unit:
+    assert(near_opt(unwrap(column_cov(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 2)), Some(19.520833333333332)))
+
+fn test_correlate_pandas_cov_min_2() -> Unit:
+    assert(near_opt(unwrap(column_cov_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 1, 2)), Some(16.732142857142858)))
+
+fn test_correlate_pandas_cov_min_9() -> Unit:
+    assert(near_opt(unwrap(column_cov_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 1, 9)), None))
+
+fn test_correlate_pandas_cov_min_10() -> Unit:
+    assert(near_opt(unwrap(column_cov_with(column_f64_opt("x", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 1, 10)), None))
+
+fn test_correlate_pandas_autocorr_1() -> Unit:
+    assert(near_opt(unwrap(column_autocorr(column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 1)), Some(0.17881437845860018)))
+
+fn test_correlate_pandas_autocorr_2() -> Unit:
+    assert(near_opt(unwrap(column_autocorr(column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 2)), Some(0.5025204858900284)))
+
+fn test_correlate_pandas_autocorr_neg1() -> Unit:
+    assert(near_opt(unwrap(column_autocorr(column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), -1)), Some(0.17881437845860018)))
+
+fn test_correlate_pandas_autocorr_3() -> Unit:
+    assert(near_opt(unwrap(column_autocorr(column_f64_opt("y", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), 3)), Some(-0.01572911302271529)))
+
+fn test_correlate_pandas_corr_int_bool() -> Unit:
+    assert(near_opt(unwrap(column_corr(column_i64("a", [1, 2, 3, 4]), column_bool("b", [false, false, true, true]), "pearson")), Some(0.8944271909999159)))
+
+fn test_correlate_pandas_corr_errors() -> Unit:
+    assert(corr_code(column_corr(column_text("t", ["a", "b"]), column_f64("v", [1.0, 2.0]), "pearson")) == "E_FRAME_KIND" and corr_code(column_corr(column_f64("v", [1.0, 2.0]), column_f64("w", [1.0]), "pearson")) == "E_FRAME_SHAPE" and corr_code(column_corr(column_f64("v", [1.0, 2.0]), column_f64("w", [1.0, 2.0]), "mean")) == "E_FRAME_VALUE")
+
+fn test_correlate_pandas_frame_corr_pearson_a() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "pearson", 1)), "a"), ["1.0", "0.9620665770118326", "0.4421857508455946"]))
+
+fn test_correlate_pandas_frame_corr_pearson_b() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "pearson", 1)), "b"), ["0.9620665770118326", "1.0", "0.34487870609358323"]))
+
+fn test_correlate_pandas_frame_corr_pearson_c() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "pearson", 1)), "c"), ["0.4421857508455946", "0.34487870609358323", "1.0"]))
+
+fn test_correlate_pandas_frame_corr_spearman_a() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "spearman", 1)), "a"), ["1.0", "0.9285714285714286", "0.5462377744304117"]))
+
+fn test_correlate_pandas_frame_corr_spearman_b() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "spearman", 1)), "b"), ["0.9285714285714286", "1.0", "0.46220119374880986"]))
+
+fn test_correlate_pandas_frame_corr_spearman_c() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "spearman", 1)), "c"), ["0.5462377744304117", "0.46220119374880986", "1.0"]))
+
+fn test_correlate_pandas_frame_corr_kendall_a() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "kendall", 1)), "a"), ["1.0", "0.7857142857142857", "0.4001633653325206"]))
+
+fn test_correlate_pandas_frame_corr_kendall_b() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "kendall", 1)), "b"), ["0.7857142857142857", "1.0", "0.3429971702850177"]))
+
+fn test_correlate_pandas_frame_corr_kendall_c() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "kendall", 1)), "c"), ["0.4001633653325206", "0.3429971702850177", "1.0"]))
+
+fn test_correlate_pandas_frame_cov_d0_a() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_cov(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), 1, 0)), "a"), ["13.006944444444445", "16.732142857142858", "3.8055555555555554"]))
+
+fn test_correlate_pandas_frame_cov_d0_b() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_cov(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), 1, 0)), "b"), ["16.732142857142858", "17.92361111111111", "3.7777777777777777"]))
+
+fn test_correlate_pandas_frame_cov_d1_a() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_cov(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), 1, 1)), "a"), ["13.006944444444445", "16.732142857142858", "3.8055555555555554"]))
+
+fn test_correlate_pandas_frame_cov_d1_b() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_cov(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), 1, 1)), "b"), ["16.732142857142858", "17.92361111111111", "3.7777777777777777"]))
+
+fn test_correlate_pandas_frame_corr_names() -> Unit:
+    assert(cells(gcol(unwrap(frame_corr(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), "pearson", 1)), "column")) == ["a", "b", "c"])
+
+fn test_correlate_pandas_corrwith_names() -> Unit:
+    assert(cells(gcol(unwrap(frame_corrwith(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), Some(7.0), Some(8.0), Some(9.0), Some(10.0)]), column_f64_opt("c", [Some(9.0), Some(7.0), Some(8.0), Some(5.0), Some(6.0), Some(3.0), Some(4.0), Some(1.0), Some(2.0), Some(0.0)]), column_f64("z", [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])])), "pearson")), "column")) == ["a", "c", "b", "z"])
+
+fn test_correlate_pandas_corrwith_values() -> Unit:
+    assert(close_opt_cells(gcol(unwrap(frame_corrwith(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.5), None, Some(5.0), Some(7.0), Some(8.5), Some(9.0), Some(12.0), Some(4.0)]), column_f64_opt("b", [Some(2.0), Some(1.5), Some(4.0), Some(6.0), None, Some(6.5), Some(9.0), Some(8.0), Some(15.0), Some(3.0)]), column_f64_opt("c", [Some(3.0), Some(1.0), Some(4.0), Some(1.0), Some(5.0), Some(9.0), Some(2.0), Some(6.0), Some(5.0), Some(3.0)]), column_text("t", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])])), unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0), Some(7.0), Some(8.0), Some(9.0), Some(10.0)]), column_f64_opt("c", [Some(9.0), Some(7.0), Some(8.0), Some(5.0), Some(6.0), Some(3.0), Some(4.0), Some(1.0), Some(2.0), Some(0.0)]), column_f64("z", [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])])), "pearson")), "value"), ["0.7379934122752492", "-0.3491843056420612", "NA", "NA"]))
+# <<< correlate
+
+# >>> describe
+fn describe_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn loose_cell(shown: Text, expected: Text) -> Bool:
+    var cell = shown
+    if len(cell) >= 2 and text_starts_with(cell, "\"") and text_ends_with(cell, "\""):
+        set cell = text_slice(cell, 1, len(cell) - 1)
+    if cell == expected:
+        return true
+    match text_parse_decimal(cell):
+        Ok(a):
+            match text_parse_decimal(expected):
+                Ok(b):
+                    var scale = 1.0
+                    if b > 1.0 or b < -1.0:
+                        set scale = b
+                        if scale < 0.0:
+                            set scale = -scale
+                    var gap = a - b
+                    if gap < 0.0:
+                        set gap = -gap
+                    return gap <= 1.0e-9 * scale
+                Err(problem):
+                    return false
+        Err(problem):
+            return false
+
+fn loose_cells(column: Column, expected: List[Text]) -> Bool:
+    if column_len(column) != len(expected):
+        return false
+    var row = 0
+    while row < len(expected):
+        if not loose_cell(column_cell_text(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return true
+
+fn info_body(text: Text) -> Text:
+    var lines = text_split(text, "\n")
+    var kept: List[Text] = []
+    var had_memory = false
+    for line in lines:
+        if text_starts_with(line, "memory usage:"):
+            set had_memory = true
+        else:
+            set kept = list_push(kept, line)
+    if had_memory:
+        set kept = list_slice(kept, 0, len(kept) - 1)
+    return text_join(kept, "\n")
+
+
+fn test_describe_pandas_default() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_options()))
+    assert(frame_names(r) == ["statistic", "n", "i", "d"] and cells(gcol(r, "statistic")) == ["count", "mean", "min", "25%", "50%", "75%", "max", "std"] and loose_cells(gcol(r, "n"), ["4.0", "4.125", "1.0", "1.75", "2.5", "4.875", "10.5", "4.327720724199595"]) and loose_cells(gcol(r, "i"), ["4.0", "10.75", "4.0", "7.0", "11.5", "15.25", "16.0", "5.737304826019502"]) and loose_cells(gcol(r, "d"), ["4", "2024-01-11 18:00:00", "2024-01-01 00:00:00", "2024-01-01 18:00:00", "2024-01-02 12:00:00", "2024-01-12 12:00:00", "2024-02-10 00:00:00", "NA"]))
+
+fn test_describe_pandas_all() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_include(describe_options(), ["all"])))
+    assert(frame_names(r) == ["statistic", "n", "i", "s", "b", "d", "c"] and cells(gcol(r, "statistic")) == ["count", "unique", "top", "freq", "mean", "min", "25%", "50%", "75%", "max", "std"] and loose_cells(gcol(r, "n"), ["4.0", "NA", "NA", "NA", "4.125", "1.0", "1.75", "2.5", "4.875", "10.5", "4.327720724199595"]) and loose_cells(gcol(r, "i"), ["4.0", "NA", "NA", "NA", "10.75", "4.0", "7.0", "11.5", "15.25", "16.0", "5.737304826019502"]) and loose_cells(gcol(r, "s"), ["4", "3", "a", "2", "NA", "NA", "NA", "NA", "NA", "NA", "NA"]) and loose_cells(gcol(r, "b"), ["4", "2", "true", "3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"]) and loose_cells(gcol(r, "d"), ["4", "NA", "NA", "NA", "2024-01-11 18:00:00", "2024-01-01 00:00:00", "2024-01-01 18:00:00", "2024-01-02 12:00:00", "2024-01-12 12:00:00", "2024-02-10 00:00:00", "NA"]) and loose_cells(gcol(r, "c"), ["4", "2", "x", "3", "NA", "NA", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_describe_pandas_percentiles() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_percentiles(describe_options(), [0.1, 0.9, 0.125])))
+    assert(frame_names(r) == ["statistic", "n", "i", "d"] and cells(gcol(r, "statistic")) == ["count", "mean", "min", "10%", "12.5%", "90%", "max", "std"] and loose_cells(gcol(r, "n"), ["4.0", "4.125", "1.0", "1.3", "1.375", "8.250000000000002", "10.5", "4.327720724199595"]) and loose_cells(gcol(r, "i"), ["4.0", "10.75", "4.0", "5.2", "5.5", "15.7", "16.0", "5.737304826019502"]) and loose_cells(gcol(r, "d"), ["4", "2024-01-11 18:00:00", "2024-01-01 00:00:00", "2024-01-01 07:12:00", "2024-01-01 09:00:00", "2024-01-29 14:24:00", "2024-02-10 00:00:00", "NA"]))
+
+fn test_describe_pandas_include_bool() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_include(describe_options(), ["bool"])))
+    assert(frame_names(r) == ["statistic", "b"] and cells(gcol(r, "statistic")) == ["count", "unique", "top", "freq"] and loose_cells(gcol(r, "b"), ["4", "2", "true", "3"]))
+
+fn test_describe_pandas_include_number() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_include(describe_options(), ["number"])))
+    assert(frame_names(r) == ["statistic", "n", "i"] and cells(gcol(r, "statistic")) == ["count", "mean", "std", "min", "25%", "50%", "75%", "max"] and loose_cells(gcol(r, "n"), ["4.0", "4.125", "4.327720724199595", "1.0", "1.75", "2.5", "4.875", "10.5"]) and loose_cells(gcol(r, "i"), ["4.0", "10.75", "5.737304826019502", "4.0", "7.0", "11.5", "15.25", "16.0"]))
+
+fn test_describe_pandas_include_text_category() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_include(describe_options(), ["text", "category"])))
+    assert(frame_names(r) == ["statistic", "s", "c"] and cells(gcol(r, "statistic")) == ["count", "unique", "top", "freq"] and loose_cells(gcol(r, "s"), ["4", "3", "a", "2"]) and loose_cells(gcol(r, "c"), ["4", "2", "x", "3"]))
+
+fn test_describe_pandas_exclude_number() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_exclude(describe_options(), ["number"])))
+    assert(frame_names(r) == ["statistic", "s", "b", "d", "c"] and cells(gcol(r, "statistic")) == ["count", "unique", "top", "freq", "mean", "min", "25%", "50%", "75%", "max"] and loose_cells(gcol(r, "s"), ["4", "3", "a", "2", "NA", "NA", "NA", "NA", "NA", "NA"]) and loose_cells(gcol(r, "b"), ["4", "2", "true", "3", "NA", "NA", "NA", "NA", "NA", "NA"]) and loose_cells(gcol(r, "d"), ["4", "NA", "NA", "NA", "2024-01-11 18:00:00", "2024-01-01 00:00:00", "2024-01-01 18:00:00", "2024-01-02 12:00:00", "2024-01-12 12:00:00", "2024-02-10 00:00:00"]) and loose_cells(gcol(r, "c"), ["4", "2", "x", "3", "NA", "NA", "NA", "NA", "NA", "NA"]))
+
+fn test_describe_pandas_include_datetime() -> Unit:
+    let r = unwrap(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_include(describe_options(), ["datetime"])))
+    assert(frame_names(r) == ["statistic", "d"] and cells(gcol(r, "statistic")) == ["count", "mean", "min", "25%", "50%", "75%", "max"] and loose_cells(gcol(r, "d"), ["4", "2024-01-11 18:00:00", "2024-01-01 00:00:00", "2024-01-01 18:00:00", "2024-01-02 12:00:00", "2024-01-12 12:00:00", "2024-02-10 00:00:00"]))
+
+fn test_describe_pandas_describe_errors() -> Unit:
+    assert(describe_code(frame_describe_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None, Some(10.5)]), column_i64_opt("i", [Some(4), Some(8), None, Some(15), Some(16)]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]), column_bool_opt("b", [Some(true), Some(false), Some(true), Some(true), None]), unwrap(column_cast(column_text_opt("d", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T00:00:00Z"), None, Some("2024-01-02T00:00:00Z"), Some("2024-02-10T00:00:00Z")]), "timestamp")), unwrap(column_category(column_text_opt("c", [Some("x"), Some("y"), Some("x"), None, Some("x")]), ["x", "y"], false))])), describe_with_exclude(describe_with_include(describe_options(), ["all"]), ["number"]))) == "E_FRAME_VALUE" and describe_code(frame_describe_with(unwrap(frame_new([column_text("t", ["a"])])), describe_options())) == "E_FRAME_VALUE")
+
+fn test_describe_pandas_column_describe() -> Unit:
+    assert(loose_cells(gcol(unwrap(column_describe(column_text_opt("s", [Some("a"), Some("b"), Some("a"), None, Some("c")]))), "s"), ["4", "3", "a", "2"]))
+
+fn test_describe_pandas_reduce_sum_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sum", reduce_with_skipna(reduce_options(), true))), "value"), ["7.0", "100.0", "2.5"]))
+
+fn test_describe_pandas_reduce_sum_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sum", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "100.0", "NA"]))
+
+fn test_describe_pandas_reduce_prod_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "prod", reduce_with_skipna(reduce_options(), true))), "value"), ["8.0", "240000.0", "1.0"]))
+
+fn test_describe_pandas_reduce_prod_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "prod", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "240000.0", "NA"]))
+
+fn test_describe_pandas_reduce_mean_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "mean", reduce_with_skipna(reduce_options(), true))), "value"), ["2.3333333333333335", "25.0", "1.25"]))
+
+fn test_describe_pandas_reduce_mean_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "mean", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "25.0", "NA"]))
+
+fn test_describe_pandas_reduce_median_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "median", reduce_with_skipna(reduce_options(), true))), "value"), ["2.0", "25.0", "1.25"]))
+
+fn test_describe_pandas_reduce_median_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "median", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "25.0", "NA"]))
+
+fn test_describe_pandas_reduce_min_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "min", reduce_with_skipna(reduce_options(), true))), "value"), ["1.0", "10.0", "0.5"]))
+
+fn test_describe_pandas_reduce_min_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "min", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "10.0", "NA"]))
+
+fn test_describe_pandas_reduce_max_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "max", reduce_with_skipna(reduce_options(), true))), "value"), ["4.0", "40.0", "2.0"]))
+
+fn test_describe_pandas_reduce_max_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "max", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "40.0", "NA"]))
+
+fn test_describe_pandas_reduce_std_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "std", reduce_with_skipna(reduce_options(), true))), "value"), ["1.5275252316519465", "12.909944487358056", "1.0606601717798212"]))
+
+fn test_describe_pandas_reduce_std_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "std", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "12.909944487358056", "NA"]))
+
+fn test_describe_pandas_reduce_var_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "var", reduce_with_skipna(reduce_options(), true))), "value"), ["2.333333333333333", "166.66666666666666", "1.125"]))
+
+fn test_describe_pandas_reduce_var_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "var", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "166.66666666666666", "NA"]))
+
+fn test_describe_pandas_reduce_sem_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sem", reduce_with_skipna(reduce_options(), true))), "value"), ["0.8819171036881969", "6.454972243679028", "0.7499999999999999"]))
+
+fn test_describe_pandas_reduce_sem_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sem", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "6.454972243679028", "NA"]))
+
+fn test_describe_pandas_reduce_skew_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "skew", reduce_with_skipna(reduce_options(), true))), "value"), ["0.9352195295828247", "0.0", "NA"]))
+
+fn test_describe_pandas_reduce_skew_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "skew", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "0.0", "NA"]))
+
+fn test_describe_pandas_reduce_kurt_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "kurt", reduce_with_skipna(reduce_options(), true))), "value"), ["NA", "-1.200000000000001", "NA"]))
+
+fn test_describe_pandas_reduce_kurt_keep() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "kurt", reduce_with_skipna(reduce_options(), false))), "value"), ["NA", "-1.200000000000001", "NA"]))
+
+fn test_describe_pandas_reduce_count_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "count", reduce_with_skipna(reduce_options(), true))), "value"), ["3", "4", "2"]))
+
+fn test_describe_pandas_reduce_nunique_skip() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "nunique", reduce_with_skipna(reduce_options(), true))), "value"), ["3", "4", "2"]))
+
+fn test_describe_pandas_reduce_min_count() -> Unit:
+    assert(close_cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sum", reduce_with_min_count(reduce_options(), 3))), "value"), ["7.0", "100.0", "NA"]))
+
+fn test_describe_pandas_reduce_names() -> Unit:
+    assert(cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "sum", reduce_options())), "column")) == ["a", "b", "c"])
+
+fn test_describe_pandas_reduce_any_skip() -> Unit:
+    assert(cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), "any", reduce_with_skipna(reduce_options(), true))), "value")) == ["true", "true"])
+
+fn test_describe_pandas_reduce_any_keep() -> Unit:
+    assert(cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), "any", reduce_with_skipna(reduce_options(), false))), "value")) == ["true", "true"])
+
+fn test_describe_pandas_reduce_all_skip() -> Unit:
+    assert(cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), "all", reduce_with_skipna(reduce_options(), true))), "value")) == ["false", "true"])
+
+fn test_describe_pandas_reduce_all_keep() -> Unit:
+    assert(cells(gcol(unwrap(frame_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), "all", reduce_with_skipna(reduce_options(), false))), "value")) == ["false", "true"])
+
+fn test_describe_pandas_reduce_error() -> Unit:
+    assert(frame_code(frame_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), "wavelet", reduce_options())) == "E_FRAME_VALUE")
+
+fn test_describe_pandas_count() -> Unit:
+    assert(cells(gcol(unwrap(frame_count(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])))), "count")) == ["3", "4", "2", "4"])
+
+fn test_describe_pandas_row_sum_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "sum", reduce_with_skipna(reduce_options(), true))), ["11.5", "22.0", "30.0", "46.0"]))
+
+fn test_describe_pandas_row_sum_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "sum", reduce_with_skipna(reduce_options(), false))), ["11.5", "NA", "NA", "46.0"]))
+
+fn test_describe_pandas_row_prod_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "prod", reduce_with_skipna(reduce_options(), true))), ["5.0", "40.0", "30.0", "320.0"]))
+
+fn test_describe_pandas_row_prod_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "prod", reduce_with_skipna(reduce_options(), false))), ["5.0", "NA", "NA", "320.0"]))
+
+fn test_describe_pandas_row_mean_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "mean", reduce_with_skipna(reduce_options(), true))), ["3.8333333333333335", "11.0", "30.0", "15.333333333333334"]))
+
+fn test_describe_pandas_row_mean_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "mean", reduce_with_skipna(reduce_options(), false))), ["3.8333333333333335", "NA", "NA", "15.333333333333334"]))
+
+fn test_describe_pandas_row_median_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "median", reduce_with_skipna(reduce_options(), true))), ["1.0", "11.0", "30.0", "4.0"]))
+
+fn test_describe_pandas_row_median_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "median", reduce_with_skipna(reduce_options(), false))), ["1.0", "NA", "NA", "4.0"]))
+
+fn test_describe_pandas_row_min_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "min", reduce_with_skipna(reduce_options(), true))), ["0.5", "2.0", "30.0", "2.0"]))
+
+fn test_describe_pandas_row_min_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "min", reduce_with_skipna(reduce_options(), false))), ["0.5", "NA", "NA", "2.0"]))
+
+fn test_describe_pandas_row_max_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "max", reduce_with_skipna(reduce_options(), true))), ["10.0", "20.0", "30.0", "40.0"]))
+
+fn test_describe_pandas_row_max_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "max", reduce_with_skipna(reduce_options(), false))), ["10.0", "NA", "NA", "40.0"]))
+
+fn test_describe_pandas_row_std_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "std", reduce_with_skipna(reduce_options(), true))), ["5.346338310781813", "12.727922061357855", "NA", "21.385353243127252"]))
+
+fn test_describe_pandas_row_std_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "std", reduce_with_skipna(reduce_options(), false))), ["5.346338310781813", "NA", "NA", "21.385353243127252"]))
+
+fn test_describe_pandas_row_var_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "var", reduce_with_skipna(reduce_options(), true))), ["28.583333333333332", "162.0", "NA", "457.3333333333333"]))
+
+fn test_describe_pandas_row_var_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "var", reduce_with_skipna(reduce_options(), false))), ["28.583333333333332", "NA", "NA", "457.3333333333333"]))
+
+fn test_describe_pandas_row_sem_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "sem", reduce_with_skipna(reduce_options(), true))), ["3.086709862908689", "9.0", "NA", "12.346839451634755"]))
+
+fn test_describe_pandas_row_sem_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "sem", reduce_with_skipna(reduce_options(), false))), ["3.086709862908689", "NA", "NA", "12.346839451634755"]))
+
+fn test_describe_pandas_row_skew_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "skew", reduce_with_skipna(reduce_options(), true))), ["1.715023568826812", "NA", "NA", "1.715023568826812"]))
+
+fn test_describe_pandas_row_skew_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "skew", reduce_with_skipna(reduce_options(), false))), ["1.715023568826812", "NA", "NA", "1.715023568826812"]))
+
+fn test_describe_pandas_row_kurt_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "kurt", reduce_with_skipna(reduce_options(), true))), ["NA", "NA", "NA", "NA"]))
+
+fn test_describe_pandas_row_kurt_keep() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "kurt", reduce_with_skipna(reduce_options(), false))), ["NA", "NA", "NA", "NA"]))
+
+fn test_describe_pandas_row_count_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "count", reduce_with_skipna(reduce_options(), true))), ["3", "2", "1", "3"]))
+
+fn test_describe_pandas_row_nunique_skip() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "nunique", reduce_with_skipna(reduce_options(), true))), ["3", "2", "1", "3"]))
+
+fn test_describe_pandas_row_sum_min_count() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "sum", reduce_with_min_count(reduce_options(), 2))), ["11.5", "22.0", "NA", "46.0"]))
+
+fn test_describe_pandas_row_idxmax() -> Unit:
+    assert(cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "idxmax", reduce_options()))) == ["b", "b", "b", "b"])
+
+fn test_describe_pandas_row_idxmin() -> Unit:
+    assert(cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), [], "idxmin", reduce_options()))) == ["c", "a", "b", "c"])
+
+fn test_describe_pandas_row_any() -> Unit:
+    assert(cells(unwrap(frame_row_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), [], "any", reduce_options()))) == ["true", "true", "true"])
+
+fn test_describe_pandas_row_all() -> Unit:
+    assert(cells(unwrap(frame_row_reduce(unwrap(frame_new([column_bool_opt("x", [Some(true), Some(false), None]), column_bool("y", [true, true, true])])), [], "all", reduce_options()))) == ["true", "false", "true"])
+
+fn test_describe_pandas_row_names_subset() -> Unit:
+    assert(close_cells(unwrap(frame_row_reduce(unwrap(frame_new([column_f64_opt("a", [Some(1.0), Some(2.0), None, Some(4.0)]), column_i64("b", [10, 20, 30, 40]), column_f64_opt("c", [Some(0.5), None, None, Some(2.0)]), column_text("t", ["p", "q", "r", "s"])])), ["a", "b"], "sum", reduce_options())), ["11.0", "22.0", "30.0", "44.0"]))
+
+fn test_describe_pandas_info() -> Unit:
+    assert(info_body(frame_info(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None]), column_i64("long_name_col", [1, 2, 3, 4]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None]), column_bool("b", [true, false, true, true])])))) == "<class 'frames.Frame'>\nRangeIndex: 4 entries, 0 to 3\nData columns (total 4 columns):\n #   Column         Non-Null Count  Dtype\n---  ------         --------------  -----\n 0   n              3 non-null      f64  \n 1   long_name_col  4 non-null      i64  \n 2   s              3 non-null      text \n 3   b              4 non-null      bool \ndtypes: bool(1), f64(1), i64(1), text(1)")
+
+fn test_describe_pandas_info_no_counts() -> Unit:
+    assert(info_body(frame_info_with(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None]), column_i64("long_name_col", [1, 2, 3, 4]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None]), column_bool("b", [true, false, true, true])])), false)) == "<class 'frames.Frame'>\nRangeIndex: 4 entries, 0 to 3\nData columns (total 4 columns):\n #   Column         Dtype\n---  ------         -----\n 0   n              f64  \n 1   long_name_col  i64  \n 2   s              text \n 3   b              bool \ndtypes: bool(1), f64(1), i64(1), text(1)")
+
+fn test_describe_pandas_info_wide() -> Unit:
+    assert(info_body(frame_info(unwrap(frame_new([column_i64("c0", [1, 2]), column_i64("c1", [1, 2]), column_i64("c2", [1, 2]), column_i64("c3", [1, 2]), column_i64("c4", [1, 2]), column_i64("c5", [1, 2]), column_i64("c6", [1, 2]), column_i64("c7", [1, 2]), column_i64("c8", [1, 2]), column_i64("c9", [1, 2]), column_i64("c10", [1, 2]), column_i64("c11", [1, 2])])))) == "<class 'frames.Frame'>\nRangeIndex: 2 entries, 0 to 1\nData columns (total 12 columns):\n #   Column  Non-Null Count  Dtype\n---  ------  --------------  -----\n 0   c0      2 non-null      i64  \n 1   c1      2 non-null      i64  \n 2   c2      2 non-null      i64  \n 3   c3      2 non-null      i64  \n 4   c4      2 non-null      i64  \n 5   c5      2 non-null      i64  \n 6   c6      2 non-null      i64  \n 7   c7      2 non-null      i64  \n 8   c8      2 non-null      i64  \n 9   c9      2 non-null      i64  \n 10  c10     2 non-null      i64  \n 11  c11     2 non-null      i64  \ndtypes: i64(12)")
+
+fn test_describe_pandas_info_range_empty() -> Unit:
+    assert(info_body(frame_info(frame_empty())) == "<class 'frames.Frame'>\nRangeIndex: 0 entries\nEmpty Frame\n")
+
+fn test_describe_pandas_size_empty() -> Unit:
+    assert(frame_size(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None]), column_i64("long_name_col", [1, 2, 3, 4]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None]), column_bool("b", [true, false, true, true])]))) == 16 and not frame_is_empty(unwrap(frame_new([column_f64_opt("n", [Some(1.0), Some(2.0), Some(3.0), None]), column_i64("long_name_col", [1, 2, 3, 4]), column_text_opt("s", [Some("a"), Some("b"), Some("a"), None]), column_bool("b", [true, false, true, true])]))) and frame_is_empty(frame_empty()))
+
+fn test_describe_pandas_memory() -> Unit:
+    assert(cells(gcol(unwrap(frame_memory_usage(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_f64("b", [1.0, 2.0, 3.0]), column_bool("c", [true, false, true])])))), "bytes")) == ["24", "24", "3"])
+
+fn test_describe_pandas_memory_text() -> Unit:
+    assert(column_memory_bytes(column_text("t", ["ab", "ab", "cde"])) == 3 * 8 + 5 and column_memory_bytes(column_text("t", ["é"])) == 8 + 2)
+# <<< describe
+
+# >>> hash
+fn unsigned_text(values: Array[i64]) -> List[Text]:
+    var out: List[Text] = []
+    for value in array_to_list(values):
+        set out = list_push(out, int_to_text(int_to_unsigned(value, 64)))
+    return out
+
+fn hash_code(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(done):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn test_hash_pandas_i64() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_i64("v", [1, 2, 3, -1, 0, 9223372036854775807, -9223372036854775807])))) == ["6238072747940578789", "15839785061582574730", "2185194620014831856", "13029008266876403067", "0", "6514504133438201533", "2507104972516670462"])
+
+fn test_hash_pandas_i64_missing() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_i64_opt("v", [Some(1), Some(2), None])))) == ["6238072747940578789", "15839785061582574730", "2305843009213693951"])
+
+fn test_hash_pandas_f64() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_f64("v", [1.5, 0.0, -0.0, 3.14159, -2.5, 1e300])))) == ["16657480027015623784", "0", "0", "5321152130925938287", "4700886180178471262", "11847092026128538346"])
+
+fn test_hash_pandas_f64_missing() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_f64_opt("v", [Some(1.5), None, Some(0.0)])))) == ["16657480027015623784", "5087927234000983963", "0"])
+
+fn test_hash_pandas_bool() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_bool("v", [true, false, true])))) == ["6238072747940578789", "0", "6238072747940578789"])
+
+fn test_hash_pandas_bool_missing() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_bool_opt("v", [Some(true), None, Some(false)])))) == ["6238072747940578789", "2305843009213693951", "0"])
+
+fn test_hash_pandas_text() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_text_opt("v", [Some("a"), Some("b"), None, Some("a"), Some(""), Some("hello world, this is longer than eight bytes"), Some("é日本"), Some("0123456789abcdefg")])))) == ["13950350942979735504", "12688059582079114975", "18446744073709551615", "13950350942979735504", "1760245841805064774", "12773827513691560664", "11331699719270429757", "5505502386627873511"])
+
+fn test_hash_pandas_text_object() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_text("v", ["a", "b", "a"])))) == ["13950350942979735504", "12688059582079114975", "13950350942979735504"])
+
+fn test_hash_pandas_category() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_category(column_text_opt("v", [Some("a"), Some("c"), None, Some("b")]), ["a", "b", "c"], false))))) == ["13950350942979735504", "12544043241617149648", "18446744073709551615", "12688059582079114975"])
+
+fn test_hash_pandas_narrow_i8() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_narrow_opt("v", "i8", [Some(1), Some(-1), Some(127), Some(-128)]))))) == ["6238072747940578789", "3715836577830171958", "11573519679882973477", "12620869835119970534"])
+
+fn test_hash_pandas_narrow_i32() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_narrow_opt("v", "i32", [Some(1), Some(-1), Some(2147483647)]))))) == ["6238072747940578789", "10030294862651378044", "8876943580449041804"])
+
+fn test_hash_pandas_narrow_u8() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_narrow_opt("v", "u8", [Some(1), Some(255), Some(0)]))))) == ["6238072747940578789", "3715836577830171958", "0"])
+
+fn test_hash_pandas_narrow_u64() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_narrow_opt("v", "u64", [Some(1), Some(9223372036854775807)]))))) == ["6238072747940578789", "6514504133438201533"])
+
+fn test_hash_pandas_f32() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_cast(column_f64("v", [1.5, -2.25, 0.0, 100.125]), "f32"))))) == ["10791150382856009070", "15606715857957488433", "0", "4205661523136767805"])
+
+fn test_hash_pandas_timestamp() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(unwrap(column_cast(column_text_opt("v", [Some("2024-01-01T00:00:00Z"), Some("2024-01-03T12:30:45Z"), None, Some("1969-12-31T23:59:59Z")]), "timestamp"))))) == ["9700197822664930668", "6516544299974900257", "2720858781877447050", "12167068541134835770"])
+
+fn test_hash_pandas_duration() -> Unit:
+    assert(unsigned_text(unwrap(column_hash(column_duration_opt("v", [Some(1000000), Some(-5), Some(0)])))) == ["7132602722347131734", "5185122842947594062", "0"])
+
+fn test_hash_pandas_rows_all() -> Unit:
+    assert(unsigned_text(unwrap(frame_hash_rows(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text_opt("b", [Some("x"), Some("y"), None]), column_f64("c", [1.5, 2.5, 3.5])])), []))) == ["15611351886676368245", "14955860988747336896", "6943192253561384043"])
+
+fn test_hash_pandas_rows_two() -> Unit:
+    assert(unsigned_text(unwrap(frame_hash_rows(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text_opt("b", [Some("x"), Some("y"), None]), column_f64("c", [1.5, 2.5, 3.5])])), ["a", "c"]))) == ["2245811734799048668", "12139968436865662324", "9582610085351733996"])
+
+fn test_hash_pandas_rows_one() -> Unit:
+    assert(unsigned_text(unwrap(frame_hash_rows(unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text_opt("b", [Some("x"), Some("y"), None]), column_f64("c", [1.5, 2.5, 3.5])])), ["a"]))) == ["11358988112447789330", "826468140851422801", "18319371940472138387"])
+
+fn test_hash_pandas_error() -> Unit:
+    assert(hash_code(column_hash(column_list_i64("l", [[1]]))) == "E_FRAME_KIND")
+# <<< hash

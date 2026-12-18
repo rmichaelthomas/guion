@@ -20,6 +20,8 @@ import "common.gu"
 import "frame.gu"
 import "missing.gu"
 
+# What `column_interpolate_with` does: `method` (see the table above), `order` for the spline and polynomial methods,
+# `limit` (-1: none), `limit_direction` and `limit_area`; change with the `interpolate_with_<field>` functions.
 pub record InterpolateOptions:
     method: Text
     order: Int

@@ -1,0 +1,208 @@
+# Correlation and covariance between columns and between the columns of a frame.
+#
+# As pandas, only the rows where both columns have a value are used (pairwise-complete observations), and the
+# result is missing (`None`, pandas' `NaN`) with fewer than `min_periods` such rows, fewer than two, or no spread
+# in a column. `method` is `pearson`, `spearman` (Pearson of the average ranks) or `kendall` (tau-b). Columns are
+# numbers or `bool` (`E_FRAME_KIND` otherwise).
+
+import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "options.gu"
+import "reduce.gu"
+import "scalar.gu"
+import "stats.gu"
+
+fn need_number(column: Column) -> Result[Bool, StdError]:
+    if not column_is_numeric_value(column) and column_kind(column) != "bool":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a number kind or bool"))
+    return Ok(true)
+
+fn check_method(method: Text) -> Result[Bool, StdError]:
+    if method != "pearson" and method != "spearman" and method != "kendall":
+        return Err(frame_error("E_FRAME_VALUE", "method must be pearson, spearman or kendall, not `" + method + "`"))
+    return Ok(true)
+
+record Pairs:
+    x: Array[f64]
+    y: Array[f64]
+
+fn pairs_of(a: Column, b: Column) -> Result[Pairs, StdError]:
+    let checked_a = need_number(a)?
+    let checked_b = need_number(b)?
+    if column_len(a) != column_len(b):
+        return Err(frame_error("E_FRAME_SHAPE", "columns `" + column_name(a) + "` and `" + column_name(b) + "` have " + int_to_text(column_len(a)) + " and " + int_to_text(column_len(b)) + " rows"))
+    let both = joint_valid(a, b)
+    var x = column_float_view(a)
+    var y = column_float_view(b)
+    if array_size(both) > 0:
+        set x = array_filter(x, both)
+        set y = array_filter(y, both)
+    return Ok(Pairs(x, y))
+
+fn center(values: Array[f64]) -> Array[f64]:
+    return array_sub_scalar(values, array_mean(values))
+
+fn pearson(x: Array[f64], y: Array[f64]) -> Option[Float64]:
+    let dx = center(x)
+    let dy = center(y)
+    let sxx = array_sum(array_mul(dx, dx))
+    let syy = array_sum(array_mul(dy, dy))
+    if sxx <= 0.0 or syy <= 0.0:
+        return None
+    var r = array_sum(array_mul(dx, dy)) / sqrt(sxx * syy)
+    if r > 1.0:
+        set r = 1.0
+    if r < -1.0:
+        set r = -1.0
+    return Some(r)
+
+fn average_ranks(values: Array[f64]) -> Array[f64]:
+    let valid = array_bool_full([array_size(values)], true)
+    let done = rank_values(values, valid, RankOptions("average", true, "keep", false, false))
+    match done:
+        Ok(ranked):
+            return ranked.ranks
+        Err(problem):
+            return values
+
+fn sign(values: Array[f64]) -> Array[i64]:
+    return array_sub(array_to_i64(array_gt_scalar(values, 0.0)), array_to_i64(array_lt_scalar(values, 0.0)))
+
+fn kendall(x: Array[f64], y: Array[f64]) -> Option[Float64]:
+    let n = array_size(x)
+    var concordant_minus_discordant = 0
+    var ties_x = 0
+    var ties_y = 0
+    var i = 0
+    while i < n - 1:
+        let dx = sign(array_sub_scalar(array_slice(x, i + 1, n), array_get(x, i)))
+        let dy = sign(array_sub_scalar(array_slice(y, i + 1, n), array_get(y, i)))
+        set concordant_minus_discordant = concordant_minus_discordant + array_sum(array_mul(dx, dy))
+        set ties_x = ties_x + array_sum(array_to_i64(array_eq_scalar(dx, 0)))
+        set ties_y = ties_y + array_sum(array_to_i64(array_eq_scalar(dy, 0)))
+        set i = i + 1
+    let pairs = n * (n - 1) // 2
+    let denominator = sqrt(int_to_float(pairs - ties_x) * int_to_float(pairs - ties_y))
+    if denominator <= 0.0:
+        return None
+    return Some(int_to_float(concordant_minus_discordant) / denominator)
+
+fn correlate(x: Array[f64], y: Array[f64], method: Text, min_periods: Int) -> Option[Float64]:
+    var need = min_periods
+    if need < 2:
+        set need = 2
+    if array_size(x) < need:
+        return None
+    if method == "spearman":
+        return pearson(average_ranks(x), average_ranks(y))
+    if method == "kendall":
+        return kendall(x, y)
+    return pearson(x, y)
+
+# `Series.corr(other, method, min_periods)`.
+pub fn column_corr_with(a: Column, b: Column, method: Text, min_periods: Int) -> Result[Option[Float64], StdError]:
+    let checked = check_method(method)?
+    let both = pairs_of(a, b)?
+    return Ok(correlate(both.x, both.y, method, min_periods))
+
+pub fn column_corr(a: Column, b: Column, method: Text) -> Result[Option[Float64], StdError]:
+    return column_corr_with(a, b, method, 1)
+
+fn covariance(x: Array[f64], y: Array[f64], ddof: Int, min_periods: Int) -> Option[Float64]:
+    var need = min_periods
+    if need < 1:
+        set need = 1
+    let n = array_size(x)
+    if n < need or n - ddof <= 0:
+        return None
+    return Some(array_sum(array_mul(center(x), center(y))) / int_to_float(n - ddof))
+
+# `Series.cov(other, min_periods, ddof)`.
+pub fn column_cov_with(a: Column, b: Column, ddof: Int, min_periods: Int) -> Result[Option[Float64], StdError]:
+    let both = pairs_of(a, b)?
+    return Ok(covariance(both.x, both.y, ddof, min_periods))
+
+pub fn column_cov(a: Column, b: Column, ddof: Int) -> Result[Option[Float64], StdError]:
+    return column_cov_with(a, b, ddof, 1)
+
+# `Series.autocorr(lag)`: the Pearson correlation of the column with itself `lag` rows later.
+pub fn column_autocorr(column: Column, lag: Int) -> Result[Option[Float64], StdError]:
+    let moved = column_shift(column, lag, None)?
+    return column_corr_with(column, moved, "pearson", 1)
+
+fn numeric_columns(frame: Frame) -> List[Column]:
+    var chosen: List[Column] = []
+    for column in frame_columns(frame):
+        if column_is_numeric_value(column) or column_kind(column) == "bool":
+            set chosen = list_push(chosen, column)
+    return chosen
+
+fn matrix(frame: Frame, method: Text, min_periods: Int, covariance_mode: Bool, ddof: Int) -> Result[Frame, StdError]:
+    let columns = numeric_columns(frame)
+    var divisor = ddof
+    for column in columns:
+        if column_missing(column) > 0:
+            set divisor = 1
+    var names: List[Text] = []
+    for column in columns:
+        set names = list_push(names, column_name(column))
+    var out: List[Column] = [column_text("column", names)]
+    for second in columns:
+        var cells: List[Option[Float64]] = []
+        for first in columns:
+            let both = pairs_of(first, second)?
+            if covariance_mode:
+                set cells = list_push(cells, covariance(both.x, both.y, divisor, min_periods))
+            else if column_name(first) == column_name(second):
+                set cells = list_push(cells, correlate_same(both.x, min_periods))
+            else:
+                set cells = list_push(cells, correlate(both.x, both.y, method, min_periods))
+        set out = list_push(out, column_f64_opt(column_name(second), cells))
+    return frame_new(out)
+
+fn correlate_same(x: Array[f64], min_periods: Int) -> Option[Float64]:
+    var need = min_periods
+    if need < 1:
+        set need = 1
+    if array_size(x) < need:
+        return None
+    if array_size(x) < 2 or array_max(x) == array_min(x):
+        return None
+    return Some(1.0)
+
+# `DataFrame.corr(method, min_periods)`: the correlation of every pair of number columns, as a frame with a
+# `column` column of the names and one column per variable.
+pub fn frame_corr(frame: Frame, method: Text, min_periods: Int) -> Result[Frame, StdError]:
+    let checked = check_method(method)?
+    return matrix(frame, method, min_periods, false, 1)
+
+# `DataFrame.cov(min_periods, ddof)`. As pandas, `ddof` applies only when no column has a missing value; with
+# any missing value the divisor is `n - 1`.
+pub fn frame_cov(frame: Frame, min_periods: Int, ddof: Int) -> Result[Frame, StdError]:
+    return matrix(frame, "pearson", min_periods, true, ddof)
+
+# `DataFrame.corrwith(other, method)` (axis 0, `drop` false): the correlation of each column with the same-named
+# column of `other`; a name in one frame only gives a missing value (frame-only names first, then `other`-only).
+pub fn frame_corrwith(frame: Frame, other: Frame, method: Text) -> Result[Frame, StdError]:
+    let checked = check_method(method)?
+    var names: List[Text] = []
+    var values: List[Option[Float64]] = []
+    var frame_only: List[Text] = []
+    for column in numeric_columns(frame):
+        if frame_has(other, column_name(column)):
+            set names = list_push(names, column_name(column))
+            set values = list_push(values, column_corr_with(column, frame_column(other, column_name(column))?, method, 1)?)
+        else:
+            set frame_only = list_push(frame_only, column_name(column))
+    var other_only: List[Text] = []
+    for column in numeric_columns(other):
+        if not frame_has(frame, column_name(column)):
+            set other_only = list_push(other_only, column_name(column))
+    for name in sort(frame_only):
+        set names = list_push(names, name)
+        set values = list_push(values, None)
+    for name in sort(other_only):
+        set names = list_push(names, name)
+        set values = list_push(values, None)
+    return frame_new([column_text("column", names), column_f64_opt("value", values)])

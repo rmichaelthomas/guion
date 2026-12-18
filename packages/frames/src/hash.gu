@@ -1,0 +1,254 @@
+# Row hashes that equal pandas' `hash_array` and `hash_pandas_object` bit for bit.
+#
+# The hash of a number kind is pandas' integer mixer (a splitmix64 finalizer) over the value's bits as an unsigned
+# 64-bit integer: an integer kind or `bool` by value (a narrow integer by its own width, so -1 as an `i8` is 255),
+# `timestamp`, `duration` by their ticks, a float by its IEEE bits (`-0.0` as 0.0, every NaN as the one NaN). Text
+# is SipHash-2-4 of the UTF-8 bytes with pandas' key `0123456789123456`, then the same mixer; a category hashes its
+# categories and takes them by code. A missing value hashes as pandas hashes it: `i64`, narrow integers and `bool`
+# (pandas' nullable kinds) as the hash of `pd.NA`, 2305843009213693951; a float as NaN; text and category as the
+# largest unsigned 64-bit number; a timestamp as `NaT`. `date`, `time`, `period`, `decimal` and `interval` have no
+# numpy counterpart; they hash their stored integers, decimal digits, or both ends, the same way.
+#
+# The results are the unsigned 64-bit hashes read as signed `i64` (`int_to_unsigned(h, 64)` gives pandas' number).
+
+import "std:text"
+import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "kinds_decimal.gu"
+import "kinds_interval.gu"
+
+fn two64() -> Int:
+    return 18446744073709551616
+
+fn u64(value: Int) -> Int:
+    return int_to_unsigned(value, 64)
+
+fn mix(value: Int) -> Int:
+    var v = value
+    set v = int_xor(v, int_shift_right_logical(v, 30, 64))
+    set v = u64(v * 13787848793156543929)
+    set v = int_xor(v, int_shift_right_logical(v, 27, 64))
+    set v = u64(v * 10723151780598845931)
+    set v = int_xor(v, int_shift_right_logical(v, 31, 64))
+    return v
+
+fn round_once(state: List[Int]) -> List[Int]:
+    var v0 = state[0]
+    var v1 = state[1]
+    var v2 = state[2]
+    var v3 = state[3]
+    set v0 = u64(v0 + v1)
+    set v1 = int_rotate_left(v1, 13, 64)
+    set v1 = int_xor(v1, v0)
+    set v0 = int_rotate_left(v0, 32, 64)
+    set v2 = u64(v2 + v3)
+    set v3 = int_rotate_left(v3, 16, 64)
+    set v3 = int_xor(v3, v2)
+    set v0 = u64(v0 + v3)
+    set v3 = int_rotate_left(v3, 21, 64)
+    set v3 = int_xor(v3, v0)
+    set v2 = u64(v2 + v1)
+    set v1 = int_rotate_left(v1, 17, 64)
+    set v1 = int_xor(v1, v2)
+    set v2 = int_rotate_left(v2, 32, 64)
+    return [v0, v1, v2, v3]
+
+fn little_endian(bytes: List[Int], from: Int, count: Int) -> Int:
+    var value = 0
+    var at = count - 1
+    while at >= 0:
+        set value = value * 256 + bytes[from + at]
+        set at = at - 1
+    return value
+
+# SipHash-2-4 of `data` under the 16-byte key `0123456789123456`.
+pub fn siphash24(data: Bytes) -> Int:
+    let key = bytes_to_ints(bytes_from_text("0123456789123456"))
+    let k0 = little_endian(key, 0, 8)
+    let k1 = little_endian(key, 8, 8)
+    var state: List[Int] = [int_xor(k0, 8317987319222330741), int_xor(k1, 7237128888997146477), int_xor(k0, 7816392313619706465), int_xor(k1, 8387220255154660723)]
+    let bytes = bytes_to_ints(data)
+    let size = len(bytes)
+    var at = 0
+    while at + 8 <= size:
+        let block = little_endian(bytes, at, 8)
+        set state = list_set(state, 3, int_xor(state[3], block))
+        set state = round_once(round_once(state))
+        set state = list_set(state, 0, int_xor(state[0], block))
+        set at = at + 8
+    let last = little_endian(bytes, at, size - at) + (size % 256) * 72057594037927936
+    set state = list_set(state, 3, int_xor(state[3], last))
+    set state = round_once(round_once(state))
+    set state = list_set(state, 0, int_xor(state[0], last))
+    set state = list_set(state, 2, int_xor(state[2], 255))
+    set state = round_once(round_once(round_once(round_once(state))))
+    return int_xor(int_xor(state[0], state[1]), int_xor(state[2], state[3]))
+
+fn text_hash(text: Text) -> Int:
+    return mix(siphash24(bytes_from_text(text)))
+
+fn nan_hash() -> Int:
+    return mix(9221120237041090560)
+
+fn na_hash() -> Int:
+    return 2305843009213693951
+
+fn float_hash(value: Float64) -> Int:
+    if value == 0.0:
+        return mix(0)
+    return mix(u64(float64_bits(value)))
+
+fn f32_bits(value: Float64) -> Int:
+    if value == 0.0:
+        return 0
+    var sign = 0
+    var magnitude = value
+    if value < 0.0:
+        set sign = 2147483648
+        set magnitude = -value
+    var exponent = 0
+    while magnitude >= 2.0:
+        set magnitude = magnitude / 2.0
+        set exponent = exponent + 1
+    while magnitude < 1.0:
+        set magnitude = magnitude * 2.0
+        set exponent = exponent - 1
+    let fraction = float_to_int((magnitude - 1.0) * 8388608.0 + 0.5)
+    return sign + (exponent + 127) * 8388608 + fraction
+
+fn width_bits(kind: Text) -> Int:
+    return kind_narrow_width(kind) * 8
+
+fn int_hashes(column: Column) -> Array[i64]:
+    let kind = column_kind(column)
+    let values = column_int_view(column)
+    let valid = column_valid(column)
+    var out: List[Int] = []
+    var row = 0
+    var bits = 64
+    if kind_narrow_width(kind) > 0:
+        set bits = width_bits(kind)
+    else if kind == "bool":
+        set bits = 64
+    while row < column_len(column):
+        if array_get(valid, row):
+            set out = list_push(out, int_to_signed(mix(int_to_unsigned(array_get(values, row), bits)), 64))
+        else if kind == "timestamp" or kind == "duration" or kind == "date" or kind == "time" or kind == "period":
+            set out = list_push(out, int_to_signed(mix(9223372036854775808), 64))
+        else:
+            set out = list_push(out, int_to_signed(na_hash(), 64))
+        set row = row + 1
+    return array_i64(out)
+
+fn float_hashes(column: Column) -> Array[i64]:
+    let kind = column_kind(column)
+    let values = column_float_view(column)
+    let valid = column_valid(column)
+    var out: List[Int] = []
+    var row = 0
+    while row < column_len(column):
+        if not array_get(valid, row):
+            set out = list_push(out, int_to_signed(nan_hash(), 64))
+        else if kind == "f32":
+            var h = mix(0)
+            if array_get(values, row) != 0.0:
+                set h = mix(f32_bits(array_get(values, row)))
+            set out = list_push(out, int_to_signed(h, 64))
+        else:
+            set out = list_push(out, int_to_signed(float_hash(array_get(values, row)), 64))
+        set row = row + 1
+    return array_i64(out)
+
+fn dictionary_hashes(column: Column) -> Array[i64]:
+    var table: List[Int] = []
+    for entry in column_dictionary(column):
+        set table = list_push(table, int_to_signed(text_hash(entry), 64))
+    let codes = column_codes(column)
+    let valid = column_valid(column)
+    var out: List[Int] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(valid, row):
+            set out = list_push(out, table[array_get(codes, row)])
+        else:
+            set out = list_push(out, -1)
+        set row = row + 1
+    return array_i64(out)
+
+# `pd.util.hash_array` of the column as signed `i64` (see the file comment). A `list`, `struct`, `map`, `bytes` or
+# `sparse` column is `E_FRAME_KIND`.
+pub fn column_hash(column: Column) -> Result[Array[i64], StdError]:
+    let kind = column_kind(column)
+    if kind == "text" or kind == "json":
+        return Ok(dictionary_hashes(column))
+    if kind == "category":
+        let categories = column_children(column)
+        if len(categories) == 0:
+            return Ok(dictionary_hashes(column))
+        let table = column_hash(categories[0])?
+        let codes = column_codes(column)
+        let valid = column_valid(column)
+        var out: List[Int] = []
+        var row = 0
+        while row < column_len(column):
+            if array_get(valid, row):
+                set out = list_push(out, array_get(table, array_get(codes, row)))
+            else:
+                set out = list_push(out, -1)
+            set row = row + 1
+        return Ok(array_i64(out))
+    if kind == "f64" or kind == "f32":
+        return Ok(float_hashes(column))
+    if kind == "decimal":
+        var out: List[Int] = []
+        var row = 0
+        let valid = column_valid(column)
+        let digits = decimal_unscaled_values(column)
+        while row < column_len(column):
+            if array_get(valid, row):
+                set out = list_push(out, int_to_signed(text_hash(int_to_text(digits[row]) + "e-" + int_to_text(decimal_scale(column))), 64))
+            else:
+                set out = list_push(out, -1)
+            set row = row + 1
+        return Ok(array_i64(out))
+    if kind == "interval":
+        let left = column_hash(column_interval_left(column)?)?
+        let right = column_hash(column_interval_right(column)?)?
+        var out: List[Int] = []
+        var row = 0
+        while row < column_len(column):
+            set out = list_push(out, int_to_signed(mix(u64(array_get(left, row) * 1000003 + array_get(right, row))), 64))
+            set row = row + 1
+        return Ok(array_i64(out))
+    if column_has_int_view(column):
+        return Ok(int_hashes(column))
+    return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", which cannot be hashed"))
+
+# `pd.util.hash_pandas_object(df, index=False)`: one hash a row over the named columns (all when `names` is
+# empty), combined as pandas does (CPython's tuple hash scheme), as signed `i64`.
+pub fn frame_hash_rows(frame: Frame, names: List[Text]) -> Result[Array[i64], StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    let rows = frame_rows(frame)
+    var hashes: List[Array[i64]] = []
+    for name in chosen:
+        set hashes = list_push(hashes, column_hash(frame_column(frame, name)?)?)
+    if len(hashes) == 0:
+        return Ok(array_i64_full([rows], int_to_signed(3430008 + 97531, 64)))
+    let count = len(hashes)
+    var out: List[Int] = []
+    var row = 0
+    while row < rows:
+        var total = 3430008
+        var mult = 1000003
+        var at = 0
+        while at < count:
+            let inverse = count - at
+            set total = u64(int_xor(total, u64(array_get(hashes[at], row))) * mult)
+            set mult = u64(mult + 82520 + inverse + inverse)
+            set at = at + 1
+        set out = list_push(out, int_to_signed(u64(total + 97531), 64))
+        set row = row + 1
+    return Ok(array_i64(out))

@@ -3,6 +3,7 @@
 import "column.gu"
 import "common.gu"
 
+# The result of `column_factorize`: `codes` (an `i64` column, -1 for missing) and the `uniques` it points into.
 pub record Factorized:
     codes: Column
     uniques: Column

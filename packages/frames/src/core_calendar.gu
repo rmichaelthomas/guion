@@ -7,6 +7,7 @@
 
 import "std:text"
 
+# `value` as decimal digits left-padded with zeros to `width` (a minus sign first for a negative value).
 pub fn cal_zpad(value: Int, width: Int) -> Text:
     var shown = int_to_text(value)
     var sign = ""
