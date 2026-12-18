@@ -105,6 +105,22 @@ fn tf_groups1(a: Text, x: List[Text]) -> Map[Text, List[Text]]:
 fn tf_groups2(a: Text, x: List[Text], b: Text, y: List[Text]) -> Map[Text, List[Text]]:
     return map_set(tf_groups1(a, x), b, y)
 
+fn tf_error_message(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.message
+
+fn tf_scalar_map() -> Map[Text, Scalar]:
+    var out: Map[Text, Scalar] = {}
+    return out
+
+fn tf_frames(first: Frame, second: Frame) -> Map[Text, Frame]:
+    var out: Map[Text, Frame] = {}
+    set out = map_set(out, "df1", first)
+    return map_set(out, "df2", second)
+
 fn tf_col(frame: Frame, name: Text) -> Column:
     return unwrap(frame_column(frame, name))
 
