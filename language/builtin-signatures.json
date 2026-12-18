@@ -5582,6 +5582,15 @@
       "operation": "TimeParseTimestamps"
     },
     {
+      "name": "native_time_parse_timestamp_with",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Record[Instant], Record[TimeError]]",
+      "operation": "TimeParseTimestampWith"
+    },
+    {
       "name": "native_lz4_frame_compress",
       "parameters": [
         "Bytes"

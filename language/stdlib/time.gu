@@ -111,13 +111,7 @@ pub fn time_zone_data_version() -> Text:
 # have. It is the one-value form of time_parse_timestamps and gives the same results. It is pure and
 # works the same in the browser VM.
 pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]:
-    match native_time_parse_timestamps([value], format):
-        Ok(batch):
-            if array_get(batch.ok, 0):
-                return Ok(Instant(array_get(batch.micros, 0)))
-            return Err(TimeError(batch.error_code, batch.error_message))
-        Err(problem):
-            return Err(problem)
+    return native_time_parse_timestamp_with(value, format)
 
 # The result of time_parse_timestamps: one entry for each text, in order. `ok` is true where the text
 # was read, and `micros` then holds the instant in microseconds since the epoch (0 where `ok` is

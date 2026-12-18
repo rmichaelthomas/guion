@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 12);
+        assert_eq!(seen, 13);
     }
 
     #[test]
@@ -7039,12 +7039,15 @@ pub enum FramesFunction {
     ParquetReadColumnsGroups,
     /// `(writer: FileWriter, data: Bytes)` -> `Result[Unit, FileError]`.
     FileWriteBytes,
+    /// `(text: Text, format: Text)` -> `Result[Record[Instant], Record[TimeError]]`: the one-value form
+    /// of `TimeParseTimestamps`, which gives the same result for a list of one.
+    TimeParseTimestampWith,
 }
 
 impl FramesFunction {
     pub const FIRST_FORMAT: u32 = 113;
 
-    const ALL: [FramesFunction; 12] = [
+    const ALL: [FramesFunction; 13] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7057,6 +7060,7 @@ impl FramesFunction {
         FramesFunction::ParquetRowGroups,
         FramesFunction::ParquetReadColumnsGroups,
         FramesFunction::FileWriteBytes,
+        FramesFunction::TimeParseTimestampWith,
     ];
 
     pub fn code(self) -> u8 {
@@ -7084,6 +7088,7 @@ impl FramesFunction {
             FramesFunction::ParquetRowGroups => "ParquetRowGroups",
             FramesFunction::ParquetReadColumnsGroups => "ParquetReadColumnsGroups",
             FramesFunction::FileWriteBytes => "FileWriteBytes",
+            FramesFunction::TimeParseTimestampWith => "TimeParseTimestampWith",
         }
     }
 
@@ -7102,6 +7107,7 @@ impl FramesFunction {
             FramesFunction::TimeLocalDatetime
                 | FramesFunction::TimeZoneOffset
                 | FramesFunction::TimeParseTimestamps
+                | FramesFunction::TimeParseTimestampWith
                 | FramesFunction::Lz4FrameCompress
                 | FramesFunction::Lz4FrameDecompress
                 | FramesFunction::CsvReadColumnsBytes
@@ -7120,6 +7126,7 @@ impl FramesFunction {
             FramesFunction::TimeParseTimestamps => {
                 vec![Type::List(Box::new(Type::Text)), Type::Text]
             }
+            FramesFunction::TimeParseTimestampWith => vec![Type::Text, Type::Text],
             FramesFunction::Lz4FrameCompress => vec![Type::Bytes],
             FramesFunction::Lz4FrameDecompress => vec![Type::Bytes, Type::Int],
             FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
@@ -7157,6 +7164,9 @@ impl FramesFunction {
                 Box::new(Type::Record("TimestampBatch".into())),
                 time_error(),
             ),
+            FramesFunction::TimeParseTimestampWith => {
+                Type::Result(Box::new(Type::Record("Instant".into())), time_error())
+            }
             FramesFunction::Lz4FrameCompress => Type::Bytes,
             FramesFunction::Lz4FrameDecompress => Type::Result(
                 Box::new(Type::Bytes),

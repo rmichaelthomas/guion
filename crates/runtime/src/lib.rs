@@ -5926,6 +5926,7 @@ impl Instance {
                         native_direct_number_to_text as *const () as *const u8,
                         native_direct_text_lower as *const () as *const u8,
                         native_direct_text_upper as *const () as *const u8,
+                        native_direct_frames_2 as *const () as *const u8,
                     ],
                     make_record: native_direct_make_record as *const () as *const u8,
                     capture_vm_continuation: native_capture_vm_continuation as *const ()
@@ -14151,6 +14152,11 @@ native_direct_operation_entry!(
     native_direct_array_3,
     native_backend::NATIVE_BRIDGE_ARRAY,
     3
+);
+native_direct_operation_entry!(
+    native_direct_frames_2,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    2
 );
 native_direct_operation_entry!(native_direct_list_1, native_backend::NATIVE_BRIDGE_LIST, 1);
 native_direct_operation_entry!(native_direct_list_2, native_backend::NATIVE_BRIDGE_LIST, 2);

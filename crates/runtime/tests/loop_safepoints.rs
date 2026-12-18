@@ -156,10 +156,50 @@ fn case_mapping_and_number_text_charge_as_the_interpreter_does() {
 #[cfg(feature = "jit")]
 #[test]
 fn timestamps_parsed_in_a_callee_loop_match() {
-    let source = "import \"std:time\"\n\nfn parse_many(n: Int, text: Text) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let parsed = parse_timestamp(text)\n        match parsed:\n            Ok(t):\n                set total = total + 1\n            Err(e):\n                set total = total - 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let value = \"2024-03-15T12:30:45Z\"\n    print(parse_many(120, value))\n    print(parse_many(10, \"not a time\"))\n    print(value)\n    print(parse_timestamp_with(\"15 Mar 2024 01:02:03.25 +02:00\", \"%d %b %Y %H:%M:%S.%f %z\"))\n    print(parse_timestamp_with(\"2024-13-01\", \"%Y-%m-%d\"))\n";
-    // `parse_timestamp_with` reads through the frames instruction (format 113), which has no
-    // machine-code form, so the loop here calls `parse_timestamp`; `main` still calls the other.
-    check("timestamps", source, "parse_many", false);
+    let source = "import \"std:time\"\n\nfn parse_many(n: Int, text: Text) -> Int:\n    var total = 0\n    var i = 0\n    while i < n:\n        let parsed = parse_timestamp_with(text, \"%Y-%m-%d %H:%M:%S\")\n        match parsed:\n            Ok(t):\n                set total = total + 1\n            Err(e):\n                set total = total - 1\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    let value = \"2024-03-15 12:30:45\"\n    print(parse_many(120, value))\n    print(parse_many(10, \"not a time\"))\n    print(value)\n    print(parse_timestamp_with(\"15 Mar 2024 01:02:03.25 +02:00\", \"%d %b %Y %H:%M:%S.%f %z\"))\n    print(parse_timestamp_with(\"2024-13-01\", \"%Y-%m-%d\"))\n";
+    check("timestamps", source, "parse_timestamp_with", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn time_zone_lookups_and_one_value_parses_in_a_callee_loop_match() {
+    let source = r#"import "std:time"
+
+fn zones(n: Int, base: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let at = Instant(base + i * 3600000000)
+        match time_local_datetime(at, "Europe/Paris"):
+            Ok(local):
+                set total = total + local.hour + local.day
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "America/New_York"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "Mars/Olympus"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total + 1
+        match parse_timestamp_with("15/03/2024 10:11", "%d/%m/%Y %H:%M"):
+            Ok(t):
+                set total = total + 1
+            Err(e):
+                set total = total - 1
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(zones(200, 1710000000000000))
+    print(zones(3, 4102444800000000))
+    print(format_instant_with(Instant(1710000000000000), "%a %d %b %Y %H:%M %z", "Asia/Kolkata"))
+    print(time_local_datetime(Instant(0), "Nowhere/Land"))
+"#;
+    check("time-zones", source, "zones", false);
 }
 
 #[cfg(feature = "jit")]

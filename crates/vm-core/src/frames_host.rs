@@ -286,6 +286,22 @@ pub fn run_frames(
                 ]),
             )))
         }
+        FramesFunction::TimeParseTimestampWith => {
+            let text = text_of(&operands[0], span)?;
+            let format = text_of(&operands[1], span)?;
+            let outcome =
+                Format::compile(&format).and_then(|compiled| compiled.parse(text.as_ref()));
+            match outcome {
+                Ok(value) => {
+                    charge_allocation(budget, 64, span)?;
+                    Value::ResultOk(Box::new(Value::Record(
+                        "Instant".into(),
+                        Shared::new(vec![int_value(value)]),
+                    )))
+                }
+                Err(fault) => charge_and(budget, span, time_error(fault.code, fault.message))?,
+            }
+        }
         FramesFunction::Lz4FrameCompress => {
             let Value::Bytes(data) = &operands[0] else {
                 return Err(RuntimeError::new(

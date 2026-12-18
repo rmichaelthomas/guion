@@ -131,8 +131,9 @@ pub(crate) const NATIVE_BRIDGE_LIST: i64 = 42;
 pub(crate) const NATIVE_BRIDGE_NUMBER_TO_TEXT: i64 = 43;
 pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
+pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 46] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 47] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -179,6 +180,7 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 46] = [
     "number_to_text",
     "text_lower",
     "text_upper",
+    "frames_2",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -301,6 +303,7 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::NumberToText => Some(NATIVE_BRIDGE_NUMBER_TO_TEXT),
         Op::TextLower => Some(NATIVE_BRIDGE_TEXT_LOWER),
         Op::TextUpper => Some(NATIVE_BRIDGE_TEXT_UPPER),
+        Op::Frames(function) if native_frames_function(*function) => Some(NATIVE_BRIDGE_FRAMES),
         Op::JsonSetLocal(_) => Some(NATIVE_BRIDGE_JSON_SET_LOCAL),
         Op::JsonPushLocal(_) => Some(NATIVE_BRIDGE_JSON_PUSH_LOCAL),
         Op::ArraySetLocal(_) => Some(NATIVE_BRIDGE_ARRAY),
@@ -327,6 +330,19 @@ pub(crate) fn native_list_function(function: guion_model::ListFunction) -> bool 
 /// interpreter.
 pub(crate) fn native_array_function(_function: guion_model::ArrayFunction) -> bool {
     true
+}
+
+/// The frames functions machine code runs through the runtime: the pure time operations of two
+/// operands (`time_local_datetime`, `time_zone_offset`, `parse_timestamp_with`), which a loop over
+/// timestamps calls. The runtime runs the interpreter's own function over decoded operands, with
+/// the same charges.
+pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> bool {
+    matches!(
+        function,
+        guion_model::FramesFunction::TimeLocalDatetime
+            | guion_model::FramesFunction::TimeZoneOffset
+            | guion_model::FramesFunction::TimeParseTimestampWith
+    )
 }
 
 fn native_direct_operation_index(op: &Op) -> Option<usize> {
@@ -382,6 +398,7 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::NumberToText => Some(43),
         Op::TextLower => Some(44),
         Op::TextUpper => Some(45),
+        Op::Frames(function) if native_frames_function(*function) => Some(46),
         _ => None,
     }
 }
@@ -470,6 +487,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextCollapseWhitespace => Some(1),
         Op::TimeParseTimestamp => Some(1),
         Op::TimeFormatUtc => Some(1),
+        Op::Frames(function) if native_frames_function(*function) => Some(2),
         Op::TextSlice => Some(3),
         Op::TextFind | Op::TextReplace => Some(3),
         Op::TextSplit | Op::TextJoin => Some(2),
@@ -3783,6 +3801,15 @@ fn infer_native_types(
                 }
                 state.stack.push(Type::Text);
             }
+            Op::Frames(function) if native_frames_function(*function) => {
+                let operands = function.operand_types();
+                for expected in operands.iter().rev() {
+                    if &state.stack.pop()? != expected {
+                        return None;
+                    }
+                }
+                state.stack.push(function.result_type());
+            }
             Op::Array(function, element) => {
                 if !native_array_function(*function) || !function.element_class().accepts(*element)
                 {
@@ -4653,6 +4680,7 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TextCollapseWhitespace
         | Op::TimeParseTimestamp
         | Op::TimeFormatUtc
+        | Op::Frames(_)
         | Op::TextSlice
         | Op::TextFind
         | Op::TextSplit
@@ -5195,6 +5223,7 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
             | Op::TextJoin
             | Op::TimeParseTimestamp
             | Op::TimeFormatUtc
+            | Op::Frames(_)
             | Op::JsonTryGet
             | Op::JsonTryText
             | Op::JsonTryInt
@@ -6068,6 +6097,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::TextCollapseWhitespace => (1, 1),
         Op::TimeParseTimestamp => (1, 1),
         Op::TimeFormatUtc => (1, 1),
+        Op::Frames(function) if native_frames_function(*function) => (2, 1),
         Op::MapKeys => (1, 1),
         Op::JsonIndex => (2, 1),
         Op::JsonGet => (2, 1),
