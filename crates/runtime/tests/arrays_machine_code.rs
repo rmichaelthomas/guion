@@ -158,6 +158,14 @@ fn cases() -> Vec<(&'static str, &'static str)> {
             "Array[f64]",
             "array_rolling_quantile(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 0.5, 0.0]))",
         ),
+        (
+            "Array[f64]",
+            "array_rolling_moments(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 3.0, 1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_ewm(a, array_f64([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]))",
+        ),
     ]
 }
 

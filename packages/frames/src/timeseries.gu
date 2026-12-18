@@ -174,13 +174,15 @@ fn plan_bins(times: Array[i64], offset: Offset, closed_in: Text, label_in: Text,
     var labels = array_slice(binner, 0, bins)
     if label == "right":
         set labels = array_slice(binner, 1, bins + 1)
-    var markers = array_i64_zeros([rows + 1])
+    var markers = array_i64_zeros([rows])
+    set markers = array_set(markers, 0, -1)
     var index = 0
     while index < count:
         var position = search_sorted(times, array_get(edges, index), closed == "right")
-        set markers = array_set(markers, position, array_get(markers, position) + 1)
+        if position < rows:
+            set markers = array_set(markers, position, array_get(markers, position) + 1)
         set index = index + 1
-    let codes = array_sub_scalar(array_cumsum(array_slice(markers, 0, rows)), 1)
+    let codes = array_cumsum(markers)
     return Ok(BinPlan(edges, labels, codes, bins))
 
 fn not_timestamp(column: Column) -> StdError:
@@ -268,54 +270,48 @@ pub fn frame_resample_with(frame: Frame, time_name: Text, rule: Text, aggs: List
     if options.offset != "":
         set shift = duration_micros(options.offset)?
     let axis = time_axis(time, offset)?
-    var present = column_valid(time)
-    var rows_in_order = stable_time_order(axis.wall, present)
+    let present = column_valid(time)
     let kept = array_count(present)
-    set rows_in_order = array_slice(rows_in_order, 0, kept)
-    let ordered = frame_take(frame, rows_in_order)
-    let times = array_take(axis.wall, rows_in_order)
     if kept == 0:
         return Ok(frame_empty())
+    var ordered = frame
+    var times = axis.wall
+    if not (kept == column_len(time) and times_sorted(times)):
+        let rows_in_order = array_slice(stable_time_order(axis.wall, present), 0, kept)
+        set ordered = frame_take(frame, rows_in_order)
+        set times = array_take(axis.wall, rows_in_order)
     let plan = plan_bins(times, offset, options.closed, options.label, options.origin, shift, bin_anchors(time, times, offset)?)?
-    let valid_rows = array_and(array_ge_scalar(plan.codes, 0), array_lt_scalar(plan.codes, plan.bins))
-    var work = ordered
+    let whole = array_min(plan.codes) >= 0 and array_max(plan.codes) < plan.bins
+    var valid_rows = array_bool_zeros([0])
     var codes = plan.codes
-    if not array_all(valid_rows):
-        set work = frame_filter(ordered, valid_rows)?
+    if not whole:
+        set valid_rows = array_and(array_ge_scalar(plan.codes, 0), array_lt_scalar(plan.codes, plan.bins))
         set codes = array_filter(plan.codes, valid_rows)
-    let keyed = frame_with_column(work, column_from_i64("__bin", codes, array_bool_zeros([0])))?
-    let expanded = ohlc_names(aggs)
-    let grouped = frame_group(keyed, ["__bin"], expanded)?
-    let present_bins = column_ints(frame_column(grouped, "__bin")?)
-    var lookup = array_i64_full([plan.bins], -1)
-    var at = 0
-    while at < array_size(present_bins):
-        set lookup = array_set(lookup, array_get(present_bins, at), at)
-        set at = at + 1
-    let dense = array_size(present_bins) == plan.bins
     var columns: List[Column] = [labels_column(time_name, time, plan.labels, axis.in_wall)?]
-    let named = rename_ohlc(grouped, aggs)?
-    var spec_index = 0
-    var column_at = 1
-    var how_by_column: List[Text] = []
     for spec in aggs:
-        if aggregation_kind(spec) == "ohlc":
-            set how_by_column = list_push(how_by_column, "first")
-            set how_by_column = list_push(how_by_column, "max")
-            set how_by_column = list_push(how_by_column, "min")
-            set how_by_column = list_push(how_by_column, "last")
+        let name = text_slice(spec, 0, text_find(spec, ":", 0))
+        if text_find(spec, ":", 0) < 0:
+            return Err(frame_error("E_FRAME_VALUE", "aggregation `" + spec + "` needs the form `column:function`"))
+        var column = frame_column(ordered, name)?
+        if not whole:
+            set column = column_filter(column, valid_rows)
+        let how = aggregation_kind(spec)
+        if how == "ohlc":
+            set columns = list_push(columns, group_aggregate_codes(column, "first", name + "_open", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "max", name + "_high", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "min", name + "_low", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "last", name + "_close", codes, plan.bins)?)
         else:
-            set how_by_column = list_push(how_by_column, aggregation_kind(spec))
-    for column in frame_columns(named):
-        if column_name(column) != "__bin":
-            var shaped = column
-            if not dense:
-                set shaped = column_take_or_missing(column, lookup)
-                if empty_is_zero(how_by_column[column_at - 1]):
-                    set shaped = fill_zero(shaped)
-            set columns = list_push(columns, shaped)
-            set column_at = column_at + 1
+            if not group_function_known(how):
+                return Err(frame_error("E_FRAME_VALUE", "aggregation `" + spec + "` is not one of " + group_functions_text()))
+            set columns = list_push(columns, group_aggregate_codes(column, how, name + "_" + how, codes, plan.bins)?)
     return frame_new(columns)
+
+fn times_sorted(times: Array[i64]) -> Bool:
+    let rows = array_size(times)
+    if rows < 2:
+        return true
+    return array_all(array_ge(array_slice(times, 1, rows), array_slice(times, 0, rows - 1)))
 
 fn fill_zero(column: Column) -> Column:
     if column_kind(column) == "i64":

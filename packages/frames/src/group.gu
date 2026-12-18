@@ -176,12 +176,26 @@ fn group_median(values: Array[f64], present_codes: Array[i64], counts: Array[i64
     let high = array_where(filled, array_add(offsets, array_div_scalar(counts, 2)), zeros)
     return array_div_scalar(array_add(array_take(ordered, low), array_take(ordered, high)), 2.0)
 
+# The sum of each group's present values (0 for a group with none), without counting them.
+fn group_sum(column: Column, present_codes: Array[i64], groups: Int, name: Text, gaps: Bool) -> Column:
+    if column_kind(column) == "i64":
+        var values = column_ints(column)
+        if gaps:
+            set values = array_filter(values, column_valid(column))
+        return column_from_i64(name, array_sum_by(values, present_codes, groups), no_mask())
+    var values = column_floats(column)
+    if gaps:
+        set values = array_filter(values, column_valid(column))
+    return column_from_f64(name, array_sum_by(values, present_codes, groups), no_mask())
+
 # One aggregated column. `codes` are the group codes of every row and `groups` their count.
 fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
     var present_codes = codes
     let gaps = column_missing(column) > 0
     if gaps:
         set present_codes = array_filter(codes, column_valid(column))
+    if how == "sum" and (column_kind(column) == "f64" or column_kind(column) == "i64"):
+        return Ok(group_sum(column, present_codes, groups, name, gaps))
     let counts = array_count_by(present_codes, groups)
     if how == "count":
         return Ok(column_from_i64(name, counts, no_mask()))
@@ -220,6 +234,14 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
         if how == "var":
             return Ok(column_from_f64(name, variance, array_gt_scalar(counts, 1)))
         return Ok(column_from_f64(name, array_sqrt(variance), array_gt_scalar(counts, 1)))
+    if how == "mean":
+        var floats = column_floats(column)
+        if kind == "i64":
+            set floats = array_to_f64(column_ints(column))
+        if gaps:
+            set floats = array_filter(floats, column_valid(column))
+        let sizes = array_to_f64(array_where(filled, counts, array_i64_full([groups], 1)))
+        return Ok(column_from_f64(name, array_div(array_sum_by(floats, present_codes, groups), sizes), filled))
     let empty = array_filter(array_i64_range(0, groups, 1), array_not(filled))
     if kind == "i64":
         var values = column_ints(column)
@@ -246,6 +268,17 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     if how == "min":
         return Ok(column_from_f64(name, array_min_by(padded_values, padded_codes, groups), filled))
     return Ok(column_from_f64(name, array_max_by(padded_values, padded_codes, groups), filled))
+
+# One aggregated column over `groups` groups numbered by `codes` (each in 0..groups, a group with no row allowed): the
+# per-group aggregation of `frame_group` for a caller that has the group of every row already (resampling).
+pub fn group_aggregate_codes(column: Column, how: Text, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
+    return aggregate(column, how, name, codes, groups)
+
+pub fn group_function_known(how: Text) -> Bool:
+    return is_function(how)
+
+pub fn group_functions_text() -> Text:
+    return functions_text()
 
 # Groups rows by `keys` and aggregates. Each aggregation is `"column:function"` with function
 # `sum`, `mean`, `min`, `max`, `count`, `std`, `var`, `median`, `first`, `last`, `nunique` or

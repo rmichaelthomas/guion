@@ -97,3 +97,76 @@ fn rolling_kernels_check_their_operands() {
         "R_ARRAY_SHAPE",
     );
 }
+
+const MOMENT_BOUNDS: &str = "array_i64([0, 0, 1, 2, 1, 2, 3, 4, 1, 1, 1, 1])";
+
+#[test]
+fn rolling_moments_sum_mean_var_std() {
+    prints(
+        "moments-sum",
+        &format!("let v = array_f64([1.0, 2.0, 3.0, 4.0])\nprint(array_rolling_moments(v, {MOMENT_BOUNDS}, array_f64([1.0, 0.0, 1.0])))\nprint(array_rolling_moments(v, {MOMENT_BOUNDS}, array_f64([1.0, 1.0, 1.0])))"),
+        "[1, 3, 5, 7, 1, 1, 1, 1]\n[1, 1.5, 2.5, 3.5, 1, 1, 1, 1]\n",
+    );
+    prints(
+        "moments-spread",
+        &format!("let v = array_f64([1.0, 2.0, 3.0, 4.0])\nprint(array_rolling_moments(v, {MOMENT_BOUNDS}, array_f64([1.0, 2.0, 1.0])))\nprint(array_rolling_moments(v, {MOMENT_BOUNDS}, array_f64([1.0, 3.0, 0.0])))"),
+        "[0, 0.5, 0.5, 0.5, 0, 1, 1, 1]\n[0, 0.5, 0.5, 0.5, 1, 1, 1, 1]\n",
+    );
+}
+
+#[test]
+fn rolling_moments_constant_windows_have_zero_variance_and_gaps_are_skipped() {
+    prints(
+        "moments-flat",
+        "let v = array_f64([2.0, 2.0, 2.0])\nprint(array_rolling_moments(v, array_i64([0, 0, 0, 1, 2, 3, 1, 1, 1]), array_f64([1.0, 2.0, 1.0])))",
+        "[0, 0, 0, 0, 1, 1]\n",
+    );
+    prints(
+        "moments-gaps",
+        "let v = array_f64([1.0, 0.0, 3.0])\nprint(array_rolling_moments(v, array_i64([0, 0, 0, 1, 2, 3, 1, 0, 1]), array_f64([1.0, 1.0, 1.0])))\nprint(array_rolling_moments(v, array_i64([0, 0, 0, 1, 2, 3, 1, 0, 1]), array_f64([2.0, 0.0, 1.0])))",
+        "[1, 1, 2, 1, 1, 1]\n[0, 0, 4, 0, 0, 1]\n",
+    );
+}
+
+#[test]
+fn rolling_moments_refuse_wrong_shapes() {
+    fails_with(
+        "moments-bounds",
+        "let v = array_f64([1.0, 2.0])\nprint(array_rolling_moments(v, array_i64([0, 1]), array_f64([1.0, 0.0, 1.0])))",
+        "R_ARRAY_SHAPE",
+    );
+    fails_with(
+        "moments-params",
+        "let v = array_f64([1.0, 2.0])\nprint(array_rolling_moments(v, array_i64([0, 0, 1, 2, 1, 1]), array_f64([1.0])))",
+        "R_ARRAY_SHAPE",
+    );
+    fails_with(
+        "moments-mode",
+        "let v = array_f64([1.0, 2.0])\nprint(array_rolling_moments(v, array_i64([0, 0, 1, 2, 1, 1]), array_f64([1.0, 9.0, 1.0])))",
+        "R_ARRAY_SHAPE",
+    );
+}
+
+#[test]
+fn ewm_sum_mean_var_and_shapes() {
+    prints(
+        "ewm-sum",
+        "let v = array_f64([1.0, 2.0, 3.0])\nprint(array_ewm(v, array_f64([1.0, 1.0, 1.0, 0.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0])))",
+        "[1, 2.5, 4.25, 1, 1, 1]\n",
+    );
+    prints(
+        "ewm-mean-var",
+        "let v = array_f64([1.0, 2.0, 3.0])\nlet aux = array_f64([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])\nlet m = array_ewm(v, aux, array_f64([0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))\nprint(array_get(m, 1) > 1.6666666 and array_get(m, 1) < 1.6666667)\nprint(array_get(m, 2) > 2.4285714 and array_get(m, 2) < 2.4285715)\nlet w = array_ewm(array_f64([1.0, 2.0]), array_f64([1.0, 1.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]))\nprint(array_get(w, 1) > 0.4999999 and array_get(w, 1) < 0.5000001)\nprint(array_get(w, 2))\nprint(array_get(w, 3))",
+        "true\ntrue\ntrue\n0\n1\n",
+    );
+    fails_with(
+        "ewm-aux",
+        "print(array_ewm(array_f64([1.0, 2.0]), array_f64([1.0]), array_f64([0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])))",
+        "R_ARRAY_SHAPE",
+    );
+    fails_with(
+        "ewm-params",
+        "print(array_ewm(array_f64([1.0, 2.0]), array_f64([1.0, 1.0, 0.0, 0.0]), array_f64([0.5])))",
+        "R_ARRAY_SHAPE",
+    );
+}

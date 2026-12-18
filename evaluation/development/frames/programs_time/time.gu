@@ -1,0 +1,92 @@
+import "pkg:frames/src/lib.gu"
+import "pkg:frames/src/ewm.gu"
+import "pkg:frames/src/timeseries.gu"
+
+# Times the window, resample, pivot, describe and calendar lanes on 1,000,000 generated rows (no files). Each lane
+# prints `label median_ms checksum`: the median of seven timed calls after one warm-up call. Run it with
+# `--allow-clock`; LANE=name times that one lane. time_pd.py runs the same lanes in pandas.
+
+fn total(frame: Frame, name: Text) -> Float64:
+    return column_sum(unwrap(frame_column(frame, name)))
+
+fn rows_of(frame: Frame) -> Float64:
+    return int_to_float(frame_rows(frame))
+
+fn lane(index: Int, base: Frame, wide: Frame, stamps: Column) -> Float64:
+    let x = unwrap(frame_column(base, "x"))
+    if index == 0:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "sum")))
+    else if index == 1:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "mean")))
+    else if index == 2:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "std")))
+    else if index == 3:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "var")))
+    else if index == 4:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "min")))
+    else if index == 5:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "max")))
+    else if index == 6:
+        return column_sum(unwrap(column_rolling(x, window_spec(10), "median")))
+    else if index == 7:
+        return column_sum(unwrap(column_rolling(x, window_spec(1000), "max")))
+    else if index == 8:
+        return column_sum(unwrap(column_ewm(x, ewm_spec_span(10.0), "mean")))
+    else if index == 9:
+        return column_sum(unwrap(column_ewm(x, ewm_spec_span(10.0), "std")))
+    else if index == 10:
+        return column_sum(unwrap(column_ewm(x, ewm_spec_span(10.0), "sum")))
+    else if index == 11:
+        let out = unwrap(frame_resample(base, "t", "5min", ["x:sum", "x:mean"]))
+        return rows_of(out) + total(out, "x_sum") + total(out, "x_mean")
+    else if index == 12:
+        let out = unwrap(frame_resample(base, "t", "ME", ["x:sum"]))
+        return rows_of(out) + total(out, "x_sum")
+    else if index == 13:
+        let pivoted = unwrap(frame_pivot(wide, "r", "c", "x"))
+        return rows_of(pivoted) + total(pivoted, "3")
+    else if index == 14:
+        return total(unwrap(frame_describe(base)), "x")
+    else if index == 15:
+        return column_sum(unwrap(column_year(stamps)))
+    else:
+        return column_sum(unwrap(column_weekday(stamps)))
+
+fn timed(label: Text, index: Int, base: Frame, wide: Frame, stamps: Column) -> Unit:
+    var check = lane(index, base, wide, stamps)
+    var samples: List[Float64] = []
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        set check = lane(index, base, wide, stamps)
+        let end = unix_time_ms()
+        set samples = list_push(samples, int_to_float(end - start))
+        set round = round + 1
+    let ordered = sort(samples)
+    print(label + " " + float_to_text(ordered[3]) + " " + float_to_text(check))
+
+fn main() -> Unit:
+    let rows = 1000000
+    let ids = array_i64_range(0, rows, 1)
+    let none = array_bool_zeros([0])
+    let micros = array_add_scalar(array_mul_scalar(ids, 37000000), 1700000000000000)
+    let stamps = column_from_timestamp("t", micros, none)
+    let level = array_sub(ids, array_mul_scalar(array_div_scalar(ids, 10007), 10007))
+    let spread = array_sub(array_mul_scalar(ids, 7919), array_mul_scalar(array_div_scalar(array_mul_scalar(ids, 7919), 10007), 10007))
+    let x = array_div_scalar(array_to_f64(spread), 100.0)
+    let base = unwrap(frame_new([stamps, column_from_f64("x", x, none), column_from_i64("level", level, none)]))
+    let high = array_div_scalar(ids, 10)
+    let low = array_sub(ids, array_mul_scalar(high, 10))
+    let wide = unwrap(frame_new([column_from_i64("r", high, none), column_from_i64("c", low, none), column_from_f64("x", x, none)]))
+    let names = ["rolling_sum_w10", "rolling_mean_w10", "rolling_std_w10", "rolling_var_w10", "rolling_min_w10", "rolling_max_w10", "rolling_median_w10", "rolling_max_w1000", "ewm_mean", "ewm_std", "ewm_sum", "resample_5min", "resample_ME", "pivot", "describe", "year", "weekday"]
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
+    var index = 0
+    while index < 17:
+        if only == "" or only == names[index]:
+            timed(names[index], index, base, wide, stamps)
+        set index = index + 1

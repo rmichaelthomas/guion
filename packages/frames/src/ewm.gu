@@ -222,6 +222,25 @@ fn no_steps() -> Array[f64]:
 fn ewm_finish(column: Column, out: EwmOut) -> Column:
     return column_from_f64(column_name(column), out.values, out.present)
 
+fn flag(value: Bool) -> Float64:
+    if value:
+        return 1.0
+    return 0.0
+
+# One `array_ewm` call: `mode` 0 mean, 1 sum, 2 var, 3 std over the rows (`ewm_run` and `ewm_cov` hold the same
+# recurrences in Guion, kept for the pairwise forms).
+fn ewm_kernel(column: Column, values: Array[f64], ok: Array[bool], spec: EwmSpec, steps: Array[f64], use_times: Bool, mode: Int, bias: Bool) -> Column:
+    let rows = array_size(values)
+    if rows == 0:
+        return ewm_finish(column, EwmOut(values, ok))
+    var gaps = array_f64_zeros([rows])
+    if use_times:
+        set gaps = array_concat([steps, array_f64_zeros([1])])
+    let aux = array_concat([array_to_f64(ok), gaps])
+    let params = array_f64([spec.alpha, flag(spec.adjust), flag(spec.ignore_na), int_to_float(spec.min_periods), int_to_float(mode), flag(bias), flag(use_times)])
+    let raw = array_ewm(values, aux, params)
+    return column_from_f64(column_name(column), array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5))
+
 fn ewm_apply(column: Column, spec: EwmSpec, func: Text, steps: Array[f64], use_times: Bool) -> Result[Column, StdError]:
     let checked = require_spec(spec)?
     let values = float_values(column)?
@@ -231,18 +250,17 @@ fn ewm_apply(column: Column, spec: EwmSpec, func: Text, steps: Array[f64], use_t
     if len(parts) > 1 and parts[1] == "bias":
         set bias = true
     if parts[0] == "mean":
-        return Ok(ewm_finish(column, ewm_run(values, ok, spec, steps, use_times, true)))
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 0, false))
     if parts[0] == "sum":
         if not spec.adjust:
             return Err(value_error("ewm sum is not defined with adjust=false"))
-        return Ok(ewm_finish(column, ewm_run(values, ok, spec, steps, use_times, false)))
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 1, false))
     if use_times:
         return Err(value_error("ewm with times supports mean and sum only"))
     if parts[0] == "var":
-        return Ok(ewm_finish(column, ewm_cov(values, values, ok, spec, bias)))
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 2, bias))
     if parts[0] == "std":
-        let spread = ewm_cov(values, values, ok, spec, bias)
-        return Ok(ewm_finish(column, EwmOut(array_sqrt(array_where(spread.present, spread.values, array_f64_zeros([array_size(values)]))), spread.present)))
+        return Ok(ewm_kernel(column, values, ok, spec, steps, use_times, 3, bias))
     return Err(value_error("`" + func + "` is not an ewm function (mean sum var std; var:bias std:bias)"))
 
 # `Series.ewm(...).mean()`, `.sum()` (`adjust` only), `.var(bias)`, `.std(bias)`: an `f64` column named like the source.

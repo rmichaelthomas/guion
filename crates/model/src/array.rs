@@ -492,6 +492,8 @@ array_functions!(
     RollingMin,
     RollingMax,
     RollingQuantile,
+    RollingMoments,
+    Ewm,
 );
 
 impl ArrayFunction {
@@ -610,7 +612,9 @@ impl ArrayFunction {
             Where | Filter | Take | Factorize => ElementClass::Any,
             FirstIndex | CountBy | JoinIndex => ElementClass::Only(ElementType::I64),
             SumBy | MinBy | MaxBy | MeanBy => ElementClass::Numeric,
-            RollingMin | RollingMax | RollingQuantile => ElementClass::Only(ElementType::F64),
+            RollingMin | RollingMax | RollingQuantile | RollingMoments | Ewm => {
+                ElementClass::Only(ElementType::F64)
+            }
         }
     }
 
@@ -682,9 +686,10 @@ impl ArrayFunction {
                 Type::Array(ElementType::F64),
             ),
             JoinIndex => (vec![a(), a(), Exact(Type::Bool)], array),
-            RollingMin | RollingMax | RollingQuantile => {
+            RollingMin | RollingMax | RollingQuantile | RollingMoments => {
                 (vec![a(), Exact(Type::Array(ElementType::I64)), a()], array)
             }
+            Ewm => (vec![a(), a(), a()], array),
         }
     }
 

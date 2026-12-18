@@ -1378,6 +1378,26 @@
       "operation": "ArrayRollingQuantile.f64"
     },
     {
+      "name": "array_rolling_moments",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMoments.f64"
+    },
+    {
+      "name": "array_ewm",
+      "parameters": [
+        "Array[f64]",
+        "Array[f64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayEwm.f64"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"

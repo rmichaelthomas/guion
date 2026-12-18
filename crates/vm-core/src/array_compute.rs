@@ -1802,6 +1802,8 @@ fn apply_kernel(
         }
         JoinIndex => join_index(args, charge, held),
         RollingMin | RollingMax | RollingQuantile => rolling(function, args, charge),
+        RollingMoments => rolling_moments(args, charge),
+        Ewm => ewm(args, charge),
         _ => error(
             "R_TYPE_INVALID",
             format!(
@@ -2272,6 +2274,305 @@ fn rolling(
             if seen > 0 && seen >= min_periods && !sorted.is_empty() {
                 out[row] = quantile_of_sorted(&sorted, q, how);
                 out[n + row] = 1.0;
+            }
+        }
+    }
+    finish(vec![2 * n], out)
+}
+
+/// `array_rolling_moments(values, bounds, params)`: the sum, mean, variance, standard deviation or
+/// standard error of every window in one pass, the way the frames package's prefix-sum version
+/// computed them (running sums centred on the mean of the present values, a window of one repeated
+/// value has variance exactly 0). `bounds` is the starts, the ends and 1 for each row holding a
+/// value; `params` is `[min_periods, mode, ddof]` with `mode` 0 sum, 1 mean, 2 var, 3 std, 4 sem.
+/// The result has the values of the windows then 1 for each window that has one: a window has a
+/// result when it holds `min_periods` values (and, for the mean, one value; for the spread, more
+/// than `ddof` values).
+fn rolling_moments(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_rolling_moments";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let bounds = i64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if bounds.len() != n.saturating_mul(3) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 3 bounds per value (starts, ends, present), got {} values and {} bounds",
+                n,
+                bounds.len()
+            ),
+        );
+    }
+    if params.len() != 3 {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs 3 parameters, got {}", params.len()),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(6)))?;
+    charge(n.saturating_mul(72).saturating_add(64))?;
+    let min_periods = params[0].max(0.0) as i64;
+    let mode = params[1] as i64;
+    let ddof = params[2];
+    if !(0..=4).contains(&mode) {
+        return error("R_ARRAY_SHAPE", format!("{name} has no mode {mode}"));
+    }
+    let clamp = |value: i64| value.clamp(0, n as i64) as usize;
+    let present = &bounds[2 * n..];
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (value, flag) in values.iter().zip(present) {
+        if *flag != 0 {
+            sum += *value;
+            count += 1;
+        }
+    }
+    let centre = if count == 0 { 0.0 } else { sum / count as f64 };
+    // Prefix sums of the centred values and their squares, of the present rows, and of the changes
+    // of value between one present row and the next.
+    let spread = mode >= 2;
+    let mut p1 = Vec::with_capacity(n + 1);
+    let mut p2 = Vec::with_capacity(if spread { n + 1 } else { 0 });
+    let mut counts = Vec::with_capacity(n + 1);
+    let mut breaks = Vec::with_capacity(if spread { n } else { 0 });
+    p1.push(0.0f64);
+    if spread {
+        p2.push(0.0f64);
+    }
+    counts.push(0i64);
+    let (mut run1, mut run2, mut seen, mut changes) = (0.0f64, 0.0f64, 0i64, 0i64);
+    let mut previous: Option<f64> = None;
+    for (value, flag) in values.iter().zip(present) {
+        if *flag != 0 {
+            let centred = *value - centre;
+            run1 += centred;
+            run2 += centred * centred;
+            seen += 1;
+            if let Some(before) = previous {
+                if before != *value {
+                    changes += 1;
+                }
+            }
+            previous = Some(*value);
+        }
+        p1.push(run1);
+        if spread {
+            p2.push(run2);
+            breaks.push(changes);
+        }
+        counts.push(seen);
+    }
+    // For each row, the first present row at or after it (n when none).
+    let mut next_present = Vec::new();
+    if spread {
+        next_present = vec![n; n + 1];
+        for row in (0..n).rev() {
+            next_present[row] = if present[row] != 0 {
+                row
+            } else {
+                next_present[row + 1]
+            };
+        }
+    }
+    let mut out = vec![0.0f64; 2 * n];
+    for row in 0..n {
+        let start = clamp(bounds[row]);
+        let end = clamp(bounds[n + row]).max(start);
+        let nobs = counts[end] - counts[start];
+        let enough = nobs >= min_periods;
+        let (value, has) = match mode {
+            0 => (p1[end] - p1[start] + nobs as f64 * centre, enough),
+            1 => (
+                (p1[end] - p1[start] + nobs as f64 * centre) / (nobs.max(1) as f64),
+                enough && nobs > 0,
+            ),
+            _ => {
+                let n_f = nobs.max(1) as f64;
+                let s1 = p1[end] - p1[start];
+                let s2 = p2[end] - p2[start];
+                let mut squares = s2 - s1 * s1 / n_f;
+                let first = next_present[start];
+                let flat = first < end && breaks[end - 1] - breaks[first] == 0;
+                if flat || squares < 0.0 {
+                    squares = 0.0;
+                }
+                let usable = nobs as f64 - ddof > 0.0;
+                let divisor = if usable { n_f - ddof } else { 1.0 };
+                let mut var = squares / divisor;
+                if mode >= 3 {
+                    var = var.sqrt();
+                }
+                if mode == 4 {
+                    var /= n_f.sqrt();
+                }
+                (var, enough && usable)
+            }
+        };
+        if has {
+            out[row] = value;
+            out[n + row] = 1.0;
+        }
+    }
+    finish(vec![2 * n], out)
+}
+
+/// `array_ewm(values, aux, params)`: the exponentially weighted mean, sum, variance or standard
+/// deviation of a column in one pass, with the recurrences of pandas' `ewm`. `aux` is 1 for each
+/// row that holds a value (n items), then the decay exponent from each row to the next (n items,
+/// read only with times); `params` is `[alpha, adjust, ignore_na, min_periods, mode, bias,
+/// use_times]` with `mode` 0 mean, 1 sum, 2 var, 3 std. The result has the values then 1 for each
+/// row that has one.
+fn ewm(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_ewm";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let aux = f64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if aux.len() != n.saturating_mul(2) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 2 aux values per value (present, step), got {} values and {} aux",
+                n,
+                aux.len()
+            ),
+        );
+    }
+    if params.len() != 7 {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs 7 parameters, got {}", params.len()),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(2)))?;
+    charge(64)?;
+    let alpha = params[0];
+    let adjust = params[1] != 0.0;
+    let ignore_na = params[2] != 0.0;
+    let min_periods = params[3].max(0.0) as i64;
+    let mode = params[4] as i64;
+    let bias = params[5] != 0.0;
+    let use_times = params[6] != 0.0;
+    if !(0..=3).contains(&mode) {
+        return error("R_ARRAY_SHAPE", format!("{name} has no mode {mode}"));
+    }
+    let (ok, steps) = aux.split_at(n);
+    let old_factor = 1.0 - alpha;
+    let new_wt = if adjust { 1.0 } else { alpha };
+    let decay = |row: usize| {
+        if use_times {
+            old_factor.powf(steps[row])
+        } else {
+            old_factor
+        }
+    };
+    let mut out = vec![0.0f64; 2 * n];
+    let mut nobs = 0i64;
+    let mut have = false;
+    if mode <= 1 {
+        let normalize = mode == 0;
+        let mut weighted = 0.0f64;
+        let mut old_wt = 1.0f64;
+        for row in 0..n {
+            let seen = ok[row] != 0.0;
+            let current = values[row];
+            if seen {
+                nobs += 1;
+            }
+            if have {
+                if seen || !ignore_na {
+                    let factor = decay(row - 1);
+                    if normalize {
+                        old_wt *= factor;
+                    } else {
+                        weighted *= factor;
+                    }
+                    if seen {
+                        if normalize {
+                            let step_wt = if use_times && !adjust {
+                                1.0 - old_wt
+                            } else {
+                                new_wt
+                            };
+                            if weighted != current {
+                                weighted =
+                                    (old_wt * weighted + step_wt * current) / (old_wt + step_wt);
+                            }
+                            old_wt = if adjust { old_wt + new_wt } else { 1.0 };
+                        } else {
+                            weighted += current;
+                        }
+                    }
+                }
+            } else if seen {
+                weighted = current;
+                have = true;
+            }
+            out[row] = weighted;
+            if have && nobs >= min_periods {
+                out[n + row] = 1.0;
+            }
+        }
+    } else {
+        let mut mean = 0.0f64;
+        let mut cov = 0.0f64;
+        let mut sum_wt = 1.0f64;
+        let mut sum_wt2 = 1.0f64;
+        let mut old_wt = 1.0f64;
+        for row in 0..n {
+            let seen = ok[row] != 0.0;
+            let current = values[row];
+            if seen {
+                nobs += 1;
+            }
+            if row == 0 {
+                if seen {
+                    mean = current;
+                    have = true;
+                }
+            } else if have {
+                if seen || !ignore_na {
+                    sum_wt *= old_factor;
+                    sum_wt2 *= old_factor * old_factor;
+                    old_wt *= old_factor;
+                    if seen {
+                        let old_mean = mean;
+                        if mean != current {
+                            mean = (old_wt * old_mean + new_wt * current) / (old_wt + new_wt);
+                        }
+                        cov = (old_wt * (cov + (old_mean - mean) * (old_mean - mean))
+                            + new_wt * ((current - mean) * (current - mean)))
+                            / (old_wt + new_wt);
+                        sum_wt += new_wt;
+                        sum_wt2 += new_wt * new_wt;
+                        old_wt += new_wt;
+                        if !adjust {
+                            sum_wt /= old_wt;
+                            sum_wt2 /= old_wt * old_wt;
+                            old_wt = 1.0;
+                        }
+                    }
+                }
+            } else if seen {
+                mean = current;
+                have = true;
+            }
+            if have && nobs >= min_periods {
+                let mut shown = None;
+                if bias {
+                    shown = Some(cov);
+                } else {
+                    let numerator = sum_wt * sum_wt;
+                    let denominator = numerator - sum_wt2;
+                    if denominator > 0.0 {
+                        shown = Some(numerator / denominator * cov);
+                    }
+                }
+                if let Some(value) = shown {
+                    out[row] = if mode == 3 { value.sqrt() } else { value };
+                    out[n + row] = 1.0;
+                }
             }
         }
     }

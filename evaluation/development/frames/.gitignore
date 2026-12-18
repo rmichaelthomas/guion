@@ -16,3 +16,5 @@ programs_parquet/.guion/
 programs_round2/data/
 programs_round2/guion.lock
 programs_round2/.guion/
+programs_time/guion.lock
+programs_time/.guion/
