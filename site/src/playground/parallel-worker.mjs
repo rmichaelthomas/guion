@@ -1,10 +1,10 @@
 // One Guion VM instance per worker: runs its share of the items (see parallel.mjs) and posts the outcomes back.
 import { loadModules } from './loader.mjs';
-import { processShare } from './parallel.mjs';
+import { processItemShare, processShare } from './parallel.mjs';
 
 const answer = async (message, post) => {
   try {
-    post({ results: await processShare(message, loadModules) });
+    post({ results: await (message.requests ? processItemShare : processShare)(message, loadModules) });
   } catch (error) {
     post({ error: String(error?.message ?? error) });
   }

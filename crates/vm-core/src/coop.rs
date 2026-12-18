@@ -24,6 +24,10 @@ use std::collections::{BTreeMap, VecDeque};
 /// The `external` index a blocked instruction reports through `VmStep::HostCall`.
 pub(crate) const BLOCKED: usize = usize::MAX;
 
+/// The `external` index of a run that stopped so the page can run the items of a `parallel_map`
+/// on Web Workers; see [`OffloadRequest`].
+pub(crate) const OFFLOAD: usize = usize::MAX - 1;
+
 /// Instructions that count as one millisecond of compute when an item has a time limit.
 pub const STEPS_PER_MS: u64 = 100_000;
 
@@ -44,6 +48,49 @@ pub enum BlockAction {
 pub enum TaskExit {
     Finished(Value),
     Blocked(Vec<VmFrame>),
+}
+
+/// What the allocation pool of one item went through, against the allowance it was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemUsage {
+    pub start: usize,
+    pub low: usize,
+    pub end: usize,
+    pub refused: bool,
+}
+
+/// One item of a `parallel_map` run by a worker VM: its outcome, what it printed and what it used.
+#[derive(Clone, Debug)]
+pub struct OffloadItem {
+    pub result: Result<Value, RuntimeError>,
+    pub output: String,
+    pub steps_used: u64,
+    pub usage: ItemUsage,
+}
+
+/// The items of a `parallel_map` or `try_parallel_map` whose function cannot reach an outside
+/// effect, handed to the page to run on workers when the run is paused at the call. Every item
+/// runs with the whole allowance the call may use; the VM then combines the outcomes in index
+/// order against what the items before each one left, and runs any item that does not fit itself.
+#[derive(Clone, Debug)]
+pub struct OffloadRequest {
+    pub function: usize,
+    pub captured: Vec<Value>,
+    pub items: Vec<Value>,
+    pub depth: usize,
+    pub step_allowance: u64,
+    pub instruction_limit: u64,
+    pub allocation: usize,
+    pub allocation_limit: usize,
+    pub allocation_floor: usize,
+    pub limits: VmLimits,
+}
+
+/// What the call had reserved when it paused, kept for the second pass.
+struct Prepared {
+    started_alloc: usize,
+    floor: usize,
+    step_allowance: u64,
 }
 
 enum Outcome {
@@ -101,6 +148,21 @@ pub(crate) struct Coop {
     pending: BTreeMap<Option<usize>, u64>,
     /// The deadline of the `try_parallel_map` item being run, in absolute virtual milliseconds.
     item_deadline: Option<u64>,
+    /// The page can run the items of a `parallel_map` on workers.
+    pub(crate) offload: bool,
+    /// Runs the host is inside of that cannot pause (callbacks, `parallel_map` items).
+    pub(crate) nest: u32,
+    /// What a blocked instruction asked for: `BLOCKED`, or `OFFLOAD`.
+    block_kind: usize,
+    prepared: Option<Prepared>,
+    request: Option<OffloadRequest>,
+    results: Option<Vec<OffloadItem>>,
+}
+
+impl Coop {
+    pub(crate) fn offload_enabled(&self) -> bool {
+        self.offload
+    }
 }
 
 impl std::fmt::Debug for Coop {
@@ -131,6 +193,20 @@ fn fault(index: usize, code: &str, message: &str, span: Span) -> TaskErrorValue 
         code: code.into(),
         message: message.into(),
         trace: vec![span],
+    }
+}
+
+/// Whether a value is, or holds, a function value, which the wire cannot carry.
+fn holds_function(value: &Value) -> bool {
+    match value {
+        Value::Function(_) | Value::Closure(..) => true,
+        Value::Record(_, fields) => fields.iter().any(holds_function),
+        Value::List(items) => items.first().is_some_and(holds_function),
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            holds_function(inner)
+        }
+        Value::Map(map) => map.iter_unordered().any(|(_, item)| holds_function(item)),
+        _ => false,
     }
 }
 
@@ -168,6 +244,8 @@ impl ItemRun {
 }
 
 enum ParallelOutcome {
+    /// The run pauses so the page can run the items; the call runs again when it resumes.
+    Deferred,
     Items(Vec<Result<Value, TaskErrorValue>>),
     Whole(Result<Vec<Value>, TaskErrorValue>),
 }
@@ -180,11 +258,153 @@ impl PortableHost {
     /// Ask the frame loop to come back to this instruction once something has changed.
     fn coop_block(&mut self) -> Result<bool, RuntimeError> {
         self.coop.block = true;
+        self.coop.block_kind = BLOCKED;
         Ok(true)
     }
 
-    pub(crate) fn coop_take_block(&mut self) -> bool {
-        std::mem::take(&mut self.coop.block)
+    pub(crate) fn coop_take_block(&mut self) -> Option<usize> {
+        std::mem::take(&mut self.coop.block).then_some(self.coop.block_kind)
+    }
+
+    /// Let the page run the items of `parallel_map` and `try_parallel_map` on workers: a call
+    /// whose items cannot reach an outside effect pauses the run with an [`OffloadRequest`].
+    pub fn enable_parallel_offload(&mut self) {
+        self.coop.offload = true;
+    }
+
+    /// The request the run paused with, taken once.
+    pub fn take_offload_request(&mut self) -> Option<OffloadRequest> {
+        self.coop.request.take()
+    }
+
+    /// Continue a run paused for workers. `results` are the items' outcomes in index order, or
+    /// `None` when the page cannot run them (then the VM runs every item itself).
+    pub fn resume_offload(
+        &mut self,
+        suspension: Suspension,
+        results: Option<Vec<OffloadItem>>,
+    ) -> Result<RunOutcome, RuntimeError> {
+        self.coop.results = results;
+        let budget = Arc::clone(suspension.budget());
+        let outcome = suspension.resume_offload(self);
+        self.steps_used = self
+            .run_max_steps
+            .saturating_sub(budget.remaining.load(Ordering::Relaxed));
+        outcome
+    }
+
+    /// One item of an offloaded call, run in a worker's own VM against the whole allowance.
+    pub fn run_parallel_item(
+        &mut self,
+        function: usize,
+        arguments: Vec<Value>,
+        depth: usize,
+        request: &OffloadRequest,
+    ) -> OffloadItem {
+        let artifact = Arc::clone(&self.artifact);
+        let (result, output, steps_used, _slept, usage) = self.run_one_item(
+            function,
+            arguments,
+            depth,
+            request.step_allowance,
+            request.allocation,
+            request.allocation_limit,
+            request.allocation_floor,
+            request.instruction_limit,
+            &CancellationToken::new(),
+            None,
+        );
+        let _ = artifact;
+        OffloadItem {
+            result,
+            output,
+            steps_used,
+            usage,
+        }
+    }
+
+    /// Run one item with a budget of `steps` instructions and `owed_alloc` bytes.
+    #[allow(clippy::too_many_arguments)]
+    fn run_one_item(
+        &mut self,
+        function: usize,
+        arguments: Vec<Value>,
+        depth: usize,
+        steps: u64,
+        owed_alloc: usize,
+        allocation_limit: usize,
+        floor: usize,
+        instruction_limit: u64,
+        cancellation: &CancellationToken,
+        profile: Option<Arc<RuntimeProfileCounters>>,
+    ) -> (Result<Value, RuntimeError>, String, u64, u64, ItemUsage) {
+        let item_budget = Arc::new(Budget {
+            remaining: CachePadded::new(std::sync::atomic::AtomicU64::new(steps)),
+            instruction_limit,
+            allocation: Arc::new(AllocationPool::with_remaining(allocation_limit, owed_alloc)),
+            allocation_floor: floor,
+            cancellation: cancellation.clone(),
+            local_cancellation: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+            runtime_profile: profile,
+        });
+        let clock_before = self.coop.clock;
+        let held_output = std::mem::take(&mut self.output);
+        let result = self
+            .invoke_inner(function, arguments, depth, Arc::clone(&item_budget))
+            .map_err(|mut error| {
+                error.trace.pop();
+                error
+            });
+        let output = std::mem::replace(&mut self.output, held_output);
+        let slept = self.coop.clock - clock_before;
+        self.coop.clock = clock_before;
+        let pool = &item_budget.allocation;
+        let steps_used = steps.saturating_sub(
+            item_budget
+                .remaining
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let limit_fault = matches!(
+            &result,
+            Err(error) if error.code == "R_STEP_LIMIT" || error.code == "R_ALLOCATION_LIMIT"
+        );
+        let usage = ItemUsage {
+            start: owed_alloc,
+            low: pool.low_water(),
+            end: pool.remaining(),
+            refused: pool.was_refused() || limit_fault,
+        };
+        (result, output, steps_used, slept, usage)
+    }
+
+    /// Whether a call can pause so the page runs its items on workers.
+    fn offload_possible(
+        &self,
+        function: usize,
+        captured: &Captured,
+        values: &[Value],
+        deadlines: Option<(u64, u64)>,
+    ) -> bool {
+        if !self.coop.offload
+            || self.coop.current.is_some()
+            || self.coop.nest != 0
+            || values.len() < 2
+            || deadlines.is_some_and(|(each, all)| each != 0 || all != 0)
+        {
+            return false;
+        }
+        let transferable = |value: &Value| !cannot_cross_threads(value) && !holds_function(value);
+        if captured
+            .as_ref()
+            .is_some_and(|values| !values.iter().all(transferable))
+            || !values.iter().all(transferable)
+        {
+            return false;
+        }
+        !guion_model::reaches_instruction(&self.artifact, &[function], |op| {
+            guion_model::is_outside_effect(op)
+                || matches!(op, Op::Sleep | Op::FirstReady(_) | Op::FirstValue(_))
+        })
     }
 
     /// The absolute deadline of the instruction that is waiting, fixed when it first blocks.
@@ -797,6 +1017,7 @@ impl PortableHost {
                 }
             }
             Op::ParallelMap(target) => {
+                let saved = self.save_operands(context, 2);
                 let limit = match Self::pop_value(context)? {
                     Value::Int(n) => n.to_usize(),
                     _ => None,
@@ -810,9 +1031,10 @@ impl PortableHost {
                     )
                 })?;
                 let values = list_items(Self::pop_value(context)?, "parallel_map", span)?;
-                self.coop_parallel_finish(context, target, None, values, limit, None, span)?;
+                self.coop_parallel_finish(context, target, None, values, limit, None, saved, span)?;
             }
             Op::HigherOrder(Kind::ParallelMap) => {
+                let saved = self.save_operands(context, 3);
                 let limit = match Self::pop_value(context)? {
                     Value::Int(n) => n.to_usize(),
                     _ => None,
@@ -827,9 +1049,12 @@ impl PortableHost {
                 })?;
                 let (target, captured) = self.pop_function(context, 1)?;
                 let values = list_items(Self::pop_value(context)?, "parallel_map", span)?;
-                self.coop_parallel_finish(context, target, captured, values, limit, None, span)?;
+                self.coop_parallel_finish(
+                    context, target, captured, values, limit, None, saved, span,
+                )?;
             }
             Op::HigherOrder(Kind::TryParallelMap) => {
+                let saved = self.save_operands(context, 3);
                 let numbers = match Self::pop_value(context)? {
                     Value::Record(name, fields) if name == "Workers" && fields.len() == 3 => {
                         let mut numbers = [0i64; 3];
@@ -866,12 +1091,19 @@ impl PortableHost {
                     values,
                     at_once as usize,
                     Some((each_ms as u64, all_ms as u64)),
+                    saved,
                     span,
                 )?;
             }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The top `count` operands, to put back if the call pauses before it has done anything.
+    fn save_operands(&self, context: &HostOpContext<'_>, count: usize) -> Vec<Value> {
+        let len = context.stack.len();
+        context.stack[len.saturating_sub(count)..].to_vec()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -883,6 +1115,7 @@ impl PortableHost {
         values: Vec<Value>,
         limit: usize,
         deadlines: Option<(u64, u64)>,
+        saved: Vec<Value>,
         span: Span,
     ) -> Result<(), RuntimeError> {
         if limit > MAX_PARALLELISM {
@@ -902,9 +1135,17 @@ impl PortableHost {
                     .map(cloned_value_allocation)
                     .fold(0usize, usize::saturating_add),
             );
-        charge_allocation(context.budget.as_ref(), input_copy_bytes, span)?;
+        // On the second pass of a call that paused, the charges are already made.
+        if self.coop.prepared.is_none() {
+            charge_allocation(context.budget.as_ref(), input_copy_bytes, span)?;
+        }
         let outcome = self.coop_parallel(context, target, captured, values, limit, deadlines, span);
         match outcome {
+            Ok(ParallelOutcome::Deferred) => {
+                context.stack.extend(saved);
+                self.coop.block = true;
+                self.coop.block_kind = OFFLOAD;
+            }
             Ok(ParallelOutcome::Items(items)) => {
                 let outcomes = items
                     .into_iter()
@@ -1003,32 +1244,63 @@ impl PortableHost {
                 span,
             ));
         }
-        let worker_input_copies = values
-            .iter()
-            .map(cloned_value_allocation)
-            .fold(0usize, usize::saturating_add);
-        charge_allocation(budget.as_ref(), worker_input_copies, span)?;
-        charge_allocation(
-            budget.as_ref(),
-            size_of::<Vec<Value>>()
-                .saturating_add(values.len().saturating_mul(size_of::<Value>()))
-                .saturating_add(
-                    values
-                        .len()
-                        .saturating_mul(size_of::<Option<(Result<Value, RuntimeError>, String)>>()),
-                ),
-            span,
-        )?;
-        let started_alloc = budget.allocation.remaining();
         let nested = budget.local_cancellation.is_some();
-        let (floor, step_allowance) = if nested {
-            budget.allocation.note_nested();
-            (budget.allocation_floor, budget.reserve(u64::MAX))
-        } else {
-            (
-                budget.parallel_allocation_floor(),
-                budget.reserve_parallel(),
-            )
+        let (started_alloc, floor, step_allowance) = match self.coop.prepared.take() {
+            Some(prepared) => (
+                prepared.started_alloc,
+                prepared.floor,
+                prepared.step_allowance,
+            ),
+            None => {
+                let worker_input_copies = values
+                    .iter()
+                    .map(cloned_value_allocation)
+                    .fold(0usize, usize::saturating_add);
+                charge_allocation(budget.as_ref(), worker_input_copies, span)?;
+                charge_allocation(
+                    budget.as_ref(),
+                    size_of::<Vec<Value>>()
+                        .saturating_add(values.len().saturating_mul(size_of::<Value>()))
+                        .saturating_add(values.len().saturating_mul(size_of::<
+                            Option<(Result<Value, RuntimeError>, String)>,
+                        >())),
+                    span,
+                )?;
+                let started_alloc = budget.allocation.remaining();
+                let (floor, step_allowance) = if nested {
+                    budget.allocation.note_nested();
+                    (budget.allocation_floor, budget.reserve(u64::MAX))
+                } else {
+                    (
+                        budget.parallel_allocation_floor(),
+                        budget.reserve_parallel(),
+                    )
+                };
+                if self.offload_possible(function, &captured, &values, deadlines) {
+                    self.coop.request = Some(OffloadRequest {
+                        function,
+                        captured: captured
+                            .as_ref()
+                            .map(|values| values.as_ref().clone())
+                            .unwrap_or_default(),
+                        items: values.clone(),
+                        depth,
+                        step_allowance,
+                        instruction_limit: budget.instruction_limit,
+                        allocation: started_alloc,
+                        allocation_limit: budget.allocation.limit(),
+                        allocation_floor: floor,
+                        limits: self.limits,
+                    });
+                    self.coop.prepared = Some(Prepared {
+                        started_alloc,
+                        floor,
+                        step_allowance,
+                    });
+                    return Ok(ParallelOutcome::Deferred);
+                }
+                (started_alloc, floor, step_allowance)
+            }
         };
         let entry = artifact.functions[function]
             .code
@@ -1045,7 +1317,9 @@ impl PortableHost {
         let mut ordered: Vec<ItemRun> = Vec::with_capacity(len);
         let mut makespan = 0u64;
         let before_deadline = self.coop.item_deadline.take();
-        for value in values {
+        let offered = self.coop.results.take();
+        let mut trusted = offered.is_some();
+        for (index, value) in values.into_iter().enumerate() {
             let owed_alloc = started_alloc.saturating_sub(committed.0);
             let owed_steps = step_allowance.saturating_sub(committed.1);
             // The worker that is free first takes the next item, as the native workers do.
@@ -1053,7 +1327,44 @@ impl PortableHost {
                 .min_by_key(|worker| free_at[*worker])
                 .unwrap_or(0);
             let start_ms = free_at[worker];
-            let mut run = if all_ms > 0 && start_ms >= all_ms {
+            // An outcome from a worker stands when it fits what the items before it left; the first
+            // that does not, and every item after it, run here in index order.
+            let from_worker = offered
+                .as_ref()
+                .filter(|_| trusted)
+                .and_then(|offered| offered.get(index))
+                .and_then(|item| {
+                    let need = item.usage.start.saturating_sub(item.usage.low);
+                    let faulted = matches!(
+                        &item.result,
+                        Err(error) if matches!(
+                            error.code.as_str(),
+                            "R_STEP_LIMIT" | "R_ALLOCATION_LIMIT" | "R_CANCELLED"
+                        )
+                    );
+                    (!faulted
+                        && !item.usage.refused
+                        && item.steps_used <= owed_steps
+                        // Every charge must still leave the floor the call keeps back.
+                        && need.saturating_add(floor) <= owed_alloc)
+                        .then(|| ItemRun {
+                            result: item.result.clone(),
+                            output: item.output.clone(),
+                            start_alloc: owed_alloc,
+                            low: owed_alloc - need,
+                            end_alloc: owed_alloc
+                                .saturating_sub(item.usage.start.saturating_sub(item.usage.end)),
+                            steps_used: item.steps_used,
+                            refused: false,
+                            duration_ms: item.steps_used / STEPS_PER_MS,
+                        })
+                });
+            if from_worker.is_none() {
+                trusted = false;
+            }
+            let mut run = if let Some(run) = from_worker {
+                run
+            } else if all_ms > 0 && start_ms >= all_ms {
                 ItemRun {
                     result: Err(RuntimeError::new(
                         "R_DEADLINE",
@@ -1084,37 +1395,20 @@ impl PortableHost {
                 arguments.push(value);
                 let cap_steps = allowed.map(|ms| ms.saturating_mul(STEPS_PER_MS));
                 let steps = cap_steps.map_or(owed_steps, |cap| cap.min(owed_steps));
-                let item_budget = Arc::new(Budget {
-                    remaining: CachePadded::new(std::sync::atomic::AtomicU64::new(steps)),
-                    instruction_limit: budget.instruction_limit,
-                    allocation: Arc::new(AllocationPool::with_remaining(
-                        budget.allocation.limit(),
-                        owed_alloc,
-                    )),
-                    allocation_floor: floor,
-                    cancellation: budget.cancellation.clone(),
-                    local_cancellation: Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
-                    runtime_profile: budget.runtime_profile.clone(),
-                });
                 self.coop.item_deadline = allowed.map(|ms| self.coop.clock + ms);
-                let clock_before = self.coop.clock;
-                let held_output = std::mem::take(&mut self.output);
-                let result = self
-                    .invoke_inner(function, arguments, depth, Arc::clone(&item_budget))
-                    .map_err(|mut error| {
-                        error.trace.pop();
-                        error
-                    });
-                let mut output = std::mem::replace(&mut self.output, held_output);
-                let slept = self.coop.clock - clock_before;
-                self.coop.clock = clock_before;
-                self.coop.item_deadline = None;
-                let pool = &item_budget.allocation;
-                let steps_used = steps.saturating_sub(
-                    item_budget
-                        .remaining
-                        .load(std::sync::atomic::Ordering::Relaxed),
+                let (result, mut output, steps_used, slept, usage) = self.run_one_item(
+                    function,
+                    arguments,
+                    depth,
+                    steps,
+                    owed_alloc,
+                    budget.allocation.limit(),
+                    floor,
+                    budget.instruction_limit,
+                    &budget.cancellation,
+                    budget.runtime_profile.clone(),
                 );
+                self.coop.item_deadline = None;
                 let duration_ms = slept + steps_used / STEPS_PER_MS;
                 let mut result = result;
                 let timed_out = try_mode
@@ -1138,18 +1432,15 @@ impl PortableHost {
                         span,
                     ));
                 }
-                let limit_fault = matches!(
-                    &result,
-                    Err(error) if error.code == "R_STEP_LIMIT" || error.code == "R_ALLOCATION_LIMIT"
-                );
+                let _ = &mut output;
                 ItemRun {
                     result,
                     output,
                     start_alloc: owed_alloc,
-                    low: pool.low_water(),
-                    end_alloc: pool.remaining(),
+                    low: usage.low,
+                    end_alloc: usage.end,
                     steps_used,
-                    refused: pool.was_refused() || limit_fault,
+                    refused: usage.refused,
                     duration_ms: if timed_out {
                         allowed.unwrap_or(duration_ms)
                     } else {

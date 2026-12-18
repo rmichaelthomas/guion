@@ -186,3 +186,83 @@ test('a worker that cannot start falls back to this thread', async () => {
   assert.equal(result.mode, 'sequential');
   assert.deepEqual(result.results.map((r) => r.value), ['30', '55']);
 });
+
+// ---- The VM's own parallel_map on workers ---------------------------------------------------
+import { PARALLEL_MAP, parallelMapHost } from '../src/playground/parallel.mjs';
+import { runWithHost } from '../src/playground/loader.mjs';
+
+const OFFLOAD_SOURCE = `fn square(n: Int) -> Int:
+    print("item " + int_to_text(n))
+    return n * n
+
+fn pick(n: Int) -> Int:
+    let items = [1, 2, 3]
+    return items[n]
+
+fn work(n: Int) -> Int:
+    var i = 0
+    while i < n:
+        set i = i + 1
+    return i
+
+fn values() -> Text:
+    var out = ""
+    match parallel_map([1, 2, 3, 4, 5], square, 3):
+        Ok(found):
+            for v in found:
+                set out = out + int_to_text(v) + " "
+        Err(e):
+            set out = task_code(e)
+    return out
+
+fn failing() -> Text:
+    match parallel_map([0, 1, 7, 2, 9], pick, 4):
+        Ok(found):
+            return "ok"
+        Err(e):
+            return task_code(e) + "@" + int_to_text(task_index(e))
+
+fn tried() -> Text:
+    match parallel_map([0, 1, 2, 1, 0], pick, 3):
+        Ok(found):
+            return int_to_text(found[0] + found[2] + found[4])
+        Err(e):
+            return task_code(e)
+
+fn budget() -> Text:
+    match parallel_map([200, 300, 400, 500, 600, 700], work, 3):
+        Ok(found):
+            return int_to_text(found[5])
+        Err(e):
+            return task_code(e) + "@" + int_to_text(task_index(e))
+
+fn main() -> Int:
+    return 0
+`;
+
+test('the VM hands the items of parallel_map to workers and gets the cooperative answers', async () => {
+  const compiled = compile(modules, OFFLOAD_SOURCE);
+  assert.equal(compiled.ok, true, JSON.stringify(compiled));
+  for (const [entry, steps] of [['values', 5000], ['failing', 5000], ['tried', 5000], ['budget', 5000], ['budget', 2500], ['budget', 4200], ['budget', 800]]) {
+    const limits = { steps, allowRaisedSteps: true };
+    const cooperative = await runWithHost(modules, compiled.artifact, limits, { entry }, {});
+    const runs = [];
+    const hostFunctions = { [PARALLEL_MAP]: parallelMapHost(vmBytes, compiled.artifact, { force: true, makeWorker: nodePool, workers: 3, onRun: (run) => runs.push(run) }) };
+    const pooled = await runWithHost(modules, compiled.artifact, limits, { entry }, hostFunctions);
+    assert.deepEqual(pooled, cooperative, `${entry} with ${steps} steps`);
+    assert.equal(runs.length, 1, `${entry}: the call went to workers`);
+    assert.equal(runs[0].mode, 'workers');
+  }
+  const printed = await runWithHost(modules, compiled.artifact, { steps: 5000 }, { entry: 'values' }, {});
+  assert.equal(printed.value, '1 4 9 16 25 ');
+  assert.equal(printed.stdout, 'item 1\nitem 2\nitem 3\nitem 4\nitem 5\n');
+});
+
+test('a page without workers gives the VM no help and the same answers', async () => {
+  const compiled = compile(modules, OFFLOAD_SOURCE);
+  const cooperative = await runWithHost(modules, compiled.artifact, { steps: 5000 }, { entry: 'tried' }, {});
+  for (const options of [{ env: { crossOriginIsolated: false, Worker: class {} }, makeWorker: nodePool }, { env: { crossOriginIsolated: true } }, { force: true, makeWorker: () => ({ terminate() {}, postMessage() { this.onerror?.({ message: 'blocked' }); } }) }]) {
+    const hostFunctions = { [PARALLEL_MAP]: parallelMapHost(vmBytes, compiled.artifact, options) };
+    assert.deepEqual(await runWithHost(modules, compiled.artifact, { steps: 5000 }, { entry: 'tried' }, hostFunctions), cooperative);
+  }
+});

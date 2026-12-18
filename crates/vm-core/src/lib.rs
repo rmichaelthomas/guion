@@ -24,7 +24,7 @@ use std::{
     time::Instant,
 };
 
-pub use coop::{BlockAction, TaskExit, STEPS_PER_MS};
+pub use coop::{BlockAction, ItemUsage, OffloadItem, OffloadRequest, TaskExit, STEPS_PER_MS};
 pub mod array;
 mod array_compute;
 pub mod brotli;
@@ -462,8 +462,8 @@ pub trait VmHost {
     /// Whether the host operation that just ran could not finish and must be run again once
     /// something has changed (it left its operands on the stack). Hosts that never wait
     /// return `false`.
-    fn take_block_request(&mut self) -> bool {
-        false
+    fn take_block_request(&mut self) -> Option<usize> {
+        None
     }
     /// A run is blocked: either run what can unblock it and return `Retry`, or, when the run is a
     /// task's own call stack (`suspendable`), return `Suspend` to hand its frames back.
@@ -665,6 +665,47 @@ impl Suspension {
 
     pub fn external_index(&self) -> usize {
         self.external
+    }
+
+    /// Whether the run paused so the page can run the items of a `parallel_map` on workers
+    /// (continue with [`PortableHost::resume_offload`]); such a pause names no declaration.
+    pub fn is_offload(&self) -> bool {
+        self.external == coop::OFFLOAD
+    }
+
+    /// Continue a run paused for workers; the host holds their outcomes.
+    pub(crate) fn resume_offload<H: VmHost>(
+        self,
+        host: &mut H,
+    ) -> Result<RunOutcome, RuntimeError> {
+        let externally_cancelled = host.externally_cancelled();
+        if self.budget.is_cancelled() || externally_cancelled {
+            let mut frames = self.frames;
+            let mut error = cancelled_error(&self.budget, externally_cancelled, self.span);
+            let top = frames.pop().expect("a suspended run has frames");
+            append_guest_call_trace(&mut error, top.call_site, &frames);
+            return Err(error);
+        }
+        match drive_frames(host, self.frames, &self.budget, false)? {
+            LoopExit::Finished(value) => Ok(RunOutcome::Finished(value)),
+            LoopExit::Blocked { .. } => Err(RuntimeError::new(
+                "R_HOST_CALL_NESTED",
+                "a blocked run cannot be paused here",
+                Span::default(),
+            )),
+            LoopExit::Suspended {
+                frames,
+                external,
+                args,
+                span,
+            } => Ok(RunOutcome::Suspended(Suspension {
+                frames,
+                budget: self.budget,
+                external,
+                args,
+                span,
+            })),
+        }
     }
 
     pub fn arguments(&self) -> &[Value] {
@@ -4627,7 +4668,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     sample.record_host_duration(started.elapsed());
                 }
                 host_result?;
-                if host.take_block_request() {
+                if let Some(external) = host.take_block_request() {
                     // The instruction could not finish: run it again when the frame resumes,
                     // and do not charge the attempt.
                     budget.refund(1);
@@ -4640,7 +4681,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             stack,
                             ip: ip - 1,
                         },
-                        external: coop::BLOCKED,
+                        external,
                         args: Vec::new(),
                         span: instruction.span,
                     });
@@ -7517,7 +7558,11 @@ impl PortableHost {
         max_steps: u64,
     ) -> Result<(usize, Vec<Value>, Arc<Budget>), RuntimeError> {
         self.output.clear();
+        let offload = self.coop.offload_enabled();
         self.coop = coop::Coop::default();
+        if offload {
+            self.coop.offload = true;
+        }
         self.steps_used = 0;
         let artifact = Arc::clone(&self.artifact);
         self.verified
@@ -7616,7 +7661,7 @@ impl VmHost for PortableHost {
         self.coop_program_bytes()
     }
 
-    fn take_block_request(&mut self) -> bool {
+    fn take_block_request(&mut self) -> Option<usize> {
         self.coop_take_block()
     }
 
@@ -7775,11 +7820,15 @@ impl PortableHost {
         depth: usize,
         budget: Arc<Budget>,
     ) -> Result<Value, RuntimeError> {
-        match self.start_frame(index, args, depth, &budget, None)? {
-            FrameStart::Returned(value) => Ok(value),
-            FrameStart::Vm(frame) => run_frames(self, frame, budget),
-            FrameStart::VmFrames(frames) => run_frames_with_stack(self, frames, budget),
-        }
+        self.coop.nest += 1;
+        let outcome = match self.start_frame(index, args, depth, &budget, None) {
+            Ok(FrameStart::Returned(value)) => Ok(value),
+            Ok(FrameStart::Vm(frame)) => run_frames(self, frame, budget),
+            Ok(FrameStart::VmFrames(frames)) => run_frames_with_stack(self, frames, budget),
+            Err(error) => Err(error),
+        };
+        self.coop.nest -= 1;
+        outcome
     }
 
     fn pop_value(context: &mut HostOpContext<'_>) -> Result<Value, RuntimeError> {

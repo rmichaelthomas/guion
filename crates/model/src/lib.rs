@@ -5307,6 +5307,27 @@ pub enum CodecFunction {
 }
 
 impl CodecFunction {
+    /// Whether this is one of the integer bit operations (`int_and` to `int_rotate_right`), which
+    /// take and give `Int` only and have a machine-word fast path.
+    pub fn is_integer_bit_operation(self) -> bool {
+        matches!(
+            self,
+            CodecFunction::IntAnd
+                | CodecFunction::IntOr
+                | CodecFunction::IntXor
+                | CodecFunction::IntShiftLeft
+                | CodecFunction::IntShiftRight
+                | CodecFunction::IntNot
+                | CodecFunction::IntBitLength
+                | CodecFunction::IntBitCount
+                | CodecFunction::IntToUnsigned
+                | CodecFunction::IntToSigned
+                | CodecFunction::IntShiftRightLogical
+                | CodecFunction::IntRotateLeft
+                | CodecFunction::IntRotateRight
+        )
+    }
+
     /// The first format with `bytes_find`, `bytes_find_last`, `bytes_find_any` and `bytes_count`.
     pub const BYTES_SEARCH_FIRST_FORMAT: u32 = 109;
     /// The first format with arbitrary-width bit operations and `int_not`, `int_bit_length`,
@@ -12393,4 +12414,118 @@ impl GrantHint {
         }
         text
     }
+}
+
+/// Whether an operation changes something outside the program, or consumes something from it: a
+/// file written, a request or message sent, a command started, input read, a database or log
+/// written, a task started. Buffered output and reads that can be repeated are not.
+pub fn is_outside_effect(op: &Op) -> bool {
+    match op {
+        Op::WriteText
+        | Op::WriteTextAtomic
+        | Op::WriteBytes
+        | Op::ParquetWriteColumns
+        | Op::PythonCall(..)
+        | Op::PythonCallKw(..)
+        | Op::HostCall(..)
+        | Op::HttpGet
+        | Op::HttpRequest
+        | Op::HttpRequestWithTimeout
+        | Op::HttpRequestBytes
+        | Op::Net(_)
+        | Op::Tls(_)
+        | Op::TogetherEnter
+        | Op::TaskWait
+        | Op::TaskWaitWithin
+        | Op::ChannelNew(_)
+        | Op::ChannelSend
+        | Op::ChannelReceive
+        | Op::ChannelClose
+        | Op::StdinReadLine
+        | Op::StdinReadAll
+        | Op::FileOpenWriter
+        | Op::FileWrite
+        | Op::FileCloseWriter
+        | Op::LogAppend
+        | Op::SqliteOpen
+        | Op::SqliteBegin
+        | Op::SqliteBeginRead
+        | Op::SqliteExecute
+        | Op::SqliteQuery
+        | Op::SqliteCommit
+        | Op::SqliteRollback
+        | Op::SqliteClose
+        | Op::HigherOrder(HigherOrderKind::StartTask) => true,
+        Op::Fs(function) => function.writes(),
+        Op::Process(function) => matches!(
+            function,
+            ProcessFunction::Run
+                | ProcessFunction::Start
+                | ProcessFunction::Line
+                | ProcessFunction::Write
+                | ProcessFunction::CloseInput
+                | ProcessFunction::Wait
+                // Reading the pending signal takes it: a second read would see nothing.
+                | ProcessFunction::SignalPoll
+        ),
+        _ => false,
+    }
+}
+
+/// Whether any function reachable from `roots` can perform an outside effect.
+pub fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
+    reaches_instruction(artifact, roots, is_outside_effect)
+}
+
+/// Whether any function reachable from `roots` holds an instruction `wanted` accepts; calls
+/// through function values of unknown origin count every function the artifact turns into a value.
+pub fn reaches_instruction(
+    artifact: &Artifact,
+    roots: &[usize],
+    wanted: impl Fn(&Op) -> bool,
+) -> bool {
+    let mut seen = vec![false; artifact.functions.len()];
+    let mut pending: Vec<usize> = roots.to_vec();
+    // Every function the artifact turns into a value, for calls through a function value whose
+    // origin cannot be followed (read out of a container, passed through a parameter).
+    let mut address_taken: Option<Vec<usize>> = None;
+    while let Some(index) = pending.pop() {
+        let Some(function) = artifact.functions.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        for instruction in &function.code {
+            if wanted(&instruction.op) {
+                return true;
+            }
+            if matches!(instruction.op, Op::CallFn(_) | Op::HigherOrder(_)) {
+                let taken = address_taken.get_or_insert_with(|| {
+                    artifact
+                        .functions
+                        .iter()
+                        .flat_map(|function| function.code.iter())
+                        .filter_map(|instruction| match &instruction.op {
+                            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(*target),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                pending.extend(taken.iter().copied());
+            }
+            if let Op::Call(target, _)
+            | Op::MakeFn(target)
+            | Op::MakeClosure(target, _)
+            | Op::ParallelMap(target)
+            | Op::SortBy(target)
+            | Op::SortByKey(target)
+            | Op::SortByIntKey(target)
+            | Op::MergeSortedByIntKey(target) = &instruction.op
+            {
+                pending.push(*target);
+            }
+        }
+    }
+    false
 }

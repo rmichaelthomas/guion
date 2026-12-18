@@ -4499,6 +4499,158 @@ impl NativeBackend {
                             }
                         }
                     }
+                    Op::Codec(function) if function.is_integer_bit_operation() => {
+                        // Every operand and result is a machine word. Anything the word cannot
+                        // answer (a count or width out of range, a result past 64 bits) replays the
+                        // instruction in the VM, which gives the answer or the error.
+                        let mut operands = Vec::new();
+                        for _ in 0..function.arity() {
+                            operands.push(stack.pop().ok_or_else(|| "stack underflow".to_owned())?);
+                        }
+                        operands.reverse();
+                        let leave = |builder: &mut FunctionBuilder<'_>, condition| {
+                            let next = builder.create_block();
+                            let exit_args = step_exit_args(
+                                builder,
+                                steps_var,
+                                ip,
+                                block_instruction_offsets[ip],
+                            );
+                            builder
+                                .ins()
+                                .brif(condition, fallback, &exit_args, next, &[]);
+                            builder.switch_to_block(next);
+                            builder.seal_block(next);
+                        };
+                        let value = operands[0];
+                        let result = match function {
+                            guion_model::CodecFunction::IntAnd => {
+                                builder.ins().band(value, operands[1])
+                            }
+                            guion_model::CodecFunction::IntOr => {
+                                builder.ins().bor(value, operands[1])
+                            }
+                            guion_model::CodecFunction::IntXor => {
+                                builder.ins().bxor(value, operands[1])
+                            }
+                            guion_model::CodecFunction::IntNot => builder.ins().bnot(value),
+                            guion_model::CodecFunction::IntShiftLeft => {
+                                let count = operands[1];
+                                let outside = builder.ins().icmp_imm_u(
+                                    IntCC::UnsignedGreaterThanOrEqual,
+                                    count,
+                                    64,
+                                );
+                                leave(&mut builder, outside);
+                                let shifted = builder.ins().ishl(value, count);
+                                let back = builder.ins().sshr(shifted, count);
+                                let lost = builder.ins().icmp(IntCC::NotEqual, back, value);
+                                leave(&mut builder, lost);
+                                shifted
+                            }
+                            guion_model::CodecFunction::IntShiftRight => {
+                                let count = operands[1];
+                                let outside =
+                                    builder
+                                        .ins()
+                                        .icmp_imm_u(IntCC::UnsignedGreaterThan, count, 64);
+                                leave(&mut builder, outside);
+                                let sixty_three = builder.ins().iconst(types::I64, 63);
+                                let amount = builder.ins().umin(count, sixty_three);
+                                builder.ins().sshr(value, amount)
+                            }
+                            guion_model::CodecFunction::IntBitLength => {
+                                let magnitude = builder.ins().iabs(value);
+                                let zeros = builder.ins().clz(magnitude);
+                                let sixty_four = builder.ins().iconst(types::I64, 64);
+                                builder.ins().isub(sixty_four, zeros)
+                            }
+                            guion_model::CodecFunction::IntBitCount => {
+                                let magnitude = builder.ins().iabs(value);
+                                builder.ins().popcnt(magnitude)
+                            }
+                            guion_model::CodecFunction::IntToUnsigned
+                            | guion_model::CodecFunction::IntToSigned => {
+                                let bits = operands[1];
+                                let width = builder.ins().iadd_imm_s(bits, -1);
+                                let outside = builder.ins().icmp_imm_u(
+                                    IntCC::UnsignedGreaterThanOrEqual,
+                                    width,
+                                    64,
+                                );
+                                leave(&mut builder, outside);
+                                let sixty_four = builder.ins().iconst(types::I64, 64);
+                                let shift = builder.ins().isub(sixty_four, bits);
+                                let high = builder.ins().ishl(value, shift);
+                                if *function == guion_model::CodecFunction::IntToUnsigned {
+                                    let word = builder.ins().ushr(high, shift);
+                                    let wraps =
+                                        builder.ins().icmp_imm_s(IntCC::SignedLessThan, word, 0);
+                                    leave(&mut builder, wraps);
+                                    word
+                                } else {
+                                    builder.ins().sshr(high, shift)
+                                }
+                            }
+                            guion_model::CodecFunction::IntShiftRightLogical
+                            | guion_model::CodecFunction::IntRotateLeft
+                            | guion_model::CodecFunction::IntRotateRight => {
+                                let (count, bits) = (operands[1], operands[2]);
+                                let width = builder.ins().iadd_imm_s(bits, -1);
+                                let bad_width = builder.ins().icmp_imm_u(
+                                    IntCC::UnsignedGreaterThanOrEqual,
+                                    width,
+                                    64,
+                                );
+                                leave(&mut builder, bad_width);
+                                let bad_count = builder.ins().icmp_imm_u(
+                                    IntCC::UnsignedGreaterThan,
+                                    count,
+                                    65_536,
+                                );
+                                leave(&mut builder, bad_count);
+                                let sixty_four = builder.ins().iconst(types::I64, 64);
+                                let shift = builder.ins().isub(sixty_four, bits);
+                                let all = builder.ins().iconst(types::I64, -1);
+                                let mask = builder.ins().ushr(all, shift);
+                                let word = builder.ins().band(value, mask);
+                                let result = if *function
+                                    == guion_model::CodecFunction::IntShiftRightLogical
+                                {
+                                    let big = builder.ins().icmp_imm_u(
+                                        IntCC::UnsignedGreaterThanOrEqual,
+                                        count,
+                                        64,
+                                    );
+                                    let zero = builder.ins().iconst(types::I64, 0);
+                                    let sixty_three = builder.ins().iconst(types::I64, 63);
+                                    let amount = builder.ins().umin(count, sixty_three);
+                                    let moved = builder.ins().ushr(word, amount);
+                                    builder.ins().select(big, zero, moved)
+                                } else {
+                                    let reduced = builder.ins().urem(count, bits);
+                                    let left =
+                                        if *function == guion_model::CodecFunction::IntRotateLeft {
+                                            reduced
+                                        } else {
+                                            let back = builder.ins().isub(bits, reduced);
+                                            builder.ins().urem(back, bits)
+                                        };
+                                    let up = builder.ins().ishl(word, left);
+                                    let down_by = builder.ins().isub(bits, left);
+                                    let down = builder.ins().ushr(word, down_by);
+                                    let joined = builder.ins().bor(up, down);
+                                    builder.ins().band(joined, mask)
+                                };
+                                let wraps =
+                                    builder.ins().icmp_imm_s(IntCC::SignedLessThan, result, 0);
+                                leave(&mut builder, wraps);
+                                result
+                            }
+                            _ => return Err("not an integer bit operation".to_owned()),
+                        };
+                        stack.push(result);
+                    }
                     Op::IntToFloat => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let converted = builder.ins().fcvt_from_sint(types::F64, value);

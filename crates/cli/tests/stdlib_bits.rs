@@ -284,3 +284,47 @@ fn format_110_refuses_the_new_functions() {
         );
     }
 }
+
+/// Loops over random operands, one per bit function, written so that every function compiles to
+/// machine code: the totals are Python's, and `inspect --speed` says each loop is machine code.
+#[test]
+fn machine_code_loops_agree_with_python_int() {
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bits/gen_bits_machine.py");
+    for seed in [3, 5, 8] {
+        let generated = Command::new("python3")
+            .arg(&script)
+            .args([seed.to_string(), "1500".to_owned()])
+            .output()
+            .expect("python3 runs");
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let parsed: guion_json::Value = guion_json::from_slice(&generated.stdout).unwrap();
+        let program = parsed["program"].as_str().unwrap();
+        let expected = parsed["expected"].as_str().unwrap();
+        let out = stdout_of(&format!("bits-machine-{seed}"), program);
+        assert_eq!(out, expected, "seed {seed}");
+        if seed == 3 {
+            let scratch = Scratch::new("bits-machine-speed");
+            std::fs::write(scratch.0.join("main.gu"), program).unwrap();
+            let report = Command::new(env!("CARGO_BIN_EXE_guion"))
+                .args(["inspect", "--speed", "--json", "main.gu"])
+                .current_dir(&scratch.0)
+                .output()
+                .expect("guion starts");
+            let report: guion_json::Value = guion_json::from_slice(&report.stdout).unwrap();
+            for name in parsed["functions"].as_array().unwrap() {
+                let row = report["functions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["function"] == *name)
+                    .unwrap_or_else(|| panic!("{name} is listed"));
+                assert_eq!(row["runs_as"], "machine code", "{name}");
+            }
+        }
+    }
+}

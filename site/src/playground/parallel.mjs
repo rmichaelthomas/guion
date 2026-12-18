@@ -86,3 +86,79 @@ export function whole(results) {
   }
   return { ok: true, values };
 }
+
+// ---- The VM's own `parallel_map`: the pause for workers ---------------------------------------
+//
+// A program that calls `parallel_map` or `try_parallel_map` with a function that cannot reach an outside
+// effect pauses the VM at the call when the run lists `PARALLEL_MAP` among its host functions. The pause
+// is a host call with one Text argument, a JSON document with the function, what it captured, the items and
+// the allowance the call may use. `parallelMapHost` answers it: every item runs in a worker's own VM
+// instance (`execute_item_v1`, with the whole allowance) and the answer is one Text, a JSON array of what
+// each item did. The VM combines them in index order exactly as it combines the items it runs itself, and
+// runs any item that does not fit what the items before it left, and every item after that one. A page
+// that cannot run the items throws, and the VM runs them all itself with the same answers.
+//
+//   const hostFunctions = { [PARALLEL_MAP]: parallelMapHost(vmBytes, artifact, { workerUrl }) };
+//   await runWithHost(modules, artifact, limits, call, hostFunctions);
+
+/** The name a run lists in `capabilities`, and the call the VM pauses with. */
+export const PARALLEL_MAP = 'guion:parallel_map';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** Run one item in the VM `modules.vm`; returns what `execute_item_v1` describes. */
+export function executeItem(modules, artifact, request) {
+  const { vm } = modules;
+  if (typeof vm.execute_item_v1 !== 'function') throw new Error('This module cannot run a parallel item');
+  const bytes = encoder.encode(JSON.stringify(request));
+  const put = (data) => {
+    const pointer = vm.allocate_input(data.byteLength);
+    if (pointer === 0) throw new Error('The item is too large for the VM');
+    new Uint8Array(vm.memory.buffer, pointer, data.byteLength).set(data);
+    return pointer;
+  };
+  const artifactPointer = put(artifact);
+  let requestPointer = 0;
+  try {
+    requestPointer = put(bytes);
+    vm.execute_item_v1(artifactPointer, artifact.byteLength, requestPointer, bytes.byteLength);
+    return JSON.parse(decoder.decode(new Uint8Array(vm.memory.buffer, vm.result_response_ptr(), vm.result_response_len()).slice()));
+  } finally {
+    vm.release_input(artifactPointer, artifact.byteLength);
+    if (requestPointer !== 0) vm.release_input(requestPointer, bytes.byteLength);
+  }
+}
+
+/** What a worker does with its share of an offloaded call: `message = { vmBytes, artifact, requests: [[index, request], ...] }`. */
+export async function processItemShare(message, loadModules) {
+  const modules = await loadModules(null, message.vmBytes);
+  return message.requests.map(([index, request]) => [index, executeItem(modules, message.artifact, request)]);
+}
+
+/**
+ * The host function that answers the VM's pause for workers. `options`: `workers` (how many, default the
+ * core count, at most 8), `makeWorker` or `workerUrl` (how to start one), `env` (default `globalThis`),
+ * `force` (use workers without cross-origin isolation, for tests), `maxAnswerBytes` (the largest answer
+ * the VM takes: 250,000, or 7,000,000 for a run that raised its sizes), and `onRun({ mode, workers, items })`.
+ * It throws when workers cannot be used, which makes the VM run the items itself.
+ */
+export function parallelMapHost(vmBytes, artifact, options = {}) {
+  return async (wireArgument) => {
+    const env = options.env ?? globalThis;
+    const makeWorker = options.makeWorker ?? (options.workerUrl && typeof env.Worker === 'function' ? () => new env.Worker(options.workerUrl, { type: 'module' }) : null);
+    if (makeWorker === null || (options.force !== true && !canUseWorkers(env))) throw new Error('workers are not available');
+    const { items, captured, ...shared } = JSON.parse(wireArgument.value);
+    const requests = items.map((item) => ({ ...shared, arguments: [...captured, item] }));
+    const count = Math.max(1, Math.min(options.workers ?? Math.min(env.navigator?.hardwareConcurrency ?? 2, 8), requests.length));
+    const shares = Array.from({ length: count }, () => []);
+    requests.forEach((request, index) => shares[index % count].push([index, request]));
+    const parts = await Promise.all(shares.map((share) => runShare(makeWorker, { vmBytes, artifact, requests: share })));
+    const results = new Array(requests.length);
+    for (const part of parts) for (const [index, result] of part) results[index] = result;
+    const answer = JSON.stringify(results);
+    if (answer.length > (options.maxAnswerBytes ?? 250_000)) throw new Error('the items are too large to send back');
+    options.onRun?.({ mode: 'workers', workers: count, items: requests.length });
+    return answer;
+  };
+}

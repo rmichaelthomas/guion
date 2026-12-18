@@ -9703,61 +9703,7 @@ struct ParallelItems {
     entry: Span,
 }
 
-/// Whether an operation changes something outside the program, or consumes something from it: a
-/// file written, a request or message sent, a command started, input read, a database or log
-/// written, a task started. Buffered output and reads that can be repeated are not.
-fn is_outside_effect(op: &Op) -> bool {
-    match op {
-        Op::WriteText
-        | Op::WriteTextAtomic
-        | Op::WriteBytes
-        | Op::ParquetWriteColumns
-        | Op::PythonCall(..)
-        | Op::PythonCallKw(..)
-        | Op::HostCall(..)
-        | Op::HttpGet
-        | Op::HttpRequest
-        | Op::HttpRequestWithTimeout
-        | Op::HttpRequestBytes
-        | Op::Net(_)
-        | Op::Tls(_)
-        | Op::TogetherEnter
-        | Op::TaskWait
-        | Op::TaskWaitWithin
-        | Op::ChannelNew(_)
-        | Op::ChannelSend
-        | Op::ChannelReceive
-        | Op::ChannelClose
-        | Op::StdinReadLine
-        | Op::StdinReadAll
-        | Op::FileOpenWriter
-        | Op::FileWrite
-        | Op::FileCloseWriter
-        | Op::LogAppend
-        | Op::SqliteOpen
-        | Op::SqliteBegin
-        | Op::SqliteBeginRead
-        | Op::SqliteExecute
-        | Op::SqliteQuery
-        | Op::SqliteCommit
-        | Op::SqliteRollback
-        | Op::SqliteClose
-        | Op::HigherOrder(guion_model::HigherOrderKind::StartTask) => true,
-        Op::Fs(function) => function.writes(),
-        Op::Process(function) => matches!(
-            function,
-            guion_model::ProcessFunction::Run
-                | guion_model::ProcessFunction::Start
-                | guion_model::ProcessFunction::Line
-                | guion_model::ProcessFunction::Write
-                | guion_model::ProcessFunction::CloseInput
-                | guion_model::ProcessFunction::Wait
-                // Reading the pending signal takes it: a second read would see nothing.
-                | guion_model::ProcessFunction::SignalPoll
-        ),
-        _ => false,
-    }
-}
+use guion_model::reaches_outside_effect;
 
 /// The functions a value names, when it holds function values.
 fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
@@ -9807,54 +9753,6 @@ fn collect_function_values(value: &Value, found: &mut Vec<usize>) {
         }
         _ => {}
     }
-}
-
-/// Whether any function reachable from `roots` can perform an outside effect.
-fn reaches_outside_effect(artifact: &Artifact, roots: &[usize]) -> bool {
-    let mut seen = vec![false; artifact.functions.len()];
-    let mut pending: Vec<usize> = roots.to_vec();
-    // Every function the artifact turns into a value, for calls through a function value whose
-    // origin cannot be followed (read out of a container, passed through a parameter).
-    let mut address_taken: Option<Vec<usize>> = None;
-    while let Some(index) = pending.pop() {
-        let Some(function) = artifact.functions.get(index) else {
-            continue;
-        };
-        if std::mem::replace(&mut seen[index], true) {
-            continue;
-        }
-        for instruction in &function.code {
-            if is_outside_effect(&instruction.op) {
-                return true;
-            }
-            if matches!(instruction.op, Op::CallFn(_) | Op::HigherOrder(_)) {
-                let taken = address_taken.get_or_insert_with(|| {
-                    artifact
-                        .functions
-                        .iter()
-                        .flat_map(|function| function.code.iter())
-                        .filter_map(|instruction| match &instruction.op {
-                            Op::MakeFn(target) | Op::MakeClosure(target, _) => Some(*target),
-                            _ => None,
-                        })
-                        .collect()
-                });
-                pending.extend(taken.iter().copied());
-            }
-            if let Op::Call(target, _)
-            | Op::MakeFn(target)
-            | Op::MakeClosure(target, _)
-            | Op::ParallelMap(target)
-            | Op::SortBy(target)
-            | Op::SortByKey(target)
-            | Op::SortByIntKey(target)
-            | Op::MergeSortedByIntKey(target) = &instruction.op
-            {
-                pending.push(*target);
-            }
-        }
-    }
-    false
 }
 
 impl ParallelItems {
