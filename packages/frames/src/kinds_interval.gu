@@ -1,0 +1,138 @@
+# The `interval` kind (pandas' `IntervalDtype`, the result of `cut`): two child columns `left` and
+# `right` of one kind (`i64`, `f64` or `timestamp`) and `meta.closed` (`right`, `left`, `both` or
+# `neither`). It shows as `(0, 10]`.
+
+import "column.gu"
+import "common.gu"
+import "scalar.gu"
+
+fn closed_ok(closed: Text) -> Bool:
+    return closed == "right" or closed == "left" or closed == "both" or closed == "neither"
+
+fn bounds_kind_ok(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64" or kind == "timestamp" or kind == "date" or kind == "duration"
+
+# An `interval` column from the left and right ends. The two columns have the same kind and length;
+# a row with a missing end is missing, and a present row needs `left <= right` (else `E_FRAME_VALUE`).
+pub fn column_interval(name: Text, left: Column, right: Column, closed: Text) -> Result[Column, StdError]:
+    if not closed_ok(closed):
+        return Err(value_error("closed is right, left, both or neither, not `" + closed + "`"))
+    if column_kind(left) != column_kind(right) or not bounds_kind_ok(column_kind(left)):
+        return Err(frame_error("E_FRAME_KIND", "interval ends are one kind of i64, f64, timestamp, date or duration; got " + column_kind(left) + " and " + column_kind(right)))
+    if column_len(left) != column_len(right):
+        return Err(shape_failure("interval ends have " + int_to_text(column_len(left)) + " and " + int_to_text(column_len(right)) + " rows"))
+    let valid = joint_valid(left, right)
+    let lows = column_float_view(left)
+    let highs = column_float_view(right)
+    var wrong = array_gt(lows, highs)
+    if array_size(valid) != 0:
+        set wrong = array_and(wrong, valid)
+    if array_any(wrong):
+        return Err(value_error("interval row " + int_to_text(array_argmax(array_to_i64(wrong))) + " has its left end above its right end"))
+    let both = column_with_valid(column_rename(left, "left"), column_valid(left))
+    let parts = [both, column_rename(right, "right")]
+    return Ok(column_with_meta(column_assemble(name, "interval", valid, array_i64_zeros([0]), column_data(left), parts, ""), "closed", closed))
+
+fn require_interval(column: Column) -> Result[Bool, StdError]:
+    if column_kind(column) != "interval":
+        return Err(kind_failure(column, "interval"))
+    return Ok(true)
+
+pub fn column_interval_closed(column: Column) -> Result[Text, StdError]:
+    let checked = require_interval(column)?
+    match map_get(column_meta(column), "closed"):
+        Some(closed):
+            return Ok(closed)
+        None:
+            return Ok("right")
+
+fn child_with_mask(column: Column, at: Int, name: Text) -> Column:
+    return column_with_valid(column_rename(column_children(column)[at], name), column_valid(column))
+
+pub fn column_interval_left(column: Column) -> Result[Column, StdError]:
+    let checked = require_interval(column)?
+    return Ok(child_with_mask(column, 0, column_name(column)))
+
+pub fn column_interval_right(column: Column) -> Result[Column, StdError]:
+    let checked = require_interval(column)?
+    return Ok(child_with_mask(column, 1, column_name(column)))
+
+# The midpoint of each interval: `f64` for numeric ends (an integer midpoint is exact as a float),
+# the same kind for timestamps (rounded down to the microsecond).
+pub fn column_interval_mid(column: Column) -> Result[Column, StdError]:
+    let checked = require_interval(column)?
+    let left = column_children(column)[0]
+    let right = column_children(column)[1]
+    if column_kind(left) == "timestamp" or column_kind(left) == "date" or column_kind(left) == "duration":
+        let sums = array_add(array_div_scalar(column_ints(left), 2), array_div_scalar(column_ints(right), 2))
+        let carry = array_div_scalar(array_add(ints_mod_scalar(column_ints(left), 2), ints_mod_scalar(column_ints(right), 2)), 2)
+        return Ok(column_from_ints_kind(column_name(column), column_kind(left), array_add(sums, carry), column_valid(column)))
+    let mid = array_div_scalar(array_add(column_float_view(left), column_float_view(right)), 2.0)
+    return Ok(column_from_f64(column_name(column), mid, column_valid(column)))
+
+# The length (`right - left`) of each interval: the end kind for numbers, a `duration` for timestamps.
+pub fn column_interval_length(column: Column) -> Result[Column, StdError]:
+    let checked = require_interval(column)?
+    let left = column_children(column)[0]
+    let right = column_children(column)[1]
+    if column_kind(left) == "timestamp" or column_kind(left) == "date" or column_kind(left) == "duration":
+        var kind = "duration"
+        let spans = array_sub(column_ints(right), column_ints(left))
+        if column_kind(left) == "date":
+            return Ok(column_from_ints_kind(column_name(column), "duration", array_mul_scalar(spans, 86400000000), column_valid(column)))
+        return Ok(column_from_ints_kind(column_name(column), kind, spans, column_valid(column)))
+    if column_kind(left) == "i64":
+        return Ok(column_from_i64(column_name(column), array_sub(column_ints(right), column_ints(left)), column_valid(column)))
+    return Ok(column_from_f64(column_name(column), array_sub(column_floats(right), column_floats(left)), column_valid(column)))
+
+fn scalar_number(scalar: Scalar) -> Float64:
+    if scalar.kind == "f64":
+        return scalar.float
+    return int_to_float(scalar.int)
+
+fn number_kind_ok(column: Column, scalar: Scalar) -> Bool:
+    let left = column_kind(column_children(column)[0])
+    if left == "i64" or left == "f64":
+        return scalar.kind == "i64" or scalar.kind == "f64"
+    return scalar.kind == left
+
+fn inside(lows: Array[f64], highs: Array[f64], value: Float64, closed: Text) -> Array[bool]:
+    var above = array_lt_scalar(lows, value)
+    var below = array_gt_scalar(highs, value)
+    if closed == "left" or closed == "both":
+        set above = array_le_scalar(lows, value)
+    if closed == "right" or closed == "both":
+        set below = array_ge_scalar(highs, value)
+    return array_and(above, below)
+
+# A mask, true where the interval holds `value` (a missing interval is false).
+pub fn column_interval_contains(column: Column, value: Scalar) -> Result[Array[bool], StdError]:
+    let closed = column_interval_closed(column)?
+    if not number_kind_ok(column, value):
+        return Err(frame_error("E_FRAME_KIND", "a " + value.kind + " scalar cannot be tested against " + column_kind(column_children(column)[0]) + " intervals"))
+    let lows = column_float_view(column_children(column)[0])
+    let highs = column_float_view(column_children(column)[1])
+    return Ok(array_and(inside(lows, highs, scalar_number(value), closed), column_valid(column)))
+
+# A mask, true where the interval overlaps the interval from `low` to `high` that is `closed` on the
+# sides `closed` names (the same rule as `Interval.overlaps`: they share a point).
+pub fn column_interval_overlaps(column: Column, low: Scalar, high: Scalar, closed: Text) -> Result[Array[bool], StdError]:
+    let own = column_interval_closed(column)?
+    if not closed_ok(closed):
+        return Err(value_error("closed is right, left, both or neither, not `" + closed + "`"))
+    if not number_kind_ok(column, low) or not number_kind_ok(column, high):
+        return Err(frame_error("E_FRAME_KIND", "the other interval's ends do not match " + column_kind(column_children(column)[0]) + " intervals"))
+    let lows = column_float_view(column_children(column)[0])
+    let highs = column_float_view(column_children(column)[1])
+    let other_low = scalar_number(low)
+    let other_high = scalar_number(high)
+    # Both intervals closed at the touching end: sharing a point counts; otherwise they must cross.
+    var touch_right = array_lt_scalar(lows, other_high)
+    var touch_left = array_gt_scalar(highs, other_low)
+    if own == "left" or own == "both":
+        if closed == "right" or closed == "both":
+            set touch_right = array_le_scalar(lows, other_high)
+    if own == "right" or own == "both":
+        if closed == "left" or closed == "both":
+            set touch_left = array_ge_scalar(highs, other_low)
+    return Ok(array_and(array_and(touch_right, touch_left), column_valid(column)))

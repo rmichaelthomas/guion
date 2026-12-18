@@ -1,0 +1,116 @@
+# The `sparse` kind (pandas' `SparseDtype`): a column that stores only the rows that differ from a
+# fill value. `offsets` hold the positions of the stored rows, `children[0]` the stored values and
+# then, as its last row, the fill value; `ints[0]` is the length. Operations that are not
+# specialised densify first, as pandas does.
+
+import "column.gu"
+import "common.gu"
+import "convert.gu"
+import "frame.gu"
+import "scalar.gu"
+
+fn require_sparse(column: Column) -> Result[Bool, StdError]:
+    if column_kind(column) != "sparse":
+        return Err(kind_failure(column, "sparse"))
+    return Ok(true)
+
+fn fill_column(column: Column, fill: Scalar) -> Result[Column, StdError]:
+    if scalar_is_missing(fill):
+        return Ok(column_take_or_missing(column, array_i64([-1])))
+    let one = column_full(column_name(column), fill, 1)?
+    if column_kind(one) != column_kind(column):
+        return Err(frame_error("E_FRAME_KIND", "a " + fill.kind + " fill value does not fit a " + column_kind(column) + " column"))
+    return Ok(one)
+
+# `Series.astype(SparseDtype(kind, fill))`: the rows equal to `fill` are not stored (a missing `fill`
+# leaves out the missing rows).
+pub fn column_to_sparse(column: Column, fill: Scalar) -> Result[Column, StdError]:
+    if column_kind(column) == "sparse":
+        return Ok(column)
+    let fill_row = fill_column(column, fill)?
+    let rows = column_len(column)
+    var same = array_not(column_valid(column))
+    if not scalar_is_missing(fill):
+        set same = array_and(column_valid(column), array_ge_scalar(column_lookup(column, fill_row), 0))
+    else:
+        set same = array_not(column_valid(column))
+    let positions = array_filter(array_i64_range(0, rows, 1), array_not(same))
+    let stored = column_take(column, positions)
+    let both = column_concat(list_of_two(stored, fill_row))?
+    return column_from_sparse_parts(column_name(column), rows, positions, both)
+
+fn list_of_two(a: Column, b: Column) -> List[Column]:
+    return [a, column_rename(b, column_name(a))]
+
+pub fn column_to_dense(column: Column) -> Column:
+    if column_kind(column) != "sparse":
+        return column
+    return sparse_dense(column)
+
+# The share of rows that are stored (`Series.sparse.density`).
+pub fn column_sparse_density(column: Column) -> Result[Float64, StdError]:
+    let checked = require_sparse(column)?
+    if column_len(column) == 0:
+        return Ok(0.0)
+    return Ok(int_to_float(array_size(column_offsets(column))) / int_to_float(column_len(column)))
+
+pub fn column_sparse_fill_value(column: Column) -> Result[Scalar, StdError]:
+    let checked = require_sparse(column)?
+    let values = column_children(column)[0]
+    return Ok(column_get(values, column_len(values) - 1))
+
+# The positions of the stored rows.
+pub fn column_sparse_positions(column: Column) -> Result[Array[i64], StdError]:
+    let checked = require_sparse(column)?
+    return Ok(column_offsets(column))
+
+# The number of stored rows.
+pub fn column_sparse_stored(column: Column) -> Result[Int, StdError]:
+    let checked = require_sparse(column)?
+    return Ok(array_size(column_offsets(column)))
+
+# The nonzero entries of a frame of numeric columns as coordinates (`Series.sparse.to_coo`): the
+# row and column position and the value of every present entry that is not zero.
+pub record Coo:
+    rows: Array[i64]
+    cols: Array[i64]
+    values: Array[f64]
+    shape_rows: Int
+    shape_cols: Int
+
+pub fn frame_sparse_to_coo(frame: Frame) -> Result[Coo, StdError]:
+    var rows: List[Array[i64]] = [array_i64_zeros([0])]
+    var cols: List[Array[i64]] = [array_i64_zeros([0])]
+    var values: List[Array[f64]] = [array_f64_zeros([0])]
+    var at = 0
+    for column in frame_columns(frame):
+        var dense = column_to_dense(column)
+        if not column_is_numeric_value(dense):
+            return Err(kind_failure(column, "a numeric column"))
+        let floats = column_float_view(dense)
+        let keep = array_and(column_valid(dense), array_ne_scalar(floats, 0.0))
+        let positions = array_filter(array_i64_range(0, column_len(dense), 1), keep)
+        set rows = list_push(rows, positions)
+        set cols = list_push(cols, array_i64_full([array_size(positions)], at))
+        set values = list_push(values, array_take(floats, positions))
+        set at = at + 1
+    return Ok(Coo(array_concat(rows), array_concat(cols), array_concat(values), frame_rows(frame), len(frame_columns(frame))))
+
+# A frame of `f64` columns named `names` from coordinates (`from_coo`); entries not listed are 0.0.
+pub fn frame_from_coo(coo: Coo, names: List[Text]) -> Result[Frame, StdError]:
+    if len(names) != coo.shape_cols:
+        return Err(shape_failure("a frame of " + int_to_text(coo.shape_cols) + " columns needs that many names"))
+    var columns: List[Column] = []
+    var at = 0
+    while at < coo.shape_cols:
+        var dense = array_f64_zeros([coo.shape_rows])
+        let mine = array_eq_scalar(coo.cols, at)
+        let positions = array_filter(coo.rows, mine)
+        let found = array_filter(coo.values, mine)
+        var row = 0
+        while row < array_size(positions):
+            set dense = array_set(dense, array_get(positions, row), array_get(found, row))
+            set row = row + 1
+        set columns = list_push(columns, column_from_f64(names[at], dense, array_bool_zeros([0])))
+        set at = at + 1
+    return frame_new(columns)

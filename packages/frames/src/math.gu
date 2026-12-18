@@ -5,7 +5,9 @@
 # `/` always gives `f64`, and any `f64` operand makes the result `f64`. The result takes the
 # left column's name.
 
+import "arith.gu"
 import "column.gu"
+import "scalar.gu"
 
 fn is_numeric(column: Column) -> Bool:
     return column_kind(column) == "i64" or column_kind(column) == "f64"
@@ -41,10 +43,8 @@ fn zero_division(row: Int) -> StdError:
 
 # Applies `op` (one of `+`, `-`, `*`, `/`) to two columns of the same length.
 fn arithmetic(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
-    if not is_numeric(a):
-        return Err(numeric_error(a))
-    if not is_numeric(b):
-        return Err(numeric_error(b))
+    if not is_numeric(a) or not is_numeric(b):
+        return column_binary(a, op, b)
     if column_len(a) != column_len(b):
         return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(a) + "` has " + int_to_text(column_len(a)) + " rows, column `" + column_name(b) + "` has " + int_to_text(column_len(b))))
     let valid = joint_valid(a, b)
@@ -90,7 +90,7 @@ pub fn column_div(a: Column, b: Column) -> Result[Column, StdError]:
 # (the number converts), and `/` always gives `f64`.
 fn arithmetic_i64(column: Column, value: Int, op: Text) -> Result[Column, StdError]:
     if not is_numeric(column):
-        return Err(numeric_error(column))
+        return column_scalar_operation(column, op, scalar_i64(value))
     if op != "/" and column_kind(column) == "i64":
         let x = clean_ints(column)
         if op == "+":
@@ -102,7 +102,7 @@ fn arithmetic_i64(column: Column, value: Int, op: Text) -> Result[Column, StdErr
 
 fn arithmetic_f64(column: Column, value: Float64, op: Text) -> Result[Column, StdError]:
     if not is_numeric(column):
-        return Err(numeric_error(column))
+        return column_scalar_operation(column, op, scalar_f64(value))
     let x = clean_floats(column)
     if op == "+":
         return Ok(column_from_f64(column_name(column), array_add_scalar(x, value), column.valid))

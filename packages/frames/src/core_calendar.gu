@@ -1,0 +1,381 @@
+# Calendar arithmetic on single integers, for the kinds that count days, times of day, spans and
+# periods: `date` (days since 1970-01-01), `time` (microseconds since midnight), `duration`
+# (signed microseconds, or another unit) and `period` (an ordinal and a frequency). Nothing here
+# knows about columns, so `column.gu` can use it to show a cell.
+#
+# The proleptic Gregorian calendar throughout; `//` rounds down, so days before 1970 work.
+
+import "std:text"
+
+pub fn cal_zpad(value: Int, width: Int) -> Text:
+    var shown = int_to_text(value)
+    var sign = ""
+    if value < 0:
+        set sign = "-"
+        set shown = int_to_text(-value)
+    while len(shown) < width:
+        set shown = "0" + shown
+    return sign + shown
+
+# The day number (days since 1970-01-01) of a year, month (1 to 12) and day.
+pub fn cal_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let yoe = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let doy = (153 * shifted + 2) // 5 + day - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+# `[year, month, day]` of a day number.
+pub fn cal_civil_from_days(days: Int) -> List[Int]:
+    let z = days + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let day = doy - (153 * mp + 2) // 5 + 1
+    var month = mp + 3
+    if mp >= 10:
+        set month = mp - 9
+    var year = yoe + era * 400
+    if month <= 2:
+        set year = year + 1
+    return [year, month, day]
+
+pub fn cal_is_leap(year: Int) -> Bool:
+    return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+pub fn cal_days_in_month(year: Int, month: Int) -> Int:
+    if month == 2:
+        if cal_is_leap(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+# Monday is 0, Sunday 6 (1970-01-01 was a Thursday).
+pub fn cal_weekday(days: Int) -> Int:
+    return (days + 3) % 7
+
+pub fn cal_date_text(days: Int) -> Text:
+    let parts = cal_civil_from_days(days)
+    return cal_zpad(parts[0], 4) + "-" + cal_zpad(parts[1], 2) + "-" + cal_zpad(parts[2], 2)
+
+fn fraction_text(micros: Int) -> Text:
+    if micros == 0:
+        return ""
+    return "." + cal_zpad(micros, 6)
+
+# The time of day as pandas shows it: `10:20:30`, with `.500000` when it has a fraction.
+pub fn cal_time_text(micros: Int) -> Text:
+    let seconds = micros // 1000000
+    let hours = seconds // 3600
+    let minutes = (seconds - hours * 3600) // 60
+    let rest = seconds - hours * 3600 - minutes * 60
+    return cal_zpad(hours, 2) + ":" + cal_zpad(minutes, 2) + ":" + cal_zpad(rest, 2) + fraction_text(micros - seconds * 1000000)
+
+# How many of a unit make one microsecond, or the other way: the unit names are `s`, `ms`, `us`
+# and `ns`. `cal_unit_per_second` is how many of the unit make a second; an unknown name is 0.
+pub fn cal_unit_per_second(unit: Text) -> Int:
+    if unit == "s":
+        return 1
+    if unit == "ms":
+        return 1000
+    if unit == "us" or unit == "":
+        return 1000000
+    if unit == "ns":
+        return 1000000000
+    return 0
+
+# A span of `value` units as pandas shows a Timedelta: `1 days 02:03:04.000005`,
+# `-1 days +23:59:59`, `0 days 00:00:00.500000` (nine digits for a unit of nanoseconds).
+pub fn cal_duration_text(value: Int, unit: Text) -> Text:
+    var per_second = cal_unit_per_second(unit)
+    if per_second == 0:
+        set per_second = 1000000
+    let per_day = per_second * 86400
+    let days = value // per_day
+    let rest = value - days * per_day
+    let seconds = rest // per_second
+    let fraction = rest - seconds * per_second
+    let hours = seconds // 3600
+    let minutes = (seconds - hours * 3600) // 60
+    let whole = seconds - hours * 3600 - minutes * 60
+    var shown = int_to_text(days) + " days "
+    if days < 0:
+        set shown = shown + "+"
+    set shown = shown + cal_zpad(hours, 2) + ":" + cal_zpad(minutes, 2) + ":" + cal_zpad(whole, 2)
+    if fraction != 0:
+        if per_second == 1000000000:
+            set shown = shown + "." + cal_zpad(fraction, 9)
+        else:
+            set shown = shown + "." + cal_zpad(fraction * (1000000 // per_second), 6)
+    return shown
+
+# ---- Periods ------------------------------------------------------------------------------------
+
+pub record Freq:
+    base: Text
+    anchor: Int
+    count: Int
+
+# The month number of a three-letter month name, 0 when it is not one.
+pub fn cal_month_of_name(name: Text) -> Int:
+    let names = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    var at = 0
+    while at < 12:
+        if names[at] == name:
+            return at + 1
+        set at = at + 1
+    return 0
+
+pub fn cal_weekday_of_name(name: Text) -> Int:
+    let names = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    var at = 0
+    while at < 7:
+        if names[at] == name:
+            return at
+        set at = at + 1
+    return -1
+
+# Reads a period frequency: `Y`, `Y-JUN`, `Q`, `Q-JAN`, `M`, `W`, `W-MON`, `D`, `B`, `h`, `min`,
+# `s`, `ms`, `us`, with an optional leading count (`2D` is not a period frequency: a count is only
+# read for the Freq record's `count`, which is 1 here). An unknown frequency has an empty `base`.
+pub fn cal_freq_parse(text: Text) -> Freq:
+    var base = text
+    var suffix = ""
+    let dash = text_find(text, "-", 0)
+    if dash >= 0:
+        set base = text_slice(text, 0, dash)
+        set suffix = text_upper(text_slice(text, dash + 1, len(text)))
+    if base == "A" or base == "Y" or base == "YE" or base == "Q" or base == "QE":
+        var kind = "Y"
+        if base == "Q" or base == "QE":
+            set kind = "Q"
+        var anchor = 12
+        if suffix != "":
+            set anchor = cal_month_of_name(suffix)
+            if anchor == 0:
+                return Freq("", 0, 1)
+        return Freq(kind, anchor, 1)
+    if base == "W":
+        var anchor = 6
+        if suffix != "":
+            set anchor = cal_weekday_of_name(suffix)
+            if anchor < 0:
+                return Freq("", 0, 1)
+        return Freq("W", anchor, 1)
+    if suffix != "":
+        return Freq("", 0, 1)
+    if base == "M" or base == "ME" or base == "D" or base == "B" or base == "h" or base == "min" or base == "s" or base == "ms" or base == "us":
+        var kept = base
+        if base == "ME":
+            set kept = "M"
+        return Freq(kept, 0, 1)
+    return Freq("", 0, 1)
+
+pub fn cal_freq_text(freq: Freq) -> Text:
+    if freq.base == "Y" or freq.base == "Q":
+        let names = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        return freq.base + "-" + names[freq.anchor - 1]
+    if freq.base == "W":
+        let names = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+        return "W-" + names[freq.anchor]
+    return freq.base
+
+# Microseconds in one step of the frequency, for the clock frequencies; 0 for the others.
+pub fn cal_freq_micros(base: Text) -> Int:
+    if base == "h":
+        return 3600000000
+    if base == "min":
+        return 60000000
+    if base == "s":
+        return 1000000
+    if base == "ms":
+        return 1000
+    if base == "us":
+        return 1
+    return 0
+
+# The ordinal of the period of `freq` that holds the instant `micros` (pandas' `Period.ordinal`).
+pub fn cal_period_of(freq: Freq, micros: Int) -> Int:
+    let days = micros // 86400000000
+    let step = cal_freq_micros(freq.base)
+    if step > 0:
+        return micros // step
+    if freq.base == "D":
+        return days
+    if freq.base == "B":
+        let weekday = cal_weekday(days)
+        let weeks = (days - 4) // 7
+        if weekday >= 5:
+            return 5 * (weeks + 1) + 2
+        return 5 * weeks + 2 + weekday
+    if freq.base == "W":
+        let end = days + (freq.anchor - cal_weekday(days)) % 7
+        return (end + 4) // 7
+    let parts = cal_civil_from_days(days)
+    if freq.base == "M":
+        return (parts[0] - 1970) * 12 + parts[1] - 1
+    var fiscal = parts[0]
+    if freq.anchor != 12 and parts[1] > freq.anchor:
+        set fiscal = fiscal + 1
+    if freq.base == "Y":
+        return fiscal - 1970
+    let shifted = (parts[1] - freq.anchor - 1) % 12
+    return (fiscal - 1970) * 4 + shifted // 3
+
+# The first day (a day number) of a period whose frequency counts whole days or more.
+pub fn cal_period_first_day(freq: Freq, ordinal: Int) -> Int:
+    if freq.base == "D":
+        return ordinal
+    if freq.base == "B":
+        let weeks = (ordinal - 2) // 5
+        return 4 + 7 * weeks + (ordinal - 2) % 5
+    if freq.base == "W":
+        let base = 7 * ordinal - 4
+        let end = base + (freq.anchor - cal_weekday(base)) % 7
+        return end - 6
+    if freq.base == "M":
+        return cal_days_from_civil(1970 + ordinal // 12, ordinal % 12 + 1, 1)
+    # A fiscal year starts the month after its anchor; the anchor December starts in January.
+    var year = 1970 + ordinal // 4
+    var quarter = ordinal % 4
+    if freq.base == "Y":
+        set year = 1970 + ordinal
+        set quarter = 0
+    var start_month = freq.anchor % 12 + 1
+    var start_year = year - 1
+    if freq.anchor == 12:
+        set start_year = year
+    let months = start_month - 1 + 3 * quarter
+    return cal_days_from_civil(start_year + months // 12, months % 12 + 1, 1)
+
+# The first day after a period.
+pub fn cal_period_after_day(freq: Freq, ordinal: Int) -> Int:
+    if freq.base == "D":
+        return ordinal + 1
+    if freq.base == "B":
+        return cal_period_first_day(freq, ordinal) + 1
+    if freq.base == "W":
+        return cal_period_first_day(freq, ordinal) + 7
+    var months = 1
+    if freq.base == "Q":
+        set months = 3
+    if freq.base == "Y":
+        set months = 12
+    let first = cal_civil_from_days(cal_period_first_day(freq, ordinal))
+    let total = first[1] - 1 + months
+    return cal_days_from_civil(first[0] + total // 12, total % 12 + 1, 1)
+
+# The first instant of a period, in microseconds.
+pub fn cal_period_start_micros(freq: Freq, ordinal: Int) -> Int:
+    let step = cal_freq_micros(freq.base)
+    if step > 0:
+        return ordinal * step
+    return cal_period_first_day(freq, ordinal) * 86400000000
+
+# The last microsecond of a period.
+pub fn cal_period_end_micros(freq: Freq, ordinal: Int) -> Int:
+    let step = cal_freq_micros(freq.base)
+    if step > 0:
+        return ordinal * step + step - 1
+    if freq.base == "B":
+        return (cal_period_first_day(freq, ordinal) + 1) * 86400000000 - 1
+    return cal_period_after_day(freq, ordinal) * 86400000000 - 1
+
+# A period as pandas shows it: `2024`, `2024Q1`, `2024-03`, `2024-02-26/2024-03-03`,
+# `2024-03-01`, `2024-03-01 10:20`, `2024-03-01 10:20:30`, `2024-03-01 10:20:30.123`.
+pub fn cal_period_text(freq: Freq, ordinal: Int) -> Text:
+    if freq.base == "D" or freq.base == "B":
+        return cal_date_text(ordinal_day(freq, ordinal))
+    if freq.base == "W":
+        let first = cal_period_first_day(freq, ordinal)
+        return cal_date_text(first) + "/" + cal_date_text(first + 6)
+    if freq.base == "M":
+        return cal_zpad(1970 + ordinal // 12, 4) + "-" + cal_zpad(ordinal % 12 + 1, 2)
+    if freq.base == "Y":
+        let first = cal_civil_from_days(cal_period_first_day(freq, ordinal))
+        var year = first[0]
+        if freq.anchor != 12:
+            set year = year + 1
+        return cal_zpad(year, 4)
+    if freq.base == "Q":
+        let fiscal = 1970 + ordinal // 4
+        return cal_zpad(fiscal, 4) + "Q" + int_to_text(ordinal % 4 + 1)
+    let micros = ordinal * cal_freq_micros(freq.base)
+    let days = micros // 86400000000
+    let of_day = micros - days * 86400000000
+    let clock = cal_time_text(of_day)
+    if freq.base == "h":
+        return cal_date_text(days) + " " + text_slice(clock, 0, 2) + ":00"
+    if freq.base == "min":
+        return cal_date_text(days) + " " + text_slice(clock, 0, 5)
+    if freq.base == "s":
+        return cal_date_text(days) + " " + text_slice(clock, 0, 8)
+    if freq.base == "ms":
+        return cal_date_text(days) + " " + text_slice(clock, 0, 8) + "." + cal_zpad((of_day % 1000000) // 1000, 3)
+    return cal_date_text(days) + " " + text_slice(clock, 0, 8) + "." + cal_zpad(of_day % 1000000, 6)
+
+fn ordinal_day(freq: Freq, ordinal: Int) -> Int:
+    return cal_period_first_day(freq, ordinal)
+
+# ---- Decimal bytes ------------------------------------------------------------------------------
+
+# The unscaled value of a decimal as `width` little-endian two's-complement bytes (16 for
+# decimal128, 32 for decimal256), as Arrow lays it out.
+pub fn dec_pack(value: Int, width: Int) -> Bytes:
+    var modulus = 1
+    var step = 0
+    while step < width:
+        set modulus = modulus * 256
+        set step = step + 1
+    var rest = value % modulus
+    var digits: List[Int] = []
+    set step = 0
+    while step < width:
+        set digits = list_push(digits, rest % 256)
+        set rest = rest // 256
+        set step = step + 1
+    return bytes_from_ints(digits)
+
+# The unscaled value stored in the `width` bytes of `data` from `start`.
+pub fn dec_unpack(data: Bytes, start: Int, width: Int) -> Int:
+    var total = 0
+    var at = start + width - 1
+    while at >= start:
+        set total = total * 256 + data[at]
+        set at = at - 1
+    if data[start + width - 1] >= 128:
+        var modulus = 1
+        var step = 0
+        while step < width:
+            set modulus = modulus * 256
+            set step = step + 1
+        return total - modulus
+    return total
+
+# An unscaled value shown with `scale` digits after the point (`150` with scale 2 is `1.50`).
+pub fn dec_text(unscaled: Int, scale: Int) -> Text:
+    var digits = int_to_text(unscaled)
+    var sign = ""
+    if unscaled < 0:
+        set sign = "-"
+        set digits = int_to_text(-unscaled)
+    if scale <= 0:
+        var zeros = ""
+        var count = 0
+        while count < -scale:
+            set zeros = zeros + "0"
+            set count = count + 1
+        return sign + digits + zeros
+    while len(digits) <= scale:
+        set digits = "0" + digits
+    return sign + text_slice(digits, 0, len(digits) - scale) + "." + text_slice(digits, len(digits) - scale, len(digits))

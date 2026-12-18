@@ -17,6 +17,7 @@ import "std:time"
 import "std:encoding"
 import "std:json"
 import "std:text"
+import "core_calendar.gu"
 
 pub record Column:
     name: Text
@@ -298,7 +299,7 @@ pub fn column_kind(column: Column) -> Text:
     return column.kind
 
 pub fn column_len(column: Column) -> Int:
-    if column.kind == "i64" or column.kind == "timestamp":
+    if kind_stores_ints(column.kind):
         return array_size(column.ints)
     if column.kind == "f64":
         return array_size(column.floats)
@@ -306,8 +307,15 @@ pub fn column_len(column: Column) -> Int:
         return array_size(column.flags)
     if column.kind == "bytes" or column.kind == "list" or column.kind == "map":
         return array_size(column.offsets) - 1
-    if column.kind == "struct":
+    if column.kind == "struct" or column.kind == "interval":
         return column_len(column.children[0])
+    if column.kind == "sparse":
+        return array_get(column.ints, 0)
+    if column.kind == "decimal":
+        return len(column.data) // decimal_width(column)
+    let width = kind_narrow_width(column.kind)
+    if width > 0:
+        return len(column.data) // width
     return array_size(column.codes)
 
 # The full missing-value mask: true where a value is present.
@@ -357,6 +365,14 @@ pub fn column_with_meta_map(column: Column, meta: Map[Text, Text]) -> Column:
     for key in meta:
         set entries = list_push(entries, clean(key) + "\u{1}" + clean(unwrap(map_get(meta, key))))
     return Column(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children, text_join_native(entries, "\u{2}"))
+
+# The column without the parameter `key` (nothing changes when it has none).
+pub fn column_without_meta(column: Column, key: Text) -> Column:
+    var kept: Map[Text, Text] = {}
+    for name in column_meta(column):
+        if name != key:
+            set kept = map_set(kept, name, unwrap(map_get(column_meta(column), name)))
+    return column_with_meta_map(column, kept)
 
 pub fn column_ints(column: Column) -> Array[i64]:
     return column.ints
@@ -521,26 +537,84 @@ fn timestamp_text(micros: Int, style: Int, joiner: Text) -> Text:
         return clock + "." + text_slice(fraction, 0, 3)
     return clock + "." + fraction
 
+# The unit a timestamp or duration column counts in (`s`, `ms`, `us`, `ns`): `us` when it names none.
+pub fn column_unit(column: Column) -> Text:
+    if column.meta == "":
+        return "us"
+    match map_get(column_meta(column), "unit"):
+        Some(unit):
+            return unit
+        None:
+            return "us"
+
+# The values of a timestamp column in microseconds (rounded down), whatever its unit.
+pub fn ts_micros_array(column: Column) -> Array[i64]:
+    if column.meta == "":
+        return column.ints
+    let unit = column_unit(column)
+    if unit == "s":
+        return array_mul_scalar(column.ints, 1000000)
+    if unit == "ms":
+        return array_mul_scalar(column.ints, 1000)
+    if unit == "ns":
+        return array_div_scalar(column.ints, 1000)
+    return column.ints
+
+# The nanoseconds past the microsecond of a timestamp column (zero unless its unit is `ns`).
+pub fn ts_nanos_array(column: Column) -> Array[i64]:
+    if column.meta != "" and column_unit(column) == "ns":
+        return array_sub(column.ints, array_mul_scalar(array_div_scalar(column.ints, 1000), 1000))
+    return array_i64_zeros([array_size(column.ints)])
+
+fn ts_micros_at(column: Column, row: Int) -> Int:
+    let value = array_get(column.ints, row)
+    if column.meta == "":
+        return value
+    let unit = column_unit(column)
+    if unit == "s":
+        return value * 1000000
+    if unit == "ms":
+        return value * 1000
+    if unit == "ns":
+        return value // 1000
+    return value
+
+fn ts_nanos_at(column: Column, row: Int) -> Int:
+    if column.meta != "" and column_unit(column) == "ns":
+        let value = array_get(column.ints, row)
+        return value - (value // 1000) * 1000
+    return 0
+
 # The present timestamps of a column, as microseconds.
 fn present_timestamps(column: Column) -> Array[i64]:
+    let micros = ts_micros_array(column)
     if array_size(column.valid) == 0:
-        return column.ints
-    return array_filter(column.ints, column.valid)
+        return micros
+    return array_filter(micros, column.valid)
 
 # The text of every row of a `timestamp` column, in the style pandas shows the whole column:
 # `2024-03-01` when every value is midnight, otherwise `2024-03-01 10:20:30` with `.123` or
-# `.123456` when any value has a fraction. `joiner` separates the date and the time (a space
-# for display and CSV, `T` for JSON); with `joiner` `T` a date-only column still shows the
-# time. A missing row is `NA`.
+# `.123456` (`.123456789` for a column in nanoseconds with a nonzero one) when any value has a
+# fraction. `joiner` separates the date and the time (a space for display and CSV, `T` for JSON);
+# with `joiner` `T` a date-only column still shows the time. A missing row is `NA`.
 pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
     var style = timestamp_style(present_timestamps(column))
     if joiner != " " and style < 2:
         set style = 2
+    let micros = ts_micros_array(column)
+    let nanos = ts_nanos_array(column)
+    var wide = false
+    if array_size(nanos) > 0 and array_any(array_ne_scalar(nanos, 0)):
+        set wide = true
+        set style = 3
     var texts: List[Text] = []
     var row = 0
     while row < column_len(column):
         if present(column, row):
-            set texts = list_push(texts, timestamp_text(array_get(column.ints, row), style, joiner))
+            var shown = timestamp_text(array_get(micros, row), style, joiner)
+            if wide:
+                set shown = shown + cal_zpad(array_get(nanos, row), 3)
+            set texts = list_push(texts, shown)
         else:
             set texts = list_push(texts, "NA")
         set row = row + 1
@@ -550,10 +624,16 @@ fn scalar_cell_text(column: Column, row: Int) -> Text:
     if not present(column, row):
         return "NA"
     if column.kind == "timestamp":
+        let micros = ts_micros_at(column, row)
         var style = 1
-        if array_get(column.ints, row) % 1000000 != 0:
+        if micros % 1000000 != 0:
             set style = 3
-        return timestamp_text(array_get(column.ints, row), style, " ")
+        var shown = timestamp_text(micros, style, " ")
+        if ts_nanos_at(column, row) != 0:
+            if style == 1:
+                set shown = shown + ".000000"
+            set shown = shown + cal_zpad(ts_nanos_at(column, row), 3)
+        return shown
     if column.kind == "i64":
         return int_to_text(array_get(column.ints, row))
     if column.kind == "f64":
@@ -562,6 +642,8 @@ fn scalar_cell_text(column: Column, row: Int) -> Text:
         if array_get(column.flags, row):
             return "true"
         return "false"
+    if kind_stores_ints(column.kind) or kind_narrow_width(column.kind) > 0 or column.kind == "decimal":
+        return counted_cell_text(column, row)
     return column.dictionary[array_get(column.codes, row)]
 
 fn joined(parts: List[Text]) -> Text:
@@ -591,6 +673,20 @@ fn value_text(column: Column, row: Int, inner: Bool) -> Text:
         for child in column.children:
             set parts = list_push(parts, child.name + ": " + value_text(child, row, true))
         return "{" + joined(parts) + "}"
+    if column.kind == "interval":
+        var open = "("
+        var close = "]"
+        let closed = unwrap(map_get(with_closed(column_meta(column)), "closed"))
+        if closed == "left":
+            set open = "["
+            set close = ")"
+        if closed == "both":
+            set open = "["
+        if closed == "neither":
+            set close = ")"
+        return open + value_text(column.children[0], row, false) + ", " + value_text(column.children[1], row, false) + close
+    if column.kind == "sparse":
+        return value_text(column.children[0], array_get(sparse_index(column), row), inner)
     if inner and column.kind == "text":
         return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
     return scalar_cell_text(column, row)
@@ -624,9 +720,29 @@ pub fn column_json_cell(column: Column, row: Int) -> Text:
         return column.dictionary[array_get(column.codes, row)]
     if column.kind == "timestamp":
         var style = 2
-        if array_get(column.ints, row) % 1000 != 0:
+        let micros = ts_micros_at(column, row)
+        if micros % 1000 != 0:
             set style = 3
-        return json_stringify(json_text(timestamp_text(array_get(column.ints, row), style, "T")))
+        var shown = timestamp_text(micros, style, "T")
+        if ts_nanos_at(column, row) != 0:
+            if style == 2:
+                set shown = shown + "000"
+            set shown = shown + cal_zpad(ts_nanos_at(column, row), 3)
+        return json_stringify(json_text(shown))
+    if kind_stores_ints(column.kind) or column.kind == "interval":
+        return json_stringify(json_text(value_text(column, row, false)))
+    if kind_narrow_width(column.kind) > 0 and column.kind != "f32":
+        return counted_cell_text(column, row)
+    if column.kind == "f32":
+        return counted_cell_text(column, row)
+    if column.kind == "decimal":
+        return counted_cell_text(column, row)
+    if column.kind == "sparse":
+        return column_json_cell(sparse_dense(column), row)
+    if column.kind == "category":
+        if len(column.children) > 0:
+            return column_json_cell(column.children[0], array_get(column.codes, row))
+        return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
     if column.kind == "bytes":
         return json_stringify(json_text(value_text(column, row, false)))
     var parts: List[Text] = []
@@ -650,13 +766,310 @@ pub fn column_json_cell(column: Column, row: Int) -> Text:
         set parts = list_push(parts, json_stringify(json_text(child.name)) + ":" + column_json_cell(child, row))
     return "{" + text_join_native(parts, ",") + "}"
 
+
+fn with_closed(meta: Map[Text, Text]) -> Map[Text, Text]:
+    if map_has(meta, "closed"):
+        return meta
+    return map_set(meta, "closed", "right")
+
+# ---- Storage of the kinds that count things -------------------------------------------------------
+
+# The kinds that keep one 64-bit integer a row in `ints`: `i64`, `timestamp`, `date` (days since
+# 1970-01-01), `time` (microseconds since midnight), `duration` (a signed count of the column's
+# unit, microseconds by default) and `period` (an ordinal; the frequency is in the meta).
+pub fn kind_stores_ints(kind: Text) -> Bool:
+    return kind == "i64" or kind == "timestamp" or kind == "date" or kind == "time" or kind == "duration" or kind == "period"
+
+# A column of an integer-stored kind (see `kind_stores_ints`) from its values; no meta.
+pub fn column_from_ints_kind(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Column:
+    return ints_column(name, kind, values, valid)
+
+# A column of a data-stored kind (`decimal` or a narrow kind) from its bytes and mask; no meta.
+# A raw constructor: the caller keeps the bytes the right size for the kind.
+pub fn column_assemble(name: Text, kind: Text, valid: Array[bool], offsets: Array[i64], data: Bytes, children: List[Column], meta: Text) -> Column:
+    return Column(name, kind, no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, children, meta)
+
+# The column with `children` as its children (the categories of a `category` column of another kind).
+pub fn column_with_children(column: Column, children: List[Column]) -> Column:
+    return Column(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, children, column.meta)
+
+pub fn column_stores_ints(column: Column) -> Bool:
+    return kind_stores_ints(column.kind)
+
+# Bytes of one value of a narrow kind (`i8 u8 i16 u16 i32 u32 f32 u64`); 0 for any other kind.
+pub fn kind_narrow_width(kind: Text) -> Int:
+    if kind == "i8" or kind == "u8":
+        return 1
+    if kind == "i16" or kind == "u16":
+        return 2
+    if kind == "i32" or kind == "u32" or kind == "f32":
+        return 4
+    if kind == "u64":
+        return 8
+    return 0
+
+pub fn decimal_width(column: Column) -> Int:
+    if text_find(column.meta, "width\u{1}32", 0) >= 0:
+        return 32
+    return 16
+
+fn data_width(column: Column) -> Int:
+    if column.kind == "decimal":
+        return decimal_width(column)
+    return kind_narrow_width(column.kind)
+
+fn int_kinds_data(kind: Text, ints: Array[i64]) -> Bytes:
+    if kind == "i8":
+        return array_to_bytes(array_to_i8(ints))
+    if kind == "u8":
+        return array_to_bytes(array_to_u8(ints))
+    if kind == "i16":
+        return array_to_bytes(array_to_i16(ints))
+    if kind == "u16":
+        return array_to_bytes(array_to_u16(ints))
+    if kind == "i32":
+        return array_to_bytes(array_to_i32(ints))
+    if kind == "u32":
+        return array_to_bytes(array_to_u32(ints))
+    return array_to_bytes(ints)
+
+# The values of a narrow integer column (`i8 u8 i16 u16 i32 u32 u64`) as `i64` (a `u64` value
+# above the `i64` range shows as its two's-complement bit pattern, a negative number).
+pub fn narrow_ints(column: Column) -> Array[i64]:
+    let kind = column.kind
+    if kind == "i8":
+        return array_to_i64(array_i8_from_bytes(column.data))
+    if kind == "u8":
+        return array_to_i64(array_u8_from_bytes(column.data))
+    if kind == "i16":
+        return array_to_i64(array_i16_from_bytes(column.data))
+    if kind == "u16":
+        return array_to_i64(array_u16_from_bytes(column.data))
+    if kind == "i32":
+        return array_to_i64(array_i32_from_bytes(column.data))
+    if kind == "u32":
+        return array_to_i64(array_u32_from_bytes(column.data))
+    return array_i64_from_bytes(column.data)
+
+# The values of an `f32` column as `f64`.
+pub fn narrow_floats(column: Column) -> Array[f64]:
+    return array_to_f64(array_f32_from_bytes(column.data))
+
+fn narrow_build(name: Text, kind: Text, data: Bytes, valid: Array[bool], meta: Text) -> Column:
+    return Column(name, kind, no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), data, no_children(), meta)
+
+# A column of a narrow integer kind from `i64` values (a present value outside the kind's range is
+# `E_FRAME_VALUE`).
+pub fn column_from_narrow(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    if kind_narrow_width(kind) == 0 or kind == "f32":
+        return Err(frame_error("E_FRAME_KIND", "`" + kind + "` is not a narrow integer kind"))
+    var low = 0
+    var high = 0
+    if kind == "i8":
+        set low = -128
+        set high = 127
+    if kind == "u8":
+        set high = 255
+    if kind == "i16":
+        set low = -32768
+        set high = 32767
+    if kind == "u16":
+        set high = 65535
+    if kind == "i32":
+        set low = -2147483648
+        set high = 2147483647
+    if kind == "u32":
+        set high = 4294967295
+    var safe = values
+    if array_size(valid) != 0:
+        set safe = array_where(valid, values, array_i64_zeros([array_size(values)]))
+    if kind != "u64":
+        if array_size(safe) > 0 and (array_min(safe) < low or array_max(safe) > high):
+            var row = 0
+            while row < array_size(safe):
+                let value = array_get(safe, row)
+                if value < low or value > high:
+                    return Err(frame_error("E_FRAME_VALUE", "column `" + name + "` row " + int_to_text(row) + ": " + int_to_text(value) + " does not fit " + kind))
+                set row = row + 1
+    else:
+        if array_size(safe) > 0 and array_min(safe) < 0:
+            return Err(frame_error("E_FRAME_VALUE", "column `" + name + "` has a negative value, u64 holds none"))
+    return Ok(narrow_build(name, kind, int_kinds_data(kind, safe), valid, no_meta()))
+
+# A `u64` column from the bit patterns of its values (`values` as `i64` read as unsigned).
+pub fn column_from_u64_bits(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
+    return narrow_build(name, "u64", array_to_bytes(values), valid, no_meta())
+
+# An `f32` column from values (rounded to the nearest 32-bit float).
+pub fn column_from_f32(name: Text, values: Array[f64], valid: Array[bool]) -> Column:
+    var safe = values
+    if array_size(valid) != 0:
+        set safe = array_where(valid, values, array_f64_zeros([array_size(values)]))
+    return narrow_build(name, "f32", array_to_bytes(array_to_f32(safe)), valid, no_meta())
+
+fn narrow_data_take(kind: Text, data: Bytes, rows: Array[i64]) -> Bytes:
+    if kind == "i8":
+        return array_to_bytes(array_take(array_i8_from_bytes(data), rows))
+    if kind == "u8":
+        return array_to_bytes(array_take(array_u8_from_bytes(data), rows))
+    if kind == "i16":
+        return array_to_bytes(array_take(array_i16_from_bytes(data), rows))
+    if kind == "u16":
+        return array_to_bytes(array_take(array_u16_from_bytes(data), rows))
+    if kind == "i32":
+        return array_to_bytes(array_take(array_i32_from_bytes(data), rows))
+    if kind == "u32":
+        return array_to_bytes(array_take(array_u32_from_bytes(data), rows))
+    if kind == "f32":
+        return array_to_bytes(array_take(array_f32_from_bytes(data), rows))
+    return array_to_bytes(array_take(array_i64_from_bytes(data), rows))
+
+fn narrow_take(column: Column, rows: Array[i64]) -> Column:
+    return narrow_build(column.name, column.kind, narrow_data_take(column.kind, column.data, rows), take_mask(column.valid, rows), column.meta)
+
+fn decimal_take(column: Column, rows: Array[i64]) -> Column:
+    let width = decimal_width(column)
+    var pieces: List[Bytes] = []
+    var at = 0
+    while at < array_size(rows):
+        let row = array_get(rows, at)
+        set pieces = list_push(pieces, bytes_slice(column.data, row * width, row * width + width))
+        set at = at + 1
+    return Column(column.name, "decimal", no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), take_mask(column.valid, rows), no_ints(), bytes_join(pieces), no_children(), column.meta)
+
+fn all_missing_like(column: Column, count: Int) -> Column:
+    if column.kind == "decimal":
+        return Column(column.name, "decimal", no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), array_bool_zeros([count]), no_ints(), zero_bytes(count * decimal_width(column)), no_children(), column.meta)
+    if column.kind == "sparse":
+        return sparse_make(column.name, count, array_i64_zeros([0]), column.children[0], column.meta)
+    return narrow_build(column.name, column.kind, zero_bytes(count * kind_narrow_width(column.kind)), array_bool_zeros([count]), column.meta)
+
+fn zero_bytes(count: Int) -> Bytes:
+    return array_to_bytes(array_u8_zeros([count]))
+
+# The unscaled integer of the decimal at `row`.
+pub fn decimal_unscaled(column: Column, row: Int) -> Int:
+    let width = decimal_width(column)
+    return dec_unpack(column.data, row * width, width)
+
+fn meta_int(column: Column, key: Text, fallback: Int) -> Int:
+    match map_get(column_meta(column), key):
+        Some(text):
+            match text_parse_integer(text):
+                Ok(value):
+                    return value
+                Err(problem):
+                    return fallback
+        None:
+            return fallback
+
+pub fn decimal_scale(column: Column) -> Int:
+    return meta_int(column, "scale", 0)
+
+fn counted_cell_text(column: Column, row: Int) -> Text:
+    let kind = column.kind
+    if kind == "date":
+        return cal_date_text(array_get(column.ints, row))
+    if kind == "time":
+        return cal_time_text(array_get(column.ints, row))
+    if kind == "duration":
+        return cal_duration_text(array_get(column.ints, row), column_unit(column))
+    if kind == "period":
+        return cal_period_text(period_freq(column), array_get(column.ints, row))
+    if kind == "decimal":
+        return dec_text(decimal_unscaled(column, row), decimal_scale(column))
+    if kind == "f32":
+        return f32_text(array_get(array_f32_from_bytes(column.data), row))
+    if kind == "u64":
+        let bits = array_get(array_i64_from_bytes(column.data), row)
+        if bits < 0:
+            return int_to_text(bits + 18446744073709551616)
+        return int_to_text(bits)
+    return int_to_text(array_get(narrow_ints(column), row))
+
+# The frequency of a `period` column.
+pub fn period_freq(column: Column) -> Freq:
+    match map_get(column_meta(column), "freq"):
+        Some(text):
+            return cal_freq_parse(text)
+        None:
+            return cal_freq_parse("D")
+
+# The shortest decimal text that reads back as the same 32-bit float, as numpy shows a float32.
+pub fn f32_text(value: Float64) -> Text:
+    var digits = 0
+    while digits < 17:
+        var scale = 1.0
+        var count = 0
+        while count < digits:
+            set scale = scale * 10.0
+            set count = count + 1
+        var scaled = value * scale
+        if scaled >= 0.0:
+            set scaled = int_to_float(float_to_int(scaled + 0.5))
+        else:
+            set scaled = int_to_float(float_to_int(scaled - 0.5))
+        let candidate = scaled / scale
+        if array_get(array_to_f32(array_f64([candidate])), 0) == value:
+            return float_cell(candidate)
+        set digits = digits + 1
+    return float_cell(value)
+
+# ---- Sparse -------------------------------------------------------------------------------------
+
+# A `sparse` column: `rows` rows of which only those at `positions` (ascending, distinct) are
+# stored; `values` holds the stored values and then, as its last row, the value of every other row.
+fn sparse_make(name: Text, rows: Int, positions: Array[i64], values: Column, meta: Text) -> Column:
+    let index = sparse_index_of(rows, positions, column_len(values) - 1)
+    let valid = array_take(column_valid(values), index)
+    return Column(name, "sparse", array_i64([rows]), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), positions, no_data(), [values], meta)
+
+# For each row, the position in `children[0]` of its value (the last row for a row not stored).
+fn sparse_index_of(rows: Int, positions: Array[i64], fill_at: Int) -> Array[i64]:
+    let stored = array_size(positions)
+    if stored == 0:
+        return array_i64_full([rows], fill_at)
+    let hits = array_gt_scalar(array_count_by(positions, rows), 0)
+    let others = array_filter(array_i64_range(0, rows, 1), array_not(hits))
+    let source = array_concat([array_i64_range(0, stored, 1), array_i64_full([array_size(others)], fill_at)])
+    return array_take(source, array_argsort(array_concat([positions, others])))
+
+pub fn sparse_index(column: Column) -> Array[i64]:
+    return sparse_index_of(column_len(column), column.offsets, column_len(column.children[0]) - 1)
+
+# The same values with every row kept (a `sparse` column made dense, as `Series.sparse.to_dense`).
+pub fn sparse_dense(column: Column) -> Column:
+    return column_rename(column_take(column.children[0], sparse_index(column)), column.name)
+
+fn sparse_take(column: Column, rows: Array[i64]) -> Column:
+    let values = column.children[0]
+    let fill_at = column_len(values) - 1
+    let picked = array_take(sparse_index(column), rows)
+    let hit = array_ne_scalar(picked, fill_at)
+    let positions = array_filter(array_i64_range(0, array_size(rows), 1), hit)
+    let chosen = array_concat([array_filter(picked, hit), array_i64([fill_at])])
+    return sparse_make(column.name, array_size(rows), positions, column_take(values, chosen), column.meta)
+
+# A `sparse` column from its parts: `rows` rows, the `positions` of the stored rows (ascending,
+# distinct, inside the rows; else `E_FRAME_SHAPE`) and `values`, the stored values one after
+# another and then, as its last row, the value of every other row.
+pub fn column_from_sparse_parts(name: Text, rows: Int, positions: Array[i64], values: Column) -> Result[Column, StdError]:
+    if column_len(values) != array_size(positions) + 1:
+        return Err(shape_error(name, "has " + int_to_text(array_size(positions)) + " positions and " + int_to_text(column_len(values)) + " values (the last is the fill)"))
+    if array_size(positions) > 0:
+        if array_min(positions) < 0 or array_max(positions) >= rows:
+            return Err(shape_error(name, "has a position outside its " + int_to_text(rows) + " rows"))
+        if array_size(positions) > 1 and not array_all(array_gt(array_slice(positions, 1, array_size(positions)), array_slice(positions, 0, array_size(positions) - 1))):
+            return Err(shape_error(name, "has positions that do not ascend"))
+    return Ok(sparse_make(name, rows, positions, values, no_meta()))
+
 fn take_mask(valid: Array[bool], rows: Array[i64]) -> Array[bool]:
     if array_size(valid) == 0:
         return valid
     return array_take(valid, rows)
 
 fn nested_kind(kind: Text) -> Bool:
-    return kind == "bytes" or kind == "list" or kind == "map" or kind == "struct"
+    return kind == "bytes" or kind == "list" or kind == "map" or kind == "struct" or kind == "interval"
 
 # True for the kinds that hold other columns: `list`, `struct` and `map`.
 pub fn column_is_nested(column: Column) -> Bool:
@@ -690,10 +1103,10 @@ fn nested_column(name: Text, kind: Text, valid: Array[bool], offsets: Array[i64]
 fn take_nested(column: Column, rows: Array[i64]) -> Column:
     let valid = take_mask(column.valid, rows)
     var kids = no_children()
-    if column.kind == "struct":
+    if column.kind == "struct" or column.kind == "interval":
         for child in column.children:
             set kids = list_push(kids, column_take(child, rows))
-        return nested_column(column.name, "struct", valid, no_ints(), no_data(), kids)
+        return nested_column(column.name, column.kind, valid, no_ints(), no_data(), kids)
     let offsets = range_offsets(column.offsets, rows)
     if column.kind == "bytes":
         var pieces: List[Bytes] = []
@@ -713,7 +1126,10 @@ fn take_nested(column: Column, rows: Array[i64]) -> Column:
 fn restore(result: Column, source: Column) -> Column:
     if source.meta == "" and result.kind == source.kind:
         return result
-    return Column(result.name, source.kind, result.ints, result.floats, result.flags, result.codes, result.dictionary, result.valid, result.offsets, result.data, result.children, source.meta)
+    var children = result.children
+    if source.kind == "category":
+        set children = source.children
+    return Column(result.name, source.kind, result.ints, result.floats, result.flags, result.codes, result.dictionary, result.valid, result.offsets, result.data, children, source.meta)
 
 # Rows by index; every index must be in range. The kind and the meta are kept.
 pub fn column_take(column: Column, rows: Array[i64]) -> Column:
@@ -722,7 +1138,13 @@ pub fn column_take(column: Column, rows: Array[i64]) -> Column:
 fn take_rows(column: Column, rows: Array[i64]) -> Column:
     if nested_kind(column.kind):
         return take_nested(column, rows)
-    if column.kind == "i64" or column.kind == "timestamp":
+    if column.kind == "sparse":
+        return sparse_take(column, rows)
+    if column.kind == "decimal":
+        return decimal_take(column, rows)
+    if kind_narrow_width(column.kind) > 0:
+        return narrow_take(column, rows)
+    if kind_stores_ints(column.kind):
         return ints_column(column.name, column.kind, array_take(column.ints, rows), take_mask(column.valid, rows))
     if column.kind == "f64":
         return column_from_f64(column.name, array_take(column.floats, rows), take_mask(column.valid, rows))
@@ -735,10 +1157,10 @@ fn take_or_missing_nested(column: Column, rows: Array[i64], found: Array[bool]) 
     if column_len(column) == 0:
         let valid = array_bool_zeros([count])
         var kids = no_children()
-        if column.kind == "struct":
+        if column.kind == "struct" or column.kind == "interval":
             for child in column.children:
                 set kids = list_push(kids, column_take_or_missing(child, rows))
-            return nested_column(column.name, "struct", valid, no_ints(), no_data(), kids)
+            return nested_column(column.name, column.kind, valid, no_ints(), no_data(), kids)
         for child in column.children:
             set kids = list_push(kids, column_take(child, array_i64_zeros([0])))
         return nested_column(column.name, column.kind, valid, array_i64_zeros([count + 1]), no_data(), kids)
@@ -757,10 +1179,18 @@ fn take_or_missing_rows(column: Column, rows: Array[i64]) -> Column:
         return column_take(column, rows)
     if nested_kind(column.kind):
         return take_or_missing_nested(column, rows, found)
+    if column.kind == "sparse" or column.kind == "decimal" or kind_narrow_width(column.kind) > 0:
+        # Rows by index with -1 for missing, through the dense take of a safe index.
+        let count = array_size(rows)
+        if column_len(column) == 0:
+            return all_missing_like(column, count)
+        let safe = array_clip(rows, 0, column_len(column) - 1)
+        let taken = column_take(column, safe)
+        return column_with_valid(taken, array_and(found, column_valid(taken)))
     let count = array_size(rows)
     if column_len(column) == 0:
         let valid = array_bool_zeros([count])
-        if column.kind == "i64" or column.kind == "timestamp":
+        if kind_stores_ints(column.kind):
             return ints_column(column.name, column.kind, array_i64_zeros([count]), valid)
         if column.kind == "f64":
             return column_from_f64(column.name, array_f64_zeros([count]), valid)
@@ -770,7 +1200,7 @@ fn take_or_missing_rows(column: Column, rows: Array[i64]) -> Column:
     let safe = array_clip(rows, 0, column_len(column) - 1)
     let taken = column_take(column, safe)
     let valid = array_and(found, column_valid(taken))
-    if taken.kind == "i64" or taken.kind == "timestamp":
+    if kind_stores_ints(taken.kind):
         return ints_column(column.name, taken.kind, array_where(found, taken.ints, array_i64_zeros([count])), valid)
     if taken.kind == "f64":
         return column_from_f64(column.name, array_where(found, taken.floats, array_f64_zeros([count])), valid)
@@ -788,9 +1218,9 @@ pub fn column_filter(column: Column, mask: Array[bool]) -> Column:
     return restore(filter_rows(column, mask), column)
 
 fn filter_rows(column: Column, mask: Array[bool]) -> Column:
-    if nested_kind(column.kind):
-        return take_nested(column, array_filter(array_i64_range(0, column_len(column), 1), mask))
-    if column.kind == "i64" or column.kind == "timestamp":
+    if nested_kind(column.kind) or column.kind == "sparse" or column.kind == "decimal" or kind_narrow_width(column.kind) > 0:
+        return take_rows(column, array_filter(array_i64_range(0, column_len(column), 1), mask))
+    if kind_stores_ints(column.kind):
         return ints_column(column.name, column.kind, array_filter(column.ints, mask), filter_mask(column.valid, mask))
     if column.kind == "f64":
         return column_from_f64(column.name, array_filter(column.floats, mask), filter_mask(column.valid, mask))
@@ -1089,17 +1519,21 @@ fn element_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
         return true
     if a.kind != b.kind:
         return false
-    if a.kind == "i64" or a.kind == "timestamp":
+    if kind_stores_ints(a.kind):
         return array_get(a.ints, i) == array_get(b.ints, j)
     if a.kind == "f64":
         return array_get(a.floats, i) == array_get(b.floats, j)
     if a.kind == "bool":
         return array_get(a.flags, i) == array_get(b.flags, j)
-    if a.kind == "text" or a.kind == "json":
+    if a.kind == "text" or a.kind == "json" or a.kind == "category":
         return a.dictionary[array_get(a.codes, i)] == b.dictionary[array_get(b.codes, j)]
+    if a.kind == "decimal" or kind_narrow_width(a.kind) > 0:
+        return bytes_slice(a.data, i * data_width(a), (i + 1) * data_width(a)) == bytes_slice(b.data, j * data_width(b), (j + 1) * data_width(b))
+    if a.kind == "sparse":
+        return element_equal(a.children[0], array_get(sparse_index(a), i), b.children[0], array_get(sparse_index(b), j))
     if a.kind == "bytes":
         return bytes_slice(a.data, array_get(a.offsets, i), array_get(a.offsets, i + 1)) == bytes_slice(b.data, array_get(b.offsets, j), array_get(b.offsets, j + 1))
-    if a.kind == "struct":
+    if a.kind == "struct" or a.kind == "interval":
         if len(a.children) != len(b.children):
             return false
         var at = 0
@@ -1136,7 +1570,7 @@ pub fn column_equal(a: Column, b: Column) -> Bool:
         return false
     if not array_equal(column_valid(a), column_valid(b)):
         return false
-    if a.kind == "i64" or a.kind == "timestamp":
+    if kind_stores_ints(a.kind):
         return array_equal(array_where(column_valid(a), a.ints, array_i64_zeros([column_len(a)])), array_where(column_valid(b), b.ints, array_i64_zeros([column_len(b)])))
     if a.kind == "f64":
         return array_equal(array_where(column_valid(a), a.floats, array_f64_zeros([column_len(a)])), array_where(column_valid(b), b.floats, array_f64_zeros([column_len(b)])))

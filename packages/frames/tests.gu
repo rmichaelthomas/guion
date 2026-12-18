@@ -4,6 +4,19 @@ import "src/convert.gu"
 import "src/options.gu"
 import "src/kinds.gu"
 import "src/scalar.gu"
+import "src/common.gu"
+import "src/arith.gu"
+import "src/kinds_category.gu"
+import "src/kinds_date.gu"
+import "src/kinds_duration.gu"
+import "src/kinds_units.gu"
+import "src/kinds_period.gu"
+import "src/kinds_interval.gu"
+import "src/kinds_decimal.gu"
+import "src/kinds_narrow.gu"
+import "src/kinds_sparse.gu"
+import "src/core_calendar.gu"
+import "src/factorize.gu"
 import "std:text"
 import "std:time"
 import "std:json"
@@ -709,7 +722,7 @@ fn test_cast_text_to_numbers_names_the_first_bad_row() -> Unit:
     assert(column_error(column_cast(column_f64("f", [1.0e30]), "i64")) == "E_FRAME_VALUE")
     assert(column_error(column_cast(column_f64("f", [1.0]), "timestamp")) == "E_FRAME_KIND")
     assert(column_error(column_cast(column_bool("b", [true]), "timestamp")) == "E_FRAME_KIND")
-    assert(column_error(column_cast(col("a"), "decimal")) == "E_FRAME_KIND")
+    assert(column_error(column_cast(col("a"), "money")) == "E_FRAME_KIND")
 
 fn test_parse_timestamp_reads_text_columns() -> Unit:
     let stamps = column_text_opt("when", [st("03/01/2024 10:20"), st("3/5/2024 7:08"), nt(), st("12/31/1969 23:59")])
@@ -2206,7 +2219,7 @@ fn test_frame_cast_maps_names_to_kinds() -> Unit:
     assert(column_kind(gc(cast, "a")) == "f64" and cell_texts(gc(cast, "a")) == ["1.0", "2.0"] and column_kind(gc(cast, "c")) == "f64")
     assert(frame_code(frame_cast(frame, kinds_of("nope", "f64"))) == "E_FRAME_COLUMN")
     assert(frame_code(frame_cast(frame, kinds_of("b", "i64"))) == "E_FRAME_VALUE")
-    assert(frame_code(frame_cast(frame, kinds_of("a", "decimal"))) == "E_FRAME_KIND")
+    assert(frame_code(frame_cast(frame, kinds_of("a", "money"))) == "E_FRAME_KIND")
     # errors="ignore" returns the column unchanged when a value does not convert
     let texts = unwrap(frame_new([column_text("t", ["1", "bad"])]))
     let ignored = unwrap(frame_cast_with(texts, kinds_of("t", "i64"), "ignore"))
@@ -2214,7 +2227,7 @@ fn test_frame_cast_maps_names_to_kinds() -> Unit:
     let coerced = unwrap(frame_cast_with(texts, kinds_of("t", "i64"), "coerce"))
     assert(cell_texts(gc(coerced, "t")) == ["1", "NA"] and column_kind(gc(coerced, "t")) == "i64")
     assert(frame_code(frame_cast_with(texts, kinds_of("t", "i64"), "sometimes")) == "E_FRAME_VALUE")
-    assert(frame_code(frame_cast_with(texts, kinds_of("t", "decimal"), "coerce")) == "E_FRAME_KIND")
+    assert(frame_code(frame_cast_with(texts, kinds_of("t", "money"), "coerce")) == "E_FRAME_KIND")
 
 fn kinds_of(name: Text, kind: Text) -> Map[Text, Text]:
     let none: Map[Text, Text] = {}
@@ -2579,3 +2592,279 @@ fn test_rank_values_refuses_unknown_options() -> Unit:
     assert( not is_ok(rank_values(rank_data(), rank_valid(), rank_with_na_option(rank_options(), "middle"))))
     let empty = unwrap(rank_values(array_f64_zeros([0]), array_bool_zeros([0]), rank_options()))
     assert(array_size(empty.ranks) == 0)
+
+# >>> arith
+fn cells_of_mask(mask: Array[bool]) -> List[Text]:
+    var out: List[Text] = []
+    for flag in array_to_list(mask):
+        if flag:
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+    return out
+
+# Whether the column's cells equal `expected` (texts; `NA` for missing), numbers to a relative 1e-12.
+fn close_cells(column: Column, expected: List[Text]) -> Bool:
+    if column_len(column) != len(expected):
+        return false
+    var row = 0
+    while row < len(expected):
+        let shown = column_cell_text(column, row)
+        if shown == "NA" or expected[row] == "NA":
+            if shown != expected[row]:
+                return false
+        else:
+            match text_parse_decimal(shown):
+                Ok(a):
+                    match text_parse_decimal(expected[row]):
+                        Ok(b):
+                            var scale = 1.0
+                            if b > 1.0 or b < -1.0:
+                                set scale = b
+                                if scale < 0.0:
+                                    set scale = -scale
+                            var gap = a - b
+                            if gap < 0.0:
+                                set gap = -gap
+                            if gap > 1.0e-12 * scale:
+                                return false
+                        Err(problem):
+                            return false
+                Err(problem):
+                    return false
+        set row = row + 1
+    return true
+fn test_arith_pandas_int_floordiv() -> Unit:
+    assert(cells(unwrap(column_floordiv(column_i64("a", [7, -7, 7, -7]), column_i64("b", [2, 2, -2, -2])))) == ["3", "-4", "-4", "3"])
+
+fn test_arith_pandas_int_mod() -> Unit:
+    assert(cells(unwrap(column_mod(column_i64("a", [7, -7, 7, -7]), column_i64("b", [2, 2, -2, -2])))) == ["1", "1", "-1", "-1"])
+
+fn test_arith_pandas_int_pow() -> Unit:
+    assert(cells(unwrap(column_pow(column_i64("a", [2, 3, -2]), column_i64("b", [3, 2, 3])))) == ["8", "9", "-8"])
+
+fn test_arith_pandas_float_floordiv() -> Unit:
+    assert(cells(unwrap(column_floordiv(column_f64("a", [7.5, -7.5, 7.5, -7.5]), column_f64("b", [2.0, 2.0, -2.0, -2.0])))) == ["3.0", "-4.0", "-4.0", "3.0"])
+
+fn test_arith_pandas_float_mod() -> Unit:
+    assert(cells(unwrap(column_mod(column_f64("a", [7.5, -7.5, 7.5, -7.5]), column_f64("b", [2.0, 2.0, -2.0, -2.0])))) == ["1.5", "0.5", "-0.5", "-1.5"])
+
+fn test_arith_pandas_float_pow() -> Unit:
+    assert(close_cells(unwrap(column_pow(column_f64("a", [2.0, 9.0, 2.5]), column_f64("b", [3.0, 0.5, 2.0]))), ["8.0", "3.0", "6.25"]))
+
+fn test_arith_pandas_i8_plus_i8() -> Unit:
+    assert(cells(unwrap(column_add(unwrap(column_narrow("a", "i8", [1, 2, 100])), unwrap(column_narrow("b", "i8", [3, 4, 20]))))) == ["4", "6", "120"])
+
+fn test_arith_pandas_i8_div_i8() -> Unit:
+    assert(cells(unwrap(column_div(unwrap(column_narrow("a", "i8", [1, 2, 100])), unwrap(column_narrow("b", "i8", [3, 4, 20]))))) == ["0.3333333333333333", "0.5", "5.0"])
+
+fn test_arith_pandas_i16_times_i8() -> Unit:
+    assert(cells(unwrap(column_mul(unwrap(column_narrow("a", "i16", [300, -2])), unwrap(column_narrow("b", "i8", [3, 4]))))) == ["900", "-8"])
+
+fn test_arith_pandas_u8_plus_i8() -> Unit:
+    assert(cells(unwrap(column_add(unwrap(column_narrow("a", "u8", [200, 1])), unwrap(column_narrow("b", "i8", [100, -2]))))) == ["300", "-1"])
+
+fn test_arith_pandas_i8_floordiv() -> Unit:
+    assert(cells(unwrap(column_floordiv(unwrap(column_narrow("a", "i8", [7, -7])), unwrap(column_narrow("b", "i8", [2, 2]))))) == ["3", "-4"])
+
+fn test_arith_pandas_f32_plus_f32() -> Unit:
+    assert(cells(unwrap(column_add(column_f32("a", [0.1, 2.5]), column_f32("b", [0.2, 1.25])))) == ["0.3", "3.75"])
+
+fn test_arith_pandas_f32_times_i64() -> Unit:
+    assert(cells(unwrap(column_mul(column_f32("a", [0.5, 2.5]), column_i64("b", [3, 4])))) == ["1.5", "10.0"])
+
+fn test_arith_pandas_i8_scalar() -> Unit:
+    assert(cells(unwrap(column_add_i64(unwrap(column_narrow("a", "i8", [1, 100])), 5))) == ["6", "105"])
+
+fn test_arith_pandas_add_missing() -> Unit:
+    assert(cells(unwrap(column_add(column_i64_opt("a", [Some(1), None, Some(3), None]), column_i64_opt("b", [Some(10), Some(20), None, None])))) == ["11", "NA", "NA", "NA"])
+
+fn test_arith_pandas_add_fill() -> Unit:
+    assert(cells(unwrap(column_binary_fill(column_i64_opt("a", [Some(1), None, Some(3), None]), "+", column_i64_opt("b", [Some(10), Some(20), None, None]), scalar_i64(0)))) == ["11", "20", "3", "NA"])
+
+fn test_arith_pandas_sub_fill() -> Unit:
+    assert(cells(unwrap(column_binary_fill(column_i64_opt("a", [Some(1), None, Some(3), None]), "-", column_i64_opt("b", [Some(10), Some(20), None, None]), scalar_i64(100)))) == ["-9", "80", "-97", "NA"])
+
+fn test_arith_pandas_floordiv_missing() -> Unit:
+    assert(cells(unwrap(column_floordiv(column_i64_opt("a", [Some(7), None, Some(9)]), column_i64_opt("b", [Some(2), Some(3), None])))) == ["3", "NA", "NA"])
+
+fn test_arith_pandas_rsub() -> Unit:
+    assert(cells(unwrap(column_rsub_i64(column_i64("a", [1, 2, 4, -3]), 10))) == ["9", "8", "6", "13"])
+
+fn test_arith_pandas_rdiv() -> Unit:
+    assert(cells(unwrap(column_rdiv_i64(column_i64("a", [1, 2, 4, -3]), 10))) == ["10.0", "5.0", "2.5", "-3.3333333333333335"])
+
+fn test_arith_pandas_rfloordiv() -> Unit:
+    assert(cells(unwrap(column_rfloordiv_i64(column_i64("a", [1, 2, 4, -3]), 10))) == ["10", "5", "2", "-4"])
+
+fn test_arith_pandas_rmod() -> Unit:
+    assert(cells(unwrap(column_rmod_i64(column_i64("a", [1, 2, 4, -3]), 10))) == ["0", "0", "2", "-2"])
+
+fn test_arith_pandas_rpow_f() -> Unit:
+    assert(close_cells(unwrap(column_rpow_f64(column_i64("a", [1, 2, 3]), 2.0)), ["2.0", "4.0", "8.0"]))
+
+fn test_arith_pandas_floordiv_scalar() -> Unit:
+    assert(cells(unwrap(column_floordiv_i64(column_i64("a", [1, 2, 4, -3]), -2))) == ["-1", "-1", "-2", "1"])
+
+fn test_arith_pandas_mod_scalar_f() -> Unit:
+    assert(cells(unwrap(column_mod_f64(column_f64("a", [7.0, -7.0, 0.5]), 2.5))) == ["2.0", "0.5", "0.5"])
+
+fn test_arith_pandas_round0() -> Unit:
+    assert(cells(unwrap(column_round(column_f64("a", [0.5, 1.5, 2.5, -0.5, 2.675, 1234.5678, -2.5]), 0))) == ["0.0", "2.0", "2.0", "-0.0", "3.0", "1235.0", "-2.0"])
+
+fn test_arith_pandas_round2() -> Unit:
+    assert(cells(unwrap(column_round(column_f64("a", [0.5, 1.5, 2.5, -0.5, 2.675, 1234.5678, -2.5]), 2))) == ["0.5", "1.5", "2.5", "-0.5", "2.68", "1234.57", "-2.5"])
+
+fn test_arith_pandas_round_neg2() -> Unit:
+    assert(cells(unwrap(column_round(column_f64("a", [0.5, 1.5, 2.5, -0.5, 2.675, 1234.5678, -2.5]), -2))) == ["0.0", "0.0", "0.0", "-0.0", "0.0", "1200.0", "-0.0"])
+
+fn test_arith_pandas_round_int_neg1() -> Unit:
+    assert(cells(unwrap(column_round(column_i64("a", [15, 25, -15, 14, 35]), -1))) == ["20", "20", "-20", "10", "40"])
+
+fn test_arith_pandas_abs_int() -> Unit:
+    assert(cells(unwrap(column_abs(column_i64("a", [-3, 3, 0])))) == ["3", "3", "0"])
+
+fn test_arith_pandas_clip_f() -> Unit:
+    assert(cells(unwrap(column_clip(column_f64("a", [-1.0, 1.5, 9.0]), Some(0.0), Some(3.0)))) == ["0.0", "1.5", "3.0"])
+
+fn test_arith_pandas_clip_int() -> Unit:
+    assert(cells(unwrap(column_clip(column_i64("a", [1, 5, 3]), Some(2.0), None))) == ["2", "5", "3"])
+
+fn test_arith_pandas_math_sqrt() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "sqrt")), ["0.0", "0.5", "1.0", "1.4142135623730951", "3.1622776601683795"]))
+
+fn test_arith_pandas_math_exp() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "exp")), ["1.0", "1.2840254166877414", "2.718281828459045", "7.38905609893065", "22026.465794806718"]))
+
+fn test_arith_pandas_math_log1p() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "log1p")), ["0.0", "0.22314355131420976", "0.6931471805599453", "1.0986122886681098", "2.3978952727983707"]))
+
+fn test_arith_pandas_math_expm1() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "expm1")), ["0.0", "0.2840254166877415", "1.7182818284590453", "6.38905609893065", "22025.465794806718"]))
+
+fn test_arith_pandas_math_sin() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "sin")), ["0.0", "0.24740395925452294", "0.8414709848078965", "0.9092974268256817", "-0.5440211108893698"]))
+
+fn test_arith_pandas_math_cos() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "cos")), ["1.0", "0.9689124217106447", "0.5403023058681398", "-0.4161468365471424", "-0.8390715290764524"]))
+
+fn test_arith_pandas_math_tan() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "tan")), ["0.0", "0.25534192122103627", "1.557407724654902", "-2.185039863261519", "0.6483608274590867"]))
+
+fn test_arith_pandas_math_atan() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "atan")), ["0.0", "0.24497866312686414", "0.7853981633974483", "1.1071487177940906", "1.4711276743037345"]))
+
+fn test_arith_pandas_math_sinh() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "sinh")), ["0.0", "0.2526123168081683", "1.1752011936438014", "3.6268604078470186", "11013.232874703393"]))
+
+fn test_arith_pandas_math_cosh() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "cosh")), ["1.0", "1.0314130998795732", "1.5430806348152437", "3.7621956910836314", "11013.232920103323"]))
+
+fn test_arith_pandas_math_tanh() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "tanh")), ["0.0", "0.24491866240370913", "0.7615941559557649", "0.9640275800758169", "0.9999999958776927"]))
+
+fn test_arith_pandas_math_floor() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "floor")), ["0.0", "0.0", "1.0", "2.0", "10.0"]))
+
+fn test_arith_pandas_math_ceil() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "ceil")), ["0.0", "1.0", "1.0", "2.0", "10.0"]))
+
+fn test_arith_pandas_math_trunc() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "trunc")), ["0.0", "0.0", "1.0", "2.0", "10.0"]))
+
+fn test_arith_pandas_math_sign() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.0, 0.25, 1.0, 2.0, 10.0]), "sign")), ["0.0", "1.0", "1.0", "1.0", "1.0"]))
+
+fn test_arith_pandas_math_log() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.25, 1.0, 2.0, 10.0, 1000.0]), "log")), ["-1.3862943611198906", "0.0", "0.6931471805599453", "2.302585092994046", "6.907755278982137"]))
+
+fn test_arith_pandas_math_log10() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.25, 1.0, 2.0, 10.0, 1000.0]), "log10")), ["-0.6020599913279624", "0.0", "0.3010299956639812", "1.0", "3.0"]))
+
+fn test_arith_pandas_math_log2() -> Unit:
+    assert(close_cells(unwrap(column_math(column_f64("a", [0.25, 1.0, 2.0, 10.0, 1000.0]), "log2")), ["-2.0", "0.0", "1.0", "3.321928094887362", "9.965784284662087"]))
+
+fn test_arith_pandas_math_sign_int() -> Unit:
+    assert(cells(unwrap(column_math(column_i64("a", [-4, 0, 9]), "sign"))) == ["-1", "0", "1"])
+
+fn test_arith_pandas_cmp_int_float_lt() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), "<", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["false", "true", "false", "false"])
+
+fn test_arith_pandas_cmp_int_float_le() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), "<=", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["true", "true", "false", "true"])
+
+fn test_arith_pandas_cmp_int_float_gt() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), ">", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["false", "false", "true", "false"])
+
+fn test_arith_pandas_cmp_int_float_ge() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), ">=", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["true", "false", "true", "true"])
+
+fn test_arith_pandas_cmp_int_float_eq() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), "==", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["true", "false", "false", "true"])
+
+fn test_arith_pandas_cmp_int_float_ne() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_i64("a", [1, 2, 3, 4]), "!=", column_f64("b", [1.0, 3.0, 2.5, 4.0])))) == ["false", "true", "true", "false"])
+
+fn test_arith_pandas_cmp_text_lt() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_text("a", ["apple", "banana", "cherry", "date"]), "<", column_text("b", ["apple", "apple", "zebra", "Date"])))) == ["false", "false", "true", "false"])
+
+fn test_arith_pandas_cmp_text_ge() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_text("a", ["apple", "banana", "cherry", "date"]), ">=", column_text("b", ["apple", "apple", "zebra", "Date"])))) == ["true", "true", "false", "true"])
+
+fn test_arith_pandas_cmp_text_eq() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_columns(column_text("a", ["apple", "banana", "cherry", "date"]), "==", column_text("b", ["apple", "apple", "zebra", "Date"])))) == ["true", "false", "false", "false"])
+
+fn test_arith_pandas_cmp_nullable() -> Unit:
+    assert(cells(unwrap(column_compare_columns_column(column_i64_opt("a", [Some(1), None, Some(5)]), ">", column_i64_opt("b", [Some(0), Some(2), None])))) == ["true", "NA", "NA"])
+
+fn test_arith_pandas_cmp_text_scalar() -> Unit:
+    assert(cells_of_mask(unwrap(column_compare_text(column_text("a", ["a", "m", "z"]), "<", "m"))) == ["true", "false", "false"])
+
+fn test_arith_pandas_ts_minus_ts() -> Unit:
+    assert(cells(unwrap(column_sub(unwrap(column_cast(column_text("a", ["2024-03-01T10:20:30Z", "2024-03-02T00:00:00Z"]), "timestamp")), unwrap(column_cast(column_text("b", ["2024-02-28T10:20:29Z", "2024-03-01T12:00:00Z"]), "timestamp"))))) == ["2 days 00:00:01", "0 days 12:00:00"])
+
+fn test_arith_pandas_ts_plus_duration() -> Unit:
+    assert(cells(unwrap(column_add(unwrap(column_cast(column_text("a", ["2024-03-01T10:20:30Z", "2024-03-02T00:00:00Z"]), "timestamp")), column_duration("d", [86400000000, -3600000000])))) == ["2024-03-02 10:20:30", "2024-03-01 23:00:00"])
+
+fn test_arith_pandas_ts_minus_duration() -> Unit:
+    assert(cells(unwrap(column_sub(unwrap(column_cast(column_text("a", ["2024-03-01T10:20:30Z", "2024-03-02T00:00:00Z"]), "timestamp")), column_duration("d", [86400000000, -3600000000])))) == ["2024-02-29 10:20:30", "2024-03-02 01:00:00"])
+
+fn test_arith_pandas_duration_times_int() -> Unit:
+    assert(cells(unwrap(column_mul(column_duration("d", [7, -7, 1000000]), column_i64("n", [2, 3, 4])))) == ["0 days 00:00:00.000014", "-1 days +23:59:59.999979", "0 days 00:00:04"])
+
+fn test_arith_pandas_duration_times_float() -> Unit:
+    assert(cells(unwrap(column_mul(column_duration("d", [7, -7, 1000000]), column_f64("n", [1.5, 1.5, 0.25])))) == ["0 days 00:00:00.000010", "-1 days +23:59:59.999990", "0 days 00:00:00.250000"])
+
+fn test_arith_pandas_duration_div_int() -> Unit:
+    assert(cells(unwrap(column_div(column_duration("d", [7, -7, 1000000]), column_i64("n", [2, 2, 3])))) == ["0 days 00:00:00.000003", "-1 days +23:59:59.999997", "0 days 00:00:00.333333"])
+
+fn test_arith_pandas_duration_div_duration() -> Unit:
+    assert(cells(unwrap(column_div(column_duration("d", [7, -7, 1000000]), column_duration("e", [2, 2, 500000])))) == ["3.5", "-3.5", "2.0"])
+
+fn test_arith_pandas_duration_floordiv_duration() -> Unit:
+    assert(cells(unwrap(column_floordiv(column_duration("d", [7, -7, 1000000]), column_duration("e", [2, 2, 500000])))) == ["3", "-4", "2"])
+
+fn test_arith_pandas_duration_minus_duration() -> Unit:
+    assert(cells(unwrap(column_sub(column_duration("d", [7, -7, 1000000]), column_duration("e", [2, 2, 500000])))) == ["0 days 00:00:00.000005", "-1 days +23:59:59.999991", "0 days 00:00:00.500000"])
+
+fn test_arith_pandas_date_minus_date() -> Unit:
+    assert(cells(unwrap(column_sub(unwrap(column_cast(column_text("a", ["2024-03-01", "2020-02-29"]), "date")), unwrap(column_cast(column_text("b", ["2024-02-01", "2020-03-01"]), "date"))))) == ["29 days 00:00:00", "-1 days +00:00:00"])
+
+fn test_arith_pandas_decimal_add() -> Unit:
+    assert(cells(unwrap(column_binary(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "+", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["4.625", "-1.750", "4.000", "NA"])
+
+fn test_arith_pandas_decimal_subtract() -> Unit:
+    assert(cells(unwrap(column_binary(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "-", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["-1.625", "-2.750", "-2.000", "NA"])
+
+fn test_arith_pandas_decimal_multiply() -> Unit:
+    assert(cells(unwrap(column_binary(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "*", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["4.68750", "-1.12500", "3.00000", "NA"])
+
+fn test_arith_pandas_decimal_divide() -> Unit:
+    assert(cells(unwrap(column_binary(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "/", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["0.480000000000", "-4.500000000000", "0.333333333333", "NA"])
+
+fn test_arith_pandas_decimal_plus_int() -> Unit:
+    assert(cells(unwrap(column_binary(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "+", column_i64("n", [1, 2, 3, 4])))) == ["2.50", "-0.25", "4.00", "NA"])
+
+fn test_arith_pandas_decimal_compare() -> Unit:
+    assert(cells(unwrap(column_compare_columns_column(unwrap(column_decimal_unscaled("a", [Some(150), Some(-225), Some(100), None], 10, 2)), "<", unwrap(column_decimal_unscaled("b", [Some(3125), Some(500), Some(3000), Some(1000)], 12, 3))))) == ["true", "true", "true", "NA"])
+# <<< arith

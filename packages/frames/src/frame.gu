@@ -299,9 +299,36 @@ fn shared_meta(columns: List[Column]) -> Map[Text, Text]:
             set shared = map_set(shared, key, unwrap(map_get(first, key)))
     return shared
 
+# The name of the parameter two columns of one kind disagree on in a way that changes what the
+# values mean (a decimal's scale, a period's frequency, a duration's or timestamp's unit), or "".
+fn meta_mismatch(a: Column, b: Column) -> Text:
+    let kind = column_kind(a)
+    if kind != "timestamp" and kind != "duration" and kind != "decimal" and kind != "period" and kind != "interval":
+        return ""
+    let keys = ["scale", "precision", "freq", "unit", "closed"]
+    let left = column_meta(a)
+    let right = column_meta(b)
+    for key in keys:
+        if map_get(left, key) != map_get(right, key):
+            return key
+    return ""
+
+fn same_categories(columns: List[Column]) -> Bool:
+    for column in columns:
+        if column_dictionary(column) != column_dictionary(columns[0]) or map_get(column_meta(column), "ordered") != map_get(column_meta(columns[0]), "ordered"):
+            return false
+    return true
+
 fn concat_columns(columns: List[Column]) -> Result[Column, StdError]:
     let joined = concat_plain(columns)?
     var result = joined
+    if column_kind(columns[0]) == "category":
+        if not same_categories(columns):
+            # Categoricals with different categories join as the text they read as (pandas' object).
+            return Ok(column_with_meta_map(column_retag_dictionary(joined, "text"), {}))
+        var kept = column_retag_dictionary(joined, "category")
+        set kept = column_with_children(kept, column_children(columns[0]))
+        return Ok(column_with_meta_map(kept, column_meta(columns[0])))
     if column_kind(joined) != column_kind(columns[0]):
         set result = column_retag_dictionary(joined, column_kind(columns[0]))
     if len(column_meta(columns[0])) > 0:
@@ -319,13 +346,32 @@ fn concat_plain(columns: List[Column]) -> Result[Column, StdError]:
     let valid = array_concat(masks)
     if column_kind(first) == "bytes" or column_is_nested(first):
         return concat_nested(columns, valid)
-    if column_kind(first) == "i64" or column_kind(first) == "timestamp":
+    for column in columns:
+        let unlike = meta_mismatch(first, column)
+        if unlike != "":
+            return Err(frame_error("E_FRAME_SHAPE", "columns to concatenate differ: `" + column_name(first) + "` and `" + column_name(column) + "` have a different " + unlike))
+    if column_kind(first) == "interval":
+        var kids: List[Column] = []
+        var at = 0
+        while at < 2:
+            set kids = list_push(kids, concat_children(columns, at)?)
+            set at = at + 1
+        return Ok(column_assemble(column_name(first), "interval", valid, array_i64_zeros([0]), column_data(first), kids, ""))
+    if column_kind(first) == "sparse":
+        var dense: List[Column] = []
+        for column in columns:
+            set dense = list_push(dense, sparse_dense(column))
+        return concat_plain(dense)
+    if column_kind(first) == "decimal" or kind_narrow_width(column_kind(first)) > 0:
+        var pieces: List[Bytes] = []
+        for column in columns:
+            set pieces = list_push(pieces, column_data(column))
+        return Ok(column_assemble(column_name(first), column_kind(first), valid, array_i64_zeros([0]), bytes_join(pieces), [], ""))
+    if column_stores_ints(first):
         var parts: List[Array[i64]] = []
         for column in columns:
             set parts = list_push(parts, column_ints(column))
-        if column_kind(first) == "timestamp":
-            return Ok(column_from_timestamp(column_name(first), array_concat(parts), valid))
-        return Ok(column_from_i64(column_name(first), array_concat(parts), valid))
+        return Ok(column_from_ints_kind(column_name(first), column_kind(first), array_concat(parts), valid))
     if column_kind(first) == "f64":
         var parts: List[Array[f64]] = []
         for column in columns:

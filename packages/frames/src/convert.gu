@@ -4,6 +4,9 @@ import "std:json"
 import "std:text"
 import "std:time"
 import "column.gu"
+import "common.gu"
+pub import "factorize.gu"
+import "kinds_narrow.gu"
 import "frame.gu"
 import "scalar.gu"
 import "cast.gu"
@@ -687,12 +690,16 @@ fn is_nan_text(entry: Text) -> Bool:
 # widest kind), `integer`, `signed`, `unsigned` or `float`; any other value is `E_FRAME_VALUE`.
 # Another kind is `E_FRAME_KIND`.
 pub fn column_to_numeric(column: Column, errors: Text, downcast: Text) -> Result[Column, StdError]:
+    let plain = to_numeric_plain(column, errors, downcast)?
+    return column_downcast(plain, downcast)
+
+fn to_numeric_plain(column: Column, errors: Text, downcast: Text) -> Result[Column, StdError]:
     if errors != "raise" and errors != "coerce":
         return Err(value_error("errors must be raise or coerce, not `" + errors + "`"))
     if downcast != "" and downcast != "integer" and downcast != "signed" and downcast != "unsigned" and downcast != "float":
         return Err(value_error("downcast must be integer, signed, unsigned or float, not `" + downcast + "`"))
     let kind = column_kind(column)
-    if kind == "i64" or kind == "f64" or kind == "bool":
+    if kind == "i64" or kind == "f64" or kind == "bool" or kind_is_numeric_value(kind) or kind == "decimal":
         return Ok(column)
     if kind == "timestamp":
         return column_cast(column, "i64")
@@ -837,61 +844,6 @@ pub fn frame_squeeze(frame: Frame) -> Result[Column, StdError]:
 
 # The result of `column_factorize`: `codes` is an `i64` column of positions into `uniques`, -1 for a
 # missing value; `uniques` has each distinct present value once.
-pub record Factorized:
-    codes: Column
-    uniques: Column
-
-# `pd.factorize`: each value's position among the distinct values, as codes. `uniques` lists the
-# distinct values in the order they first appear (ascending when `sort`), a missing value getting
-# the code -1 and no place in `uniques`. The kinds that can be keys (`i64`, `f64`, `bool`,
-# `timestamp`, `text`, `json`) work; another kind is `E_FRAME_KIND`.
-pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdError]:
-    let kind = column_kind(column)
-    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "timestamp" and kind != "text" and kind != "json":
-        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", which cannot be factorized"))
-    let rows = column_len(column)
-    let valid = column_valid(column)
-    var positions = array_filter(array_i64_range(0, rows, 1), valid)
-    var found = array_i64_zeros([0])
-    if kind == "f64":
-        set found = array_factorize(array_filter(column_floats(column), valid))
-    else if kind == "bool":
-        set found = array_factorize(array_filter(array_to_i64(column_flags(column)), valid))
-    else if kind == "text" or kind == "json":
-        set found = array_factorize(array_filter(column_codes(column), valid))
-    else:
-        set found = array_factorize(array_filter(column_ints(column), valid))
-    var first: List[Int] = []
-    var at = 0
-    while at < array_size(found):
-        if array_get(found, at) == len(first):
-            set first = list_push(first, array_get(positions, at))
-        set at = at + 1
-    var uniques = column_take(column, array_i64(first))
-    if sort and len(first) > 1:
-        var order = array_i64_zeros([0])
-        if kind == "f64":
-            set order = array_argsort(column_floats(uniques))
-        else if kind == "bool":
-            set order = array_argsort(array_to_i64(column_flags(uniques)))
-        else if kind == "text" or kind == "json":
-            var entries: List[Text] = []
-            var item = 0
-            while item < column_len(uniques):
-                set entries = list_push(entries, column_dictionary(uniques)[array_get(column_codes(uniques), item)])
-                set item = item + 1
-            set order = array_i64(list_argsort(entries))
-        else:
-            set order = array_argsort(column_ints(uniques))
-        let rank = array_argsort(order)
-        set found = array_take(rank, found)
-        set uniques = column_take(uniques, order)
-    var codes = array_i64_full([rows], -1)
-    if array_size(found) > 0:
-        let index = array_clip(array_sub_scalar(array_cumsum(array_to_i64(valid)), 1), 0, array_size(found) - 1)
-        set codes = array_where(valid, array_take(found, index), codes)
-    return Ok(Factorized(column_from_i64(column_name(column), codes, array_bool_zeros([0])), uniques))
-
 # A mask of the rows that hold a value: the opposite of `column_is_missing`.
 pub fn column_not_missing(column: Column) -> Array[bool]:
     return column_valid(column)

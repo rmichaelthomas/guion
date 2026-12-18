@@ -1,0 +1,50 @@
+# The `duration` kind (pandas' `timedelta64`): a signed count of the column's unit (`us` by
+# default, or `s`, `ms`, `ns` in the meta). It shows as `1 days 02:03:04.000005`.
+
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+
+# A `duration` column in microseconds.
+pub fn column_duration(name: Text, micros: List[Int]) -> Column:
+    return column_from_ints_kind(name, "duration", array_i64(micros), array_bool_zeros([0]))
+
+pub fn column_duration_opt(name: Text, micros: List[Option[Int]]) -> Column:
+    var values: List[Int] = []
+    var valid: List[Bool] = []
+    for value in micros:
+        match value:
+            Some(count):
+                set values = list_push(values, count)
+                set valid = list_push(valid, true)
+            None:
+                set values = list_push(values, 0)
+                set valid = list_push(valid, false)
+    return column_from_ints_kind(name, "duration", array_i64(values), array_bool(valid))
+
+# A `duration` column from counts of `unit` (`s`, `ms`, `us` or `ns`; another unit is
+# `E_FRAME_VALUE`).
+pub fn column_duration_units(name: Text, counts: Array[i64], valid: Array[bool], unit: Text) -> Result[Column, StdError]:
+    if cal_unit_per_second(unit) == 0:
+        return Err(value_error("a unit is s, ms, us or ns, not `" + unit + "`"))
+    let made = column_from_ints_kind(name, "duration", counts, valid)
+    if unit == "us":
+        return Ok(made)
+    return Ok(column_with_meta(made, "unit", unit))
+
+# The count of the column's unit at `row`.
+pub fn column_get_duration(column: Column, row: Int) -> Option[Int]:
+    if column_kind(column) != "duration" or not array_get(column_valid(column), row):
+        return None
+    return Some(array_get(column_ints(column), row))
+
+# The values of a duration (or timestamp) column in microseconds (rounded down), whatever its unit.
+pub fn column_micros(column: Column) -> Array[i64]:
+    let unit = column_unit(column)
+    if unit == "s":
+        return array_mul_scalar(column_ints(column), 1000000)
+    if unit == "ms":
+        return array_mul_scalar(column_ints(column), 1000)
+    if unit == "ns":
+        return array_div_scalar(column_ints(column), 1000)
+    return column_ints(column)
