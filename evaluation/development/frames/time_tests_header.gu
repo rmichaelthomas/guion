@@ -1,6 +1,7 @@
 import "src/lib.gu"
 import "src/ewm.gu"
 import "src/offsets.gu"
+import "src/holidays.gu"
 import "std:text"
 import "std:time"
 
@@ -124,5 +125,22 @@ fn freq_text_of(text: Text) -> Text:
     match freq_parse(text):
         Ok(offset):
             return freq_text(offset)
+        Err(problem):
+            return problem.code
+
+fn tt_epoch_us_ok(result: Result[Column, StdError]) -> List[Text]:
+    return tt_epoch_us(result)
+
+fn tt_names(frame: Frame) -> List[Text]:
+    return tt_cells(unwrap(frame_column(frame, "name")))
+
+fn bdate_range_over(calendar: HolidayCalendar, start: Text, end: Text) -> Result[Column, StdError]:
+    let business = unwrap(calendar_business(calendar, tt_ts("2024-01-01T00:00:00Z"), tt_ts("2025-12-31T00:00:00Z")))
+    return bdate_range(tt_ts(start), Some(tt_ts(end)), None, business.weekmask, business.holidays)
+
+fn tt_code_of_days(holiday: Holiday) -> Text:
+    match holiday_days(holiday, 0, 4000):
+        Ok(days):
+            return "ok"
         Err(problem):
             return problem.code

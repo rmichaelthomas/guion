@@ -1,0 +1,301 @@
+# Holiday calendars (TS-05): pandas' `pandas.tseries.holiday` rules API in Guion. A `Holiday` is a rule (a month and day
+# in every year, or in one `year`) moved by a list of offsets (the nth weekday on or after the date, a number of days,
+# Easter) or by an observance (`nearest_workday`, `next_monday`, ...), limited by a start date, end date, days of the week
+# and excluded dates. A `HolidayCalendar` is a named list of rules; `calendar_us_federal()` is pandas'
+# `USFederalHolidayCalendar`. `calendar_holidays` lists the dates between two instants, `calendar_business` turns them
+# into a `BusinessCalendar` for `column_is_business_day` and the custom business offsets.
+#
+# Dates here are days since 1970-01-01 where the argument says so, and midnight timestamps in the columns.
+
+import "std:text"
+import "std:time"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "frame.gu"
+import "offsets.gu"
+import "timestamp.gu"
+
+pub record HolidayOffset:
+    kind: Text
+    weekday: Int
+    n: Int
+
+pub record Holiday:
+    name: Text
+    year: Int
+    month: Int
+    day: Int
+    offsets: List[HolidayOffset]
+    observance: Text
+    has_start: Bool
+    start_day: Int
+    has_end: Bool
+    end_day: Int
+    days_of_week: List[Int]
+    exclude: List[Int]
+
+pub record HolidayCalendar:
+    name: Text
+    rules: List[Holiday]
+
+# `Holiday(name, month=, day=)`: every year on that date.
+pub fn holiday_rule(name: Text, month: Int, day: Int) -> Holiday:
+    return Holiday(name, 0, month, day, [], "", false, 0, false, 0, [], [])
+
+# `Holiday(name, year=, month=, day=)`: that one date.
+pub fn holiday_once(name: Text, year: Int, month: Int, day: Int) -> Holiday:
+    return Holiday(name, year, month, day, [], "", false, 0, false, 0, [], [])
+
+# `offset=DateOffset(weekday=MO(n))`: the nth `weekday` (Monday 0) on or after the date (n above 0) or the last one on or before
+# it (n below 0).
+pub fn holiday_with_weekday(holiday: Holiday, weekday: Int, n: Int) -> Holiday:
+    return holiday_with_offset(holiday, HolidayOffset("weekday", weekday, n))
+
+# `offset=Day(n)`: `n` days later.
+pub fn holiday_with_days(holiday: Holiday, n: Int) -> Holiday:
+    return holiday_with_offset(holiday, HolidayOffset("days", 0, n))
+
+# `offset=Easter()`: Easter Sunday of the date's year.
+pub fn holiday_with_easter(holiday: Holiday) -> Holiday:
+    return holiday_with_offset(holiday, HolidayOffset("easter", 0, 1))
+
+# One more offset, applied after the earlier ones (pandas' offset list).
+pub fn holiday_with_offset(holiday: Holiday, offset: HolidayOffset) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, list_push(holiday.offsets, offset), holiday.observance, holiday.has_start, holiday.start_day, holiday.has_end, holiday.end_day, holiday.days_of_week, holiday.exclude)
+
+# `observance=`: `nearest_workday`, `sunday_to_monday`, `next_monday`, `next_monday_or_tuesday`, `previous_friday`, `next_workday`,
+# `previous_workday`, `before_nearest_workday`, `after_nearest_workday` or `weekend_to_monday`.
+pub fn holiday_with_observance(holiday: Holiday, observance: Text) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, holiday.offsets, observance, holiday.has_start, holiday.start_day, holiday.has_end, holiday.end_day, holiday.days_of_week, holiday.exclude)
+
+# `start_date=` and `end_date=` as days since 1970-01-01 (the rule gives no date before or after).
+pub fn holiday_with_start(holiday: Holiday, start_day: Int) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, holiday.offsets, holiday.observance, true, start_day, holiday.has_end, holiday.end_day, holiday.days_of_week, holiday.exclude)
+
+pub fn holiday_with_end(holiday: Holiday, end_day: Int) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, holiday.offsets, holiday.observance, holiday.has_start, holiday.start_day, true, end_day, holiday.days_of_week, holiday.exclude)
+
+# `days_of_week=`: keep only dates on these weekdays (Monday 0).
+pub fn holiday_with_days_of_week(holiday: Holiday, days: List[Int]) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, holiday.offsets, holiday.observance, holiday.has_start, holiday.start_day, holiday.has_end, holiday.end_day, days, holiday.exclude)
+
+# `exclude_dates=`: days since 1970-01-01 that are never holidays.
+pub fn holiday_with_excluded(holiday: Holiday, days: List[Int]) -> Holiday:
+    return Holiday(holiday.name, holiday.year, holiday.month, holiday.day, holiday.offsets, holiday.observance, holiday.has_start, holiday.start_day, holiday.has_end, holiday.end_day, holiday.days_of_week, days)
+
+pub fn holiday_calendar(name: Text, rules: List[Holiday]) -> HolidayCalendar:
+    return HolidayCalendar(name, rules)
+
+pub fn calendar_with_rule(calendar: HolidayCalendar, rule: Holiday) -> HolidayCalendar:
+    return HolidayCalendar(calendar.name, list_push(calendar.rules, rule))
+
+# The named rules of pandas.tseries.holiday.
+pub fn holiday_us_new_years_day() -> Holiday:
+    return holiday_with_observance(holiday_rule("New Year's Day", 1, 1), "nearest_workday")
+
+pub fn holiday_us_martin_luther_king() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Birthday of Martin Luther King, Jr.", 1, 1), 0, 3)
+
+pub fn holiday_us_presidents_day() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Washington's Birthday", 2, 1), 0, 3)
+
+pub fn holiday_us_memorial_day() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Memorial Day", 5, 31), 0, -1)
+
+pub fn holiday_us_juneteenth() -> Holiday:
+    return holiday_with_start(holiday_with_observance(holiday_rule("Juneteenth National Independence Day", 6, 19), "nearest_workday"), cal_days_from_civil(2021, 1, 1))
+
+pub fn holiday_us_independence_day() -> Holiday:
+    return holiday_with_observance(holiday_rule("Independence Day", 7, 4), "nearest_workday")
+
+pub fn holiday_us_labor_day() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Labor Day", 9, 1), 0, 1)
+
+pub fn holiday_us_columbus_day() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Columbus Day", 10, 1), 0, 2)
+
+pub fn holiday_us_veterans_day() -> Holiday:
+    return holiday_with_observance(holiday_rule("Veterans Day", 11, 11), "nearest_workday")
+
+pub fn holiday_us_thanksgiving() -> Holiday:
+    return holiday_with_weekday(holiday_rule("Thanksgiving Day", 11, 1), 3, 4)
+
+pub fn holiday_us_christmas() -> Holiday:
+    return holiday_with_observance(holiday_rule("Christmas Day", 12, 25), "nearest_workday")
+
+pub fn holiday_good_friday() -> Holiday:
+    return holiday_with_days(holiday_with_easter(holiday_rule("Good Friday", 1, 1)), -2)
+
+pub fn holiday_easter_monday() -> Holiday:
+    return holiday_with_days(holiday_with_easter(holiday_rule("Easter Monday", 1, 1)), 1)
+
+# `USFederalHolidayCalendar`.
+pub fn calendar_us_federal() -> HolidayCalendar:
+    return HolidayCalendar("USFederalHolidayCalendar", [holiday_us_new_years_day(), holiday_us_martin_luther_king(), holiday_us_presidents_day(), holiday_us_memorial_day(), holiday_us_juneteenth(), holiday_us_independence_day(), holiday_us_labor_day(), holiday_us_columbus_day(), holiday_us_veterans_day(), holiday_us_thanksgiving(), holiday_us_christmas()])
+
+fn holiday_error(message: Text) -> StdError:
+    return value_error(message)
+
+fn nearest_workday(day: Int) -> Int:
+    let weekday = cal_weekday(day)
+    if weekday == 5:
+        return day - 1
+    if weekday == 6:
+        return day + 1
+    return day
+
+fn next_workday(day: Int) -> Int:
+    var at = day + 1
+    while cal_weekday(at) > 4:
+        set at = at + 1
+    return at
+
+fn previous_workday(day: Int) -> Int:
+    var at = day - 1
+    while cal_weekday(at) > 4:
+        set at = at - 1
+    return at
+
+fn observe(name: Text, day: Int) -> Result[Int, StdError]:
+    let weekday = cal_weekday(day)
+    if name == "nearest_workday":
+        return Ok(nearest_workday(day))
+    if name == "sunday_to_monday":
+        if weekday == 6:
+            return Ok(day + 1)
+        return Ok(day)
+    if name == "next_monday" or name == "weekend_to_monday":
+        if weekday == 5:
+            return Ok(day + 2)
+        if weekday == 6:
+            return Ok(day + 1)
+        return Ok(day)
+    if name == "next_monday_or_tuesday":
+        if weekday == 5 or weekday == 6:
+            return Ok(day + 2)
+        if weekday == 0:
+            return Ok(day + 1)
+        return Ok(day)
+    if name == "previous_friday":
+        if weekday == 5:
+            return Ok(day - 1)
+        if weekday == 6:
+            return Ok(day - 2)
+        return Ok(day)
+    if name == "next_workday":
+        return Ok(next_workday(day))
+    if name == "previous_workday":
+        return Ok(previous_workday(day))
+    if name == "before_nearest_workday":
+        return Ok(previous_workday(nearest_workday(day)))
+    if name == "after_nearest_workday":
+        return Ok(next_workday(nearest_workday(day)))
+    return Err(holiday_error("`" + name + "` is not an observance (nearest_workday sunday_to_monday next_monday next_monday_or_tuesday previous_friday next_workday previous_workday before_nearest_workday after_nearest_workday weekend_to_monday)"))
+
+fn apply_offset(offset: HolidayOffset, day: Int) -> Int:
+    if offset.kind == "days":
+        return day + offset.n
+    if offset.kind == "easter":
+        var year = cal_civil_from_days(day)[0]
+        var found = easter_day(year)
+        if found <= day:
+            set found = easter_day(year + 1)
+        return found
+    var jump = (abs_int(offset.n) - 1) * 7
+    if offset.n > 0:
+        set jump = jump + (7 - cal_weekday(day) + offset.weekday) % 7
+        return day + jump
+    set jump = jump + (cal_weekday(day) - offset.weekday) % 7
+    return day - jump
+
+fn abs_int(value: Int) -> Int:
+    if value < 0:
+        return 0 - value
+    return value
+
+# The dates `holiday` gives between two days (since 1970-01-01), inclusive, ascending.
+pub fn holiday_days(holiday: Holiday, from_day: Int, to_day: Int) -> Result[List[Int], StdError]:
+    var out: List[Int] = []
+    if holiday.year != 0:
+        let single = cal_days_from_civil(holiday.year, holiday.month, holiday.day)
+        return Ok([single])
+    if holiday.observance != "" and len(holiday.offsets) > 0:
+        return Err(holiday_error("a holiday takes an observance or offsets, not both"))
+    var year = cal_civil_from_days(from_day)[0] - 1
+    let last_year = cal_civil_from_days(to_day)[0] + 1
+    var low = from_day
+    var high = to_day
+    if holiday.has_start and holiday.start_day > low:
+        set low = holiday.start_day
+    if holiday.has_end and holiday.end_day < high:
+        set high = holiday.end_day
+    while year <= last_year:
+        var day = cal_days_from_civil(year, holiday.month, holiday.day)
+        if holiday.observance != "":
+            set day = observe(holiday.observance, day)?
+        else:
+            for offset in holiday.offsets:
+                set day = apply_offset(offset, day)
+        var keep = day >= low and day <= high
+        if keep and len(holiday.days_of_week) > 0:
+            set keep = list_contains(holiday.days_of_week, cal_weekday(day))
+        if keep and list_contains(holiday.exclude, day):
+            set keep = false
+        if keep:
+            set out = list_push(out, day)
+        set year = year + 1
+    return Ok(sort_days(out))
+
+fn sort_days(days: List[Int]) -> List[Int]:
+    return array_to_list(array_sort(array_i64(days)))
+
+# Every holiday of the calendar between two instants (their dates), ascending (a date two rules give appears twice, as pandas): `calendar.holidays(start,
+# end)` as midnight timestamps.
+pub fn calendar_holidays(calendar: HolidayCalendar, start: Instant, end: Instant) -> Result[Column, StdError]:
+    let named = calendar_pairs(calendar, start, end)?
+    var days: List[Int] = []
+    for pair in named:
+        set days = list_push(days, pair.day)
+    return Ok(column_from_ints_kind("", "timestamp", array_mul_scalar(array_i64(days), 86400000000), array_bool_zeros([0])))
+
+# `calendar.holidays(start, end, return_name=True)` as a frame of `date` (timestamp) and `name` (text), ascending by date.
+pub fn calendar_holiday_names(calendar: HolidayCalendar, start: Instant, end: Instant) -> Result[Frame, StdError]:
+    let named = calendar_pairs(calendar, start, end)?
+    var days: List[Int] = []
+    var names: List[Text] = []
+    for pair in named:
+        set days = list_push(days, pair.day)
+        set names = list_push(names, pair.name)
+    return frame_new([column_from_ints_kind("date", "timestamp", array_mul_scalar(array_i64(days), 86400000000), array_bool_zeros([0])), column_text("name", names)])
+
+record NamedDay:
+    day: Int
+    name: Text
+
+fn calendar_pairs(calendar: HolidayCalendar, start: Instant, end: Instant) -> Result[List[NamedDay], StdError]:
+    let from_day = start.unix_microseconds // 86400000000
+    let to_day = end.unix_microseconds // 86400000000
+    var pairs: List[NamedDay] = []
+    for rule in calendar.rules:
+        for day in holiday_days(rule, from_day, to_day)?:
+            set pairs = list_push(pairs, NamedDay(day, rule.name))
+    let order = array_argsort(array_i64(map_list(pairs, fn(pair: NamedDay) -> Int: pair.day)))
+    var sorted: List[NamedDay] = []
+    for at in array_to_list(order):
+        set sorted = list_push(sorted, pairs[at])
+    return Ok(sorted)
+
+# The calendar's holidays between two instants as a `BusinessCalendar` (Monday to Friday counted), for
+# `column_is_business_day` and the custom business offsets.
+pub fn calendar_business(calendar: HolidayCalendar, start: Instant, end: Instant) -> Result[BusinessCalendar, StdError]:
+    let named = calendar_pairs(calendar, start, end)?
+    var days: List[Int] = []
+    for pair in named:
+        set days = list_push(days, pair.day)
+    return Ok(calendar_with_holidays(business_calendar(), days))
+
+# `CustomBusinessDay(calendar=calendar)`: the custom business-day offset over a calendar's holidays between two instants.
+pub fn offset_custom_business_calendar(calendar: HolidayCalendar, start: Instant, end: Instant) -> Result[Offset, StdError]:
+    let business = calendar_business(calendar, start, end)?
+    return Ok(offset_custom_business_day(business.weekmask, business.holidays))
