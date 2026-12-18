@@ -1457,7 +1457,8 @@ fn unwrap_or_empty(value: Option[Text]) -> Text:
 
 # `pd.lreshape(frame, groups)`: each group names the wide columns that become one long column
 # (the key); the columns in no group repeat for every position of the groups, which must all have
-# the same length. The result has the columns in no group, then the group columns in key order;
+# the same length. The result has the columns in no group, then the group columns in key order (a
+# Guion map is ordered by key, so alphabetical);
 # `dropna` leaves out the rows with a missing value in any group column.
 pub fn frame_lreshape_with(frame: Frame, groups: Map[Text, List[Text]], dropna: Bool) -> Result[Frame, StdError]:
     var keys: List[Text] = []
