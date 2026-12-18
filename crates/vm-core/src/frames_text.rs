@@ -36,7 +36,9 @@ fn text_arg(value: &Value, span: Span) -> Result<String, RuntimeError> {
 
 fn int_arg(value: &Value, span: Span) -> Result<i64, RuntimeError> {
     match value {
-        Value::Int(n) => n.to_i64().ok_or_else(|| invalid("the integer is out of range", span)),
+        Value::Int(n) => n
+            .to_i64()
+            .ok_or_else(|| invalid("the integer is out of range", span)),
         _ => Err(invalid("expected Int", span)),
     }
 }
@@ -68,7 +70,8 @@ impl Hasher for TextHasher {
         if !rest.is_empty() {
             let mut last = [0u8; 8];
             last[..rest.len()].copy_from_slice(rest);
-            state = (state.rotate_left(5) ^ u64::from_le_bytes(last)).wrapping_mul(0x517c_c1b7_2722_0a95);
+            state = (state.rotate_left(5) ^ u64::from_le_bytes(last))
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         self.0 = state;
     }
@@ -102,7 +105,9 @@ impl Dictionary {
     /// A dictionary for about `rows` texts, whose table is big enough that the common case of
     /// many distinct texts never has to grow it.
     fn for_rows(rows: usize) -> Self {
-        let size = (rows.saturating_mul(2)).clamp(1024, 1 << 23).next_power_of_two();
+        let size = (rows.saturating_mul(2))
+            .clamp(1024, 1 << 23)
+            .next_power_of_two();
         Dictionary {
             bytes: Vec::new(),
             ends: Vec::new(),
@@ -282,7 +287,11 @@ fn replace_literal(entry: &str, old: &str, new: &str, count: i64, out: &mut Stri
 }
 
 fn clamp_index(value: i64, size: i64) -> i64 {
-    let shifted = if value < 0 { value.saturating_add(size) } else { value };
+    let shifted = if value < 0 {
+        value.saturating_add(size)
+    } else {
+        value
+    };
     shifted.clamp(0, size)
 }
 
@@ -392,9 +401,9 @@ fn directives_supported(format: &str) -> bool {
         if c == '%' {
             match chars.next() {
                 Some(
-                    'Y' | 'y' | 'C' | 'm' | 'd' | 'e' | 'H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'a' | 'A'
-                    | 'b' | 'h' | 'B' | 'j' | 'U' | 'W' | 'w' | 'u' | 'G' | 'g' | 'V' | '%' | 'n'
-                    | 't' | 'F' | 'D' | 'T' | 'X' | 'R' | 'x' | 'c',
+                    'Y' | 'y' | 'C' | 'm' | 'd' | 'e' | 'H' | 'I' | 'M' | 'S' | 'f' | 'p' | 'a'
+                    | 'A' | 'b' | 'h' | 'B' | 'j' | 'U' | 'W' | 'w' | 'u' | 'G' | 'g' | 'V' | '%'
+                    | 'n' | 't' | 'F' | 'D' | 'T' | 'X' | 'R' | 'x' | 'c',
                 ) => {}
                 _ => return false,
             }
@@ -558,9 +567,16 @@ pub fn run_text(
         FramesFunction::TextEntryInts => {
             let entries = entries_of(&operands[0], span)?;
             let op = int_arg(&operands[1], span)?;
-            charge_allocation(budget, entries.len().saturating_mul(8).saturating_add(64), span)?;
+            charge_allocation(
+                budget,
+                entries.len().saturating_mul(8).saturating_add(64),
+                span,
+            )?;
             let out = match op {
-                0 => entries.iter().map(|entry| entry.chars().count() as i64).collect(),
+                0 => entries
+                    .iter()
+                    .map(|entry| entry.chars().count() as i64)
+                    .collect(),
                 1 => entries
                     .iter()
                     .map(|entry| mix(siphash24(entry.as_bytes())) as i64)

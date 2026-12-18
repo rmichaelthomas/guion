@@ -1718,7 +1718,11 @@ macro_rules! with_numeric {
 
 /// Charges a transient buffer and notes it in `held`, so `apply` can release it however the
 /// kernel ends.
-pub(crate) fn hold(charge: &mut Charge<'_>, held: &mut usize, bytes: usize) -> Result<(), ArrayError> {
+pub(crate) fn hold(
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+    bytes: usize,
+) -> Result<(), ArrayError> {
     charge(bytes)?;
     *held = held.saturating_add(bytes);
     Ok(())
@@ -1854,7 +1858,8 @@ impl std::hash::Hasher for KeyHasher {
     }
 }
 
-pub(crate) type KeyMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
+pub(crate) type KeyMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
 pub(crate) fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayError> {
     if array.shape.len() != 1 {

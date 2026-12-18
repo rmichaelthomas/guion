@@ -8,9 +8,9 @@ use guion_model::{ArrayFunction, ArrayValue, ElementType, Value};
 
 use crate::array::{ArrayError, Charge, Element};
 use crate::array_compute::{
-    array_arg, array_bytes, collect_chunks, element_error, element_key, error, finish,
-    group_codes, group_count, hold, i64_items, int_arg, radix_argsort_stable, rank1, KeyMap,
-    Numeric, NONFINITE, RADIX_MIN_LEN,
+    array_arg, array_bytes, collect_chunks, element_error, element_key, error, finish, group_codes,
+    group_count, hold, i64_items, int_arg, radix_argsort_stable, rank1, KeyMap, Numeric, NONFINITE,
+    RADIX_MIN_LEN,
 };
 use crate::parallel::threads_for_elements;
 
@@ -52,8 +52,14 @@ pub(crate) fn fill_index(
     }
     let n = valid.len();
     charge(array_bytes(ElementType::I64, 1, n))?;
-    let first = valid.iter().position(|present| *present).map_or(-1, |at| at as i64);
-    let last = valid.iter().rposition(|present| *present).map_or(-1, |at| at as i64);
+    let first = valid
+        .iter()
+        .position(|present| *present)
+        .map_or(-1, |at| at as i64);
+    let last = valid
+        .iter()
+        .rposition(|present| *present)
+        .map_or(-1, |at| at as i64);
     let cap = if limit >= 1 { limit } else { n as i128 + 1 };
     let forward = function == ArrayFunction::FfillIndex;
     let mut out = vec![-1i64; n];
@@ -154,6 +160,7 @@ pub(crate) fn rank(
     let mut before: Vec<i64> = Vec::new();
     let mut present: Vec<i64> = Vec::with_capacity(count);
     let mut after: Vec<i64> = Vec::new();
+    #[allow(clippy::needless_range_loop)]
     for at in 0..count {
         match group_of(valid[at]) {
             0 => before.push(at as i64),
@@ -219,8 +226,8 @@ pub(crate) fn cumulative<T: Numeric>(
             let mut best: Option<T> = None;
             for item in items {
                 let next = match best {
-                    Some(held) if largest && !(*item >= held) => held,
-                    Some(held) if !largest && !(*item <= held) => held,
+                    Some(held) if largest && *item < held => held,
+                    Some(held) if !largest && *item > held => held,
                     _ => *item,
                 };
                 best = Some(next);
@@ -246,9 +253,7 @@ fn same_length(name: &str, values: usize, codes: usize) -> Result<(), ArrayError
     if values != codes {
         return error(
             "R_ARRAY_SHAPE",
-            format!(
-                "{name} needs one code per value, got {values} values and {codes} codes"
-            ),
+            format!("{name} needs one code per value, got {values} values and {codes} codes"),
         );
     }
     Ok(())
@@ -267,7 +272,11 @@ pub(crate) fn group_median(
     let groups = group_count(args, 2, name)?;
     same_length(name, values.len(), codes.len())?;
     group_codes(codes, groups, name)?;
-    hold(charge, held, values.len().saturating_mul(8) + groups.saturating_mul(16))?;
+    hold(
+        charge,
+        held,
+        values.len().saturating_mul(8) + groups.saturating_mul(16),
+    )?;
     charge(array_bytes(ElementType::F64, 1, groups))?;
     let mut starts = vec![0usize; groups + 1];
     for code in codes {
@@ -531,7 +540,11 @@ fn join_sides(
         };
         one_each &= found == 1;
         pairs = pairs
-            .checked_add(if found == 0 && keep_unmatched { 1 } else { found })
+            .checked_add(if found == 0 && keep_unmatched {
+                1
+            } else {
+                found
+            })
             .ok_or_else(|| {
                 (
                     "R_ARRAY_SHAPE",

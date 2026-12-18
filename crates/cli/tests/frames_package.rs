@@ -60,11 +60,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         text(&named)
     );
     named = guion(&package(), &["test", "tests_kernels.gu"]);
-    assert!(
-        text(&named).contains("12 tests passed"),
-        "{}",
-        text(&named)
-    );
+    assert!(text(&named).contains("12 tests passed"), "{}", text(&named));
 }
 
 #[test]
