@@ -842,7 +842,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 27] = [
+    let cases: [(&str, &str); 26] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -859,7 +859,6 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
         ),
         ("unix_time_ms", "let value = unix_time_ms()"),
         ("time_today_local", "let value = time_today_local()"),
-        ("sleep_ms", "sleep_ms(1)"),
         (
             "crypto_random_bytes",
             "let value = native_crypto_random_bytes(4)",

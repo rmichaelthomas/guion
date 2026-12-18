@@ -207,10 +207,10 @@ fn agent_index_lists_browser_page() {
 }
 
 #[test]
-fn parallel_map_is_the_one_higher_order_operation_the_browser_vm_lacks() {
+fn parallel_map_and_tasks_run_in_the_browser_vm_on_one_thread() {
     let artifact = compile(
         "fixture.gu",
-        "fn k(x: Int) -> Int:\n    return 0 - x\n\nfn main() -> Int:\n    let s = parallel_map([1], k, 2)\n    return 0\n",
+        "fn k(x: Int) -> Int:\n    return 0 - x\n\nfn main() -> Int:\n    match parallel_map([1, 2], k, 2):\n        Ok(values):\n            return values[1]\n        Err(e):\n            return 0\n",
     )
     .unwrap()
     .to_bytes()
@@ -220,12 +220,11 @@ fn parallel_map_is_the_one_higher_order_operation_the_browser_vm_lacks() {
         br#"{"abi":{"major":1,"minor":0},"entry":"main","arguments":[],"capabilities":[]}"#,
     ))
     .unwrap();
-    assert_eq!(response["code"], "R_HOST_UNSUPPORTED", "{response}");
-    assert!(response["message"]
-        .as_str()
-        .unwrap()
-        .contains("`ParallelMap`"));
-    assert!(page().contains("ParallelMap"));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["value"]["value"], "-2");
+    let page = page();
+    assert!(page.contains("R_DEADLOCK"));
+    assert!(page.contains("virtual"));
 }
 
 #[test]

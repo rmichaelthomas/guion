@@ -15,6 +15,9 @@ use guion_model::{
     Value,
 };
 use guion_vm_core::{host_function_name, PortableHost, RunOutcome, Suspension, VmHost, VmLimits};
+mod offload;
+pub use offload::execute_item_request;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::{cell::UnsafeCell, sync::Arc};
@@ -1328,6 +1331,13 @@ fn execute_typed(
     if host_calls {
         let mut host = PortableHost::new(Arc::new(artifact), limits)
             .with_host_grants(request.capabilities.iter().cloned());
+        if request
+            .capabilities
+            .iter()
+            .any(|name| name == offload::CALL)
+        {
+            host.enable_parallel_offload();
+        }
         let outcome = host.invoke_resumable(&request.entry, args, step_budget);
         return conclude(host, wire_ceilings, 1, nodes, outcome);
     }
@@ -1475,7 +1485,46 @@ fn conclude(
                 message: None,
             }))
         }
-        Ok(RunOutcome::Suspended(suspension)) => {
+        Ok(RunOutcome::Suspended(mut suspension)) => {
+            let mut host = host;
+            // A pause for workers: send the items, or run them here if they cannot be sent.
+            let mut offered = None;
+            while suspension.is_offload() {
+                let request = host.take_offload_request();
+                match request.and_then(|request| {
+                    offload::request_payload(&request, &artifact.records, ceilings)
+                }) {
+                    Some(text) => {
+                        offered = Some(text);
+                        break;
+                    }
+                    None => match host.resume_offload(suspension, None) {
+                        Ok(RunOutcome::Suspended(next)) => suspension = next,
+                        other => return conclude(host, ceilings, id, nodes, other),
+                    },
+                }
+            }
+            let stdout = host.output().to_owned();
+            let steps = u32::try_from(host.steps_used()).unwrap_or(u32::MAX);
+            if let Some(text) = offered {
+                let pending = WirePendingResponse {
+                    abi: ABI_V1_1,
+                    pending: WirePending {
+                        id,
+                        call: offload::CALL.to_owned(),
+                        arguments: vec![WireValue::Text(text)],
+                        stdout,
+                        steps,
+                    },
+                };
+                store_waiting(WaitingRun {
+                    host,
+                    suspension,
+                    id,
+                    ceilings,
+                });
+                return Ok(Typed::Pending(pending));
+            }
             let call = host_function_name(suspension.external(&artifact));
             let mut arguments = Vec::with_capacity(suspension.arguments().len());
             for argument in suspension.arguments() {
@@ -1596,33 +1645,45 @@ pub fn resume_artifact_request(request_json: &[u8]) -> (Vec<u8>, u32) {
     } = waiting;
     let artifact = Arc::clone(host.artifact());
     let mut nodes = 0;
-    let answer = match (request.result, request.error) {
-        (Some(wire), _) => {
-            match decode_wire_value_within(wire, &artifact.records, 0, &mut nodes, ceilings) {
-                Ok(value) => Ok(value),
-                // The answer is not a value the ABI can carry: the run is over.
-                Err(failure) => {
-                    return serialize_failure_for(ABI_V1_1, &failure.code, &failure.message)
+    let (outcome, ceilings) = if suspension.is_offload() {
+        // Workers' outcomes, or an error or anything else when the page could not run the items:
+        // the VM runs what it was not given.
+        let results = match request.result {
+            Some(WireValue::Text(text)) if request.error.is_none() => {
+                Some(offload::parse_results(&text, &artifact.records))
+            }
+            _ => None,
+        };
+        (host.resume_offload(suspension, results), ceilings)
+    } else {
+        let answer = match (request.result, request.error) {
+            (Some(wire), _) => {
+                match decode_wire_value_within(wire, &artifact.records, 0, &mut nodes, ceilings) {
+                    Ok(value) => Ok(value),
+                    // The answer is not a value the ABI can carry: the run is over.
+                    Err(failure) => {
+                        return serialize_failure_for(ABI_V1_1, &failure.code, &failure.message)
+                    }
                 }
             }
-        }
-        (None, Some(error)) => {
-            let name = host_function_name(suspension.external(&artifact));
-            let mut message = error.message;
-            let mut end = message.len().min(MAX_ERROR_BYTES);
-            while !message.is_char_boundary(end) {
-                end -= 1;
+            (None, Some(error)) => {
+                let name = host_function_name(suspension.external(&artifact));
+                let mut message = error.message;
+                let mut end = message.len().min(MAX_ERROR_BYTES);
+                while !message.is_char_boundary(end) {
+                    end -= 1;
+                }
+                message.truncate(end);
+                Err(RuntimeError::new(
+                    "R_HOST_CALL_FAILED",
+                    format!("host function `{name}` failed: {message}"),
+                    Span::default(),
+                ))
             }
-            message.truncate(end);
-            Err(RuntimeError::new(
-                "R_HOST_CALL_FAILED",
-                format!("host function `{name}` failed: {message}"),
-                Span::default(),
-            ))
-        }
-        (None, None) => unreachable!("exactly one answer was checked above"),
+            (None, None) => unreachable!("exactly one answer was checked above"),
+        };
+        (host.resume(suspension, answer), ceilings)
     };
-    let outcome = host.resume(suspension, answer);
     match conclude(host, ceilings, id + 1, nodes, outcome) {
         Ok(Typed::Response(response)) => {
             let status = if response.ok { 0 } else { 1 };

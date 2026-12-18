@@ -232,6 +232,7 @@ export async function buildSite({ srcDir, vendorDir, outDir, repoRoot = REPO_ROO
   if (existsSync(loaderFile)) {
     await mkdir(path.join(outDir, 'playground'), { recursive: true });
     await cp(loaderFile, path.join(outDir, 'playground', 'loader.mjs'));
+    for (const name of ['parallel.mjs', 'parallel-worker.mjs']) await cp(path.join(srcDir, 'playground', name), path.join(outDir, 'playground', name));
     const termsScript = path.join(srcDir, 'playground', 'terms.mjs');
     if (existsSync(termsScript)) await cp(termsScript, path.join(outDir, 'playground', 'terms.mjs'));
     if (existsSync(path.join(srcDir, 'playground', 'samples'))) {
