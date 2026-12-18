@@ -155,8 +155,8 @@ fn test_reads_and_writes_files() -> Unit:
     let frame = unwrap(frame_read_csv("fixtures/small.csv"))
     assert(frame_rows(frame) == 2)
     assert(column_kind(unwrap(frame_column(frame, "x"))) == "f64")
-    assert(unwrap(frame_write_csv(frame, "fixtures/out.csv")) == 2)
-    let again = unwrap(frame_read_csv("fixtures/out.csv"))
+    assert(unwrap(frame_write_csv(frame, "temp:out.csv")) == 2)
+    let again = unwrap(frame_read_csv("temp:out.csv"))
     assert(frame_show(again, 10) == frame_show(frame, 10))
     let lines = unwrap(frame_read_jsonl("fixtures/small.jsonl"))
     assert(column_missing(unwrap(frame_column(lines, "name"))) == 1)
@@ -760,10 +760,10 @@ fn test_write_jsonl_matches_pandas_and_reads_back() -> Unit:
     let s = column_text_opt("s", [st("x"), nt(), st("y z")])
     let b = column_from_bool("b", array_bool([true, false, false]), array_bool([true, true, false]))
     let frame = unwrap(frame_new([n, f, s, b]))
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 3)
-    let text = unwrap(read_text("fixtures/out.jsonl"))
+    assert(unwrap(frame_write_jsonl(frame, "temp:out.jsonl")) == 3)
+    let text = unwrap(read_text("temp:out.jsonl"))
     assert(text == "{\"n\":3,\"f\":1.5,\"s\":\"x\",\"b\":true}\n{\"n\":null,\"f\":2.0,\"s\":null,\"b\":false}\n{\"n\":-2,\"f\":null,\"s\":\"y z\",\"b\":null}\n")
-    let again = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    let again = unwrap(frame_read_jsonl("temp:out.jsonl"))
     assert(cells(gcol(again, "n")) == ["3", "NA", "-2"])
     assert(cells(gcol(again, "f")) == ["1.5", "2.0", "NA"])
     assert(cells(gcol(again, "s")) == ["x", "NA", "y z"])
@@ -775,8 +775,8 @@ fn test_read_jsonl_takes_column_order_from_the_text_as_pandas_does() -> Unit:
     # pandas 3.1.1 read_json(lines=True) on these lines gives the columns b a c d e: the first
     # line's keys in the order it writes them, then each later line's new keys in its order.
     let text = "{\"b\":1,\"a\":2}\n{\"c\":3,\"a\":4,\"d\":5}\n\n{\"e\":6,\"b\":7}\n"
-    assert(is_ok(write_text("fixtures/order.jsonl", text)))
-    let frame = unwrap(frame_read_jsonl("fixtures/order.jsonl"))
+    assert(is_ok(write_text("temp:order.jsonl", text)))
+    let frame = unwrap(frame_read_jsonl("temp:order.jsonl"))
     assert(frame_names(frame) == ["b", "a", "c", "d", "e"])
     assert(cells(gcol(frame, "b")) == ["1", "NA", "7"])
     assert(cells(gcol(frame, "a")) == ["2", "4", "NA"])
@@ -784,34 +784,34 @@ fn test_read_jsonl_takes_column_order_from_the_text_as_pandas_does() -> Unit:
     assert(cells(gcol(frame, "d")) == ["NA", "5", "NA"])
     assert(cells(gcol(frame, "e")) == ["NA", "NA", "6"])
     # Lines that repeat the first line's keys in another order add no column and keep its order.
-    assert(is_ok(write_text("fixtures/order.jsonl", "{\"z\":1,\"a\":2}\n{\"a\":3,\"z\":4}\n{\"y\":5,\"z\":6,\"a\":7}\n")))
-    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["z", "a", "y"])
+    assert(is_ok(write_text("temp:order.jsonl", "{\"z\":1,\"a\":2}\n{\"a\":3,\"z\":4}\n{\"y\":5,\"z\":6,\"a\":7}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("temp:order.jsonl"))) == ["z", "a", "y"])
     # A key written with an escape, and text in a value that looks like keys, change nothing.
-    assert(is_ok(write_text("fixtures/order.jsonl", "{\"q\\u0041\":\"{\\\"x\\\":1,\",\"b\":{\"m\":1,\"a\":2}}\n")))
-    assert(frame_names(unwrap(frame_read_jsonl("fixtures/order.jsonl"))) == ["qA", "b"])
+    assert(is_ok(write_text("temp:order.jsonl", "{\"q\\u0041\":\"{\\\"x\\\":1,\",\"b\":{\"m\":1,\"a\":2}}\n")))
+    assert(frame_names(unwrap(frame_read_jsonl("temp:order.jsonl"))) == ["qA", "b"])
 
 fn test_write_jsonl_then_read_keeps_the_column_order() -> Unit:
     let frame = unwrap(frame_new([column_i64("zebra", [1, 2]), column_text("apple", ["x", "y"]), column_f64("mango", [0.5, 1.5]), column_i64("Banana", [7, 8])]))
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/order-out.jsonl")) == 2)
-    let back = unwrap(frame_read_jsonl("fixtures/order-out.jsonl"))
+    assert(unwrap(frame_write_jsonl(frame, "temp:order-out.jsonl")) == 2)
+    let back = unwrap(frame_read_jsonl("temp:order-out.jsonl"))
     assert(frame_names(back) == ["zebra", "apple", "mango", "Banana"])
     assert(frame_show(back, 10) == frame_show(frame, 10))
 
 fn test_write_jsonl_escapes_text_and_handles_empty_frames() -> Unit:
     let odd = unwrap(frame_new([column_text("k\"ey", ["a\"b", "line\nbreak", "tab\t/slash", "é東"]), column_text("empty", ["", "", "", ""])]))
-    assert(unwrap(frame_write_jsonl(odd, "fixtures/odd.jsonl")) == 4)
-    let back = unwrap(frame_read_jsonl("fixtures/odd.jsonl"))
+    assert(unwrap(frame_write_jsonl(odd, "temp:odd.jsonl")) == 4)
+    let back = unwrap(frame_read_jsonl("temp:odd.jsonl"))
     assert(cells(gcol(back, "k\"ey")) == ["a\"b", "line\nbreak", "tab\t/slash", "é東"])
     assert(cells(gcol(back, "empty")) == ["", "", "", ""])
-    assert(unwrap(frame_write_jsonl(frame_head(odd, 0), "fixtures/none.jsonl")) == 0)
-    assert(unwrap(read_text("fixtures/none.jsonl")) == "")
-    assert(error_code_of(frame_write_jsonl(odd, "fixtures/missing-dir/out.jsonl")) != "ok")
+    assert(unwrap(frame_write_jsonl(frame_head(odd, 0), "temp:none.jsonl")) == 0)
+    assert(unwrap(read_text("temp:none.jsonl")) == "")
+    assert(error_code_of(frame_write_jsonl(odd, "temp:missing-dir/out.jsonl")) != "ok")
 
 fn test_write_jsonl_streams_more_rows_than_one_chunk() -> Unit:
     let ids = list_range(0, 45001)
     let frame = unwrap(frame_new([column_i64("id", ids)]))
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/chunks.jsonl")) == 45001)
-    let back = unwrap(frame_read_jsonl("fixtures/chunks.jsonl"))
+    assert(unwrap(frame_write_jsonl(frame, "temp:chunks.jsonl")) == 45001)
+    let back = unwrap(frame_read_jsonl("temp:chunks.jsonl"))
     assert(frame_rows(back) == 45001)
     assert(column_get_i64(gcol(back, "id"), 19999) == Some(19999))
     assert(column_get_i64(gcol(back, "id"), 20000) == Some(20000))
@@ -975,14 +975,14 @@ fn test_timestamp_show_csv_and_jsonl() -> Unit:
     let frame = moment_frame()
     let shown = frame_show(frame, 10)
     assert(shown == "                  t  n\n2024-03-01 10:20:30  0\n1969-07-20 20:17:40  1\n                 NA  2\n2000-02-29 00:00:00  3\n2024-12-31 23:59:59  4\n1900-01-01 00:00:01  5\n2024-03-01 10:20:30  6\n[7 rows x 2 columns]")
-    assert(unwrap(frame_write_csv(frame, "fixtures/out.csv")) == 7)
-    assert(unwrap(read_text("fixtures/out.csv")) == "t,n\n2024-03-01 10:20:30,0\n1969-07-20 20:17:40,1\n,2\n2000-02-29 00:00:00,3\n2024-12-31 23:59:59,4\n1900-01-01 00:00:01,5\n2024-03-01 10:20:30,6\n")
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/out.jsonl")) == 7)
-    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.000\",\"n\":0}\n{\"t\":\"1969-07-20T20:17:40.000\",\"n\":1}\n{\"t\":null,\"n\":2}\n{\"t\":\"2000-02-29T00:00:00.000\",\"n\":3}\n{\"t\":\"2024-12-31T23:59:59.000\",\"n\":4}\n{\"t\":\"1900-01-01T00:00:01.000\",\"n\":5}\n{\"t\":\"2024-03-01T10:20:30.000\",\"n\":6}\n")
+    assert(unwrap(frame_write_csv(frame, "temp:out.csv")) == 7)
+    assert(unwrap(read_text("temp:out.csv")) == "t,n\n2024-03-01 10:20:30,0\n1969-07-20 20:17:40,1\n,2\n2000-02-29 00:00:00,3\n2024-12-31 23:59:59,4\n1900-01-01 00:00:01,5\n2024-03-01 10:20:30,6\n")
+    assert(unwrap(frame_write_jsonl(frame, "temp:out.jsonl")) == 7)
+    assert(unwrap(read_text("temp:out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.000\",\"n\":0}\n{\"t\":\"1969-07-20T20:17:40.000\",\"n\":1}\n{\"t\":null,\"n\":2}\n{\"t\":\"2000-02-29T00:00:00.000\",\"n\":3}\n{\"t\":\"2024-12-31T23:59:59.000\",\"n\":4}\n{\"t\":\"1900-01-01T00:00:01.000\",\"n\":5}\n{\"t\":\"2024-03-01T10:20:30.000\",\"n\":6}\n")
     let fractional = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430123456, 1709251200000000, 0]), array_bool([true, true, false]))]))
-    assert(unwrap(frame_write_jsonl(fractional, "fixtures/out.jsonl")) == 3)
-    assert(unwrap(read_text("fixtures/out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.123456\"}\n{\"t\":\"2024-03-01T00:00:00.000000\"}\n{\"t\":null}\n")
-    let back = unwrap(frame_read_jsonl("fixtures/out.jsonl"))
+    assert(unwrap(frame_write_jsonl(fractional, "temp:out.jsonl")) == 3)
+    assert(unwrap(read_text("temp:out.jsonl")) == "{\"t\":\"2024-03-01T10:20:30.123456\"}\n{\"t\":\"2024-03-01T00:00:00.000000\"}\n{\"t\":null}\n")
+    let back = unwrap(frame_read_jsonl("temp:out.jsonl"))
     assert(column_kind(gcol(back, "t")) == "text")
     assert(cells(gcol(back, "t")) == ["2024-03-01T10:20:30.123456", "2024-03-01T00:00:00.000000", "NA"])
     # pandas shows a column in one style, chosen from the rows shown.
@@ -1154,7 +1154,7 @@ fn test_parquet_columns_subset_and_refusals() -> Unit:
 fn test_parquet_write_round_trips_every_kind_with_every_codec() -> Unit:
     let source = unwrap(frame_read_parquet("fixtures/parquet/types.snappy.parquet"))
     for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"]:
-        let path = "fixtures/parquet-out-" + codec + ".parquet"
+        let path = "temp:parquet-out-" + codec + ".parquet"
         assert(unwrap(frame_write_parquet_with(source, path, codec)) == 3000)
         let back = unwrap(frame_read_parquet(path))
         assert(frame_names(back) == frame_names(source))
@@ -1167,9 +1167,9 @@ fn test_parquet_write_round_trips_every_kind_with_every_codec() -> Unit:
             assert(column_ints(other) == column_ints(column))
             assert(column_codes(other) == column_codes(column))
             assert(column_dictionary(other) == column_dictionary(column))
-    assert(unwrap(frame_write_parquet(source, "fixtures/parquet-out-default.parquet")) == 3000)
-    assert(parquet_code(frame_read_parquet("fixtures/parquet-out-default.parquet")) == "ok")
-    let none: Result[Int, StdError] = frame_write_parquet_with(source, "fixtures/parquet-out-bad.parquet", "bogus")
+    assert(unwrap(frame_write_parquet(source, "temp:parquet-out-default.parquet")) == 3000)
+    assert(parquet_code(frame_read_parquet("temp:parquet-out-default.parquet")) == "ok")
+    let none: Result[Int, StdError] = frame_write_parquet_with(source, "temp:parquet-out-bad.parquet", "bogus")
     assert(is_ok(none) == false)
     assert(error(none).code == "E_PARQUET_ARGUMENT")
 
@@ -1177,14 +1177,14 @@ fn test_parquet_empty_and_columnless_frames_round_trip() -> Unit:
     let empty = unwrap(frame_read_parquet("fixtures/parquet/empty.parquet"))
     assert(frame_rows(empty) == 0)
     assert(frame_names(empty) == ["a", "b"])
-    assert(unwrap(frame_write_parquet(empty, "fixtures/parquet-out-empty.parquet")) == 0)
-    let back = unwrap(frame_read_parquet("fixtures/parquet-out-empty.parquet"))
+    assert(unwrap(frame_write_parquet(empty, "temp:parquet-out-empty.parquet")) == 0)
+    let back = unwrap(frame_read_parquet("temp:parquet-out-empty.parquet"))
     assert(frame_names(back) == ["a", "b"])
     assert(frame_rows(back) == 0)
     let none: List[Column] = []
     let nothing = unwrap(frame_new(none))
-    assert(unwrap(frame_write_parquet(nothing, "fixtures/parquet-out-none.parquet")) == 0)
-    assert(len(frame_columns(unwrap(frame_read_parquet("fixtures/parquet-out-none.parquet")))) == 0)
+    assert(unwrap(frame_write_parquet(nothing, "temp:parquet-out-none.parquet")) == 0)
+    assert(len(frame_columns(unwrap(frame_read_parquet("temp:parquet-out-none.parquet")))) == 0)
 
 fn some_bytes(values: List[Int]) -> Option[Bytes]:
     return Some(bytes_from_ints(values))
@@ -1316,10 +1316,10 @@ fn test_nested_columns_write_to_csv_and_jsonl() -> Unit:
     let lists = column_list_text("xs", [["a", "b,c"], []])
     let record = unwrap(column_from_struct("r", [column_i64("n", [1, 2])], array_bool([true, false])))
     let frame = unwrap(frame_new([blobs, lists, record, nested_sample_two()]))
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/nested.jsonl")) == 2)
-    assert(unwrap(read_text("fixtures/nested.jsonl")) == "{\"b\":\"0x00ff\",\"xs\":[\"a\",\"b,c\"],\"r\":{\"n\":1},\"m\":{\"k\":1}}\n{\"b\":null,\"xs\":[],\"r\":null,\"m\":null}\n")
-    assert(unwrap(frame_write_csv(frame, "fixtures/nested.csv")) == 2)
-    assert(unwrap(read_text("fixtures/nested.csv")) == "b,xs,r,m\n0x00ff,\"[\"\"a\"\", \"\"b,c\"\"]\",{n: 1},\"{\"\"k\"\": 1}\"\n,[],,\n")
+    assert(unwrap(frame_write_jsonl(frame, "temp:nested.jsonl")) == 2)
+    assert(unwrap(read_text("temp:nested.jsonl")) == "{\"b\":\"0x00ff\",\"xs\":[\"a\",\"b,c\"],\"r\":{\"n\":1},\"m\":{\"k\":1}}\n{\"b\":null,\"xs\":[],\"r\":null,\"m\":null}\n")
+    assert(unwrap(frame_write_csv(frame, "temp:nested.csv")) == 2)
+    assert(unwrap(read_text("temp:nested.csv")) == "b,xs,r,m\n0x00ff,\"[\"\"a\"\", \"\"b,c\"\"]\",{n: 1},\"{\"\"k\"\": 1}\"\n,[],,\n")
     assert(column_cell_text(column_cast_text(blobs), 0) == "0x00ff")
 
 fn column_cast_text(column: Column) -> Column:
@@ -1365,7 +1365,7 @@ fn test_parquet_reads_nested_bytes_and_lzo_files() -> Unit:
 fn test_parquet_round_trips_nested_and_bytes_columns_with_every_codec() -> Unit:
     let source = unwrap(frame_read_parquet("fixtures/parquet/nested_deep.v2.parquet"))
     for codec in ["none", "snappy", "gzip", "zstd", "brotli", "lz4_raw"]:
-        let path = "fixtures/parquet-out-nested-" + codec + ".parquet"
+        let path = "temp:parquet-out-nested-" + codec + ".parquet"
         assert(unwrap(frame_write_parquet_with(source, path, codec)) == 700)
         let back = unwrap(frame_read_parquet(path))
         assert(frame_names(back) == frame_names(source))
@@ -1416,7 +1416,7 @@ fn test_parquet_writes_encrypted_files_that_read_back_only_with_the_keys() -> Un
     let cases = [parquet_keys(footer), parquet_keys_ctr(parquet_keys(footer)), parquet_keys_plaintext_footer(parquet_keys(footer)), parquet_keys_with_column(parquet_keys(footer), "ints", column), parquet_keys_with_aad_prefix(parquet_keys(footer), bytes_from_text("tester"), false)]
     var number = 0
     for keys in cases:
-        let path = "fixtures/parquet-out-encrypted-" + int_to_text(number) + ".parquet"
+        let path = "temp:parquet-out-encrypted-" + int_to_text(number) + ".parquet"
         assert(unwrap(frame_write_parquet_keyed(source, path, "zstd", keys)) == 700)
         let back = unwrap(frame_read_parquet_with(path, keys))
         for named in frame_columns(source):
@@ -1424,7 +1424,7 @@ fn test_parquet_writes_encrypted_files_that_read_back_only_with_the_keys() -> Un
         assert(parquet_code(frame_read_parquet(path)) == "E_PARQUET_KEY")
         assert(parquet_code(frame_read_parquet_with(path, parquet_keys(bytes_from_text("0123456789abcdeX")))) == "E_PARQUET_KEY")
         set number = number + 1
-    let bad = frame_write_parquet_keyed(source, "fixtures/parquet-out-bad-key.parquet", "zstd", parquet_keys(bytes_from_text("short")))
+    let bad = frame_write_parquet_keyed(source, "temp:parquet-out-bad-key.parquet", "zstd", parquet_keys(bytes_from_text("short")))
     assert(error(bad).code == "E_PARQUET_KEY")
 
 fn struct_of(name: Text, fields: List[Column]) -> Column:
@@ -1952,12 +1952,12 @@ fn test_csv_default_na_values_are_pandas_list() -> Unit:
 fn test_json_column_writes_to_csv_jsonl_parquet_and_show() -> Unit:
     let column = column_json_opt("j", [Some(json_int(1)), Some(json_text("a b")), None, Some(json_set(json_object(), "k", json_int(2)))])
     let frame = unwrap(frame_new([column, column_i64("n", [1, 2, 3, 4])]))
-    assert(unwrap(frame_write_jsonl(frame, "fixtures/json_kind.jsonl")) == 4)
-    assert(unwrap(read_text("fixtures/json_kind.jsonl")) == "{\"j\":1,\"n\":1}\n{\"j\":\"a b\",\"n\":2}\n{\"j\":null,\"n\":3}\n{\"j\":{\"k\":2},\"n\":4}\n")
-    assert(unwrap(frame_write_csv(frame, "fixtures/json_kind.csv")) == 4)
-    assert(frame_rows(unwrap(frame_read_csv("fixtures/json_kind.csv"))) == 4)
-    assert(unwrap(frame_write_parquet(frame, "fixtures/json_kind.parquet")) == 4)
-    let back = unwrap(frame_read_parquet("fixtures/json_kind.parquet"))
+    assert(unwrap(frame_write_jsonl(frame, "temp:json_kind.jsonl")) == 4)
+    assert(unwrap(read_text("temp:json_kind.jsonl")) == "{\"j\":1,\"n\":1}\n{\"j\":\"a b\",\"n\":2}\n{\"j\":null,\"n\":3}\n{\"j\":{\"k\":2},\"n\":4}\n")
+    assert(unwrap(frame_write_csv(frame, "temp:json_kind.csv")) == 4)
+    assert(frame_rows(unwrap(frame_read_csv("temp:json_kind.csv"))) == 4)
+    assert(unwrap(frame_write_parquet(frame, "temp:json_kind.parquet")) == 4)
+    let back = unwrap(frame_read_parquet("temp:json_kind.parquet"))
     let j = unwrap(frame_column(back, "j"))
     assert(column_kind(j) == "text")
     assert(column_get_text(j, 0) == st("1") and column_get_text(j, 1) == st("a b") and not is_some(column_get_text(j, 2)) and column_get_text(j, 3) == st("{\"k\":2}"))

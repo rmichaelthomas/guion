@@ -827,35 +827,133 @@ impl Runtime {
         self.runtime_profile_sampled = true;
         self
     }
-    pub fn load(
+    /// Make a fresh instance of the program `prototype` was loaded from, with its own state,
+    /// limits and tape, that shares the prototype's verified and register-compiled artifact and
+    /// its machine code. Loading verifies and compiles the whole program, which costs far more
+    /// than running one small test, so a test runner loads once, calls
+    /// [`Instance::prepare_native`], and forks an instance per test. The policy must have the
+    /// same limits as the prototype's (machine code is built for them).
+    pub fn fork(
         &self,
-        artifact: Artifact,
+        prototype: &Prototype,
         mut policy: HostPolicy,
     ) -> Result<Instance, RuntimeError> {
-        verify(&artifact)?;
+        let prototype = &prototype.0;
+        let artifact = Arc::clone(&prototype.artifact);
         let tape = match &self.tape {
             Some(mode) => Some(Arc::new(tape::Tape::open(
                 mode,
-                &artifact,
+                prototype.program_hash.as_ref().clone(),
                 &self.tape_redact,
             )?)),
             None => None,
         };
-        if let Some(metadata) = &artifact.build_metadata {
-            let limits = &metadata.resource_limits;
-            policy.instruction_limit = policy.instruction_limit.min(limits.instruction_limit);
-            policy.allocation_limit_bytes = policy
-                .allocation_limit_bytes
-                .min(limits.allocation_limit_bytes);
-            policy.call_depth_limit = policy.call_depth_limit.min(limits.call_depth_limit);
-            policy.output_limit_bytes = policy.output_limit_bytes.min(limits.output_limit_bytes);
-            policy.max_integer_digits = policy.max_integer_digits.min(limits.max_integer_digits);
-            policy.max_text_bytes = policy.max_text_bytes.min(limits.max_text_bytes);
-            policy.max_collection_items =
-                policy.max_collection_items.min(limits.max_collection_items);
-            policy.max_parallelism = policy.max_parallelism.min(limits.max_parallelism);
-            policy.max_file_bytes = policy.max_file_bytes.min(limits.max_file_bytes);
+        apply_build_limits(&artifact, &mut policy);
+        let mut database_roots = Vec::with_capacity(
+            1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
+        );
+        if let Some(root) = &policy.file_root {
+            database_roots.push(root.clone());
         }
+        database_roots.extend(policy.additional_file_roots.iter().cloned());
+        database_roots.extend(policy.file_root_aliases.values().cloned());
+        Ok(Instance {
+            program_hash: Arc::clone(&prototype.program_hash),
+            host_functions: HostFunctionTable::default(),
+            tape,
+            tape_lane: String::new(),
+            parallel_calls: 0,
+            parallel_effects: BTreeMap::new(),
+            artifact,
+            native_constants: Arc::clone(&prototype.native_constants),
+            registers: Arc::clone(&prototype.registers),
+            native: None,
+            native_code: prototype.native_code.clone(),
+            native_enabled: self.native_enabled,
+            native_whole_program_entry: self.native_whole_program_entry,
+            native_compile_attempted: prototype.native_compile_attempted,
+            runtime_profile_enabled: self.runtime_profile_enabled,
+            runtime_profile_sampled: self.runtime_profile_sampled,
+            runtime_profile_metrics: None,
+            native_calls: Arc::new(AtomicUsize::new(0)),
+            native_deoptimizations: Arc::new(AtomicUsize::new(0)),
+            native_deoptimization_sites: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            native_compilations: Arc::new(AtomicUsize::new(0)),
+            native_entry_copy_dominated: Vec::new(),
+            entry_plans: Vec::new(),
+            native_declined: Vec::new(),
+            native_entry_work: Vec::new(),
+            recent_results: Vec::new(),
+            readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
+            sockets: net_ops::SocketTable::default(),
+            databases: stdlib_services::DatabaseRegistry::with_roots(
+                database_roots,
+                policy.max_file_bytes,
+                policy.max_collection_items,
+                stdlib_services::SQLITE_BUSY_DEADLINE_MS,
+            ),
+            http: None,
+            toml_documents: stdlib_services::TomlRegistry::new(policy.max_text_bytes),
+            xml_documents: guion_vm_core::xml_host::XmlRegistry::new(),
+            policy,
+            output: String::new(),
+            program_stderr: String::new(),
+            streamed_bytes: 0,
+            replay_skip_stdout: replay_skip::ReplaySkip::default(),
+            replay_skip_stderr: replay_skip::ReplaySkip::default(),
+            closed: false,
+            steps_used: 0,
+            worker_threads: HashSet::new(),
+            cancelled: None,
+            #[cfg(feature = "python-interop")]
+            python_bridge: None,
+            host_stderr: String::new(),
+            effect_report: Vec::new(),
+            omitted_effects: 0,
+            python_native_image_observation: "not_used".into(),
+            python_native_images: Vec::new(),
+            together: tasks::Together::default(),
+            channels: Arc::new(tasks::ChannelTable::default()),
+            processes: background::ProcessTable::default(),
+        })
+    }
+
+    pub fn load(&self, artifact: Artifact, policy: HostPolicy) -> Result<Instance, RuntimeError> {
+        self.load_keeping_hash(artifact, policy, false)
+    }
+
+    /// Load a program to fork instances from (see [`Runtime::fork`]). The program is verified
+    /// and prepared once here; each fork skips that work.
+    pub fn load_prototype(
+        &self,
+        artifact: Artifact,
+        policy: HostPolicy,
+    ) -> Result<Prototype, RuntimeError> {
+        self.load_keeping_hash(artifact, policy, true)
+            .map(Prototype)
+    }
+
+    fn load_keeping_hash(
+        &self,
+        artifact: Artifact,
+        mut policy: HostPolicy,
+        keep_hash: bool,
+    ) -> Result<Instance, RuntimeError> {
+        verify(&artifact)?;
+        let program_hash = if keep_hash || self.tape.is_some() {
+            tape::program_hash(&artifact)
+        } else {
+            String::new()
+        };
+        let tape = match &self.tape {
+            Some(mode) => Some(Arc::new(tape::Tape::open(
+                mode,
+                program_hash.clone(),
+                &self.tape_redact,
+            )?)),
+            None => None,
+        };
+        apply_build_limits(&artifact, &mut policy);
         let mut database_roots = Vec::with_capacity(
             1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
         );
@@ -870,6 +968,7 @@ impl Runtime {
         let native_constants = native_constant_table(&artifact);
         let artifact = share_artifact(artifact);
         Ok(Instance {
+            program_hash: Arc::new(program_hash),
             host_functions: HostFunctionTable::default(),
             tape,
             tape_lane: String::new(),
@@ -927,6 +1026,46 @@ impl Runtime {
             channels: Arc::new(tasks::ChannelTable::default()),
             processes: background::ProcessTable::default(),
         })
+    }
+}
+
+/// Lower a policy's limits to the ones the artifact was built with.
+fn apply_build_limits(artifact: &Artifact, policy: &mut HostPolicy) {
+    if let Some(metadata) = &artifact.build_metadata {
+        let limits = &metadata.resource_limits;
+        policy.instruction_limit = policy.instruction_limit.min(limits.instruction_limit);
+        policy.allocation_limit_bytes = policy
+            .allocation_limit_bytes
+            .min(limits.allocation_limit_bytes);
+        policy.call_depth_limit = policy.call_depth_limit.min(limits.call_depth_limit);
+        policy.output_limit_bytes = policy.output_limit_bytes.min(limits.output_limit_bytes);
+        policy.max_integer_digits = policy.max_integer_digits.min(limits.max_integer_digits);
+        policy.max_text_bytes = policy.max_text_bytes.min(limits.max_text_bytes);
+        policy.max_collection_items = policy.max_collection_items.min(limits.max_collection_items);
+        policy.max_parallelism = policy.max_parallelism.min(limits.max_parallelism);
+        policy.max_file_bytes = policy.max_file_bytes.min(limits.max_file_bytes);
+    }
+}
+
+/// A program loaded once to make many instances from (see [`Runtime::fork`]). It is only read
+/// after it is prepared, so it may be shared between threads: the pieces forks take from it are
+/// the same shared, immutable program, register forms and machine code that `parallel_map`
+/// workers already share across threads.
+pub struct Prototype(Instance);
+
+// SAFETY: a prototype is never run. Forking only clones its `Arc`s, which are what worker
+// threads of one instance already share.
+unsafe impl Send for Prototype {}
+unsafe impl Sync for Prototype {}
+
+impl Prototype {
+    /// Get the program ready to share: compile it to machine code now (when machine code is
+    /// on), and switch the reference counts of its constants to atomic ones, as `parallel_map`
+    /// does before it starts workers. Call this before [`Runtime::fork`].
+    pub fn prepare(&mut self) {
+        self.0.ensure_native(0, false);
+        self.0.artifact.share_across_threads();
+        self.0.registers.share_across_threads();
     }
 }
 
@@ -1632,6 +1771,8 @@ fn fill_record_arguments(
 pub struct Instance {
     /// Functions the embedder registered; shared with `parallel_map` workers, where calls are
     /// serialized by the lock.
+    /// The program's hash for tapes; empty unless a tape or a prototype needed it.
+    program_hash: Arc<String>,
     host_functions: HostFunctionTable,
     tape: Option<Arc<tape::Tape>>,
     /// The `parallel_map` item this instance runs, as a tape lane name; empty for the program.
@@ -1711,6 +1852,113 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Compile the artifact to machine code once, when machine code is on.
+    fn ensure_native(&mut self, index: usize, profiled: bool) {
+        if !(self.native_enabled && !self.native_compile_attempted) {
+            return;
+        }
+        self.native_compile_attempted = true;
+        self.native = NativeBackend::compile(
+            &self.artifact,
+            NativeSymbols {
+                reserve_fuel: native_reserve_fuel as *const () as *const u8,
+                release_fuel: native_release_fuel as *const () as *const u8,
+                poll_cancellation: native_poll_cancellation as *const () as *const u8,
+                make_list: native_make_list as *const () as *const u8,
+                list_set_float_copy: native_list_set_float_copy as *const () as *const u8,
+                list_set_int_copy: native_list_set_int_copy as *const () as *const u8,
+                list_set_bool_copy: native_list_set_bool_copy as *const () as *const u8,
+                list_set_float_local: native_list_set_float_local as *const () as *const u8,
+                list_set_int_local: native_list_set_int_local as *const () as *const u8,
+                list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
+                list_push: native_list_push as *const () as *const u8,
+                list_push_value: native_list_push_value as *const () as *const u8,
+                list_push_local_counted: native_list_push_local_counted as *const () as *const u8,
+                list_set_value: native_list_set_value as *const () as *const u8,
+                array_f64_target: native_array_f64_target as *const () as *const u8,
+                array_f64_raise: native_array_f64_raise as *const () as *const u8,
+                array_release: native_array_release as *const () as *const u8,
+                array_sum_f64: native_array_sum_f64 as *const () as *const u8,
+                list_argsort: native_list_argsort as *const () as *const u8,
+                charge_record: native_charge_record as *const () as *const u8,
+                make_function: native_make_function as *const () as *const u8,
+                resolve_function: native_resolve_function as *const () as *const u8,
+                higher_order: native_higher_order as *const () as *const u8,
+                charge_value_clone: native_charge_value_clone as *const () as *const u8,
+                make_tagged_value: native_make_tagged_value as *const () as *const u8,
+                math: native_math as *const () as *const u8,
+                print: native_print as *const () as *const u8,
+                direct_operations: [
+                    native_direct_json_parse as *const () as *const u8,
+                    native_direct_json_try_text as *const () as *const u8,
+                    native_direct_json_try_get as *const () as *const u8,
+                    native_direct_json_try_int as *const () as *const u8,
+                    native_direct_file_next_line as *const () as *const u8,
+                    native_direct_get_field as *const () as *const u8,
+                    native_direct_args as *const () as *const u8,
+                    native_direct_text_equal as *const () as *const u8,
+                    native_direct_print_err as *const () as *const u8,
+                    native_direct_make_typed_map as *const () as *const u8,
+                    native_direct_json_array as *const () as *const u8,
+                    native_direct_map_keys as *const () as *const u8,
+                    native_direct_json_index as *const () as *const u8,
+                    native_direct_text_chars as *const () as *const u8,
+                    native_direct_json_get as *const () as *const u8,
+                    native_direct_json_stringify as *const () as *const u8,
+                    native_direct_text_concat as *const () as *const u8,
+                    native_direct_json_object as *const () as *const u8,
+                    native_direct_map_index as *const () as *const u8,
+                    native_direct_map_set as *const () as *const u8,
+                    native_direct_json_int as *const () as *const u8,
+                    native_direct_map_has as *const () as *const u8,
+                    native_direct_json_text as *const () as *const u8,
+                    native_direct_file_open_lines as *const () as *const u8,
+                    native_direct_file_close as *const () as *const u8,
+                    native_direct_text_collapse_whitespace as *const () as *const u8,
+                    native_direct_time_parse_timestamp as *const () as *const u8,
+                    native_direct_time_format_utc as *const () as *const u8,
+                    native_direct_text_slice as *const () as *const u8,
+                    native_direct_json_set_local as *const () as *const u8,
+                    native_direct_json_push_local as *const () as *const u8,
+                    native_direct_text_find as *const () as *const u8,
+                    native_direct_text_split as *const () as *const u8,
+                    native_direct_text_replace as *const () as *const u8,
+                    native_direct_text_trim as *const () as *const u8,
+                    native_direct_text_join as *const () as *const u8,
+                    native_direct_text_length as *const () as *const u8,
+                    native_direct_array_1 as *const () as *const u8,
+                    native_direct_array_2 as *const () as *const u8,
+                    native_direct_array_3 as *const () as *const u8,
+                    native_direct_list_1 as *const () as *const u8,
+                    native_direct_list_2 as *const () as *const u8,
+                    native_direct_list_3 as *const () as *const u8,
+                    native_direct_number_to_text as *const () as *const u8,
+                    native_direct_text_lower as *const () as *const u8,
+                    native_direct_text_upper as *const () as *const u8,
+                    native_direct_frames_2 as *const () as *const u8,
+                ],
+                make_record: native_direct_make_record as *const () as *const u8,
+                capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
+                capture_vm_continuation_fixed: native_capture_vm_continuation_fixed as *const ()
+                    as *const u8,
+                capture_vm_continuation_int2: native_capture_vm_continuation_int2 as *const ()
+                    as *const u8,
+                count_guest_branch: native_count_guest_branch as *const () as *const u8,
+                loop_safepoint: native_loop_safepoint as *const () as *const u8,
+                frame_mark: native_frame_mark as *const () as *const u8,
+                flush_tick: native_flush_tick as *const () as *const u8,
+            },
+            profiled,
+            self.native_whole_program_entry.then_some(index),
+            self.policy.call_depth_limit,
+            self.policy.max_integer_digits,
+        );
+        if let Some(native) = self.native.as_ref() {
+            self.native_code = Some(native.shared_code());
+            self.native_compilations.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Instructions the latest invocation consumed, including one that failed. The browser
     /// module reports the same count for the same program.
     pub fn steps_used(&self) -> u64 {
@@ -5846,110 +6094,7 @@ impl Instance {
             cancellation,
             runtime_profile.clone(),
         ));
-        if self.native_enabled && !self.native_compile_attempted {
-            self.native_compile_attempted = true;
-            self.native = NativeBackend::compile(
-                &self.artifact,
-                NativeSymbols {
-                    reserve_fuel: native_reserve_fuel as *const () as *const u8,
-                    release_fuel: native_release_fuel as *const () as *const u8,
-                    poll_cancellation: native_poll_cancellation as *const () as *const u8,
-                    make_list: native_make_list as *const () as *const u8,
-                    list_set_float_copy: native_list_set_float_copy as *const () as *const u8,
-                    list_set_int_copy: native_list_set_int_copy as *const () as *const u8,
-                    list_set_bool_copy: native_list_set_bool_copy as *const () as *const u8,
-                    list_set_float_local: native_list_set_float_local as *const () as *const u8,
-                    list_set_int_local: native_list_set_int_local as *const () as *const u8,
-                    list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
-                    list_push: native_list_push as *const () as *const u8,
-                    list_push_value: native_list_push_value as *const () as *const u8,
-                    list_push_local_counted: native_list_push_local_counted as *const ()
-                        as *const u8,
-                    list_set_value: native_list_set_value as *const () as *const u8,
-                    array_f64_target: native_array_f64_target as *const () as *const u8,
-                    array_f64_raise: native_array_f64_raise as *const () as *const u8,
-                    array_release: native_array_release as *const () as *const u8,
-                    array_sum_f64: native_array_sum_f64 as *const () as *const u8,
-                    list_argsort: native_list_argsort as *const () as *const u8,
-                    charge_record: native_charge_record as *const () as *const u8,
-                    make_function: native_make_function as *const () as *const u8,
-                    resolve_function: native_resolve_function as *const () as *const u8,
-                    higher_order: native_higher_order as *const () as *const u8,
-                    charge_value_clone: native_charge_value_clone as *const () as *const u8,
-                    make_tagged_value: native_make_tagged_value as *const () as *const u8,
-                    math: native_math as *const () as *const u8,
-                    print: native_print as *const () as *const u8,
-                    direct_operations: [
-                        native_direct_json_parse as *const () as *const u8,
-                        native_direct_json_try_text as *const () as *const u8,
-                        native_direct_json_try_get as *const () as *const u8,
-                        native_direct_json_try_int as *const () as *const u8,
-                        native_direct_file_next_line as *const () as *const u8,
-                        native_direct_get_field as *const () as *const u8,
-                        native_direct_args as *const () as *const u8,
-                        native_direct_text_equal as *const () as *const u8,
-                        native_direct_print_err as *const () as *const u8,
-                        native_direct_make_typed_map as *const () as *const u8,
-                        native_direct_json_array as *const () as *const u8,
-                        native_direct_map_keys as *const () as *const u8,
-                        native_direct_json_index as *const () as *const u8,
-                        native_direct_text_chars as *const () as *const u8,
-                        native_direct_json_get as *const () as *const u8,
-                        native_direct_json_stringify as *const () as *const u8,
-                        native_direct_text_concat as *const () as *const u8,
-                        native_direct_json_object as *const () as *const u8,
-                        native_direct_map_index as *const () as *const u8,
-                        native_direct_map_set as *const () as *const u8,
-                        native_direct_json_int as *const () as *const u8,
-                        native_direct_map_has as *const () as *const u8,
-                        native_direct_json_text as *const () as *const u8,
-                        native_direct_file_open_lines as *const () as *const u8,
-                        native_direct_file_close as *const () as *const u8,
-                        native_direct_text_collapse_whitespace as *const () as *const u8,
-                        native_direct_time_parse_timestamp as *const () as *const u8,
-                        native_direct_time_format_utc as *const () as *const u8,
-                        native_direct_text_slice as *const () as *const u8,
-                        native_direct_json_set_local as *const () as *const u8,
-                        native_direct_json_push_local as *const () as *const u8,
-                        native_direct_text_find as *const () as *const u8,
-                        native_direct_text_split as *const () as *const u8,
-                        native_direct_text_replace as *const () as *const u8,
-                        native_direct_text_trim as *const () as *const u8,
-                        native_direct_text_join as *const () as *const u8,
-                        native_direct_text_length as *const () as *const u8,
-                        native_direct_array_1 as *const () as *const u8,
-                        native_direct_array_2 as *const () as *const u8,
-                        native_direct_array_3 as *const () as *const u8,
-                        native_direct_list_1 as *const () as *const u8,
-                        native_direct_list_2 as *const () as *const u8,
-                        native_direct_list_3 as *const () as *const u8,
-                        native_direct_number_to_text as *const () as *const u8,
-                        native_direct_text_lower as *const () as *const u8,
-                        native_direct_text_upper as *const () as *const u8,
-                        native_direct_frames_2 as *const () as *const u8,
-                    ],
-                    make_record: native_direct_make_record as *const () as *const u8,
-                    capture_vm_continuation: native_capture_vm_continuation as *const ()
-                        as *const u8,
-                    capture_vm_continuation_fixed: native_capture_vm_continuation_fixed as *const ()
-                        as *const u8,
-                    capture_vm_continuation_int2: native_capture_vm_continuation_int2 as *const ()
-                        as *const u8,
-                    count_guest_branch: native_count_guest_branch as *const () as *const u8,
-                    loop_safepoint: native_loop_safepoint as *const () as *const u8,
-                    frame_mark: native_frame_mark as *const () as *const u8,
-                    flush_tick: native_flush_tick as *const () as *const u8,
-                },
-                runtime_profile.is_some(),
-                self.native_whole_program_entry.then_some(index),
-                self.policy.call_depth_limit,
-                self.policy.max_integer_digits,
-            );
-            if let Some(native) = self.native.as_ref() {
-                self.native_code = Some(native.shared_code());
-                self.native_compilations.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        self.ensure_native(index, runtime_profile.is_some());
         for (value, ty) in args.iter().zip(&self.artifact.functions[index].parameters) {
             if let Some(at) = self
                 .recent_results
@@ -10166,6 +10311,7 @@ impl ParallelItems {
         };
         let lane_name = lane.clone();
         let mut worker = Instance {
+            program_hash: Arc::new(String::new()),
             host_functions: Arc::clone(&self.host_functions),
             tape: self.tape.clone(),
             tape_lane: lane,
