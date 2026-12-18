@@ -494,6 +494,8 @@ array_functions!(
     RollingQuantile,
     RollingMoments,
     Ewm,
+    Calendar,
+    Select,
 );
 
 impl ArrayFunction {
@@ -615,6 +617,8 @@ impl ArrayFunction {
             RollingMin | RollingMax | RollingQuantile | RollingMoments | Ewm => {
                 ElementClass::Only(ElementType::F64)
             }
+            Calendar => ElementClass::Only(ElementType::I64),
+            Select => ElementClass::Only(ElementType::F64),
         }
     }
 
@@ -690,6 +694,8 @@ impl ArrayFunction {
                 (vec![a(), Exact(Type::Array(ElementType::I64)), a()], array)
             }
             Ewm => (vec![a(), a(), a()], array),
+            Calendar => (vec![a(), int()], Type::Array(ElementType::I64)),
+            Select => (vec![a(), Exact(Type::Array(ElementType::I64))], array),
         }
     }
 

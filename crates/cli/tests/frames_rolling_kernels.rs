@@ -170,3 +170,38 @@ fn ewm_sum_mean_var_and_shapes() {
         "R_ARRAY_SHAPE",
     );
 }
+
+#[test]
+fn calendar_parts_of_microseconds() {
+    // 2024-03-01 10:20:30.5 UTC, 1969-12-31 23:59:59 and 1600-02-29 12:00:00.
+    let micros = "array_i64([1709288430500000, -1000000, -11670955200000000])";
+    prints(
+        "calendar-date",
+        &format!("let t = {micros}\nprint(array_calendar(t, 0))\nprint(array_calendar(t, 1))\nprint(array_calendar(t, 2))\nprint(array_calendar(t, 6))"),
+        "[2024, 1969, 1600]\n[3, 12, 2]\n[1, 31, 29]\n[4, 2, 1]\n",
+    );
+    prints(
+        "calendar-clock",
+        &format!("let t = {micros}\nprint(array_calendar(t, 3))\nprint(array_calendar(t, 4))\nprint(array_calendar(t, 5))"),
+        "[10, 23, 12]\n[20, 59, 0]\n[30, 59, 0]\n",
+    );
+    fails_with(
+        "calendar-part",
+        "print(array_calendar(array_i64([0]), 7))",
+        "R_ARRAY_SHAPE",
+    );
+}
+
+#[test]
+fn select_gives_the_values_at_sorted_ranks() {
+    prints(
+        "select",
+        "let v = array_f64([5.0, 1.0, 4.0, 2.0, 3.0, 2.0])\nprint(array_select(v, array_i64([0, 5, 2, 2, 3])))",
+        "[1, 5, 2, 2, 3]\n",
+    );
+    fails_with(
+        "select-rank",
+        "print(array_select(array_f64([1.0, 2.0]), array_i64([2])))",
+        "R_ARRAY_INDEX",
+    );
+}

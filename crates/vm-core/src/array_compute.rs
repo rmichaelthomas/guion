@@ -1804,6 +1804,8 @@ fn apply_kernel(
         RollingMin | RollingMax | RollingQuantile => rolling(function, args, charge),
         RollingMoments => rolling_moments(args, charge),
         Ewm => ewm(args, charge),
+        Calendar => calendar(args, charge),
+        Select => select_ranks(args, charge, held),
         _ => error(
             "R_TYPE_INVALID",
             format!(
@@ -2577,6 +2579,122 @@ fn ewm(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
         }
     }
     finish(vec![2 * n], out)
+}
+
+/// `array_calendar(micros, part)`: one calendar part of every instant (microseconds since
+/// 1970-01-01 on whatever clock the caller chose) in the proleptic Gregorian calendar: `part` 0
+/// year, 1 month, 2 day, 3 hour, 4 minute, 5 second (whole), 6 weekday (Monday is 0).
+fn calendar(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_calendar";
+    let micros = i64_items(array_arg(args, 0)?, name)?;
+    let part = int_arg(args, 1)?;
+    if !(0..=6).contains(&part) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs a part from 0 (year) to 6 (weekday), got {part}"),
+        );
+    }
+    let part = part as i64;
+    charge(array_bytes(ElementType::I64, 1, micros.len()))?;
+    const DAY: i64 = 86_400_000_000;
+    let civil = |days: i64| -> i64 {
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        match part {
+            0 => {
+                let month = if mp < 10 { mp + 3 } else { mp - 9 };
+                yoe + era * 400 + i64::from(month <= 2)
+            }
+            1 => {
+                if mp < 10 {
+                    mp + 3
+                } else {
+                    mp - 9
+                }
+            }
+            _ => doy - (153 * mp + 2) / 5 + 1,
+        }
+    };
+    let out: Vec<i64> = match part {
+        0..=2 => {
+            // Rows are usually in time order, so a run of rows on one day reuses the day's answer.
+            let mut last_days = i64::MIN;
+            let mut last_value = 0i64;
+            micros
+                .iter()
+                .map(|value| {
+                    let days = value.div_euclid(DAY);
+                    if days != last_days {
+                        last_days = days;
+                        last_value = civil(days);
+                    }
+                    last_value
+                })
+                .collect()
+        }
+        3 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 3_600_000_000)
+            .collect(),
+        4 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 60_000_000 % 60)
+            .collect(),
+        5 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 1_000_000 % 60)
+            .collect(),
+        _ => micros
+            .iter()
+            .map(|v| (v.div_euclid(DAY) + 3).rem_euclid(7))
+            .collect(),
+    };
+    finish(vec![out.len()], out)
+}
+
+/// `array_select(values, ranks)`: the values that would stand at each 0-based rank if `values`
+/// were sorted ascending, without sorting all of them (one selection per distinct rank).
+fn select_ranks(
+    args: &[Value],
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+) -> Result<Value, ArrayError> {
+    let name = "array_select";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let ranks = i64_items(array_arg(args, 1)?, name)?;
+    if let Some(bad) = ranks
+        .iter()
+        .find(|r| **r < 0 || **r as usize >= values.len())
+    {
+        return error(
+            "R_ARRAY_INDEX",
+            format!("{name}: rank {bad} is outside 0..{}", values.len()),
+        );
+    }
+    hold(charge, held, array_bytes(ElementType::F64, 1, values.len()))?;
+    charge(array_bytes(ElementType::F64, 1, ranks.len()))?;
+    let mut buffer = values.to_vec();
+    let mut wanted: Vec<usize> = ranks.iter().map(|r| *r as usize).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    fn go(buffer: &mut [f64], base: usize, wanted: &[usize]) {
+        if wanted.is_empty() || buffer.is_empty() {
+            return;
+        }
+        let middle = wanted.len() / 2;
+        let rank = wanted[middle];
+        buffer.select_nth_unstable_by(rank - base, |a, b| a.total_cmp(b));
+        let (left, rest) = buffer.split_at_mut(rank - base);
+        go(left, base, &wanted[..middle]);
+        go(&mut rest[1..], rank + 1, &wanted[middle + 1..]);
+    }
+    go(&mut buffer, 0, &wanted);
+    let out: Vec<f64> = ranks.iter().map(|r| buffer[*r as usize]).collect();
+    finish(vec![out.len()], out)
 }
 
 fn join_index(

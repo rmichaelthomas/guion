@@ -40,8 +40,21 @@ fn first_missing(column: Column) -> Int:
 fn missing_label(role: Text, column: Column) -> StdError:
     return frame_error("E_FRAME_VALUE", "pivot " + role + " column `" + column_name(column) + "` has a missing value at row " + int_to_text(first_missing(column)))
 
+# `sorted_distinct` of an `i64` column whose values lie within a short span: counting each value instead of hashing it.
+fn dense_distinct(column: Column, low: Int, span: Int) -> List[Column]:
+    let shifted = array_sub_scalar(column_ints(column), low)
+    let seen = array_gt_scalar(array_count_by(shifted, span), 0)
+    let table = array_sub_scalar(array_cumsum(array_to_i64(seen)), 1)
+    let values = array_add_scalar(array_filter(array_i64_range(0, span, 1), seen), low)
+    return [column_from_i64("value", values, array_bool_zeros([0])), column_from_i64("rank", array_take(table, shifted), array_bool_zeros([0]))]
+
 # The sorted distinct values of `column` as a column, and a column of each row's position in them.
 fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
+    if column_kind(column) == "i64" and column_len(column) > 0:
+        let low = array_min(column_ints(column))
+        let span = array_max(column_ints(column)) - low + 1
+        if span <= 4 * column_len(column) + 1024:
+            return Ok(dense_distinct(column, low, span))
     let codes = column_group_codes(column)
     var groups = 0
     if array_size(codes) > 0:
@@ -54,6 +67,12 @@ fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
     let rank = array_argsort(order)
     let rows = column_from_i64("rank", array_take(rank, codes), array_bool_zeros([0]))
     return Ok([frame_column(ordered, "value")?, rows])
+
+fn pivot_duplicate(cell: Array[i64], icol: Column, ccol: Column) -> StdError:
+    let dense = array_factorize(cell)
+    let firsts = array_first_index(dense, array_max(dense) + 1)
+    let at = array_argmax(array_to_i64(array_ne(array_take(firsts, dense), array_i64_range(0, array_size(cell), 1))))
+    return frame_error("E_FRAME_SHAPE", "pivot found more than one value for index `" + column_cell_text(icol, at) + "` and column `" + column_cell_text(ccol, at) + "` (row " + int_to_text(at) + ")")
 
 # Pandas' `pivot`: one row for each distinct value of `index`, one column for each distinct value
 # of `columns`, holding the `values` cell. Rows and columns are sorted by value, the index comes
@@ -78,15 +97,22 @@ pub fn frame_pivot(frame: Frame, index: Text, columns: Text, values: Text) -> Re
     let width = column_len(column_values)
     let cell = array_add(array_mul_scalar(column_ints(by_row[1]), width), column_ints(by_column[1]))
     let rows = frame_rows(frame)
-    if rows > 0:
+    let grid = height * width
+    var source = array_i64_zeros([0])
+    if rows > 0 and grid <= 4 * rows + 1024:
+        set source = array_first_index(cell, grid)
+        if array_max(array_count_by(cell, grid)) > 1:
+            return Err(pivot_duplicate(cell, icol, ccol))
+    else if rows > 0:
         let dense = array_factorize(cell)
         let firsts = array_first_index(dense, array_max(dense) + 1)
         let repeated = array_ne(array_take(firsts, dense), array_i64_range(0, rows, 1))
         if array_any(repeated):
             let at = array_argmax(array_to_i64(repeated))
             return Err(frame_error("E_FRAME_SHAPE", "pivot found more than one value for index `" + column_cell_text(icol, at) + "` and column `" + column_cell_text(ccol, at) + "` (row " + int_to_text(at) + ")"))
-    let pairs = array_join_index(array_i64_range(0, height * width, 1), cell, true)
-    let source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
+    if array_size(source) != grid:
+        let pairs = array_join_index(array_i64_range(0, grid, 1), cell, true)
+        set source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
     var out: List[Column] = [column_rename(row_values, index)]
     var position = 0
     while position < width:

@@ -1398,6 +1398,24 @@
       "operation": "ArrayEwm.f64"
     },
     {
+      "name": "array_calendar",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayCalendar.i64"
+    },
+    {
+      "name": "array_select",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArraySelect.f64"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"

@@ -166,6 +166,14 @@ fn cases() -> Vec<(&'static str, &'static str)> {
             "Array[f64]",
             "array_ewm(a, array_f64([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]))",
         ),
+        (
+            "Array[f64]",
+            "array_select(a, array_i64([3, 0, 2, 2]))",
+        ),
+        (
+            "Array[i64]",
+            "array_calendar(codes, 2)",
+        ),
     ]
 }
 
