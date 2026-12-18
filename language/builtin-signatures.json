@@ -4045,6 +4045,47 @@
       "operation": "CryptoOpen"
     },
     {
+      "name": "native_crypto_x25519_public_key",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoX25519PublicKey"
+    },
+    {
+      "name": "native_crypto_x25519",
+      "parameters": [
+        "Bytes",
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoX25519"
+    },
+    {
+      "name": "native_crypto_hkdf_sha256",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoHkdfSha256"
+    },
+    {
+      "name": "native_crypto_argon2id",
+      "parameters": [
+        "Bytes",
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "CryptoArgon2id"
+    },
+    {
       "name": "native_crypto_dagcbor_decode",
       "parameters": [
         "Bytes"

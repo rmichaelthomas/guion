@@ -22,6 +22,8 @@ license.workspace = true
 #   hkdf      =0.12.4   hmac 0.12, digest 0.10
 #   hmac      =0.12.1   digest 0.10
 #   chacha20poly1305 =0.10.1, default-features = false (no getrandom), alloc only
+#   x25519-dalek =2.0.1 static_secrets + zeroize only (no getrandom), curve25519-dalek 4 as ed25519-dalek
+#   argon2    =0.5.3    default-features = false, alloc only (no rand, no password-hash strings), blake2 0.10, digest 0.10
 #   ark-*     =0.5.0    (bls12-381, ec, ff, serialize) digest 0.10, no `std` feature so no getrandom or rayon
 [dependencies]
 sha2 = { workspace = true, features = ["oid"] }
@@ -41,6 +43,10 @@ ark-serialize.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 chacha20poly1305.workspace = true
+# X25519 (RFC 7748) on the same curve25519-dalek 4 as Ed25519.
+x25519-dalek.workspace = true
+# Argon2id (RFC 9106), raw hashing only.
+argon2.workspace = true
 # DAG-CBOR encodes a `guion_json::Value`, whose numbers keep
 # its source text and integers beyond 64 bits are told apart from floats.
 guion-json.workspace = true

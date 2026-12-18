@@ -1205,3 +1205,108 @@ fn old_format_rejects_seal_ops() {
         "E_ARTIFACT_VERSION"
     );
 }
+
+/// The first artifact format with X25519, HKDF and Argon2id.
+const SYNC_FIRST_FORMAT: u32 = 110;
+
+/// RFC 7748 §5.2 and §6.1, RFC 5869 test cases 1 to 3, Argon2id at the key file's parameters and a
+/// small one (both checked against the reference `argon2` CLI and OpenSSL), and every input edge.
+const SYNC_CRYPTO_PROGRAM: &str = r#"import "std:crypto"
+import "std:encoding"
+import "std:types"
+
+fn h(text: Text) -> Bytes:
+    return unwrap(hex_decode(text))
+
+fn t(text: Text) -> Bytes:
+    return bytes_from_text(text)
+
+fn code(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(value):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn main() -> Int:
+    assert(hex_encode(unwrap(crypto_x25519(h("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), h("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")))) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+    assert(hex_encode(unwrap(crypto_x25519(h("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"), h("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")))) == "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")
+    let alice = h("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let bob = h("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    let alice_public = unwrap(crypto_x25519_public_key(alice))
+    let bob_public = unwrap(crypto_x25519_public_key(bob))
+    assert(hex_encode(alice_public) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    assert(hex_encode(bob_public) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    assert(hex_encode(unwrap(crypto_x25519(alice, bob_public))) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+    assert(unwrap(crypto_x25519(bob, alice_public)) == unwrap(crypto_x25519(alice, bob_public)))
+    assert(code(crypto_x25519(alice, h("0000000000000000000000000000000000000000000000000000000000000000"))) == "E_CRYPTO_INPUT")
+    assert(code(crypto_x25519(alice, h("0100000000000000000000000000000000000000000000000000000000000000"))) == "E_CRYPTO_INPUT")
+    assert(code(crypto_x25519(alice, h("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"))) == "E_CRYPTO_INPUT")
+    assert(code(crypto_x25519_public_key(bytes_slice(alice, 0, 31))) == "E_CRYPTO_INPUT")
+    assert(code(crypto_x25519(alice, bytes_slice(bob_public, 0, 31))) == "E_CRYPTO_INPUT")
+    let salt1 = h("000102030405060708090a0b0c")
+    let info1 = h("f0f1f2f3f4f5f6f7f8f9")
+    let ikm = h("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    assert(hex_encode(unwrap(crypto_hkdf_sha256(ikm, salt1, info1, 42))) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    assert(hex_encode(unwrap(crypto_hkdf_sha256(h("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"), h("606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf"), h("b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"), 82))) == "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87")
+    assert(hex_encode(unwrap(crypto_hkdf_sha256(ikm, t(""), t(""), 42))) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+    assert(len(unwrap(crypto_hkdf_sha256(ikm, t(""), t(""), 8160))) == 8160)
+    assert(code(crypto_hkdf_sha256(ikm, t(""), t(""), 0)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_hkdf_sha256(ikm, t(""), t(""), 8161)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_hkdf_sha256(ikm, t(""), t(""), -1)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_hkdf_sha256(ikm, t(""), t(""), 99999999999999999999999)) == "E_CRYPTO_INPUT")
+    let salt = t("somesaltsomesalt")
+    assert(hex_encode(unwrap(crypto_argon2id(t("password"), salt, 256, 2, 2, 32))) == "c112d2ee6b9d514413f806243187952186e8f19cacab80f20a823d549f111d2c")
+    assert(hex_encode(unwrap(crypto_argon2id(t("password"), salt, 65536, 3, 1, 32))) == "7664ad4ba1a3c999fcdd0991ffc2270f78302d2383233db5e7befc85d1bb1819")
+    assert(hex_encode(unwrap(crypto_argon2id(t("correct horse"), t("0123456789abcdef"), 8, 1, 1, 64))) == "12561abc4e6582c95625c20872fbae056dcfcffd705e90e3a390eca830b448479d8a7514ca2bf0e8d8a156e1595b53b7f7a6f863b046eec76b4ba4a465d2268a")
+    assert(code(crypto_argon2id(t("pw"), t("fifteen bytes!!"), 8, 1, 1, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 7, 1, 1, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 15, 1, 2, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 1048577, 1, 1, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 8, 0, 1, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 8, 17, 1, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 64, 1, 0, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 72, 1, 9, 32)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 8, 1, 1, 15)) == "E_CRYPTO_INPUT")
+    assert(code(crypto_argon2id(t("pw"), salt, 8, 1, 1, 65)) == "E_CRYPTO_INPUT")
+    return 0
+"#;
+
+#[test]
+fn x25519_hkdf_and_argon2id_run_from_a_program() {
+    let scratch = Scratch::new("sync-crypto-wrapper");
+    let output = run_with_root(&scratch, SYNC_CRYPTO_PROGRAM);
+    assert_success(&output);
+}
+
+#[test]
+fn old_format_rejects_x25519_hkdf_and_argon2id_ops() {
+    use guion_model::Artifact;
+    let scratch = Scratch::new("sync-crypto-old-format");
+    std::fs::write(scratch.0.join("main.gu"), SYNC_CRYPTO_PROGRAM).unwrap();
+    let built = scratch.0.join("main.gub");
+    let output = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["build", "main.gu", "--output", built.to_str().unwrap()])
+        .current_dir(&scratch.0)
+        .output()
+        .expect("guion starts");
+    assert_success(&output);
+    let current = std::fs::read(&built).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(current[4..8].try_into().unwrap()),
+        SYNC_FIRST_FORMAT
+    );
+    let mut artifact = Artifact::from_bytes(&current).unwrap();
+    let previous = SYNC_FIRST_FORMAT - 1;
+    artifact.format_version = previous;
+    let error = artifact.to_bytes().unwrap_err();
+    assert_eq!(error.code, "E_ARTIFACT_VERSION");
+    assert!(error.message.contains("format 110"), "{}", error.message);
+    // Format 110 changed no layout, so the header alone says 109.
+    let mut old = current;
+    old[4..8].copy_from_slice(&previous.to_le_bytes());
+    assert_eq!(
+        Artifact::from_bytes(&old).unwrap_err().code,
+        "E_ARTIFACT_VERSION"
+    );
+}

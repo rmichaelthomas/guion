@@ -15,16 +15,22 @@ mod dagcbor;
 mod dagcbor_decode;
 mod ed25519;
 mod hash;
+mod kdf;
 mod seal;
 mod signature;
 mod tlock;
 mod tsa;
+mod x25519;
 
 pub use bls::bls12381_verify_g1;
 pub use dagcbor::dagcbor_encode;
 pub use dagcbor_decode::dagcbor_decode;
 pub use ed25519::{ed25519_public_key, ed25519_sign, ed25519_verify};
 pub use hash::{sha3_512, sha512};
+pub use kdf::{
+    argon2id, argon2id_keyed, hkdf_sha256, ARGON2ID_LENGTH, ARGON2ID_MAX_LANES,
+    ARGON2ID_MAX_MEMORY_KIB, ARGON2ID_MAX_PASSES, ARGON2ID_MIN_SALT, HKDF_SHA256_MAX_LENGTH,
+};
 pub use seal::{open as seal_open, seal, SEAL_VERSION};
 pub use signature::{
     ecdsa_p256_verify, rsa_verify, x509_dns_names, x509_rsa_public_key, x509_validity,
@@ -32,6 +38,7 @@ pub use signature::{
 };
 pub use tlock::{tlock_chain_hash, tlock_decrypt, tlock_encrypt, tlock_round};
 pub use tsa::{tsa_certificates, tsa_request, tsa_response_token, tsa_verify, TsaToken};
+pub use x25519::{x25519, x25519_public_key};
 
 /// A failed cryptographic operation: a stable machine-readable `code` and a human `message`.
 #[derive(Clone, Debug, PartialEq, Eq)]
