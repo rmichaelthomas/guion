@@ -382,25 +382,116 @@ macro_rules! array_functions {
 
 array_functions!(
     // Construction; the instruction's element type is the result's.
-    FromList, Full, Zeros, Convert, FromBytes, Range, Linspace, Random, Normal,
+    FromList,
+    Full,
+    Zeros,
+    Convert,
+    FromBytes,
+    Range,
+    Linspace,
+    Random,
+    Normal,
     // Inspection.
-    Shape, Ndim, Size, Equal, // Element access.
-    Get, GetAt, Set, SetAt, // Shape and interchange.
-    Reshape, Flatten, Transpose, Slice, Concat, Stack, ToList, ToBytes, // Arithmetic.
-    Add, Sub, Mul, Div, Minimum, Maximum, AddScalar, SubScalar, MulScalar, DivScalar, Neg, Abs,
+    Shape,
+    Ndim,
+    Size,
+    Equal, // Element access.
+    Get,
+    GetAt,
+    Set,
+    SetAt, // Shape and interchange.
+    Reshape,
+    Flatten,
+    Transpose,
+    Slice,
+    Concat,
+    Stack,
+    ToList,
+    ToBytes, // Arithmetic.
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Minimum,
+    Maximum,
+    AddScalar,
+    SubScalar,
+    MulScalar,
+    DivScalar,
+    Neg,
+    Abs,
     Clip, // Float math.
-    Sqrt, Exp, Log, Log10, Log2, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Floor, Ceil,
-    Round, Pow, // Comparison.
-    Eq, Ne, Lt, Le, Gt, Ge, EqScalar, NeScalar, LtScalar, LeScalar, GtScalar, GeScalar,
+    Sqrt,
+    Exp,
+    Log,
+    Log10,
+    Log2,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Tanh,
+    Floor,
+    Ceil,
+    Round,
+    Pow, // Comparison.
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    EqScalar,
+    NeScalar,
+    LtScalar,
+    LeScalar,
+    GtScalar,
+    GeScalar,
     // Logic and selection.
-    And, Or, Not, Any, All, Count, Where, Filter, // Reductions.
-    Sum, Prod, Min, Max, Argmin, Argmax, Mean, Var, Std, SumAxis, MinAxis, MaxAxis, MeanAxis,
+    And,
+    Or,
+    Not,
+    Any,
+    All,
+    Count,
+    Where,
+    Filter, // Reductions.
+    Sum,
+    Prod,
+    Min,
+    Max,
+    Argmin,
+    Argmax,
+    Mean,
+    Var,
+    Std,
+    SumAxis,
+    MinAxis,
+    MaxAxis,
+    MeanAxis,
     // Order and accumulation.
-    Sort, Argsort, Cumsum, // Linear algebra.
-    Dot, Matmul, // Format 63: gathering, grouping and joining by integer codes.
-    Take, Factorize, FirstIndex, CountBy, SumBy, MinBy, MaxBy, MeanBy, JoinIndex,
+    Sort,
+    Argsort,
+    Cumsum, // Linear algebra.
+    Dot,
+    Matmul, // Format 63: gathering, grouping and joining by integer codes.
+    Take,
+    Factorize,
+    FirstIndex,
+    CountBy,
+    SumBy,
+    MinBy,
+    MaxBy,
+    MeanBy,
+    JoinIndex,
     // Format 114: rolling windows over bounds, for the frames package.
-    RollingMin, RollingMax, RollingQuantile,
+    RollingMin,
+    RollingMax,
+    RollingQuantile,
 );
 
 impl ArrayFunction {
@@ -591,10 +682,9 @@ impl ArrayFunction {
                 Type::Array(ElementType::F64),
             ),
             JoinIndex => (vec![a(), a(), Exact(Type::Bool)], array),
-            RollingMin | RollingMax | RollingQuantile => (
-                vec![a(), Exact(Type::Array(ElementType::I64)), a()],
-                array,
-            ),
+            RollingMin | RollingMax | RollingQuantile => {
+                (vec![a(), Exact(Type::Array(ElementType::I64)), a()], array)
+            }
         }
     }
 
