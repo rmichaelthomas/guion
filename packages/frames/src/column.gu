@@ -611,6 +611,30 @@ fn present_timestamps(column: Column) -> Array[i64]:
 # fraction. `joiner` separates the date and the time (a space for display and CSV, `T` for JSON);
 # with `joiner` `T` a date-only column still shows the time. A missing row is `NA`.
 pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
+    if column.meta == "":
+        return column_timestamp_texts_plain(column, joiner)
+    return rich_timestamp_texts(column, joiner)
+
+# A timestamp column with no parameters (microseconds, no zone): runs as machine code.
+fn column_timestamp_texts_plain(column: Column, joiner: Text) -> List[Text]:
+    let rows = array_size(column.ints)
+    var valid = column.valid
+    if array_size(valid) == 0:
+        set valid = array_bool_full([rows], true)
+    var style = timestamp_style(array_filter(column.ints, valid))
+    if joiner != " " and style < 2:
+        set style = 2
+    var texts: List[Text] = []
+    var row = 0
+    while row < rows:
+        if array_get(valid, row):
+            set texts = list_push(texts, timestamp_text(array_get(column.ints, row), style, joiner))
+        else:
+            set texts = list_push(texts, "NA")
+        set row = row + 1
+    return texts
+
+fn rich_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
     var style = timestamp_style(present_timestamps(column))
     if joiner != " " and style < 2:
         set style = 2
@@ -633,7 +657,35 @@ pub fn column_timestamp_texts(column: Column, joiner: Text) -> List[Text]:
         set row = row + 1
     return texts
 
+# The flat kinds with no parameters (`i64`, `f64`, `bool`, `text`, a plain `timestamp`): this function runs as machine
+# code, so it must not call anything that does not (`rich_cell_text` takes every other kind).
 fn scalar_cell_text(column: Column, row: Int) -> Text:
+    if not present(column, row):
+        return "NA"
+    if column.kind == "timestamp":
+        var style = 1
+        if array_get(column.ints, row) % 1000000 != 0:
+            set style = 3
+        return timestamp_text(array_get(column.ints, row), style, " ")
+    if column.kind == "i64":
+        return int_to_text(array_get(column.ints, row))
+    if column.kind == "f64":
+        return float_cell(array_get(column.floats, row))
+    if column.kind == "bool":
+        if array_get(column.flags, row):
+            return "true"
+        return "false"
+    return column.dictionary[array_get(column.codes, row)]
+
+fn needs_rich_cell(column: Column) -> Bool:
+    if column.meta != "":
+        return true
+    let kind = column.kind
+    if kind == "i64" or kind == "f64" or kind == "bool" or kind == "text" or kind == "timestamp":
+        return false
+    return kind_stores_ints(kind) or kind_narrow_width(kind) > 0 or kind == "decimal"
+
+fn rich_cell_text(column: Column, row: Int) -> Text:
     if not present(column, row):
         return "NA"
     if column.kind == "timestamp":
@@ -702,6 +754,8 @@ fn value_text(column: Column, row: Int, inner: Bool) -> Text:
         return value_text(column.children[0], array_get(sparse_index(column), row), inner)
     if inner and column.kind == "text":
         return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+    if needs_rich_cell(column):
+        return rich_cell_text(column, row)
     return scalar_cell_text(column, row)
 
 # The value at `row` as display text; `NA` when missing. A timestamp shows to the second, with

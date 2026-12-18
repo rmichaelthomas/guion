@@ -333,8 +333,12 @@ fn json_stamps(column: Column) -> List[Text]:
 # float always carries a point or an exponent so it reads back as a float.
 fn json_cells(column: Column, start: Int, stop: Int, rendered: List[Text], stamps: List[Text]) -> List[Text]:
     var cells: List[Text] = []
-    let valid = column_valid(column)
-    let kind = column_kind(column)
+    # The mask is read from the column's own field (`column_valid` asks `column_len`, which handles every kind and
+    # does not run as machine code); an empty mask means nothing is missing.
+    var valid = column.valid
+    if array_size(valid) == 0:
+        set valid = array_bool_full([stop], true)
+    let kind = column.kind
     # The kind is looked at once, not for every row: 0 timestamp, 1 text, 2 i64, 3 f64, 4 bool.
     var mode = 4
     if kind == "timestamp":
