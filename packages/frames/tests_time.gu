@@ -1,0 +1,421 @@
+import "src/lib.gu"
+import "std:text"
+import "std:time"
+
+fn main() -> Int:
+    return 0
+
+fn tt_ts(text: Text) -> Instant:
+    return unwrap(parse_timestamp(text))
+
+fn tt_close(shown: Text, expected: Text) -> Bool:
+    if shown == "NA" or expected == "NA":
+        return shown == expected
+    if shown == expected:
+        return true
+    match text_parse_decimal(shown):
+        Ok(a):
+            match text_parse_decimal(expected):
+                Ok(b):
+                    var scale = 1.0
+                    if b > 1.0 or b < -1.0:
+                        set scale = b
+                        if scale < 0.0:
+                            set scale = -scale
+                    var gap = a - b
+                    if gap < 0.0:
+                        set gap = -gap
+                    return gap <= 1.0e-9 * scale
+                Err(problem):
+                    return false
+        Err(problem):
+            return false
+
+fn tt_cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn tt_is(column: Column, expected: List[Text]) -> Bool:
+    if column_len(column) != len(expected):
+        return false
+    var row = 0
+    while row < len(expected):
+        if not tt_close(column_cell_text(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return true
+
+fn tt_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tt_epoch(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(unwrap(column_epoch(column, "s")))
+        Err(problem):
+            return [problem.code]
+
+fn tt_naive(texts: List[Text]) -> Column:
+    var values: List[Option[Instant]] = []
+    for text in texts:
+        if text == "NA":
+            set values = list_push(values, None)
+        else:
+            set values = list_push(values, Some(tt_ts(text)))
+    return column_timestamp_opt("t", values)
+
+fn tt_frame_is(frame: Frame, names: List[Text], cols: List[List[Text]]) -> Bool:
+    if frame_names(frame) != names:
+        return false
+    var at = 0
+    while at < len(names):
+        if not tt_is(unwrap(frame_column(frame, names[at])), cols[at]):
+            return false
+        set at = at + 1
+    return true
+
+fn tt_f64(values: List[Option[Float64]]) -> Column:
+    return column_f64_opt("v", values)
+
+fn tt_rows(frame: Frame) -> Int:
+    return frame_rows(frame)
+
+fn tt_epoch_us(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(unwrap(column_epoch(column, "us")))
+        Err(problem):
+            return [problem.code]
+
+# `count` timestamps from `start` (seconds since 1970) every `step` hours.
+fn tt_range_hours(start: Int, count: Int, step: Int) -> Column:
+    var values: List[Instant] = []
+    var at = 0
+    while at < count:
+        set values = list_push(values, Instant((start + at * step * 3600) * 1000000))
+        set at = at + 1
+    return column_timestamp("t", values)
+
+fn tt_naive_tz() -> Bool:
+    match column_tz(tt_naive(["2024-01-01T00:00:00Z"])):
+        Some(zone):
+            return false
+        None:
+            return true
+
+fn test_tz_localize_ny_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "raise", "raise")) == ["E_FRAME_TZ"])
+
+fn test_tz_localize_ny_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "NaT", "NaT")) == ["1710053999000000", "NA", "1710054000000000", "1730609999000000", "NA", "1730617200000000", "1720108800000000"])
+
+fn test_tz_localize_ny_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "NaT", "shift_forward")) == ["1710053999000000", "1710054000000000", "1710054000000000", "1730609999000000", "NA", "1730617200000000", "1720108800000000"])
+
+fn test_tz_localize_ny_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "NaT", "shift_backward")) == ["1710053999000000", "1710053999999999", "1710054000000000", "1730609999000000", "NA", "1730617200000000", "1720108800000000"])
+
+fn test_tz_localize_ny_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "NaT", "1h")) == ["1710053999000000", "1710055800000000", "1710054000000000", "1730609999000000", "NA", "1730617200000000", "1720108800000000"])
+
+fn test_tz_localize_ny_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-10T01:59:59Z", "2024-03-10T02:30:00Z", "2024-03-10T03:00:00Z", "2024-11-03T00:59:59Z", "2024-11-03T01:30:00Z", "2024-11-03T02:00:00Z", "2024-07-04T12:00:00Z"]), "America/New_York", "NaT", "-1h")) == ["1710053999000000", "1710052200000000", "1710054000000000", "1730609999000000", "NA", "1730617200000000", "1720108800000000"])
+
+fn test_tz_localize_paris_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "raise", "raise")) == ["E_FRAME_TZ"])
+
+fn test_tz_localize_paris_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "NaT", "NaT")) == ["1711846799000000", "NA", "1711846800000000", "1729987199000000", "NA", "1729994400000000"])
+
+fn test_tz_localize_paris_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "NaT", "shift_forward")) == ["1711846799000000", "1711846800000000", "1711846800000000", "1729987199000000", "NA", "1729994400000000"])
+
+fn test_tz_localize_paris_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "NaT", "shift_backward")) == ["1711846799000000", "1711846799999999", "1711846800000000", "1729987199000000", "NA", "1729994400000000"])
+
+fn test_tz_localize_paris_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "NaT", "1h")) == ["1711846799000000", "1711848600000000", "1711846800000000", "1729987199000000", "NA", "1729994400000000"])
+
+fn test_tz_localize_paris_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-03-31T01:59:59Z", "2024-03-31T02:30:00Z", "2024-03-31T03:00:00Z", "2024-10-27T01:59:59Z", "2024-10-27T02:30:00Z", "2024-10-27T03:00:00Z"]), "Europe/Paris", "NaT", "-1h")) == ["1711846799000000", "1711845000000000", "1711846800000000", "1729987199000000", "NA", "1729994400000000"])
+
+fn test_tz_localize_lord_howe_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "raise", "raise")) == ["E_FRAME_TZ"])
+
+fn test_tz_localize_lord_howe_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "NaT", "NaT")) == ["1728142199000000", "NA", "1728142200000000", "NA", "1712418300000000"])
+
+fn test_tz_localize_lord_howe_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "NaT", "shift_forward")) == ["1728142199000000", "1728142200000000", "1728142200000000", "NA", "1712418300000000"])
+
+fn test_tz_localize_lord_howe_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "NaT", "shift_backward")) == ["1728142199000000", "1728142199999999", "1728142200000000", "NA", "1712418300000000"])
+
+fn test_tz_localize_lord_howe_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "NaT", "1h")) == ["1728142199000000", "1728144900000000", "1728142200000000", "NA", "1712418300000000"])
+
+fn test_tz_localize_lord_howe_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T01:59:59Z", "2024-10-06T02:15:00Z", "2024-10-06T02:30:00Z", "2024-04-07T01:45:00Z", "2024-04-07T02:15:00Z"]), "Australia/Lord_Howe", "NaT", "-1h")) == ["1728142199000000", "1728139500000000", "1728142200000000", "NA", "1712418300000000"])
+
+fn test_tz_localize_kolkata_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "raise", "raise")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_kolkata_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "NaT", "NaT")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_kolkata_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "NaT", "shift_forward")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_kolkata_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "NaT", "shift_backward")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_kolkata_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "NaT", "1h")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_kolkata_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z", "2024-06-30T23:59:59Z"]), "Asia/Kolkata", "NaT", "-1h")) == ["1704047400000000", "1719772199000000"])
+
+fn test_tz_localize_sao_paulo_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "raise", "raise")) == ["E_FRAME_TZ"])
+
+fn test_tz_localize_sao_paulo_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "NaT", "NaT")) == ["1541300399000000", "NA", "NA", "1518924600000000"])
+
+fn test_tz_localize_sao_paulo_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "NaT", "shift_forward")) == ["1541300399000000", "1541300400000000", "NA", "1518924600000000"])
+
+fn test_tz_localize_sao_paulo_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "NaT", "shift_backward")) == ["1541300399000000", "1541300399999999", "NA", "1518924600000000"])
+
+fn test_tz_localize_sao_paulo_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "NaT", "1h")) == ["1541300399000000", "1541302200000000", "NA", "1518924600000000"])
+
+fn test_tz_localize_sao_paulo_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2018-11-03T23:59:59Z", "2018-11-04T00:30:00Z", "2018-02-17T23:30:00Z", "2018-02-18T00:30:00Z"]), "America/Sao_Paulo", "NaT", "-1h")) == ["1541300399000000", "1541298600000000", "NA", "1518924600000000"])
+
+fn test_tz_localize_sydney_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "raise", "raise")) == ["E_FRAME_TZ"])
+
+fn test_tz_localize_sydney_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "NaT", "NaT")) == ["NA", "NA", "1712424600000000"])
+
+fn test_tz_localize_sydney_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "NaT", "shift_forward")) == ["1728144000000000", "NA", "1712424600000000"])
+
+fn test_tz_localize_sydney_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "NaT", "shift_backward")) == ["1728143999999999", "NA", "1712424600000000"])
+
+fn test_tz_localize_sydney_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "NaT", "1h")) == ["1728145800000000", "NA", "1712424600000000"])
+
+fn test_tz_localize_sydney_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-10-06T02:30:00Z", "2024-04-07T02:30:00Z", "2024-04-07T03:30:00Z"]), "Australia/Sydney", "NaT", "-1h")) == ["1728142200000000", "NA", "1712424600000000"])
+
+fn test_tz_localize_fixed_raise() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "raise", "raise")) == ["1704090600000000"])
+
+fn test_tz_localize_fixed_nat() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "NaT", "NaT")) == ["1704090600000000"])
+
+fn test_tz_localize_fixed_shift_fwd() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "NaT", "shift_forward")) == ["1704090600000000"])
+
+fn test_tz_localize_fixed_shift_back() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "NaT", "shift_backward")) == ["1704090600000000"])
+
+fn test_tz_localize_fixed_shift_1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "NaT", "1h")) == ["1704090600000000"])
+
+fn test_tz_localize_fixed_shift_m1h() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-01-01T12:00:00Z"]), "+05:30", "NaT", "-1h")) == ["1704090600000000"])
+
+fn test_tz_infer_ny() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(tt_naive(["2024-11-03T00:30:00Z", "2024-11-03T01:00:00Z", "2024-11-03T01:30:00Z", "2024-11-03T01:00:00Z", "2024-11-03T01:30:00Z", "2024-11-03T02:30:00Z"]), "America/New_York", "infer", "raise")) == ["1730608200000000", "1730610000000000", "1730611800000000", "1730613600000000", "1730615400000000", "1730619000000000"])
+
+fn test_tz_flags_ny() -> Unit:
+    assert(tt_epoch_us(column_tz_localize_flags(tt_naive(["2024-11-03T00:30:00Z", "2024-11-03T01:00:00Z", "2024-11-03T01:30:00Z", "2024-11-03T01:00:00Z", "2024-11-03T01:30:00Z", "2024-11-03T02:30:00Z"]), "America/New_York", array_bool([true, true, true, false, false, true]), "raise")) == ["1730608200000000", "1730610000000000", "1730611800000000", "1730613600000000", "1730615400000000", "1730619000000000"])
+
+fn test_tz_localize_none() -> Unit:
+    assert(tt_epoch_us(column_tz_localize(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "", "raise", "raise")) == ["1710034200000000", "1710041400000000", "1730597400000000", "1730597400000000"])
+
+fn test_tz_convert_none() -> Unit:
+    assert(tt_epoch_us(column_tz_convert(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "")) == ["1710052200000000", "1710055800000000", "1730611800000000", "1730615400000000"])
+
+fn test_tz_part_hour() -> Unit:
+    assert(tt_is(unwrap(column_hour(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["1", "3", "1", "1"]))
+
+fn test_tz_part_day() -> Unit:
+    assert(tt_is(unwrap(column_day(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["10", "10", "3", "3"]))
+
+fn test_tz_part_month() -> Unit:
+    assert(tt_is(unwrap(column_month(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["3", "3", "11", "11"]))
+
+fn test_tz_part_year() -> Unit:
+    assert(tt_is(unwrap(column_year(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["2024", "2024", "2024", "2024"]))
+
+fn test_tz_part_minute() -> Unit:
+    assert(tt_is(unwrap(column_minute(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["30", "30", "30", "30"]))
+
+fn test_tz_part_weekday() -> Unit:
+    assert(tt_is(unwrap(column_weekday(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["6", "6", "6", "6"]))
+
+fn test_tz_quarter_doy() -> Unit:
+    assert(tt_is(unwrap(column_day_of_year(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["70", "70", "308", "308"]))
+
+fn test_tz_date_part() -> Unit:
+    assert(tt_is(unwrap(column_date_part(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["2024-03-10", "2024-03-10", "2024-11-03", "2024-11-03"]))
+
+fn test_tz_time_part() -> Unit:
+    assert(tt_is(unwrap(column_time_part(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["01:30:00", "03:30:00", "01:30:00", "01:30:00"]))
+
+fn test_tz_day_name() -> Unit:
+    assert(tt_is(unwrap(column_day_name(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))), ["Sunday", "Sunday", "Sunday", "Sunday"]))
+
+fn test_tz_strftime() -> Unit:
+    assert(tt_is(unwrap(column_strftime(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "%Y-%m-%d %H:%M:%S %z")), ["2024-03-10 01:30:00 -0500", "2024-03-10 03:30:00 -0400", "2024-11-03 01:30:00 -0400", "2024-11-03 01:30:00 -0500"]))
+
+fn test_tz_texts() -> Unit:
+    assert(unwrap(column_tz_texts(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))) == ["2024-03-10 01:30:00-05:00", "2024-03-10 03:30:00-04:00", "2024-11-03 01:30:00-04:00", "2024-11-03 01:30:00-05:00"])
+
+fn test_tz_floor_day() -> Unit:
+    assert(tt_epoch_us(column_floor_time(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "D")) == ["1710046800000000", "1710046800000000", "1730606400000000", "1730606400000000"])
+
+fn test_tz_floor_hour() -> Unit:
+    assert(tt_epoch_us(column_floor_time(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:45:00Z", "2024-07-01T12:20:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "h")) == ["1710050400000000", "1710054000000000", "1719835200000000"])
+
+fn test_tz_floor_hour_ambiguous_errors() -> Unit:
+    assert(tt_epoch_us(column_floor_time(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "h")) == ["E_FRAME_TZ"])
+
+fn test_tz_normalize() -> Unit:
+    assert(tt_epoch_us(column_normalize_time(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")))) == ["1710046800000000", "1710046800000000", "1730606400000000", "1730606400000000"])
+
+fn test_tz_ceil_30min() -> Unit:
+    assert(tt_epoch_us(column_ceil_time(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:45:00Z", "2024-07-01T12:20:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "30min")) == ["1710052200000000", "1710057600000000", "1719837000000000"])
+
+fn test_tz_convert_naive_errors() -> Unit:
+    assert(tt_code(column_tz_convert(tt_naive(["2024-01-01T00:00:00Z"]), "UTC")) == "E_FRAME_VALUE")
+
+fn test_tz_localize_twice_errors() -> Unit:
+    assert(tt_code(column_tz_localize(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York")), "UTC", "raise", "raise")) == "E_FRAME_VALUE")
+
+fn test_tz_unknown_zone() -> Unit:
+    assert(tt_code(column_tz_localize(tt_naive(["2024-01-01T00:00:00Z"]), "Mars/Olympus", "raise", "raise")) == "E_FRAME_VALUE")
+
+fn test_tz_tz_name() -> Unit:
+    assert(column_tz(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_naive(["2024-03-10T06:30:00Z", "2024-03-10T07:30:00Z", "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"]), "UTC", "raise", "raise")), "America/New_York"))) == Some("America/New_York") and tt_naive_tz())
+
+fn test_tz_year_hours() -> Unit:
+    assert(tt_is(unwrap(column_hour(unwrap(column_tz_convert(unwrap(column_tz_localize(tt_range_hours(1704067200, 1464, 6), "UTC", "raise", "raise")), "Europe/Paris")))), ["1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "8", "14", "20", "2", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19", "1", "7", "13", "19"]))
+
+fn test_names_day_fr() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "fr_FR.UTF-8")), ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]))
+
+fn test_names_month_fr() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "fr_FR.UTF-8")), ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"]))
+
+fn test_names_day_de() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "de_DE.UTF-8")), ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]))
+
+fn test_names_month_de() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "de_DE.UTF-8")), ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]))
+
+fn test_names_day_es() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "es_ES.UTF-8")), ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]))
+
+fn test_names_month_es() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "es_ES.UTF-8")), ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]))
+
+fn test_names_day_it() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "it_IT.UTF-8")), ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]))
+
+fn test_names_month_it() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "it_IT.UTF-8")), ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"]))
+
+fn test_names_day_pt_pt() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "pt_PT.UTF-8")), ["Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"]))
+
+fn test_names_month_pt_pt() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "pt_PT.UTF-8")), ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]))
+
+fn test_names_day_pt_br() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "pt_BR.UTF-8")), ["Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"]))
+
+fn test_names_month_pt_br() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "pt_BR.UTF-8")), ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]))
+
+fn test_names_day_nl() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "nl_NL.UTF-8")), ["Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrijdag", "Zaterdag", "Zondag"]))
+
+fn test_names_month_nl() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "nl_NL.UTF-8")), ["Januari", "Februari", "Maart", "April", "Mei", "Juni", "Juli", "Augustus", "September", "Oktober", "November", "December"]))
+
+fn test_names_day_ja() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "ja_JP.UTF-8")), ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]))
+
+fn test_names_month_ja() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "ja_JP.UTF-8")), ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]))
+
+fn test_names_day_zh_cn() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "zh_CN.UTF-8")), ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]))
+
+fn test_names_month_zh_cn() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "zh_CN.UTF-8")), ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]))
+
+fn test_names_day_zh_tw() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "zh_TW.UTF-8")), ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]))
+
+fn test_names_month_zh_tw() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "zh_TW.UTF-8")), ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]))
+
+fn test_names_day_ko() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "ko_KR.UTF-8")), ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]))
+
+fn test_names_month_ko() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "ko_KR.UTF-8")), ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"]))
+
+fn test_names_day_sv() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "sv_SE.UTF-8")), ["Måndag", "Tisdag", "Onsdag", "Torsdag", "Fredag", "Lördag", "Söndag"]))
+
+fn test_names_month_sv() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "sv_SE.UTF-8")), ["Januari", "Februari", "Mars", "April", "Maj", "Juni", "Juli", "Augusti", "September", "Oktober", "November", "December"]))
+
+fn test_names_day_da() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "da_DK.UTF-8")), ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"]))
+
+fn test_names_month_da() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "da_DK.UTF-8")), ["Januar", "Februar", "Marts", "April", "Maj", "Juni", "Juli", "August", "September", "Oktober", "November", "December"]))
+
+fn test_names_day_ru() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "ru_RU.UTF-8")), ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]))
+
+fn test_names_month_ru() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "ru_RU.UTF-8")), ["Января", "Февраля", "Марта", "Апреля", "Мая", "Июня", "Июля", "Августа", "Сентября", "Октября", "Ноября", "Декабря"]))
+
+fn test_names_day_pl() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "pl_PL.UTF-8")), ["Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek", "Sobota", "Niedziela"]))
+
+fn test_names_month_pl() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "pl_PL.UTF-8")), ["Stycznia", "Lutego", "Marca", "Kwietnia", "Maja", "Czerwca", "Lipca", "Sierpnia", "Września", "Października", "Listopada", "Grudnia"]))
+
+fn test_names_day_tr() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-01-02T00:00:00Z"), tt_ts("2024-01-03T00:00:00Z"), tt_ts("2024-01-04T00:00:00Z"), tt_ts("2024-01-05T00:00:00Z"), tt_ts("2024-01-06T00:00:00Z"), tt_ts("2024-01-07T00:00:00Z")]), "tr_TR.UTF-8")), ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]))
+
+fn test_names_month_tr() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z"), tt_ts("2024-02-01T00:00:00Z"), tt_ts("2024-03-01T00:00:00Z"), tt_ts("2024-04-01T00:00:00Z"), tt_ts("2024-05-01T00:00:00Z"), tt_ts("2024-06-01T00:00:00Z"), tt_ts("2024-07-01T00:00:00Z"), tt_ts("2024-08-01T00:00:00Z"), tt_ts("2024-09-01T00:00:00Z"), tt_ts("2024-10-01T00:00:00Z"), tt_ts("2024-11-01T00:00:00Z"), tt_ts("2024-12-01T00:00:00Z")]), "tr_TR.UTF-8")), ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]))
+
+fn test_names_english() -> Unit:
+    assert(tt_is(unwrap(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z")]), "en_US.UTF-8")), ["Monday"]))
+
+fn test_names_short_code() -> Unit:
+    assert(tt_is(unwrap(column_month_name_in(column_timestamp("t", [tt_ts("2024-03-01T00:00:00Z")]), "fr")), ["Mars"]))
+
+fn test_names_unknown() -> Unit:
+    assert(tt_code(column_day_name_in(column_timestamp("t", [tt_ts("2024-01-01T00:00:00Z")]), "xx_XX")) == "E_FRAME_VALUE")

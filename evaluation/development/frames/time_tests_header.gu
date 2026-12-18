@@ -1,0 +1,112 @@
+import "src/lib.gu"
+import "std:text"
+import "std:time"
+
+fn main() -> Int:
+    return 0
+
+fn tt_ts(text: Text) -> Instant:
+    return unwrap(parse_timestamp(text))
+
+fn tt_close(shown: Text, expected: Text) -> Bool:
+    if shown == "NA" or expected == "NA":
+        return shown == expected
+    if shown == expected:
+        return true
+    match text_parse_decimal(shown):
+        Ok(a):
+            match text_parse_decimal(expected):
+                Ok(b):
+                    var scale = 1.0
+                    if b > 1.0 or b < -1.0:
+                        set scale = b
+                        if scale < 0.0:
+                            set scale = -scale
+                    var gap = a - b
+                    if gap < 0.0:
+                        set gap = -gap
+                    return gap <= 1.0e-9 * scale
+                Err(problem):
+                    return false
+        Err(problem):
+            return false
+
+fn tt_cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn tt_is(column: Column, expected: List[Text]) -> Bool:
+    if column_len(column) != len(expected):
+        return false
+    var row = 0
+    while row < len(expected):
+        if not tt_close(column_cell_text(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return true
+
+fn tt_code(result: Result[Column, StdError]) -> Text:
+    match result:
+        Ok(column):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tt_epoch(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(unwrap(column_epoch(column, "s")))
+        Err(problem):
+            return [problem.code]
+
+fn tt_naive(texts: List[Text]) -> Column:
+    var values: List[Option[Instant]] = []
+    for text in texts:
+        if text == "NA":
+            set values = list_push(values, None)
+        else:
+            set values = list_push(values, Some(tt_ts(text)))
+    return column_timestamp_opt("t", values)
+
+fn tt_frame_is(frame: Frame, names: List[Text], cols: List[List[Text]]) -> Bool:
+    if frame_names(frame) != names:
+        return false
+    var at = 0
+    while at < len(names):
+        if not tt_is(unwrap(frame_column(frame, names[at])), cols[at]):
+            return false
+        set at = at + 1
+    return true
+
+fn tt_f64(values: List[Option[Float64]]) -> Column:
+    return column_f64_opt("v", values)
+
+fn tt_rows(frame: Frame) -> Int:
+    return frame_rows(frame)
+
+fn tt_epoch_us(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(unwrap(column_epoch(column, "us")))
+        Err(problem):
+            return [problem.code]
+
+# `count` timestamps from `start` (seconds since 1970) every `step` hours.
+fn tt_range_hours(start: Int, count: Int, step: Int) -> Column:
+    var values: List[Instant] = []
+    var at = 0
+    while at < count:
+        set values = list_push(values, Instant((start + at * step * 3600) * 1000000))
+        set at = at + 1
+    return column_timestamp("t", values)
+
+fn tt_naive_tz() -> Bool:
+    match column_tz(tt_naive(["2024-01-01T00:00:00Z"])):
+        Some(zone):
+            return false
+        None:
+            return true
