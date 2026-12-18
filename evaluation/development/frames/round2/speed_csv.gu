@@ -1,0 +1,22 @@
+import "std:csv"
+
+fn main() -> Unit:
+    let t0 = unix_time_ms()
+    let opts: Map[Text, Text] = {"header": "0"}
+    let cols = unwrap(csv_read_columns_with("big.csv", opts))
+    let t1 = unix_time_ms()
+    print("csv_read_columns_with: " + int_to_text(t1 - t0) + " ms, " + int_to_text(len(cols)) + " columns")
+    let old = unwrap(csv_read_columns("big.csv", {}))
+    let t2 = unix_time_ms()
+    print("csv_read_columns (format 94 op): " + int_to_text(t2 - t1) + " ms, " + int_to_text(len(old)) + " columns")
+    let reader = unwrap(csv_open_columns("big.csv", opts))
+    var rows = 0
+    var more = true
+    while more:
+        match unwrap(csv_next_columns(reader, 100000)):
+            None:
+                set more = false
+            Some(chunk):
+                set rows = rows + 1
+    let t3 = unix_time_ms()
+    print("chunked 100000 rows (" + int_to_text(rows) + " chunks): " + int_to_text(t3 - t2) + " ms")

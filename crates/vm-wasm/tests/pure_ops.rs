@@ -1575,3 +1575,114 @@ fn main() -> Int:
         &["3|-1|3|4|2|-1|3|9|3|a-a-ab"],
     );
 }
+
+#[test]
+fn browser_frames_round_two_pure_operations_match_native() {
+    agree(
+        "frames-round-two",
+        r##"import "std:time"
+import "std:compress"
+import "std:csv"
+import "std:encoding"
+
+fn kinds(columns: List[CsvColumn]) -> Text:
+    var out = ""
+    for column in columns:
+        set out = out + column.name + ":" + column.kind + " "
+    return out
+
+fn transcript() -> Text:
+    let at = Instant(1710000000000000)
+    let paris = unwrap(time_local_datetime(at, "Europe/Paris"))
+    var out = int_to_text(paris.hour) + ":" + int_to_text(paris.minute) + "|" + int_to_text(unwrap(time_zone_offset(at, "Asia/Kolkata"))) + "|" + int_to_text(unwrap(time_zone_offset(at, "-08:00")))
+    set out = out + "|" + unwrap(format_instant_with(at, "%a %d %b %Y %I:%M %p %z %j", "Europe/Paris"))
+    match time_local_datetime(at, "Nowhere/Land"):
+        Ok(local):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    let batch = unwrap(time_parse_timestamps(["2024-03-10 14:30:05", "bad", "1999-12-31 23:59:59"], "%Y-%m-%d %H:%M:%S"))
+    set out = out + "|" + int_to_text(array_get(batch.micros, 0)) + "," + int_to_text(array_get(batch.micros, 2)) + "," + int_to_text(batch.first_error) + "," + batch.error_code
+    match time_parse_timestamps(["x"], "%Q"):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    set out = out + "|" + int_to_text(unwrap(parse_timestamp_with("1940528", "%Y%m%d")).unix_microseconds)
+    set out = out + "|" + int_to_text(unwrap(parse_timestamp_with("Mon, 3 JUN 24 9:05 pm", "%a, %d %b %y %I:%M %p")).unix_microseconds)
+    let frame = lz4_frame_compress(bytes_from_text("hello hello hello hello"))
+    set out = out + "|" + text_slice(hex_encode(frame), 0, 8) + "," + text_from_bytes_lossy(unwrap(lz4_frame_decompress(frame, 1000)))
+    match lz4_frame_decompress(frame, 5):
+        Ok(unused):
+            set out = out + ",ok"
+        Err(problem):
+            set out = out + "," + problem.code
+    match lz4_frame_decompress(bytes_from_text("not a frame"), 100):
+        Ok(unused):
+            set out = out + ",ok"
+        Err(problem):
+            set out = out + "," + problem.code
+    let options: Map[Text, Text] = {"sep": ";", "decimal": ","}
+    let columns = unwrap(csv_read_columns_bytes(bytes_from_text("a;b;c\n1,5;x;3\n2,25;NA;4\n"), options))
+    set out = out + "|" + kinds(columns) + float_to_text(array_get(columns[0].floats, 1))
+    match csv_read_columns_bytes(bytes_from_text("a\n1\n"), {"nope": "1"}):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "17:0|19800|-28800|Sat 09 Mar 2024 05:00 PM +0100 069|E_TIMEZONE_UNKNOWN|",
+            "1710081005000000,946684799000000,1,E_TIME_PARSE|E_TIME_FORMAT|",
+            "-933984000000000|1717448700000000|04224d18,hello hello hello hello,E_COMPRESS_LIMIT,E_COMPRESS_CORRUPT|",
+            "a:f64 b:text c:i64 2.25|E_CSV_OPTION",
+        ],
+    );
+}
+
+/// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
+#[test]
+fn frames_round_two_file_operations_are_unsupported_in_the_browser() {
+    for (name, body) in [
+        (
+            "csv-with",
+            "let value = csv_read_columns_with(\"a.csv\", {\"sep\": \",\"})",
+        ),
+        (
+            "csv-open",
+            "let value = csv_open_columns(\"a.csv\", {\"sep\": \",\"})",
+        ),
+        ("row-groups", "let value = parquet_row_groups(\"a\")"),
+        (
+            "read-groups",
+            "let value = parquet_read_columns_groups(\"a\", [], [0])",
+        ),
+    ] {
+        let artifact = gub_project(
+            &format!("frames-file-{name}"),
+            &format!(
+                "import \"std:csv\"\nimport \"std:parquet\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
+            ),
+        );
+        assert_eq!(
+            browser(&artifact, "run"),
+            Outcome::Error("R_HOST_UNSUPPORTED".to_owned()),
+            "{name}"
+        );
+    }
+    // The writer and the chunk reader need a handle a file operation made, so the browser VM
+    // never reaches them; the calls are refused the same way.
+    let artifact = gub_project(
+        "frames-file-write-bytes",
+        "import \"std:fs\"\nfn run() -> Int:\n    let writer = unwrap(fs_open_writer(\"a\"))\n    let value = fs_write_bytes(writer, bytes_from_text(\"x\"))\n    return 0\nfn main() -> Int:\n    return 0\n",
+    );
+    assert_eq!(
+        browser(&artifact, "run"),
+        Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
+    );
+}

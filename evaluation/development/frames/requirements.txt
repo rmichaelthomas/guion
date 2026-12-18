@@ -3,3 +3,4 @@ numpy==2.5.4
 pyarrow==26.0.1
 duckdb==2.0.1
 zstandard==0.25.0
+tzdata==2026.6
