@@ -579,8 +579,8 @@ fn structural_mistakes_name_a_code_a_line_and_a_column() {
         ),
         (
             "{% params x: Text %}\n{{ x | safe }}\n",
-            "BadExpression",
-            "| safe",
+            "UnknownFilter",
+            "safe }}",
         ),
         (
             "{% params x: Text %}\n{{ x.y. }}\n",
@@ -1264,5 +1264,727 @@ fn main() -> Int:
     assert_eq!(
         run.stdout,
         "200\ntext/html; charset=utf-8\n<p>&lt;b&gt;</p>\n"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whitespace control, filters, macros and inheritance (known issue 32).
+// ---------------------------------------------------------------------------------------------
+
+const DIR: &str = "src/templates";
+
+impl App {
+    /// Writes each `(name, text)` as `src/templates/NAME` and a main that imports the generated
+    /// modules of `modules` and prints `body`, then runs it.
+    fn render_files(&self, files: &[(&str, &str)], modules: &[&str], body: &str) -> Run {
+        for (name, text) in files {
+            self.file(&format!("{DIR}/{name}"), text);
+        }
+        let imports = modules
+            .iter()
+            .map(|module| format!("import \"templates/{module}.gut.gu\"\n"))
+            .collect::<String>();
+        self.file(
+            "src/main.gu",
+            &format!("{imports}\nfn main() -> Int:\n    print(({body}).html)\n    return 0\n"),
+        );
+        self.guion(&["run", "--no-cache", "src/main.gu"])
+    }
+
+    fn check_files(&self, files: &[(&str, &str)], modules: &[&str]) -> Run {
+        for (name, text) in files {
+            self.file(&format!("{DIR}/{name}"), text);
+        }
+        let imports = modules
+            .iter()
+            .map(|module| format!("import \"templates/{module}.gut.gu\"\n"))
+            .collect::<String>();
+        self.file(
+            "src/main.gu",
+            &format!("{imports}\nfn main() -> Int:\n    return 0\n"),
+        );
+        self.guion(&["check", "src/main.gu"])
+    }
+}
+
+/// Runs `check` over `files` and wants `code` at the position of `needle` in the file `name`.
+fn expect_in(
+    app: &App,
+    files: &[(&str, &str)],
+    modules: &[&str],
+    code: &str,
+    name: &str,
+    needle: &str,
+) {
+    let run = app.check_files(files, modules);
+    let source = files
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, text)| *text)
+        .unwrap();
+    expect_error(&run, code, &format!("{DIR}/{name}"), source, needle);
+}
+
+#[test]
+fn whitespace_control_strips_whitespace_around_tags_as_jinja_does() {
+    let app = App::new("ws");
+    let run = app.render(
+        "{% params xs: List[Text] %}\n<ul>\n  {%- for x in xs %}\n  <li>{{ x }}</li>\n  {%- end %}\n</ul>\n",
+        "render_page([\"a\", \"<b>\"])",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<ul>\n  <li>a</li>\n  <li>&lt;b&gt;</li>\n</ul>"
+    );
+    // All four forms, with newlines and spaces on both sides.
+    let run = app.render(
+        "{% params x: Text, on: Bool %}a  \n{{- x }}  {{ x -}}  \n  b {%- if on -%}  \n  yes  {%- end %}!",
+        "render_page(\"X\", true)",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "aX  Xbyes!");
+    // Stripping whitespace never changes what an interpolated value is escaped to.
+    let run = app.render(
+        "{% params x: Text %}<p>  {{- x -}}  </p>",
+        "render_page(\"<i> \\\"q\\\"\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<p>&lt;i&gt; &quot;q&quot;</p>");
+    // A dash that is not at the edge of the tag is not whitespace control, and a literal `{{` after
+    // trimmed text still escapes.
+    let run = app.render(
+        "{% params x: Text %}a \\{{ b -}} \n{{ x }}",
+        "render_page(\"-\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "a {{ b -}} \n-");
+}
+
+#[test]
+fn the_filters_work_in_a_chain_and_the_interpolator_escapes_after_them() {
+    let app = App::new("filters");
+    let template = "{% params s: Text, p: Text, d: Text, xs: List[Text], n: Int, f: Float64 %}{{ s | upper }}|{{ s | lower }}|{{ p | trim }}|{{ s | truncate(3) }}|{{ s | truncate(3, \"...\") }}|{{ s | truncate(30, \"...\") }}|{{ d | default(\"none\") }}|{{ s | default(\"none\") | lower }}|{{ xs | join(\", \") }}|{{ n | int }}|{{ f | float }}|{{ f | float(2) }}|{{ s | upper | truncate(2) }}|{{ s | lower | upper | lower }}";
+    let run = app.render(
+        template,
+        "render_page(\"Hello <b>\", \"  padded\\t\\n \", \"\", [\"a\", \"b<\"], 42, 3.14159)",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "HELLO &lt;B&gt;|hello &lt;b&gt;|padded|Hel|Hel...|Hello &lt;b&gt;|none|hello &lt;b&gt;|a, b&lt;|42|3.14159|3.14|HE|hello &lt;b&gt;"
+    );
+    // Every escaper runs after the filters, in every position.
+    let run = app.render(
+        "{% params s: Text %}<p>{{ s | upper }}</p><i title=\"{{ attr s | trim }}\"></i><a href=\"/q?v={{ url s | lower }}\">x</a><script>var v = {{ script s | upper }};</script>",
+        "render_page(\"x<y>\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<p>X&lt;Y&gt;</p><i title=\"x&lt;y&gt;\"></i><a href=\"/q?v=x%3Cy%3E\">x</a><script>var v = \"X\\u003cY\\u003e\";</script>"
+    );
+    // A filter that makes markup out of text still has the markup escaped.
+    let run = app.render(
+        "{% params s: Text %}{{ s | default(\"<script>\") }}",
+        "render_page(\"\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "&lt;script&gt;");
+    // Loop variables and fields take filters too.
+    let run = app.render(
+        "{% params names: List[Text] %}{% for n in names %}[{{ n | upper }}]{% end %}",
+        "render_page([\"a\", \"b\"])",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "[A][B]");
+}
+
+#[test]
+fn number_filters_format_int_and_float64_values() {
+    let app = App::new("numbers");
+    let template = "{% params n: Int, f: Float64 %}{{ n | int }}|{{ f | float(0) }}|{{ f | float(1) }}|{{ f | float(3) }}";
+    for (call, want) in [
+        ("render_page(0 - 7, 2.5)", "-7|3|2.5|2.500"),
+        ("render_page(1000000, 0.0 - 2.5)", "1000000|-3|-2.5|-2.500"),
+        ("render_page(0, 1234.5678)", "0|1235|1234.6|1234.568"),
+        ("render_page(5, 0.0 - 0.004)", "5|0|0.0|-0.004"),
+        ("render_page(5, 0.5)", "5|1|0.5|0.500"),
+    ] {
+        let run = app.render(template, call);
+        assert!(run.ok, "{}", run.all());
+        assert_eq!(run.stdout.trim_end(), want, "{call}");
+    }
+}
+
+#[test]
+fn a_filter_error_has_a_code_a_file_a_line_and_a_column() {
+    let app = App::new("filtererrors");
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "{% params x: Text %}\n{{ x | safe }}\n",
+            "UnknownFilter",
+            "safe }}",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | raw }}\n",
+            "UnknownFilter",
+            "raw }}",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | frob(1) }}\n",
+            "UnknownFilter",
+            "frob",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | truncate }}\n",
+            "BadFilter",
+            "truncate }}",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | truncate(\"a\") }}\n",
+            "BadFilter",
+            "truncate(",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | truncate(1, 2) }}\n",
+            "BadFilter",
+            "truncate(",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | truncate(1, \"a\", \"b\") }}\n",
+            "BadFilter",
+            "truncate(",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | upper(1) }}\n",
+            "BadFilter",
+            "upper",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | float(16) }}\n",
+            "BadFilter",
+            "float(",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | default }}\n",
+            "BadFilter",
+            "default",
+        ),
+        (
+            "{% params x: Text, y: Text %}\n{{ x | default(y) }}\n",
+            "BadFilter",
+            "y) }}",
+        ),
+        (
+            "{% params x: Text %}\n{{ x | join(\", \" }}\n",
+            "BadFilter",
+            "join(",
+        ),
+        ("{% params x: Text %}\n{{ x | }}\n", "BadExpression", "| }}"),
+        (
+            "{% params x: Text %}\n{{ x | upper lower }}\n",
+            "BadExpression",
+            "lower",
+        ),
+        (
+            "{% params r: Rendered %}\n{{ embed r | upper }}\n",
+            "EmbedFilter",
+            "upper",
+        ),
+    ];
+    for (template, code, needle) in cases {
+        app.file(TEMPLATE, template);
+        app.file("src/main.gu", "fn main() -> Int:\n    return 0\n");
+        let run = app.guion(&["check", "src/main.gu"]);
+        expect_error(&run, code, TEMPLATE, template, needle);
+    }
+    // A filter's type is checked by the compiler, at the tag.
+    let template = "{% params n: Int %}\n<p>{{ n | upper }}</p>\n";
+    app.file(TEMPLATE, template);
+    app.file(
+        "src/main.gu",
+        "import \"templates/page.gut.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    assert!(!run.ok);
+    assert!(
+        run.all()
+            .contains("src/templates/page.gut:2:4: error[E_TYPE_ARGUMENT]"),
+        "{}",
+        run.all()
+    );
+}
+
+#[test]
+fn strings_in_a_tag_may_hold_the_closing_characters() {
+    let app = App::new("strings");
+    let run = app.render(
+        "{% params d: Text %}{{ d | default(\"}} %} \\\"q\\\"\") }}",
+        "render_page(\"\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "}} %} &quot;q&quot;");
+}
+
+#[test]
+fn a_template_extends_a_parent_and_overrides_its_blocks() {
+    let app = App::new("extends");
+    let base = "{% params title: Text %}<html><title>{% block title %}{{ title }}{% end %}</title><body>{% block body %}default body{% end %}</body></html>";
+    let page = "{% extends \"base.gut\" %}\n{% params title: Text, who: Text %}\n{% block body %}<h1>{{ who | upper }}</h1>{% end %}\n";
+    let run = app.render_files(
+        &[("base.gut", base), ("page.gut", page)],
+        &["page"],
+        "render_page(\"T & C\", \"<you>\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<html><title>T &amp; C</title><body><h1>&lt;YOU&gt;</h1></body></html>"
+    );
+    // The parent still renders on its own, with its defaults.
+    let run = app.render_files(&[], &["base"], "render_base(\"x\")");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<html><title>x</title><body>default body</body></html>"
+    );
+}
+
+#[test]
+fn inheritance_goes_through_several_levels_and_blocks_inside_blocks() {
+    let app = App::new("levels");
+    let base = "{% params title: Text %}<html><title>{% block title %}{{ title }}{% end %}</title><body>{% block body %}default body{% end %}</body></html>";
+    let mid = "{% extends \"base.gut\" %}{% params title: Text %}{% block body %}<main>{% block content %}mid default{% end %}</main>{% end %}";
+    let leaf = "{% extends \"mid.gut\" %}\n{% params title: Text %}\n{% block content %}leaf {{ title }}{% end %}\n{% block title %}[{{ title | upper }}]{% end %}\n";
+    let run = app.render_files(
+        &[("base.gut", base), ("mid.gut", mid), ("page.gut", leaf)],
+        &["page", "mid"],
+        "render_page(\"t\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<html><title>[T]</title><body><main>leaf t</main></body></html>"
+    );
+    let run = app.render_files(&[], &["mid"], "render_mid(\"t\")");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<html><title>t</title><body><main>mid default</main></body></html>"
+    );
+}
+
+#[test]
+fn a_block_inside_a_loop_sees_the_loop_variable_and_a_parent_may_be_in_a_subdirectory() {
+    let app = App::new("loopblock");
+    let base = "{% params names: List[Text] %}<ul>{% for n in names %}{% block item %}{{ n }}{% end %}{% end %}</ul>";
+    let page = "{% extends \"layouts/base.gut\" %}{% params names: List[Text] %}{% block item %}<li>{{ n | upper }}</li>{% end %}";
+    let run = app.render_files(
+        &[("layouts/base.gut", base), ("page.gut", page)],
+        &["page"],
+        "render_page([\"a\", \"b<\"])",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<ul><li>A</li><li>B&lt;</li></ul>");
+}
+
+#[test]
+fn an_overridden_block_is_checked_in_the_context_where_the_parent_put_it() {
+    let app = App::new("blockctx");
+    // A script element in the parent: the child's plain interpolation is refused, at the child.
+    let base = "<script>{% block js %}{% end %}</script>";
+    let child = "{% extends \"base.gut\" %}\n{% params x: Text %}\n{% block js %}var a = {{ x }};{% end %}\n";
+    expect_in(
+        &app,
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "ScriptContext",
+        "page.gut",
+        "{{ x }}",
+    );
+    // The same block with the right interpolator is fine.
+    let ok = "{% extends \"base.gut\" %}{% params x: Text %}{% block js %}var a = {{ script x }};{% end %}";
+    let run = app.render_files(
+        &[("page.gut", ok)],
+        &["page"],
+        "render_page(\"q</script>\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<script>var a = \"q\\u003c/script\\u003e\";</script>"
+    );
+    // A URL attribute in the parent: only `url` is allowed in the child's block.
+    let base = "<a href=\"{% block href %}/{% end %}\">x</a>";
+    let child = "{% extends \"base.gut\" %}{% params x: Text %}{% block href %}{{ x }}{% end %}";
+    expect_in(
+        &app,
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "UrlContext",
+        "page.gut",
+        "{{ x }}",
+    );
+    let ok =
+        "{% extends \"base.gut\" %}{% params x: Text %}{% block href %}/i/{{ url x }}{% end %}";
+    let run = app.render_files(&[("page.gut", ok)], &["page"], "render_page(\"a b\")");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<a href=\"/i/a%20b\">x</a>");
+    // An embed in an attribute position is refused as it is anywhere else.
+    let child =
+        "{% extends \"base.gut\" %}{% params r: Rendered %}{% block href %}{{ embed r }}{% end %}";
+    expect_in(
+        &app,
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "EmbedContext",
+        "page.gut",
+        "{{ embed r }}",
+    );
+    // A block that opens a tag and does not close it has no single context for what follows.
+    let base = "<p>{% block b %}{% end %}</p>";
+    let child = "{% extends \"base.gut\" %}\n{% block b %}<i title=\"{% end %}\n";
+    expect_in(
+        &app,
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "ContextMismatch",
+        "page.gut",
+        "{% block b %}",
+    );
+    // A variable that is not a parameter is refused in the child's own block.
+    let base = "<p>{% block b %}{% end %}</p>";
+    let child = "{% extends \"base.gut\" %}\n{% block b %}{{ nope }}{% end %}\n";
+    expect_in(
+        &app,
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "UnknownVariable",
+        "page.gut",
+        "nope",
+    );
+}
+
+#[test]
+fn a_compiler_error_in_a_parents_text_points_at_the_parents_file() {
+    let app = App::new("parentmap");
+    // `a_leaf` is compiled before its parents, and the error shows in code inlined from `b_mid`.
+    let base = "{% params m: Text %}<main>{% block content %}{% end %}</main>";
+    let mid = "{% extends \"c_base.gut\" %}\n{% params m: Text %}\n{% block content %}<i>{{ m | upper | upper }}</i>{% end %}\n";
+    let leaf = "{% extends \"b_mid.gut\" %}\n{% params m: Int %}\n";
+    app.file(&format!("{DIR}/c_base.gut"), base);
+    app.file(&format!("{DIR}/b_mid.gut"), mid);
+    app.file(&format!("{DIR}/a_leaf.gut"), leaf);
+    app.file(
+        "src/main.gu",
+        "import \"templates/a_leaf.gut.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    assert!(!run.ok, "{}", run.all());
+    // The leaf declares `m` with another type than its parents.
+    let (line, column) = position_of(leaf, "{% params m: Int %}");
+    assert!(
+        run.all().contains(&format!(
+            "src/templates/a_leaf.gut:{line}:{column}: error[{}]",
+            tpl("ParamsMismatch")
+        )),
+        "{}",
+        run.all()
+    );
+}
+
+#[test]
+fn a_type_error_in_inlined_parent_text_is_reported_in_the_parents_file() {
+    let app = App::new("parenttype");
+    let base = "{% params m: Int %}<main>{% block content %}{% end %}</main>";
+    let mid = "{% extends \"c_base.gut\" %}\n{% params m: Int %}\n{% block content %}<i>{{ m }}</i>{% end %}\n";
+    let leaf = "{% extends \"b_mid.gut\" %}\n{% params m: Int %}\n";
+    app.file(&format!("{DIR}/c_base.gut"), base);
+    app.file(&format!("{DIR}/b_mid.gut"), mid);
+    app.file(&format!("{DIR}/a_leaf.gut"), leaf);
+    app.file(
+        "src/main.gu",
+        "import \"templates/a_leaf.gut.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    assert!(!run.ok, "{}", run.all());
+    let (line, column) = position_of(mid, "{{ m }}");
+    let wanted = format!("src/templates/b_mid.gut:{line}:{column}: error[E_TYPE_ARGUMENT]");
+    assert!(
+        run.all().contains(&wanted),
+        "wanted {wanted} in {}",
+        run.all()
+    );
+}
+
+#[test]
+fn inheritance_errors_have_codes_files_lines_and_columns() {
+    let app = App::new("extenderrors");
+    let base = "{% params title: Text %}<h1>{% block title %}{{ title }}{% end %}</h1>";
+    let cases: &[(&str, &str, &str)] = &[
+        // (child template, code, needle)
+        ("{% extends \"nope.gut\" %}\n", "UnknownTemplate", "{% extends"),
+        ("{% extends base %}\n", "BadExtends", "{% extends"),
+        ("{% extends \"../base.gut\" %}\n", "BadExtends", "{% extends"),
+        ("{% extends \"/base.gut\" %}\n", "BadExtends", "{% extends"),
+        ("{% extends \"base.txt\" %}\n", "BadExtends", "{% extends"),
+        ("{% extends \"base.gut\" %}\n{% extends \"other.gut\" %}\n", "HeaderPosition", "{% extends \"other.gut\""),
+        ("hello\n{% extends \"base.gut\" %}\n", "HeaderPosition", "{% extends"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text %}\nstray text\n", "ExtendsContent", "stray"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text %}\n{{ title }}\n", "ExtendsContent", "{{ title }}"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text, xs: List[Text] %}\n{% for x in xs %}{% end %}\n", "ExtendsContent", "{% for"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text %}\n{% block nope %}x{% end %}\n", "UnknownBlock", "{% block nope"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text %}\n{% block title %}a{% end %}{% block title %}b{% end %}\n", "DuplicateBlock", "{% block title %}b"),
+        ("{% extends \"base.gut\" %}\n{% block title %}a{% end %}\n", "ParamsMismatch", "{% extends"),
+        ("{% extends \"base.gut\" %}\n{% params title: Int %}\n", "ParamsMismatch", "{% params"),
+        ("{% extends \"base.gut\" %}\n{% params other: Text %}\n", "ParamsMismatch", "{% params"),
+        ("{% params title: Text %}\n{% block %}x{% end %}\n", "BadBlock", "{% block %}"),
+        ("{% params title: Text %}\n{% block a b %}x{% end %}\n", "BadBlock", "{% block a b"),
+        ("{% params title: Text %}\n{% block a %}x{% end %}{% block a %}y{% end %}\n", "DuplicateBlock", "{% block a %}y"),
+        ("{% params title: Text %}\n{% macro m() %}{% block a %}x{% end %}{% end %}\n", "BadBlock", "{% block a"),
+        ("{% extends \"base.gut\" %}\n{% params title: Text %}\n{% block title %}x\n", "UnbalancedBlock", "{% block title"),
+    ];
+    for (child, code, needle) in cases {
+        let run = app.check_files(&[("base.gut", base), ("page.gut", child)], &["page"]);
+        expect_error(&run, code, &format!("{DIR}/page.gut"), child, needle);
+    }
+    // Two templates that extend each other are refused.
+    let _ = std::fs::remove_file(app.dir.join(DIR).join("page.gut"));
+    let _ = std::fs::remove_file(app.dir.join(DIR).join("base.gut"));
+    let run = app.check_files(
+        &[
+            ("a.gut", "{% extends \"b.gut\" %}"),
+            ("b.gut", "{% extends \"a.gut\" %}"),
+        ],
+        &["a"],
+    );
+    assert!(!run.ok);
+    assert!(
+        run.all().contains(&format!("error[{}]", tpl("Cycle"))),
+        "{}",
+        run.all()
+    );
+    // A parent that embeds its own child would render forever.
+    let run = app.check_files(
+        &[
+            ("a.gut", "{% extends \"b.gut\" %}"),
+            ("b.gut", "{{ embed a() }}"),
+        ],
+        &["a"],
+    );
+    assert!(!run.ok);
+    assert!(
+        run.all().contains(&format!("error[{}]", tpl("Cycle"))),
+        "{}",
+        run.all()
+    );
+}
+
+#[test]
+fn a_macro_is_a_typed_function_that_returns_rendered_and_is_called_with_embed() {
+    let app = App::new("macros");
+    let template = "{% params names: List[Text] %}{% macro item(label: Text, n: Int) %}<li>{{ label }} #{{ n | int }}</li>{% end %}<ul>{% for x in names %}{{ embed item(x, 3) }}{% end %}</ul>{{ embed item(\"lit<\", 7) }}";
+    let run = app.render(template, "render_page([\"a<\", \"b\"])");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<ul><li>a&lt; #3</li><li>b #3</li></ul><li>lit&lt; #7</li>"
+    );
+    // Macros call macros, take lists, and a macro with no parameters is fine.
+    let template = "{% params names: List[Text] %}{% macro tag(t: Text) %}<b>{{ t }}</b>{% end %}{% macro tags(ts: List[Text]) %}{% for t in ts %}{{ embed tag(t) }}{% end %}{% end %}{% macro rule() %}<hr>{% end %}{{ embed tags(names) }}{{ embed rule() }}";
+    let run = app.render(template, "render_page([\"x\", \"<y>\"])");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<b>x</b><b>&lt;y&gt;</b><hr>");
+    // A macro's value is embedded as it is, and never escaped twice.
+    let template = "{% macro em(t: Text) %}<em>{{ t }}</em>{% end %}<p>{{ embed em(\"a&b\") }}</p>";
+    let run = app.render(template, "render_page()");
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<p><em>a&amp;b</em></p>");
+}
+
+#[test]
+fn macros_are_imported_from_another_template() {
+    let app = App::new("macroimport");
+    let forms = "{% macro field(label: Text, value: Text) %}<label>{{ label }}<input value=\"{{ value }}\"></label>{% end %}";
+    let page =
+        "{% import \"forms.gut\" %}{% params v: Text %}<form>{{ embed field(\"Name\", v) }}</form>";
+    let run = app.render_files(
+        &[("forms.gut", forms), ("page.gut", page)],
+        &["page"],
+        "render_page(\"x\\\"\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<form><label>Name<input value=\"x&quot;\"></label></form>"
+    );
+    // A parent's macros are available to the parent's own text, in a child that extends it.
+    let base = "{% params t: Text %}{% macro bold(t: Text) %}<b>{{ t }}</b>{% end %}<p>{{ embed bold(t) }}{% block more %}{% end %}</p>";
+    let child = "{% extends \"base.gut\" %}{% params t: Text %}{% block more %}!{% end %}";
+    let run = app.render_files(
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "render_page(\"a<\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(run.stdout.trim_end(), "<p><b>a&lt;</b>!</p>");
+}
+
+#[test]
+fn a_macro_sees_only_its_own_parameters_and_keeps_the_context_rules() {
+    let app = App::new("macrorules");
+    let cases: &[(&str, &str, &str)] = &[
+        // A macro does not see the template's parameters.
+        (
+            "{% params outer: Text %}{% macro f() %}{{ outer }}{% end %}",
+            "UnknownVariable",
+            "outer }}",
+        ),
+        // Plain interpolation in a script element, inside a macro.
+        (
+            "{% macro f(x: Text) %}<script>{{ x }}</script>{% end %}",
+            "ScriptContext",
+            "{{ x }}",
+        ),
+        // A macro that ends inside a tag.
+        (
+            "{% macro f() %}<a href=\"{% end %}",
+            "ContextMismatch",
+            "f()",
+        ),
+        // A macro called where markup cannot go.
+        (
+            "{% macro f() %}<i></i>{% end %}<p title=\"{{ embed f() }}\"></p>",
+            "EmbedContext",
+            "{{ embed f() }}",
+        ),
+        (
+            "{% macro f() %}<i></i>{% end %}<script>{{ embed f() }}</script>",
+            "EmbedContext",
+            "{{ embed f() }}",
+        ),
+        // Syntax.
+        ("{% macro %}x{% end %}", "BadMacro", "{% macro %}"),
+        ("{% macro f %}x{% end %}", "BadMacro", "f %}"),
+        ("{% macro f( %}x{% end %}", "BadMacro", "f("),
+        ("{% macro 1f() %}x{% end %}", "BadMacro", "1f()"),
+        (
+            "{% params xs: List[Text] %}{% for x in xs %}{% macro f() %}x{% end %}{% end %}",
+            "BadMacro",
+            "{% macro",
+        ),
+        (
+            "{% macro f() %}{% macro g() %}x{% end %}{% end %}",
+            "BadMacro",
+            "{% macro g",
+        ),
+        ("{% macro f(a) %}x{% end %}", "BadParams", "a)"),
+        (
+            "{% macro f(a: Text, a: Text) %}x{% end %}",
+            "DuplicateVariable",
+            "a: Text)",
+        ),
+        ("{% macro for() %}x{% end %}", "ReservedName", "for()"),
+        (
+            "{% macro f(html_x: Text) %}x{% end %}",
+            "ReservedName",
+            "html_x",
+        ),
+        (
+            "{% macro f() %}x{% end %}{% macro f() %}y{% end %}",
+            "DuplicateMacro",
+            "f() %}y",
+        ),
+        ("{% macro f() %}x", "UnbalancedBlock", "f()"),
+        // A call that names no macro and no template.
+        ("{{ embed nope() }}", "UnknownFunction", "nope"),
+        (
+            "{% params x: Text %}{% macro f() %}x{% end %}{{ embed f(y) }}",
+            "UnknownVariable",
+            "y)",
+        ),
+        // Imports of templates.
+        ("{% import \"nope.gut\" %}", "UnknownTemplate", "{% import"),
+        ("{% import \"../x.gut\" %}", "BadImport", "{% import"),
+        ("{% import \"/x.gut\" %}", "BadImport", "{% import"),
+    ];
+    for (template, code, needle) in cases {
+        app.file(TEMPLATE, template);
+        app.file("src/main.gu", "fn main() -> Int:\n    return 0\n");
+        let run = app.guion(&["check", "src/main.gu"]);
+        expect_error(&run, code, TEMPLATE, template, needle);
+    }
+    // The wrong number of arguments is the compiler's, at the call in the template.
+    let template = "{% macro item(a: Text, b: Text) %}{{ a }}{{ b }}{% end %}\n<p>{{ embed item(\"one\") }}</p>\n";
+    app.file(TEMPLATE, template);
+    app.file(
+        "src/main.gu",
+        "import \"templates/page.gut.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    let (line, column) = position_of(template, "{{ embed item");
+    assert!(!run.ok);
+    assert!(
+        run.all()
+            .contains(&format!("{TEMPLATE}:{line}:{column}: error[E_CALL_ARITY]")),
+        "{}",
+        run.all()
+    );
+    // Macro imports that go round in a circle are refused.
+    let _ = std::fs::remove_file(app.dir.join(DIR).join("page.gut"));
+    let run = app.check_files(
+        &[
+            (
+                "a.gut",
+                "{% import \"b.gut\" %}{% macro f() %}{{ embed g() }}{% end %}",
+            ),
+            (
+                "b.gut",
+                "{% import \"a.gut\" %}{% macro g() %}{{ embed f() }}{% end %}",
+            ),
+        ],
+        &["a"],
+    );
+    assert!(!run.ok);
+    assert!(
+        run.all().contains(&format!("error[{}]", tpl("Cycle"))),
+        "{}",
+        run.all()
+    );
+}
+
+#[test]
+fn no_filter_macro_or_block_can_write_markup_without_escaping() {
+    let app = App::new("noescapeoff");
+    // Every way to get text into markup still goes through an escaper.
+    let base = "<div>{% block body %}{% end %}</div>";
+    let child = "{% extends \"base.gut\" %}{% params x: Text %}{% macro m(t: Text) %}<p>{{ t | default(\"<b>\") | upper }}</p>{% end %}{% block body %}{{ embed m(x) }}{{ x | lower | trim }}{% end %}";
+    let run = app.render_files(
+        &[("base.gut", base), ("page.gut", child)],
+        &["page"],
+        "render_page(\"<IMG src=x onerror=alert(1)>\")",
+    );
+    assert!(run.ok, "{}", run.all());
+    assert_eq!(
+        run.stdout.trim_end(),
+        "<div><p>&lt;IMG SRC=X ONERROR=ALERT(1)&gt;</p>&lt;img src=x onerror=alert(1)&gt;</div>"
+    );
+    // A hand-written module still cannot make a `Rendered`, with templates in more files.
+    app.file(
+        "src/forge.gu",
+        "import \"templates/page.gut.gu\"\n\nfn forge() -> Rendered:\n    return Rendered(\"<b>\")\n",
+    );
+    app.file(
+        "src/main.gu",
+        "import \"forge.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    assert!(!run.ok);
+    assert!(
+        run.all()
+            .contains(&format!("error[{}]", tpl("RenderedForgery"))),
+        "{}",
+        run.all()
     );
 }

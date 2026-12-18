@@ -38,23 +38,82 @@ A project with no `.gut` files is not touched at all.
 A header, then text with tags. Header lines come first and are dropped from the output:
 
 ```
+{% extends "base.gut" %}                   the parent template (see Inheritance); optional
 {% import "rows.gu" %}                     user types: a path at or below the template's directory (imports go downward), `std:` or `pkg:`
+{% import "forms.gut" %}                   the macros of another template (see Macros)
 {% params title: Text, rows: List[Row] %}  typed parameters of render_NAME; optional
 ```
 
 | Tag | Meaning |
 |---|---|
 | `{{ x }}`, `{{ x.field }}` | a `Text` value, escaped for element text and for a quoted attribute value |
+| `{{ x \| upper \| truncate(20) }}` | filters (see Filters), applied before the escaping |
 | `{{ attr x }}` | the same, for a quoted attribute value, plus the backtick |
 | `{{ url x }}` | one URL component, percent-encoded |
 | `{{ script x }}` | a JSON string literal, for an expression position inside `<script>` |
 | `{{ embed r }}` | a `Rendered` value, inserted as it is; nothing else is accepted |
-| `{{ embed other(a, b) }}` | the `Rendered` that the sibling template `other.gut` returns for `a` and `b` |
+| `{{ embed other(a, b) }}` | the `Rendered` that a macro `other` or the sibling template `other.gut` returns for `a` and `b` (variables, or text in quotes and whole numbers) |
+| `{% block name %}...{% end %}` | a place a child template overrides (see Inheritance) |
+| `{% macro name(a: Text) %}...{% end %}` | a typed function that returns `Rendered` (see Macros) |
+| `{%- ... -%}`, `{{- ... -}}` | the same tags, dropping the whitespace before (`{%-`) or after (`-%}`) them |
 | `{% for r in rows %}...{% end %}` | repeat for each item |
 | `{% if flag %}...{% else %}...{% end %}`, `{% if not flag %}` | a `Bool` variable or field |
 | `\{{`, `\{%` | the literal characters |
 
-Variables are parameters and loop variables; fields are read with `.`. Only `Text` is interpolated (convert an `Int` with `int_to_text` before the call). There are no expressions, filters or template-side calls: composition is function composition, and extension points are values passed in. A parameter or loop variable may be called `embed`, `script`, `attr` or `url`; `{{ url }}` is that variable, escaped like any other. Names starting `html_` or `gut_`, `list_push`, `Rendered` and Guion keywords are reserved (`TEMPLATE_RESERVED_NAME`).
+Variables are parameters and loop variables; fields are read with `.`. Only `Text` is interpolated; an `Int` or a `Float64` goes through the `int` and `float` filters. There are no other expressions or template-side calls: composition is function composition, and extension points are values passed in. A parameter or loop variable may be called `embed`, `script`, `attr` or `url`; `{{ url }}` is that variable, escaped like any other. Names starting `html_` or `gut_`, `list_push`, `Rendered` and Guion keywords are reserved (`TEMPLATE_RESERVED_NAME`).
+
+## Whitespace control
+
+A `-` just inside a tag's delimiters removes whitespace, newlines included, as Jinja does: `{%-` and `{{-` drop all whitespace in the text before the tag, `-%}` and `-}}` drop all whitespace in the text after it. The two sides are independent (`{%- if x %}` trims only the left). It changes only the template's own text, never an interpolated value, and escaping is unaffected.
+
+```
+<ul>
+  {%- for n in names %}
+  <li>{{ n }}</li>
+  {%- end %}
+</ul>
+```
+
+renders `<ul>`, then `\n  <li>a</li>` for each name, then `\n</ul>`. A string inside a tag may hold `}}` or `%}`.
+
+## Filters
+
+`{{ x | f | g(1) }}` applies fixed, checked filters from left to right to the text of `x` and then escapes the result for the position, so a filter can never make output unescaped. The set is closed; a name outside it is `TEMPLATE_UNKNOWN_FILTER` (`safe`, `raw` and the like are refused with a reminder that there is no way to switch escaping off), and arguments are checked when the template is compiled (`TEMPLATE_BAD_FILTER`). Arguments are text in quotes or whole numbers, not variables. Filters go after `attr`, `url` and `script` too (`{{ url name | lower }}`); `embed` takes none (`TEMPLATE_EMBED_FILTER`).
+
+| Filter | Takes | Gives |
+|---|---|---|
+| `upper`, `lower` | `Text` | the Unicode default case mapping, as `text_upper` and `text_lower` of `std:text` |
+| `trim` | `Text` | without leading and trailing whitespace |
+| `truncate(n)`, `truncate(n, "...")` | `Text` | at most `n` characters; when the text is longer, the first `n` followed by the ending (none by default) |
+| `default("text")` | `Text` | the text itself, or the given text when it is empty |
+| `join(", ")` | `List[Text]` | the items with the separator between them |
+| `int` | `Int` | the decimal digits, `-` first for a negative |
+| `float`, `float(2)` | `Float64` | `float_to_text` of the value; with places, exactly that many digits after the point (0 to 15), halves rounded away from zero |
+
+Types are checked by the ordinary compiler, at the tag: `{{ n | upper }}` with `n: Int` is `E_TYPE_ARGUMENT`.
+
+## Macros
+
+`{% macro name(a: Text, items: List[Text]) %}...{% end %}` defines a function of typed parameters whose body is template text and returns `Rendered`. Define it at the top level of a template (not inside a block, loop or another macro) and call it with `{{ embed name(x, "text", 3) }}`; arguments are variables, text in quotes or whole numbers. A macro sees only its own parameters, not those of the template that holds it, so its output depends on its arguments alone. Its body is checked from element text with the same context rules as any template, and must end in element text (`TEMPLATE_CONTEXT_MISMATCH` otherwise), so a call is allowed exactly where `{{ embed }}` is. Macros may call each other and themselves. A macro takes precedence over a sibling template of the same name in `embed`.
+
+To use the macros of another template, import it: `{% import "forms.gut" %}` (a path at or below this template's directory), then `{{ embed field("Name", v) }}`. Imported and local macro names must be distinct (`TEMPLATE_DUPLICATE_MACRO`). Macro functions are written to the generated module as `pub fn gut_macro_STEM__NAME`; call them from Guion code only through a template.
+
+## Inheritance
+
+A template that starts with `{% extends "base.gut" %}` (a path at or below its directory) takes the parent's markup and replaces the parent's named blocks. The parent marks places with `{% block name %}default{% end %}`; the child writes `{% block name %}...{% end %}` at its top level, and nothing else but `params`, `import` and macros (`TEMPLATE_EXTENDS_CONTENT`). Inheritance can be several levels deep, and a block may hold other blocks, which a further child can also override.
+
+```
+# base.gut
+{% params title: Text %}<html><title>{% block title %}{{ title }}{% end %}</title>
+<body>{% block body %}{% end %}</body></html>
+
+# page.gut
+{% extends "base.gut" %}
+{% params title: Text, who: Text %}
+{% block body %}<h1>Hello {{ who }}</h1>{% end %}
+```
+
+`render_page(title, who)` fills the parent's places. The child declares every parameter its parents declare, with the same type (`TEMPLATE_PARAMS_MISMATCH`), because the page is the child's function; the parent still renders alone with its defaults. A block is checked where the parent put it: a block inside an attribute, a `<script>` or a URL gets the rules of that position, errors in it are reported in the file that wrote it, and a block sees the loop variables at its place. Block names are unique in a template (`TEMPLATE_DUPLICATE_BLOCK`), an override must name a block of a parent (`TEMPLATE_UNKNOWN_BLOCK`), and a block cannot be in a macro (`TEMPLATE_BAD_BLOCK`). The child's generated module holds the whole page; the parent's module is imported only when the parent's text calls one of its macros. Two templates of the same name in different directories cannot both be reached from one template.
 
 ## Where an interpolation is allowed
 
@@ -82,7 +141,7 @@ What each interpolator writes:
 
 ## Errors
 
-Every template error prints `FILE.gut:LINE:COLUMN: error[CODE]: message` (and the JSON form with `--json` on the commands that have one). Codes: `TEMPLATE_UNKNOWN_VARIABLE`, `TEMPLATE_UNKNOWN_FUNCTION`, `TEMPLATE_UNKNOWN_INTERPOLATOR`, `TEMPLATE_UNKNOWN_TAG`, `TEMPLATE_UNCLOSED_TAG`, `TEMPLATE_UNBALANCED_BLOCK`, `TEMPLATE_UNBALANCED_END`, `TEMPLATE_UNEXPECTED_ELSE`, `TEMPLATE_BAD_EXPRESSION`, `TEMPLATE_BAD_PARAMS`, `TEMPLATE_BAD_IMPORT`, `TEMPLATE_BAD_NAME`, `TEMPLATE_HEADER_POSITION`, `TEMPLATE_DUPLICATE_VARIABLE`, `TEMPLATE_RESERVED_NAME`, `TEMPLATE_CYCLE`, `TEMPLATE_RUNTIME_MISSING`, `TEMPLATE_OUTPUT_EXISTS`, `TEMPLATE_RENDERED_FORGERY` and the context codes above.
+Every template error prints `FILE.gut:LINE:COLUMN: error[CODE]: message` (and the JSON form with `--json` on the commands that have one). Codes: `TEMPLATE_UNKNOWN_VARIABLE`, `TEMPLATE_UNKNOWN_FUNCTION`, `TEMPLATE_UNKNOWN_INTERPOLATOR`, `TEMPLATE_UNKNOWN_FILTER`, `TEMPLATE_BAD_FILTER`, `TEMPLATE_EMBED_FILTER`, `TEMPLATE_BAD_EXTENDS`, `TEMPLATE_EXTENDS_CONTENT`, `TEMPLATE_PARAMS_MISMATCH`, `TEMPLATE_UNKNOWN_TEMPLATE`, `TEMPLATE_UNKNOWN_BLOCK`, `TEMPLATE_DUPLICATE_BLOCK`, `TEMPLATE_BAD_BLOCK`, `TEMPLATE_BAD_MACRO`, `TEMPLATE_DUPLICATE_MACRO`, `TEMPLATE_UNKNOWN_TAG`, `TEMPLATE_UNCLOSED_TAG`, `TEMPLATE_UNBALANCED_BLOCK`, `TEMPLATE_UNBALANCED_END`, `TEMPLATE_UNEXPECTED_ELSE`, `TEMPLATE_BAD_EXPRESSION`, `TEMPLATE_BAD_PARAMS`, `TEMPLATE_BAD_IMPORT`, `TEMPLATE_BAD_NAME`, `TEMPLATE_HEADER_POSITION`, `TEMPLATE_DUPLICATE_VARIABLE`, `TEMPLATE_RESERVED_NAME`, `TEMPLATE_CYCLE` (templates that embed, import or extend each other in a circle), `TEMPLATE_RUNTIME_MISSING`, `TEMPLATE_OUTPUT_EXISTS`, `TEMPLATE_RENDERED_FORGERY` and the context codes above.
 
 Type errors come from the ordinary compiler and are shown at the template position: `{{ n }}` with `n: Int`, `{{ embed body }}` with `body: Text` and `{{ r.nope }}` with no such field are `E_TYPE_ARGUMENT` or a field error at the line and column of the tag. A caller with the wrong argument count gets `E_CALL_ARITY` at the call.
 
@@ -90,4 +149,4 @@ Type errors come from the ordinary compiler and are shown at the template positi
 
 A template cannot write data without escaping it for its position, and `{{ embed }}` takes only a `Rendered`. The language has no private fields, so a hand-written `Rendered(...)` would be possible; in a project that has at least one template, `guion check` refuses any hand-written module that names `Rendered(`, `html_finish` or `html_embed_rendered` (`TEMPLATE_RENDERED_FORGERY`). Reading `r.html` is allowed. A project with no templates is not scanned.
 
-Not covered: the markup the template's author writes (it is source, like any other), SVG and MathML specifics beyond `<script>` and `<style>`, and the HTML double-escaped script corner (`<!-- <script>`). There is no inheritance, no macro language, no whitespace control and no filter syntax.
+Not covered: the markup the template's author writes (it is source, like any other), SVG and MathML specifics beyond `<script>` and `<style>`, and the HTML double-escaped script corner (`<!-- <script>`).
