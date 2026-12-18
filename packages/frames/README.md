@@ -1118,3 +1118,21 @@ pandas' `Holiday` and `AbstractHolidayCalendar`: `holiday_rule(name, month, day)
 - `frame_at_time(frame, time_name, "HH:MM[:SS]")` and `frame_between_time(frame, time_name, start, end, inclusive)`: on the local clock; a start after the end wraps past midnight.
 - `column_infer_freq(column)`: `pd.infer_freq` (the empty text when none fits). pandas answers `WOM-4FRI` for a `LWOM-FRI` series that does not reproduce it; that is not mirrored.
 - `period_range(start, end, periods, freq)`, `timedelta_range(start, end, periods, freq)`, `interval_range(start, end, periods, freq, closed)` and `interval_range_time(start, end, periods, freq, closed)`.
+
+### Speed of the windows and resampling (1,000,000 rows, release build, best of three, milliseconds)
+
+| lane | Guion | pandas 3.1.1 | ratio |
+| --- | --- | --- | --- |
+| rolling mean, window 10 | 21 | 7.1 | 3.0x |
+| rolling sum, window 10 | 17 | 7.7 | 2.2x |
+| rolling std, window 10 | 79 | 15.3 | 5.2x |
+| rolling min / max, window 10 | 34 | 18.1 | 1.9x |
+| rolling max, window 1000 | 34 | 18.5 | 1.8x |
+| rolling median, window 10 | 78 | 114.6 | 0.7x |
+| rolling quantile, window 10 / 100 | 76 / 100 | 111 / 192 | 0.7x / 0.5x |
+| ewm mean / std / sum (span 10) | 65 / 112 / 47 | 5.7 / 7.5 / 3.7 | 11x / 15x / 13x |
+| resample 5min, sum and mean | 38 | 7.8 | 4.9x |
+| resample ME, sum | 31 | 3.5 | 8.9x |
+| `column_parse_timestamp` with a format, 1M distinct values | about 60 | n/a | was 3,300 |
+
+`array_rolling_min`, `array_rolling_max` and `array_rolling_quantile` (artifact format 114) took rolling median from 1,335 and quantile from 1,342 to 78 and 76, and `max` at window 1000 from 72 to 34. What is still more than 3x slower and why: rolling `std` computes centred power sums, prefix sums and a constant-window test as separate array passes (about seven passes over a million rows); `ewm` is a sequential recurrence (each value depends on the last), run as a Guion loop of about 60 ns a row, which a kernel would make native; `resample` groups by a bin code with `frame_group`, which hashes and gathers every column, where a sorted-run kernel (the rows are already in bin order) would not.

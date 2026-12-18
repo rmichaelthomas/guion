@@ -2106,7 +2106,7 @@ fn quantile_of_sorted(sorted: &[f64], q: f64, how: i64) -> f64 {
             }
         }
         4 => {
-            if fraction > 0.5 || (fraction == 0.5 && above % 2 == 0) {
+            if fraction > 0.5 || (fraction == 0.5 && above.is_multiple_of(2)) {
                 high
             } else {
                 low
