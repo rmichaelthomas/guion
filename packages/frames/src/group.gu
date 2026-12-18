@@ -1,7 +1,21 @@
 # Sorting rows and grouping with aggregation.
 
+import "std:text"
+import "std:json"
+import "std:random"
 import "column.gu"
 import "frame.gu"
+import "common.gu"
+import "scalar.gu"
+import "options.gu"
+import "reduce.gu"
+import "rank.gu"
+import "factorize.gu"
+import "nested.gu"
+import "kinds.gu"
+import "kinds_decimal.gu"
+import "kinds_category.gu"
+import "core_calendar.gu"
 
 fn text_order(a: Text, b: Text) -> Int:
     if a < b:
@@ -260,3 +274,1463 @@ pub fn frame_group(frame: Frame, keys: List[Text], aggregations: List[Text]) -> 
         let column = frame_column(frame, spec[0])?
         set columns = list_push(columns, aggregate(column, spec[1], spec[0] + "_" + spec[1], codes, groups)?)
     return frame_new(columns)
+
+# ---------------------------------------------------------------------------------------------
+# Scalars to columns, row orders and key codes over every kind.
+# ---------------------------------------------------------------------------------------------
+
+fn scalar_json_value(item: Scalar) -> Json:
+    if item.kind == "i64" or item.kind == "duration" or item.kind == "date" or item.kind == "time":
+        return json_int(item.int)
+    if item.kind == "f64":
+        return json_float(item.float)
+    if item.kind == "bool":
+        return json_bool(item.flag)
+    if item.kind == "json":
+        return item.json
+    return json_text(scalar_text_of(item))
+
+# One column from a list of scalars, as pandas builds a column from a list of Python values. The
+# kind is the kind of the present scalars (`i64` and `f64` together give `f64`); scalars of other
+# kinds that do not agree give a `json` column; all-missing gives an all-missing `f64` column.
+pub fn column_from_scalars(name: Text, items: List[Scalar]) -> Result[Column, StdError]:
+    var kind = "missing"
+    var mixed = false
+    var gaps = false
+    for item in items:
+        if item.kind == "missing":
+            set gaps = true
+        else if kind == "missing":
+            set kind = item.kind
+        else if kind != item.kind:
+            if (kind == "i64" and item.kind == "f64") or (kind == "f64" and item.kind == "i64"):
+                set kind = "f64"
+            else:
+                set mixed = true
+    let count = len(items)
+    if kind == "missing":
+        return Ok(column_from_f64(name, array_f64_zeros([count]), array_bool_zeros([count])))
+    if mixed:
+        var cells: List[Option[Json]] = []
+        for item in items:
+            if item.kind == "missing":
+                set cells = list_push(cells, None)
+            else:
+                set cells = list_push(cells, Some(scalar_json_value(item)))
+        return Ok(column_json_opt(name, cells))
+    var valid: List[Bool] = []
+    for item in items:
+        set valid = list_push(valid, item.kind != "missing")
+    var mask = array_bool_zeros([0])
+    if gaps:
+        set mask = array_bool(valid)
+    if kind == "i64" or kind == "timestamp" or kind == "date" or kind == "time" or kind == "duration":
+        var ints: List[Int] = []
+        for item in items:
+            set ints = list_push(ints, item.int)
+        if kind == "i64":
+            return Ok(column_from_i64(name, array_i64(ints), mask))
+        if kind == "timestamp":
+            return Ok(column_from_timestamp(name, array_i64(ints), mask))
+        return Ok(column_from_ints_kind(name, kind, array_i64(ints), mask))
+    if kind == "f64":
+        var floats: List[Float64] = []
+        for item in items:
+            if item.kind == "i64":
+                set floats = list_push(floats, int_to_float(item.int))
+            else:
+                set floats = list_push(floats, item.float)
+        return Ok(column_from_f64(name, array_f64(floats), mask))
+    if kind == "bool":
+        var flags: List[Bool] = []
+        for item in items:
+            set flags = list_push(flags, item.flag)
+        return Ok(column_from_bool(name, array_bool(flags), mask))
+    if kind == "text":
+        var words: List[Option[Text]] = []
+        for item in items:
+            if item.kind == "missing":
+                set words = list_push(words, None)
+            else:
+                set words = list_push(words, Some(item.text))
+        return Ok(column_text_opt(name, words))
+    var singles: List[Frame] = []
+    var positions: List[Int] = []
+    for item in items:
+        if item.kind == "missing":
+            set positions = list_push(positions, -1)
+        else:
+            set positions = list_push(positions, len(singles))
+            set singles = list_push(singles, frame_new([column_full(name, item, 1)?])?)
+    let joined = frame_concat(singles)?
+    return Ok(column_take_or_missing(frame_columns(joined)[0], array_i64(positions)))
+
+# The scalars of a column, one per row.
+pub fn column_scalars(column: Column) -> List[Scalar]:
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_get(column, row))
+        set row = row + 1
+    return out
+
+fn total_of(codes: Array[i64]) -> Int:
+    if array_size(codes) == 0:
+        return 0
+    return array_max(codes) + 1
+
+# Dense first-seen codes of a column of any key kind (`bytes`, `json` and nested kinds cannot be
+# keys). A missing value is its own group, as in `column_group_codes`.
+pub fn column_key_codes(column: Column) -> Result[Array[i64], StdError]:
+    let kind = column_kind(column)
+    if kind == "i64" or kind == "f64" or kind == "bool" or kind == "text" or kind == "timestamp" or kind == "category":
+        if kind == "category":
+            return Ok(column_group_codes(column_retag_dictionary(column, "text")))
+        return Ok(column_group_codes(column))
+    if kind == "bytes" or kind == "json" or column_is_nested(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", which cannot be a sort, group or join key"))
+    if kind_base(kind) == "decimal":
+        let unscaled = array_i64(decimal_unscaled_values(column))
+        let codes = array_factorize(unscaled)
+        if column_missing(column) == 0:
+            return Ok(codes)
+        return Ok(array_factorize(array_where(column_valid(column), codes, array_i64_full([array_size(codes)], -1))))
+    if column_stores_ints(column) and kind != "timestamp":
+        let codes = array_factorize(column_ints(column))
+        if column_missing(column) == 0:
+            return Ok(codes)
+        return Ok(array_factorize(array_where(column_valid(column), codes, array_i64_full([array_size(codes)], -1))))
+    let found = column_factorize(column, false)?
+    let codes = column_ints(found.codes)
+    return Ok(array_factorize(array_where(column_valid(column), codes, array_i64_full([array_size(codes)], -1))))
+
+# Dense first-seen codes for the combination of several columns, over every key kind.
+pub fn columns_key_codes(columns: List[Column], rows: Int) -> Result[Array[i64], StdError]:
+    var codes = array_i64_zeros([rows])
+    for column in columns:
+        let next = column_key_codes(column)?
+        let width = total_of(next)
+        set codes = array_factorize(array_add(array_mul_scalar(codes, width), next))
+    return Ok(codes)
+
+# The row order that sorts `frame` by `keys` (first key most significant), stable, for every
+# orderable kind: `ascending` gives each key's direction and `na_first` puts missing values first.
+pub fn frame_order(frame: Frame, keys: List[Text], ascending: List[Bool], na_first: Bool) -> Result[Array[i64], StdError]:
+    if len(keys) != len(ascending):
+        return Err(frame_error("E_FRAME_SHAPE", "a sort needs one direction per key, got " + int_to_text(len(keys)) + " keys and " + int_to_text(len(ascending)) + " directions"))
+    var order = array_i64_range(0, frame_rows(frame), 1)
+    var at = len(keys) - 1
+    while at >= 0:
+        let column = column_take(frame_key_column(frame, keys[at])?, order)
+        set order = array_take(order, column_sort_order(column, ascending[at], na_first)?)
+        set at = at - 1
+    return Ok(order)
+
+fn all_true(count: Int, flag: Bool) -> List[Bool]:
+    var out: List[Bool] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, flag)
+        set at = at + 1
+    return out
+
+fn fast_sort_kind(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64" or kind == "bool" or kind == "text"
+
+# Pandas' `sort_values(by, ascending, na_position, ignore_index)`: sorts by `keys` (any orderable
+# kind) with `options.na_first` placing missing values first and `options.ignore_index` clearing
+# the row index. The sort is stable.
+pub fn frame_sort_with(frame: Frame, keys: List[Text], ascending: List[Bool], options: SortOptions) -> Result[Frame, StdError]:
+    var fast = not options.na_first
+    for key in keys:
+        if fast and not fast_sort_kind(column_kind(frame_key_column(frame, key)?)):
+            set fast = false
+    var sorted = frame
+    if fast:
+        set sorted = frame_sort(frame, keys, ascending)?
+    else:
+        set sorted = frame_take(frame, frame_order(frame, keys, ascending, options.na_first)?)
+    if options.ignore_index:
+        return frame_with_index(sorted, [])
+    return Ok(sorted)
+
+# `sort_values(key=f)`: sorts by the column `name` after `f` has mapped each value to a scalar; the
+# column itself is unchanged.
+pub fn frame_sort_by_key(frame: Frame, name: Text, ascending: Bool, f: fn(Scalar) -> Scalar) -> Result[Frame, StdError]:
+    let column = frame_column(frame, name)?
+    var mapped: List[Scalar] = []
+    for item in column_scalars(column):
+        set mapped = list_push(mapped, f(item))
+    let key = column_from_scalars(name, mapped)?
+    let order = column_sort_order(key, ascending, false)?
+    return Ok(frame_take(frame, order))
+
+# `sort_values(key=f)` with a vectorised key: `f` maps the whole column to a column of the same
+# length (`E_FRAME_SHAPE` otherwise).
+pub fn frame_sort_by_column_key(frame: Frame, name: Text, ascending: Bool, f: fn(Column) -> Column) -> Result[Frame, StdError]:
+    let key = f(frame_column(frame, name)?)
+    if column_len(key) != frame_rows(frame):
+        return Err(frame_error("E_FRAME_SHAPE", "the sort key has " + int_to_text(column_len(key)) + " rows, the frame has " + int_to_text(frame_rows(frame))))
+    return Ok(frame_take(frame, column_sort_order(key, ascending, false)?))
+
+# The rows of `column` equal to `scalar`: a missing scalar matches the missing rows, an `i64` and
+# an `f64` compare as numbers.
+pub fn column_scalar_mask(column: Column, scalar: Scalar) -> Result[Array[bool], StdError]:
+    if scalar.kind == "missing":
+        return Ok(array_not(column_valid(column)))
+    var wanted = scalar
+    if column_kind(column) == "f64" and scalar.kind == "i64":
+        set wanted = scalar_f64(int_to_float(scalar.int))
+    if column_kind(column) == "i64" and scalar.kind == "f64" and scalar.float == int_to_float(float_to_int(scalar.float)):
+        set wanted = scalar_i64(float_to_int(scalar.float))
+    let one = column_full(column_name(column), wanted, 1)?
+    if column_kind(column) != column_kind(one) and column_kind(column) != "category" and column_kind(column) != "text":
+        return Ok(array_bool_zeros([column_len(column)]))
+    return Ok(array_eq_scalar(column_lookup(column, one), 0))
+
+# ---------------------------------------------------------------------------------------------
+# Grouped: groupby with pandas' defaults
+# ---------------------------------------------------------------------------------------------
+
+# A frame cut into groups by key columns. `frame` holds the rows that have a group (every row
+# unless `dropna` removed rows with a missing key), `codes` each of those rows' group, `kept` where
+# each came from in `source`, and `key_frame` one row of key values per group, in group order.
+pub record Grouped:
+    source: Frame
+    frame: Frame
+    keys: List[Text]
+    codes: Array[i64]
+    groups: Int
+    kept: Array[i64]
+    key_frame: Frame
+    options: GroupOptions
+
+# `DataFrame.groupby(keys)` with pandas' defaults: groups sorted by key, rows with a missing key
+# dropped, the keys the index of results.
+pub fn frame_groupby(frame: Frame, keys: List[Text]) -> Result[Grouped, StdError]:
+    return frame_groupby_with(frame, keys, group_options())
+
+fn product_levels(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "category":
+        return column_categories(column)
+    let found = column_factorize(column, true)?
+    return Ok(found.uniques)
+
+fn product_codes(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) == "category":
+        return Ok(column_codes(column))
+    let found = column_factorize(column, true)?
+    return Ok(column_ints(found.codes))
+
+# `observed=False`: every combination of the levels of the key columns is a group (categorical keys
+# bring all their categories), in row-major order of the levels.
+fn observed_product(work_keys: List[Column], keys: List[Text]) -> Result[List[Column], StdError]:
+    var sizes: List[Int] = []
+    var levels: List[Column] = []
+    var per_row: List[Array[i64]] = []
+    for column in work_keys:
+        let level = product_levels(column)?
+        set levels = list_push(levels, level)
+        set sizes = list_push(sizes, column_len(level))
+        set per_row = list_push(per_row, product_codes(column)?)
+    var total = 1
+    for size in sizes:
+        set total = total * size
+    var combined = array_i64_zeros([column_len(work_keys[0])])
+    var at = 0
+    while at < len(sizes):
+        set combined = array_add(array_mul_scalar(combined, sizes[at]), per_row[at])
+        set at = at + 1
+    var out: List[Column] = [column_from_i64("__group", combined, array_bool_zeros([0]))]
+    var stride = total
+    set at = 0
+    let ids = array_i64_range(0, total, 1)
+    while at < len(sizes):
+        set stride = stride // sizes[at]
+        let picked = ints_mod_scalar(array_div_scalar(ids, stride), sizes[at])
+        var made = column_take(levels[at], picked)
+        if column_kind(work_keys[at]) == "category":
+            set made = column_rename(unwrap(column_category_from_codes_with(keys[at], picked, levels[at], column_is_ordered(work_keys[at]))), keys[at])
+        else:
+            set made = column_rename(made, keys[at])
+        set out = list_push(out, made)
+        set at = at + 1
+    return Ok(out)
+
+# `groupby` with options: `sort` orders groups by key (missing last), otherwise they follow first
+# appearance; `dropna` false makes a missing key a group; `as_index` false keeps the keys out of
+# the result's index; `observed` false adds a group for every combination of categories.
+pub fn frame_groupby_with(frame: Frame, keys: List[Text], options: GroupOptions) -> Result[Grouped, StdError]:
+    if len(keys) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "a groupby needs at least one key column"))
+    var key_columns: List[Column] = []
+    for key in keys:
+        set key_columns = list_push(key_columns, frame_key_column(frame, key)?)
+    let rows = frame_rows(frame)
+    var kept = array_i64_range(0, rows, 1)
+    var work = frame
+    if options.dropna:
+        var mask = array_bool_full([rows], true)
+        var gaps = false
+        for column in key_columns:
+            if column_missing(column) > 0:
+                set mask = array_and(mask, column_valid(column))
+                set gaps = true
+        if gaps:
+            set work = frame_filter(frame, mask)?
+            set kept = array_filter(kept, mask)
+    var work_keys: List[Column] = []
+    var has_category = false
+    for key in keys:
+        let column = frame_column(work, key)?
+        set work_keys = list_push(work_keys, column)
+        if column_kind(column) == "category":
+            set has_category = true
+    var codes = array_i64_zeros([0])
+    var groups = 0
+    var taken: List[Column] = []
+    if has_category and not options.observed and options.dropna:
+        let product = observed_product(work_keys, keys)?
+        set codes = column_ints(product[0])
+        set groups = column_len(product[1])
+        set taken = list_slice_from(product, 1)
+        if frame_rows(work) > 0:
+            set groups = column_len(product[1])
+    else:
+        set codes = columns_key_codes(work_keys, frame_rows(work))?
+        set groups = total_of(codes)
+        let first = array_first_index(codes, groups)
+        for column in work_keys:
+            set taken = list_push(taken, column_take(column, first))
+    if options.sort and groups > 1 and not (has_category and not options.observed and options.dropna):
+        let order = frame_order(frame_new(taken)?, keys, all_true_directions(len(keys)), false)?
+        let rank = array_argsort(order)
+        set codes = array_take(rank, codes)
+        var sorted: List[Column] = []
+        for column in taken:
+            set sorted = list_push(sorted, column_take(column, order))
+        set taken = sorted
+    return Ok(Grouped(frame, work, keys, codes, groups, kept, frame_new(taken)?, options))
+
+fn all_true_directions(count: Int) -> List[Bool]:
+    return all_true(count, true)
+
+fn list_slice_from(items: List[Column], start: Int) -> List[Column]:
+    var out: List[Column] = []
+    var at = start
+    while at < len(items):
+        set out = list_push(out, items[at])
+        set at = at + 1
+    return out
+
+# The number of groups.
+pub fn grouped_ngroups(grouped: Grouped) -> Int:
+    return grouped.groups
+
+# One row of key values for each group, in group order.
+pub fn grouped_groups(grouped: Grouped) -> Frame:
+    return grouped.key_frame
+
+# The rows of the source frame in each group (positions, in row order), in group order.
+pub fn grouped_indices(grouped: Grouped) -> List[Array[i64]]:
+    let parts = group_rows(grouped)
+    var out: List[Array[i64]] = []
+    var g = 0
+    while g < grouped.groups:
+        let rows = array_slice(parts.order, array_get(parts.offsets, g), array_get(parts.offsets, g + 1))
+        set out = list_push(out, array_take(grouped.kept, rows))
+        set g = g + 1
+    return out
+
+# Rows of `grouped.frame` ordered by group (stable), with where each group starts.
+pub record GroupRows:
+    order: Array[i64]
+    offsets: Array[i64]
+
+pub fn group_rows(grouped: Grouped) -> GroupRows:
+    let counts = array_count_by(grouped.codes, grouped.groups)
+    return GroupRows(array_argsort(grouped.codes), array_concat([array_i64_zeros([1]), array_cumsum(counts)]))
+
+# The rows of group `g` (a position in group order) as a frame, index kept.
+pub fn grouped_frame_at(grouped: Grouped, parts: GroupRows, g: Int) -> Frame:
+    return frame_take(grouped.frame, array_slice(parts.order, array_get(parts.offsets, g), array_get(parts.offsets, g + 1)))
+
+# `get_group(key)`: the rows whose key values are `key` (one scalar per key column, in order).
+pub fn grouped_get_group(grouped: Grouped, key: List[Scalar]) -> Result[Frame, StdError]:
+    if len(key) != len(grouped.keys):
+        return Err(frame_error("E_FRAME_SHAPE", "get_group needs " + int_to_text(len(grouped.keys)) + " key values, got " + int_to_text(len(key))))
+    var mask = array_bool_full([grouped.groups], true)
+    var at = 0
+    while at < len(key):
+        set mask = array_and(mask, column_scalar_mask(frame_column(grouped.key_frame, grouped.keys[at])?, key[at])?)
+        set at = at + 1
+    if array_count(mask) == 0:
+        return Err(frame_error("E_FRAME_INDEX", "no group has that key"))
+    let g = array_get(array_filter(array_i64_range(0, grouped.groups, 1), mask), 0)
+    return Ok(grouped_frame_at(grouped, group_rows(grouped), g))
+
+# ---------------------------------------------------------------------------------------------
+# Grouped aggregation
+# ---------------------------------------------------------------------------------------------
+
+fn agg_error(spec: Text, reason: Text) -> StdError:
+    return frame_error("E_FRAME_KIND", "aggregation `" + spec + "` " + reason)
+
+fn extended_functions() -> Text:
+    return "sum, mean, min, max, count, std, var, median, first, last, nunique, size, prod, sem, skew, kurt, q<fraction> (q0.25), any, all, idxmin, idxmax, mode, list, ohlc"
+
+fn is_quantile(how: Text) -> Bool:
+    if len(how) < 2 or text_slice(how, 0, 1) != "q":
+        return false
+    match text_parse_decimal(text_slice(how, 1, len(how))):
+        Ok(value):
+            return value >= 0.0 and value <= 1.0
+        Err(problem):
+            return false
+
+fn is_extended(how: Text) -> Bool:
+    return is_function(how) or how == "prod" or how == "sem" or how == "skew" or how == "kurt" or is_quantile(how) or how == "any" or how == "all" or how == "idxmin" or how == "idxmax" or how == "mode" or how == "list" or how == "ohlc"
+
+# One aggregation: the result column name, the source column and the function.
+pub record AggSpec:
+    out: Text
+    column: Text
+    func: Text
+
+# Reads `"column:function"` and the named form `"total=column:function"`.
+pub fn agg_specs(specs: List[Text]) -> Result[List[AggSpec], StdError]:
+    var out: List[AggSpec] = []
+    for spec in specs:
+        let colon = text_find(spec, ":", 0)
+        if colon < 0:
+            return Err(agg_error(spec, "needs the form `column:function` or `name=column:function`"))
+        var name = text_slice(spec, 0, colon)
+        let how = text_slice(spec, colon + 1, len(spec))
+        var label = ""
+        let equals = text_find(name, "=", 0)
+        if equals > 0:
+            set label = text_slice(name, 0, equals)
+            set name = text_slice(name, equals + 1, len(name))
+        if not is_extended(how):
+            return Err(agg_error(spec, "is not one of " + extended_functions()))
+        if label == "":
+            set label = name + "_" + how
+        set out = list_push(out, AggSpec(label, name, how))
+    return Ok(out)
+
+fn int_column_of(column: Column) -> Column:
+    return column_from_i64(column_name(column), column_int_view(column), column_valid(column))
+
+fn float_column_of(column: Column) -> Column:
+    return column_from_f64(column_name(column), column_float_view(column), column_valid(column))
+
+fn bool_as_ints(column: Column) -> Column:
+    return column_from_i64(column_name(column), array_to_i64(column_flags(column)), column_valid(column))
+
+# For each group, the first row (of `rows`, an ordering of the rows) that belongs to it, or -1.
+fn first_of_groups(rows: Array[i64], codes: Array[i64], groups: Int) -> Array[i64]:
+    let size = array_size(rows)
+    if size == 0:
+        return array_i64_full([groups], -1)
+    let position = array_first_index(array_take(codes, rows), groups)
+    return array_where(array_ge_scalar(position, 0), array_take(rows, array_clip(position, 0, size - 1)), array_i64_full([groups], -1))
+
+fn present_order(column: Column, ascending: Bool) -> Result[Array[i64], StdError]:
+    let order = column_sort_order(column, ascending, false)?
+    return Ok(array_slice(order, 0, column_len(column) - column_missing(column)))
+
+# `min` and `max` of any orderable kind: the first row of each group in sorted order.
+fn extreme_column(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[Column, StdError]:
+    let order = present_order(column, how == "min")?
+    let rows = first_of_groups(order, grouped.codes, grouped.groups)
+    return Ok(column_rename(column_take_or_missing(column, rows), name))
+
+fn index_labels(grouped: Grouped) -> Column:
+    let names = frame_index_names(grouped.source)
+    if len(names) == 1:
+        return column_take(unwrap(frame_column(grouped.source, names[0])), grouped.kept)
+    return column_from_i64("index", grouped.kept, array_bool_zeros([0]))
+
+fn quantile_of(how: Text) -> Float64:
+    match text_parse_decimal(text_slice(how, 1, len(how))):
+        Ok(value):
+            return value
+        Err(problem):
+            return 0.5
+
+fn group_sub(column: Column, parts: GroupRows, g: Int) -> Column:
+    return column_take(column, array_slice(parts.order, array_get(parts.offsets, g), array_get(parts.offsets, g + 1)))
+
+fn present_floats_of(column: Column) -> Result[Array[f64], StdError]:
+    if column_kind(column) == "bool":
+        return Ok(column_present_floats(bool_as_ints(column)))
+    if not column_is_numeric_value(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a number"))
+    return Ok(column_present_floats(column))
+
+# Reductions that run on each group's present values through `reduce.gu`.
+fn reduce_each_group(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    var out: List[Option[Float64]] = []
+    var g = 0
+    while g < grouped.groups:
+        let values = present_floats_of(group_sub(column, parts, g))?
+        if how == "mode":
+            let modes = reduce_mode(values)
+            if array_size(modes) == 0:
+                set out = list_push(out, None)
+            else:
+                set out = list_push(out, Some(array_get(modes, 0)))
+        else if is_quantile(how):
+            if array_size(values) == 0:
+                set out = list_push(out, None)
+            else:
+                set out = list_push(out, Some(reduce_quantile(values, quantile_of(how), "linear")?))
+        else:
+            set out = list_push(out, reduce_values(values, false, how, reduce_options())?)
+        set g = g + 1
+    var made = column_f64_opt(name, out)
+    if column_kind(column) == "i64" and (how == "mode" or how == "prod"):
+        set made = column_rename(unwrap(column_cast_to_i64(made)), name)
+    return Ok(made)
+
+fn column_cast_to_i64(column: Column) -> Result[Column, StdError]:
+    var out: List[Option[Int]] = []
+    var row = 0
+    while row < column_len(column):
+        match column_get_f64(column, row):
+            Some(value):
+                set out = list_push(out, Some(float_to_int(value)))
+            None:
+                set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_i64_opt(column_name(column), out))
+
+fn truthy_groups(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[Column, StdError]:
+    var flags = column_flags(column)
+    if column_kind(column) != "bool":
+        if not column_is_numeric_value(column):
+            return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", `" + how + "` needs a bool or a number"))
+        set flags = array_ne_scalar(column_float_view(column), 0.0)
+    var codes = grouped.codes
+    if column_missing(column) > 0:
+        set flags = array_filter(flags, column_valid(column))
+        set codes = array_filter(codes, column_valid(column))
+    let present = array_count_by(codes, grouped.groups)
+    let truths = array_count_by(array_filter(codes, flags), grouped.groups)
+    if how == "any":
+        return Ok(column_from_bool(name, array_gt_scalar(truths, 0), array_bool_zeros([0])))
+    return Ok(column_from_bool(name, array_eq(truths, present), array_bool_zeros([0])))
+
+fn mode_text_groups(grouped: Grouped, column: Column, name: Text) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    let dictionary = column_dictionary(column)
+    var out: List[Option[Text]] = []
+    var g = 0
+    while g < grouped.groups:
+        let sub = group_sub(column, parts, g)
+        var codes = column_codes(sub)
+        if column_missing(sub) > 0:
+            set codes = array_filter(codes, column_valid(sub))
+        if array_size(codes) == 0 or len(dictionary) == 0:
+            set out = list_push(out, None)
+        else:
+            let counts = array_count_by(codes, len(dictionary))
+            let best = array_max(counts)
+            var pick = ""
+            var found = false
+            var at = 0
+            while at < len(dictionary):
+                var smaller = true
+                if found:
+                    set smaller = dictionary[at] < pick
+                if array_get(counts, at) == best and smaller:
+                    set pick = dictionary[at]
+                    set found = true
+                set at = at + 1
+            set out = list_push(out, Some(pick))
+        set g = g + 1
+    return Ok(column_text_opt(name, out))
+
+fn text_sum_groups(grouped: Grouped, column: Column, name: Text) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    var out: List[Option[Text]] = []
+    var g = 0
+    while g < grouped.groups:
+        let sub = group_sub(column, parts, g)
+        var joined = ""
+        var row = 0
+        while row < column_len(sub):
+            if array_get(column_valid(sub), row):
+                set joined = joined + column_dictionary(sub)[array_get(column_codes(sub), row)]
+            set row = row + 1
+        set out = list_push(out, Some(joined))
+        set g = g + 1
+    return Ok(column_text_opt(name, out))
+
+fn list_groups(grouped: Grouped, column: Column, name: Text) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    var rows: List[Option[Column]] = []
+    var g = 0
+    while g < grouped.groups:
+        set rows = list_push(rows, Some(group_sub(column, parts, g)))
+        set g = g + 1
+    return column_from_lists(name, rows)
+
+# The columns one aggregation gives (`ohlc` gives four).
+fn aggregate_group_column(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[List[Column], StdError]:
+    let kind = column_kind(column)
+    let codes = grouped.codes
+    let groups = grouped.groups
+    if how == "ohlc":
+        var out: List[Column] = []
+        for part in ["first", "max", "min", "last"]:
+            var label = "open"
+            if part == "max":
+                set label = "high"
+            if part == "min":
+                set label = "low"
+            if part == "last":
+                set label = "close"
+            set out = list_push(out, aggregate_group_column(grouped, column, part, name + "_" + label)?[0])
+        return Ok(out)
+    if how == "idxmin" or how == "idxmax":
+        let order = present_order(column, how == "idxmin")?
+        let rows = first_of_groups(order, codes, groups)
+        return Ok([column_rename(column_take_or_missing(index_labels(grouped), rows), name)])
+    if how == "any" or how == "all":
+        return Ok([truthy_groups(grouped, column, how, name)?])
+    if how == "list":
+        return Ok([list_groups(grouped, column, name)?])
+    if how == "count" or how == "size" or how == "nunique" or how == "first" or how == "last":
+        if kind == "sparse" or kind == "category" and how != "size" and how != "count":
+            let plain = column_rename(column, column_name(column))
+            return Ok([aggregate(plain, how, name, codes, groups)?])
+        return Ok([aggregate(column, how, name, codes, groups)?])
+    if how == "mode" and (kind == "text" or kind == "category"):
+        return Ok([mode_text_groups(grouped, column_retag_dictionary(column, "text"), name)?])
+    if (how == "min" or how == "max") and kind != "i64" and kind != "f64" and kind != "timestamp":
+        return Ok([extreme_column(grouped, column, how, name)?])
+    if how == "sum" and kind == "text":
+        return Ok([text_sum_groups(grouped, column, name)?])
+    var source = column
+    if kind == "bool":
+        set source = bool_as_ints(column)
+    else if kind_is_integral(kind) and kind != "i64" and kind != "timestamp" and kind != "date" and kind != "time" and kind != "duration":
+        set source = int_column_of(column)
+    else if kind == "f32":
+        set source = float_column_of(column)
+    let base = column_kind(source)
+    if is_function(how) and (base == "i64" or base == "f64" or base == "timestamp"):
+        return Ok([aggregate(source, how, name, codes, groups)?])
+    if base != "i64" and base != "f64":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs a number"))
+    return Ok([reduce_each_group(grouped, source, how, name)?])
+
+# The result frame for aggregated columns: the group keys first (the result's index unless
+# `as_index` is false), then the columns.
+fn grouped_result(grouped: Grouped, columns: List[Column]) -> Result[Frame, StdError]:
+    var all: List[Column] = []
+    for column in frame_columns(grouped.key_frame):
+        set all = list_push(all, column)
+    for column in columns:
+        set all = list_push(all, column)
+    let built = frame_new(all)?
+    if grouped.options.as_index:
+        return frame_with_index(built, grouped.keys)
+    return Ok(built)
+
+# Aggregates each group. A spec is `"column:function"` or `"name=column:function"`; the functions
+# are those of `frame_group` plus `prod`, `sem`, `skew`, `kurt`, `q0.25` (a quantile, linear
+# interpolation), `any`, `all`, `idxmin`, `idxmax` (the index label, or the row position when the
+# frame has no single-column index), `mode` (the smallest most frequent value), `list` (a list
+# column of the group's values) and `ohlc` (four columns `_open`, `_high`, `_low`, `_close`).
+# `min` and `max` take any orderable kind, `sum` joins text, `sum` and `mean` count a bool column.
+# The result has the key columns and is indexed by them (`as_index` option); a name is
+# `column_function` unless the spec gives one.
+pub fn grouped_agg(grouped: Grouped, specs: List[Text]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for spec in agg_specs(specs)?:
+        let source = frame_column(grouped.frame, spec.column)?
+        for made in aggregate_group_column(grouped, source, spec.func, spec.out)?:
+            set columns = list_push(columns, column_with_levels(made, [spec.column, spec.func]))
+    return grouped_result(grouped, columns)
+
+# `groupby(...).agg(...)` in one call, with options.
+pub fn frame_group_with(frame: Frame, keys: List[Text], aggregations: List[Text], options: GroupOptions) -> Result[Frame, StdError]:
+    let grouped = frame_groupby_with(frame, keys, options)?
+    return grouped_agg(grouped, aggregations)
+
+# `groupby(...).agg(...)` with pandas' defaults.
+pub fn frame_groupby_agg(frame: Frame, keys: List[Text], aggregations: List[Text]) -> Result[Frame, StdError]:
+    return grouped_agg(frame_groupby(frame, keys)?, aggregations)
+
+# A quantile of one column of each group, with any of numpy's interpolation rules.
+pub fn grouped_quantile(grouped: Grouped, name: Text, q: Float64, interpolation: Text) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    let column = frame_column(grouped.frame, name)?
+    var out: List[Option[Float64]] = []
+    var g = 0
+    while g < grouped.groups:
+        let values = present_floats_of(group_sub(column, parts, g))?
+        if array_size(values) == 0:
+            set out = list_push(out, None)
+        else:
+            set out = list_push(out, Some(reduce_quantile(values, q, interpolation)?))
+        set g = g + 1
+    return grouped_result(grouped, [column_f64_opt(name, out)])
+
+# Aggregates one column per group with a function of the group's column: `f64`, `i64`, `text` and
+# scalar results (`agg(func)`).
+pub fn grouped_agg_scalar(grouped: Grouped, name: Text, f: fn(Column) -> Scalar) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    let column = frame_column(grouped.frame, name)?
+    var out: List[Scalar] = []
+    var g = 0
+    while g < grouped.groups:
+        set out = list_push(out, f(group_sub(column, parts, g)))
+        set g = g + 1
+    return grouped_result(grouped, [column_from_scalars(name, out)?])
+
+fn wrap_f64(f: fn(Column) -> Float64) -> fn(Column) -> Scalar:
+    return fn(column: Column) -> Scalar: scalar_f64(f(column))
+
+pub fn grouped_agg_f64(grouped: Grouped, name: Text, f: fn(Column) -> Float64) -> Result[Frame, StdError]:
+    return grouped_agg_scalar(grouped, name, wrap_f64(f))
+
+fn wrap_i64(f: fn(Column) -> Int) -> fn(Column) -> Scalar:
+    return fn(column: Column) -> Scalar: scalar_i64(f(column))
+
+pub fn grouped_agg_i64(grouped: Grouped, name: Text, f: fn(Column) -> Int) -> Result[Frame, StdError]:
+    return grouped_agg_scalar(grouped, name, wrap_i64(f))
+
+fn wrap_text(f: fn(Column) -> Text) -> fn(Column) -> Scalar:
+    return fn(column: Column) -> Scalar: scalar_text(f(column))
+
+pub fn grouped_agg_text(grouped: Grouped, name: Text, f: fn(Column) -> Text) -> Result[Frame, StdError]:
+    return grouped_agg_scalar(grouped, name, wrap_text(f))
+
+# Aggregation by a function of the whole group frame returning a column-name-to-scalar map
+# (`groupby().agg(func)` where `func` reads several columns). The first group's map fixes the
+# column names and their order; a later group missing a name gets a missing value.
+pub fn grouped_agg_frame(grouped: Grouped, f: fn(Frame) -> Map[Text, Scalar]) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    var maps: List[Map[Text, Scalar]] = []
+    var names: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    var g = 0
+    while g < grouped.groups:
+        let one = f(grouped_frame_at(grouped, parts, g))
+        for key in one:
+            if not map_has(seen, key):
+                set seen = map_set(seen, key, 1)
+                set names = list_push(names, key)
+        set maps = list_push(maps, one)
+        set g = g + 1
+    var columns: List[Column] = []
+    for name in names:
+        var items: List[Scalar] = []
+        for one in maps:
+            match map_get(one, name):
+                Some(item):
+                    set items = list_push(items, item)
+                None:
+                    set items = list_push(items, scalar_missing())
+        set columns = list_push(columns, column_from_scalars(name, items)?)
+    return grouped_result(grouped, columns)
+
+# ---------------------------------------------------------------------------------------------
+# Column levels (hierarchical column labels kept as a column parameter), grouped results
+# ---------------------------------------------------------------------------------------------
+
+# The labels of a column's levels (`("a", "min")` is `["a", "min"]`); the column's name when it has
+# none. The flat name stays the column's name.
+pub fn column_levels(column: Column) -> List[Text]:
+    match map_get(column_meta(column), "levels"):
+        Some(source):
+            match json_parse(source):
+                Ok(parsed):
+                    var out: List[Text] = []
+                    var at = 0
+                    while at < json_len(parsed):
+                        set out = list_push(out, json_as_text(json_index(parsed, at)))
+                        set at = at + 1
+                    return out
+                Err(problem):
+                    return [column_name(column)]
+        None:
+            return [column_name(column)]
+
+pub fn column_with_levels(column: Column, levels: List[Text]) -> Column:
+    var array = json_array()
+    for label in levels:
+        set array = json_push(array, json_text(label))
+    return column_with_meta(column, "levels", json_stringify(array))
+
+# ---------------------------------------------------------------------------------------------
+# Grouped: transform, filter, apply, cumulative and positional functions
+# ---------------------------------------------------------------------------------------------
+
+# For each row of the source frame, its row in `grouped.frame`, or -1 when the row has no group.
+fn source_positions(grouped: Grouped) -> Array[i64]:
+    let total = frame_rows(grouped.source)
+    let count = array_size(grouped.codes)
+    if count == total:
+        return array_i64_range(0, total, 1)
+    if count == 0:
+        return array_i64_full([total], -1)
+    let seen = array_gt_scalar(array_count_by(grouped.kept, total), 0)
+    let at = array_clip(array_sub_scalar(array_cumsum(array_to_i64(seen)), 1), 0, count - 1)
+    return array_where(seen, at, array_i64_full([total], -1))
+
+fn source_codes(grouped: Grouped) -> Array[i64]:
+    let total = frame_rows(grouped.source)
+    let count = array_size(grouped.codes)
+    if count == total:
+        return grouped.codes
+    if count == 0:
+        return array_i64_full([total], -1)
+    let place = source_positions(grouped)
+    return array_where(array_ge_scalar(place, 0), array_take(grouped.codes, array_clip(place, 0, count - 1)), array_i64_full([total], -1))
+
+# A column of the work frame spread to the source frame's rows, missing where a row had no group.
+fn spread_to_source(grouped: Grouped, column: Column) -> Column:
+    if array_size(grouped.codes) == frame_rows(grouped.source):
+        return column
+    return column_take_or_missing(column, source_positions(grouped))
+
+# `groupby().transform("column:function")`: the aggregate of each row's group, in the source
+# frame's row order (missing for a row with no group), named as the column.
+pub fn grouped_transform(grouped: Grouped, spec: Text) -> Result[Column, StdError]:
+    let parsed = agg_specs([spec])?
+    let source = frame_column(grouped.frame, parsed[0].column)?
+    let made = aggregate_group_column(grouped, source, parsed[0].func, parsed[0].column)?
+    return Ok(column_take_or_missing(made[0], source_codes(grouped)))
+
+# `groupby().transform(func)`: `f` maps each group's column to a column of the same length (or of
+# one row, which repeats); the results go back to the source rows in their original order.
+pub fn grouped_transform_fn(grouped: Grouped, name: Text, f: fn(Column) -> Result[Column, StdError]) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    let source = frame_column(grouped.frame, name)?
+    var singles: List[Frame] = []
+    var g = 0
+    while g < grouped.groups:
+        let sub = group_sub(source, parts, g)
+        var made = f(sub)?
+        if column_len(made) == 1 and column_len(sub) != 1:
+            set made = column_take(made, array_i64_zeros([column_len(sub)]))
+        if column_len(made) != column_len(sub):
+            return Err(frame_error("E_FRAME_SHAPE", "transform gave " + int_to_text(column_len(made)) + " rows for a group of " + int_to_text(column_len(sub))))
+        if column_len(sub) > 0:
+            set singles = list_push(singles, frame_new([column_rename(made, name)])?)
+        set g = g + 1
+    if len(singles) == 0:
+        return Ok(column_take_or_missing(source, array_i64_full([frame_rows(grouped.source)], -1)))
+    let joined = frame_columns(frame_concat(singles)?)[0]
+    let back = column_take(joined, array_argsort(parts.order))
+    return Ok(spread_to_source(grouped, back))
+
+fn row_mask_of_groups(grouped: Grouped, keep: List[Bool]) -> Array[bool]:
+    return array_take(array_bool(keep), grouped.codes)
+
+# `groupby().filter(f)`: the rows (original order, index kept) of the groups for which `f` is true.
+pub fn grouped_filter(grouped: Grouped, f: fn(Frame) -> Bool) -> Result[Frame, StdError]:
+    if grouped.groups == 0:
+        return Ok(frame_take(grouped.source, array_i64_zeros([0])))
+    let parts = group_rows(grouped)
+    var keep: List[Bool] = []
+    var g = 0
+    while g < grouped.groups:
+        set keep = list_push(keep, f(grouped_frame_at(grouped, parts, g)))
+        set g = g + 1
+    return Ok(frame_take(grouped.source, array_filter(grouped.kept, row_mask_of_groups(grouped, keep))))
+
+# `groupby().apply(f)` (pandas 3: the group frame passed to `f` has no key columns): the results
+# are stacked in group order; with the `group_keys` option the key columns come first and the
+# result is indexed by them.
+pub fn grouped_apply(grouped: Grouped, f: fn(Frame) -> Result[Frame, StdError]) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    var pieces: List[Frame] = []
+    var g = 0
+    while g < grouped.groups:
+        let sub = frame_drop(grouped_frame_at(grouped, parts, g), grouped.keys)?
+        var made = f(sub)?
+        if grouped.options.group_keys:
+            var keyed: List[Column] = []
+            for column in frame_columns(grouped.key_frame):
+                if not frame_has(made, column_name(column)):
+                    set keyed = list_push(keyed, column_take(column, array_i64_full([frame_rows(made)], g)))
+            for column in frame_columns(made):
+                set keyed = list_push(keyed, column)
+            set made = frame_new(keyed)?
+        set pieces = list_push(pieces, made)
+        set g = g + 1
+    if len(pieces) == 0:
+        return Ok(frame_empty())
+    let joined = frame_concat(pieces)?
+    if grouped.options.group_keys:
+        return frame_with_index(joined, grouped.keys)
+    return Ok(joined)
+
+fn cum_ints(values: Array[i64], valid: Array[bool], how: Text) -> Array[i64]:
+    var out: List[Int] = []
+    var acc = 0
+    var started = false
+    var at = 0
+    while at < array_size(values):
+        if array_size(valid) == 0 or array_get(valid, at):
+            let value = array_get(values, at)
+            if not started:
+                set acc = value
+                set started = true
+            else if how == "cumprod":
+                set acc = acc * value
+            else if how == "cummax":
+                if value > acc:
+                    set acc = value
+            else if how == "cummin":
+                if value < acc:
+                    set acc = value
+            else:
+                set acc = acc + value
+        set out = list_push(out, acc)
+        set at = at + 1
+    return array_i64(out)
+
+fn cum_floats(values: Array[f64], valid: Array[bool], how: Text) -> Array[f64]:
+    var out: List[Float64] = []
+    var acc = 0.0
+    var started = false
+    var at = 0
+    while at < array_size(values):
+        if array_size(valid) == 0 or array_get(valid, at):
+            let value = array_get(values, at)
+            if not started:
+                set acc = value
+                set started = true
+            else if how == "cumprod":
+                set acc = acc * value
+            else if how == "cummax":
+                if value > acc:
+                    set acc = value
+            else if how == "cummin":
+                if value < acc:
+                    set acc = value
+            else:
+                set acc = acc + value
+        set out = list_push(out, acc)
+        set at = at + 1
+    return array_f64(out)
+
+fn cum_column(column: Column, how: Text) -> Result[Column, StdError]:
+    var source = column
+    if column_kind(column) == "bool":
+        set source = bool_as_ints(column)
+    if column_kind(source) == "i64":
+        return Ok(column_from_i64(column_name(column), cum_ints(column_ints(source), column_valid(source), how), column_valid(source)))
+    if column_kind(source) == "f64":
+        return Ok(column_from_f64(column_name(column), cum_floats(column_floats(source), column_valid(source), how), column_valid(source)))
+    return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + "; `" + how + "` needs a number"))
+
+fn cum_function(how: Text) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: cum_column(column, how)
+
+# `groupby().cumsum()`, `cumprod()`, `cummax()` and `cummin()` of one column, in the source rows'
+# order; a missing value stays missing and does not break the running value.
+pub fn grouped_cumulative(grouped: Grouped, name: Text, how: Text) -> Result[Column, StdError]:
+    if how != "cumsum" and how != "cumprod" and how != "cummax" and how != "cummin":
+        return Err(frame_error("E_FRAME_VALUE", "cumulative function `" + how + "` is not cumsum, cumprod, cummax or cummin"))
+    return grouped_transform_fn(grouped, name, cum_function(how))
+
+# The position of each row within its group (pandas `cumcount(ascending)`), over the work rows.
+fn within_group(grouped: Grouped) -> Array[i64]:
+    let parts = group_rows(grouped)
+    let n = array_size(grouped.codes)
+    if n == 0:
+        return array_i64_zeros([0])
+    let ordered_codes = array_take(grouped.codes, parts.order)
+    let sorted_pos = array_sub(array_i64_range(0, n, 1), array_take(parts.offsets, ordered_codes))
+    return array_take(sorted_pos, array_argsort(parts.order))
+
+# `groupby().cumcount(ascending)`: 0, 1, 2, ... within each group (reversed when not ascending).
+pub fn grouped_cumcount(grouped: Grouped, ascending: Bool) -> Column:
+    var pos = within_group(grouped)
+    if not ascending and array_size(pos) > 0:
+        let sizes = array_take(array_count_by(grouped.codes, grouped.groups), grouped.codes)
+        set pos = array_sub(array_sub_scalar(sizes, 1), pos)
+    return spread_to_source(grouped, column_from_i64("cumcount", pos, array_bool_zeros([0])))
+
+# `groupby().ngroup()`: the number of each row's group (missing for a row with no group).
+pub fn grouped_ngroup(grouped: Grouped) -> Column:
+    return column_from_i64("ngroup", source_codes(grouped), array_not(array_lt_scalar(source_codes(grouped), 0)))
+
+fn rows_where_position(grouped: Grouped, keep: Array[bool]) -> Frame:
+    return frame_take(grouped.source, array_filter(grouped.kept, keep))
+
+# `groupby().head(n)`: the first `n` rows of each group, in the original row order, index kept.
+pub fn grouped_head(grouped: Grouped, n: Int) -> Frame:
+    return rows_where_position(grouped, array_lt_scalar(within_group(grouped), n))
+
+# `groupby().tail(n)`: the last `n` rows of each group.
+pub fn grouped_tail(grouped: Grouped, n: Int) -> Frame:
+    let sizes = array_take(array_count_by(grouped.codes, grouped.groups), grouped.codes)
+    if array_size(grouped.codes) == 0:
+        return rows_where_position(grouped, array_bool_zeros([0]))
+    return rows_where_position(grouped, array_ge(within_group(grouped), array_sub_scalar(sizes, n)))
+
+# `groupby().nth(n)`: row `n` of each group (negative counts from the end); groups too short give
+# no row.
+pub fn grouped_nth(grouped: Grouped, n: Int) -> Frame:
+    if array_size(grouped.codes) == 0:
+        return rows_where_position(grouped, array_bool_zeros([0]))
+    if n >= 0:
+        return rows_where_position(grouped, array_eq_scalar(within_group(grouped), n))
+    let sizes = array_take(array_count_by(grouped.codes, grouped.groups), grouped.codes)
+    return rows_where_position(grouped, array_eq(within_group(grouped), array_add_scalar(sizes, n)))
+
+fn shift_column(column: Column, periods: Int) -> Column:
+    let rows = column_len(column)
+    let at = array_sub_scalar(array_i64_range(0, rows, 1), periods)
+    let inside = array_and(array_ge_scalar(at, 0), array_lt_scalar(at, rows))
+    return column_take_or_missing(column, array_where(inside, at, array_i64_full([rows], -1)))
+
+fn float_values_of(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "f64":
+        return Ok(column)
+    if column_kind(column) == "i64" or column_kind(column) == "bool":
+        var source = column
+        if column_kind(column) == "bool":
+            set source = bool_as_ints(column)
+        return Ok(column_from_f64(column_name(column), array_to_f64(column_ints(source)), column_valid(source)))
+    return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a number"))
+
+fn diff_column(column: Column, periods: Int) -> Result[Column, StdError]:
+    let now = float_values_of(column)?
+    let before = shift_column(now, periods)
+    let valid = joint_valid(now, before)
+    var mask = valid
+    if array_size(valid) == 0:
+        set mask = array_bool_zeros([0])
+    return Ok(column_from_f64(column_name(column), array_sub(column_floats(now), column_floats(before)), mask))
+
+fn pct_column(column: Column, periods: Int) -> Result[Column, StdError]:
+    let now = float_values_of(column)?
+    let before = shift_column(now, periods)
+    let ok = array_and(array_and(column_valid(now), column_valid(before)), array_ne_scalar(column_floats(before), 0.0))
+    let safe = array_where(array_ne_scalar(column_floats(before), 0.0), column_floats(before), array_f64_full([column_len(column)], 1.0))
+    return Ok(column_from_f64(column_name(column), array_sub_scalar(array_div(column_floats(now), safe), 1.0), ok))
+
+fn fill_column(column: Column, forward: Bool) -> Column:
+    let rows = column_len(column)
+    if column_missing(column) == 0 or rows == 0:
+        return column
+    var at: List[Int] = []
+    var last = -1
+    var row = 0
+    if forward:
+        while row < rows:
+            if array_get(column_valid(column), row):
+                set last = row
+            set at = list_push(at, last)
+            set row = row + 1
+    else:
+        set row = rows - 1
+        while row >= 0:
+            if array_get(column_valid(column), row):
+                set last = row
+            set at = list_push(at, last)
+            set row = row - 1
+        set at = list_reverse(at)
+    return column_take_or_missing(column, array_i64(at))
+
+fn shift_function(periods: Int) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: Ok(shift_column(column, periods))
+
+fn diff_function(periods: Int) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: diff_column(column, periods)
+
+fn pct_function(periods: Int) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: pct_column(column, periods)
+
+fn fill_function(forward: Bool) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: Ok(fill_column(column, forward))
+
+fn rank_function(options: RankOptions) -> fn(Column) -> Result[Column, StdError]:
+    return fn(column: Column) -> Result[Column, StdError]: column_rank(column, options)
+
+# `groupby().shift(periods)`: each group's column moved down `periods` rows (up when negative).
+pub fn grouped_shift(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, shift_function(periods))
+
+# `groupby().diff(periods)`: the change from `periods` rows earlier within the group, as floats.
+pub fn grouped_diff(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, diff_function(periods))
+
+# `groupby().pct_change(periods)`: the relative change from `periods` rows earlier; a change from
+# 0 is missing (Guion floats cannot be infinite).
+pub fn grouped_pct_change(grouped: Grouped, name: Text, periods: Int) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, pct_function(periods))
+
+# `groupby().ffill()` and `bfill()`: missing values filled from the previous (next) present value
+# of the same group.
+pub fn grouped_ffill(grouped: Grouped, name: Text) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, fill_function(true))
+
+pub fn grouped_bfill(grouped: Grouped, name: Text) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, fill_function(false))
+
+# `groupby().rank(...)`: the rank of each value within its group.
+pub fn grouped_rank(grouped: Grouped, name: Text, options: RankOptions) -> Result[Column, StdError]:
+    return grouped_transform_fn(grouped, name, rank_function(options))
+
+# `groupby().size()`: the number of rows of each group, with the keys.
+pub fn grouped_size(grouped: Grouped) -> Result[Frame, StdError]:
+    return grouped_result(grouped, [column_from_i64("size", array_count_by(grouped.codes, grouped.groups), array_bool_zeros([0]))])
+
+# `groupby().describe()` of one numeric column: count, mean, std, min, 25%, 50%, 75% and max.
+pub fn grouped_describe(grouped: Grouped, name: Text) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    let column = frame_column(grouped.frame, name)?
+    let names = ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+    var rows: List[List[Option[Float64]]] = []
+    var g = 0
+    while g < grouped.groups:
+        let values = present_floats_of(group_sub(column, parts, g))?
+        var line: List[Option[Float64]] = [Some(int_to_float(array_size(values)))]
+        for func in ["mean", "std", "min"]:
+            set line = list_push(line, reduce_values(values, false, func, reduce_options())?)
+        for q in [0.25, 0.5, 0.75]:
+            if array_size(values) == 0:
+                set line = list_push(line, None)
+            else:
+                set line = list_push(line, Some(reduce_quantile(values, q, "linear")?))
+        set line = list_push(line, reduce_values(values, false, "max", reduce_options())?)
+        set rows = list_push(rows, line)
+        set g = g + 1
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(names):
+        var cells: List[Option[Float64]] = []
+        for line in rows:
+            set cells = list_push(cells, line[at])
+        set columns = list_push(columns, column_f64_opt(names[at], cells))
+        set at = at + 1
+    return grouped_result(grouped, columns)
+
+# `groupby(keys)[names].value_counts(...)`: how often each combination of `names` occurs in each
+# group, as a `count` column (or `proportion` with `normalize`), groups in key order and the
+# combinations by count (descending unless `ascending`, ties by first appearance) when `sort`.
+pub fn grouped_value_counts(grouped: Grouped, names: List[Text], options: ValueCountsOptions) -> Result[Frame, StdError]:
+    var work = grouped.frame
+    var codes = grouped.codes
+    if options.dropna:
+        var mask = array_bool_full([frame_rows(work)], true)
+        for name in names:
+            let column = frame_column(work, name)?
+            if column_missing(column) > 0:
+                set mask = array_and(mask, column_valid(column))
+        set work = frame_filter(work, mask)?
+        set codes = array_filter(codes, mask)
+    var columns: List[Column] = [column_from_i64("__group", codes, array_bool_zeros([0]))]
+    for name in names:
+        set columns = list_push(columns, frame_key_column(work, name)?)
+    let combo = columns_key_codes(columns, frame_rows(work))?
+    let total = total_of(combo)
+    let first = array_first_index(combo, total)
+    let counts = array_count_by(combo, total)
+    let group_of = array_take(codes, first)
+    var out: List[Column] = []
+    for column in frame_columns(grouped.key_frame):
+        set out = list_push(out, column_take(column, group_of))
+    for name in names:
+        set out = list_push(out, column_take(frame_column(work, name)?, first))
+    var value = column_from_i64("count", counts, array_bool_zeros([0]))
+    if options.normalize:
+        let sizes = array_to_f64(array_take(array_count_by(codes, grouped.groups), group_of))
+        set value = column_from_f64("proportion", array_div(array_to_f64(counts), sizes), array_bool_zeros([0]))
+    set out = list_push(out, value)
+    var result = frame_new(out)?
+    if options.sort and total > 0:
+        let rank = array_argsort(group_of)
+        var weight = counts
+        if not options.ascending:
+            set weight = array_neg(counts)
+        let by_weight = array_argsort(weight)
+        let stable = array_take(by_weight, array_argsort(array_take(group_of, by_weight)))
+        set result = frame_take(result, stable)
+    var labels = grouped.keys
+    for name in names:
+        set labels = list_push(labels, name)
+    return frame_with_index(result, labels)
+
+fn pairs_valid(x: Column, y: Column) -> Array[bool]:
+    return array_and(column_valid(x), column_valid(y))
+
+fn correlation(x: Array[f64], y: Array[f64], method: Text) -> Option[Float64]:
+    var a = x
+    var b = y
+    let n = array_size(x)
+    if n < 2:
+        return None
+    if method == "spearman":
+        let ones = array_bool_full([n], true)
+        let ra = rank_values(x, ones, rank_options())
+        let rb = rank_values(y, ones, rank_options())
+        match ra:
+            Ok(first):
+                match rb:
+                    Ok(second):
+                        set a = first.ranks
+                        set b = second.ranks
+                    Err(problem):
+                        return None
+            Err(problem):
+                return None
+    if method == "kendall":
+        var concordant = 0.0
+        var discordant = 0.0
+        var ties_a = 0.0
+        var ties_b = 0.0
+        var i = 0
+        while i < n:
+            var j = i + 1
+            while j < n:
+                let da = array_get(x, i) - array_get(x, j)
+                let db = array_get(y, i) - array_get(y, j)
+                if da == 0.0 and db == 0.0:
+                    set ties_a = ties_a + 1.0
+                    set ties_b = ties_b + 1.0
+                else if da == 0.0:
+                    set ties_a = ties_a + 1.0
+                else if db == 0.0:
+                    set ties_b = ties_b + 1.0
+                else if da * db > 0.0:
+                    set concordant = concordant + 1.0
+                else:
+                    set discordant = discordant + 1.0
+                set j = j + 1
+            set i = i + 1
+        let pairs = int_to_float(n) * int_to_float(n - 1) / 2.0
+        let denominator = sqrt((pairs - ties_a) * (pairs - ties_b))
+        if denominator == 0.0:
+            return None
+        return Some((concordant - discordant) / denominator)
+    let da = array_sub_scalar(a, array_mean(a))
+    let db = array_sub_scalar(b, array_mean(b))
+    let spread = sqrt(array_sum(array_mul(da, da)) * array_sum(array_mul(db, db)))
+    if spread == 0.0:
+        return None
+    return Some(array_sum(array_mul(da, db)) / spread)
+
+fn covariance(x: Array[f64], y: Array[f64]) -> Option[Float64]:
+    let n = array_size(x)
+    if n < 2:
+        return None
+    let da = array_sub_scalar(x, array_mean(x))
+    let db = array_sub_scalar(y, array_mean(y))
+    return Some(array_sum(array_mul(da, db)) / int_to_float(n - 1))
+
+fn paired_values(x: Column, y: Column) -> Result[List[Array[f64]], StdError]:
+    let a = float_values_of(x)?
+    let b = float_values_of(y)?
+    let both = pairs_valid(a, b)
+    return Ok([array_filter(column_floats(a), both), array_filter(column_floats(b), both)])
+
+fn pairwise_by_group(grouped: Grouped, names: List[Text], method: Text, covariance_only: Bool) -> Result[Frame, StdError]:
+    if method != "pearson" and method != "spearman" and method != "kendall":
+        return Err(frame_error("E_FRAME_VALUE", "correlation method must be pearson, spearman or kendall, not `" + method + "`"))
+    let parts = group_rows(grouped)
+    var sources: List[Column] = []
+    for name in names:
+        set sources = list_push(sources, frame_column(grouped.frame, name)?)
+    let width = len(names)
+    var group_rows_taken: List[Int] = []
+    var labels: List[Text] = []
+    var cells: List[List[Option[Float64]]] = []
+    var at = 0
+    while at < width:
+        var empty: List[Option[Float64]] = []
+        set cells = list_push(cells, empty)
+        set at = at + 1
+    var g = 0
+    while g < grouped.groups:
+        var i = 0
+        while i < width:
+            set group_rows_taken = list_push(group_rows_taken, g)
+            set labels = list_push(labels, names[i])
+            var j = 0
+            while j < width:
+                let pair = paired_values(group_sub(sources[i], parts, g), group_sub(sources[j], parts, g))?
+                var value = correlation(pair[0], pair[1], method)
+                if covariance_only:
+                    set value = covariance(pair[0], pair[1])
+                set cells = list_set(cells, j, list_push(cells[j], value))
+                set j = j + 1
+            set i = i + 1
+        set g = g + 1
+    var out: List[Column] = []
+    let picked = array_i64(group_rows_taken)
+    for column in frame_columns(grouped.key_frame):
+        set out = list_push(out, column_take(column, picked))
+    set out = list_push(out, column_text("column", labels))
+    set at = 0
+    while at < width:
+        set out = list_push(out, column_f64_opt(names[at], cells[at]))
+        set at = at + 1
+    let built = frame_new(out)?
+    if grouped.options.as_index:
+        var index = grouped.keys
+        set index = list_push(index, "column")
+        return frame_with_index(built, index)
+    return Ok(built)
+
+# `groupby().corr(method)` of the numeric columns `names`: for each group a block of rows, one per
+# column (the `column` column), holding the correlation with every column. `method` is `pearson`,
+# `spearman` or `kendall`; pairs with a missing value are left out.
+pub fn grouped_corr(grouped: Grouped, names: List[Text], method: Text) -> Result[Frame, StdError]:
+    return pairwise_by_group(grouped, names, method, false)
+
+# `groupby().cov()`: the covariance matrix of each group (divisor n - 1).
+pub fn grouped_cov(grouped: Grouped, names: List[Text]) -> Result[Frame, StdError]:
+    return pairwise_by_group(grouped, names, "pearson", true)
+
+# `n` distinct positions out of `count`, drawn with SplitMix64 (a partial Fisher-Yates shuffle),
+# or `n` positions with replacement; in ascending order. Results differ from numpy's generator.
+pub fn sample_positions(count: Int, n: Int, replace: Bool, seed: Int) -> Result[Array[i64], StdError]:
+    if n < 0:
+        return Err(frame_error("E_FRAME_VALUE", "a sample cannot have " + int_to_text(n) + " rows"))
+    if n > count and not replace:
+        return Err(frame_error("E_FRAME_VALUE", "cannot take a sample of " + int_to_text(n) + " rows from " + int_to_text(count) + " without replacement"))
+    if count == 0:
+        return Ok(array_i64_zeros([0]))
+    var rng = random_new(seed)
+    var picked: List[Int] = []
+    if replace:
+        var at = 0
+        while at < n:
+            let next = random_next_range(rng, 0, count)
+            set rng = next.rng
+            set picked = list_push(picked, next.value)
+            set at = at + 1
+    else:
+        var pool = array_i64_range(0, count, 1)
+        var at = 0
+        while at < n:
+            let next = random_next_range(rng, at, count)
+            set rng = next.rng
+            let chosen = array_get(pool, next.value)
+            set pool = array_set(array_set(pool, next.value, array_get(pool, at)), at, chosen)
+            set picked = list_push(picked, chosen)
+            set at = at + 1
+    return Ok(array_sort(array_i64(picked)))
+
+# `groupby().sample(n)`: `n` rows of each group (all of a smaller group when `replace` is false
+# and `n` is larger is `E_FRAME_VALUE`, as pandas), in the original row order.
+pub fn grouped_sample(grouped: Grouped, n: Int, seed: Int) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    var rows: List[Array[i64]] = []
+    var g = 0
+    while g < grouped.groups:
+        let members = array_slice(parts.order, array_get(parts.offsets, g), array_get(parts.offsets, g + 1))
+        let chosen = sample_positions(array_size(members), n, false, seed + g)?
+        if array_size(chosen) > 0:
+            set rows = list_push(rows, array_take(members, chosen))
+        set g = g + 1
+    if len(rows) == 0:
+        return Ok(frame_take(grouped.source, array_i64_zeros([0])))
+    return Ok(frame_take(grouped.source, array_take(grouped.kept, array_sort(array_concat(rows)))))
+
+# `groupby(Series)`: groups by key columns that need not be columns of the frame. A key column
+# whose name is a different column of the frame is `E_FRAME_COLUMN`.
+pub fn frame_groupby_columns(frame: Frame, keys: List[Column]) -> Result[Grouped, StdError]:
+    var work = frame
+    var names: List[Text] = []
+    for key in keys:
+        if frame_has(work, column_name(key)) and not column_equal(unwrap(frame_column(work, column_name(key))), key):
+            return Err(frame_error("E_FRAME_COLUMN", "a key named `" + column_name(key) + "` differs from the frame's column of that name"))
+        set work = frame_with_column(work, key)?
+        set names = list_push(names, column_name(key))
+    return frame_groupby_with(work, names, group_options())
+
+# `groupby(level=...)`: groups by index levels (all of them when `levels` is empty).
+pub fn frame_groupby_index(frame: Frame, levels: List[Text]) -> Result[Grouped, StdError]:
+    var names = levels
+    if len(levels) == 0:
+        set names = frame_index_names(frame)
+    if len(names) == 0:
+        return Err(frame_error("E_FRAME_INDEX", "the frame has no index to group by"))
+    for name in names:
+        if not list_contains(frame_index_names(frame), name):
+            return Err(frame_error("E_FRAME_INDEX", "`" + name + "` is not an index level"))
+    return frame_groupby_with(frame, names, group_options())
+
+# `groupby(pd.Grouper(key, freq))`: groups the timestamp column `name` into periods of `freq`
+# (`D`, `W`, `M`, `Q`, `Y` or the clock frequencies `h`, `min`, `s`, `ms`, `us`); each group is
+# labelled by the start of its period.
+pub fn frame_groupby_time(frame: Frame, name: Text, freq: Text, options: GroupOptions) -> Result[Grouped, StdError]:
+    let column = frame_column(frame, name)?
+    if column_kind(column) != "timestamp":
+        return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + column_kind(column) + ", expected timestamp"))
+    let parsed = cal_freq_parse(freq)
+    if parsed.base == "":
+        return Err(frame_error("E_FRAME_VALUE", "`" + freq + "` is not a frequency"))
+    let micros = ts_micros_array(column)
+    var starts: List[Int] = []
+    var row = 0
+    while row < array_size(micros):
+        set starts = list_push(starts, cal_period_start_micros(parsed, cal_period_of(parsed, array_get(micros, row))))
+        set row = row + 1
+    var binned = column_from_timestamp(name, array_i64(starts), column_valid(column))
+    return frame_groupby_with(frame_with_column(frame, binned)?, [name], options)
+
+# ---------------------------------------------------------------------------------------------
+# nlargest and nsmallest
+# ---------------------------------------------------------------------------------------------
+
+fn same_keys(frame: Frame, names: List[Text], a: Int, b: Int) -> Bool:
+    for name in names:
+        let column = unwrap(frame_column(frame, name))
+        if column_cell_text(column, a) != column_cell_text(column, b):
+            return false
+    return true
+
+fn extreme_rows(frame: Frame, n: Int, names: List[Text], keep: Text, largest: Bool) -> Result[Frame, StdError]:
+    if keep != "first" and keep != "last" and keep != "all":
+        return Err(frame_error("E_FRAME_VALUE", "keep must be first, last or all, not `" + keep + "`"))
+    if len(names) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "nlargest and nsmallest need at least one column"))
+    for name in names:
+        let checked = frame_key_column(frame, name)?
+    var work = frame_drop_missing(frame, names)?
+    if keep == "last":
+        set work = frame_take(work, array_i64_range(frame_rows(work) - 1, -1, -1))
+    let order = frame_order(work, names, all_true(len(names), not largest), false)?
+    let sorted = frame_take(work, order)
+    var count = n
+    if count < 0:
+        set count = 0
+    if count > frame_rows(sorted):
+        set count = frame_rows(sorted)
+    if keep == "all" and count > 0:
+        while count < frame_rows(sorted) and same_keys(sorted, names, count - 1, count):
+            set count = count + 1
+    return Ok(frame_slice(sorted, 0, count))
+
+# `nlargest(n, columns, keep)`: the `n` rows with the largest values of `names` (the first name
+# decides, ties go to the next), largest first, index kept. Rows with a missing value in `names`
+# are left out. `keep` is `first` (ties by position), `last` (later rows first) or `all` (every
+# row tied with the `n`-th is kept, so there can be more than `n`).
+pub fn frame_nlargest(frame: Frame, n: Int, names: List[Text], keep: Text) -> Result[Frame, StdError]:
+    return extreme_rows(frame, n, names, keep, true)
+
+pub fn frame_nsmallest(frame: Frame, n: Int, names: List[Text], keep: Text) -> Result[Frame, StdError]:
+    return extreme_rows(frame, n, names, keep, false)
+
+# `Series.nlargest(n, keep)` and `nsmallest`.
+pub fn column_nlargest(column: Column, n: Int, keep: Text) -> Result[Column, StdError]:
+    let made = extreme_rows(frame_new([column])?, n, [column_name(column)], keep, true)?
+    return frame_column(made, column_name(column))
+
+pub fn column_nsmallest(column: Column, n: Int, keep: Text) -> Result[Column, StdError]:
+    let made = extreme_rows(frame_new([column])?, n, [column_name(column)], keep, false)?
+    return frame_column(made, column_name(column))

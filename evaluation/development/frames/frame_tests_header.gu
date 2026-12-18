@@ -1,0 +1,127 @@
+import "src/lib.gu"
+import "src/group.gu"
+import "src/join.gu"
+import "src/reshape.gu"
+import "src/apply.gu"
+import "src/index.gu"
+import "src/query.gu"
+import "src/nested.gu"
+import "src/rank.gu"
+import "src/scalar.gu"
+import "src/options.gu"
+import "src/reduce.gu"
+import "src/kinds_category.gu"
+import "src/kinds_decimal.gu"
+import "std:text"
+import "std:json"
+
+fn main() -> Int:
+    return 0
+
+fn tf_cell_close(shown: Text, expected: Text) -> Bool:
+    if shown == "NA" or expected == "NA":
+        return shown == expected
+    if shown == expected:
+        return true
+    match text_parse_decimal(shown):
+        Ok(a):
+            match text_parse_decimal(expected):
+                Ok(b):
+                    var scale = 1.0
+                    if b > 1.0 or b < -1.0:
+                        set scale = b
+                        if scale < 0.0:
+                            set scale = -scale
+                    var gap = a - b
+                    if gap < 0.0:
+                        set gap = -gap
+                    return gap <= 1.0e-9 * scale
+                Err(problem):
+                    return false
+        Err(problem):
+            return false
+
+fn tf_cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn tf_column_is(column: Column, expected: List[Text]) -> Bool:
+    if column_len(column) != len(expected):
+        return false
+    var row = 0
+    while row < len(expected):
+        if not tf_cell_close(column_cell_text(column, row), expected[row]):
+            return false
+        set row = row + 1
+    return true
+
+# The frame's column names are `names` and each column's cells are the matching list of `cols`.
+fn tf_frame_is(frame: Frame, names: List[Text], cols: List[List[Text]]) -> Bool:
+    if frame_names(frame) != names:
+        return false
+    var at = 0
+    while at < len(names):
+        if not tf_column_is(unwrap(frame_column(frame, names[at])), cols[at]):
+            return false
+        set at = at + 1
+    return true
+
+fn tf_error_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tf_col(frame: Frame, name: Text) -> Column:
+    return unwrap(frame_column(frame, name))
+
+fn int_total(column: Column) -> Int:
+    var total = 0
+    var row = 0
+    while row < column_len(column):
+        match column_get_i64(column, row):
+            Some(value):
+                set total = total + value
+            None:
+                let skip = 0
+        set row = row + 1
+    return total
+
+fn tf_ok(column: Column) -> Result[Column, StdError]:
+    return Ok(column)
+
+fn cells_bool(values: Array[bool]) -> List[Text]:
+    var out: List[Text] = []
+    for flag in array_to_list(values):
+        if flag:
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+    return out
+
+fn ints_of_text(values: Array[i64]) -> List[Text]:
+    var out: List[Text] = []
+    for value in array_to_list(values):
+        set out = list_push(out, int_to_text(value))
+    return out
+
+fn column_indexer_code(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(values):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tf_none() -> Option[Int]:
+    return None
+
+fn tf_dump(frame: Frame) -> Text:
+    var out = "index " + text_join_native(frame_index_names(frame), ",") + "\n"
+    for column in frame_columns(frame):
+        set out = out + column_name(column) + " [" + column_kind(column) + "]: " + text_join_native(tf_cells(column), " | ") + "\n"
+    return out

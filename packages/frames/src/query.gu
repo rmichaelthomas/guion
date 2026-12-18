@@ -1,0 +1,7 @@
+# Query and eval: expressions over the columns of a frame.
+
+import "column.gu"
+import "frame.gu"
+
+pub fn query_placeholder() -> Int:
+    return 0
