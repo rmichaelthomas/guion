@@ -131,7 +131,7 @@ The pre-pass tracks the HTML around each tag and accepts an interpolator only wh
 | tag name, attribute name, `<!...>` | nothing | `TEMPLATE_TAG_CONTEXT` |
 | unquoted attribute value | nothing | `TEMPLATE_UNQUOTED_ATTRIBUTE` |
 
-A `for` or `if` body must leave the HTML in the state it found it, so every tag has exactly one context (`TEMPLATE_CONTEXT_MISMATCH`).
+A `for` or `if` body must leave the HTML in the state it found it, so every tag has exactly one context (`TEMPLATE_CONTEXT_MISMATCH`). A template as a whole must also end in element text: one that ends inside a tag, an attribute value, a comment or a `<script>` or `<style>` element it opened is `TEMPLATE_CONTEXT_MISMATCH`, at the place that opened it, in the file that wrote it (a parent of an `extends` chain included). Its result is embedded in element text, so a template left open would change the context of whatever the embedding template writes next; macros are held to the same rule.
 
 What each interpolator writes:
 
@@ -147,6 +147,6 @@ Type errors come from the ordinary compiler and are shown at the template positi
 
 ## What is and is not guaranteed
 
-A template cannot write data without escaping it for its position, and `{{ embed }}` takes only a `Rendered`. The language has no private fields, so a hand-written `Rendered(...)` would be possible; in a project that has at least one template, `guion check` refuses any hand-written module that names `Rendered(`, `html_finish` or `html_embed_rendered` (`TEMPLATE_RENDERED_FORGERY`). Reading `r.html` is allowed. A project with no templates is not scanned.
+A template cannot write data without escaping it for its position, and `{{ embed }}` takes only a `Rendered`. The language has no private fields, so a hand-written `Rendered(...)` would be possible; in a project that has at least one template, `guion check` refuses any hand-written module that names `Rendered(`, `html_finish` or `html_embed_rendered` (`TEMPLATE_RENDERED_FORGERY`). The check does not trust what a file says about itself: the only module exempt from it is the web package's own `src/html.gu`, found by the path the project's `web` dependency resolves to (a module that mentions or declares `record Rendered:` is scanned like any other), and a file named `*.gut.gu` that lacks the generated first line is hand-written source and is scanned too. Reading `r.html` is allowed. A project with no templates is not scanned.
 
 Not covered: the markup the template's author writes (it is source, like any other), SVG and MathML specifics beyond `<script>` and `<style>`, and the HTML double-escaped script corner (`<!-- <script>`).

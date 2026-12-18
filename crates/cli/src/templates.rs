@@ -239,6 +239,21 @@ fn project_depends_on_web(root: &Path) -> bool {
         .is_some_and(|dependencies| dependencies.contains_key("web"))
 }
 
+/// The resolved `src/html.gu` of the web package when the project depends on it by path.
+fn web_html_path(root: &Path) -> Option<PathBuf> {
+    let manifest = fs::read_to_string(root.join("guion.toml")).ok()?;
+    let document = guion_toml::from_str(&manifest).ok()?;
+    let path = document
+        .get("dependencies")?
+        .as_table()?
+        .get("web")?
+        .as_table()?
+        .get("path")?
+        .as_str()?
+        .to_owned();
+    fs::canonicalize(root.join(path).join("src/html.gu")).ok()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Finding files
 // ---------------------------------------------------------------------------------------------
@@ -362,11 +377,23 @@ fn ensure_ignored(directory: &Path) -> Result<(), TemplateError> {
 /// the functions that generated code uses to make or open one. The language has no private fields,
 /// so this is the check that keeps `Rendered` unforgeable.
 fn forbid_forged_rendered(root: &Path, found: &Found) -> Result<(), TemplateError> {
-    for path in &found.sources {
+    // The one module that may build a `Rendered` is the web package's own `html.gu`, found by the
+    // path the project's `web` dependency resolves to, never by what a file says about itself.
+    let web_html = web_html_path(root);
+    // A file named `*.gut.gu` that does not start with the generated marker is hand-written
+    // source like any other, and is scanned.
+    let candidates = found.sources.iter().chain(found.generated.iter());
+    for path in candidates {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        if text.contains("record Rendered:") || is_generated(&text) {
+        if is_generated(&text) {
+            continue;
+        }
+        if web_html
+            .as_ref()
+            .is_some_and(|html| fs::canonicalize(path).is_ok_and(|resolved| &resolved == html))
+        {
             continue;
         }
         let file = relative(root, path);
@@ -2110,6 +2137,9 @@ struct Checker<'a, 'c> {
     html: Html,
     references: Vec<Reference>,
     depth: usize,
+    /// Where the HTML last went from element text into a tag, a comment, a `<script>` or a
+    /// `<style>`: where to point when the template ends without coming back.
+    opened: Option<(usize, Pos)>,
 }
 
 impl<'a> Checker<'a, '_> {
@@ -2140,9 +2170,20 @@ impl<'a> Checker<'a, '_> {
     fn nodes(&mut self, nodes: &[Node]) -> Result<(), TemplateError> {
         for node in nodes {
             match node {
-                Node::Text(text, _) => {
+                Node::Text(text, start) => {
+                    let (mut line, mut column) = *start;
                     for c in text.chars() {
+                        let was_text = self.html.mode == Mode::Text;
                         self.html.feed(c);
+                        if was_text && self.html.mode != Mode::Text {
+                            self.opened = Some((self.origin, (line, column)));
+                        }
+                        if c == '\n' {
+                            line += 1;
+                            column = 1;
+                        } else {
+                            column += 1;
+                        }
                     }
                 }
                 Node::Interp {
@@ -2662,8 +2703,21 @@ fn compile_unit(
         html: Html::new(),
         references: Vec::new(),
         depth: 0,
+        opened: None,
     };
     checker.nodes(&units[root].template.body)?;
+    // A template's result is embedded in element text, so it has to end there: one that ends
+    // inside a tag, an attribute value, a comment or a `<script>` or `<style>` element would
+    // change the context of whatever the embedding template writes next.
+    if checker.html != Html::new() {
+        let (origin, pos) = checker.opened.unwrap_or((root, (1, 1)));
+        return Err(TemplateError::at(
+            "ContextMismatch",
+            "this template ends inside a tag, an attribute value, a comment or a <script> or <style> element that it opened and did not close; a template's result is inserted into element text, so it has to end in element text",
+            &units[origin].file,
+            pos,
+        ));
+    }
     let mut references = checker.references;
     // Macros are functions of their own: they see their parameters and nothing else, and they
     // start and end in element text, since their result is embedded there.
@@ -2675,6 +2729,7 @@ fn compile_unit(
             html: Html::new(),
             references: Vec::new(),
             depth: 0,
+            opened: None,
         };
         checker.nodes(&definition.body)?;
         if checker.html != Html::new() {

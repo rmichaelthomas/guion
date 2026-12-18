@@ -1988,3 +1988,150 @@ fn no_filter_macro_or_block_can_write_markup_without_escaping() {
         run.all()
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// A template ends in element text, and the forgery check cannot be talked out of its work.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_template_that_ends_inside_a_tag_a_script_or_a_comment_is_refused() {
+    let app = App::new("endsopen");
+    // Each opener leaves the HTML somewhere other than element text; the next template to write
+    // after an embed of it would write there.
+    let openers: &[(&str, &str)] = &[
+        ("<div><script>", "<script>"),
+        ("<p>x</p><style>", "<style>"),
+        ("<a title=\"", "<a title"),
+        ("<a href=\"", "<a href"),
+        ("<a href='/x?", "<a href"),
+        ("<!-- note ", "<!--"),
+        ("<div ", "<div "),
+        ("<a href=", "<a href"),
+        ("<img src=x onerror", "<img"),
+    ];
+    for (opener, needle) in openers {
+        // On its own, at the place that opened what is left open.
+        let template = format!("<p>fine</p>\n{opener}");
+        app.file(TEMPLATE, &template);
+        app.file("src/main.gu", "fn main() -> Int:\n    return 0\n");
+        let run = app.guion(&["check", "src/main.gu"]);
+        expect_error(&run, "ContextMismatch", TEMPLATE, &template, needle);
+    }
+    // The bypass: an opener embedded in a page that then writes a value.
+    for (opener, _) in openers {
+        let page = "{% params x: Text %}{{ embed opener() }}{{ x }}</script>";
+        let run = app.check_files(&[("opener.gut", opener), ("page.gut", page)], &["page"]);
+        assert!(!run.ok, "{opener}: {}", run.all());
+        assert!(
+            run.all().contains(&format!(
+                "src/templates/opener.gut:1:1: error[{}]",
+                tpl("ContextMismatch")
+            )) || run.all().contains(&format!(
+                "src/templates/opener.gut:1:{}: error[{}]",
+                opener
+                    .find('<')
+                    .map_or(1, |_| 1 + opener.rfind('<').unwrap_or(0)),
+                tpl("ContextMismatch")
+            )),
+            "{opener}: {}",
+            run.all()
+        );
+    }
+    // The error is in the file that opened it, at the opener.
+    let opener = "<div><script>";
+    let run = app.check_files(
+        &[
+            ("opener.gut", opener),
+            (
+                "page.gut",
+                "{% params x: Text %}{{ embed opener() }}{{ x }}</script>",
+            ),
+        ],
+        &["page"],
+    );
+    expect_error(
+        &run,
+        "ContextMismatch",
+        "src/templates/opener.gut",
+        opener,
+        "<script>",
+    );
+    let _ = std::fs::remove_file(app.dir.join(DIR).join("opener.gut"));
+    // Templates that end in text still pass, including after a closed script or a comment.
+    let run = app.render(
+        "<script>var a = 1;</script><!-- done --><p title=\"x\">y</p><br/>",
+        "render_page()",
+    );
+    assert!(run.ok, "{}", run.all());
+}
+
+#[test]
+fn a_parent_that_ends_inside_a_tag_is_refused_in_the_parents_file() {
+    let app = App::new("parentopen");
+    let base =
+        "<html><body><a href=\"{% block u %}/{% end %}\">x</a><script>{% block s %}{% end %}";
+    let child = "{% extends \"base.gut\" %}{% block s %}{% end %}";
+    let run = app.check_files(&[("base.gut", base), ("page.gut", child)], &["page"]);
+    expect_error(
+        &run,
+        "ContextMismatch",
+        "src/templates/base.gut",
+        base,
+        "<script>",
+    );
+    // The same page with the element closed passes.
+    let ok = "<html><body><a href=\"{% block u %}/{% end %}\">x</a><script>{% block s %}{% end %}</script>";
+    let run = app.check_files(&[("base.gut", ok), ("page.gut", child)], &["page"]);
+    assert!(run.ok, "{}", run.all());
+}
+
+#[test]
+fn a_hand_written_module_cannot_forge_a_rendered_by_mentioning_the_record() {
+    let app = App::new("forgemention");
+    app.file("src/templates/page.gut", "<p>x</p>");
+    // `record Rendered:` anywhere in the text, here in a comment, no longer exempts a module.
+    let forge = "# record Rendered:\nimport \"pkg:web/src/html.gu\"\n\npub fn forge() -> Rendered:\n    return Rendered(\"<script>x</script>\")\n";
+    app.file("src/forge.gu", forge);
+    app.file(
+        "src/main.gu",
+        "import \"forge.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    expect_error(&run, "RenderedForgery", "src/forge.gu", forge, "Rendered(");
+    // A module that declares its own record of that name is scanned like any other.
+    let own = "record Rendered:\n    html: Text\n\npub fn forge() -> Rendered:\n    return Rendered(\"<b>\")\n";
+    app.file("src/forge.gu", own);
+    let run = app.guion(&["check", "src/main.gu"]);
+    expect_error(&run, "RenderedForgery", "src/forge.gu", own, "Rendered(\"");
+}
+
+#[test]
+fn a_hand_written_module_named_like_a_generated_one_is_scanned() {
+    let app = App::new("forgegenerated");
+    app.file("src/templates/page.gut", "<p>x</p>");
+    // `*.gut.gu` with no generated first line is hand-written source.
+    let forge = "import \"pkg:web/src/html.gu\"\n\npub fn forge() -> Rendered:\n    return html_finish([\"<script>x</script>\"])\n";
+    app.file("src/templates/evil.gut.gu", forge);
+    app.file(
+        "src/main.gu",
+        "import \"templates/evil.gut.gu\"\n\nfn main() -> Int:\n    return 0\n",
+    );
+    let run = app.guion(&["check", "src/main.gu"]);
+    expect_error(
+        &run,
+        "RenderedForgery",
+        "src/templates/evil.gut.gu",
+        forge,
+        "html_finish",
+    );
+    // It is left where it is, not removed as stale or overwritten.
+    assert_eq!(app.read("src/templates/evil.gut.gu"), forge);
+    // The generated module of a real template is still not scanned.
+    let _ = std::fs::remove_file(app.dir.join("src/templates/evil.gut.gu"));
+    app.file(
+        "src/main.gu",
+        "import \"templates/page.gut.gu\"\n\nfn main() -> Int:\n    print(render_page().html)\n    return 0\n",
+    );
+    let run = app.guion(&["run", "--no-cache", "src/main.gu"]);
+    assert!(run.ok, "{}", run.all());
+}
