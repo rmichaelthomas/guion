@@ -2,6 +2,8 @@ import "src/lib.gu"
 import "src/ewm.gu"
 import "src/offsets.gu"
 import "src/holidays.gu"
+import "src/timeseries.gu"
+import "src/weights.gu"
 import "std:text"
 import "std:time"
 
@@ -144,3 +146,104 @@ fn tt_code_of_days(holiday: Holiday) -> Text:
             return "ok"
         Err(problem):
             return problem.code
+
+fn tt_series(times: List[Text], values: List[Option[Float64]]) -> Frame:
+    var stamps: List[Instant] = []
+    for text in times:
+        set stamps = list_push(stamps, tt_ts(text))
+    return unwrap(frame_new([column_timestamp("t", stamps), column_f64_opt("v", values)]))
+
+fn tt_resample_is(result: Result[Frame, StdError], labels: List[Text], names: List[Text], cols: List[List[Text]]) -> Bool:
+    match result:
+        Ok(frame):
+            if not (tt_epoch_us(frame_column(frame, "t")) == labels):
+                return false
+            return tt_frame_is(unwrap(frame_select(frame, names)), names, cols)
+        Err(problem):
+            return false
+
+fn tt_resample_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn tt_infer(times: List[Text]) -> Text:
+    var stamps: List[Instant] = []
+    for text in times:
+        set stamps = list_push(stamps, tt_ts(text))
+    match column_infer_freq(column_timestamp("t", stamps)):
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code
+
+fn tt_cells_of(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(column)
+        Err(problem):
+            return [problem.code]
+
+fn tt_interval_ends(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            var out: List[Text] = []
+            for part in [unwrap(column_interval_left(column)), unwrap(column_interval_right(column))]:
+                for cell in tt_cells(part):
+                    set out = list_push(out, cell)
+            return out
+        Err(problem):
+            return [problem.code]
+
+fn tt_epoch_us_dur(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(unwrap(column_epoch(column, "us")))
+        Err(problem):
+            return [problem.code]
+
+fn column_interval_left_ok(result: Result[Column, StdError]) -> Result[Column, StdError]:
+    return column_interval_left(unwrap(result))
+
+fn tt_gframe(keys: List[Text], times: List[Text], values: List[Option[Float64]]) -> Frame:
+    var stamps: List[Instant] = []
+    for text in times:
+        set stamps = list_push(stamps, tt_ts(text))
+    return unwrap(frame_new([column_text("k", keys), column_timestamp("t", stamps), column_f64_opt("v", values)]))
+
+fn tt_col_result(result: Result[Column, StdError]) -> List[Text]:
+    match result:
+        Ok(column):
+            return tt_cells(column)
+        Err(problem):
+            return [problem.code]
+
+fn tt_grouped_resample_is(result: Result[Frame, StdError], keys: List[Text], labels: List[Text], names: List[Text], cols: List[List[Text]]) -> Bool:
+    match result:
+        Ok(frame):
+            if not (tt_cells(unwrap(frame_column(frame, "k"))) == keys):
+                return false
+            if not (tt_epoch_us(frame_column(frame, "t")) == labels):
+                return false
+            return tt_frame_is(unwrap(frame_select(frame, names)), names, cols)
+        Err(problem):
+            return false
+
+fn tt_series_tz(times: List[Text], values: List[Option[Float64]], zone: Text) -> Frame:
+    return unwrap(frame_tz_convert(unwrap(frame_tz_localize(tt_series(times, values), ["t"], "UTC")), ["t"], zone))
+
+fn tt_weights(win_type: Text, size: Int, params: List[Float64], expected: List[Text]) -> Bool:
+    match window_weights(win_type, size, params):
+        Ok(weights):
+            return tt_is(column_from_f64("w", weights, array_bool_zeros([0])), expected)
+        Err(problem):
+            return false
+
+fn tt_weighted(values: List[Option[Float64]], spec: WeightedWindow, func: Text, expected: List[Text]) -> Bool:
+    match column_rolling_weighted(column_f64_opt("v", values), spec, func):
+        Ok(column):
+            return tt_is(column, expected)
+        Err(problem):
+            return false

@@ -1099,6 +1099,11 @@ fn spread_to_source(grouped: Grouped, column: Column) -> Column:
         return column
     return column_take_or_missing(column, source_positions(grouped))
 
+# A column made group by group, rows in `grouped.frame` order, returned in the source frame's row order (missing for a row with no
+# group): the last step of `grouped_rolling` and the other window functions that run inside each group.
+pub fn grouped_to_source(grouped: Grouped, column: Column) -> Column:
+    return spread_to_source(grouped, column)
+
 # `groupby().transform("column:function")`: the aggregate of each row's group, in the source
 # frame's row order (missing for a row with no group), named as the column.
 pub fn grouped_transform(grouped: Grouped, spec: Text) -> Result[Column, StdError]:

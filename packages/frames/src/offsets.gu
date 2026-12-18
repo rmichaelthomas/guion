@@ -617,6 +617,38 @@ pub fn offset_roll_back(offset: Offset, value: Instant) -> Instant:
 pub fn offset_is_on(offset: Offset, value: Instant) -> Bool:
     return on_offset_micros(offset, value.unix_microseconds)
 
+# The step of a fixed-width offset (`D` and the clock frequencies) in microseconds, times its count; 0 for a calendar offset.
+pub fn offset_fixed_micros(offset: Offset) -> Int:
+    if offset.kind == "D":
+        return offset.n * day_micros()
+    if is_tick(offset.kind):
+        return offset.n * (tick_nanos(offset.kind) // 1000)
+    return 0
+
+# Whether the offset is a clock frequency shorter than a day (`h`, `min`, `s`, `ms`, `us`, `ns`).
+pub fn offset_is_clock(offset: Offset) -> Bool:
+    return is_tick(offset.kind)
+
+# The frequencies whose resample bins are closed and labelled on the right in pandas: month, quarter and year ends (calendar
+# and business) and weeks.
+pub fn offset_is_end_type(offset: Offset) -> Bool:
+    return offset.kind == "ME" or offset.kind == "YE" or offset.kind == "QE" or offset.kind == "BME" or offset.kind == "BYE" or offset.kind == "BQE" or offset.kind == "W"
+
+# The wall-clock values from `first` (moved onto the offset) up to `last`, inclusive, as microseconds.
+pub fn offset_range_wall(offset: Offset, first: Int, last: Int) -> Result[Array[i64], StdError]:
+    let start = roll_forward_micros(offset, first)
+    return Ok(array_i64(range_values(offset, start, Some(last), None, false)?))
+
+# `offset.rollforward`, `offset.rollback` and `value + n * offset` on bare wall-clock microseconds.
+pub fn offset_wall_forward(offset: Offset, wall: Int) -> Int:
+    return roll_forward_micros(offset, wall)
+
+pub fn offset_wall_back(offset: Offset, wall: Int) -> Int:
+    return roll_back_micros(offset, wall)
+
+pub fn offset_wall_add(offset: Offset, wall: Int, n: Int) -> Result[Int, StdError]:
+    return apply_micros(offset, wall, n)
+
 # ---- date_range -------------------------------------------------------------------------------------------------
 
 # `date_range` options beyond `start`, `end`, `periods` and `freq`: `tz` (an IANA name; the start and end are read as

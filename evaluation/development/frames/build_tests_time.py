@@ -10,7 +10,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 CHUNK = 30
-MODULES = ["expected_time_tz", "expected_time_names", "expected_time_window", "expected_time_ewm", "expected_time_offsets", "expected_time_holidays", "expected_time_series"]
+MODULES = ["expected_time_tz", "expected_time_names", "expected_time_window", "expected_time_ewm", "expected_time_offsets", "expected_time_holidays", "expected_time_series", "expected_time_groups", "expected_time_weights"]
 
 def main():
     only = sys.argv[1] if len(sys.argv) > 1 else ""
