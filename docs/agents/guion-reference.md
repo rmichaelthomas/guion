@@ -122,6 +122,7 @@ array_bool(List[Bool]) -> Array[bool]
 array_bool_from_bytes(Bytes) -> Array[bool]
 array_bool_full(List[Int], Bool) -> Array[bool]
 array_bool_zeros(List[Int]) -> Array[bool]
+array_calendar(Array[i64], Int) -> Array[i64]
 array_ceil(Array[$F]) -> Array[$F]
 array_clip(Array[$N], Elem[$N], Elem[$N]) -> Array[$N]
 array_concat(List[Array[$A]]) -> Array[$A]
@@ -136,6 +137,7 @@ array_dot(Array[$N], Array[$N]) -> Elem[$N]
 array_eq(Array[$A], Array[$A]) -> Array[bool]
 array_eq_scalar(Array[$A], Elem[$A]) -> Array[bool]
 array_equal(Array[$A], Array[$A]) -> Bool
+array_ewm(Array[f64], Array[f64], Array[f64]) -> Array[f64]
 array_exp(Array[$F]) -> Array[$F]
 array_f32(List[Float64]) -> Array[f32]
 array_f32_from_bytes(Bytes) -> Array[f32]
@@ -209,8 +211,10 @@ array_prod(Array[$N]) -> Elem[$N]
 array_reshape(Array[$A], List[Int]) -> Array[$A]
 array_rolling_max(Array[f64], Array[i64], Array[f64]) -> Array[f64]
 array_rolling_min(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_moments(Array[f64], Array[i64], Array[f64]) -> Array[f64]
 array_rolling_quantile(Array[f64], Array[i64], Array[f64]) -> Array[f64]
 array_round(Array[$F]) -> Array[$F]
+array_select(Array[f64], Array[i64]) -> Array[f64]
 array_set(Array[$A], Int, Elem[$A]) -> Array[$A]
 array_set_at(Array[$A], List[Int], Elem[$A]) -> Array[$A]
 array_shape(Array[$A]) -> List[Int]
@@ -2564,4 +2568,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:66db1248de217456324d8418c97e2fecb96158d56525beaf197cd7b4ce3c8156. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:a3374180577b15c7715f4ecf8ebdf37000bc99b58f899e15f7f0c31ab64e89a9. Validated by `cargo xtask agent-reference --check`. -->
