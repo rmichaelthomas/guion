@@ -28,3 +28,8 @@ programs_stata/guion.lock
 programs_stata/.guion/
 programs_stata/*.gu
 programs_stata/bench_pd.py
+programs_spss/data/
+programs_spss/guion.lock
+programs_spss/.guion/
+programs_spss/*.gu
+programs_spss/bench_pd.py

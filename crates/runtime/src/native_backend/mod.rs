@@ -340,6 +340,8 @@ pub(crate) fn native_array_function(_function: guion_model::ArrayFunction) -> bo
 /// operands (`time_local_datetime`, `time_zone_offset`, `parse_timestamp_with`), which a loop over
 /// timestamps calls. The runtime runs the interpreter's own function over decoded operands, with
 /// the same charges.
+// The functions of Frames that machine code calls through the bridge. The bridge takes at most five arguments (`frames_5`), so a function of six
+// (`BytesGather`) runs in the interpreter's tier.
 pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> bool {
     matches!(
         function,
@@ -357,7 +359,6 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
             | guion_model::FramesFunction::TextParseColumn
             | guion_model::FramesFunction::HtmlParse
             | guion_model::FramesFunction::RuntimeLimit
-            | guion_model::FramesFunction::BytesGather
             | guion_model::FramesFunction::BytesTextColumn
     )
 }
