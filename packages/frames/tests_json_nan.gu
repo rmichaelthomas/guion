@@ -1,0 +1,169 @@
+# Generated: NaN and infinity in JSON documents (pandas reads the bare words NaN, Infinity and -Infinity; here NaN is a missing value
+# and an infinity is an error naming the column and the row). Differences from pandas that these tests pin: a column of whole
+# numbers with a NaN stays integer (pandas makes it float), and a nested value is its JSON text with NaN written null.
+
+import "src/lib.gu"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump(frame: Frame) -> List[Text]:
+    var lines: List[Text] = []
+    for column in frame_columns(frame):
+        set lines = list_push(lines, column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells_of(column), "|"))
+    return lines
+
+fn expect(got: Result[Frame, StdError], want: List[Text]) -> Unit:
+    match got:
+        Ok(frame):
+            assert(dump(frame) == want)
+        Err(problem):
+            assert(false)
+
+fn expect_infinity(got: Result[Frame, StdError], needle: Text) -> Unit:
+    match got:
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_PARSE")
+            assert(text_contains(problem.message, needle))
+            assert(text_contains(problem.message, "holds an infinity"))
+
+fn expect_error(got: Result[Frame, StdError]) -> Unit:
+    match got:
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_PARSE")
+
+fn test_records_nan() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":1.5,\"b\":NaN},{\"a\":NaN,\"b\":2}]", json_read_with_orient(json_read_options(), "records")), ["a[f64]:1.5|NA", "b[i64]:NA|2"])
+
+fn test_lines_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"a\":1.5,\"b\":NaN}\n{\"a\":NaN,\"b\":2}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), ["a[f64]:1.5|NA", "b[i64]:NA|2"])
+
+fn test_columns_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"a\":{\"0\":1.5,\"1\":NaN}}", json_read_with_orient(json_read_options(), "columns")), ["a[f64]:1.5|NA"])
+
+fn test_index_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"0\":{\"a\":1.5,\"b\":NaN}}", json_read_with_orient(json_read_options(), "index")), ["a[f64]:1.5", "b[i64]:NA"])
+
+fn test_split_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"columns\":[\"a\"],\"index\":[0,1],\"data\":[[1.5],[NaN]]}", json_read_with_orient(json_read_options(), "split")), ["a[f64]:1.5|NA"])
+
+fn test_values_nan() -> Unit:
+    expect(frame_read_json_text_with("[[1.5,NaN],[2,3]]", json_read_with_orient(json_read_options(), "values")), ["0[f64]:1.5|2.0", "1[i64]:NA|3"])
+
+fn test_table_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"number\"}],\"primaryKey\":[\"index\"]},\"data\":[{\"index\":0,\"a\":NaN}]}", json_read_with_orient(json_read_options(), "table")), ["a[f64]:NA"])
+
+fn test_records_nan_in_text_column() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":\"x\"},{\"a\":NaN}]", json_read_with_orient(json_read_options(), "records")), ["a[text]:x|NA"])
+
+fn test_records_nan_in_int_column() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":1},{\"a\":NaN}]", json_read_with_orient(json_read_options(), "records")), ["a[i64]:1|NA"])
+
+fn test_records_nan_nested() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":[1,NaN],\"b\":{\"c\":NaN}}]", json_read_with_orient(json_read_options(), "records")), ["a[text]:[1,null]", "b[text]:{\"c\":null}"])
+
+fn test_lines_nan_nested() -> Unit:
+    expect(frame_read_json_text_with("{\"a\":[1,NaN],\"b\":{\"c\":NaN}}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), ["a[text]:[1,null]", "b[text]:{\"c\":null}"])
+
+fn test_words_in_strings_stay() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":\"NaN\"},{\"a\":\"Infinity\"}]", json_read_with_orient(json_read_options(), "records")), ["a[text]:NaN|Infinity"])
+
+fn test_words_in_strings_beside_nan() -> Unit:
+    expect(frame_read_json_text_with("{\"a\":{\"0\":\"NaN: Infinity\",\"1\":\"x\\\" NaN\",\"2\":NaN}}", json_read_with_orient(json_read_options(), "columns")), ["a[text]:NaN: Infinity|x\" NaN|NA"])
+
+fn test_file_records_nan() -> Unit:
+    expect(frame_read_json_with("fixtures/json_nan/records.json", json_read_with_orient(json_read_options(), "records")), ["a[f64]:1.5|NA", "b[i64]:NA|2"])
+
+fn test_file_lines_nan() -> Unit:
+    expect(frame_read_jsonl("fixtures/json_nan/lines.jsonl"), ["a[f64]:1.5|NA", "b[i64]:NA|2"])
+
+fn test_file_columns_nan() -> Unit:
+    expect(frame_read_json_with("fixtures/json_nan/columns.json", json_read_with_orient(json_read_options(), "columns")), ["a[f64]:1.5|NA"])
+
+fn test_records_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":1.5,\"b\":Infinity},{\"a\":NaN,\"b\":2}]", json_read_with_orient(json_read_options(), "records")), "column `b` row 0")
+
+fn test_records_second_row_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":1},{\"a\":Infinity}]", json_read_with_orient(json_read_options(), "records")), "column `a` row 1")
+
+fn test_lines_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":1}\n{\"a\":Infinity}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), "column `a` row 1")
+
+fn test_columns_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":{\"0\":1.5,\"1\":Infinity}}", json_read_with_orient(json_read_options(), "columns")), "column `a` row 1")
+
+fn test_index_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"0\":{\"a\":1.5,\"b\":Infinity}}", json_read_with_orient(json_read_options(), "index")), "column `b` row 0")
+
+fn test_split_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"columns\":[\"a\"],\"index\":[0,1],\"data\":[[1.5],[Infinity]]}", json_read_with_orient(json_read_options(), "split")), "column `a` row 1")
+
+fn test_values_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[[1.5,Infinity],[2,3]]", json_read_with_orient(json_read_options(), "values")), "column `1` row 0")
+
+fn test_table_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"number\"}],\"primaryKey\":[\"index\"]},\"data\":[{\"index\":0,\"a\":Infinity}]}", json_read_with_orient(json_read_options(), "table")), "column `a` row 0")
+
+fn test_records_nested_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":[1,Infinity]}]", json_read_with_orient(json_read_options(), "records")), "column `a` row 0")
+
+fn test_lines_nested_inf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":{\"c\":Infinity}}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), "column `a` row 0")
+
+fn test_records_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":1.5,\"b\":-Infinity},{\"a\":NaN,\"b\":2}]", json_read_with_orient(json_read_options(), "records")), "column `b` row 0")
+
+fn test_records_second_row_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":1},{\"a\":-Infinity}]", json_read_with_orient(json_read_options(), "records")), "column `a` row 1")
+
+fn test_lines_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":1}\n{\"a\":-Infinity}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), "column `a` row 1")
+
+fn test_columns_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":{\"0\":1.5,\"1\":-Infinity}}", json_read_with_orient(json_read_options(), "columns")), "column `a` row 1")
+
+fn test_index_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"0\":{\"a\":1.5,\"b\":-Infinity}}", json_read_with_orient(json_read_options(), "index")), "column `b` row 0")
+
+fn test_split_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"columns\":[\"a\"],\"index\":[0,1],\"data\":[[1.5],[-Infinity]]}", json_read_with_orient(json_read_options(), "split")), "column `a` row 1")
+
+fn test_values_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[[1.5,-Infinity],[2,3]]", json_read_with_orient(json_read_options(), "values")), "column `1` row 0")
+
+fn test_table_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"number\"}],\"primaryKey\":[\"index\"]},\"data\":[{\"index\":0,\"a\":-Infinity}]}", json_read_with_orient(json_read_options(), "table")), "column `a` row 0")
+
+fn test_records_nested_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("[{\"a\":[1,-Infinity]}]", json_read_with_orient(json_read_options(), "records")), "column `a` row 0")
+
+fn test_lines_nested_ninf_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_text_with("{\"a\":{\"c\":-Infinity}}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), "column `a` row 0")
+
+fn test_file_lines_infinity_is_an_error() -> Unit:
+    expect_infinity(frame_read_jsonl("fixtures/json_nan/infinity.jsonl"), "column `b` row 0")
+
+fn test_file_columns_infinity_is_an_error() -> Unit:
+    expect_infinity(frame_read_json_with("fixtures/json_nan/infinity_columns.json", json_read_with_orient(json_read_options(), "columns")), "column `a` row 1")
+
+fn test_a_misspelt_word_is_a_syntax_error() -> Unit:
+    expect_error(frame_read_json_text_with("[{\"a\":Nan}]", json_read_with_orient(json_read_options(), "records")))
+
+fn test_a_misspelt_infinity_is_a_syntax_error() -> Unit:
+    expect_error(frame_read_json_text_with("{\"a\":{\"0\":Infinit}}", json_read_with_orient(json_read_options(), "columns")))
+
+fn test_exponent_overflow_is_an_error() -> Unit:
+    expect_error(frame_read_json_text_with("[{\"a\":1e999}]", json_read_with_orient(json_read_options(), "records")))

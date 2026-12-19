@@ -79,12 +79,14 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_docio.gu", 42),
         ("tests_docio_pandas.gu", 65),
         ("tests_cat.gu", 6),
-        ("tests_cells_native.gu", 4),
+        ("tests_parquet_nan.gu", 25),
+        ("tests_json_nan.gu", 41),
+        ("tests_cells_native.gu", 5),
         ("tests_time.gu", 81),
         ("tests_tzio.gu", 7),
-        ("tests_arrow.gu", 125),
-        ("tests_stata.gu", 162),
-        ("tests_spss.gu", 89),
+        ("tests_arrow.gu", 189),
+        ("tests_stata.gu", 170),
+        ("tests_spss.gu", 202),
     ] {
         named = guion(&package(), &["test", file]);
         assert!(named.status.success(), "{file}: {}", text(&named));

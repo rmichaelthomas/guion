@@ -41,6 +41,8 @@ const FALSE: u8 = 4;
 const STRING: u8 = 5;
 const ESCAPED: u8 = 6;
 const NESTED: u8 = 7;
+/// A nested value that holds a bare `NaN` (read as `null`).
+const NESTED_NAN: u8 = 8;
 
 /// The cells of one column: a tag and the span of the value's text for each row.
 struct Cells {
@@ -52,6 +54,8 @@ struct Cells {
 struct Scanner<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// Set when `skip_value` passed a bare `NaN`.
+    nan: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -251,8 +255,25 @@ impl<'a> Scanner<'a> {
             Some(b't') => self.word(b"true"),
             Some(b'f') => self.word(b"false"),
             Some(b'n') => self.word(b"null"),
+            Some(b'N') => {
+                self.word(b"NaN")?;
+                self.nan = true;
+                Ok(())
+            }
+            Some(b'I') => Err(self.infinity()),
+            Some(b'-') if self.bytes.get(self.at + 1) == Some(&b'I') => Err(self.infinity()),
             Some(b'-' | b'0'..=b'9') => self.number().map(|_| ()),
             _ => Err(self.error("E_JSON_SYNTAX", "a value was expected")),
+        }
+    }
+
+    /// The error for a bare `Infinity` or `-Infinity` (the reader gives it the column and row).
+    fn infinity(&self) -> CsvError {
+        let from = self.at + usize::from(self.peek() == Some(b'-'));
+        if self.bytes[from..].starts_with(b"Infinity") {
+            self.error("E_JSON_INFINITY", "an infinity")
+        } else {
+            self.error("E_JSON_SYNTAX", "a value was expected")
         }
     }
 }
@@ -366,7 +387,11 @@ fn read_rows(
     meter: &mut Meter<'_>,
     account: &mut Account,
 ) -> Result<Vec<JsonColumn>, CsvError> {
-    let mut scanner = Scanner { bytes, at: 0 };
+    let mut scanner = Scanner {
+        bytes,
+        at: 0,
+        nan: false,
+    };
     let mut columns: Vec<Cells> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut rows = 0usize;
@@ -446,6 +471,56 @@ fn checkpoint(meter: &mut Meter<'_>, rows: usize) -> Result<(), CsvError> {
 }
 
 /// Reads one object into the columns as row `row`.
+/// An infinity read at the scanner, named by its column and row.
+fn infinity_in(scanner: &Scanner<'_>, column: &str, row: usize) -> CsvError {
+    named_infinity(scanner.infinity(), column, row)
+}
+
+fn named_infinity(found: CsvError, column: &str, row: usize) -> CsvError {
+    match found {
+        CsvError::Fault {
+            code: "E_JSON_INFINITY",
+            line,
+            column: at,
+            ..
+        } => fault(
+            "E_JSON_INFINITY",
+            format!("column `{column}` row {row} holds an infinity, which a frame cannot hold"),
+            line,
+            at,
+        ),
+        other => other,
+    }
+}
+
+/// The text of a nested value with each bare `NaN` (outside its strings) written as `null`.
+fn nan_to_null(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    let mut start = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'N' if bytes[at..].starts_with(b"NaN") => {
+                out.push_str(&raw[start..at]);
+                out.push_str("null");
+                at += 3;
+                start = at;
+            }
+            _ => at += 1,
+        }
+    }
+    out.push_str(&raw[start.min(raw.len())..]);
+    out
+}
+
 fn read_row(
     scanner: &mut Scanner<'_>,
     text: &str,
@@ -523,6 +598,14 @@ fn read_row(
                         _ => return Err(scanner.error("E_JSON_SYNTAX", "expected `,` or `}`")),
                     }
                 }
+                Some(b'N') => {
+                    scanner.word(b"NaN")?;
+                    NULL
+                }
+                Some(b'I') => return Err(infinity_in(scanner, &columns[column].name, row)),
+                Some(b'-') if scanner.bytes.get(scanner.at + 1) == Some(&b'I') => {
+                    return Err(infinity_in(scanner, &columns[column].name, row));
+                }
                 Some(b'-' | b'0'..=b'9') => {
                     if scanner.number()? {
                         FLOAT
@@ -543,8 +626,15 @@ fn read_row(
                     NULL
                 }
                 Some(b'{' | b'[') => {
-                    scanner.skip_value(1)?;
-                    NESTED
+                    scanner.nan = false;
+                    if let Err(found) = scanner.skip_value(1) {
+                        return Err(named_infinity(found, &columns[column].name, row));
+                    }
+                    if scanner.nan {
+                        NESTED_NAN
+                    } else {
+                        NESTED
+                    }
                 }
                 _ => return Err(scanner.error("E_JSON_SYNTAX", "a value was expected")),
             };
@@ -583,7 +673,7 @@ fn position_in(text: &str, offset: usize) -> (usize, usize) {
 }
 
 fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError> {
-    let mut counts = [0usize; 8];
+    let mut counts = [0usize; 9];
     for tag in &cells.tags {
         counts[*tag as usize] += 1;
     }
@@ -591,7 +681,7 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
     let floats = counts[FLOAT as usize];
     let bools = counts[TRUE as usize] + counts[FALSE as usize];
     let strings = counts[STRING as usize] + counts[ESCAPED as usize];
-    let nested = counts[NESTED as usize];
+    let nested = counts[NESTED as usize] + counts[NESTED_NAN as usize];
     let kinds = usize::from(ints + floats > 0) + usize::from(bools > 0) + usize::from(strings > 0);
     let valid: Vec<bool> = cells.tags.iter().map(|tag| *tag != NULL).collect();
     let empty = |kind| ColumnData {
@@ -620,6 +710,7 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
         let mut dictionary: HashMap<&str, i64> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
         let mut codes = Vec::with_capacity(rows);
+        let mut cleaned_seen = false;
         for row in 0..rows {
             if cells.tags[row] == NULL {
                 codes.push(0);
@@ -629,10 +720,28 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
                 STRING | ESCAPED => &text[cells.spans[row].0 - 1..cells.spans[row].1 + 1],
                 _ => span(row),
             };
-            let code = *dictionary.entry(raw).or_insert_with(|| {
+            let code = if cells.tags[row] == NESTED_NAN {
+                cleaned_seen = true;
+                let cleaned = nan_to_null(raw);
+                match order.iter().position(|seen| *seen == cleaned) {
+                    Some(found) => found as i64,
+                    None => {
+                        order.push(cleaned);
+                        order.len() as i64 - 1
+                    }
+                }
+            } else if let Some(found) = dictionary.get(raw) {
+                *found
+            } else if let Some(found) = cleaned_seen
+                .then(|| order.iter().position(|seen| seen == raw))
+                .flatten()
+            {
+                found as i64
+            } else {
                 order.push(raw.to_owned());
+                dictionary.insert(raw, order.len() as i64 - 1);
                 order.len() as i64 - 1
-            });
+            };
             codes.push(code);
         }
         column.codes = codes;
@@ -1364,6 +1473,68 @@ mod tests {
             b.dictionary,
             vec!["1".to_owned(), "\"s\"".to_owned(), "true".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_nan_is_missing_and_an_infinity_is_an_error_naming_column_and_row() {
+        for lines in [false, true] {
+            let join = |rows: &[&str]| {
+                if lines {
+                    rows.join("\n")
+                } else {
+                    format!("[{}]", rows.join(","))
+                }
+            };
+            let columns = read(
+                &join(&[r#"{"a":1.5,"b":NaN}"#, r#"{"a":NaN,"b":2}"#]),
+                lines,
+            )
+            .unwrap();
+            let (a, _) = &columns[0];
+            assert_eq!(a.valid, vec![true, false]);
+            assert_eq!(a.floats[0], 1.5);
+            let (b, _) = &columns[1];
+            assert_eq!(b.valid, vec![false, true]);
+            assert_eq!(b.ints[1], 2);
+            for token in ["Infinity", "-Infinity"] {
+                let text = join(&[
+                    r#"{"a":1}"#.to_owned().as_str(),
+                    &format!(r#"{{"a":1,"b":{token}}}"#),
+                ]);
+                match read(&text, lines) {
+                    Err(CsvError::Fault { code, message, .. }) => {
+                        assert_eq!(code, "E_JSON_INFINITY");
+                        assert!(message.contains("column `b` row 1"), "{message}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                let nested = join(&[&format!(r#"{{"a":[1,{token}]}}"#)]);
+                match read(&nested, lines) {
+                    Err(CsvError::Fault { code, message, .. }) => {
+                        assert_eq!(code, "E_JSON_INFINITY");
+                        assert!(message.contains("column `a` row 0"), "{message}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            // a word that is not one of the three is a syntax error
+            assert!(read(&join(&[r#"{"a":Infinit}"#]), lines).is_err());
+            assert!(read(&join(&[r#"{"a":Nan}"#]), lines).is_err());
+            // NaN inside a nested value is read as null, and a string that says NaN is left alone
+            let columns = read(
+                &join(&[
+                    r#"{"a":[1,NaN,"NaN"],"b":{"c":NaN}}"#,
+                    r#"{"a":[1,null,"NaN"],"b":null}"#,
+                ]),
+                lines,
+            )
+            .unwrap();
+            let (a, _) = &columns[0];
+            assert_eq!(a.dictionary, vec![r#"[1,null,"NaN"]"#.to_owned()]);
+            assert_eq!(a.codes, vec![0, 0]);
+            let (b, _) = &columns[1];
+            assert_eq!(b.dictionary, vec![r#"{"c":null}"#.to_owned()]);
+        }
     }
 
     #[test]

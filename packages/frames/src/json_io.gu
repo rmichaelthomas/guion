@@ -1127,10 +1127,110 @@ fn with_labels(frame: Frame, labels: List[Text], mode: Text) -> Result[Frame, St
         set columns = list_push(columns, column)
     return frame_set_index(frame_new(columns)?, [name])
 
+# ---- NaN and infinity in a document ----------------------------------------------------------------------------------
+# pandas reads the bare words `NaN`, `Infinity` and `-Infinity` (JavaScript's). Here a `NaN` is a missing value, as in a float
+# column everywhere in this package, and an infinity is an error naming the column and the row, since a frame holds none.
+# `std:json` stays strict, so a text that does not parse is rewritten first: each `NaN` outside a string becomes `null` and each
+# infinity becomes a marker string that is found again in the frame that was made (the rows and columns are those of the
+# orient that was read). The native reader of `records` and JSON lines does the same in one pass.
+fn json_mark_text() -> Text:
+    return "\"\\u0001inf\\u0002\""
+
+fn json_mark_value() -> Text:
+    match json_parse(json_mark_text()):
+        Ok(value):
+            return unwrap(json_try_text(value))
+        Err(problem):
+            return "inf"
+
+fn json_has_words(text: Text) -> Bool:
+    return text_contains(text, "NaN") or text_contains(text, "Infinity")
+
+fn json_backslashes_end(part: Text) -> Int:
+    var count = 0
+    var at = len(part)
+    while at > 0 and text_slice(part, at - 1, at) == "\\":
+        set count = count + 1
+        set at = at - 1
+    return count
+
+# `text` with each `NaN` outside a string written `null` and each infinity written as the marker.
+fn json_rewrite_words(text: Text) -> Text:
+    var out: List[Text] = []
+    var inside = false
+    var parts = text_split(text, "\"")
+    var at = 0
+    for part in parts:
+        if inside:
+            set out = list_push(out, part)
+        else:
+            set out = list_push(out, text_replace_native(text_replace_native(text_replace_native(part, "-Infinity", json_mark_text()), "Infinity", json_mark_text()), "NaN", "null"))
+        # the quote that follows this part: it closes a string, unless a backslash escapes it inside one
+        if at < len(parts) - 1:
+            if inside and json_backslashes_end(part) % 2 == 1:
+                set inside = true
+            else:
+                set inside = not inside
+        set at = at + 1
+    return text_join(out, "\"")
+
+record JsonParsed:
+    value: Json
+    marked: Bool
+
+# `json_parse`, and when the text does not parse but holds `NaN` or `Infinity`, the rewritten text.
+fn json_parse_words(text: Text) -> Result[JsonParsed, JsonError]:
+    match json_parse(text):
+        Ok(value):
+            return Ok(JsonParsed(value, false))
+        Err(problem):
+            if not json_has_words(text):
+                return Err(problem)
+            let fixed = json_rewrite_words(text)
+            match json_parse(fixed):
+                Ok(value):
+                    return Ok(JsonParsed(value, true))
+                Err(again):
+                    return Err(problem)
+
+fn column_row_text(column: Column, row: Int) -> Text:
+    match column_get_text(column, row):
+        Some(found):
+            return found
+        None:
+            match column_get_json(column, row):
+                Some(value):
+                    return json_stringify(value)
+                None:
+                    return ""
+
+# An error naming the column and row of the first infinity (the marker) in `frame`, or the frame itself.
+fn json_check_infinity(frame: Frame, path: Text) -> Result[Frame, StdError]:
+    let mark = json_mark_value()
+    let escaped = text_replace_native(json_mark_text(), "\"", "")
+    for column in frame_columns(frame):
+        let kind = column_kind(column)
+        if kind != "text" and kind != "json":
+            continue
+        var row = 0
+        while row < column_len(column):
+            let found = column_row_text(column, row)
+            if text_contains(found, mark) or text_contains(found, escaped):
+                return Err(frame_error("E_FRAME_PARSE", path + ": column `" + column_name(column) + "` row " + int_to_text(row) + " holds an infinity, which a frame cannot hold"))
+            set row = row + 1
+    return Ok(frame)
+
 fn parse_document(text: Text, path: Text) -> Result[Json, StdError]:
     match json_parse(text):
         Ok(value):
             return Ok(value)
+        Err(problem):
+            return Err(parse_failure(problem, path))
+
+fn parse_document_words(text: Text, path: Text) -> Result[JsonParsed, StdError]:
+    match json_parse_words(text):
+        Ok(found):
+            return Ok(found)
         Err(problem):
             return Err(parse_failure(problem, path))
 
@@ -1373,26 +1473,34 @@ fn frame_from_document(document: Json, o: JsonReadOptions, path: Text) -> Result
     return Err(frame_error("E_FRAME_VALUE", "read_json: orient `" + orient + "` is not columns, records, index, split, values or table"))
 
 # The objects of a JSON lines text, each with its own text (for the key order), blank lines skipped.
-fn lines_of_text(text: Text, path: Text) -> Result[List[Json], StdError]:
+record JsonLines:
+    rows: List[Json]
+    marked: Bool
+
+fn lines_of_text(text: Text, path: Text) -> Result[JsonLines, StdError]:
     var rows: List[Json] = []
+    var marked = false
     var number = 0
     for line in text_split(text_replace_native(text, "\r\n", "\n"), "\n"):
         set number = number + 1
         if text_trim_native(line) == "":
             continue
-        match json_parse(line):
-            Ok(value):
-                set rows = list_push(rows, value)
+        match json_parse_words(line):
+            Ok(found):
+                set rows = list_push(rows, found.value)
+                if found.marked:
+                    set marked = true
             Err(problem):
                 return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(number) + ": " + json_error_message(problem)))
-    return Ok(rows)
+    return Ok(JsonLines(rows, marked))
 
 fn lines_frame_from_text(text: Text, o: JsonReadOptions, path: Text) -> Result[Frame, StdError]:
     var raw: List[Text] = []
     for line in text_split(text_replace_native(text, "\r\n", "\n"), "\n"):
         if text_trim_native(line) != "":
             set raw = list_push(raw, line)
-    let rows = lines_of_text(text, path)?
+    let read_lines = lines_of_text(text, path)?
+    let rows = read_lines.rows
     var limited = rows
     var limited_raw = raw
     if o.nrows >= 0 and o.nrows < len(rows):
@@ -1415,7 +1523,10 @@ fn lines_frame_from_text(text: Text, o: JsonReadOptions, path: Text) -> Result[F
         for row in limited:
             set column = list_push(column, field_of(row, key))
         set values = list_push(values, column)
-    return finish_json_frame(names, values, o, path)
+    let frame = finish_json_frame(names, values, o, path)?
+    if read_lines.marked:
+        return json_check_infinity(frame, path)
+    return Ok(frame)
 
 # `pandas.read_json(path, orient=orient)`.
 pub fn frame_read_json(path: Text, orient: Text) -> Result[Frame, StdError]:
@@ -1441,8 +1552,11 @@ pub fn frame_read_json_text_with(text: Text, o: JsonReadOptions) -> Result[Frame
         return native_frame(bytes_from_text(text), o, true, "<text>")
     if o.orient == "records":
         return native_frame(bytes_from_text(text), o, false, "<text>")
-    let document = parse_document(text, "<text>")?
-    return frame_from_document(document, o, "<text>")
+    let parsed = parse_document_words(text, "<text>")?
+    let frame = frame_from_document(parsed.value, o, "<text>")?
+    if parsed.marked:
+        return json_check_infinity(frame, "<text>")
+    return Ok(frame)
 
 # Reads a JSON lines file: one JSON object per line. The columns are the keys of all the objects, in the order they are
 # first seen, as pandas does: the keys of the first line in the order its text writes them, then the keys a later line adds.
@@ -1492,6 +1606,7 @@ fn jsonl_file_frame(path: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
     var objects: List[Json] = []
     var raw: List[Text] = []
     var done = false
+    var marked = false
     while not done:
         let next = jsonl_next(reader)
         if not is_ok(next):
@@ -1500,11 +1615,17 @@ fn jsonl_file_frame(path: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
         if is_some(maybe):
             let line = unwrap(maybe)
             if text_trim_native(line.raw) != "":
-                if not is_some(line.value):
-                    return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": " + json_error_message(unwrap(line.error))))
-                if not json_is_object(unwrap(line.value)):
+                var value = line.value
+                if not is_some(value):
+                    match json_parse_words(line.raw):
+                        Ok(found):
+                            set value = Some(found.value)
+                            set marked = true
+                        Err(problem):
+                            return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": " + json_error_message(unwrap(line.error))))
+                if not json_is_object(unwrap(value)):
                     return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(line.number) + ": expected a JSON object"))
-                set objects = list_push(objects, unwrap(line.value))
+                set objects = list_push(objects, unwrap(value))
                 set raw = list_push(raw, line.raw)
                 if o.nrows >= 0 and len(objects) >= o.nrows:
                     set done = true
@@ -1522,7 +1643,10 @@ fn jsonl_file_frame(path: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
         for row in objects:
             set column = list_push(column, field_of(row, key))
         set values = list_push(values, column)
-    return finish_json_frame(names, values, o, path)
+    let frame = finish_json_frame(names, values, o, path)?
+    if marked:
+        return json_check_infinity(frame, path)
+    return Ok(frame)
 
 # ---- json_normalize ----------------------------------------------------------------------------------
 
