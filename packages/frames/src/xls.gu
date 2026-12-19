@@ -989,6 +989,85 @@ fn xls_rk(d: Bytes, at: Int) -> Float64:
         return value / 100.0
     return value
 
+# The same reads on the stream as an array of integers (an element of an `Array[i64]` costs a few nanoseconds, one of a `Bytes` or an
+# `Array[u8]` seventy), for the walk over the records of a sheet.
+fn ib(a: Array[i64], at: Int) -> Int:
+    if at < 0 or at >= array_size(a):
+        return 0
+    return array_get(a, at)
+
+fn iu16(a: Array[i64], at: Int) -> Int:
+    if at < 0 or at + 2 > array_size(a):
+        return 0
+    return array_get(a, at) + array_get(a, at + 1) * 256
+
+fn iu32(a: Array[i64], at: Int) -> Int:
+    if at < 0 or at + 4 > array_size(a):
+        return 0
+    return array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+
+fn ii32(a: Array[i64], at: Int) -> Int:
+    let value = iu32(a, at)
+    if value >= 2147483648:
+        return value - 4294967296
+    return value
+
+# The powers of two a double is built from: entry `e` is 2^(e - 1075), the weight of the last bit of the fraction.
+fn xls_powers() -> Array[f64]:
+    var table = array_f64_zeros([2048])
+    var e = 0
+    while e < 2048:
+        var exponent = e - 1075
+        if e == 0:
+            set exponent = -1074
+        set table = array_set(table, e, math_pow(2.0, int_to_float(exponent)))
+        set e = e + 1
+    return table
+
+# The finite double whose high 32 bits are `hi` and low 32 bits `lo` (the exponent field is not 2047).
+fn xls_double(powers: Array[f64], hi: Int, lo: Int) -> Float64:
+    let e = (hi // 1048576) % 2048
+    let fraction = (hi % 1048576) * 4294967296 + lo
+    var magnitude = 0.0
+    if e == 0:
+        set magnitude = int_to_float(fraction) * array_get(powers, 0)
+    else:
+        set magnitude = int_to_float(4503599627370496 + fraction) * array_get(powers, e)
+    if hi >= 2147483648:
+        return 0.0 - magnitude
+    return magnitude
+
+# The 8 bytes at `at` as a double (the caller has seen that it is finite).
+fn if64(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
+    if at < 0 or at + 8 > array_size(a):
+        return 0.0
+    return xls_double(powers, iu32(a, at + 4), iu32(a, at))
+
+fn xls_finite_i(a: Array[i64], at: Int) -> Bool:
+    return not (ib(a, at + 7) % 128 == 127 and ib(a, at + 6) >= 240)
+
+fn xls_is_inf_i(a: Array[i64], at: Int) -> Bool:
+    if ib(a, at + 7) % 128 != 127 or ib(a, at + 6) < 240:
+        return false
+    return ib(a, at + 6) == 240 and iu32(a, at) == 0 and ib(a, at + 4) == 0 and ib(a, at + 5) == 0
+
+fn xls_rk_finite_i(a: Array[i64], at: Int) -> Bool:
+    if ib(a, at) % 4 >= 2:
+        return true
+    return not (ib(a, at + 3) % 128 == 127 and ib(a, at + 2) >= 240)
+
+# xlrd's RK number.
+fn xls_rk_i(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
+    let flags = ib(a, at)
+    var value = 0.0
+    if flags % 4 >= 2:
+        set value = int_to_float(ii32(a, at) // 4)
+    else:
+        set value = xls_double(powers, iu32(a, at) - flags % 4, 0)
+    if flags % 2 == 1:
+        return value / 100.0
+    return value
+
 # The text of a STRING record (the result of a formula), with its CONTINUE records. Returns it and the position after them.
 fn xls_string_record(stream: Bytes, body: Int, size: Int, after: Int, version: Int, codec: XlsCodec) -> Result[List[Text], StdError]:
     var lenlen = 1
@@ -1044,6 +1123,8 @@ fn xls_string_record(stream: Bytes, body: Int, size: Int, after: Int, version: I
 # puts the cells into `kinds` and `values` (`rows` high, `cols` wide).
 fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols: Int) -> Result[XlsPass, StdError]:
     let stream = book.stream
+    let sa = array_to_i64(array_u8_from_bytes(stream))
+    let powers = xls_powers()
     var kinds = array_u8_zeros([0])
     var values = array_f64_zeros([0])
     if fill:
@@ -1080,8 +1161,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
     while not done:
         if pos + 4 > len(stream):
             return Err(xls_failure("a sheet has no end record"))
-        let code = xu16(stream, pos)
-        let size = xu16(stream, pos + 2)
+        let code = iu16(sa, pos)
+        let size = iu16(sa, pos + 2)
         let body = pos + 4
         if body + size > len(stream):
             return Err(xls_failure("a record is cut short"))
@@ -1101,19 +1182,19 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # NUMBER
             if size < 14:
                 return Err(xls_failure("a NUMBER record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
             set kind = 1
-            if fill and not xls_finite(stream, body + 6):
-                if xls_is_inf(stream, body + 6):
+            if fill and not xls_finite_i(sa, body + 6):
+                if xls_is_inf_i(sa, body + 6):
                     return Err(xls_inf_error())
                 set kind = 0
             else if fill:
-                set value = xf64(stream, body + 6)
+                set value = if64(sa, powers, body + 6)
                 if value == 0.0:
                     set value = 0.0
-                let xf_number = xu16(stream, body + 4)
+                let xf_number = iu16(sa, body + 4)
                 let class = xls_class_at(classes, xf_number)
                 if class < 0:
                     return Err(xls_bad_xf(xf_number, len(classes)))
@@ -1125,12 +1206,12 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # LABELSST
             if size < 10:
                 return Err(xls_failure("a LABELSST record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
             set kind = 2
             if fill:
-                let index = xi32(stream, body + 6)
+                let index = ii32(sa, body + 6)
                 if index < 0 or index >= shared_count:
                     return Err(xls_failure("a cell names shared string " + int_to_text(index) + " but there are " + int_to_text(shared_count)))
                 set value = int_to_float(index)
@@ -1140,8 +1221,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # LABEL, RSTRING
             if size < 8:
                 return Err(xls_failure("a LABEL record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
             set kind = 2
             if fill:
@@ -1157,15 +1238,15 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # RK
             if size < 10:
                 return Err(xls_failure("an RK record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
             set kind = 1
-            if fill and not xls_rk_finite(stream, body + 6):
+            if fill and not xls_rk_finite_i(sa, body + 6):
                 set kind = 0
             else if fill:
-                set value = xls_rk(stream, body + 6)
-                let xf_number = xu16(stream, body + 4)
+                set value = xls_rk_i(sa, powers, body + 6)
+                let xf_number = iu16(sa, body + 4)
                 let class = xls_class_at(classes, xf_number)
                 if class < 0:
                     return Err(xls_bad_xf(xf_number, len(classes)))
@@ -1177,9 +1258,9 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # MULRK
             if size < 6:
                 return Err(xls_failure("a MULRK record is cut short"))
-            let mul_row = xu16(stream, body)
-            let first = xu16(stream, body + 2)
-            let last = xu16(stream, body + size - 2)
+            let mul_row = iu16(sa, body)
+            let first = iu16(sa, body + 2)
+            let last = iu16(sa, body + size - 2)
             if last < first or 4 + 6 * (last - first + 1) + 2 > size:
                 return Err(xls_failure("a MULRK record does not hold the cells it says"))
             if mul_row >= max_rows or last >= 256:
@@ -1191,14 +1272,14 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                 while at <= last - first:
                     let off = body + 4 + at * 6
                     var number = 0.0
-                    if xls_rk_finite(stream, off + 2):
-                        set number = xls_rk(stream, off + 2)
-                    let xf_number = xu16(stream, off)
+                    if xls_rk_finite_i(sa, off + 2):
+                        set number = xls_rk_i(sa, powers, off + 2)
+                    let xf_number = iu16(sa, off)
                     let class = xls_class_at(classes, xf_number)
                     if class < 0:
                         return Err(xls_bad_xf(xf_number, len(classes)))
                     var k = 1
-                    if not xls_rk_finite(stream, off + 2):
+                    if not xls_rk_finite_i(sa, off + 2):
                         set k = 0
                     else if class == 1:
                         set k = xls_date_kind(number, date1904)
@@ -1215,15 +1296,15 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # FORMULA
             if size < 16:
                 return Err(xls_failure("a FORMULA record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
             var result_at = body + 6
             if bv < 30:
                 set result_at = body + 7
-            let special = xb(stream, result_at + 6) == 255 and xb(stream, result_at + 7) == 255
+            let special = ib(sa, result_at + 6) == 255 and ib(sa, result_at + 7) == 255
             if special:
-                let tag = xb(stream, result_at)
+                let tag = ib(sa, result_at)
                 if tag == 0:
                     # The text is in the STRING record that follows (after an ARRAY, SHRFMLA or TABLEOP record).
                     var got = false
@@ -1231,8 +1312,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                     while not got:
                         if pos + 4 > len(stream):
                             return Err(xls_failure("a formula is not followed by its STRING record"))
-                        let next_code = xu16(stream, pos)
-                        let next_size = xu16(stream, pos + 2)
+                        let next_code = iu16(sa, pos)
+                        let next_size = iu16(sa, pos + 2)
                         if pos + 4 + next_size > len(stream):
                             return Err(xls_failure("a record is cut short"))
                         let next_body = pos + 4
@@ -1252,7 +1333,7 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                     set is_text = true
                 else if tag == 1:
                     set kind = 3
-                    if xb(stream, result_at + 2) != 0:
+                    if ib(sa, result_at + 2) != 0:
                         set value = 1.0
                 else if tag == 2:
                     set kind = 0
@@ -1262,21 +1343,21 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                     return Err(xls_failure("a formula has an unexpected kind of result"))
             else:
                 set kind = 1
-                if fill and not xls_finite(stream, result_at):
-                    if xls_is_inf(stream, result_at):
+                if fill and not xls_finite_i(sa, result_at):
+                    if xls_is_inf_i(sa, result_at):
                         return Err(xls_inf_error())
                     set kind = 0
                 else if fill:
-                    set value = xf64(stream, result_at)
+                    set value = if64(sa, powers, result_at)
                     if value == 0.0:
                         set value = 0.0
                     var class = 0
                     if bv < 30:
-                        let found = xls_biff2_class(formats, keys, standard, finished, bv, xb(stream, body + 4), xb(stream, body + 5), ixfe)?
+                        let found = xls_biff2_class(formats, keys, standard, finished, bv, ib(sa, body + 4), ib(sa, body + 5), ixfe)?
                         set class = found[0]
                         set bv = found[1]
                     else:
-                        let xf_number = xu16(stream, body + 4)
+                        let xf_number = iu16(sa, body + 4)
                         set class = xls_class_at(classes, xf_number)
                         if class < 0:
                             return Err(xls_bad_xf(xf_number, len(classes)))
@@ -1288,17 +1369,17 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             # BOOLERR
             if size < 8:
                 return Err(xls_failure("a BOOLERR record is cut short"))
-            set row = xu16(stream, body)
-            set col = xu16(stream, body + 2)
+            set row = iu16(sa, body)
+            set col = iu16(sa, body + 2)
             set has = true
-            let is_error = xb(stream, body + 7)
+            let is_error = ib(sa, body + 7)
             if is_error > 1:
                 return Err(xls_failure("a BOOLERR record is neither a Boolean nor an error"))
             if is_error == 1:
                 set kind = 0
             else:
                 set kind = 3
-                if xb(stream, body + 6) != 0:
+                if ib(sa, body + 6) != 0:
                     set value = 1.0
         else if code == 10:
             set done = true
@@ -1308,8 +1389,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             while inner:
                 if pos + 4 > len(stream):
                     return Err(xls_failure("a sheet has no end record"))
-                let inner_code = xu16(stream, pos)
-                let inner_size = xu16(stream, pos + 2)
+                let inner_code = iu16(sa, pos)
+                let inner_size = iu16(sa, pos + 2)
                 if pos + 4 + inner_size > len(stream):
                     return Err(xls_failure("a record is cut short"))
                 set pos = pos + 4 + inner_size
@@ -1332,18 +1413,18 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                     set finished = true
                     set stale = true
             else if code == 34:
-                let mode = xu16(stream, body)
+                let mode = iu16(sa, body)
                 if mode > 1:
                     return Err(xls_failure("the date system is " + int_to_text(mode)))
                 set date1904 = mode == 1
             else if code == 66:
-                set codepage = xu16(stream, body)
+                set codepage = iu16(sa, body)
                 set have_codepage = true
                 set codec = xls_codec(codepage, have_codepage, bv)
             else if code == 47:
                 return Err(xls_encrypted())
             else if code == 68:
-                set ixfe = xu16(stream, body)
+                set ixfe = iu16(sa, body)
             else if code == 3 or code == 2 or code == 4 or code == 5 or code == 8 or code == 1:
                 # BIFF2 cells: row, column, three bytes of cell attributes.
                 if code != 8 and code != 1:
@@ -1354,28 +1435,28 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                         return Err(xls_failure("a cell record is cut short"))
                     if code == 4 and size < 8:
                         return Err(xls_failure("a cell record is cut short"))
-                    set row = xu16(stream, body)
-                    set col = xu16(stream, body + 2)
+                    set row = iu16(sa, body)
+                    set col = iu16(sa, body + 2)
                     set has = true
                     var class = 0
                     if fill and (code == 3 or code == 2):
-                        let found = xls_biff2_class(formats, keys, standard, finished, bv, xb(stream, body + 4), xb(stream, body + 5), ixfe)?
+                        let found = xls_biff2_class(formats, keys, standard, finished, bv, ib(sa, body + 4), ib(sa, body + 5), ixfe)?
                         set class = found[0]
                         set bv = found[1]
                     if code == 3:
                         set kind = 1
-                        if fill and not xls_finite(stream, body + 7):
-                            if xls_is_inf(stream, body + 7):
+                        if fill and not xls_finite_i(sa, body + 7):
+                            if xls_is_inf_i(sa, body + 7):
                                 return Err(xls_inf_error())
                             set kind = 0
                         else if fill:
-                            set value = xf64(stream, body + 7)
+                            set value = if64(sa, powers, body + 7)
                             if value == 0.0:
                                 set value = 0.0
                     else if code == 2:
                         set kind = 1
                         if fill:
-                            set value = int_to_float(xu16(stream, body + 7))
+                            set value = int_to_float(iu16(sa, body + 7))
                     else if code == 4:
                         set kind = 2
                         if fill:
@@ -1384,14 +1465,14 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                             set text = made[0]
                             set is_text = true
                     else:
-                        let is_error = xb(stream, body + 8)
+                        let is_error = ib(sa, body + 8)
                         if is_error > 1:
                             return Err(xls_failure("a BOOLERR record is neither a Boolean nor an error"))
                         if is_error == 1:
                             set kind = 0
                         else:
                             set kind = 3
-                            if xb(stream, body + 7) != 0:
+                            if ib(sa, body + 7) != 0:
                                 set value = 1.0
                     if (code == 3 or code == 2) and fill and kind != 0:
                         if class == 1:
@@ -1419,6 +1500,234 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                 set values = array_set(values, slot, number)
     return Ok(XlsPass(nrows, ncols, kinds, values, strings, date1904))
 
+# ---------------------------------------------------------------------------------------------
+# The fast scan
+# ---------------------------------------------------------------------------------------------
+
+# A scan of a BIFF5 or later sheet that handles the records nearly every sheet is made of (NUMBER, LABELSST, RK, MULRK, BOOLERR; the others it
+# skips as `xls_pass` does) and gives up (status 1) at the first thing it would have to look at closely: a formula, a text cell, a record that
+# is cut short, a number it cannot hold, a cell outside the sheet. The caller then reads the sheet with `xls_pass`, which says what is wrong.
+# It is written to become machine code (an array of numbers comes back, which a record holding an array does not): with `nc` cells (1 when
+# only measuring) it is `nc` values, `nc` kinds, then the status, the rows and the columns.
+fn xls_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], class_count: Int, shared_count: Int, shared_empty: Array[i64], date1904: Bool, max_rows: Int) -> Array[f64]:
+    let n = array_size(a)
+    var nc = 1
+    if fill:
+        set nc = rows * cols + 1
+    var out = array_f64_zeros([nc * 2 + 3])
+    var pos = start
+    var max_row = -1
+    var max_col = -1
+    var status = 0
+    var running = true
+    while running:
+        if pos + 4 > n:
+            set status = 1
+            set running = false
+        else:
+            let code = array_get(a, pos) + array_get(a, pos + 1) * 256
+            let size = array_get(a, pos + 2) + array_get(a, pos + 3) * 256
+            let body = pos + 4
+            if body + size > n:
+                set status = 1
+                set running = false
+            else:
+                set pos = body + size
+                if code == 10:
+                    set running = false
+                else if code == 515 or code == 638 or code == 253 or code == 517:
+                    var need = 14
+                    if code == 638 or code == 253:
+                        set need = 10
+                    if code == 517:
+                        set need = 8
+                    if size < need:
+                        set status = 1
+                        set running = false
+                    else:
+                        let row = array_get(a, body) + array_get(a, body + 1) * 256
+                        let col = array_get(a, body + 2) + array_get(a, body + 3) * 256
+                        if row >= max_rows or col >= 256:
+                            set status = 1
+                            set running = false
+                        else:
+                            if row > max_row:
+                                set max_row = row
+                            if col > max_col:
+                                set max_col = col
+                            if fill:
+                                if row >= rows or col >= cols:
+                                    set status = 1
+                                    set running = false
+                                else:
+                                    var kind = 0
+                                    var value = 0.0
+                                    if code == 253:
+                                        let index = xls_i32(a, body + 6)
+                                        if index < 0 or index >= shared_count:
+                                            set status = 1
+                                            set running = false
+                                        else:
+                                            set kind = 2
+                                            if array_get(shared_empty, index) == 1:
+                                                set kind = 0
+                                            set value = int_to_float(index)
+                                    else if code == 517:
+                                        let is_error = array_get(a, body + 7)
+                                        if is_error > 1:
+                                            set status = 1
+                                            set running = false
+                                        else if is_error == 1:
+                                            set kind = 0
+                                        else:
+                                            set kind = 3
+                                            if array_get(a, body + 6) != 0:
+                                                set value = 1.0
+                                    else:
+                                        let xf = array_get(a, body + 4) + array_get(a, body + 5) * 256
+                                        var class = 0
+                                        if xf < class_count:
+                                            set class = array_get(classes, xf)
+                                        else if not (xf == 0 and class_count == 0):
+                                            set status = 1
+                                            set running = false
+                                        if running:
+                                            if code == 515:
+                                                if array_get(a, body + 13) % 128 == 127 and array_get(a, body + 12) >= 240:
+                                                    set status = 1
+                                                    set running = false
+                                                else:
+                                                    set value = xls_double(powers, xls_u32(a, body + 10), xls_u32(a, body + 6))
+                                            else:
+                                                if array_get(a, body + 6) % 4 < 2 and array_get(a, body + 9) % 128 == 127 and array_get(a, body + 8) >= 240:
+                                                    set status = 1
+                                                    set running = false
+                                                else:
+                                                    set value = xls_rk_value(a, powers, body + 6)
+                                        if running:
+                                            if value == 0.0:
+                                                set value = 0.0
+                                            set kind = 1
+                                            if class == 1:
+                                                set kind = xls_date_kind(value, date1904)
+                                            else if class == 2:
+                                                set kind = 8
+                                            if kind == 9:
+                                                set value = value - 25568.0
+                                    if running:
+                                        let slot = col * rows + row
+                                        set out = array_set(out, slot, value)
+                                        set out = array_set(out, nc + slot, int_to_float(kind))
+                else if code == 189:
+                    if size < 6:
+                        set status = 1
+                        set running = false
+                    else:
+                        let row = array_get(a, body) + array_get(a, body + 1) * 256
+                        let first = array_get(a, body + 2) + array_get(a, body + 3) * 256
+                        let last = array_get(a, body + size - 2) + array_get(a, body + size - 1) * 256
+                        if last < first or 4 + 6 * (last - first + 1) + 2 > size or row >= max_rows or last >= 256:
+                            set status = 1
+                            set running = false
+                        else:
+                            if row > max_row:
+                                set max_row = row
+                            if last > max_col:
+                                set max_col = last
+                            if fill:
+                                if row >= rows or last >= cols:
+                                    set status = 1
+                                    set running = false
+                                else:
+                                    var k = 0
+                                    while running and k <= last - first:
+                                        let off = body + 4 + k * 6
+                                        let xf = array_get(a, off) + array_get(a, off + 1) * 256
+                                        var class = 0
+                                        if xf < class_count:
+                                            set class = array_get(classes, xf)
+                                        else if not (xf == 0 and class_count == 0):
+                                            set status = 1
+                                            set running = false
+                                        if running and array_get(a, off + 2) % 4 < 2 and array_get(a, off + 5) % 128 == 127 and array_get(a, off + 4) >= 240:
+                                            set status = 1
+                                            set running = false
+                                        if running:
+                                            var value = xls_rk_value(a, powers, off + 2)
+                                            var kind = 1
+                                            if class == 1:
+                                                set kind = xls_date_kind(value, date1904)
+                                            else if class == 2:
+                                                set kind = 8
+                                            if kind == 9:
+                                                set value = value - 25568.0
+                                            let slot = (first + k) * rows + row
+                                            set out = array_set(out, slot, value)
+                                            set out = array_set(out, nc + slot, int_to_float(kind))
+                                        set k = k + 1
+                else if code == 516 or code == 214 or code == 6 or code == 518 or code == 1030 or code == 2057 or code == 1033 or code == 521 or code == 9:
+                    set status = 1
+                    set running = false
+    set out = array_set(out, nc * 2, int_to_float(status))
+    set out = array_set(out, nc * 2 + 1, int_to_float(max_row + 1))
+    set out = array_set(out, nc * 2 + 2, int_to_float(max_col + 1))
+    return out
+
+fn xls_u32(a: Array[i64], at: Int) -> Int:
+    return array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+
+fn xls_i32(a: Array[i64], at: Int) -> Int:
+    let value = xls_u32(a, at)
+    if value >= 2147483648:
+        return value - 4294967296
+    return value
+
+# xlrd's RK number (the caller has seen that it is finite).
+fn xls_rk_value(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
+    let flags = array_get(a, at)
+    var value = 0.0
+    if flags % 4 >= 2:
+        set value = int_to_float(xls_i32(a, at) // 4)
+    else:
+        set value = xls_double(powers, xls_u32(a, at) - flags % 4, 0)
+    if flags % 2 == 1:
+        return value / 100.0
+    return value
+
+# The cells of the sheet by the fast scan, or None when it gave up.
+fn xls_fast_grid(book: XlsBook, start: Int, sheet_version: Int) -> Result[Option[XlGrid], StdError]:
+    if sheet_version < 50:
+        return Ok(None)
+    let a = array_to_i64(array_u8_from_bytes(book.stream))
+    let powers = xls_powers()
+    let standard = len(book.keys) > 0 and sheet_version >= 50
+    let class_list = xls_classes(book.formats, book.keys, standard, true)
+    var class_array = array_i64_zeros([len(class_list) + 1])
+    var at = 0
+    while at < len(class_list):
+        set class_array = array_set(class_array, at, class_list[at])
+        set at = at + 1
+    var empty = array_i64_zeros([len(book.shared) + 1])
+    set at = 0
+    while at < len(book.shared):
+        if book.shared[at] == "":
+            set empty = array_set(empty, at, 1)
+        set at = at + 1
+    let max_rows = xls_max_rows(sheet_version)
+    let measured = xls_scan(a, powers, start, false, 0, 0, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
+    if float_to_int(array_get(measured, 2)) != 0:
+        return Ok(None)
+    let rows = float_to_int(array_get(measured, 3))
+    let cols = float_to_int(array_get(measured, 4))
+    if rows * cols > xls_max_cells():
+        return Err(StdError("E_FRAME_FORMAT", "xls: the sheet's used range holds more than " + int_to_text(xls_max_cells()) + " cells (the run's allocation limit)", "", 0, 0))
+    let filled = xls_scan(a, powers, start, true, rows, cols, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
+    let base = (rows * cols + 1) * 2
+    if float_to_int(array_get(filled, base)) != 0 or float_to_int(array_get(filled, base + 1)) != rows or float_to_int(array_get(filled, base + 2)) != cols:
+        return Ok(None)
+    let cell_count = rows * cols + 1
+    return Ok(Some(XlGrid(rows, cols, array_to_u8(array_slice(filled, cell_count, cell_count + rows * cols)), array_slice(filled, 0, rows * cols), book.shared, book.date1904)))
+
 # The cells of the sheet at `position` (in workbook order).
 pub fn xls_grid(book: XlsBook, position: Int) -> Result[XlGrid, StdError]:
     if position < 0 or position >= len(book.positions):
@@ -1428,23 +1737,15 @@ pub fn xls_grid(book: XlsBook, position: Int) -> Result[XlGrid, StdError]:
     if book.version >= 50 and book.version != 45:
         if bof.kind != 16:
             return Err(xls_failure("sheet " + int_to_text(position) + " is not a worksheet"))
+    let fast = xls_fast_grid(book, bof.next, sheet_version)?
+    match fast:
+        Some(grid):
+            return Ok(grid)
+        None:
+            let slow = true
     let sized = xls_pass(book, bof.next, sheet_version, false, 0, 0)?
     if sized.rows * sized.cols > xls_max_cells():
         return Err(StdError("E_FRAME_FORMAT", "xls: the sheet's used range holds more than " + int_to_text(xls_max_cells()) + " cells (the run's allocation limit)", "", 0, 0))
     let filled = xls_pass(book, bof.next, sheet_version, true, sized.rows, sized.cols)?
     return Ok(XlGrid(filled.rows, filled.cols, filled.kinds, filled.values, filled.strings, filled.date1904))
 
-pub fn xls_walk(book: XlsBook) -> Int:
-    let stream = book.stream
-    var pos = book.positions[0]
-    var count = 0
-    while pos + 4 <= len(stream):
-        let size = xu16(stream, pos + 2)
-        set pos = pos + 4 + size
-        set count = count + 1
-    return count
-
-pub fn xls_presize(book: XlsBook) -> Int:
-    let bof = unwrap(xls_bof(book.stream, book.positions[0]))
-    let sized = unwrap(xls_pass(book, bof.next, book.version, false, 0, 0))
-    return sized.rows * sized.cols
