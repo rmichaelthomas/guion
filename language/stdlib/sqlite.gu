@@ -16,6 +16,19 @@ pub fn sqlite_execute(transaction: Transaction, sql: Text, values: List[SqlValue
 pub fn sqlite_query(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[List[SqlRow], StdError]:
     return native_sqlite_query(transaction, sql, values)
 
+# `sqlite_query_columns(transaction, sql, values)` runs a query and gives its columns as typed arrays: an integer
+# column is `i64`, integers with reals `f64`, text `text` (a dictionary and codes), NULL not valid. A column that mixes
+# text with numbers, holds a BLOB or holds only NULL is `E_SQLITE_COLUMNS` (read the rows with `sqlite_query`); it
+# is bounded by the same row and byte limits, and is not bounded by the collection limit of a list of rows.
+pub fn sqlite_query_columns(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[List[SqlColumn], StdError]:
+    return native_sqlite_query_columns(transaction, sql, values)
+
+# `sqlite_insert_columns(transaction, prefix, columns, per_statement)` inserts the rows the columns hold with
+# statements `prefix (?, ?), (?, ?), ...` of at most `per_statement` rows, every value bound, and gives the number of
+# rows. `prefix` is the start of an INSERT up to and including `VALUES `. A column is `i64`, `f64`, `bool` or `text`.
+pub fn sqlite_insert_columns(transaction: Transaction, prefix: Text, columns: List[SqlColumn], per_statement: Int) -> Result[Int, StdError]:
+    return native_sqlite_insert_columns(transaction, prefix, columns, per_statement)
+
 pub fn sqlite_commit(transaction: Transaction) -> Result[Unit, StdError]:
     return native_sqlite_commit(transaction)
 

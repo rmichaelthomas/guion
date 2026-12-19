@@ -5880,6 +5880,27 @@
       ],
       "result": "Result[Unit, FileError]",
       "operation": "FileWriteBytes"
+    },
+    {
+      "name": "native_sqlite_query_columns",
+      "parameters": [
+        "Transaction",
+        "Text",
+        "List[Record[SqlValue]]"
+      ],
+      "result": "Result[List[Record[SqlColumn]], Record[StdError]]",
+      "operation": "SqliteQueryColumns"
+    },
+    {
+      "name": "native_sqlite_insert_columns",
+      "parameters": [
+        "Transaction",
+        "Text",
+        "List[Record[SqlColumn]]",
+        "Int"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "SqliteInsertColumns"
     }
   ]
 }

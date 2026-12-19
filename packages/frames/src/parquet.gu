@@ -1037,21 +1037,41 @@ pub record ParquetWriteOptions:
     index: Text
     keys: ParquetKeys
     pandas_metadata: Bool
+    level: Int
+    row_group_rows: Int
 
 pub fn parquet_write_options() -> ParquetWriteOptions:
-    return ParquetWriteOptions("snappy", "auto", parquet_keys_none(), true)
+    return ParquetWriteOptions("snappy", "auto", parquet_keys_none(), true, -1, 0)
 
 pub fn parquet_write_with_codec(options: ParquetWriteOptions, codec: Text) -> ParquetWriteOptions:
-    return ParquetWriteOptions(codec, options.index, options.keys, options.pandas_metadata)
+    return ParquetWriteOptions(codec, options.index, options.keys, options.pandas_metadata, options.level, options.row_group_rows)
 
 pub fn parquet_write_with_index(options: ParquetWriteOptions, index: Text) -> ParquetWriteOptions:
-    return ParquetWriteOptions(options.codec, index, options.keys, options.pandas_metadata)
+    return ParquetWriteOptions(options.codec, index, options.keys, options.pandas_metadata, options.level, options.row_group_rows)
 
 pub fn parquet_write_with_keys(options: ParquetWriteOptions, keys: ParquetKeys) -> ParquetWriteOptions:
-    return ParquetWriteOptions(options.codec, options.index, keys, options.pandas_metadata)
+    return ParquetWriteOptions(options.codec, options.index, keys, options.pandas_metadata, options.level, options.row_group_rows)
 
 pub fn parquet_write_with_pandas_metadata(options: ParquetWriteOptions, value: Bool) -> ParquetWriteOptions:
-    return ParquetWriteOptions(options.codec, options.index, options.keys, value)
+    return ParquetWriteOptions(options.codec, options.index, options.keys, value, options.level, options.row_group_rows)
+
+# The compression level for gzip (0 to 9), zstd (1 to 19) or brotli (0 to 11); a level the codec does not take is
+# `E_PARQUET_ARGUMENT` when the file is written. Left out, the codec's usual level is used.
+pub fn parquet_write_with_compression_level(options: ParquetWriteOptions, level: Int) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, options.keys, options.pandas_metadata, level, options.row_group_rows)
+
+# The most rows in a row group (1 or more); 0 keeps the usual size.
+pub fn parquet_write_with_row_group_size(options: ParquetWriteOptions, rows: Int) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, options.keys, options.pandas_metadata, options.level, rows)
+
+# The codec text the writer takes: the codec name, then `;level=N` and `;row_group_rows=N` when set.
+fn parquet_codec_text(options: ParquetWriteOptions) -> Text:
+    var out = options.codec
+    if options.level >= 0:
+        set out = out + ";level=" + int_to_text(options.level)
+    if options.row_group_rows != 0:
+        set out = out + ";row_group_rows=" + int_to_text(options.row_group_rows)
+    return out
 
 fn pq_write_part(column: Column) -> ParquetColumn:
     if column_kind(column) == "category":
@@ -1087,7 +1107,7 @@ pub fn frame_write_parquet_options(frame: Frame, path: Text, options: ParquetWri
             return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + column_name(column) + "`"))
         set seen = map_set(seen, column_name(column), 1)
         set parts = list_push(parts, pq_write_part(column))
-    let rows = parquet_write_columns_with(path, parts, options.codec, options.keys)
+    let rows = parquet_write_columns_with(path, parts, parquet_codec_text(options), options.keys)
     if not is_ok(rows):
         return Err(parquet_failure(error(rows), path))
     if options.pandas_metadata and pq_plaintext(options.keys):

@@ -129,6 +129,9 @@ impl Instance {
             FramesFunction::ParquetRowGroups | FramesFunction::ParquetReadColumnsGroups => {
                 self.parquet_groups(function, &operands, budget, span)?
             }
+            FramesFunction::SqliteQueryColumns | FramesFunction::SqliteInsertColumns => {
+                Some(self.sqlite_columns(function, &operands, budget, span)?)
+            }
             FramesFunction::FileWriteBytes => {
                 let (Value::Bytes(data), writer) = (&operands[1], &operands[0]) else {
                     return Err(RuntimeError::new(
@@ -165,6 +168,130 @@ impl Instance {
             stack.push(value);
         }
         Ok(())
+    }
+
+    /// `sqlite_query_columns` and `sqlite_insert_columns`: a query as typed arrays, and rows
+    /// inserted from typed arrays, through the same transactions and limits as `sqlite_query`
+    /// and `sqlite_execute`.
+    fn sqlite_columns(
+        &mut self,
+        function: FramesFunction,
+        operands: &[Value],
+        budget: &Arc<Budget>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let (owner, id) = runtime_service_resource(&operands[0], "Transaction", span)?;
+        let transaction = stdlib_services::TransactionHandle::from_parts(owner, id);
+        let Value::Text(text) = &operands[1] else {
+            return Err(RuntimeError::new(
+                "R_TYPE_INVALID",
+                "the SQL must be Text",
+                span,
+            ));
+        };
+        if function == FramesFunction::SqliteQueryColumns {
+            let values = runtime_sql_values(&operands[2], span)?;
+            let result = self
+                .databases
+                .query_columns(transaction, text, &values, self.policy.max_collection_items)
+                .and_then(|columns| {
+                    let values = columns
+                        .into_iter()
+                        .map(sql_column_value)
+                        .collect::<Vec<_>>();
+                    let bytes = values
+                        .iter()
+                        .map(cloned_value_allocation)
+                        .fold(0usize, usize::saturating_add);
+                    charge_allocation(budget.as_ref(), bytes, span).map_err(|error| {
+                        stdlib_services::ServiceError::new(error.code.as_str(), error.message)
+                    })?;
+                    Ok(Value::from_list_items(values))
+                });
+            return Ok(service_result_value(result));
+        }
+        let (Value::Int(per_statement), Value::List(entries)) = (&operands[3], &operands[2]) else {
+            return Err(RuntimeError::new(
+                "R_TYPE_INVALID",
+                "sqlite_insert_columns requires a List[SqlColumn] and an Int",
+                span,
+            ));
+        };
+        let invalid = || {
+            RuntimeError::new(
+                "R_TYPE_INVALID",
+                "sqlite_insert_columns requires a List[SqlColumn]",
+                span,
+            )
+        };
+        let mut args = Vec::with_capacity(entries.len());
+        for entry in entries.iter() {
+            args.push(parquet_column_args(entry, 0).ok_or_else(invalid)?);
+        }
+        let mut columns = Vec::with_capacity(args.len());
+        let mut rows = 0usize;
+        for (position, column) in args.iter().enumerate() {
+            let (
+                guion_model::ArrayData::I64(ints),
+                guion_model::ArrayData::F64(floats),
+                guion_model::ArrayData::Bool(flags),
+                guion_model::ArrayData::I64(codes),
+                guion_model::ArrayData::Bool(valid),
+            ) = (
+                &column.ints.data,
+                &column.floats.data,
+                &column.flags.data,
+                &column.codes.data,
+                &column.valid.data,
+            )
+            else {
+                return Err(invalid());
+            };
+            if position == 0 {
+                rows = valid.len();
+            }
+            let kind = column.kind.as_ref();
+            let length_ok = valid.len() == rows
+                && match kind {
+                    "i64" => ints.len() == rows,
+                    "f64" => floats.len() == rows,
+                    "bool" => flags.len() == rows,
+                    "text" => {
+                        codes.len() == rows
+                            && codes.iter().zip(valid.iter()).all(|(code, present)| {
+                                !*present
+                                    || (*code >= 0 && (*code as usize) < column.dictionary.len())
+                            })
+                    }
+                    _ => false,
+                };
+            if !length_ok {
+                return Ok(service_result_value(Err(
+                    stdlib_services::ServiceError::new(
+                        "E_SQLITE_COLUMNS",
+                        format!(
+                            "column `{}` is not an `i64`, `f64`, `bool` or `text` column of {rows} rows",
+                            column.name
+                        ),
+                    ),
+                )));
+            }
+            columns.push(stdlib_services::SqlInsertColumn {
+                kind,
+                ints,
+                floats,
+                flags,
+                codes,
+                dictionary: column.dictionary.iter().map(|text| text.as_ref()).collect(),
+                valid,
+            });
+        }
+        let per_statement = per_statement.to_usize().unwrap_or(1).max(1);
+        let result = self
+            .databases
+            .insert_columns(transaction, text, &columns, rows, per_statement)
+            .map(|inserted| Value::Int(BigInt::from_i64(inserted)));
+        Ok(service_result_value(result))
     }
 
     fn csv_from_path(
@@ -557,6 +684,35 @@ fn parquet_group_value(group: parquet::read::GroupStats) -> Value {
             int(group.rows),
             int(group.bytes),
             Value::from_list_items(columns),
+        ]),
+    )
+}
+
+/// One `SqlColumn` record: the eight fields of a `CsvColumn`, from a query's column.
+fn sql_column_value(column: stdlib_services::SqlColumnData) -> Value {
+    use guion_model::{ArrayData, ArrayValue};
+    static NAME: std::sync::OnceLock<guion_model::RecordName> = std::sync::OnceLock::new();
+    let name = NAME
+        .get_or_init(|| guion_model::RecordName::immortal("SqlColumn"))
+        .clone();
+    let array = |data: ArrayData| Value::Array(Shared::new(ArrayValue::vector(data)));
+    Value::Record(
+        name,
+        Shared::new(vec![
+            Value::Text(column.name.into()),
+            Value::Text(column.kind.into()),
+            array(ArrayData::I64(column.ints)),
+            array(ArrayData::F64(column.floats)),
+            array(ArrayData::Bool(Vec::new())),
+            array(ArrayData::I64(column.codes)),
+            Value::from_list_items(
+                column
+                    .dictionary
+                    .into_iter()
+                    .map(|text| Value::Text(text.into()))
+                    .collect(),
+            ),
+            array(ArrayData::Bool(column.valid)),
         ]),
     )
 }

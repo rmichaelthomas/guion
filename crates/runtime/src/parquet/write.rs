@@ -44,13 +44,116 @@ pub fn codec_code(name: &str) -> Result<i32, Failure> {
     })
 }
 
+/// What the `codec` text of a write asks for: the codec, `;level=N` (gzip 0 to 9, zstd 1 to 19,
+/// brotli 0 to 11) and `;row_group_rows=N` (rows in a row group, 1 to 1,073,741,824), as in
+/// `"zstd;level=9;row_group_rows=100000"`. A codec alone is what it always was.
+pub struct Settings {
+    /// The codec code with the level packed above its low byte (see `packed_level`).
+    pub codec: i32,
+    pub row_group_rows: usize,
+}
+
+const LEVEL_SHIFT: u32 = 8;
+/// A level is stored plus this, so the packed value is never zero for an explicit level.
+const LEVEL_BIAS: i32 = 64;
+
+fn codec_base(codec: i32) -> i32 {
+    codec & 0xff
+}
+
+fn packed_level(codec: i32) -> Option<i32> {
+    let high = codec >> LEVEL_SHIFT;
+    (high != 0).then_some(high - LEVEL_BIAS)
+}
+
+pub fn settings(text: &str) -> Result<Settings, Failure> {
+    let mut parts = text.split(';');
+    let name = parts.next().unwrap_or("");
+    let base = codec_code(name)?;
+    let mut level: Option<i32> = None;
+    let mut row_group_rows = ROW_GROUP_ROWS;
+    for part in parts {
+        let Some((key, value)) = part.split_once('=') else {
+            return Err(Failure::Code(
+                "E_PARQUET_ARGUMENT",
+                format!("codec option `{part}` is not `name=value`"),
+            ));
+        };
+        let number: i64 = value.trim().parse().map_err(|_| {
+            Failure::Code(
+                "E_PARQUET_ARGUMENT",
+                format!("codec option `{key}` is not a whole number"),
+            )
+        })?;
+        match key.trim() {
+            "level" => {
+                let (low, high) = match base {
+                    md::GZIP => (0, 9),
+                    md::ZSTD => (
+                        guion_vm_core::zstd::MIN_LEVEL as i64,
+                        guion_vm_core::zstd::MAX_LEVEL as i64,
+                    ),
+                    md::BROTLI => (0, 11),
+                    _ => {
+                        return Err(Failure::Code(
+                            "E_PARQUET_ARGUMENT",
+                            format!("the codec `{name}` has no compression level"),
+                        ))
+                    }
+                };
+                if number < low || number > high {
+                    return Err(Failure::Code(
+                        "E_PARQUET_ARGUMENT",
+                        format!("the level of `{name}` is {low} to {high}, not {number}"),
+                    ));
+                }
+                level = Some(number as i32);
+            }
+            "row_group_rows" => {
+                if !(1..=1_073_741_824).contains(&number) {
+                    return Err(Failure::Code(
+                        "E_PARQUET_ARGUMENT",
+                        format!("row_group_rows is 1 to 1073741824, not {number}"),
+                    ));
+                }
+                row_group_rows = number as usize;
+            }
+            other => {
+                return Err(Failure::Code(
+                    "E_PARQUET_ARGUMENT",
+                    format!("unknown codec option `{other}`: use `level` or `row_group_rows`"),
+                ))
+            }
+        }
+    }
+    let codec = match level {
+        Some(level) => base | ((level + LEVEL_BIAS) << LEVEL_SHIFT),
+        None => base,
+    };
+    Ok(Settings {
+        codec,
+        row_group_rows,
+    })
+}
+
 fn compress(codec: i32, data: &[u8]) -> Vec<u8> {
-    match codec {
+    let level = packed_level(codec);
+    match codec_base(codec) {
         md::SNAPPY => snappy::compress(data),
-        md::GZIP => gzip_compress(data),
-        md::ZSTD => zstd_compress(data),
+        md::GZIP => match level {
+            Some(level) => guion_vm_core::deflate::gzip_compress(data, level as u32),
+            None => gzip_compress(data),
+        },
+        md::ZSTD => match level {
+            Some(level) => guion_vm_core::zstd::compress(data, level),
+            None => zstd_compress(data),
+        },
         md::LZ4_RAW => lz4::compress(data),
-        md::BROTLI => guion_vm_core::brotli::compress(data, BROTLI_QUALITY, BROTLI_WINDOW_LOG),
+        md::BROTLI => guion_vm_core::brotli::compress(
+            data,
+            level.map_or(BROTLI_QUALITY, |level| level as u32),
+            BROTLI_WINDOW_LOG,
+        ),
         _ => data.to_vec(),
     }
 }
@@ -1057,7 +1160,7 @@ fn write_chunk<W: Write>(
         physical,
         encodings: chunk.encodings,
         path: spec.path.clone(),
-        codec,
+        codec: codec_base(codec),
         num_values: entries as i64,
         total_uncompressed_size: uncompressed,
         total_compressed_size: compressed,
@@ -1132,7 +1235,10 @@ pub fn write_columns(
     encryption: Option<&Encryption>,
     entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
 ) -> Result<usize, Failure> {
-    let codec = codec_code(codec_name)?;
+    let Settings {
+        codec,
+        row_group_rows,
+    } = settings(codec_name)?;
     let rows = validate(columns)?;
     // The schema, the leaves and how each column's values reach them.
     let mut schema = vec![SchemaElement {
@@ -1317,7 +1423,7 @@ pub fn write_columns(
     let mut row_groups = Vec::new();
     let mut lo = 0usize;
     while lo < rows {
-        let hi = (lo + ROW_GROUP_ROWS).min(rows);
+        let hi = (lo + row_group_rows).min(rows);
         let ordinal = row_groups.len() as i16;
         let mut group = md::RowGroup {
             num_rows: (hi - lo) as i64,

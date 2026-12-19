@@ -886,7 +886,9 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
                     | guion_model::FramesFunction::CsvNextColumns
                     | guion_model::FramesFunction::ParquetRowGroups
                     | guion_model::FramesFunction::ParquetReadColumnsGroups
-                    | guion_model::FramesFunction::FileWriteBytes,
+                    | guion_model::FramesFunction::FileWriteBytes
+                    | guion_model::FramesFunction::SqliteQueryColumns
+                    | guion_model::FramesFunction::SqliteInsertColumns,
             )
             | Op::CsvOpen
             | Op::CsvNext

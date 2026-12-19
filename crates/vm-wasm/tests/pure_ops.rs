@@ -1659,6 +1659,10 @@ fn frames_round_two_file_operations_are_unsupported_in_the_browser() {
         ),
         ("row-groups", "let value = parquet_row_groups(\"a\")"),
         (
+            "sqlite-columns",
+            "let value = sqlite_query_columns(unwrap(sqlite_begin_read(unwrap(sqlite_open(\"a.db\")))), \"SELECT 1\", [])",
+        ),
+        (
             "read-groups",
             "let value = parquet_read_columns_groups(\"a\", [], [0])",
         ),
@@ -1666,7 +1670,7 @@ fn frames_round_two_file_operations_are_unsupported_in_the_browser() {
         let artifact = gub_project(
             &format!("frames-file-{name}"),
             &format!(
-                "import \"std:csv\"\nimport \"std:parquet\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
+                "import \"std:csv\"\nimport \"std:parquet\"\nimport \"std:sqlite\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
             ),
         );
         assert_eq!(

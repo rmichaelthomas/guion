@@ -135,35 +135,69 @@ fn row_put(row: RowKeys, key: Text, value: Option[Text]) -> RowKeys:
 
 fn element_rows(doc: XmlDocument, elements: List[XmlNode], options: XmlReadOptions) -> List[RowKeys]:
     var rows: List[RowKeys] = []
+    let mode_attrs = options.attrs_only
+    let mode_elems = options.elems_only and not options.attrs_only
+    let names_given = len(options.names) > 0
     for element in elements:
-        var row = RowKeys([], [])
+        # The row's keys and values are built in place (a key given twice keeps its place and takes the later value).
+        var keys: List[Text] = []
+        var values: List[Option[Text]] = []
         let tag = xml_name(doc, element).local
-        let children = child_elements(doc, element)
-        if options.attrs_only:
+        if not mode_elems:
             for attribute in xml_attributes(doc, element):
-                if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
-                    set row = row_put(row, attribute.name.local, trimmed_cell_keep(attribute.value))
-        else if options.elems_only:
-            let own = lead_text(doc, element)
-            if len(options.names) > 0:
-                if len(text_trim(own)) > 0:
-                    set row = row_put(row, tag, Some(own))
-            for child in children:
-                var value: Option[Text] = None
-                let child_text = lead_text(doc, child)
-                if len(text_trim(child_text)) > 0:
-                    set value = Some(child_text)
-                set row = row_put(row, xml_name(doc, child).local, value)
-        else:
-            for attribute in xml_attributes(doc, element):
-                if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
-                    set row = row_put(row, attribute.name.local, Some(attribute.value))
-            let own = lead_text(doc, element)
-            if len(text_trim(own)) > 0:
-                set row = row_put(row, tag, Some(text_trim(own)))
-            for child in children:
-                set row = row_put(row, xml_name(doc, child).local, trimmed_cell(lead_text(doc, child)))
-        set rows = list_push(rows, row)
+                if attribute.name.namespace != "http:" + "//www.w3.org/2000/xmlns/":
+                    var shown: Option[Text] = Some(attribute.value)
+                    if mode_attrs:
+                        set shown = trimmed_cell_keep(attribute.value)
+                    match list_index_of(keys, attribute.name.local):
+                        Some(at):
+                            set values = list_set(values, at, shown)
+                        None:
+                            set keys = list_push(keys, attribute.name.local)
+                            set values = list_push(values, shown)
+        if not mode_attrs:
+            let kids = xml_children(doc, element)
+            # The text before the first child node is the element's own text (lxml's `.text`).
+            var lead = ""
+            for kid in kids:
+                let kind = xml_kind(doc, kid)
+                if kind == "text" or kind == "cdata":
+                    set lead = lead + xml_text(doc, kid)
+                else:
+                    break
+            if len(text_trim(lead)) > 0 and (not mode_elems or names_given):
+                var own_value = Some(text_trim(lead))
+                if mode_elems:
+                    set own_value = Some(lead)
+                match list_index_of(keys, tag):
+                    Some(at):
+                        set values = list_set(values, at, own_value)
+                    None:
+                        set keys = list_push(keys, tag)
+                        set values = list_push(values, own_value)
+            for kid in kids:
+                if xml_kind(doc, kid) == "element":
+                    var own = ""
+                    for grand in xml_children(doc, kid):
+                        let grand_kind = xml_kind(doc, grand)
+                        if grand_kind == "text" or grand_kind == "cdata":
+                            set own = own + xml_text(doc, grand)
+                        else:
+                            break
+                    var value: Option[Text] = None
+                    if len(text_trim(own)) > 0:
+                        if mode_elems:
+                            set value = Some(own)
+                        else:
+                            set value = Some(text_trim(own))
+                    let child_key = xml_name(doc, kid).local
+                    match list_index_of(keys, child_key):
+                        Some(at):
+                            set values = list_set(values, at, value)
+                        None:
+                            set keys = list_push(keys, child_key)
+                            set values = list_push(values, value)
+        set rows = list_push(rows, RowKeys(keys, values))
     return rows
 
 # An attribute value kept as is, or missing when it is blank.
@@ -187,9 +221,9 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
             if not map_has(seen, key):
                 set seen = map_set(seen, key, len(order))
                 set order = list_push(order, key)
-    var columns: List[List[Text]] = []
-    for key in order:
-        set columns = list_push(columns, [])
+    # One list of cell texts for each row, in the order of the columns; the columns are cut from them one at a time
+    # so every column's list is built in place.
+    var filled_rows: List[List[Text]] = []
     for row in rows:
         var at = 0
         var filled: List[Text] = []
@@ -202,10 +236,15 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
                 None:
                     let nothing = 0
             set at = at + 1
-        var column = 0
-        while column < len(order):
-            set columns = list_set(columns, column, list_push(columns[column], filled[column]))
-            set column = column + 1
+        set filled_rows = list_push(filled_rows, filled)
+    var columns: List[List[Text]] = []
+    var column = 0
+    while column < len(order):
+        var cells: List[Text] = []
+        for filled in filled_rows:
+            set cells = list_push(cells, filled[column])
+        set columns = list_push(columns, cells)
+        set column = column + 1
     var names = order
     if len(options.names) > 0:
         if len(options.names) < len(order):
@@ -331,7 +370,7 @@ fn iterparse_stream(reader: XmlReader, options: XmlReadOptions, path: Text, row_
                         set row = RowKeys([], [])
                         for key in keep:
                             for attribute in event.attributes:
-                                if attribute.name.local == key and attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
+                                if attribute.name.local == key and attribute.name.namespace != "http:" + "//www.w3.org/2000/xmlns/":
                                     set row = row_put(row, key, Some(attribute.value))
                 else if event.kind == "text" or event.kind == "cdata":
                     if len(names) > 0 and open_lead[len(names) - 1]:

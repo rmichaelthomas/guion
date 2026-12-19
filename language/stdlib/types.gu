@@ -12,6 +12,19 @@ pub record SqlRow:
     columns: List[Text]
     values: List[SqlValue]
 
+# One column of a query as typed arrays (`sqlite_query_columns`) or of rows to insert (`sqlite_insert_columns`).
+# `kind` is `i64`, `f64`, `bool` or `text`; only the arrays of that kind have the column's length (a text column has
+# `codes` into `dictionary`), and `valid` is false where the value is NULL.
+pub record SqlColumn:
+    name: Text
+    kind: Text
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
 pub record CalendarEvent:
     uid: Text
     summary: Text

@@ -49,7 +49,8 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
             FramesFunction::CsvReadColumnsWith
             | FramesFunction::CsvOpenColumns
             | FramesFunction::ParquetRowGroups
-            | FramesFunction::ParquetReadColumnsGroups,
+            | FramesFunction::ParquetReadColumnsGroups
+            | FramesFunction::SqliteQueryColumns,
         ) => &["filesystem.read"],
         Op::Fs(function) => match (function.writes(), function.also_reads()) {
             (true, true) => &["filesystem.read", "filesystem.write"],
@@ -64,7 +65,9 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::FileCloseWriter
         | Op::ParquetWriteColumns
         | Op::Parquet(ParquetFunction::WriteColumns)
-        | Op::Frames(FramesFunction::FileWriteBytes) => &["filesystem.write"],
+        | Op::Frames(FramesFunction::FileWriteBytes | FramesFunction::SqliteInsertColumns) => {
+            &["filesystem.write"]
+        }
         Op::Net(_) | Op::Tls(_) => &["network.socket"],
         Op::Process(ProcessFunction::Run | ProcessFunction::Start) => &["process.spawn"],
         Op::Process(ProcessFunction::SignalPoll | ProcessFunction::StopRequested) => {

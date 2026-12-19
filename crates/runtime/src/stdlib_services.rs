@@ -551,6 +551,168 @@ impl DatabaseRegistry {
         result
     }
 
+    /// Runs a query and returns each column as typed arrays instead of one record for every row
+    /// (artifact format 115). A column holds integers (`i64`), integers and reals (`f64`) or
+    /// text; NULL is a value that is not valid. A column that mixes text with numbers, holds a
+    /// BLOB, holds only NULL, or has more distinct texts than `max_dictionary` is
+    /// `E_SQLITE_COLUMNS`: the caller reads the rows with `query` instead.
+    pub fn query_columns(
+        &mut self,
+        transaction: TransactionHandle,
+        sql: &str,
+        values: &[SqlValue],
+        max_dictionary: usize,
+    ) -> Result<Vec<SqlColumnData>, ServiceError> {
+        let (database_id, cancellation) = self.transaction_snapshot(transaction)?;
+        validate_sql(sql)?;
+        let read_only = self.transaction_is_read_only(transaction);
+        let deadline = Instant::now() + self.busy_deadline;
+        let max_rows = self.max_rows;
+        let max_bytes = self.max_result_bytes;
+        let resource = self
+            .databases
+            .get_mut(&database_id)
+            .ok_or_else(|| ServiceError::new("E_SQLITE_STALE", "database handle is stale"))?;
+        if read_only {
+            ensure_read_only_statement(&resource.connection, sql)?;
+        }
+        install_progress_handler(&resource.connection, cancellation.clone(), deadline);
+        let params = values.iter().map(sqlite_owned_value).collect::<Vec<_>>();
+        let result = (|| {
+            let mut statement = resource
+                .connection
+                .prepare(sql)
+                .map_err(|error| sqlite_error("E_SQLITE_QUERY", error))?;
+            let names = statement
+                .column_names()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>();
+            let mut rows = statement
+                .query(params_from_iter(params.iter()))
+                .map_err(|error| sqlite_error("E_SQLITE_QUERY", error))?;
+            let mut builders = names
+                .iter()
+                .map(|_| ColumnBuilder::default())
+                .collect::<Vec<_>>();
+            let mut count = 0usize;
+            let mut used_bytes = names.iter().map(String::len).sum::<usize>();
+            while let Some(row) = rows
+                .next()
+                .map_err(|error| sqlite_error("E_SQLITE_QUERY", error))?
+            {
+                if cancellation.load(Ordering::Acquire) {
+                    return Err(ServiceError::new(
+                        "E_SQLITE_CANCELLED",
+                        "SQLite query was cancelled",
+                    ));
+                }
+                if count >= max_rows {
+                    return Err(ServiceError::new(
+                        "E_SQLITE_RESULT_LIMIT",
+                        "SQLite query exceeded the configured row limit",
+                    ));
+                }
+                for (index, builder) in builders.iter_mut().enumerate() {
+                    let value = row
+                        .get_ref(index)
+                        .map_err(|error| sqlite_error("E_SQLITE_QUERY", error))?;
+                    used_bytes = used_bytes.saturating_add(builder.push(value, max_dictionary)?);
+                }
+                if used_bytes > max_bytes {
+                    return Err(ServiceError::new(
+                        "E_SQLITE_RESULT_LIMIT",
+                        "SQLite query exceeded the configured result-byte limit",
+                    ));
+                }
+                count += 1;
+            }
+            let mut columns = Vec::with_capacity(builders.len());
+            for (name, builder) in names.into_iter().zip(builders) {
+                columns.push(builder.finish(name)?);
+            }
+            Ok(columns)
+        })();
+        clear_progress_handler(&resource.connection);
+        result
+    }
+
+    /// Inserts `rows` rows built from typed columns with multi-row statements: `prefix` (for
+    /// example `INSERT INTO "t" ("a", "b") VALUES `) followed by `(?, ?)` groups, at most
+    /// `per_statement` rows to a statement, every value bound. Returns the rows inserted.
+    pub fn insert_columns(
+        &mut self,
+        transaction: TransactionHandle,
+        prefix: &str,
+        columns: &[SqlInsertColumn<'_>],
+        rows: usize,
+        per_statement: usize,
+    ) -> Result<i64, ServiceError> {
+        let (database_id, cancellation) = self.transaction_snapshot(transaction)?;
+        validate_sql(prefix)?;
+        if self.transaction_is_read_only(transaction) {
+            return Err(ServiceError::new(
+                "E_SQLITE_READ_ONLY",
+                "a read transaction cannot insert",
+            ));
+        }
+        let width = columns.len();
+        if width == 0 || per_statement == 0 {
+            return Err(ServiceError::new(
+                "E_SQLITE_EXECUTE",
+                "an insert needs at least one column and one row to a statement",
+            ));
+        }
+        let resource = self
+            .databases
+            .get_mut(&database_id)
+            .ok_or_else(|| ServiceError::new("E_SQLITE_STALE", "database handle is stale"))?;
+        let mut inserted = 0i64;
+        let mut start = 0usize;
+        let group = format!("({})", vec!["?"; width].join(", "));
+        while start < rows {
+            if cancellation.load(Ordering::Acquire) {
+                return Err(ServiceError::new(
+                    "E_SQLITE_CANCELLED",
+                    "SQLite insert was cancelled",
+                ));
+            }
+            let stop = (start + per_statement).min(rows);
+            let sql = format!("{prefix}{}", vec![group.as_str(); stop - start].join(", "));
+            let deadline = Instant::now() + self.busy_deadline;
+            install_progress_handler(&resource.connection, cancellation.clone(), deadline);
+            let result = (|| {
+                let mut statement = resource
+                    .connection
+                    .prepare_cached(&sql)
+                    .map_err(|error| sqlite_error("E_SQLITE_EXECUTE", error))?;
+                let mut params: Vec<rusqlite::types::ToSqlOutput<'_>> =
+                    Vec::with_capacity((stop - start) * width);
+                for row in start..stop {
+                    for column in columns {
+                        params.push(rusqlite::types::ToSqlOutput::Borrowed(column.value(row)));
+                    }
+                }
+                statement
+                    .execute(params_from_iter(params.iter()))
+                    .map_err(|error| {
+                        sqlite_error(
+                            if cancellation.load(Ordering::Acquire) {
+                                "E_SQLITE_CANCELLED"
+                            } else {
+                                "E_SQLITE_EXECUTE"
+                            },
+                            error,
+                        )
+                    })
+            })();
+            clear_progress_handler(&resource.connection);
+            inserted += i64::try_from(result?).unwrap_or(i64::MAX);
+            start = stop;
+        }
+        Ok(inserted)
+    }
+
     pub fn commit(&mut self, transaction: TransactionHandle) -> Result<(), ServiceError> {
         self.finish_transaction(transaction, "COMMIT", "E_SQLITE_COMMIT")
     }
@@ -715,6 +877,187 @@ fn remember_closed_handle(handles: &mut HashSet<u64>, id: u64, next_id: u64) {
 impl Drop for DatabaseRegistry {
     fn drop(&mut self) {
         self.close_all();
+    }
+}
+
+/// One column of a query read as typed arrays (see `DatabaseRegistry::query_columns`). Only the
+/// storage for `kind` has the column's length; `valid` is true where the value is not NULL.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlColumnData {
+    pub name: String,
+    /// `"i64"`, `"f64"` or `"text"`.
+    pub kind: &'static str,
+    pub ints: Vec<i64>,
+    pub floats: Vec<f64>,
+    pub codes: Vec<i64>,
+    pub dictionary: Vec<String>,
+    pub valid: Vec<bool>,
+}
+
+/// A column to insert: the storage of its kind, borrowed, and which rows hold a value.
+pub struct SqlInsertColumn<'a> {
+    pub kind: &'a str,
+    pub ints: &'a [i64],
+    pub floats: &'a [f64],
+    pub flags: &'a [bool],
+    pub codes: &'a [i64],
+    pub dictionary: Vec<&'a str>,
+    pub valid: &'a [bool],
+}
+
+impl<'a> SqlInsertColumn<'a> {
+    fn value(&self, row: usize) -> ValueRef<'a> {
+        if !self.valid[row] {
+            return ValueRef::Null;
+        }
+        match self.kind {
+            "i64" => ValueRef::Integer(self.ints[row]),
+            "f64" => ValueRef::Real(self.floats[row]),
+            "bool" => ValueRef::Integer(i64::from(self.flags[row])),
+            _ => ValueRef::Text(self.dictionary[self.codes[row] as usize].as_bytes()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ColumnBuilder {
+    /// 0 nothing but NULL so far, 1 integers, 2 reals (and integers), 3 text, 4 anything else.
+    state: u8,
+    ints: Vec<i64>,
+    floats: Vec<f64>,
+    codes: Vec<i64>,
+    dictionary: Vec<String>,
+    lookup: HashMap<String, i64>,
+    valid: Vec<bool>,
+}
+
+impl ColumnBuilder {
+    /// Adds one value; returns the bytes it adds to the result.
+    fn push(&mut self, value: ValueRef<'_>, max_dictionary: usize) -> Result<usize, ServiceError> {
+        let rows = self.valid.len();
+        match value {
+            ValueRef::Null => {
+                self.valid.push(false);
+                match self.state {
+                    1 => self.ints.push(0),
+                    2 => self.floats.push(0.0),
+                    3 => self.codes.push(0),
+                    _ => {}
+                }
+                Ok(1)
+            }
+            ValueRef::Integer(number) => {
+                match self.state {
+                    0 => {
+                        self.state = 1;
+                        self.ints = vec![0; rows];
+                        self.ints.push(number);
+                    }
+                    1 => self.ints.push(number),
+                    2 => self.floats.push(number as f64),
+                    _ => self.make_other(),
+                }
+                self.valid.push(true);
+                Ok(8)
+            }
+            ValueRef::Real(number) => {
+                if !number.is_finite() {
+                    return Err(ServiceError::new(
+                        "E_SQLITE_VALUE",
+                        "SQLite returned a non-finite real number",
+                    ));
+                }
+                match self.state {
+                    0 => {
+                        self.state = 2;
+                        self.floats = vec![0.0; rows];
+                        self.floats.push(number);
+                    }
+                    1 => {
+                        self.state = 2;
+                        self.floats = self.ints.iter().map(|value| *value as f64).collect();
+                        self.ints = Vec::new();
+                        self.floats.push(number);
+                    }
+                    2 => self.floats.push(number),
+                    _ => self.make_other(),
+                }
+                self.valid.push(true);
+                Ok(8)
+            }
+            ValueRef::Text(bytes) => {
+                let text = std::str::from_utf8(bytes).map_err(|_| {
+                    ServiceError::new("E_SQLITE_UTF8", "SQLite returned invalid UTF-8 text")
+                })?;
+                if self.state == 0 {
+                    self.state = 3;
+                    self.codes = vec![0; rows];
+                }
+                let mut added = 8;
+                if self.state == 3 {
+                    let code = match self.lookup.get(text) {
+                        Some(code) => *code,
+                        None => {
+                            if self.dictionary.len() >= max_dictionary {
+                                self.make_other();
+                                self.valid.push(true);
+                                return Ok(added);
+                            }
+                            let code = self.dictionary.len() as i64;
+                            self.dictionary.push(text.to_owned());
+                            self.lookup.insert(text.to_owned(), code);
+                            added += text.len();
+                            code
+                        }
+                    };
+                    self.codes.push(code);
+                } else {
+                    self.make_other();
+                }
+                self.valid.push(true);
+                Ok(added)
+            }
+            ValueRef::Blob(bytes) => {
+                self.make_other();
+                self.valid.push(true);
+                Ok(bytes.len())
+            }
+        }
+    }
+
+    /// The column is something the typed arrays cannot hold: drop what was gathered.
+    fn make_other(&mut self) {
+        self.state = 4;
+        self.ints = Vec::new();
+        self.floats = Vec::new();
+        self.codes = Vec::new();
+        self.dictionary = Vec::new();
+        self.lookup = HashMap::new();
+    }
+
+    fn finish(self, name: String) -> Result<SqlColumnData, ServiceError> {
+        let kind = match self.state {
+            1 => "i64",
+            2 => "f64",
+            3 => "text",
+            _ => {
+                return Err(ServiceError::new(
+                    "E_SQLITE_COLUMNS",
+                    format!(
+                        "column `{name}` mixes text with numbers, holds a BLOB or holds only NULL, so it has no typed array"
+                    ),
+                ))
+            }
+        };
+        Ok(SqlColumnData {
+            name,
+            kind,
+            ints: self.ints,
+            floats: self.floats,
+            codes: self.codes,
+            dictionary: self.dictionary,
+            valid: self.valid,
+        })
     }
 }
 

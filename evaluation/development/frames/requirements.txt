@@ -5,3 +5,9 @@ duckdb==2.0.1
 zstandard==0.25.0
 scipy==1.18.1
 tzdata==2026.6
+openpyxl==3.1.5
+odfpy==1.4.1
+lxml==6.2.1
+html5lib==1.1
+beautifulsoup4==4.15.0
+xlsxwriter==3.3.7

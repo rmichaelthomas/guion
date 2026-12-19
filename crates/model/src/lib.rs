@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 18);
+        assert_eq!(seen, 20);
     }
 
     #[test]
@@ -7062,12 +7062,25 @@ pub enum FramesFunction {
     /// instant written by a `strftime` format of the directives that need no zone; `None` when the
     /// format uses another directive or an instant lies outside the years 0 to 9999.
     FormatInstants,
+    /// `(transaction: Transaction, sql: Text, values: List[Record[SqlValue]])` ->
+    /// `Result[List[Record[SqlColumn]], Record[StdError]]` (format 115): runs a query and returns
+    /// its columns as typed arrays (`i64`, `f64` or `text` with a dictionary and codes; NULL is
+    /// not valid), as `SqliteQuery` would give the rows. A column of any other mix of values is
+    /// `E_SQLITE_COLUMNS`, and the caller reads the rows instead. Native only.
+    SqliteQueryColumns,
+    /// `(transaction: Transaction, prefix: Text, columns: List[Record[SqlColumn]], per_statement:
+    /// Int)` -> `Result[Int, Record[StdError]]` (format 115): inserts the columns' rows with
+    /// multi-row statements `prefix (?, ...), (?, ...)` of at most `per_statement` rows each, every
+    /// value bound as a parameter, and gives the number of rows. Native only.
+    SqliteInsertColumns,
 }
 
 impl FramesFunction {
     pub const FIRST_FORMAT: u32 = 113;
     /// The first format of the text and `strftime` functions.
     pub const TEXT_FIRST_FORMAT: u32 = 114;
+    /// The first format of the SQLite column functions.
+    pub const SQL_FIRST_FORMAT: u32 = 115;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7077,11 +7090,14 @@ impl FramesFunction {
             | FramesFunction::TextEntryMask
             | FramesFunction::TextDictionary
             | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
+            FramesFunction::SqliteQueryColumns | FramesFunction::SqliteInsertColumns => {
+                Self::SQL_FIRST_FORMAT
+            }
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 18] = [
+    const ALL: [FramesFunction; 20] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7100,6 +7116,8 @@ impl FramesFunction {
         FramesFunction::TextEntryMask,
         FramesFunction::TextDictionary,
         FramesFunction::FormatInstants,
+        FramesFunction::SqliteQueryColumns,
+        FramesFunction::SqliteInsertColumns,
     ];
 
     pub fn code(self) -> u8 {
@@ -7133,6 +7151,8 @@ impl FramesFunction {
             FramesFunction::TextEntryMask => "TextEntryMask",
             FramesFunction::TextDictionary => "TextDictionary",
             FramesFunction::FormatInstants => "FormatInstants",
+            FramesFunction::SqliteQueryColumns => "SqliteQueryColumns",
+            FramesFunction::SqliteInsertColumns => "SqliteInsertColumns",
         }
     }
 
@@ -7208,6 +7228,17 @@ impl FramesFunction {
             FramesFunction::FileWriteBytes => {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
             }
+            FramesFunction::SqliteQueryColumns => vec![
+                Type::NativeResource("Transaction".into()),
+                Type::Text,
+                Type::List(Box::new(Type::Record("SqlValue".into()))),
+            ],
+            FramesFunction::SqliteInsertColumns => vec![
+                Type::NativeResource("Transaction".into()),
+                Type::Text,
+                Type::List(Box::new(Type::Record("SqlColumn".into()))),
+                Type::Int,
+            ],
         }
     }
 
@@ -7259,6 +7290,14 @@ impl FramesFunction {
                 file(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
             }
             FramesFunction::FileWriteBytes => file(Type::Unit),
+            FramesFunction::SqliteQueryColumns => Type::Result(
+                Box::new(Type::List(Box::new(Type::Record("SqlColumn".into())))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SqliteInsertColumns => Type::Result(
+                Box::new(Type::Int),
+                Box::new(Type::Record("StdError".into())),
+            ),
         }
     }
 }
@@ -7948,7 +7987,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 114;
+    pub const CURRENT_VERSION: u32 = 115;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8367,6 +8406,13 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::SQL_FIRST_FORMAT && artifact_uses_frames_sql(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's SQLite column functions require artifact format 115",
             ));
         }
         if self.format_version < FramesFunction::TEXT_FIRST_FORMAT
@@ -10161,7 +10207,13 @@ impl Artifact {
                                     Some(function) if function.min_format() > format_version => {
                                         return Err(ArtifactError::new(
                                             "E_ARTIFACT_VERSION",
-                                            "the frames package's text and strftime kernels require artifact format 114",
+                                            if function.min_format()
+                                                >= FramesFunction::SQL_FIRST_FORMAT
+                                            {
+                                                "the frames package's SQLite column functions require artifact format 115"
+                                            } else {
+                                                "the frames package's text and strftime kernels require artifact format 114"
+                                            },
                                         ));
                                     }
                                     Some(function) => Op::Frames(function),
@@ -11320,7 +11372,15 @@ const FRAMES_REQUIRES_113: &str = "time zone lookup, batch timestamp parsing, th
 fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
-            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::TEXT_FIRST_FORMAT)
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::TEXT_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_sql(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::SQL_FIRST_FORMAT)
         })
     })
 }
@@ -12175,7 +12235,9 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                             | FramesFunction::CsvNextColumns
                             | FramesFunction::ParquetRowGroups
                             | FramesFunction::ParquetReadColumnsGroups
-                            | FramesFunction::FileWriteBytes,
+                            | FramesFunction::FileWriteBytes
+                            | FramesFunction::SqliteQueryColumns
+                            | FramesFunction::SqliteInsertColumns,
                         )
                         | Op::CsvOpen
                         | Op::CsvNext

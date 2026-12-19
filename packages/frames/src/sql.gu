@@ -10,8 +10,8 @@
 # `frame_read_sql_table(db, table, columns)` reads a table. `frame_read_sql_with` takes `SqlReadOptions`: columns
 # that become the index, columns of ISO-8601 text parsed as dates, and a chunk size. A chunked read returns the
 # frames in order (`frame_read_sql_chunks`) or one at a time (`sql_chunks`, `sql_chunks_next`); each chunk is read
-# with `LIMIT` and `OFFSET` inside one read transaction, so the chunks see one snapshot and memory is bounded by a
-# chunk. `frame_from_query_rows(names, rows)` builds a frame from rows already in memory (the form every
+# with `LIMIT` and `OFFSET` in its own read transaction, so memory is bounded by a chunk; give the query an `ORDER BY`
+# (SQLite orders rows as it likes otherwise) and do not change the table between chunks. `frame_from_query_rows(names, rows)` builds a frame from rows already in memory (the form every
 # row-wise source gives), with the same column kinds.
 #
 # `frame_write_sql(frame, db, table, options)` writes a frame (`to_sql`): `if_exists` is `fail` (the default;
@@ -216,6 +216,36 @@ fn sql_finish(frame: Frame, options: SqlReadOptions) -> Result[Frame, StdError]:
         set current = frame_with_index(current, options.index_col)?
     return Ok(current)
 
+# The query's columns as typed arrays (`sqlite_query_columns`), or None when a column mixes text with numbers, holds a
+# BLOB or holds only NULL (the rows are read then).
+fn sql_columns_frame(db: Db, query: Text, params: List[SqlValue]) -> Result[Option[Frame], StdError]:
+    let started = sqlite_begin_read(db)
+    if not is_ok(started):
+        return Err(sql_database_failure(error(started)))
+    let transaction = unwrap(started)
+    let found = sqlite_query_columns(transaction, query, params)
+    if not is_ok(found):
+        let rolled = sqlite_rollback(transaction)
+        if error(found).code == "E_SQLITE_COLUMNS":
+            let nothing: Option[Frame] = None
+            return Ok(nothing)
+        return Err(sql_database_failure(error(found)))
+    let done = sqlite_commit(transaction)
+    if not is_ok(done):
+        return Err(sql_database_failure(error(done)))
+    var built: List[Column] = []
+    for part in unwrap(found):
+        if part.kind == "i64" and not array_all(part.valid):
+            # A gap makes whole numbers floats, as pandas has them (a NULL is NaN).
+            set built = list_push(built, column_from_f64(part.name, array_to_f64(part.ints), part.valid))
+        else if part.kind == "i64":
+            set built = list_push(built, column_from_i64(part.name, part.ints, part.valid))
+        else if part.kind == "f64":
+            set built = list_push(built, column_from_f64(part.name, part.floats, part.valid))
+        else:
+            set built = list_push(built, column_from_codes(part.name, part.codes, part.dictionary, part.valid)?)
+    return Ok(Some(frame_new(built)?))
+
 fn sql_query_rows(db: Db, query: Text, params: List[SqlValue]) -> Result[List[SqlRow], StdError]:
     let started = sqlite_begin_read(db)
     if not is_ok(started):
@@ -235,6 +265,11 @@ pub fn frame_read_sql(db: Db, query: Text, params: List[SqlValue]) -> Result[Fra
     return frame_read_sql_with(db, query, params, sql_read_options())
 
 pub fn frame_read_sql_with(db: Db, query: Text, params: List[SqlValue], options: SqlReadOptions) -> Result[Frame, StdError]:
+    match sql_columns_frame(db, query, params)?:
+        Some(frame):
+            return sql_finish(frame, options)
+        None:
+            let nothing = 0
     let found = sql_query_rows(db, query, params)?
     var fallback: List[Text] = []
     if len(found) == 0:
@@ -254,6 +289,11 @@ pub fn frame_read_sql_table_with(db: Db, table: Text, columns: List[Text], optio
         for name in columns:
             set names = list_push(names, sql_quote_identifier(name)?)
         set select = text_join(names, ", ")
+    match sql_columns_frame(db, "SELECT " + select + " FROM " + quoted, [])?:
+        Some(frame):
+            return sql_finish(frame, options)
+        None:
+            let nothing = 0
     let found = sql_query_rows(db, "SELECT " + select + " FROM " + quoted, [])?
     var fallback = columns
     if len(found) == 0 and len(columns) == 0:
@@ -287,7 +327,15 @@ pub fn sql_chunks_next(chunks: SqlChunks) -> Result[SqlChunkStep, StdError]:
     var params = chunks.params
     set params = list_push(params, sql_integer(chunks.size))
     set params = list_push(params, sql_integer(chunks.offset))
-    let found = sql_query_rows(chunks.db, "SELECT * FROM (" + chunks.query + ") LIMIT ? OFFSET ?", params)?
+    let chunk_query = "SELECT * FROM (" + chunks.query + ") LIMIT ? OFFSET ?"
+    match sql_columns_frame(chunks.db, chunk_query, params)?:
+        Some(frame):
+            let finished_early = frame_rows(frame) < chunks.size
+            let next_early = SqlChunks(chunks.db, chunks.query, chunks.params, chunks.size, chunks.offset + chunks.size, chunks.options, finished_early)
+            return Ok(SqlChunkStep(sql_finish(frame, chunks.options)?, next_early))
+        None:
+            let nothing = 0
+    let found = sql_query_rows(chunks.db, chunk_query, params)?
     let frame = frame_from_query_rows(sql_names_of(found, []), sql_rows_of(found))?
     let finished = len(found) < chunks.size
     let next = SqlChunks(chunks.db, chunks.query, chunks.params, chunks.size, chunks.offset + chunks.size, chunks.options, finished)
@@ -479,6 +527,33 @@ pub fn frame_write_sql(frame: Frame, db: Db, table: Text, options: SqlWriteOptio
         return Err(sql_database_failure(error(done)))
     return written
 
+record SqlTyped:
+    ready: Bool
+    columns: List[SqlColumn]
+
+fn sql_typed_columns(columns: List[Column], rows: Int) -> SqlTyped:
+    var parts: List[SqlColumn] = []
+    let none_ints = array_i64_zeros([0])
+    let none_floats = array_f64_zeros([0])
+    let none_flags = array_bool_zeros([0])
+    let none_text: List[Text] = []
+    for column in columns:
+        let kind = column_kind(column)
+        var valid = column_valid(column)
+        if array_size(valid) != rows:
+            set valid = array_bool_full([rows], true)
+        if kind == "i64" or kind == "duration" or kind_is_integer(kind):
+            set parts = list_push(parts, SqlColumn(column_name(column), "i64", column_ints(column), none_floats, none_flags, none_ints, none_text, valid))
+        else if kind == "f64" or kind_is_float(kind):
+            set parts = list_push(parts, SqlColumn(column_name(column), "f64", none_ints, column_floats(column), none_flags, none_ints, none_text, valid))
+        else if kind == "bool":
+            set parts = list_push(parts, SqlColumn(column_name(column), "bool", none_ints, none_floats, column_flags(column), none_ints, none_text, valid))
+        else if kind == "text":
+            set parts = list_push(parts, SqlColumn(column_name(column), "text", none_ints, none_floats, none_flags, column_codes(column), column_dictionary(column), valid))
+        else:
+            return SqlTyped(false, [])
+    return SqlTyped(true, parts)
+
 fn sql_write_rows(transaction: Transaction, rows: Int, quoted_table: Text, quoted_names: List[Text], definitions: List[Text], columns: List[Column], texts: List[List[Text]], per_statement: Int, options: SqlWriteOptions) -> Result[Int, StdError]:
     let table = sql_unquote(quoted_table)
     let exists = sql_table_exists(transaction, table)?
@@ -498,6 +573,13 @@ fn sql_write_rows(transaction: Transaction, rows: Int, quoted_table: Text, quote
             return Err(sql_database_failure(error(made)))
     let width = len(columns)
     let head = "INSERT INTO " + quoted_table + " (" + text_join(quoted_names, ", ") + ") VALUES "
+    # Columns of plain kinds go in as typed arrays, in one native call; any other kind goes row by row below.
+    let typed = sql_typed_columns(columns, rows)
+    if typed.ready:
+        let inserted = sqlite_insert_columns(transaction, head, typed.columns, per_statement)
+        if not is_ok(inserted):
+            return Err(sql_database_failure(error(inserted)))
+        return Ok(unwrap(inserted))
     var marks: List[Text] = []
     var c = 0
     while c < width:

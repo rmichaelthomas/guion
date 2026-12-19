@@ -5,6 +5,7 @@ import "std:xml"
 import "std:text"
 import "std:zip"
 import "std:sqlite"
+import "std:parquet"
 import "std:fs"
 
 fn sample_doc() -> XmlDocument:
@@ -405,6 +406,58 @@ fn test_sql_chunks_and_rows() -> Unit:
     assert(is_ok(frame_from_query_rows(["n"], rows)) == false)
     assert(is_ok(sql_chunks(db, "select 1", [], 0, sql_read_options())) == false)
 
+fn test_sql_typed_columns_nulls_blobs_and_mixed_columns() -> Unit:
+    let db = sql_db("typed")
+    let started = unwrap(sqlite_begin(db))
+    unwrap(sqlite_execute(started, "CREATE TABLE t (i INTEGER, f REAL, s TEXT, m, b BLOB, n)", []))
+    unwrap(sqlite_execute(started, "INSERT INTO t VALUES (1, 1.5, 'a', 1, x'00', NULL), (NULL, 2, 'b', 'x', x'01', NULL), (3, NULL, NULL, 2.5, NULL, NULL)", []))
+    unwrap(sqlite_commit(started))
+    let reading = unwrap(sqlite_begin_read(db))
+    let columns = unwrap(sqlite_query_columns(reading, "SELECT i, f, s FROM t ORDER BY rowid", []))
+    assert(len(columns) == 3)
+    assert(columns[0].kind == "i64" and array_to_list(columns[0].ints) == [1, 0, 3] and array_to_list(columns[0].valid) == [true, false, true])
+    assert(columns[1].kind == "f64" and array_to_list(columns[1].floats) == [1.5, 2.0, 0.0])
+    assert(columns[2].kind == "text" and columns[2].dictionary == ["a", "b"] and array_to_list(columns[2].valid) == [true, true, false])
+    # Mixed text and numbers, a BLOB, and a column of NULLs have no typed array: the rows are read instead.
+    assert(is_ok(sqlite_query_columns(reading, "SELECT m FROM t", [])) == false)
+    assert(is_ok(sqlite_query_columns(reading, "SELECT b FROM t", [])) == false)
+    assert(is_ok(sqlite_query_columns(reading, "SELECT n FROM t", [])) == false)
+    unwrap(sqlite_rollback(reading))
+    let frame = unwrap(frame_read_sql(db, "SELECT i, f, s, m, b, n FROM t ORDER BY rowid", []))
+    assert(frame_rows(frame) == 3)
+    assert(column_kind(unwrap(frame_column(frame, "i"))) == "f64")
+    assert(column_kind(unwrap(frame_column(frame, "m"))) == "json")
+    assert(column_kind(unwrap(frame_column(frame, "b"))) == "bytes")
+    let none = unwrap(frame_read_sql(db, "SELECT i FROM t WHERE i > 100", []))
+    assert(frame_rows(none) == 0 and len(frame_columns(none)) == 1)
+
+fn test_sql_insert_columns_binds_values_and_checks_shapes() -> Unit:
+    let db = sql_db("ins")
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3, 4, 5]), column_text_opt("s", [Some("it's"), None, Some("x; DROP TABLE t"), Some("it's"), Some("")]), column_bool("b", [true, false, true, false, true]), column_f64_opt("f", [Some(0.5), None, Some(-1.0), Some(2.0), Some(3.0)])]))
+    # Two rows to a statement: the last statement is short.
+    assert(unwrap(frame_write_sql(frame, db, "t", sql_write_with_chunks(sql_write_options(), 2, "multi"))) == 5)
+    let back = unwrap(frame_read_sql_table(db, "t", []))
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 0) == "it's")
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 2) == "x; DROP TABLE t")
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 4) == "")
+    assert(column_cell_text(unwrap(frame_column(back, "b")), 1) == "0")
+    # A read transaction cannot insert, and the columns must be of one length.
+    let reading = unwrap(sqlite_begin_read(db))
+    let part = SqlColumn("a", "i64", array_i64([1]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64_zeros([0]), [], array_bool([true]))
+    assert(is_ok(sqlite_insert_columns(reading, "INSERT INTO t (a) VALUES ", [part], 1)) == false)
+    unwrap(sqlite_rollback(reading))
+    let writing = unwrap(sqlite_begin(db))
+    let short = SqlColumn("a", "i64", array_i64([1]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64_zeros([0]), [], array_bool([true, true]))
+    assert(is_ok(sqlite_insert_columns(writing, "INSERT INTO t (a) VALUES ", [short], 1)) == false)
+    let stray = SqlColumn("s", "text", array_i64_zeros([0]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64([5]), ["x"], array_bool([true]))
+    assert(is_ok(sqlite_insert_columns(writing, "INSERT INTO t (s) VALUES ", [stray], 1)) == false)
+    assert(is_ok(sqlite_insert_columns(writing, "PRAGMA writable_schema = 1; INSERT INTO t (a) VALUES ", [part], 1)) == false)
+    unwrap(sqlite_rollback(writing))
+    # Frames of kinds the typed path does not take (timestamps) are written row by row, with the same result.
+    let stamped = unwrap(frame_new([column_i64("a", [1, 2]), column_from_timestamp("d", array_i64([0, 86400000000]), array_bool_zeros([0]))]))
+    assert(unwrap(frame_write_sql(stamped, db, "u", sql_write_options())) == 2)
+    assert(column_cell_text(unwrap(frame_column(unwrap(frame_read_sql_table(db, "u", [])), "d")), 1) == "1970-01-02")
+
 # ---- Parquet -------------------------------------------------------------------------------------------
 
 fn test_parquet_options_roundtrip_with_categories_and_index() -> Unit:
@@ -447,6 +500,30 @@ fn test_parquet_filters() -> Unit:
     assert(err_code(frame_read_parquet_filtered(path, [[parquet_filter_text("i", "==", "x")]])) == "E_FRAME_KIND")
     assert(err_code(frame_read_parquet_filtered(path, [[parquet_filter_int("zz", "==", 1)]])) == "E_FRAME_COLUMN")
     assert(err_code(frame_read_parquet_filtered(path, [[]])) == "E_FRAME_VALUE")
+
+fn test_parquet_codec_levels_and_row_group_size() -> Unit:
+    var numbers: List[Int] = []
+    var at = 0
+    while at < 25:
+        set numbers = list_push(numbers, at)
+        set at = at + 1
+    let frame = unwrap(frame_new([column_i64("n", numbers), column_text("s", text_split("a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y", ","))]))
+    let path = "temp:levels.parquet"
+    assert(unwrap(frame_write_parquet_with(frame, path, "zstd;level=9;row_group_rows=10")) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 3)
+    assert(dump(unwrap(frame_read_parquet(path))) == dump(frame))
+    assert(unwrap(frame_write_parquet_with(frame, path, "gzip;level=1")) == 25)
+    assert(unwrap(frame_write_parquet_with(frame, path, "brotli;level=2;row_group_rows=25")) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 1)
+    assert(dump(unwrap(frame_read_parquet(path))) == dump(frame))
+    let bad = ["snappy;level=1", "zstd;level=0", "zstd;level=99", "gzip;level=10", "brotli;level=12", "zstd;row_group_rows=0", "zstd;row_group_rows=x", "zstd;level", "zstd;speed=1", "bogus;level=1"]
+    for codec in bad:
+        assert(is_ok(frame_write_parquet_with(frame, path, codec)) == false)
+    let options = parquet_write_with_row_group_size(parquet_write_with_compression_level(parquet_write_with_codec(parquet_write_options(), "zstd"), 5), 20)
+    assert(unwrap(frame_write_parquet_options(frame, path, options)) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 2)
+    assert(is_ok(frame_write_parquet_options(frame, path, parquet_write_with_compression_level(options, 40))) == false)
+    assert(is_ok(frame_write_parquet_options(frame, path, parquet_write_with_row_group_size(options, -3))) == false)
 
 fn test_parquet_damaged_files_are_errors() -> Unit:
     unwrap(write_text("temp:junk.parquet", "not a parquet file at all"))

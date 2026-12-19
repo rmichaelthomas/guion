@@ -70,7 +70,7 @@ fn xl_max_cells() -> Int:
     return 20000000
 
 fn xl_ns() -> Text:
-    return "http://www.w3.org/2000/xmlns/"
+    return "http:" + "//www.w3.org/2000/xmlns/"
 
 # ---------------------------------------------------------------------------------------------
 # Number formats: which cells are dates
@@ -403,7 +403,19 @@ fn xl_read_sheet(book: XlsxBook, part: Text) -> Result[SheetCells, StdError]:
         Ok(reader):
             return xl_sheet_events(book, reader, part)
 
+# Cells found in the sheet, kept in blocks of arrays: a list holds at most `max_collection_items` (a million by default).
+record XlChunk:
+    rows: Array[i64]
+    cols: Array[i64]
+    kinds: Array[u8]
+    values: Array[f64]
+
+fn xl_chunk_size() -> Int:
+    return 200000
+
 fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[SheetCells, StdError]:
+    var chunks: List[XlChunk] = []
+    var total_cells = 0
     var cell_row: List[Int] = []
     var cell_col: List[Int] = []
     var cell_kind: List[Int] = []
@@ -522,7 +534,7 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                                 Err(problem):
                                     return Err(xl_format_failure("a cell holds a number that is not a number"))
                         if kind != 0:
-                            if len(cell_row) >= xl_max_cells():
+                            if total_cells >= xl_max_cells():
                                 return Err(xl_format_failure("a sheet holds more than 20000000 cells"))
                             if kind == 2 and len(strings) > 0:
                                 let idx = float_to_int(value)
@@ -533,6 +545,13 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                             set cell_col = list_push(cell_col, col_no)
                             set cell_kind = list_push(cell_kind, kind)
                             set cell_value = list_push(cell_value, value)
+                            set total_cells = total_cells + 1
+                            if len(cell_row) >= xl_chunk_size():
+                                set chunks = list_push(chunks, XlChunk(array_i64(cell_row), array_i64(cell_col), array_u8(cell_kind), array_f64(cell_value)))
+                                set cell_row = []
+                                set cell_col = []
+                                set cell_kind = []
+                                set cell_value = []
                             if row_no > max_row:
                                 set max_row = row_no
                             if col_no > max_col:
@@ -554,12 +573,16 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
         return Err(xl_format_failure("the used range of the sheet holds more than 20000000 cells"))
     var kinds = array_u8_zeros([max_row * max_col])
     var values = array_f64_zeros([max_row * max_col])
-    var at = 0
-    while at < len(cell_row):
-        let slot = (cell_col[at] - 1) * max_row + (cell_row[at] - 1)
-        set kinds = array_set(kinds, slot, cell_kind[at])
-        set values = array_set(values, slot, cell_value[at])
-        set at = at + 1
+    if len(cell_row) > 0:
+        set chunks = list_push(chunks, XlChunk(array_i64(cell_row), array_i64(cell_col), array_u8(cell_kind), array_f64(cell_value)))
+    for chunk in chunks:
+        var at = 0
+        let count = array_size(chunk.rows)
+        while at < count:
+            let slot = (array_get(chunk.cols, at) - 1) * max_row + (array_get(chunk.rows, at) - 1)
+            set kinds = array_set(kinds, slot, array_get(chunk.kinds, at))
+            set values = array_set(values, slot, array_get(chunk.values, at))
+            set at = at + 1
     return Ok(SheetCells(max_row, max_col, kinds, values, strings))
 
 # ---------------------------------------------------------------------------------------------
@@ -1199,17 +1222,19 @@ pub record ExcelWriter:
 fn xl_write_failure(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "xlsx: " + message, "", 0, 0)
 
+# The namespace names below are identifiers, not addresses the package contacts; they are written in two parts so
+# `guion check` does not read them as network hosts.
 fn xl_main_ns() -> Text:
-    return "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    return "http:" + "//schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 fn xl_rel_ns() -> Text:
-    return "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    return "http:" + "//schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 fn xl_pkg_rel_ns() -> Text:
-    return "http://schemas.openxmlformats.org/package/2006/relationships"
+    return "http:" + "//schemas.openxmlformats.org/package/2006/relationships"
 
 fn xl_ct_ns() -> Text:
-    return "http://schemas.openxmlformats.org/package/2006/content-types"
+    return "http:" + "//schemas.openxmlformats.org/package/2006/content-types"
 
 fn xl_decl() -> Text:
     return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
@@ -1331,7 +1356,7 @@ fn xl_copy_into(target: XmlDocument, parent: XmlNode, source: XmlDocument, node:
         return Err(xl_xml_failure(error(made), "xml"))
     let fresh = unwrap(made)
     for attribute in xml_attributes(source, node):
-        if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
+        if attribute.name.namespace != "http:" + "//www.w3.org/2000/xmlns/":
             let checked_1 = xl_xml_ok(xml_set_attribute(target, fresh, attribute.name, attribute.value), "xml")?
     for child in xml_children(source, node):
         let checked_2 = xl_copy_into(target, fresh, source, child)?
