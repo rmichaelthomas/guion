@@ -56,8 +56,10 @@ fn html_format_failure(message: Text) -> StdError:
 fn html_max_span() -> Int:
     return 1000
 
+# The cells a table may gain from its spans: 2,000,000, or fewer when the allocation limit is lower (a cell costs a few hundred
+# bytes), so that a page of spans is an `Err` and never the memory limit.
 fn html_max_cells() -> Int:
-    return 2000000
+    return docio_min(2000000, docio_limit("allocation_bytes") // 512)
 
 # Parses a page natively (`native_html_parse` is a tokenizer and tree builder in one pass). A page with more nodes
 # than the collection limit, or that needs more memory than the allocation limit allows, is an `Err`.
@@ -392,7 +394,7 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set copy = copy + 1
             # `count` is the cells made by spans so far in earlier rows; the cells of this row come on top.
             if count + len(texts) > html_max_cells():
-                return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
+                return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
         while rp < len(carry.index):
             set texts = list_push(texts, carry.cell[rp])
             if carry.left[rp] > 1:
@@ -402,7 +404,7 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
             set rp = rp + 1
         set count = count + len(texts) - len(row.cells)
         if count > html_max_cells():
-            return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
+            return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
         set rows = list_push(rows, texts)
         set carry = Carry(next_index, next_cell, next_left)
     if not overflow:
@@ -421,7 +423,7 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set at = at + 1
             set count = count + len(texts)
             if count > html_max_cells():
-                return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
+                return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
             set rows = list_push(rows, texts)
             set carry = Carry(next_index, next_cell, next_left)
         set carry = Carry([], [], [])
