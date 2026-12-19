@@ -49,6 +49,8 @@ pub import "offsets.gu"
 pub import "holidays.gu"
 pub import "timeseries.gu"
 pub import "weights.gu"
+pub import "source.gu"
+pub import "cells.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"

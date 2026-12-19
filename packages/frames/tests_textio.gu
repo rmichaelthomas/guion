@@ -1,0 +1,147 @@
+import "std:fs"
+import "std:text"
+import "src/lib.gu"
+import "src/source.gu"
+import "src/cells.gu"
+
+fn main() -> Int:
+    return 0
+
+fn roundtrip(path: Text) -> Bool:
+    let body = "a,b\n1,caf\u{e9}\n2,\"x\ny\"\n"
+    assert(is_ok(source_write_text(path, body, "infer", "utf-8", "strict", false)))
+    match source_read_text(path, "infer", "utf-8", "strict"):
+        Ok(text):
+            return text == body
+        Err(problem):
+            return false
+
+fn test_source_compression_by_extension() -> Unit:
+    assert(unwrap(source_compression("a.csv.gz", "infer")) == "gzip")
+    assert(unwrap(source_compression("a.csv.bz2", "infer")) == "bz2")
+    assert(unwrap(source_compression("a.csv.zst", "infer")) == "zstd")
+    assert(unwrap(source_compression("a.csv.xz", "infer")) == "xz")
+    assert(unwrap(source_compression("a.zip", "infer")) == "zip")
+    assert(unwrap(source_compression("a.tar.gz", "infer")) == "tar.gz")
+    assert(unwrap(source_compression("A.TAR", "infer")) == "tar")
+    assert(unwrap(source_compression("a.csv", "infer")) == "none")
+    assert(unwrap(source_compression("a.csv", "gzip")) == "gzip")
+    assert( not is_ok(source_compression("a.csv", "rar")))
+
+fn test_source_round_trips_every_compression() -> Unit:
+    assert(roundtrip("temp:s.csv"))
+    assert(roundtrip("temp:s.csv.gz"))
+    assert(roundtrip("temp:s.csv.bz2"))
+    assert(roundtrip("temp:s.csv.zst"))
+    assert(roundtrip("temp:s.csv.xz"))
+    assert(roundtrip("temp:s.zip"))
+
+fn test_source_appends_to_compressed_files() -> Unit:
+    assert(is_ok(source_write_text("temp:ap.txt.gz", "one\n", "infer", "utf-8", "strict", false)))
+    assert(is_ok(source_write_text("temp:ap.txt.gz", "two\n", "infer", "utf-8", "strict", true)))
+    assert(unwrap(source_read_utf8("temp:ap.txt.gz")) == "one\ntwo\n")
+    assert(is_ok(source_write_text("temp:ap.txt", "one\n", "infer", "utf-8", "strict", false)))
+    assert(is_ok(source_write_text("temp:ap.txt", "two\n", "infer", "utf-8", "strict", true)))
+    assert(unwrap(source_read_utf8("temp:ap.txt")) == "one\ntwo\n")
+    assert( not is_ok(source_write_text("temp:ap.zip", "x", "infer", "utf-8", "strict", true)))
+
+fn test_source_encodings() -> Unit:
+    let text = "caf\u{e9} \u{fc}"
+    assert(is_ok(source_write_text("temp:l1.txt", text, "none", "latin-1", "strict", false)))
+    assert(len(unwrap(source_read_bytes("temp:l1.txt", "none"))) == 6)
+    assert(unwrap(source_read_text("temp:l1.txt", "none", "latin-1", "strict")) == text)
+    assert(is_ok(source_write_text("temp:u16.txt", text, "none", "utf-16", "strict", false)))
+    assert(unwrap(source_read_text("temp:u16.txt", "none", "utf-16", "strict")) == text)
+    assert( not is_ok(source_write_text("temp:a.txt", text, "none", "ascii", "strict", false)))
+    assert(is_ok(source_write_text("temp:a.txt", text, "none", "ascii", "replace", false)))
+    assert(unwrap(source_read_utf8("temp:a.txt")) == "caf? ?")
+    assert(is_ok(source_write_text("temp:b.txt", "ab", "none", "utf-8-sig", "strict", false)))
+    assert(len(unwrap(source_read_bytes("temp:b.txt", "none"))) == 5)
+    assert(unwrap(source_read_utf8("temp:b.txt")) == "ab")
+
+fn test_source_bad_bytes_are_errors_not_faults() -> Unit:
+    assert(is_ok(write_bytes("temp:bad.txt", bytes_from_ints([97, 255, 98]))))
+    assert( not is_ok(source_read_utf8("temp:bad.txt")))
+    assert(len(unwrap(source_read_text("temp:bad.txt", "none", "utf-8", "ignore"))) == 2)
+    assert(len(unwrap(source_read_text("temp:bad.txt", "none", "utf-8", "replace"))) == 3)
+    assert(is_ok(write_bytes("temp:bad.gz", bytes_from_ints([31, 139, 8, 0, 1, 2, 3]))))
+    assert( not is_ok(source_read_utf8("temp:bad.gz")))
+    assert(is_ok(write_bytes("temp:bad.zip", bytes_from_ints([80, 75, 3, 4, 9]))))
+    assert( not is_ok(source_read_utf8("temp:bad.zip")))
+    assert( not is_ok(source_read_utf8("temp:missing-file.csv")))
+
+fn test_source_decompression_is_limited() -> Unit:
+    assert(source_max_output() == 1073741824)
+
+fn test_cells_infer_kinds_with_pandas_na() -> Unit:
+    let rules = cell_rules()
+    let ints = unwrap(cells_column("a", ["1", "-2", "NA", "+3"], rules))
+    assert(column_kind(ints) == "i64")
+    assert(column_missing(ints) == 1)
+    let floats = unwrap(cells_column("a", ["1", "2.5", "nan", "1e3"], rules))
+    assert(column_kind(floats) == "f64")
+    let bools = unwrap(cells_column("a", ["True", "false", "NULL"], rules))
+    assert(column_kind(bools) == "bool")
+    let mixed = unwrap(cells_column("a", ["1", "x"], rules))
+    assert(column_kind(mixed) == "text")
+    let empty = unwrap(cells_column("a", ["NA", ""], rules))
+    assert(column_kind(empty) == "f64")
+    assert(column_missing(empty) == 2)
+    let spaced = unwrap(cells_column("a", [" 7", "8 "], rules))
+    assert(column_kind(spaced) == "i64")
+
+fn test_cells_na_options() -> Unit:
+    let off = unwrap(cells_column("a", ["NA", "1"], cell_rules_with_keep_default_na(cell_rules(), false)))
+    assert(column_kind(off) == "text")
+    let extra = unwrap(cells_column("a", ["-", "1"], cell_rules_with_na_values(cell_rules(), ["-"])))
+    assert(column_kind(extra) == "i64")
+    assert(column_missing(extra) == 1)
+    let none = unwrap(cells_column("a", ["", "1"], cell_rules_with_na_filter(cell_rules(), false)))
+    assert(column_kind(none) == "text")
+    var per: Map[Text, List[Text]] = {}
+    set per = map_set(per, "b", ["?"])
+    let by_column = cell_rules_with_column_na_values(cell_rules(), per)
+    assert(column_kind(unwrap(cells_column("b", ["?", "2"], by_column))) == "i64")
+    assert(column_kind(unwrap(cells_column("a", ["?", "2"], by_column))) == "text")
+
+fn test_cells_numbers_and_booleans() -> Unit:
+    let thousands = unwrap(cells_column("a", ["1,234", "5"], cell_rules_with_thousands(cell_rules(), ",")))
+    assert(column_kind(thousands) == "i64")
+    assert(column_get(thousands, 0).int == 1234)
+    let comma = unwrap(cells_column("a", ["1,5", "2,25"], cell_rules_with_decimal(cell_rules(), ",")))
+    assert(column_kind(comma) == "f64")
+    assert(column_get(comma, 1).float == 2.25)
+    let dot_is_text = unwrap(cells_column("a", ["1.5"], cell_rules_with_decimal(cell_rules(), ",")))
+    assert(column_kind(dot_is_text) == "text")
+    let custom = cell_rules_with_false_values(cell_rules_with_true_values(cell_rules(), ["yes"]), ["no"])
+    let flags = unwrap(cells_column("a", ["yes", "no", "True"], custom))
+    assert(column_kind(flags) == "bool")
+    assert(column_get(flags, 0).flag)
+    assert( not column_get(flags, 1).flag)
+    let huge = unwrap(cells_column("a", ["99999999999999999999"], cell_rules()))
+    assert(column_kind(huge) != "i64")
+
+fn test_cells_dtype_and_dates() -> Unit:
+    var kinds: Map[Text, Text] = {}
+    set kinds = map_set(kinds, "a", "text")
+    set kinds = map_set(kinds, "b", "f64")
+    let rules = cell_rules_with_kinds(cell_rules(), kinds)
+    assert(column_kind(unwrap(cells_column("a", ["1", "2"], rules))) == "text")
+    assert(column_kind(unwrap(cells_column("b", ["1", "2"], rules))) == "f64")
+    assert( not is_ok(cells_column("b", ["1", "x"], rules)))
+    let dates = cell_rules_with_date_format(cell_rules_with_parse_dates(cell_rules(), ["d"]), "%d/%m/%Y")
+    let parsed = unwrap(cells_column("d", ["01/02/2024", "NA"], dates))
+    assert(column_kind(parsed) == "timestamp")
+    assert(column_missing(parsed) == 1)
+    let loose = cell_rules_with_parse_dates(cell_rules(), ["d"])
+    assert(column_kind(unwrap(cells_column("d", ["2024-03-01", "2024-03-02"], loose))) == "timestamp")
+    assert(column_kind(unwrap(cells_column("d", ["not a date"], loose))) == "text")
+    assert( not is_ok(cells_column("d", ["not a date"], dates)))
+
+fn test_cells_frame_from_rows() -> Unit:
+    let frame = unwrap(cells_frame_rows(["x", "y"], [["1", "a"], ["2"]], cell_rules()))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "x"))) == "i64")
+    assert(column_missing(unwrap(frame_column(frame, "y"))) == 1)
+    assert( not is_ok(cells_frame_rows(["x"], [["1", "2"]], cell_rules())))
+    assert( not is_ok(cells_frame(["x", "x"], [["1"], ["2"]], cell_rules())))
