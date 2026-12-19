@@ -341,6 +341,10 @@ pub fn run_frames(
                 }
             }
         }
+        FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
+        FramesFunction::BytesTextColumn => {
+            crate::frames_text::bytes_text_column(&operands, budget, span)?
+        }
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

@@ -357,6 +357,8 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
             | guion_model::FramesFunction::TextParseColumn
             | guion_model::FramesFunction::HtmlParse
             | guion_model::FramesFunction::RuntimeLimit
+            | guion_model::FramesFunction::BytesGather
+            | guion_model::FramesFunction::BytesTextColumn
     )
 }
 

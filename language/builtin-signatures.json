@@ -5948,6 +5948,30 @@
       ],
       "result": "Int",
       "operation": "RuntimeLimit"
+    },
+    {
+      "name": "native_bytes_gather",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Bool"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BytesGather"
+    },
+    {
+      "name": "native_bytes_text_column",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "BytesTextColumn"
     }
   ]
 }

@@ -1735,6 +1735,63 @@ fn main() -> Int:
     );
 }
 
+/// `native_bytes_gather` and `native_bytes_text_column` (codes 25 and 26) read the rows of a binary table as the
+/// native runtime does: strided values, reversed for big-endian, text between offsets in an encoding with trimming,
+/// and an `Err` (never a fault) for a range or a byte that is not there.
+#[test]
+fn browser_bytes_gather_and_text_column_match_native() {
+    agree(
+        "frames-bytes-gather-text",
+        r##"import "std:text"
+import "std:types"
+
+record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
+fn sum_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(array_sum(array_i32_from_bytes(data)))
+        Err(problem):
+            return problem.code
+
+fn mapping(result: Result[TextMapping, StdError]) -> Text:
+    match result:
+        Ok(found):
+            return text_join(found.unique, ",") + "/" + int_to_text(array_get(found.codes, 0)) + int_to_text(array_get(found.codes, array_size(found.codes) - 1))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let table = bytes_from_ints([1, 0, 0, 0, 9, 9, 2, 0, 0, 0, 9, 9, 3, 0, 0, 0, 9, 9])
+    var out = sum_of(native_bytes_gather(table, 0, 6, 4, 3, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 4, 4, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0 - 1, 6, 4, 3, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 4, 9223372036854775807, false))
+    set out = out + "|" + sum_of(native_bytes_gather(bytes_from_ints([0, 0, 0, 1, 0, 0, 0, 2]), 0, 4, 4, 2, true))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 0, 3, false))
+    let text = bytes_from_ints([97, 98, 32, 0, 0, 99, 100, 0, 97, 98, 233, 32])
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "latin-1", 2))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "utf-8", 2))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "cp1252", 3))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 99]), "latin-1", 0))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 8, 5, 12]), "latin-1", 0))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5]), "no-such", 0))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "6|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|3|0|",
+            "ab,cd,abé/02",
+            "E_ENCODING_INVALID",
+        ],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

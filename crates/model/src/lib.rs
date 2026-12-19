@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 25);
+        assert_eq!(seen, 27);
     }
 
     #[test]
@@ -7097,6 +7097,20 @@ pub enum FramesFunction {
     /// it with an `Err` instead of meeting the limit as a fault: `collection_items` (the most items in a
     /// list, map or set), `file_bytes`, `text_bytes` and `allocation_bytes`; `-1` for another name. Pure.
     RuntimeLimit,
+    /// `(data: Bytes, start: Int, stride: Int, width: Int, rows: Int, reverse: Bool)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 115): the `width` bytes at `start + i * stride` of
+    /// each row `i`, one after another (with `reverse`, the bytes of each value in the opposite
+    /// order, to read big-endian numbers with `array_*_from_bytes`). A negative number, a range
+    /// outside `data`, an overflow or a result over the allocation limit is an `Err`. Pure.
+    BytesGather,
+    /// `(data: Bytes, offsets: Array[i64], encoding: Text, trim: Int)` ->
+    /// `Result[Record[TextMapping], Record[StdError]]` (format 115): the text between successive
+    /// offsets (`rows = len(offsets) - 1`, each pair within `data` and not decreasing) read in the
+    /// encoding (UTF-8 is checked, `latin-1`, `ascii` and the labels of the Encoding Standard such
+    /// as `cp1252`), as a dictionary and the code of each row. `trim`: 0 none, 1 trailing NULs,
+    /// 2 trailing spaces and NULs, 3 everything from the first NUL on. A byte the encoding
+    /// cannot read is an `Err`. Pure.
+    BytesTextColumn,
 }
 
 impl FramesFunction {
@@ -7121,12 +7135,14 @@ impl FramesFunction {
             | FramesFunction::SqliteInsertColumns
             | FramesFunction::TextParseColumn
             | FramesFunction::HtmlParse
-            | FramesFunction::RuntimeLimit => Self::IO_FIRST_FORMAT,
+            | FramesFunction::RuntimeLimit
+            | FramesFunction::BytesGather
+            | FramesFunction::BytesTextColumn => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 25] = [
+    const ALL: [FramesFunction; 27] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7152,6 +7168,8 @@ impl FramesFunction {
         FramesFunction::TextParseColumn,
         FramesFunction::HtmlParse,
         FramesFunction::RuntimeLimit,
+        FramesFunction::BytesGather,
+        FramesFunction::BytesTextColumn,
     ];
 
     pub fn code(self) -> u8 {
@@ -7192,6 +7210,8 @@ impl FramesFunction {
             FramesFunction::TextParseColumn => "TextParseColumn",
             FramesFunction::HtmlParse => "HtmlParse",
             FramesFunction::RuntimeLimit => "RuntimeLimit",
+            FramesFunction::BytesGather => "BytesGather",
+            FramesFunction::BytesTextColumn => "BytesTextColumn",
         }
     }
 
@@ -7224,6 +7244,8 @@ impl FramesFunction {
                 | FramesFunction::TextParseColumn
                 | FramesFunction::HtmlParse
                 | FramesFunction::RuntimeLimit
+                | FramesFunction::BytesGather
+                | FramesFunction::BytesTextColumn
         )
     }
 
@@ -7289,6 +7311,20 @@ impl FramesFunction {
             }
             FramesFunction::HtmlParse => vec![Type::Bytes],
             FramesFunction::RuntimeLimit => vec![Type::Text],
+            FramesFunction::BytesGather => vec![
+                Type::Bytes,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Bool,
+            ],
+            FramesFunction::BytesTextColumn => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Text,
+                Type::Int,
+            ],
             FramesFunction::SqliteQueryColumns => vec![
                 Type::NativeResource("Transaction".into()),
                 Type::Text,
@@ -7366,6 +7402,14 @@ impl FramesFunction {
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::RuntimeLimit => Type::Int,
+            FramesFunction::BytesGather => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::BytesTextColumn => Type::Result(
+                Box::new(Type::Record("TextMapping".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
         }
     }
 }

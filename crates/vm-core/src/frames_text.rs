@@ -624,6 +624,216 @@ fn map_entries(
 }
 
 /// Runs one text function of `Op::Frames`.
+fn bytes_error(code: &str, message: impl Into<String>) -> Value {
+    crate::entropy_error_value(code, message.into())
+}
+
+/// `native_bytes_gather`: the `width` bytes at `start + i * stride` of each of `rows` rows, one after
+/// another, each value's bytes reversed when `reverse` is set. Every number is checked against the
+/// bytes that are there before anything is allocated; a refusal is an `Err` value.
+pub(crate) fn bytes_gather(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let number = |value: &Value| match value {
+        Value::Int(n) => Ok(n.to_i64()),
+        _ => Err(invalid("expected Int", span)),
+    };
+    let (start, stride, width, rows) = (
+        number(&operands[1])?,
+        number(&operands[2])?,
+        number(&operands[3])?,
+        number(&operands[4])?,
+    );
+    let reverse = matches!(operands[5], Value::Bool(true));
+    let refuse = |message: &str| {
+        Ok(Value::ResultErr(Box::new(bytes_error(
+            "E_BYTES_RANGE",
+            message,
+        ))))
+    };
+    let (Some(start), Some(stride), Some(width), Some(rows)) = (start, stride, width, rows) else {
+        return refuse("a number is out of range");
+    };
+    if start < 0 || stride < 0 || width < 0 || rows < 0 {
+        return refuse("a start, stride, width or row count is negative");
+    }
+    let (start, stride, width, rows) = (start as u64, stride as u64, width as u64, rows as u64);
+    let total = match width.checked_mul(rows) {
+        Some(total) if total <= usize::MAX as u64 => total as usize,
+        _ => return refuse("the rows are too many for the width"),
+    };
+    if rows > 0 {
+        let last = (rows - 1)
+            .checked_mul(stride)
+            .and_then(|span| span.checked_add(start))
+            .and_then(|at| at.checked_add(width));
+        match last {
+            Some(end) if end <= data.len() as u64 => {}
+            _ => return refuse("a row lies outside the bytes"),
+        }
+    }
+    if !budget.allocate(total) {
+        return Ok(Value::ResultErr(Box::new(bytes_error(
+            "E_BYTES_LIMIT",
+            "the rows need more memory than the allocation limit allows",
+        ))));
+    }
+    let (start, stride, width, rows) = (
+        start as usize,
+        stride as usize,
+        width as usize,
+        rows as usize,
+    );
+    let mut out = Vec::with_capacity(total);
+    if width > 0 {
+        for row in 0..rows {
+            let at = start + row * stride;
+            let cell = &data[at..at + width];
+            if reverse {
+                out.extend(cell.iter().rev());
+            } else {
+                out.extend_from_slice(cell);
+            }
+        }
+    }
+    Ok(Value::ResultOk(Box::new(Value::Bytes(Shared::new(out)))))
+}
+
+/// `native_bytes_text_column`: the text between successive offsets as a dictionary and codes.
+pub(crate) fn bytes_text_column(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Array(array) = &operands[1] else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    let ArrayData::I64(offsets) = &array.data else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    let encoding = text_arg(&operands[2], span)?;
+    let trim = int_arg(&operands[3], span)?;
+    let refuse =
+        |code: &str, message: String| Ok(Value::ResultErr(Box::new(bytes_error(code, message))));
+    if !(0..=3).contains(&trim) {
+        return refuse("E_BYTES_RANGE", format!("trim {trim} is not 0 to 3"));
+    }
+    if offsets.is_empty() {
+        return refuse("E_BYTES_RANGE", "there are no offsets".to_owned());
+    }
+    // Every offset is checked before anything is allocated for the rows.
+    let mut previous = 0i64;
+    for (at, &offset) in offsets.iter().enumerate() {
+        if offset < 0 || offset as u64 > data.len() as u64 || (at > 0 && offset < previous) {
+            return refuse(
+                "E_BYTES_RANGE",
+                format!(
+                    "offset {at} ({offset}) is outside the {} bytes or before the one before it",
+                    data.len()
+                ),
+            );
+        }
+        previous = offset;
+    }
+    let rows = offsets.len() - 1;
+    let release = working_space(budget, rows.saturating_mul(64).saturating_add(4096), span)?;
+    let utf8 = crate::csv_table::is_utf8(&encoding);
+    let latin1 = matches!(
+        encoding
+            .trim()
+            .to_ascii_lowercase()
+            .replace('_', "-")
+            .as_str(),
+        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819"
+    );
+    let mut dictionary = Dictionary::for_rows(rows);
+    let mut codes = Vec::with_capacity(rows);
+    let mut scratch = String::new();
+    for row in 0..rows {
+        let mut cell = &data[offsets[row] as usize..offsets[row + 1] as usize];
+        cell = match trim {
+            1 => {
+                let keep = cell.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1);
+                &cell[..keep]
+            }
+            2 => {
+                let keep = cell
+                    .iter()
+                    .rposition(|b| *b != 0 && *b != b' ')
+                    .map_or(0, |at| at + 1);
+                &cell[..keep]
+            }
+            3 => {
+                let keep = cell.iter().position(|b| *b == 0).unwrap_or(cell.len());
+                &cell[..keep]
+            }
+            _ => cell,
+        };
+        let code = if utf8 {
+            match std::str::from_utf8(cell) {
+                Ok(text) => dictionary.code(text),
+                Err(error) => {
+                    release();
+                    return refuse(
+                        "E_ENCODING_INVALID",
+                        format!(
+                            "row {row} is not valid UTF-8 at byte {}",
+                            error.valid_up_to()
+                        ),
+                    );
+                }
+            }
+        } else if latin1 {
+            scratch.clear();
+            scratch.extend(cell.iter().map(|&b| b as char));
+            dictionary.code(&scratch)
+        } else {
+            match crate::csv_table::decode(
+                cell,
+                &encoding,
+                crate::csv_table::EncodingErrors::Strict,
+            ) {
+                Ok(text) => match String::from_utf8(text) {
+                    Ok(text) => dictionary.code(&text),
+                    Err(_) => {
+                        release();
+                        return refuse("E_ENCODING_INVALID", format!("row {row} did not decode"));
+                    }
+                },
+                Err(_) => {
+                    release();
+                    return refuse(
+                        "E_ENCODING_INVALID",
+                        format!(
+                            "row {row} is not valid {encoding}, or {encoding} is not an encoding"
+                        ),
+                    );
+                }
+            }
+        };
+        codes.push(code);
+        if row % 4096 == 4095 && budget.is_cancelled() {
+            release();
+            return Err(RuntimeError::new(
+                "R_CANCELLED",
+                "the invocation was stopped while it read text",
+                span,
+            ));
+        }
+    }
+    let value = mapping_value(dictionary, codes, budget, span);
+    release();
+    Ok(Value::ResultOk(Box::new(value?)))
+}
+
 pub fn run_text(
     function: FramesFunction,
     operands: &[Value],

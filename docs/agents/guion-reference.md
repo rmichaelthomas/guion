@@ -418,6 +418,8 @@ native_brotli_compress(Bytes) -> Bytes
 native_brotli_compress_level(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress_window(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
+native_bytes_gather(Bytes, Int, Int, Int, Int, Bool) -> Result[Bytes, Record[StdError]]
+native_bytes_text_column(Bytes, Array[i64], Text, Int) -> Result[Record[TextMapping], Record[StdError]]
 native_bytes_xor(Bytes, Bytes) -> Bytes
 native_bzip2_compress(Bytes) -> Bytes
 native_bzip2_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -1796,6 +1798,8 @@ E_BODY_LIMITS_INVALID
 E_BODY_MALFORMED
 E_BODY_NOT_MULTIPART
 E_BODY_STORE_FAILED
+E_BYTES_LIMIT
+E_BYTES_RANGE
 E_CALL_ARITY
 E_CALL_KEYWORD
 E_CAPABILITY_UNSUPPORTED
@@ -2605,4 +2609,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:55a2e6b5fe3a84befdbda150713549cae97ba51510cb4515eb85c95ac69ed2e4. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:0d67ee48244ea828211f9b123cd17cace4bf3653149b294f9c29dc110f056253. Validated by `cargo xtask agent-reference --check`. -->
