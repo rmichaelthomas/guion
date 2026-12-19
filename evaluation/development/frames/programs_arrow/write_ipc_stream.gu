@@ -1,0 +1,16 @@
+import "pkg:frames/src/lib.gu"
+
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/rows.csv"))
+    let warm = unwrap(write_bytes("data/out_guion.arrows", unwrap(frame_write_arrow_stream(frame))))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        let done = unwrap(write_bytes("data/out_guion.arrows", unwrap(frame_write_arrow_stream(frame))))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let x = unwrap(frame_column(frame, "x"))
+    print(frame_rows(frame))
+    print(column_sum(x))
+    print(column_count(x))
+    print(array_sum(column_ints(unwrap(frame_column(frame, "id")))))

@@ -13,7 +13,3 @@ processes = ["pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "power
 # The tests run the clipboard code against stub commands, never the real clipboard.
 [process]
 commands = ["cat", "tee"]
-
-# The tests run in one process whose live memory is counted against one limit; the ODS and Arrow tests together need more than the default 256 MiB.
-[runtime]
-allocation_limit_bytes = 536870912
