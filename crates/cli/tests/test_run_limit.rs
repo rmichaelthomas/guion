@@ -110,3 +110,43 @@ fn a_file_is_not_charged_for_what_earlier_files_left_in_the_allocator() {
     assert!(all.status.success(), "{shown}");
     assert!(shown.contains("test_b_churns_blocks"), "{shown}");
 }
+
+/// Holds about 20 MB of texts of one size at a time, frees them, and goes on to the next size. The
+/// allocator keeps a chunk for the size class that filled it, so freed blocks of one size do not
+/// serve another: the bytes in use never pass 20 MB while the process holds about 10 times that.
+const CLASSES: &str = r#"import "std:text"
+
+fn fill(width: Int, count: Int) -> Int:
+    var piece = ""
+    while len(piece) < width:
+        set piece = piece + "x"
+    var items: List[Text] = []
+    var at = 0
+    while at < count:
+        set items = list_push(items, piece + int_to_text(at % 10))
+        set at = at + 1
+    return len(items)
+
+fn main() -> Int:
+    var total = 0
+    var width = 8
+    while width <= 200:
+        set total = total + fill(width, 20000000 / (width + 48))
+        set width = width + 24
+    print(total)
+    return 0
+"#;
+
+#[test]
+fn a_program_cannot_hold_the_limit_once_in_every_size_class() {
+    let directory = setup("run-limit-classes", &[("main.gu", CLASSES)]);
+    let run = guion(&directory, &["run", "main.gu"]);
+    let _ = std::fs::remove_dir_all(&directory);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(!run.status.success(), "{shown}");
+    assert!(shown.contains("R_ALLOCATION_LIMIT"), "{shown}");
+}
