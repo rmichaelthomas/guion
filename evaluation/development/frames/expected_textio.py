@@ -77,14 +77,16 @@ def cell(series, i):
         return repr(float(v))
     if k == "timestamp":
         return v.strftime("%Y-%m-%d %H:%M:%S.%f")
+    if not isinstance(v, str) and isinstance(v, (dict, list)):
+        return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
     return str(v)
 
 
-def canon(df, index=False, plain=None):
+def canon(df, index=False, plain=None, unnamed=""):
     """`plain` is the same read without nullable dtypes: a column with no value is `f64` there."""
     parts = []
     if index and not isinstance(df.index, pd.RangeIndex):
-        names = [n if n is not None else "" for n in df.index.names]
+        names = [n if n is not None else unnamed for n in df.index.names]
         parts.append("index=" + ",".join(names))
         df = df.reset_index()
         if plain is not None:
@@ -249,6 +251,110 @@ write_case("write_date_format", "dates", {"index": False, "date_format": "%d/%m/
 write_case("write_escapechar_none_quoting", "quotes_noempty", {"index": False, "quoting": 3, "escapechar": "\\"}, [("index", "false"), ("quoting", '"none"'), ("escapechar", '"\\\\"')])
 
 
+# ---- JSON ----
+JSON_FRAMES = dict(WRITE_FRAMES)
+JSON_FRAMES["floats"] = ("pd.DataFrame({'f': [0.1, 1/3, 2/3, 1e-5, 6.1e-05, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300]})",
+    'unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])]))')
+JSON_FRAMES["rounding"] = ("pd.DataFrame({'f': [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125]})",
+    'unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])]))')
+JSON_TEXTS = ['a/b', '\u00e9', '\u2028 x', '"q"', '\\', 'tab\t', 'nl\n', '\x00', '\u65e5\u672c', '\U0001F600', '<>&']
+JSON_FRAMES["text"] = ("pd.DataFrame({'t': %r})" % (JSON_TEXTS,),
+    'unwrap(frame_new([column_text("t", [%s])]))' % ", ".join(q(t) for t in JSON_TEXTS))
+JSON_FRAMES["dates"] = ("pd.DataFrame({'d': pd.to_datetime(['2024-03-01 10:20:30.123456', '2024-03-02 00:00:00', None], format='mixed'), 'v': [1, 2, 3]})",
+    'unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])]))')
+
+
+def jw_case(name, frame_key, kwargs, setters):
+    pyexpr, guion = JSON_FRAMES[frame_key]
+    df = eval(pyexpr)
+    text = df.to_json(**kwargs)
+    expr = "json_write_options()"
+    for n, v in setters:
+        expr = "json_write_with_%s(%s, %s)" % (n, expr, v)
+    TESTS.append((name, "    assert(unwrap(frame_to_json_text(%s, %s)) == %s)" % (guion, expr, q(text))))
+
+
+for orient in ["columns", "records", "index", "split", "values", "table"]:
+    jw_case("json_write_" + orient, "mixed", {"orient": orient}, [("orient", q(orient))])
+for orient in ["records", "split", "table", "columns"]:
+    jw_case("json_write_dates_" + orient, "dates", {"orient": orient}, [("orient", q(orient))])
+jw_case("json_write_dates_iso", "dates", {"orient": "records", "date_format": "iso"}, [("orient", '"records"'), ("date_format", '"iso"')])
+jw_case("json_write_dates_iso_us", "dates", {"orient": "records", "date_format": "iso", "date_unit": "us"}, [("orient", '"records"'), ("date_format", '"iso"'), ("date_unit", '"us"')])
+jw_case("json_write_dates_s", "dates", {"orient": "records", "date_unit": "s"}, [("orient", '"records"'), ("date_unit", '"s"')])
+jw_case("json_write_dates_us", "dates", {"orient": "records", "date_unit": "us"}, [("orient", '"records"'), ("date_unit", '"us"')])
+jw_case("json_write_floats", "floats", {"orient": "records"}, [("orient", '"records"')])
+for p in [0, 1, 3, 15]:
+    jw_case("json_write_precision_%d" % p, "floats", {"orient": "records", "double_precision": p}, [("orient", '"records"'), ("double_precision", str(p))])
+for p in [0, 1, 2]:
+    jw_case("json_write_rounding_%d" % p, "rounding", {"orient": "records", "double_precision": p}, [("orient", '"records"'), ("double_precision", str(p))])
+jw_case("json_write_text", "text", {"orient": "records"}, [("orient", '"records"')])
+jw_case("json_write_text_unicode", "text", {"orient": "records", "force_ascii": False}, [("orient", '"records"'), ("force_ascii", "false")])
+jw_case("json_write_lines", "mixed", {"orient": "records", "lines": True}, [("orient", '"records"'), ("lines", "true")])
+jw_case("json_write_indent", "mixed", {"orient": "split", "indent": 2}, [("orient", '"split"'), ("indent", "2")])
+jw_case("json_write_indent_records", "mixed", {"orient": "records", "indent": 1}, [("orient", '"records"'), ("indent", "1")])
+jw_case("json_write_indent_table", "mixed", {"orient": "table", "indent": 1}, [("orient", '"table"'), ("indent", "1")])
+jw_case("json_write_split_no_index", "mixed", {"orient": "split", "index": False}, [("orient", '"split"'), ("index", "false")])
+jw_case("json_write_table_no_index", "mixed", {"orient": "table", "index": False}, [("orient", '"table"'), ("index", "false")])
+
+
+def jr_case(name, text, kwargs, setters, index=False):
+    df = pd.read_json(io.StringIO(text), **kwargs)
+    try:
+        # pandas gives float64 with NaN for integers with a missing value; Guion keeps them integers.
+        nullable = pd.read_json(io.StringIO(text), dtype_backend="numpy_nullable", **kwargs)
+        for col in df.columns:
+            if col in nullable.columns and pd.api.types.is_float_dtype(df[col].dtype) and pd.api.types.is_integer_dtype(nullable[col].dtype) and kwargs.get("dtype") is None:
+                df[col] = nullable[col]
+    except Exception:
+        pass
+    expr = "json_read_options()"
+    for n, v in setters:
+        expr = "json_read_with_%s(%s, %s)" % (n, expr, v)
+    TESTS.append((name, "    assert(describe(unwrap(frame_read_json_text_with(%s, %s))) == %s)" % (q(text), expr, q(canon(df, index, None, "index")))))
+
+
+jr_case("json_read_records", '[{"a":1,"b":"x"},{"a":2,"b":"y"}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_records_missing", '[{"a":1,"b":null},{"a":2,"b":3.5}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_records_ragged", '[{"a":1},{"b":2}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_records_mixed_bool", '[{"a":true,"b":null},{"a":false,"b":"x"}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_records_numeric_text", '[{"a":"1","b":"x"},{"a":"2","b":"y"}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_records_float_text", '[{"a":"1.5","b":"2024-03-01"},{"a":"2","b":"2024-03-02"}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_columns", '{"a":{"0":1,"1":2},"b":{"0":"x","1":"y"}}', {}, [])
+jr_case("json_read_columns_labels", '{"a":{"r1":1,"r2":2},"b":{"r1":"x","r2":"y"}}', {}, [], index=True)
+jr_case("json_read_index", '{"r1":{"a":1,"b":"x"},"r2":{"a":2,"b":"y"}}', {"orient": "index"}, [("orient", '"index"')], index=True)
+jr_case("json_read_split", '{"columns":["a","b"],"index":["r1","r2"],"data":[[1,"x"],[2,"y"]]}', {"orient": "split"}, [("orient", '"split"')], index=True)
+jr_case("json_read_split_positions", '{"columns":["a","b"],"index":[0,1],"data":[[1,"x"],[2,"y"]]}', {"orient": "split"}, [("orient", '"split"')])
+jr_case("json_read_values", '[[1,"x"],[2,"y"]]', {"orient": "values"}, [("orient", '"values"')])
+jr_case("json_read_lines", '{"a":1}\n{"a":2,"b":"x"}\n', {"lines": True}, [("lines", "true")])
+jr_case("json_read_lines_nrows", '{"a":1}\n{"a":2}\n{"a":3}\n', {"lines": True, "nrows": 2}, [("lines", "true"), ("nrows", "2")])
+jr_case("json_read_dates_iso_text", '[{"created_at":"2024-03-01","n":1},{"created_at":"2024-03-02","n":2}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_dates_epoch_ms", '[{"created_at":1709288430123,"date":1709288430123,"n":1}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_no_convert_dates", '[{"created_at":"2024-03-01","n":1}]', {"orient": "records", "convert_dates": False}, [("orient", '"records"'), ("convert_dates", "false")])
+jr_case("json_read_table", '{"schema":{"fields":[{"name":"index","type":"integer"},{"name":"a","type":"integer"},{"name":"d","type":"datetime"}],"primaryKey":["index"],"pandas_version":"1.4.0"},"data":[{"index":0,"a":1,"d":"2024-03-01T10:20:30.123"},{"index":1,"a":2,"d":"2024-03-02T00:00:00.000"}]}', {"orient": "table"}, [("orient", '"table"')])
+jr_case("json_read_float_int_mix", '[{"a":1.0,"b":2.5},{"a":2,"b":1}]', {"orient": "records"}, [("orient", '"records"')])
+jr_case("json_read_dtype", '[{"a":1,"b":2}]', {"orient": "records", "dtype": {"a": "float64"}}, [("orient", '"records"'), ("kinds", '{"a": "f64"}')])
+TESTS.append(("json_read_errors", '    assert(not is_ok(frame_read_json_text_with("[1,2", json_read_options())))\n    assert(not is_ok(frame_read_json_text_with("{\\"a\\":1}", json_read_with_orient(json_read_options(), "records"))))'))
+
+
+def norm_case(name, data, kwargs, setters):
+    df = pd.json_normalize(data, **kwargs)
+    expr = "normalize_options()"
+    for n, v in setters:
+        expr = "normalize_with_%s(%s, %s)" % (n, expr, v)
+    TESTS.append((name, "    assert(describe(unwrap(frame_json_normalize_text(%s, %s))) == %s)" % (q(json.dumps(data)), expr, q(canon(df)))))
+
+
+NEST = [{"id": 1, "name": {"first": "A", "last": "B"}, "info": {"x": {"y": 5}}}, {"id": 2, "name": {"first": "C"}, "info": {"x": {"y": 6}}}]
+norm_case("normalize_flat", NEST, {}, [])
+norm_case("normalize_sep", NEST, {"sep": "_"}, [("sep", '"_"')])
+norm_case("normalize_max_level", NEST, {"max_level": 1}, [("max_level", "1")])
+norm_case("normalize_max_level_0", NEST, {"max_level": 0}, [("max_level", "0")])
+REC = [{"state": "FL", "counties": [{"name": "Dade", "pop": 12}, {"name": "Broward", "pop": 40}]}, {"state": "OH", "counties": [{"name": "Summit", "pop": 60}]}]
+norm_case("normalize_record_path", REC, {"record_path": "counties"}, [("record_path", tlist(["counties"]))])
+norm_case("normalize_meta", REC, {"record_path": "counties", "meta": ["state"]}, [("record_path", tlist(["counties"])), ("meta", tlist(["state"]))])
+norm_case("normalize_prefixes", REC, {"record_path": "counties", "meta": ["state"], "record_prefix": "c_", "meta_prefix": "m_"}, [("record_path", tlist(["counties"])), ("meta", tlist(["state"])), ("record_prefix", '"c_"'), ("meta_prefix", '"m_"')])
+
+
 def emit():
     names = set()
     out = []
@@ -265,6 +371,7 @@ if __name__ == "__main__":
         head = handle.read()
     if MARKER in head:
         head = head[: head.index(MARKER)]
+    body = emit()
     with open(TARGET, "w") as handle:
-        handle.write(head + MARKER + "\n" + emit())
+        handle.write(head + MARKER + "\n" + body)
     print("wrote", len(TESTS), "cases to", TARGET)

@@ -1,0 +1,5 @@
+data/rows.csv
+data/rows_records.json
+data/rows.jsonl
+out_*
+.guion/

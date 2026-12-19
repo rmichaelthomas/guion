@@ -902,3 +902,138 @@ pub fn resample_with_offset(options: ResampleOptions, value: Text) -> ResampleOp
 # `None`, `n/a`, `nan` and `null`.
 pub fn csv_default_na_values() -> List[Text]:
     return ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+
+# `read_json`: `frame_read_json_with(path, options)`. The defaults are pandas'.
+pub record JsonReadOptions:
+    orient: Text
+    lines: Bool
+    nested: Bool
+    kinds: Map[Text, Text]
+    convert_dates: Bool
+    keep_default_dates: Bool
+    date_columns: List[Text]
+    date_unit: Text
+    numeric_text: Bool
+    encoding: Text
+    encoding_errors: Text
+    compression: Text
+    nrows: Int
+
+pub fn json_read_options() -> JsonReadOptions:
+    let empty_kinds: Map[Text, Text] = {}
+    let empty_date_columns: List[Text] = []
+    return JsonReadOptions("columns", false, false, empty_kinds, true, true, empty_date_columns, "", true, "utf-8", "strict", "infer", -1)
+
+# orient: `columns`, `records`, `index`, `split`, `values` or `table` (`orient`); with `lines`, one object per line.
+pub fn json_read_with_orient(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(value, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# lines: read one JSON object per line (`lines`).
+pub fn json_read_with_lines(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, value, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# nested: read arrays as `list` columns and objects as `struct` columns instead of their JSON text.
+pub fn json_read_with_nested(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, value, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# kinds: the kind of named columns (`dtype={"a": "float"}`).
+pub fn json_read_with_kinds(options: JsonReadOptions, value: Map[Text, Text]) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, value, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# convert_dates: convert date-like columns (`convert_dates`).
+pub fn json_read_with_convert_dates(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, value, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# keep_default_dates: also convert columns named like dates (`keep_default_dates`: names ending `_at` or `_time`, starting `timestamp`, or `modified`, `date`, `datetime`).
+pub fn json_read_with_keep_default_dates(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, value, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# date_columns: columns to convert as dates (`convert_dates=[...]`).
+pub fn json_read_with_date_columns(options: JsonReadOptions, value: List[Text]) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, value, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# date_unit: the unit of epoch numbers: `s`, `ms`, `us`, `ns`; empty detects it (`date_unit`).
+pub fn json_read_with_date_unit(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, value, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# numeric_text: read text that is all numbers as numbers, as pandas does (`dtype=True`).
+pub fn json_read_with_numeric_text(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, value, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# encoding: the file encoding (`encoding`).
+pub fn json_read_with_encoding(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, value, options.encoding_errors, options.compression, options.nrows)
+
+# encoding_errors: `strict`, `replace` or `ignore` (`encoding_errors`).
+pub fn json_read_with_encoding_errors(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, value, options.compression, options.nrows)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zip`, `xz`, `zstd`, `tar` (`compression`).
+pub fn json_read_with_compression(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, value, options.nrows)
+
+# nrows: read only this many lines, -1 for all (`nrows`, with `lines`).
+pub fn json_read_with_nrows(options: JsonReadOptions, value: Int) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, value)
+
+
+# `to_json`: `frame_write_json_with(frame, path, options)` and `frame_to_json_text(frame, options)`. The defaults are pandas'.
+pub record JsonWriteOptions:
+    orient: Text
+    date_format: Text
+    date_unit: Text
+    double_precision: Int
+    force_ascii: Bool
+    lines: Bool
+    indent: Int
+    index: Bool
+    compression: Text
+    encoding: Text
+    mode: Text
+
+pub fn json_write_options() -> JsonWriteOptions:
+    return JsonWriteOptions("columns", "epoch", "ms", 10, true, false, 0, true, "infer", "utf-8", "w")
+
+# orient: `columns`, `records`, `index`, `split`, `values` or `table` (`orient`).
+pub fn json_write_with_orient(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(value, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# date_format: `epoch` or `iso` (`date_format`).
+pub fn json_write_with_date_format(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, value, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# date_unit: `s`, `ms` or `us` (`date_unit`); with `date_format` `iso`, `auto` writes millisecond digits unless a value has microseconds.
+pub fn json_write_with_date_unit(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, value, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# double_precision: decimals written for a float, 0 to 15 (`double_precision`); -1 writes the shortest text that reads back the same.
+pub fn json_write_with_double_precision(options: JsonWriteOptions, value: Int) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, value, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# force_ascii: write every non-ASCII character as `\uXXXX` (`force_ascii`).
+pub fn json_write_with_force_ascii(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, value, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# lines: one object per line, for orient `records` (`lines`).
+pub fn json_write_with_lines(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, value, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# indent: spaces of indentation, 0 for none (`indent`).
+pub fn json_write_with_indent(options: JsonWriteOptions, value: Int) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, value, options.index, options.compression, options.encoding, options.mode)
+
+# index: write the row labels, for orients that have them (`index`).
+pub fn json_write_with_index(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, value, options.compression, options.encoding, options.mode)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zip`, `xz`, `zstd`, `tar` (`compression`).
+pub fn json_write_with_compression(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, value, options.encoding, options.mode)
+
+# encoding: the file encoding.
+pub fn json_write_with_encoding(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, value, options.mode)
+
+# mode: `w`, or `a` to append (lines only) (`mode`).
+pub fn json_write_with_mode(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, value)

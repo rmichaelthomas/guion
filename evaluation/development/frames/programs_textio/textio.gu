@@ -1,0 +1,85 @@
+import "pkg:frames/src/lib.gu"
+
+# Times the text input and output lanes on the 1,000,000-row benchmark CSV. Each lane prints
+# `label median_ms checksum`: the median of three timed calls after one warm-up call.
+
+fn total(frame: Frame, name: Text) -> Float64:
+    return column_sum(unwrap(frame_column(frame, name)))
+
+fn read_opts() -> CsvReadOptions:
+    var kinds: Map[Text, Text] = {}
+    set kinds = map_set(kinds, "id", "i64")
+    set kinds = map_set(kinds, "group", "text")
+    var o = csv_read_with_kinds(csv_read_options(), kinds)
+    set o = csv_read_with_usecols(o, ["id", "group", "x", "y"])
+    set o = csv_read_with_na_values(o, ["-", "?"])
+    return o
+
+fn chunked() -> Float64:
+    let opened = unwrap(frame_csv_reader("data/rows.csv", csv_read_options(), 100000))
+    var rows = 0
+    var sum = 0.0
+    var more = true
+    while more:
+        match unwrap(frame_csv_next(opened)):
+            Some(frame):
+                set rows = rows + frame_rows(frame)
+                set sum = sum + total(frame, "x")
+            None:
+                set more = false
+    let _closed = frame_csv_close(opened)
+    return int_to_float(rows) + sum
+
+fn lane(index: Int, rows: Frame, lookup: Frame) -> Float64:
+    if index == 0:
+        let frame = unwrap(frame_read_csv_opts("data/rows.csv", read_opts()))
+        return int_to_float(frame_rows(frame)) + total(frame, "x")
+    else if index == 1:
+        let frame = unwrap(frame_read_csv("data/rows.csv"))
+        return int_to_float(frame_rows(frame)) + total(frame, "x")
+    else if index == 2:
+        return chunked()
+    else if index == 3:
+        return int_to_float(unwrap(frame_write_csv_opts(rows, "out_guion.csv", csv_write_with_index(csv_write_options(), false))))
+    else if index == 4:
+        let frame = unwrap(frame_read_json("data/rows_records.json", "records"))
+        return int_to_float(frame_rows(frame)) + total(frame, "x")
+    else if index == 5:
+        let frame = unwrap(frame_read_jsonl("data/rows.jsonl"))
+        return int_to_float(frame_rows(frame)) + total(frame, "x")
+    else if index == 6:
+        return int_to_float(unwrap(frame_write_json(rows, "out_guion.json", "records")))
+    else if index == 7:
+        return int_to_float(unwrap(frame_write_jsonl(rows, "out_guion.jsonl")))
+    else:
+        let joined = unwrap(frame_join(rows, lookup, ["group"], "outer"))
+        return int_to_float(frame_rows(joined)) + total(joined, "weight")
+
+fn timed(label: Text, index: Int, rows: Frame, lookup: Frame) -> Unit:
+    var check = lane(index, rows, lookup)
+    var samples: List[Float64] = []
+    var round = 0
+    while round < 3:
+        let start = unix_time_ms()
+        set check = lane(index, rows, lookup)
+        let end = unix_time_ms()
+        set samples = list_push(samples, int_to_float(end - start))
+        set round = round + 1
+    let ordered = sort(samples)
+    print(label + " " + float_to_text(ordered[1]) + " " + float_to_text(check))
+
+fn main() -> Unit:
+    let rows = unwrap(frame_read_csv("data/rows.csv"))
+    let lookup = unwrap(frame_read_csv("data/lookup.csv"))
+    let names = ["read_csv_opts", "read_csv", "read_csv_chunked", "to_csv", "read_json_records", "read_json_lines", "to_json_records", "to_json_lines", "join_outer"]
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
+    var index = 0
+    while index < 9:
+        if only == "" or only == names[index]:
+            timed(names[index], index, rows, lookup)
+        set index = index + 1
