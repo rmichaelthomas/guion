@@ -162,6 +162,9 @@ pub struct Options {
     /// `None`: `\n`, `\r\n` and `\r` all end a record.
     terminator: Option<u8>,
     skipinitialspace: bool,
+    /// `index_col=False`: a data row with more fields than the header is cut to the header's width
+    /// (instead of its leading fields becoming the index).
+    index_false: bool,
     skip_blank_lines: bool,
     header: Header,
     names: Option<Vec<String>>,
@@ -236,6 +239,7 @@ impl Options {
             comment: None,
             terminator: None,
             skipinitialspace: false,
+            index_false: false,
             skip_blank_lines: true,
             header: Header::Row(0),
             names: None,
@@ -316,6 +320,7 @@ impl Options {
                     }
                 }
                 "skipinitialspace" => options.skipinitialspace = boolean(key, value)?,
+                "index_false" => options.index_false = boolean(key, value)?,
                 "skip_blank_lines" => options.skip_blank_lines = boolean(key, value)?,
                 "header" => {
                     header_set = true;
@@ -2021,6 +2026,7 @@ impl<R: BufRead> ColumnsReader<R> {
         } else {
             self.names = names;
             self.choose_columns()?;
+            self.read_first_row()?;
         }
         self.na_sets = self
             .used
@@ -2051,6 +2057,35 @@ impl<R: BufRead> ColumnsReader<R> {
             })
             .collect();
         let _ = meter;
+        Ok(())
+    }
+
+    /// The first data row says how wide the data is: a row with more fields than the header makes
+    /// its leading fields the index (one column for each field more, named `\u{1}0`, `\u{1}1`...,
+    /// which the caller turns into the index), as pandas reads it, or, with `index_col=False`, is
+    /// cut to the header's width. The row is filed here; a later row longer than this one is a
+    /// bad line.
+    fn read_first_row(&mut self) -> Result<(), CsvError> {
+        if self.options.nrows == Some(0) {
+            return Ok(());
+        }
+        let Some((record_start, line)) = self.next_content_record()? else {
+            return Ok(());
+        };
+        let extra = self.tokenizer.spans.len().saturating_sub(self.names.len());
+        if extra > 0 {
+            if self.options.index_false {
+                // The fields past the header's are read as columns that are never kept.
+                self.names.extend((0..extra).map(|_| String::new()));
+            } else {
+                let mut names: Vec<String> = (0..extra).map(|k| format!("\u{1}{k}")).collect();
+                names.append(&mut self.names);
+                self.names = names;
+                let kept: Vec<usize> = self.used.iter().map(|&i| i + extra).collect();
+                self.used = (0..extra).chain(kept).collect();
+            }
+        }
+        self.push_record(record_start, line)?;
         Ok(())
     }
 
@@ -2509,6 +2544,8 @@ impl<R: BufRead> ColumnsReader<R> {
         meter: &mut Meter<'_>,
     ) -> Result<Option<Vec<ColumnData>>, CsvError> {
         let threads = parallel_read_threads();
+        // The first data row is read when the reader opens: the chunk's other rows are scanned for.
+        let held = self.store.rows;
         if threads < 2
             || rows == 0
             || self.options.terminator.is_some()
@@ -2521,7 +2558,7 @@ impl<R: BufRead> ColumnsReader<R> {
             || self.tokenizer.state != State::Start
             || self.tokenizer.skip_lf
             || !self.tokenizer.spans.is_empty()
-            || self.store.rows != 0
+            || self.store.rows >= rows
             || self.names.is_empty()
             || self.raw_index < self.options.skiprows
             || self.options.skip_lines.iter().any(|&i| i >= self.raw_index)
@@ -2585,7 +2622,7 @@ impl<R: BufRead> ColumnsReader<R> {
                     records += 1;
                     content += 1;
                 }
-                if content == rows && !in_quote {
+                if content == rows - held && !in_quote {
                     done = Some(at);
                 }
             }
@@ -4016,5 +4053,160 @@ mod tests {
             .map(|row| format!("{row},{}\r", row % 7))
             .collect();
         same(carriage.as_bytes(), &[("header", "none")]);
+    }
+
+    /// A table whose header has `header` columns and whose first data row has `extra` fields more:
+    /// the later rows are as long as the first, or shorter, with now and then a quoted field, a
+    /// blank line, a trailing separator or (`bad`) a row longer than the first.
+    fn lead_table(seed: u64, rows: usize, header: usize, extra: usize, bad: bool) -> Vec<u8> {
+        let mut random = Lcg(seed);
+        let names: Vec<String> = (0..header).map(|c| format!("c{c}")).collect();
+        let mut out = names.join(",");
+        out.push('\n');
+        let total = header + extra;
+        for row in 0..rows {
+            let mut count = total;
+            if row > 0 {
+                match random.next() % 12 {
+                    0 => count = 1 + (random.next() as usize) % total,
+                    1 if bad => count = total + 1,
+                    _ => {}
+                }
+            }
+            let mut fields: Vec<String> = Vec::new();
+            for column in 0..count {
+                fields.push(match random.next() % 9 {
+                    0 => String::new(),
+                    1 => format!("\"q,{column}\""),
+                    2 => format!("{}.{}", random.next() % 100, random.next() % 10),
+                    3 if column + 1 == count => String::new(),
+                    4 => format!("t{}", random.next() % 5),
+                    _ => format!("{}", random.next() % 1000),
+                });
+            }
+            out.push_str(&fields.join(","));
+            out.push('\n');
+            if random.next().is_multiple_of(40) {
+                out.push('\n');
+            }
+        }
+        out.into_bytes()
+    }
+
+    /// A first data row with more fields than the header makes its leading fields the index, in
+    /// one piece or in many, in one read or in chunks.
+    #[test]
+    fn leading_fields_of_a_long_first_row_are_the_same_columns_however_they_are_read() {
+        // The plain rule.
+        let (columns, _) = read(b"a,b\n1,2,3\n4,5,6\n", &[], None);
+        let columns = columns.expect("read");
+        let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["\u{1}0", "a", "b"]);
+        assert_eq!(columns[0].ints, [1, 4]);
+        assert_eq!(columns[1].ints, [2, 5]);
+        assert_eq!(columns[2].ints, [3, 6]);
+        let (columns, _) = read(b"a,b\n1,2,3,4\n5,6,7,8\n", &[], None);
+        let names: Vec<String> = columns.expect("read").into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["\u{1}0", "\u{1}1", "a", "b"]);
+        // The first row decides: a later long row is a bad line.
+        let (columns, _) = read(b"a,b\n1,2\n3,4,5\n", &[], None);
+        assert!(columns.is_err());
+        let (columns, _) = read(b"a,b\n1,2,3\n4,5,6,7\n", &[], None);
+        assert!(columns.is_err());
+        let (columns, _) = read(b"a,b\n1,2,3\n4,5,6,7\n", &[("on_bad_lines", "skip")], None);
+        assert_eq!(columns.expect("skip").len(), 3);
+        // A shorter later row is padded, not an error.
+        let (columns, _) = read(b"a,b\n1,2,3\n4,5\n", &[], None);
+        let columns = columns.expect("short row");
+        assert_eq!(columns[0].valid, [true, true]);
+        assert_eq!(columns[2].valid, [true, false]);
+        // `index_col=False` cuts every row to the header's width.
+        let (columns, _) = read(b"a,b\n1,2,3\n4,5,6\n", &[("index_false", "true")], None);
+        let columns = columns.expect("index_false");
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].ints, [1, 4]);
+        assert_eq!(columns[1].ints, [2, 5]);
+        // `usecols` keeps the index and chooses among the header's columns.
+        let (columns, _) = read(
+            b"a,b,c\n1,2,3,4\n5,6,7,8\n",
+            &[("usecols", "a\u{1f}c")],
+            None,
+        );
+        let columns = columns.expect("usecols");
+        assert_eq!(columns.len(), 3);
+        assert_eq!(columns[1].ints, [2, 6]);
+        assert_eq!(columns[2].ints, [4, 8]);
+        let (columns, _) = read(
+            b"a,b,c\n1,2,3,4\n5,6,7,8\n",
+            &[("usecols_index", "0")],
+            None,
+        );
+        assert_eq!(columns.expect("usecols_index").len(), 2);
+        // No header: the first row is the width, with `names` it is the names'.
+        let (columns, _) = read(b"1,2,3\n4,5,6\n", &[("names", "x\u{1f}y")], None);
+        let columns = columns.expect("names");
+        assert_eq!(columns.len(), 3);
+        assert_eq!(columns[1].name, "x");
+        // A header and no rows has no index.
+        let (columns, _) = read(b"a,b\n", &[], None);
+        assert_eq!(columns.expect("empty").len(), 2);
+
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let mut in_pieces = 0;
+        for (seed, header, extra, bad) in [
+            (1u64, 3usize, 1usize, false),
+            (2, 1, 1, false),
+            (3, 4, 2, false),
+            (4, 5, 3, false),
+            (5, 3, 1, true),
+            (6, 2, 2, true),
+            (7, 6, 1, false),
+        ] {
+            let table = lead_table(seed, 4000, header, extra, bad);
+            for pairs in [
+                vec![],
+                vec![("on_bad_lines", "skip")],
+                vec![("index_false", "true")],
+                vec![("usecols_index", "0")],
+                vec![("header", "none"), ("names", "n0\u{1f}n1\u{1f}n2")],
+            ] {
+                let (single, none) = read(&table, &pairs, None);
+                assert_eq!(none, 0);
+                for piece in [64usize, 500, 4000] {
+                    let (split, reads) = read(&table, &pairs, Some(piece));
+                    assert!(
+                        split == single
+                            || matches!((&split, &single), (Err(a), Err(b)) if format!("{a:?}") == format!("{b:?}")),
+                        "seed {seed}, piece {piece}, options {pairs:?}: {}",
+                        describe_difference(&split, &single)
+                    );
+                    in_pieces += reads;
+                }
+                if let Ok(columns) = &single {
+                    let wanted = if pairs.contains(&("index_false", "true")) {
+                        header
+                    } else if pairs.contains(&("usecols_index", "0")) {
+                        extra + 1
+                    } else if pairs.iter().any(|pair| pair.0 == "names") {
+                        // Three names, the first row's width in all.
+                        header + extra
+                    } else {
+                        header + extra
+                    };
+                    let wanted = if pairs.iter().any(|pair| pair.0 == "names") {
+                        (header + extra).max(3)
+                    } else {
+                        wanted
+                    };
+                    assert_eq!(columns.len(), wanted, "seed {seed}, options {pairs:?}");
+                }
+                for rows in [1usize, 7, 100, 999, 4000] {
+                    in_pieces += same_chunks(&table, &pairs, rows);
+                }
+            }
+        }
+        assert!(in_pieces > 0, "some of the reads were made in pieces");
     }
 }
