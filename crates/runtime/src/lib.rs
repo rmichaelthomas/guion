@@ -5705,7 +5705,7 @@ impl Instance {
                     }
                 };
                 let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
-                if let Err(error) = fs::write(&resolved, content.as_slice()) {
+                if let Err(error) = atomic_replace_bytes(&resolved, content.as_slice()) {
                     self.finish_effect(effect, EffectOutcome::ReturnedError);
                     push_stack!(file_error_result(RuntimeError::new(
                         "R_FILE_WRITE",
@@ -15017,6 +15017,30 @@ mod function_cache_tests {
 }
 
 fn atomic_replace_text(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_replace_bytes(path, content.as_bytes())
+}
+
+/// Writes `content` to a temporary file next to `path` and renames it over `path`, so a full disk
+/// or a crash leaves the old file whole. The file keeps its permissions; a symbolic link is
+/// followed, so the link stays a link and its target is the file replaced.
+fn atomic_replace_bytes(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let followed;
+    let path = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            followed = match fs::canonicalize(path) {
+                Ok(target) => target,
+                Err(_) => {
+                    let link = fs::read_link(path)?;
+                    match path.parent() {
+                        Some(parent) => parent.join(link),
+                        None => link,
+                    }
+                }
+            };
+            followed.as_path()
+        }
+        _ => path,
+    };
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
@@ -15041,7 +15065,7 @@ fn atomic_replace_text(path: &Path, content: &str) -> std::io::Result<()> {
         };
 
         let replacement = (|| {
-            file.write_all(content.as_bytes())?;
+            file.write_all(content)?;
             if let Some(permissions) = &permissions {
                 fs::set_permissions(&temporary, permissions.clone())?;
             }
@@ -15633,4 +15657,71 @@ fn reenters_vm(op: &Op) -> bool {
             | Op::SortByIntKey(_)
             | Op::MergeSortedByIntKey(_)
     )
+}
+
+#[cfg(test)]
+mod atomic_replace_bytes_tests {
+    use super::atomic_replace_bytes;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("guion-atomic-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn replaces_whole_and_leaves_no_temporary_file() {
+        let dir = scratch("whole");
+        let path = dir.join("book.bin");
+        fs::write(&path, b"old old old").unwrap();
+        atomic_replace_bytes(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_permissions_and_follows_a_symbolic_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = scratch("link");
+        let target = dir.join("real.bin");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("link.bin");
+        symlink(&target, &link).unwrap();
+        atomic_replace_bytes(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file() {
+        let dir = scratch("fail");
+        let path = dir.join("book.bin");
+        fs::write(&path, b"old").unwrap();
+        // The destination is a directory, so the rename fails after the temporary file was written.
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(atomic_replace_bytes(&blocked, b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
