@@ -18,6 +18,7 @@ import "std:text"
 import "std:zip"
 import "std:xml"
 import "std:encoding"
+import "std:math"
 import "docio.gu"
 import "xlgrid.gu"
 
@@ -305,62 +306,83 @@ fn text_parse_int_or(text: Text, fallback: Int) -> Int:
 # A sheet
 # ---------------------------------------------------------------------------------------------
 
-# The doubles of the record bytes: the number at `at` of `raw`.
-fn xlsb_f64(raw: Bytes, at: Int) -> Float64:
-    return array_get(array_f64_from_bytes(bytes_slice(raw, at, at + 8)), 0)
+# The powers of two a double is built from: entry `e` is 2^(e - 1075), the weight of the last bit of the fraction.
+fn xlsb_powers() -> Array[f64]:
+    var table = array_f64_zeros([2048])
+    var e = 0
+    while e < 2048:
+        var exponent = e - 1075
+        if e == 0:
+            set exponent = -1074
+        set table = array_set(table, e, math_pow(2.0, int_to_float(exponent)))
+        set e = e + 1
+    return table
 
-# Whether the 8 bytes at `at` are a number a Float64 can hold; `2` for infinity (the file is refused), `1` for NaN.
-fn xlsb_double_state(raw: Bytes, at: Int) -> Int:
-    if raw[at + 7] % 128 != 127 or raw[at + 6] < 240:
+fn xlsb_u32(a: Array[u8], at: Int) -> Int:
+    return array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+
+# The finite double whose high 32 bits are `hi` and low 32 bits `lo` (the exponent field is not 2047).
+fn xlsb_double(powers: Array[f64], hi: Int, lo: Int) -> Float64:
+    let e = (hi // 1048576) % 2048
+    let fraction = (hi % 1048576) * 4294967296 + lo
+    var magnitude = 0.0
+    if e == 0:
+        set magnitude = int_to_float(fraction) * array_get(powers, 0)
+    else:
+        set magnitude = int_to_float(4503599627370496 + fraction) * array_get(powers, e)
+    if hi >= 2147483648:
+        return 0.0 - magnitude
+    return magnitude
+
+# Whether the 8 bytes at `at` are a number a Float64 can hold: 0 finite, 2 infinity (the file is refused), 1 NaN.
+fn xlsb_double_state(a: Array[u8], at: Int) -> Int:
+    if array_get(a, at + 7) % 128 != 127 or array_get(a, at + 6) < 240:
         return 0
-    if raw[at + 6] == 240 and raw[at] == 0 and raw[at + 1] == 0 and raw[at + 2] == 0 and raw[at + 3] == 0 and raw[at + 4] == 0 and raw[at + 5] == 0:
+    if array_get(a, at + 6) == 240 and xlsb_u32(a, at) == 0 and array_get(a, at + 4) == 0 and array_get(a, at + 5) == 0:
         return 2
     return 1
 
-# The RK number at `at` (4 bytes) and whether it is infinity (2), NaN (1) or finite (0).
-fn xlsb_rk_state(raw: Bytes, at: Int) -> Int:
-    if raw[at] % 4 >= 2:
+# The same for an RK number (4 bytes; the low 32 bits of the double are zero).
+fn xlsb_rk_state(a: Array[u8], at: Int) -> Int:
+    if array_get(a, at) % 4 >= 2:
         return 0
-    if raw[at + 3] % 128 == 127 and raw[at + 2] >= 240:
-        if raw[at + 2] == 240 and raw[at + 1] == 0 and raw[at + 3] == 127 and raw[at] % 4 == 0:
+    if array_get(a, at + 3) % 128 == 127 and array_get(a, at + 2) >= 240:
+        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0 and array_get(a, at + 3) == 127:
             return 2
         return 1
     return 0
 
-fn xlsb_rk(raw: Bytes, at: Int) -> Float64:
-    let low = raw[at]
+fn xlsb_rk(a: Array[u8], powers: Array[f64], at: Int) -> Float64:
+    let low = array_get(a, at)
     var v = 0.0
     if low % 4 >= 2:
-        var whole = low + raw[at + 1] * 256 + raw[at + 2] * 65536 + raw[at + 3] * 16777216
+        var whole = xlsb_u32(a, at)
         if whole >= 2147483648:
             set whole = whole - 4294967296
         set v = int_to_float(whole // 4)
     else:
-        set v = array_get(array_f64_from_bytes(bytes_from_ints([0, 0, 0, 0, low - low % 4, raw[at + 1], raw[at + 2], raw[at + 3]])), 0)
+        set v = xlsb_double(powers, xlsb_u32(a, at) - low % 4, 0)
     if low % 2 == 1:
         return v / 100.0
     return v
 
-# What a scan found: a status (0 fine; 1 a record cut short; 2 a shared string number outside the table; 3 a row or column
-# outside the sheet; 4 infinity; 5 the sheet is too large), the extent, the count of cells and of cells holding text.
-pub record XlsbScan:
-    status: Int
-    rows: Int
-    cols: Int
-    cells: Int
-    texts: Int
-    kinds: Array[u8]
-    values: Array[f64]
-    special: Array[i64]
-
+# What a scan found: an array of numbers (a function that returns a record that holds an array it updated in a loop does not
+# get machine code, one that returns the array does). With `nc` cells (1 when only measuring) it is
+# `nc` values, `nc` kinds (a cell that holds text has kind 10 and the offset of its string as value), then the status (0 fine; 1 a record cut
+# short; 2 a shared string number outside the table; 3 a cell outside the sheet; 4 infinity; 5 the sheet is too large; 6 a cell outside the `rows` by `cols` that were guessed), the
+# rows, the columns, the cells and the cells that hold text.
+#
 # Walks the records from `start` (after BrtBeginSheetData). With `fill` false it only measures; with it true it puts the
 # cells into `kinds` and `values` (`rows` high, `cols` wide, column by column) and the slot, body offset and end of the
 # cells that hold text in `special` (three numbers each).
-fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[u8], shared_count: Int, shared_empty: Array[u8], in_kinds: Array[u8], in_values: Array[f64], in_special: Array[i64], max_cells: Int) -> XlsbScan:
-    let n = len(raw)
-    var kinds = in_kinds
-    var values = in_values
-    var special = in_special
+fn xlsb_scan(a: Array[u8], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[u8], shared_count: Int, shared_empty: Array[u8], guessed: Bool, max_cells: Int) -> Array[f64]:
+    let n = array_size(a)
+    var cell_count = 1
+    if fill:
+        set cell_count = rows * cols + 1
+    let kind_base = cell_count
+    let stats_base = cell_count * 2
+    var out = array_f64_zeros([stats_base + 5])
     var pos = start
     var row = -1
     var max_row = -1
@@ -374,14 +396,14 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
             set status = 1
             set running = false
         else:
-            var id = raw[pos]
+            var id = array_get(a, pos)
             var at = pos + 1
             if id >= 128:
                 if at >= n:
                     set status = 1
                     set running = false
                 else:
-                    set id = (id % 128) + raw[at] * 128
+                    set id = (id % 128) + array_get(a, at) * 128
                     set at = at + 1
             var size = 0
             if running:
@@ -394,7 +416,7 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
                         set running = false
                         set more = false
                     else:
-                        let b = raw[at]
+                        let b = array_get(a, at)
                         set at = at + 1
                         set taken = taken + 1
                         set size = size + (b % 128) * shift
@@ -414,7 +436,7 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
                             set status = 1
                             set running = false
                         else:
-                            set row = raw[at] + raw[at + 1] * 256 + raw[at + 2] * 65536 + raw[at + 3] * 16777216
+                            set row = array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
                     else if id >= 1 and id <= 11:
                         # A cell: the column, the style, then the value.
                         var need = 9
@@ -428,38 +450,38 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
                             set status = 1
                             set running = false
                         else:
-                            let col = raw[at] + raw[at + 1] * 256 + raw[at + 2] * 65536 + raw[at + 3] * 16777216
-                            let style = raw[at + 4] + raw[at + 5] * 256 + raw[at + 6] * 65536
+                            let col = array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+                            let style = array_get(a, at + 4) + array_get(a, at + 5) * 256 + array_get(a, at + 6) * 65536
                             var kind = 0
                             var value = 0.0
                             if id == 2:
-                                let state = xlsb_rk_state(raw, at + 8)
+                                let state = xlsb_rk_state(a, at + 8)
                                 if state == 2:
                                     set status = 4
                                     set running = false
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
-                                        set value = xlsb_rk(raw, at + 8)
+                                        set value = xlsb_rk(a, powers, at + 8)
                                         if value == 0.0:
                                             set value = 0.0
                             else if id == 5 or id == 9:
-                                let state = xlsb_double_state(raw, at + 8)
+                                let state = xlsb_double_state(a, at + 8)
                                 if state == 2:
                                     set status = 4
                                     set running = false
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
-                                        set value = xlsb_f64(raw, at + 8)
+                                        set value = xlsb_double(powers, xlsb_u32(a, at + 12), xlsb_u32(a, at + 8))
                                         if value == 0.0:
                                             set value = 0.0
                             else if id == 4 or id == 10:
                                 set kind = 3
-                                if raw[at + 8] != 0:
+                                if array_get(a, at + 8) != 0:
                                     set value = 1.0
                             else if id == 7:
-                                let index = raw[at + 8] + raw[at + 9] * 256 + raw[at + 10] * 65536 + raw[at + 11] * 16777216
+                                let index = array_get(a, at + 8) + array_get(a, at + 9) * 256 + array_get(a, at + 10) * 65536 + array_get(a, at + 11) * 16777216
                                 if index >= shared_count:
                                     set status = 2
                                     set running = false
@@ -468,6 +490,9 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
                                     set value = int_to_float(index)
                             else if id == 6 or id == 8:
                                 set kind = 10
+                                if xlsb_u32(a, at + 8) * 2 + 12 > size:
+                                    set status = 1
+                                    set running = false
                             if running and kind == 1 and style < array_size(classes):
                                 let class = array_get(classes, style)
                                 if class == 1:
@@ -487,20 +512,41 @@ fn xlsb_scan(raw: Bytes, start: Int, fill: Bool, rows: Int, cols: Int, classes: 
                                     if cells > max_cells:
                                         set status = 5
                                         set running = false
+                                    if running and fill and (row >= rows or col >= cols):
+                                        set status = 6
+                                        set running = false
                                     if running and fill:
                                         let slot = col * rows + row
+                                        var stored_value = value
                                         if kind == 10:
-                                            set special = array_set(special, texts * 3, slot)
-                                            set special = array_set(special, texts * 3 + 1, at + 8)
-                                            set special = array_set(special, texts * 3 + 2, at + size)
-                                            set kinds = array_set(kinds, slot, 2)
-                                            set values = array_set(values, slot, 0.0)
-                                        else:
-                                            set kinds = array_set(kinds, slot, kind)
-                                            set values = array_set(values, slot, value)
+                                            set stored_value = int_to_float(at + 8)
+                                        set out = array_set(out, slot, stored_value)
+                                        set out = array_set(out, kind_base + slot, int_to_float(kind))
                                     if kind == 10:
                                         set texts = texts + 1
-    return XlsbScan(status, max_row + 1, max_col + 1, cells, texts, kinds, values, special)
+    set out = array_set(out, stats_base, int_to_float(status))
+    set out = array_set(out, stats_base + 1, int_to_float(max_row + 1))
+    set out = array_set(out, stats_base + 2, int_to_float(max_col + 1))
+    set out = array_set(out, stats_base + 3, int_to_float(cells))
+    set out = array_set(out, stats_base + 4, int_to_float(texts))
+    return out
+
+# The rows and columns the dimension record of the sheet claims (before the cells), or [0, 0].
+fn xlsb_dimension(raw: Bytes, start: Int) -> List[Int]:
+    var pos = 0
+    var more = true
+    while more and pos < start:
+        let found = xlsb_record(raw, pos)
+        if len(found) == 0:
+            set more = false
+        else:
+            if found[0] == 148 and found[2] >= 16:
+                let last_row = xbu32(raw, found[1] + 4)
+                let last_col = xbu32(raw, found[1] + 12)
+                if last_row < 1048576 and last_col < 16384:
+                    return [last_row + 1, last_col + 1]
+            set pos = found[1] + found[2]
+    return [0, 0]
 
 fn xlsb_scan_error(status: Int) -> StdError:
     if status == 1:
@@ -562,34 +608,55 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
         if len(book.shared[at]) == 0:
             set empty = array_set(empty, at, 1)
         set at = at + 1
-    let none_kinds = array_u8_zeros([0])
-    let none_values = array_f64_zeros([0])
-    let none_special = array_i64_zeros([0])
-    let measured = xlsb_scan(raw, start, false, 0, 0, class_bytes, len(book.shared), empty, none_kinds, none_values, none_special, xlsb_max_cells())
-    if measured.status != 0:
-        return Err(xlsb_scan_error(measured.status))
-    let rows = measured.rows
-    let cols = measured.cols
-    if rows * cols > xlsb_max_cells():
-        return Err(xlsb_failure("the sheet is " + int_to_text(rows) + " rows by " + int_to_text(cols) + " columns, more cells than a run may hold (the allocation_bytes limit)"))
-    var kinds = array_u8_zeros([rows * cols + 1])
-    var values = array_f64_zeros([rows * cols + 1])
-    var special = array_i64_zeros([measured.texts * 3 + 3])
-    let filled = xlsb_scan(raw, start, true, rows, cols, class_bytes, len(book.shared), empty, kinds, values, special, xlsb_max_cells())
-    if filled.status != 0:
-        return Err(xlsb_scan_error(filled.status))
-    set kinds = filled.kinds
-    set values = filled.values
+    let raw_array = array_u8_from_bytes(raw)
+    let powers = xlsb_powers()
+    # The dimension record says how large the sheet is; when the cells keep to it and fill it, one pass reads them.
+    let guess = xlsb_dimension(raw, start)
+    var rows = guess[0]
+    var cols = guess[1]
+    var filled = array_f64_zeros([1])
+    var stats_base = 0
+    var texts = 0
+    var settled = false
+    if rows >= 1 and cols >= 1 and rows * cols <= xlsb_max_cells():
+        set filled = xlsb_scan(raw_array, powers, start, true, rows, cols, class_bytes, len(book.shared), empty, true, xlsb_max_cells())
+        set stats_base = (rows * cols + 1) * 2
+        if float_to_int(array_get(filled, stats_base)) == 0 and float_to_int(array_get(filled, stats_base + 1)) == rows and float_to_int(array_get(filled, stats_base + 2)) == cols:
+            set settled = true
+        else if float_to_int(array_get(filled, stats_base)) != 0 and float_to_int(array_get(filled, stats_base)) != 6:
+            return Err(xlsb_scan_error(float_to_int(array_get(filled, stats_base))))
+    if not settled:
+        let measured = xlsb_scan(raw_array, powers, start, false, 0, 0, class_bytes, len(book.shared), empty, false, xlsb_max_cells())
+        let measured_status = float_to_int(array_get(measured, 2))
+        if measured_status != 0:
+            return Err(xlsb_scan_error(measured_status))
+        set rows = float_to_int(array_get(measured, 3))
+        set cols = float_to_int(array_get(measured, 4))
+        if rows * cols > xlsb_max_cells():
+            return Err(xlsb_failure("the sheet's used range is " + int_to_text(rows) + " rows by " + int_to_text(cols) + " columns, more cells than a run may hold (the allocation_bytes limit)"))
+        set filled = xlsb_scan(raw_array, powers, start, true, rows, cols, class_bytes, len(book.shared), empty, false, xlsb_max_cells())
+        set stats_base = (rows * cols + 1) * 2
+        let filled_status = float_to_int(array_get(filled, stats_base))
+        if filled_status != 0:
+            return Err(xlsb_scan_error(filled_status))
+    set texts = float_to_int(array_get(filled, stats_base + 4))
+    let cell_count = rows * cols + 1
+    var values = array_slice(filled, 0, rows * cols)
+    let kind_array = array_to_u8(array_slice(filled, cell_count, cell_count + rows * cols))
+    var kinds = kind_array
     var strings = book.shared
-    var made = 0
-    while made < filled.texts:
-        let slot = array_get(filled.special, made * 3)
-        let offset = array_get(filled.special, made * 3 + 1)
-        let text = xlsb_wide(raw, offset, array_get(filled.special, made * 3 + 2))?
-        if len(text[0]) == 0:
-            set kinds = array_set(kinds, slot, 0)
-        else:
-            set values = array_set(values, slot, int_to_float(len(strings)))
-            set strings = list_push(strings, text[0])
-        set made = made + 1
+    if texts > 0:
+        let slots = array_filter(array_i64_range(0, rows * cols, 1), array_eq_scalar(kind_array, 10))
+        var made = 0
+        while made < array_size(slots):
+            let slot = array_get(slots, made)
+            let offset = float_to_int(array_get(values, slot))
+            let text = xlsb_wide(raw, offset, len(raw))?
+            if len(text[0]) == 0:
+                set kinds = array_set(kinds, slot, 0)
+            else:
+                set kinds = array_set(kinds, slot, 2)
+                set values = array_set(values, slot, int_to_float(len(strings)))
+                set strings = list_push(strings, text[0])
+            set made = made + 1
     return Ok(XlGrid(rows, cols, kinds, values, strings, book.date1904))
