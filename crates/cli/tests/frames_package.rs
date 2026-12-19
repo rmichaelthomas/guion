@@ -64,10 +64,23 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     // The other tests files, each by its own count (a whole line, so "73 tests passed" is not
     // found inside a larger count).
     for (file, count) in [
-        ("tests_textio.gu", 162),
+        ("tests_textio.gu", 387),
         ("tests_display.gu", 75),
         ("tests_style.gu", 149),
+        ("tests_style_excel.gu", 8),
         ("tests_review.gu", 38),
+        ("tests_review_clipboard.gu", 2),
+        ("tests_review_excel.gu", 19),
+        ("tests_review_html.gu", 10),
+        ("tests_review_parquet.gu", 15),
+        ("tests_review_sql.gu", 7),
+        ("tests_review_xml.gu", 5),
+        ("tests_docio.gu", 42),
+        ("tests_docio_pandas.gu", 65),
+        ("tests_cat.gu", 6),
+        ("tests_cells_native.gu", 4),
+        ("tests_time.gu", 81),
+        ("tests_tzio.gu", 7),
     ] {
         named = guion(&package(), &["test", file]);
         assert!(named.status.success(), "{file}: {}", text(&named));
