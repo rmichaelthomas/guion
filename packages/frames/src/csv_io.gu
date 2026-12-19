@@ -939,40 +939,64 @@ fn special_chars(o: CsvWriteOptions) -> List[Text]:
         set chars = list_push(chars, one)
     return chars
 
-# A field's text as it is written: quoted when `csv.writer` would, with the quote character doubled or escaped.
+# A field's text as it is written, character by character as Python's `csv.writer` writes it: a delimiter or a line end calls
+# for quotes (and is not escaped) unless `quoting` is `none`, where it is escaped; the quote character is doubled (it calls for
+# quotes) or, with no `doublequote`, escaped; the escape character is always escaped. A character that needs an escape when
+# `escapechar` is empty is an error.
 fn written_field(text: Text, numeric: Bool, o: CsvWriteOptions, special: List[Text], single: Bool) -> Result[Text, StdError]:
     var quote = false
+    var needs_quote = false
     if o.quoting == "all":
         set quote = true
     else if o.quoting == "nonnumeric":
         set quote = not numeric
-    else if o.quoting == "none":
-        set quote = false
-    else:
-        set quote = has_any(text, special) or (single and text == "")
+    if o.quoting != "none" and o.quotechar == "" and (quote or has_any(text, special)):
+        if has_any(text, special) or quote:
+            return Err(frame_error("E_FRAME_VALUE", "to_csv: quotechar is empty but a field needs quoting"))
+    if not has_any(text, special):
+        # Nothing in the text calls for an escape or for quotes of its own.
+        if o.quoting == "none":
+            return Ok(text)
+        if o.quoting == "minimal" or o.quoting == "":
+            set quote = single and text == ""
+        if quote:
+            if o.quotechar == "":
+                return Err(frame_error("E_FRAME_VALUE", "to_csv: quotechar is empty but a field needs quoting"))
+            return Ok(o.quotechar + text + o.quotechar)
+        return Ok(text)
+    var out = ""
+    for ch in text_chars(text):
+        let is_quote = o.quotechar != "" and ch == o.quotechar
+        let is_escape = o.escapechar != "" and ch == o.escapechar
+        let is_other = ch == o.separator or ch == "\n" or ch == "\r" or text_find(o.lineterminator, ch, 0) >= 0
+        if is_quote or is_escape or is_other:
+            var escape_it = false
+            if o.quoting == "none":
+                set escape_it = true
+            else if is_quote:
+                if o.doublequote:
+                    set out = out + o.quotechar
+                    set needs_quote = true
+                else:
+                    set escape_it = true
+            else if is_escape:
+                set escape_it = true
+            else:
+                set needs_quote = true
+            if escape_it:
+                if o.escapechar == "":
+                    return Err(escape_failure())
+                set out = out + o.escapechar
+        set out = out + ch
     if o.quoting == "none":
-        if has_any(text, special):
-            if o.escapechar == "":
-                return Err(escape_failure())
-            var escaped = text_replace_native(text, o.escapechar, o.escapechar + o.escapechar)
-            for one in special:
-                if one != o.escapechar and one != "" and text_find(escaped, one, 0) >= 0:
-                    set escaped = text_replace_native(escaped, one, o.escapechar + one)
-            return Ok(escaped)
-        return Ok(text)
+        return Ok(out)
+    if o.quoting == "minimal" or o.quoting == "":
+        if single and text == "":
+            set needs_quote = true
+        set quote = needs_quote
     if not quote:
-        return Ok(text)
-    var inner = text
-    if o.quotechar != "" and text_find(text, o.quotechar, 0) >= 0:
-        if o.doublequote:
-            set inner = text_replace_native(text, o.quotechar, o.quotechar + o.quotechar)
-        else if o.escapechar != "":
-            set inner = text_replace_native(text, o.quotechar, o.escapechar + o.quotechar)
-        else:
-            return Err(escape_failure())
-    if o.quotechar == "":
-        return Err(frame_error("E_FRAME_VALUE", "to_csv: quotechar is empty but a field needs quoting"))
-    return Ok(o.quotechar + inner + o.quotechar)
+        return Ok(out)
+    return Ok(o.quotechar + out + o.quotechar)
 
 fn float_written(value: Float64, o: CsvWriteOptions) -> Result[Text, StdError]:
     var shown = ""

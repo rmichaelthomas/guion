@@ -269,3 +269,30 @@ fn test_review_parse_dates_takes_the_layout_from_the_first_value() -> Unit:
     assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+02:00"])) == "text")
     assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"])) == "timestamp")
     assert(column_kind(dated(["2020-01-01T10:00Z", "2020-01-02T10:00+00:00"])) == "timestamp")
+
+# ---- to_csv with an escape character writes what csv.writer writes (review H6) ---------------------------------------------
+
+fn escape_frame() -> Frame:
+    return unwrap(frame_new([column_text("t", ["x,y\\", "p\\\"q", "plain", "a\\b", "x\ny", "a,b", "q\"r", "a,\"b", "", "z\rw"]), column_i64("n", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])]))
+
+fn written(o: CsvWriteOptions) -> Text:
+    return unwrap(frame_to_csv_text(escape_frame(), csv_write_with_index(o, false)))
+
+fn escape_options() -> CsvWriteOptions:
+    return csv_write_with_escapechar(csv_write_options(), "\\")
+
+fn test_review_to_csv_escapechar_min() -> Unit:
+    assert(written(escape_options()) == "t,n\n\"x,y\\\\\",0\n\"p\\\\\"\"q\",1\nplain,2\na\\\\b,3\n\"x\ny\",4\n\"a,b\",5\n\"q\"\"r\",6\n\"a,\"\"b\",7\n,8\n\"z\rw\",9\n")
+
+fn test_review_to_csv_escapechar_none() -> Unit:
+    assert(written(csv_write_with_quoting(escape_options(), "none")) == "t,n\nx\\,y\\\\,0\np\\\\\\\"q,1\nplain,2\na\\\\b,3\nx\\\ny,4\na\\,b,5\nq\\\"r,6\na\\,\\\"b,7\n,8\nz\\\rw,9\n")
+
+fn test_review_to_csv_escapechar_nodouble() -> Unit:
+    assert(written(csv_write_with_doublequote(escape_options(), false)) == "t,n\n\"x,y\\\\\",0\np\\\\\\\"q,1\nplain,2\na\\\\b,3\n\"x\ny\",4\n\"a,b\",5\nq\\\"r,6\n\"a,\\\"b\",7\n,8\n\"z\rw\",9\n")
+
+fn test_review_to_csv_escapechar_all() -> Unit:
+    assert(written(csv_write_with_quoting(escape_options(), "all")) == "\"t\",\"n\"\n\"x,y\\\\\",\"0\"\n\"p\\\\\"\"q\",\"1\"\n\"plain\",\"2\"\n\"a\\\\b\",\"3\"\n\"x\ny\",\"4\"\n\"a,b\",\"5\"\n\"q\"\"r\",\"6\"\n\"a,\"\"b\",\"7\"\n\"\",\"8\"\n\"z\rw\",\"9\"\n")
+
+fn test_review_to_csv_escapechar_nonnum() -> Unit:
+    assert(written(csv_write_with_doublequote(csv_write_with_quoting(escape_options(), "nonnumeric"), false)) == "\"t\",\"n\"\n\"x,y\\\\\",0\n\"p\\\\\\\"q\",1\n\"plain\",2\n\"a\\\\b\",3\n\"x\ny\",4\n\"a,b\",5\n\"q\\\"r\",6\n\"a,\\\"b\",7\n\"\",8\n\"z\rw\",9\n")
+
