@@ -51,7 +51,12 @@ pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
 #   encoding_errors  "strict" (default), "replace" or "ignore"
 #   kind.NAME      "i64", "f64", "bool" or "text": the kind of one column, instead of inferring it
 #   default_kind   the kind of every column that has no kind.NAME
-#   on_bad_lines   "error" (default), "skip" or "warn"; a line with more fields than the header is bad, a short one is padded
+#   index_false    "true": `index_col=False`, a data row with more fields than the header is cut to the header's width
+#   on_bad_lines   "error" (default), "skip" or "warn"; a line with more fields than the first data row is bad, a short one is padded
+#
+# The first data row says how wide the data is. When it has more fields than the header (or than `names`), each field
+# more is a column at the front, named "\u{1}0", "\u{1}1"... (pandas makes them the index); usecols and usecols_index
+# choose among the header's columns only. A later row longer than the first is a bad line, a shorter one is padded.
 #
 # The default missing-value texts are those of pandas: "", "#N/A", "#N/A N/A", "#NA", "-1.#IND",
 # "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None",
@@ -66,7 +71,7 @@ pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
 # gives the columns a single thread gives; a chunk that cannot be cut cleanly is read on one thread. The reader is closed by
 # fs_close_reader, or at the end of the program. The errors: E_CSV_OPTION (an option that is not
 # listed or a value it cannot take), R_CSV_MALFORMED (a quote left open or a line with more fields
-# than the header), R_FILE_UTF8 (bytes that are not in the encoding, strict), E_CSV_VALUE (a value
+# than the first data row), R_FILE_UTF8 (bytes that are not in the encoding, strict), E_CSV_VALUE (a value
 # that is not the fixed kind of its column) and E_CSV_EMPTY (no header row to take names from).
 pub fn csv_list(items: List[Text]) -> Text:
     return text_join_native(items, "\u{1f}")

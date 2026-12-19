@@ -86,7 +86,11 @@ def canon(df, index=False, plain=None, unnamed=""):
     """`plain` is the same read without nullable dtypes: a column with no value is `f64` there."""
     parts = []
     if index and not isinstance(df.index, pd.RangeIndex):
-        names = [n if n is not None else unnamed for n in df.index.names]
+        if unnamed == "auto":
+            levels = df.index.nlevels
+            names = [n if n is not None else ("index" if levels == 1 else "level_%d" % i) for i, n in enumerate(df.index.names)]
+        else:
+            names = [n if n is not None else unnamed for n in df.index.names]
         parts.append("index=" + ",".join(names))
         df = df.reset_index()
         if plain is not None:
@@ -118,6 +122,47 @@ def read_case(name, text, kwargs, setters, reader="text", index=False):
         df = plain
     guion = "unwrap(frame_read_csv_text(%s, %s))" % (q(text), opts(*setters))
     TESTS.append((name, "    assert(describe(%s) == %s)" % (guion, q(canon(df, index, plain)))))
+
+
+def chunk_frames(text, kwargs, rows, **extra):
+    return list(pd.read_csv(io.StringIO(text), chunksize=rows, **kwargs, **extra))
+
+
+def lead_case(name, text, kwargs, setters, fixing=False, chunks=(1, 2, 100), python=False):
+    """A text whose first data row has more fields than the header (or `index_col=False`): the leading fields are the index.
+    The frame is the same however it is read: from text, bytes and a file, by the Guion reader, in chunks."""
+    if python:
+        kwargs = dict(kwargs, engine="python")
+    plain = pd.read_csv(io.StringIO(text), **kwargs)
+    try:
+        df = pd.read_csv(io.StringIO(text), dtype_backend="numpy_nullable", **kwargs)
+    except Exception:
+        df = plain
+    expected = canon(df, True, plain, unnamed="auto")
+    o = opts(*setters)
+    TESTS.append((name, "    assert(%s)" % ("describe(unwrap(frame_read_csv_text(%s, %s))) == %s" % (q(text), o, q(expected)))))
+    TESTS.append((name + "_ways", "    assert(all_are(every_way(%s, %s, %s, %s), %s))" % (q(name), q(text), o, "true" if fixing else "false", q(expected))))
+    for rows in chunks:
+        plains = chunk_frames(text, kwargs, rows)
+        try:
+            nullables = chunk_frames(text, kwargs, rows, dtype_backend="numpy_nullable")
+        except Exception:
+            nullables = plains
+        want = "||".join(canon(d, True, p, unnamed="auto") for d, p in zip(nullables, plains))
+        TESTS.append((name + "_chunks_%d" % rows, "    assert(chunk_texts(%s, %s, %s, %d) == %s)" % (q(name), q(text), o, rows, q(want))))
+
+
+def lead_error(name, text, kwargs, setters, python=False):
+    """The same text is an error however it is read."""
+    try:
+        pd.read_csv(io.StringIO(text), **(dict(kwargs, engine="python") if python else kwargs))
+        raise SystemExit("%s: pandas reads it" % name)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    o = opts(*setters)
+    TESTS.append((name, "    assert(all_are(every_way(%s, %s, %s, false), \"error\"))" % (q(name), q(text), o)))
 
 
 def err_case(name, text, setters):
@@ -188,6 +233,67 @@ read_case("mixed_kinds", "a,b,c,d\n1,1.5,True,x\n2,2,False,y\n", {}, [])
 read_case("lineterminator", "a,b~1,2~3,4~", {"lineterminator": "~"}, [("lineterminator", '"~"')])
 read_case("quoting_none", 'a,b\n"x,1\n', {"quoting": 3}, [("quoting", '"none"')])
 read_case("doublequote_false", 'a,b\n"x\\"y",1\n', {"doublequote": False, "escapechar": "\\"}, [("doublequote", "false"), ("escapechar", '"\\\\"')])
+
+# A first data row with more fields than the header: the leading fields are the index
+lead_case("lead_one", "a,b\n1,2,3\n4,5,6\n", {}, [])
+lead_case("lead_two", "a,b\n1,2,3,4\n5,6,7,8\n", {}, [])
+lead_case("lead_three_of_five", "a,b\n1,2,3,4,5\n6,7,8,9,10\n", {}, [])
+lead_case("lead_header_only_one_column", "a\n1,2,3\n4,5,6\n", {}, [])
+lead_case("lead_text_index", "a,b\nx,2,3\ny,5,6\n", {}, [])
+lead_case("lead_quoted_index", 'a,b\n"x,y",2,3\n"z",5,6\n', {}, [])
+lead_case("lead_empty_index_field", "a,b\n,2,3\n4,5,6\n", {}, [])
+lead_case("lead_later_rows_shorter", "a,b\n1,2,3\n4,5\n6,7,8\n9\n", {}, [])
+lead_case("lead_trailing_separator", "a,b\n1,2,\n3,4,\n", {}, [])
+lead_case("lead_trailing_separator_mixed", "a,b\n1,2,\n3,4\n", {}, [])
+lead_case("lead_floats_and_text", "a,b\n1.5,2,x\n2.5,3,y\n", {}, [])
+lead_case("lead_blank_lines", "a,b\n\n1,2,3\n\n4,5,6\n", {}, [])
+lead_case("lead_comment", "# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", {"comment": "#"}, [("comment", '"#"')])
+lead_case("lead_skiprows", "x\na,b\n1,2,3\n4,5,6\n", {"skiprows": 1}, [("skiprows", "1")])
+lead_case("lead_header_line_one", "x,y\na,b\n1,2,3\n4,5,6\n", {"header": 1}, [("header_row", "1")])
+lead_case("lead_crlf", "a,b\r\n1,2,3\r\n4,5,6\r\n", {}, [])
+lead_case("lead_no_final_newline", "a,b\n1,2,3\n4,5,6", {}, [])
+lead_case("lead_tab", "a\tb\n1\t2\t3\n4\t5\t6\n", {"sep": "\t"}, [("separator", '"\\t"')])
+lead_case("lead_semicolon", "a;b\n1;2;3\n4;5;6\n", {"sep": ";"}, [("separator", '";"')])
+lead_case("lead_names_after_header", "a,b\n1,2,3\n5,6,7\n", {"names": ["x", "y"], "header": 0}, [("names", tlist(["x", "y"])), ("header_row", "0")])
+lead_case("lead_names_two_levels", "a,b,c\n1,2,3,4\n5,6,7,8\n", {"names": ["x", "y"], "header": 0}, [("names", tlist(["x", "y"])), ("header_row", "0")])
+lead_case("lead_names_no_header", "1,2,3\n4,5,6\n", {"names": ["p", "q"]}, [("names", tlist(["p", "q"]))])
+lead_case("lead_names_longer_data", "1,2,3,4\n5,6,7,8\n", {"names": ["x", "y", "z"]}, [("names", tlist(["x", "y", "z"]))])
+lead_case("lead_usecols_names", "a,b,c\n1,2,3,4\n5,6,7,8\n", {"usecols": ["a", "c"]}, [("usecols", tlist(["a", "c"]))])
+lead_case("lead_usecols_positions", "a,b,c\n1,2,3,4\n5,6,7,8\n", {"usecols": [0, 2]}, [("usecols_index", "[0, 2]")], python=True)
+lead_case("lead_dtype_text", "a,b\n1,2,3\n4,5,6\n", {"dtype": str}, [("default_kind", '"text"')])
+lead_case("lead_dtype_by_column", "a,b\n1,2,3\n4,5,6\n", {"dtype": {"a": "float64"}}, [("kinds", '{"a": "f64"}')])
+lead_case("lead_na_values", "a,b\n1,-,3\n4,5,-\n", {"na_values": ["-"]}, [("na_values", tlist(["-"]))])
+lead_case("lead_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", {"on_bad_lines": "skip"}, [("on_bad_lines", '"skip"')], chunks=(1, 2))
+lead_case("lead_nrows", "a,b\n1,2,3\n4,5,6\n7,8,9\n", {"nrows": 2}, [("nrows", "2")], chunks=())
+lead_case("lead_nrows_before_a_longer_row", "a,b\n1,2\n3,4\n5,6,7\n", {"nrows": 2}, [("nrows", "2")], chunks=())
+lead_case("lead_index_col_zero", "a,b\n1,2,3\n4,5,6\n", {"index_col": 0}, [("index_positions", "[0]")])
+lead_case("lead_index_col_two_positions", "a,b\n1,2,3,4\n5,6,7,8\n", {"index_col": [0, 1]}, [("index_positions", "[0, 1]")])
+lead_case("lead_whitespace_separator", "a b\n1 2 3\n4 5 6\n", {"sep": r"\s+"}, [("separator", '"\\\\s+"')], chunks=())
+lead_case("lead_regex_separator", "a;;b\n1;;2;;3\n4;;5;;6\n", {"sep": ";;", "engine": "python"}, [("separator", '";;"')], chunks=())
+lead_case("lead_regex_two_levels", "a--b\n1--2--3--4\n5--6--7--8\n", {"sep": "-+", "engine": "python"}, [("separator", '"-+"')], chunks=())
+lead_case("lead_regex_short_later_row", "a;;b\n1;;2;;3\n4;;5\n", {"sep": ";;", "engine": "python"}, [("separator", '";;"')], chunks=())
+lead_case("lead_regex_names", "1;;2;;3\n4;;5;;6\n", {"sep": ";;", "engine": "python", "names": ["p", "q"]}, [("separator", '";;"'), ("names", tlist(["p", "q"]))], chunks=())
+lead_case("lead_python_engine", "a,b\n1,2,3\n4,5,6\n", {"engine": "python"}, [])
+lead_case("lead_first_row_is_the_width", "a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n", {}, [], chunks=(1, 3))
+# index_col=False: the leading fields are dropped
+lead_case("index_false_cut", "a,b\n1,2,3\n4,5,6\n", {"index_col": False}, [("index_false", "true")])
+lead_case("index_false_trailing_separator", "a,b\n1,2,\n3,4,\n", {"index_col": False}, [("index_false", "true")])
+lead_case("index_false_two_extra", "a,b\n1,2,3,4\n5,6,7,8\n", {"index_col": False}, [("index_false", "true")])
+lead_case("index_false_short_later_row", "a,b\n1,2,3\n4,5\n", {"index_col": False}, [("index_false", "true")])
+lead_case("index_false_names", "1,2,3\n4,5,6\n", {"index_col": False, "names": ["x", "y"]}, [("index_false", "true"), ("names", tlist(["x", "y"]))])
+lead_case("index_false_no_extra", "a,b\n1,2\n3,4\n", {"index_col": False}, [("index_false", "true")])
+lead_case("index_false_regex", "a;;b\n1;;2;;3\n4;;5;;6\n", {"index_col": False, "sep": ";;", "engine": "python"}, [("index_false", "true"), ("separator", '";;"')], chunks=())
+lead_case("index_false_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", {"index_col": False, "on_bad_lines": "skip"}, [("index_false", "true"), ("on_bad_lines", '"skip"')], chunks=(1, 2))
+# The first data row decides: a later longer row is a bad line
+lead_error("lead_later_row_longer", "a,b\n1,2,3\n4,5,6,7\n", {}, [])
+lead_error("lead_first_row_not_longer", "a,b\n1,2\n3,4,5\n", {}, [])
+lead_error("lead_first_row_blank_not_skipped", "a,b\n\n1,2,3\n", {"skip_blank_lines": False}, [("skip_blank_lines", "false")])
+lead_error("lead_names_header_row_is_data", "a,b\n1,2,3\n", {"names": ["x", "y"]}, [("names", tlist(["x", "y"]))])
+# pandas gives mislabelled columns here (its C engine) or an error (python engine, more extra fields); Guion says it is an error
+err_case("lead_index_col_elsewhere", "a,b\n1,2,3\n4,5,6\n", [("index_positions", "[1]")])
+lead_error("lead_index_col_name", "a,b\n1,2,3\n4,5,6\n", {"index_col": "a"}, [("index_col", tlist(["a"]))])
+lead_error("index_false_later_row_longer_than_first", "a,b\n1,2,3\n4,5,6,7\n", {"index_col": False}, [("index_false", "true")])
+lead_error("index_false_first_row_not_longer", "a,b\n1,2\n3,4,5\n", {"index_col": False}, [("index_false", "true")])
 
 # read_fwf
 FWF = "id  name   score\n1   alice  90.5\n2   bob    7\n3   carol  \n"
