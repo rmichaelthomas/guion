@@ -65,7 +65,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     // found inside a larger count).
     for (file, count) in [
         ("tests_textio.gu", 162),
-        ("tests_display.gu", 73),
+        ("tests_display.gu", 75),
         ("tests_style.gu", 149),
         ("tests_review.gu", 38),
     ] {

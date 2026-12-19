@@ -107,10 +107,17 @@ pub fn html_escape_attribute(text: Text) -> Text:
 fn is_link(text: Text) -> Bool:
     return text_starts_with(text, "http://") or text_starts_with(text, "https://")
 
+# Each pair of spaces as `&nbsp;&nbsp;`, left to right, as `DataFrame.to_html` writes a run of spaces (three spaces are
+# `&nbsp;&nbsp; `). The Styler does not.
+fn spaced(text: Text) -> Text:
+    return text_replace_native(text, "  ", "&nbsp;&nbsp;")
+
 fn html_cell(text: Text, o: HtmlOptions) -> Text:
-    var shown = text
+    # The text is stripped of white space at both ends before it is written, as pandas strips what it formats.
+    let bare = text_trim_native(text)
+    var shown = spaced(bare)
     if o.escape:
-        set shown = html_escape(text)
+        set shown = spaced(html_escape(bare))
     if o.render_links and is_link(text):
         return "<a href=\"" + html_escape_attribute(text) + "\" target=\"_blank\">" + shown + "</a>"
     return shown
@@ -122,9 +129,10 @@ fn header_cell(tag: Text, text: Text, o: HtmlOptions) -> Text:
     return "      <" + tag + style + ">" + text + "</" + tag + ">"
 
 fn head_text(text: Text, o: HtmlOptions) -> Text:
+    let bare = text_trim_native(text)
     if o.escape:
-        return html_escape(text)
-    return text
+        return spaced(html_escape(bare))
+    return spaced(bare)
 
 fn label_tag(o: HtmlOptions) -> Text:
     if o.bold_rows:

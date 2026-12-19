@@ -178,6 +178,14 @@ fn test_display_html_empty() -> Unit:
     let f = unwrap(frame_new([column_i64_opt("a", []), column_text_opt("b", [])]))
     assert(frame_to_html(f, html_options()) == "<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n      <th></th>\n      <th>a</th>\n      <th>b</th>\n    </tr>\n  </thead>\n  <tbody>\n  </tbody>\n</table>")
 
+fn test_display_html_runs_of_spaces() -> Unit:
+    let f = unwrap(frame_with_index(unwrap(frame_new([column_text_opt("a  b", [Some("a  b"), Some(" x"), Some("y "), Some("p   q r"), Some("<i>  </i>"), None]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)])])), ["a  b"]))
+    assert(frame_to_html(f, html_options()) == "<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n      <th></th>\n      <th>n</th>\n    </tr>\n    <tr>\n      <th>a&nbsp;&nbsp;b</th>\n      <th></th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <th>a&nbsp;&nbsp;b</th>\n      <td>1</td>\n    </tr>\n    <tr>\n      <th>x</th>\n      <td>2</td>\n    </tr>\n    <tr>\n      <th>y</th>\n      <td>3</td>\n    </tr>\n    <tr>\n      <th>p&nbsp;&nbsp; q r</th>\n      <td>4</td>\n    </tr>\n    <tr>\n      <th>&lt;i&gt;&nbsp;&nbsp;&lt;/i&gt;</th>\n      <td>5</td>\n    </tr>\n    <tr>\n      <th>NaN</th>\n      <td>6</td>\n    </tr>\n  </tbody>\n</table>")
+
+fn test_display_html_runs_of_spaces_unescaped() -> Unit:
+    let f = unwrap(frame_with_index(unwrap(frame_new([column_text_opt("a  b", [Some("a  b"), Some(" x"), Some("y "), Some("p   q r"), Some("<i>  </i>"), None]), column_i64_opt("n", [Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)])])), ["a  b"]))
+    assert(frame_to_html(f, html_with_na_rep(html_with_escape(html_options(), false), "n  a")) == "<table border=\"1\" class=\"dataframe\">\n  <thead>\n    <tr style=\"text-align: right;\">\n      <th></th>\n      <th>n</th>\n    </tr>\n    <tr>\n      <th>a&nbsp;&nbsp;b</th>\n      <th></th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <th>a&nbsp;&nbsp;b</th>\n      <td>1</td>\n    </tr>\n    <tr>\n      <th>x</th>\n      <td>2</td>\n    </tr>\n    <tr>\n      <th>y</th>\n      <td>3</td>\n    </tr>\n    <tr>\n      <th>p&nbsp;&nbsp; q r</th>\n      <td>4</td>\n    </tr>\n    <tr>\n      <th><i>&nbsp;&nbsp;</i></th>\n      <td>5</td>\n    </tr>\n    <tr>\n      <th>NaN</th>\n      <td>6</td>\n    </tr>\n  </tbody>\n</table>")
+
 fn test_display_latex_basic() -> Unit:
     let f = unwrap(frame_new([column_i64_opt("i", [Some(1), Some(22)]), column_f64_opt("f", [Some(1.5), None]), column_text_opt("t", [Some("a<b"), Some("c&\"d")]), column_bool_opt("b", [Some(true), Some(false)])]))
     assert(frame_to_latex(f, latex_options()) == "\\begin{tabular}{lrrlr}\n\\toprule\n & i & f & t & b \\\\\n\\midrule\n0 & 1 & 1.500000 & a<b & True \\\\\n1 & 22 & NaN & c\\&\"d & False \\\\\n\\bottomrule\n\\end{tabular}\n")
