@@ -347,7 +347,7 @@ fn xlsb_rk_state(a: Array[i64], at: Int) -> Int:
     if array_get(a, at) % 4 >= 2:
         return 0
     if array_get(a, at + 3) % 128 == 127 and array_get(a, at + 2) >= 240:
-        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0 and array_get(a, at + 3) == 127:
+        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0:
             return 2
         return 1
     return 0
@@ -470,11 +470,16 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                             let style = array_get(a, at + 4) + array_get(a, at + 5) * 256 + array_get(a, at + 6) * 65536
                             var kind = 0
                             var value = 0.0
+                            # An error cell or a NaN is missing but it is a cell: it extends the used range (pandas keeps a trailing row
+                            # of them, an empty text or a blank it drops).
+                            var extends = id == 3 or id == 11
                             if id == 2:
                                 let state = xlsb_rk_state(a, at + 8)
                                 if state == 2:
                                     set status = 4
                                     set running = false
+                                else if state == 1:
+                                    set extends = true
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
@@ -486,6 +491,8 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                                 if state == 2:
                                     set status = 4
                                     set running = false
+                                else if state == 1:
+                                    set extends = true
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
@@ -515,7 +522,7 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                                     set kind = 4
                                 else if class == 2:
                                     set kind = 5
-                            if running and kind != 0:
+                            if running and (kind != 0 or extends):
                                 if row < 0 or row >= 1048576 or col >= 16384:
                                     set status = 3
                                     set running = false
@@ -610,10 +617,10 @@ fn xlsb_scan_error(status: Int) -> StdError:
         return xlsb_failure("a cell holds infinity, which a number column cannot hold")
     return xlsb_failure("the sheet holds more cells than a run may hold (the allocation_bytes limit)")
 
-# The cells a sheet's used range may hold: the grid and the frame built from it take about 64 bytes a cell, a quarter of the
-# allocation limit at most (the same as for `.xlsx`).
+# The cells a sheet's used range may hold: the scan's array, the grid cut from it and the frame built from the grid peak at under
+# 40 bytes a cell, so 48 bytes a cell of the allocation limit are budgeted (as for `.xls`).
 fn xlsb_max_cells() -> Int:
-    var cap = docio_limit("allocation_bytes") // 256
+    var cap = docio_limit("allocation_bytes") // 48
     if cap > 20000000:
         set cap = 20000000
     return cap

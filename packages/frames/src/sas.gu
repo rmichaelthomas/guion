@@ -56,7 +56,9 @@ fn sf64(d: Bytes, at: Int, le: Bool) -> Float64:
     var piece = bytes_slice(d, at, at + 8)
     if not le:
         set piece = bytes_from_ints(list_reverse(bytes_to_ints(piece)))
-    if su(piece, 0, 8, true) % 9223372036854775808 >= 9218868437227405312 and false:
+    # An exponent of all ones is a NaN or an infinity, which a Float64 here cannot hold: the field reads as 0.0.
+    let top = bytes_to_ints(piece)
+    if top[7] % 128 == 127 and top[6] >= 240:
         return 0.0
     return array_get(array_f64_from_bytes(piece), 0)
 

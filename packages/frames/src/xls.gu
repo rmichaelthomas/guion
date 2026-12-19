@@ -945,10 +945,11 @@ record XlsPass:
     strings: List[Text]
     date1904: Bool
 
-# The cells a sheet's used range may hold: the grid and the frame built from it take about 64 bytes a cell, a quarter of the
-# allocation limit at most (the same as for `.xlsx`).
+# The cells a sheet's used range may hold: the scan's array (16 bytes a cell), the grid cut from it (9) and the frame built from
+# the grid (about 10) peak at under 40 bytes a cell, so 48 bytes a cell of the allocation limit are budgeted (a 65,535 row by 25
+# column sheet, 12 MB as a file, opens at the default limit).
 fn xls_max_cells() -> Int:
-    return docio_min(20000000, docio_limit("allocation_bytes") // 256)
+    return docio_min(20000000, docio_limit("allocation_bytes") // 48)
 
 # Rows an `.xls` sheet may have, by version.
 fn xls_max_rows(version: Int) -> Int:
@@ -1055,6 +1056,12 @@ fn xls_rk_finite_i(a: Array[i64], at: Int) -> Bool:
     if ib(a, at) % 4 >= 2:
         return true
     return not (ib(a, at + 3) % 128 == 127 and ib(a, at + 2) >= 240)
+
+# Whether the RK number at `at` is an infinity (its high 30 bits are those of one).
+fn xls_rk_inf_i(a: Array[i64], at: Int) -> Bool:
+    if ib(a, at) % 4 >= 2:
+        return false
+    return ib(a, at + 3) % 128 == 127 and ib(a, at + 2) == 240 and ib(a, at + 1) == 0 and ib(a, at) - ib(a, at) % 4 == 0
 
 # xlrd's RK number.
 fn xls_rk_i(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
@@ -1242,6 +1249,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             set col = iu16(sa, body + 2)
             set has = true
             set kind = 1
+            if fill and xls_rk_inf_i(sa, body + 6):
+                return Err(xls_inf_error())
             if fill and not xls_rk_finite_i(sa, body + 6):
                 set kind = 0
             else if fill:
@@ -1272,6 +1281,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                 while at <= last - first:
                     let off = body + 4 + at * 6
                     var number = 0.0
+                    if xls_rk_inf_i(sa, off + 2):
+                        return Err(xls_inf_error())
                     if xls_rk_finite_i(sa, off + 2):
                         set number = xls_rk_i(sa, powers, off + 2)
                     let xf_number = iu16(sa, off)

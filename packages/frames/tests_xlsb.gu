@@ -110,11 +110,48 @@ fn test_sheets_second() -> Unit:
 fn test_bare_inline_string() -> Unit:
     expect("bare_inline_string", frame_read_excel("fixtures/binary/xlsb_bare.xlsb"), ["index=", "h[i64]:4"])
 
+fn test_error_row_at_the_end_is_a_row() -> Unit:
+    expect("error_row_at_the_end_is_a_row", frame_read_excel("fixtures/binary/xlsb_err_trail_row.xlsb"), ["index=", "a[i64]:1|NA", "b[i64]:2|NA"])
+
+fn test_error_column_at_the_end_is_a_column() -> Unit:
+    expect("error_column_at_the_end_is_a_column", frame_read_excel("fixtures/binary/xlsb_err_trail_col.xlsb"), ["index=", "a[i64]:1", "b[f64]:NA"])
+
+fn test_nan_row_at_the_end_is_a_row() -> Unit:
+    expect("nan_row_at_the_end_is_a_row", frame_read_excel("fixtures/binary/xlsb_nan_trail_row.xlsb"), ["index=", "a[i64]:1|NA"])
+
+fn test_many_cells_read_at_default_limits() -> Unit:
+    let frame = unwrap(frame_read_excel_bytes(unwrap(source_read_bytes("fixtures/binary/xlsb_many_cells.xlsb", "infer")), excel_read_with_header(excel_read_options(), [])))
+    assert(frame_rows(frame) == 42000)
+    assert(len(frame_names(frame)) == 25)
+    assert(column_sum(unwrap(frame_column(frame, "0"))) == 42000.0)
+    assert(column_sum(unwrap(frame_column(frame, "24"))) == 42000.0 * 25.0)
+
 fn test_errors_are_missing() -> Unit:
     expect("errors_are_missing", frame_read_excel("fixtures/binary/xlsb_errors.xlsb"), ["index=", "a[i64]:NA|NA|3", "b[i64]:1|2|NA"])
 
 fn test_nan_is_missing() -> Unit:
     expect("nan_is_missing", frame_read_excel("fixtures/binary/xlsb_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+
+fn test_rk_nan_is_missing() -> Unit:
+    expect("rk_nan_is_missing", frame_read_excel("fixtures/binary/xlsb_rk_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+
+fn test_fmla_nan_is_missing() -> Unit:
+    expect("fmla_nan_is_missing", frame_read_excel("fixtures/binary/xlsb_fmla_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+
+fn test_rk_inf_is_err() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xlsb_rk_inf.xlsb")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "infinity"))
+
+fn test_rk_ninf_is_err() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xlsb_rk_ninf.xlsb")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "infinity"))
+
+fn test_fmla_inf_is_err() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xlsb_fmla_inf.xlsb")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "infinity"))
 
 fn test_infinity_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_inf.xlsb")
@@ -185,7 +222,7 @@ fn test_real_float_values() -> Unit:
     expect("real_float_values", frame_read_excel("fixtures/binary/calamine/float_values.xlsb"), ["index=", "1.23[f64]:12.34|123.45|1234.56|12345.67"])
 
 fn test_real_formula_error_values() -> Unit:
-    expect("real_formula_error_values", frame_read_excel("fixtures/binary/calamine/formula_error_values.xlsb"), ["index=", "=NA()[text]:=1/0|=\"a\"+1|=SQRT(-1)|=INDEX(A1:A2,3)|=NOSUCHFUNC()|=VLOOKUP(\"x\",A1:A6,1,FALSE)"])
+    expect("real_formula_error_values", frame_read_excel("fixtures/binary/calamine/formula_error_values.xlsb"), ["index=", "=NA()[text]:=1/0|=\"a\"+1|=SQRT(-1)|=INDEX(A1:A2,3)|=NOSUCHFUNC()|=VLOOKUP(\"x\",A1:A6,1,FALSE)", "Unnamed: 1[f64]:NA|NA|NA|NA|NA|NA"])
 
 fn test_real_formula_reference_operators() -> Unit:
     expect("real_formula_reference_operators", frame_read_excel("fixtures/binary/calamine/formula_reference_operators.xlsb"), ["index=", "1[i64]:4|7|NA|NA|NA|NA", "2[i64]:5|8|NA|NA|NA|NA", "3[i64]:6|9|NA|NA|NA|NA", "Unnamed: 3[f64]:NA|NA|NA|NA|NA|NA", "=$A$1:$A$2 $B$1:$B$2[text]:=SUM($A$1:$B$2 $B$1:$C$3)|=$A$1:$C$1 $B$1:$B$3|=SUM(($A$1,$C$3))|=SUM(($A$1:$A$2,$C$1:$C$2))|=SUM($A$1:$C$3 ($A$1,$C$3))|=SUM($A$1:$C$3 OFFSET($A$1,1,1))", "Unnamed: 5[i64]:7|2|10|14|10|5"])

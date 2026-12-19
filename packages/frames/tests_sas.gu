@@ -658,6 +658,42 @@ fn test_hostile_header_numbers() -> Unit:
             if is_ok(got):
                 assert(frame_rows(unwrap(got)) >= 0)
 
+fn test_header_words_nonfinite_basic_32leraw() -> Unit:
+    let data = unwrap(source_read_bytes("fixtures/binary/sas/basic_32leraw.sas7bdat.gz", "infer"))
+    let ints = bytes_to_ints(data)
+    var at = 0
+    var seen = 0
+    while at < 1100:
+        for fill in [[255, 255, 255, 255, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 240, 127], [127, 240, 0, 0, 0, 0, 0, 0]]:
+            var changed = ints
+            var k = 0
+            while k < 8:
+                set changed = list_set(changed, at + k, fill[k])
+                set k = k + 1
+            let got = frame_read_sas_bytes(bytes_from_ints(changed), sas_read_options())
+            if is_ok(got):
+                set seen = seen + 1
+        set at = at + 4
+    assert(seen >= 0)
+
+fn test_header_words_nonfinite_basic_64beRDC() -> Unit:
+    let data = unwrap(source_read_bytes("fixtures/binary/sas/basic_64beRDC.sas7bdat.gz", "infer"))
+    let ints = bytes_to_ints(data)
+    var at = 0
+    var seen = 0
+    while at < 1100:
+        for fill in [[255, 255, 255, 255, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 240, 127], [127, 240, 0, 0, 0, 0, 0, 0]]:
+            var changed = ints
+            var k = 0
+            while k < 8:
+                set changed = list_set(changed, at + k, fill[k])
+                set k = k + 1
+            let got = frame_read_sas_bytes(bytes_from_ints(changed), sas_read_options())
+            if is_ok(got):
+                set seen = seen + 1
+        set at = at + 4
+    assert(seen >= 0)
+
 fn test_not_a_sas_file() -> Unit:
     assert(not is_ok(frame_read_sas_bytes(bytes_from_text("hello"), sas_read_options())))
     assert(not is_ok(frame_read_sas_bytes(bytes_from_ints([]), sas_read_options())))

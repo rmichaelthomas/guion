@@ -85,8 +85,18 @@ def build():
     inf = struct.pack("<d", float("inf"))
     put("xlsb_inf.xlsb", package(["N"], [sheet([(0, [isst(0, 0)]), (1, [xb.cell(5, 0, 0, inf)]), (2, [real(0, 1.0)])], 1)], shared=["n"], style_bytes=styles()))
     put("xlsb_nan.xlsb", package(["N"], [sheet([(0, [isst(0, 0)]), (1, [xb.cell(5, 0, 0, nan)]), (2, [real(0, 1.0)])], 1)], shared=["n"], style_bytes=styles()))
+    for tag, bits in (("nan", 0x7FF80000), ("inf", 0x7FF00000), ("ninf", 0xFFF00000)):
+        put("xlsb_rk_%s.xlsb" % tag, package(["N"], [sheet([(0, [isst(0, 0)]), (1, [rk_raw(0, struct.pack("<I", bits))]), (2, [real(0, 1.0)])], 1)], shared=["n"], style_bytes=styles()))
+    for tag, value in (("nan", float("nan")), ("inf", float("inf"))):
+        put("xlsb_fmla_%s.xlsb" % tag, package(["N"], [sheet([(0, [isst(0, 0)]), (1, [fmla_num(0, value)]), (2, [real(0, 1.0)])], 1)], shared=["n"], style_bytes=styles()))
+    # 42,000 rows by 25 columns (1,050,000 cells, more than 2**20; a sheet part of 15 MB): one value to a column, so it compresses well
+    put("xlsb_many_cells.xlsb", package(["Big"], [sheet([(r, [rk(c, c + 1) for c in range(25)]) for r in range(42000)], 25)], shared=[], style_bytes=styles()))
     # errors are missing cells
     errs = [(0, [isst(0, 0), isst(1, 1)]), (1, [error(0, 0x2A), rk(1, 1)]), (2, [fmla_error(0, 7), rk(1, 2)]), (3, [rk(0, 3), error(1, 0x0F)])]
+    # an error cell is a cell: a row of them at the end is a row (of missing values), as the .xls reader and pandas have it
+    put("xlsb_err_trail_row.xlsb", package(["E"], [sheet([(0, [isst(0, 0), isst(1, 1)]), (1, [rk(0, 1), rk(1, 2)]), (2, [error(0, 0x07), error(1, 0x2A)])], 2)], shared=["a", "b"], style_bytes=styles()))
+    put("xlsb_err_trail_col.xlsb", package(["E"], [sheet([(0, [isst(0, 0), isst(1, 1)]), (1, [rk(0, 1), error(1, 0x07)])], 2)], shared=["a", "b"], style_bytes=styles()))
+    put("xlsb_nan_trail_row.xlsb", package(["E"], [sheet([(0, [isst(0, 0)]), (1, [rk(0, 1)]), (2, [xb.cell(5, 0, 0, struct.pack("<d", float("nan")))])], 1)], shared=["a"], style_bytes=styles()))
     put("xlsb_errors.xlsb", package(["E"], [sheet(errs, 2)], shared=["a", "b"], style_bytes=styles()))
     # sparse layout: leading empty rows and columns, a gap row
     lay = [(2, [isst(2, 0), isst(3, 1)]), (3, [rk(2, 1), rk(3, 2)]), (6, [rk(2, 3), real(4, 4.5)])]
@@ -159,9 +169,21 @@ def main():
     # pyxlsb has no strings it can read here: it reads the bare package's inline string as empty; Guion reads it
     C.case_lines("bare_inline_string", 'frame_read_excel("%s")' % rel("xlsb_bare.xlsb"), ["index=", "h[i64]:4"])
     # an error cell is a missing cell (pyxlsb: the text `0x2a`)
+    C.case_lines("error_row_at_the_end_is_a_row", 'frame_read_excel("%s")' % rel("xlsb_err_trail_row.xlsb"), ["index=", "a[i64]:1|NA", "b[i64]:2|NA"])
+    C.case_lines("error_column_at_the_end_is_a_column", 'frame_read_excel("%s")' % rel("xlsb_err_trail_col.xlsb"), ["index=", "a[i64]:1", "b[f64]:NA"])
+    C.case_lines("nan_row_at_the_end_is_a_row", 'frame_read_excel("%s")' % rel("xlsb_nan_trail_row.xlsb"), ["index=", "a[i64]:1|NA"])
+    C.case_assert("many_cells_read_at_default_limits", '''    let frame = unwrap(frame_read_excel_bytes(unwrap(source_read_bytes("%s", "infer")), excel_read_with_header(excel_read_options(), [])))
+    assert(frame_rows(frame) == 42000)
+    assert(len(frame_names(frame)) == 25)
+    assert(column_sum(unwrap(frame_column(frame, "0"))) == 42000.0)
+    assert(column_sum(unwrap(frame_column(frame, "24"))) == 42000.0 * 25.0)''' % rel("xlsb_many_cells.xlsb"))
     C.case_lines("errors_are_missing", 'frame_read_excel("%s")' % rel("xlsb_errors.xlsb"), ["index=", "a[i64]:NA|NA|3", "b[i64]:1|2|NA"])
     # NaN is a missing cell, as in pandas; infinity cannot be held, so the file is refused
     C.case_lines("nan_is_missing", 'frame_read_excel("%s")' % rel("xlsb_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+    C.case_lines("rk_nan_is_missing", 'frame_read_excel("%s")' % rel("xlsb_rk_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+    C.case_lines("fmla_nan_is_missing", 'frame_read_excel("%s")' % rel("xlsb_fmla_nan.xlsb"), ["index=", "n[i64]:NA|1"])
+    for tag in ("rk_inf", "rk_ninf", "fmla_inf"):
+        C.case_assert(tag + "_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "infinity"))' % rel("xlsb_%s.xlsb" % tag))
     C.case_assert("infinity_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "infinity"))' % rel("xlsb_inf.xlsb"))
     C.case_assert("cell_outside_the_sheet_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "outside the sheet"))' % rel("xlsb_wide_cell.xlsb"))
     C.case_assert("used_range_over_the_limit_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "allocation_bytes"))' % rel("xlsb_sparse_huge.xlsb"))
@@ -208,7 +230,7 @@ OVERRIDES = {
     "date": ["index=", '2021-01-01 00:00:00[json]:"2021-01-02 00:00:00"|"10.6320601851852"', "15[i64]:16|17"],
     "date_1904": ["index=", '2021-01-01 00:00:00[json]:"2021-01-02 00:00:00"|"10.6320601851852"', "15[i64]:16|17"],
     "date_rk_int": ["index=", '2021-01-01 00:00:00[json]:"2021-01-02 00:00:00"|"10.6320601851852"', "15[i64]:16|17"],
-    "formula_error_values": ["index=", '=NA()[text]:=1/0|="a"+1|=SQRT(-1)|=INDEX(A1:A2,3)|=NOSUCHFUNC()|=VLOOKUP("x",A1:A6,1,FALSE)'],
+    "formula_error_values": ["index=", '=NA()[text]:=1/0|="a"+1|=SQRT(-1)|=INDEX(A1:A2,3)|=NOSUCHFUNC()|=VLOOKUP("x",A1:A6,1,FALSE)', "Unnamed: 1[f64]:NA|NA|NA|NA|NA|NA"],
     "issues": ["index=", '1[json]:1.5|"ab"|false|"test"|"2016-10-20 00:00:00"'],
     "string_bom": ["index=", "case[text]:bom|reversed_bom|utf8_bom_bytes|plain|formula_bom", "value[text]:\ufeffabc|\ufffeabc|믯¿abc|abc|\ufeffabc"],
     "case_insensitive_part_name": ["index=", "Hello[text]:"],
