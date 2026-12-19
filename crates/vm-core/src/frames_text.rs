@@ -856,6 +856,120 @@ pub(crate) fn bytes_gather(
     Ok(Value::ResultOk(Box::new(Value::Bytes(Shared::new(out)))))
 }
 
+/// Why a chunk of rows could not be read: the invocation was cancelled, or a row is not text in the encoding (the code and message
+/// of the error value).
+enum TextFailure {
+    Cancelled,
+    Bad(&'static str, String),
+}
+
+/// The codes of the rows `first` to `first + out.len()`, in a dictionary of their own.
+#[allow(clippy::too_many_arguments)]
+fn text_chunk(
+    data: &[u8],
+    offsets: &[i64],
+    first: usize,
+    out: &mut [i64],
+    trim: i64,
+    encoding: &str,
+    utf8: bool,
+    latin1: bool,
+    budget: &Budget,
+) -> (Dictionary, Result<(), TextFailure>) {
+    // Fixed-width text columns repeat their values far more often than they are all different, so the table starts small
+    // (it doubles when the distinct values need it) and stays in cache.
+    let mut dictionary = Dictionary::for_rows(out.len().min(2048));
+    let mut scratch = String::new();
+    let mut last: Option<(&[u8], i64)> = None;
+    for (at, slot) in out.iter_mut().enumerate() {
+        let row = first + at;
+        let mut cell = &data[offsets[row] as usize..offsets[row + 1] as usize];
+        cell = match trim {
+            1 => {
+                let keep = cell.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1);
+                &cell[..keep]
+            }
+            2 => {
+                let keep = cell
+                    .iter()
+                    .rposition(|b| *b != 0 && *b != b' ')
+                    .map_or(0, |at| at + 1);
+                &cell[..keep]
+            }
+            3 => {
+                let keep = cell.iter().position(|b| *b == 0).unwrap_or(cell.len());
+                &cell[..keep]
+            }
+            _ => cell,
+        };
+        if let Some((before, code)) = last {
+            if before == cell {
+                *slot = code;
+                continue;
+            }
+        }
+        let code = if utf8 {
+            match std::str::from_utf8(cell) {
+                Ok(text) => dictionary.code(text),
+                Err(error) => {
+                    return (
+                        dictionary,
+                        Err(TextFailure::Bad(
+                            "E_ENCODING_INVALID",
+                            format!(
+                                "row {row} is not valid UTF-8 at byte {}",
+                                error.valid_up_to()
+                            ),
+                        )),
+                    );
+                }
+            }
+        } else if latin1 {
+            if cell.is_ascii() {
+                // SAFETY: ASCII is valid UTF-8, and ISO 8859-1 reads an ASCII byte as itself.
+                dictionary.code(unsafe { std::str::from_utf8_unchecked(cell) })
+            } else {
+                scratch.clear();
+                scratch.extend(cell.iter().map(|&b| b as char));
+                dictionary.code(&scratch)
+            }
+        } else {
+            match crate::csv_table::decode(cell, encoding, crate::csv_table::EncodingErrors::Strict)
+            {
+                Ok(text) => match String::from_utf8(text) {
+                    Ok(text) => dictionary.code(&text),
+                    Err(_) => {
+                        return (
+                            dictionary,
+                            Err(TextFailure::Bad(
+                                "E_ENCODING_INVALID",
+                                format!("row {row} did not decode"),
+                            )),
+                        );
+                    }
+                },
+                Err(_) => {
+                    return (
+                        dictionary,
+                        Err(TextFailure::Bad(
+                            "E_ENCODING_INVALID",
+                            format!(
+                                "row {row} is not valid {encoding}, or {encoding} is not an encoding"
+                            ),
+                        )),
+                    );
+                }
+            }
+        };
+        *slot = code;
+        last = Some((cell, code));
+        if row % 4096 == 4095 && budget.is_cancelled() {
+            return (dictionary, Err(TextFailure::Cancelled));
+        }
+    }
+    (dictionary, Ok(()))
+}
+
 /// `native_bytes_text_column`: the text between successive offsets as a dictionary and codes.
 pub(crate) fn bytes_text_column(
     operands: &[Value],
@@ -906,94 +1020,45 @@ pub(crate) fn bytes_text_column(
             .as_str(),
         "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819"
     );
-    // Fixed-width text columns repeat their values far more often than they are all different, so the table starts small
-    // (it doubles when the distinct values need it) and stays in cache.
-    let mut dictionary = Dictionary::for_rows(rows.min(2048));
-    let mut codes = Vec::with_capacity(rows);
-    let mut scratch = String::new();
-    let mut last: Option<(&[u8], i64)> = None;
-    for row in 0..rows {
-        let mut cell = &data[offsets[row] as usize..offsets[row + 1] as usize];
-        cell = match trim {
-            1 => {
-                let keep = cell.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1);
-                &cell[..keep]
-            }
-            2 => {
-                let keep = cell
-                    .iter()
-                    .rposition(|b| *b != 0 && *b != b' ')
-                    .map_or(0, |at| at + 1);
-                &cell[..keep]
-            }
-            3 => {
-                let keep = cell.iter().position(|b| *b == 0).unwrap_or(cell.len());
-                &cell[..keep]
-            }
-            _ => cell,
-        };
-        if let Some((before, code)) = last {
-            if before == cell {
-                codes.push(code);
-                continue;
-            }
-        }
-        let code = if utf8 {
-            match std::str::from_utf8(cell) {
-                Ok(text) => dictionary.code(text),
-                Err(error) => {
-                    release();
-                    return refuse(
-                        "E_ENCODING_INVALID",
-                        format!(
-                            "row {row} is not valid UTF-8 at byte {}",
-                            error.valid_up_to()
-                        ),
-                    );
-                }
-            }
-        } else if latin1 {
-            if cell.is_ascii() {
-                // SAFETY: ASCII is valid UTF-8, and ISO 8859-1 reads an ASCII byte as itself.
-                dictionary.code(unsafe { std::str::from_utf8_unchecked(cell) })
-            } else {
-                scratch.clear();
-                scratch.extend(cell.iter().map(|&b| b as char));
-                dictionary.code(&scratch)
-            }
-        } else {
-            match crate::csv_table::decode(
-                cell,
-                &encoding,
-                crate::csv_table::EncodingErrors::Strict,
-            ) {
-                Ok(text) => match String::from_utf8(text) {
-                    Ok(text) => dictionary.code(&text),
-                    Err(_) => {
-                        release();
-                        return refuse("E_ENCODING_INVALID", format!("row {row} did not decode"));
-                    }
-                },
-                Err(_) => {
-                    release();
-                    return refuse(
-                        "E_ENCODING_INVALID",
-                        format!(
-                            "row {row} is not valid {encoding}, or {encoding} is not an encoding"
-                        ),
-                    );
-                }
-            }
-        };
-        codes.push(code);
-        last = Some((cell, code));
-        if row % 4096 == 4095 && budget.is_cancelled() {
-            release();
-            return Err(RuntimeError::new(
+    // The rows are read in chunks (one chunk, on this thread, for a short column), each with a dictionary of its own; the dictionaries are
+    // then merged in the order of the chunks, which is the order of first appearance in the rows, so the result is the one a single
+    // thread gives.
+    let threads = crate::parallel::threads_for_elements(rows);
+    let mut codes = vec![0i64; rows];
+    let kept: std::sync::Mutex<Vec<(usize, usize, Dictionary)>> = std::sync::Mutex::new(Vec::new());
+    let read = crate::parallel::for_each_chunk_mut(&mut codes, threads, |first, out| {
+        let length = out.len();
+        let (dictionary, found) = text_chunk(
+            data, offsets, first, out, trim, &encoding, utf8, latin1, budget,
+        );
+        found?;
+        kept.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((first, first + length, dictionary));
+        Ok(())
+    });
+    if let Err(failure) = read {
+        release();
+        return match failure {
+            TextFailure::Cancelled => Err(RuntimeError::new(
                 "R_CANCELLED",
                 "the invocation was stopped while it read text",
                 span,
-            ));
+            )),
+            TextFailure::Bad(code, message) => refuse(code, message),
+        };
+    }
+    let mut parts = kept.into_inner().unwrap_or_else(|e| e.into_inner());
+    parts.sort_by_key(|(first, _, _)| *first);
+    let mut parts = parts.into_iter();
+    let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
+    for (first, last, part) in parts {
+        let mut remap = Vec::with_capacity(part.ends.len());
+        for (code, hash) in part.hashes.iter().enumerate() {
+            remap.push(dictionary.code_hashed(part.text(code), *hash));
+        }
+        for slot in &mut codes[first..last] {
+            *slot = remap[*slot as usize];
         }
     }
     let value = mapping_value(dictionary, codes, budget, span);
@@ -1155,6 +1220,50 @@ mod bench {
     use super::*;
     use std::time::Instant;
 
+    /// A million fixed-width cells of a thousand distinct values, read on one thread and on all of them.
+    #[test]
+    #[ignore]
+    fn text_column_of_a_million_rows() {
+        let (rows, width) = (1_000_000usize, 16usize);
+        let mut data = vec![b' '; rows * width];
+        let mut state = 88172645463325252u64;
+        for row in 0..rows {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let text = format!("city number {}", state % 1000);
+            data[row * width..row * width + text.len()].copy_from_slice(text.as_bytes());
+        }
+        let offsets: Vec<i64> = (0..=rows).map(|row| (row * width) as i64).collect();
+        for (label, encoding, threads) in [
+            ("latin-1, one thread", "latin-1", 1usize),
+            ("latin-1, all threads", "latin-1", 0),
+            ("utf-8, all threads", "utf-8", 0),
+        ] {
+            let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+            let operands = [
+                Value::Bytes(Shared::new(data.clone())),
+                i64_array(offsets.clone()),
+                Value::Text(encoding.into()),
+                Value::Int(guion_model::BigInt::from_i64(2)),
+            ];
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..7 {
+                let start = Instant::now();
+                let result = if threads == 0 {
+                    bytes_text_column(&operands, &budget, Span::default())
+                } else {
+                    crate::parallel::with_forced_threads(threads, || {
+                        bytes_text_column(&operands, &budget, Span::default())
+                    })
+                };
+                best = best.min(start.elapsed());
+                assert!(matches!(result, Ok(Value::ResultOk(_))));
+            }
+            eprintln!("{label}: {best:?}");
+        }
+    }
+
     #[test]
     #[ignore]
     fn distinct_dictionary_cost() {
@@ -1174,5 +1283,108 @@ mod bench {
         drop(values);
         drop(codes);
         eprintln!("drop {:?}", start.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod chunked_reads {
+    use super::*;
+
+    /// A xorshift generator, so the inputs are the same on every run.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// The result of `native_bytes_text_column` on `rows` fixed-width cells of random bytes.
+    fn read(
+        data: Vec<u8>,
+        width: usize,
+        encoding: &str,
+        trim: i64,
+        threads: usize,
+    ) -> Result<String, String> {
+        let rows = data.len() / width;
+        let offsets: Vec<i64> = (0..=rows).map(|row| (row * width) as i64).collect();
+        let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+        let operands = [
+            Value::Bytes(Shared::new(data)),
+            i64_array(offsets),
+            Value::Text(encoding.into()),
+            Value::Int(guion_model::BigInt::from_i64(trim)),
+        ];
+        let result = crate::parallel::with_forced_threads(threads, || {
+            bytes_text_column(&operands, &budget, Span::default())
+        })
+        .expect("no runtime error");
+        match result {
+            Value::ResultOk(mapping) => Ok(format!("{mapping:?}")),
+            Value::ResultErr(error) => Err(format!("{error:?}")),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Cells drawn from a few hundred distinct values, with some noise, mostly short and padded.
+    fn cells(seed: u64, rows: usize, width: usize, distinct: u64, ascii: bool) -> Vec<u8> {
+        let mut random = Random(seed);
+        let mut data = vec![0u8; rows * width];
+        for row in 0..rows {
+            let value = random.next() % distinct;
+            let cell = &mut data[row * width..(row + 1) * width];
+            let text = format!("v{value}-{}", value * 31 % 977);
+            for (at, byte) in cell.iter_mut().enumerate() {
+                *byte = if at < text.len() {
+                    text.as_bytes()[at]
+                } else if at % 3 == 0 {
+                    b' '
+                } else {
+                    0
+                };
+            }
+            if !ascii && value.is_multiple_of(7) {
+                cell[width - 1] = 0xE9;
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn the_chunked_read_gives_what_one_thread_gives() {
+        for (seed, width, distinct, encoding, trim, ascii) in [
+            (1, 8, 40, "latin-1", 2, true),
+            (2, 12, 1000, "latin-1", 2, false),
+            (3, 6, 90_000, "latin-1", 3, true),
+            (4, 10, 300, "utf-8", 1, true),
+            (5, 9, 2_500, "windows-1252", 2, false),
+            (6, 5, 1, "latin-1", 0, true),
+        ] {
+            let data = cells(seed, 330_000, width, distinct, ascii);
+            let one = read(data.clone(), width, encoding, trim, 1);
+            for threads in [2, 5, 8] {
+                let many = read(data.clone(), width, encoding, trim, threads);
+                assert_eq!(one, many, "{encoding} width {width} threads {threads}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_bad_row_is_the_one_reported_whatever_the_chunks() {
+        let mut data = cells(9, 400_000, 8, 50, true);
+        // Two bad rows (invalid UTF-8), the lower one in a later chunk than row 0.
+        data[8 * 150_000] = 0xFF;
+        data[8 * 390_000] = 0xFF;
+        let one = read(data.clone(), 8, "utf-8", 2, 1);
+        assert!(one
+            .as_ref()
+            .is_err_and(|message| message.contains("row 150000")));
+        for threads in [2, 4, 8] {
+            assert_eq!(one, read(data.clone(), 8, "utf-8", 2, threads));
+        }
     }
 }
