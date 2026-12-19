@@ -5940,6 +5940,14 @@
       ],
       "result": "Result[Record[HtmlNodes], Record[StdError]]",
       "operation": "HtmlParse"
+    },
+    {
+      "name": "native_runtime_limit",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Int",
+      "operation": "RuntimeLimit"
     }
   ]
 }

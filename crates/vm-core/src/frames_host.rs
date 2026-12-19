@@ -341,6 +341,21 @@ pub fn run_frames(
                 }
             }
         }
+        FramesFunction::RuntimeLimit => {
+            let name = text_of(&operands[0], span)?;
+            let found = match name.as_str() {
+                "collection_items" => limits.max_collection_items,
+                "file_bytes" => limits.max_file_bytes,
+                "text_bytes" => limits.max_text_bytes,
+                "allocation_bytes" => budget.allocation.limit(),
+                _ => usize::MAX,
+            };
+            int_value(if found == usize::MAX {
+                -1
+            } else {
+                i64::try_from(found).unwrap_or(i64::MAX)
+            })
+        }
         FramesFunction::TextParseColumn => {
             let name = text_of(&operands[0], span)?;
             let views = crate::frames_text::entries_of(&operands[1], span)?;

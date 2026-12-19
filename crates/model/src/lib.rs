@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 24);
+        assert_eq!(seen, 25);
     }
 
     #[test]
@@ -7093,6 +7093,10 @@ pub enum FramesFunction {
     /// each node, and the attributes of each); the `Err` is a limit (more than 20,000,000 nodes, or
     /// elements nested deeper than 512). Pure.
     HtmlParse,
+    /// `(name: Text)` -> `Int` (format 115): one of the run's limits, so that a reader can refuse input too big for
+    /// it with an `Err` instead of meeting the limit as a fault: `collection_items` (the most items in a
+    /// list, map or set), `file_bytes`, `text_bytes` and `allocation_bytes`; `-1` for another name. Pure.
+    RuntimeLimit,
 }
 
 impl FramesFunction {
@@ -7116,12 +7120,13 @@ impl FramesFunction {
             | FramesFunction::SqliteQueryColumns
             | FramesFunction::SqliteInsertColumns
             | FramesFunction::TextParseColumn
-            | FramesFunction::HtmlParse => Self::IO_FIRST_FORMAT,
+            | FramesFunction::HtmlParse
+            | FramesFunction::RuntimeLimit => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 24] = [
+    const ALL: [FramesFunction; 25] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7146,6 +7151,7 @@ impl FramesFunction {
         FramesFunction::SqliteInsertColumns,
         FramesFunction::TextParseColumn,
         FramesFunction::HtmlParse,
+        FramesFunction::RuntimeLimit,
     ];
 
     pub fn code(self) -> u8 {
@@ -7185,6 +7191,7 @@ impl FramesFunction {
             FramesFunction::SqliteInsertColumns => "SqliteInsertColumns",
             FramesFunction::TextParseColumn => "TextParseColumn",
             FramesFunction::HtmlParse => "HtmlParse",
+            FramesFunction::RuntimeLimit => "RuntimeLimit",
         }
     }
 
@@ -7216,6 +7223,7 @@ impl FramesFunction {
                 | FramesFunction::RenderRows
                 | FramesFunction::TextParseColumn
                 | FramesFunction::HtmlParse
+                | FramesFunction::RuntimeLimit
         )
     }
 
@@ -7280,6 +7288,7 @@ impl FramesFunction {
                 vec![Type::Text, Type::List(Box::new(Type::Text)), options]
             }
             FramesFunction::HtmlParse => vec![Type::Bytes],
+            FramesFunction::RuntimeLimit => vec![Type::Text],
             FramesFunction::SqliteQueryColumns => vec![
                 Type::NativeResource("Transaction".into()),
                 Type::Text,
@@ -7356,6 +7365,7 @@ impl FramesFunction {
                 Box::new(Type::Record("HtmlNodes".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
+            FramesFunction::RuntimeLimit => Type::Int,
         }
     }
 }

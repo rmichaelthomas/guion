@@ -1030,11 +1030,18 @@ pub fn run_pure_instruction(
                 operands.push(pop!());
             }
             operands.reverse();
+            // An entry read into memory is a `Bytes` value, which cannot pass `max_file_bytes`: the inflater
+            // stops there with `E_ZIP_LIMIT` (an `Err`) instead of unpacking a bomb first.
+            let ceiling = if function == guion_model::ArchiveFunction::ZipReadEntryBytes {
+                decompress_ceiling.min(limits.max_file_bytes as u64)
+            } else {
+                decompress_ceiling
+            };
             match crate::zip::bytes::run_archive(
                 function,
                 operands,
                 limits.max_collection_items,
-                decompress_ceiling,
+                ceiling,
             ) {
                 Ok(value) => {
                     charge_allocation(
