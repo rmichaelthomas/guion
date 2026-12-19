@@ -18,3 +18,8 @@ programs_round2/guion.lock
 programs_round2/.guion/
 programs_time/guion.lock
 programs_time/.guion/
+programs_arrow/data/
+programs_arrow/guion.lock
+programs_arrow/.guion/
+programs_arrow/*.gu
+programs_arrow/bench_pd.py
