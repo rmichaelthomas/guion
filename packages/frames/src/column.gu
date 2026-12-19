@@ -1070,6 +1070,8 @@ fn counted_cell_text(column: Column, row: Int) -> Text:
     if kind == "date":
         return cal_date_text(array_get(column.ints, row))
     if kind == "time":
+        if column.meta != "" and column_unit(column) == "ns":
+            return cal_time_text_ns(array_get(column.ints, row))
         return cal_time_text(array_get(column.ints, row))
     if kind == "duration":
         return cal_duration_text(array_get(column.ints, row), column_unit(column))

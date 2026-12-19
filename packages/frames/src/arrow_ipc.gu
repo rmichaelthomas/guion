@@ -877,9 +877,8 @@ fn ar_time_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: In
         return Err(ar_value_fail("column `" + field.name + "` holds a value that is not a time of day"))
     var micros = values
     if field.a == 3:
-        if length > 0 and array_any(array_ne_scalar(array_sub(values, array_mul_scalar(array_div_scalar(values, 1000), 1000)), 0)):
-            return Err(ar_value_fail("column `" + field.name + "` holds nanoseconds that do not fit the microsecond time of day a `time` column keeps"))
-        set micros = array_div_scalar(values, 1000)
+        # time64[ns]: the column keeps every nanosecond (a `time` column in the unit `ns`)
+        return column_from_nanos_of_day(field.name, values, valid)
     else if factor > 1:
         set micros = array_mul_scalar(values, factor)
     return column_from_micros_of_day(field.name, micros, valid)
@@ -2896,7 +2895,10 @@ fn arw_column(column: Column, depth: Int) -> Result[ArPiece, StdError]:
             return Err(ar_value_fail("column `" + name + "` holds a date outside the 32-bit days of date32"))
         return Ok(arw_leaf(column, arw_field(name, 8, 0, 0, 0, false), array_to_bytes(array_to_i32(days))))
     if kind == "time":
-        return Ok(arw_leaf(column, arw_field(name, 9, 2, 64, 0, false), array_to_bytes(column_ints(column))))
+        var time_unit = 2
+        if column_unit(column) == "ns":
+            set time_unit = 3
+        return Ok(arw_leaf(column, arw_field(name, 9, time_unit, 64, 0, false), array_to_bytes(column_ints(column))))
     if kind == "decimal":
         let meta = column_meta(column)
         var precision = 38
