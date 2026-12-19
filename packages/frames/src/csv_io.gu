@@ -358,7 +358,7 @@ fn split_records(text: Text, o: CsvReadOptions, sep: Text, where: Text) -> Resul
                 set in_comment = false
                 if terminator == "" and one == "\r":
                     set skip_lf = true
-                set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+                set records = list_push(records, finish_record(fields, pieces, quoted_field, o.skip_blank_lines))
                 set fields = []
                 set pieces = []
                 set quoted_field = false
@@ -405,7 +405,7 @@ fn split_records(text: Text, o: CsvReadOptions, sep: Text, where: Text) -> Resul
         if ends:
             if terminator == "" and one == "\r":
                 set skip_lf = true
-            set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+            set records = list_push(records, finish_record(fields, pieces, quoted_field, o.skip_blank_lines))
             set fields = []
             set pieces = []
             set quoted_field = false
@@ -419,14 +419,20 @@ fn split_records(text: Text, o: CsvReadOptions, sep: Text, where: Text) -> Resul
     if in_quote:
         return Err(frame_error("E_FRAME_PARSE", where + ": a quoted field is not closed (EOF inside a string)"))
     if len(fields) > 0 or len(pieces) > 0 or quoted_field:
-        set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+        set records = list_push(records, finish_record(fields, pieces, quoted_field, o.skip_blank_lines))
     return Ok(records)
 
-# A record's fields once its line ends: nothing on the line is the empty list (a blank line).
-fn finish_record(fields: List[Text], pieces: List[Text], quoted: Bool, at_start: Bool) -> List[Text]:
-    if len(fields) == 0 and len(pieces) == 0 and not quoted:
-        let blank: List[Text] = []
-        return blank
+# A record's fields once its line ends: nothing on the line is the empty list (a blank line); so is a line of spaces and tabs
+# when blank lines are skipped, as the C reader skips it.
+fn finish_record(fields: List[Text], pieces: List[Text], quoted: Bool, skip_blank: Bool) -> List[Text]:
+    if len(fields) == 0 and not quoted:
+        var white = skip_blank
+        for one in pieces:
+            if one != " " and one != "\t":
+                set white = false
+        if len(pieces) == 0 or white:
+            let blank: List[Text] = []
+            return blank
     return list_push(fields, text_join_native(pieces, ""))
 
 # The records of text whose lines are split by a regular expression (a separator of several characters).
@@ -447,7 +453,7 @@ fn split_by_pattern(text: Text, o: CsvReadOptions, pattern: Text, where: Text) -
                     set line = text_slice(line, 0, cut)
                 None:
                     set line = line
-        if line == "":
+        if line == "" or (o.skip_blank_lines and text_trim_native(line) == ""):
             let blank: List[Text] = []
             set records = list_push(records, blank)
             continue
@@ -494,27 +500,62 @@ fn records_of(text: Text, o: CsvReadOptions, where: Text) -> Result[List[List[Te
         return split_records(text, o, sep, where)
     return split_by_pattern(text, o, sep, where)
 
+# Header names as pandas makes them (the same rule as the native reader's): an empty name is `Unnamed: N`, a repeated name takes the
+# next free `NAME.1`, `NAME.2`... counting from the times the name was used; named columns are made unique before unnamed ones and
+# a candidate that is a name anywhere in the header so far is passed over (`a,a,a.1` is `a`, `a.2`, `a.1`).
 fn mangled(names: List[Text]) -> List[Text]:
-    var seen: Map[Text, Int] = {}
     var out: List[Text] = []
+    var unnamed: List[Int] = []
     var at = 0
     for name in names:
-        var label = name
-        if label == "":
-            set label = "Unnamed: " + int_to_text(at)
-        match map_get(seen, label):
-            Some(times):
-                set seen = map_set(seen, label, times + 1)
-                var candidate = label + "." + int_to_text(times)
-                while map_has(seen, candidate):
-                    set candidate = candidate + "_"
-                set label = candidate
-                set seen = map_set(seen, label, 1)
-            None:
-                set seen = map_set(seen, label, 1)
-        set out = list_push(out, label)
+        if name == "":
+            set unnamed = list_push(unnamed, at)
+            set out = list_push(out, "Unnamed: " + int_to_text(at))
+        else:
+            set out = list_push(out, name)
         set at = at + 1
+    var present: Map[Text, Int] = {}
+    for name in out:
+        set present = map_set(present, name, map_get_or(present, name, 0) + 1)
+    var order: List[Int] = []
+    set at = 0
+    while at < len(out):
+        if not list_has_int(unnamed, at):
+            set order = list_push(order, at)
+        set at = at + 1
+    for index in unnamed:
+        set order = list_push(order, index)
+    var counts: Map[Text, Int] = {}
+    for index in order:
+        let old = out[index]
+        var column = old
+        var count = map_get_or(counts, column, 0)
+        while count > 0:
+            set counts = map_set(counts, old, count + 1)
+            set column = old + "." + int_to_text(count)
+            if map_get_or(present, column, 0) > 0:
+                set count = count + 1
+            else:
+                set count = map_get_or(counts, column, 0)
+        set counts = map_set(counts, column, count + 1)
+        if column != old:
+            set present = map_set(present, old, map_get_or(present, old, 0) - 1)
+            set present = map_set(present, column, map_get_or(present, column, 0) + 1)
+            set out = list_set(out, index, column)
     return out
+
+fn map_get_or(items: Map[Text, Int], key: Text, fallback: Int) -> Int:
+    match map_get(items, key):
+        Some(value):
+            return value
+        None:
+            return fallback
+
+fn list_has_int(items: List[Int], wanted: Int) -> Bool:
+    for item in items:
+        if item == wanted:
+            return true
+    return false
 
 # Selects the columns `usecols` (names) and `usecols_index` (positions) name, keeping file order.
 fn selected_positions(names: List[Text], o: CsvReadOptions) -> Result[List[Int], StdError]:

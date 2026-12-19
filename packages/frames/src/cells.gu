@@ -121,10 +121,48 @@ fn plain_digits(chars: List[Text]) -> Bool:
     return len(chars) > 0 and not (len(chars) == 1 and (chars[0] == "+" or chars[0] == "-"))
 
 # A cell as the text a number parser reads: thousands marks removed, the decimal mark made a point, white space trimmed.
+# A number is padded with ASCII white space only (space, tab, line ends, vertical tab, form feed), as the delimited-file reader
+# skips it: a non-breaking space or another Unicode space makes the cell text.
+fn is_blank(one: Text) -> Bool:
+    return one == " " or one == "\t" or one == "\n" or one == "\r" or one == "\u{0b}" or one == "\u{0c}"
+
+fn trim_blanks(cell: Text) -> Text:
+    let chars = text_chars(cell)
+    var start = 0
+    var end = len(chars)
+    while start < end and is_blank(chars[start]):
+        set start = start + 1
+    while end > start and is_blank(chars[end - 1]):
+        set end = end - 1
+    if start == 0 and end == len(chars):
+        return cell
+    var out = ""
+    var at = start
+    while at < end:
+        set out = out + chars[at]
+        set at = at + 1
+    return out
+
+# A thousands mark before the first digit makes the cell text (`,1`); it is dropped between and after digits.
+fn without_thousands(text: Text, mark: Text) -> Text:
+    let chars = text_chars(text)
+    var out = ""
+    var digit = false
+    for one in chars:
+        if one == mark and digit:
+            set out = out
+        else if one == mark:
+            return "?"
+        else:
+            if one >= "0" and one <= "9":
+                set digit = true
+            set out = out + one
+    return out
+
 fn numeric_text(cell: Text, rules: CellRules) -> Text:
-    var text = text_trim_native(cell)
+    var text = trim_blanks(cell)
     if rules.thousands != "":
-        set text = text_replace_native(text, rules.thousands, "")
+        set text = without_thousands(text, rules.thousands)
     if rules.decimal != "." and rules.decimal != "":
         set text = text_replace_native(text, ".", "?")
         set text = text_replace_native(text, rules.decimal, ".")
@@ -134,7 +172,7 @@ fn numeric_text(cell: Text, rules: CellRules) -> Text:
 # integer (the delimited-file reader's rule; as a float it is still read).
 fn int_text(cell: Text, rules: CellRules) -> Text:
     if rules.thousands != "":
-        let chars = text_chars(text_trim_native(cell))
+        let chars = text_chars(trim_blanks(cell))
         var at = 0
         if len(chars) > 0 and (chars[0] == "+" or chars[0] == "-"):
             set at = 1
@@ -179,6 +217,24 @@ fn as_bool(text: Text, rules: CellRules) -> Option[Bool]:
 fn parse_failure(name: Text, cell: Text, kind: Text) -> StdError:
     return frame_error("E_FRAME_PARSE", "column `" + name + "`: `" + cell + "` is not a valid " + kind)
 
+# A whole number below i64's least or above u64's greatest is text when nothing fixes the kind, as pandas keeps it; up to
+# u64's greatest it is read as f64, since Frames has no unsigned column.
+fn whole_number_too_long(text: Text) -> Bool:
+    if not plain_digits(text_chars(text)):
+        return false
+    var negative = false
+    var digits = text
+    if text_starts_with(text, "-"):
+        set negative = true
+        set digits = text_slice(text, 1, len(text))
+    else if text_starts_with(text, "+"):
+        set digits = text_slice(text, 1, len(text))
+    while len(digits) > 1 and text_starts_with(digits, "0"):
+        set digits = text_slice(digits, 1, len(digits))
+    if negative:
+        return len(digits) > 19 or (len(digits) == 19 and digits > "9223372036854775808")
+    return len(digits) > 20 or (len(digits) == 20 and digits > "18446744073709551615")
+
 # The kind a column of present cells has when nothing fixes it.
 fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
     var ints = true
@@ -188,7 +244,7 @@ fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
         let text = numeric_text(cell, rules)
         if ints and not is_some(as_int(int_text(cell, rules))):
             set ints = false
-        if floats and not is_some(as_float(text)):
+        if floats and ( not is_some(as_float(text)) or whole_number_too_long(text)):
             set floats = false
         if bools and not is_some(as_bool(cell, rules)):
             set bools = false
