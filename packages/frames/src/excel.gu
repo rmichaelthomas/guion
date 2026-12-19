@@ -38,7 +38,10 @@ import "scalar.gu"
 import "kinds_date.gu"
 import "kinds_duration.gu"
 import "docio.gu"
+import "kinds.gu"
 import "std:json"
+import "std:fs"
+import "std:regex"
 
 fn xl_format_failure(message: Text) -> StdError:
     return StdError("E_FRAME_FORMAT", "xlsx: " + message, "", 0, 0)
@@ -146,6 +149,7 @@ record XlsxBook:
     date1904: Bool
     classes: List[Int]
     shared: List[Text]
+    part_names_all: List[Text]
 
 fn xl_entry_names(data: Bytes) -> Result[List[Text], StdError]:
     let entries = zip_list_bytes(data)
@@ -346,7 +350,7 @@ fn xl_open(data: Bytes) -> Result[XlsxBook, StdError]:
             return Err(xl_format_failure("the workbook has no sheets element"))
     let classes = xl_style_classes(data, names)?
     let shared = xl_shared_strings(data, names, shared_part)?
-    return Ok(XlsxBook(data, sheet_names, sheet_parts, date1904, classes, shared))
+    return Ok(XlsxBook(data, sheet_names, sheet_parts, date1904, classes, shared, names))
 
 # ---------------------------------------------------------------------------------------------
 # A sheet's cells
@@ -1007,3 +1011,1087 @@ pub fn frame_read_excel_all(path: Text) -> Result[Map[Text, Frame], StdError]:
         set out = map_set(out, book.names[at], xl_read_frame(book, at, excel_read_options())?)
         set at = at + 1
     return Ok(out)
+
+# =============================================================================================
+# Writing
+# =============================================================================================
+#
+# `frame_write_excel` writes one sheet to a new workbook. `excel_writer` opens a workbook that takes
+# several sheets (`excel_writer_add`) and is saved by `excel_writer_close`; `excel_writer_open` with the
+# mode `a` adds sheets to a workbook that is there (`if_sheet_exists`: `error`, `new`, `replace` or
+# `overlay`, as `ExcelWriter` has them) and leaves every other part of it as it was. Strings are written
+# as inline strings (a cell the file reader gives back as text); a string that starts with `=` is a
+# string cell, never a formula (pandas writes it as a formula; `strings_to_formulas` asks for that);
+# numbers, Booleans, dates (as serial numbers in the workbook's date system, with a number format)
+# and times are cells of their own kinds. A cell may carry a style (font, fill, border, alignment, number
+# format) from an `ExcelStyle`; the styles are kept once each in `xl/styles.xml`.
+
+# A cell style. Colors are `RRGGBB` hexadecimal; border is `thin`, `medium`, `thick`, `dashed`, `dotted`,
+# `double` or `hair` on all four sides; alignment names are Excel's (`left`, `center`, `right`,
+# `top`, `bottom`, ...); num_fmt is a number format code (`0.00`, `yyyy-mm-dd`, ...). An empty text or a
+# zero is "not set".
+pub record ExcelStyle:
+    font_name: Text
+    font_size: Float64
+    bold: Bool
+    italic: Bool
+    underline: Bool
+    strike: Bool
+    font_color: Text
+    fill_color: Text
+    border: Text
+    border_color: Text
+    halign: Text
+    valign: Text
+    wrap: Bool
+    num_fmt: Text
+
+pub fn excel_style() -> ExcelStyle:
+    return ExcelStyle("", 0.0, false, false, false, false, "", "", "", "", "", "", false, "")
+
+pub fn excel_style_with_font(style: ExcelStyle, name: Text, size: Float64, bold: Bool, italic: Bool, underline: Bool, strike: Bool, color: Text) -> ExcelStyle:
+    return ExcelStyle(name, size, bold, italic, underline, strike, color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt)
+
+pub fn excel_style_with_fill(style: ExcelStyle, color: Text) -> ExcelStyle:
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt)
+
+pub fn excel_style_with_border(style: ExcelStyle, kind: Text, color: Text) -> ExcelStyle:
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, kind, color, style.halign, style.valign, style.wrap, style.num_fmt)
+
+pub fn excel_style_with_alignment(style: ExcelStyle, horizontal: Text, vertical: Text, wrap: Bool) -> ExcelStyle:
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, horizontal, vertical, wrap, style.num_fmt)
+
+pub fn excel_style_with_number_format(style: ExcelStyle, code: Text) -> ExcelStyle:
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, code)
+
+# Styles for the cells of a sheet written from a frame: `styles[i]` for the cells whose entry in
+# `cells` is `i + 1` (0 is no style); `cells` holds one entry for each data cell, column by column
+# (`cells[column * rows + row]`); `header` and `index` are 1-based entries for the header cells and the
+# index cells (0 for none). A `Styler` export builds this.
+pub record ExcelCellStyles:
+    styles: List[ExcelStyle]
+    cells: Array[i64]
+    header: Int
+    index: Int
+
+pub fn excel_cell_styles_none() -> ExcelCellStyles:
+    let none: List[ExcelStyle] = []
+    return ExcelCellStyles(none, array_i64_zeros([0]), 0, 0)
+
+# columns: the columns to write, in order (empty for all); header: write the column names (a non-empty
+# `header_names` replaces them); index: write the index first, or the row numbers when the frame has none;
+# na_rep: the text written for a missing value (an empty text leaves the cell empty); float_format: a
+# `%.Nf` format applied to floats; startrow and startcol: the first row and column used (0-based);
+# freeze_row and freeze_col: rows above and columns left of the frozen pane; merge_cells: merge the
+# repeated outer labels of a multi-column index; merges: further merged ranges (`A1:B2`); datetime_format,
+# date_format and time_format: number formats of the cells of those kinds; date1904: write the 1904
+# date system; strings_to_formulas: write strings that start with `=` as formulas, as pandas does.
+pub record ExcelWriteOptions:
+    columns: List[Text]
+    header: Bool
+    header_names: List[Text]
+    index: Bool
+    index_label: List[Text]
+    na_rep: Text
+    float_format: Text
+    startrow: Int
+    startcol: Int
+    freeze_row: Int
+    freeze_col: Int
+    merge_cells: Bool
+    merges: List[Text]
+    datetime_format: Text
+    date_format: Text
+    time_format: Text
+    date1904: Bool
+    strings_to_formulas: Bool
+    styles: ExcelCellStyles
+
+pub fn excel_write_options() -> ExcelWriteOptions:
+    let none: List[Text] = []
+    return ExcelWriteOptions(none, true, none, true, none, "", "", 0, 0, 0, 0, false, none, "YYYY-MM-DD HH:MM:SS", "YYYY-MM-DD", "hh:mm:ss", false, false, excel_cell_styles_none())
+
+pub fn excel_write_with_columns(options: ExcelWriteOptions, columns: List[Text]) -> ExcelWriteOptions:
+    return ExcelWriteOptions(columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_header(options: ExcelWriteOptions, header: Bool, names: List[Text]) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, header, names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_index(options: ExcelWriteOptions, index: Bool, labels: List[Text]) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, index, labels, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_na_rep(options: ExcelWriteOptions, na_rep: Text, float_format: Text) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, na_rep, float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_start(options: ExcelWriteOptions, startrow: Int, startcol: Int) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, startrow, startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_freeze(options: ExcelWriteOptions, rows: Int, columns: Int) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, rows, columns, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_merges(options: ExcelWriteOptions, merge_cells: Bool, ranges: List[Text]) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, merge_cells, ranges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_formats(options: ExcelWriteOptions, datetime_format: Text, date_format: Text, time_format: Text) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, datetime_format, date_format, time_format, options.date1904, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_date1904(options: ExcelWriteOptions, value: Bool) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, value, options.strings_to_formulas, options.styles)
+
+pub fn excel_write_with_formulas(options: ExcelWriteOptions, value: Bool) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, value, options.styles)
+
+pub fn excel_write_with_styles(options: ExcelWriteOptions, value: ExcelCellStyles) -> ExcelWriteOptions:
+    return ExcelWriteOptions(options.columns, options.header, options.header_names, options.index, options.index_label, options.na_rep, options.float_format, options.startrow, options.startcol, options.freeze_row, options.freeze_col, options.merge_cells, options.merges, options.datetime_format, options.date_format, options.time_format, options.date1904, options.strings_to_formulas, value)
+
+# ---------------------------------------------------------------------------------------------
+# The writer
+# ---------------------------------------------------------------------------------------------
+
+# A workbook being built: the parts of its package (in order) and the sheets in it. Values: `excel_writer_add`
+# returns a new one.
+pub record ExcelWriter:
+    path: Text
+    if_sheet_exists: Text
+    part_names: List[Text]
+    part_data: List[Bytes]
+    sheet_names: List[Text]
+    sheet_parts: List[Text]
+    date1904: Bool
+
+fn xl_write_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "xlsx: " + message, "", 0, 0)
+
+fn xl_main_ns() -> Text:
+    return "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+fn xl_rel_ns() -> Text:
+    return "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+fn xl_pkg_rel_ns() -> Text:
+    return "http://schemas.openxmlformats.org/package/2006/relationships"
+
+fn xl_ct_ns() -> Text:
+    return "http://schemas.openxmlformats.org/package/2006/content-types"
+
+fn xl_decl() -> Text:
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+
+fn xl_unit() -> Unit:
+    let nothing = 0
+
+fn xl_new_parts(date1904: Bool) -> List[Text]:
+    var books = "<workbookPr/>"
+    if date1904:
+        set books = "<workbookPr date1904=\"1\"/>"
+    let content_types = xl_decl() + "<Types xmlns=\"" + xl_ct_ns() + "\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>"
+    let root_rels = xl_decl() + "<Relationships xmlns=\"" + xl_pkg_rel_ns() + "\"><Relationship Id=\"rId1\" Type=\"" + xl_rel_ns() + "/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    let workbook = xl_decl() + "<workbook xmlns=\"" + xl_main_ns() + "\" xmlns:r=\"" + xl_rel_ns() + "\">" + books + "<bookViews><workbookView/></bookViews><sheets></sheets></workbook>"
+    let workbook_rels = xl_decl() + "<Relationships xmlns=\"" + xl_pkg_rel_ns() + "\"><Relationship Id=\"rId1\" Type=\"" + xl_rel_ns() + "/styles\" Target=\"styles.xml\"/></Relationships>"
+    let styles = xl_decl() + "<styleSheet xmlns=\"" + xl_main_ns() + "\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+    return [content_types, root_rels, workbook, workbook_rels, styles]
+
+# A writer for a new workbook that `excel_writer_close` saves at `path`.
+pub fn excel_writer(path: Text) -> ExcelWriter:
+    return excel_writer_new(path, false)
+
+# The same in the 1904 date system when `date1904` is true.
+pub fn excel_writer_new(path: Text, date1904: Bool) -> ExcelWriter:
+    let parts = xl_new_parts(date1904)
+    let none_text: List[Text] = []
+    return ExcelWriter(path, "error", ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml"], [bytes_from_text(parts[0]), bytes_from_text(parts[1]), bytes_from_text(parts[2]), bytes_from_text(parts[3]), bytes_from_text(parts[4])], none_text, none_text, date1904)
+
+# A writer on the workbook at `path`: mode `w` starts a new workbook (replacing a file), mode `a` adds to the
+# one that is there (or starts one when there is none; every part it does not touch is kept as it was).
+# if_sheet_exists says what a sheet whose name is taken does: `error`, `new` (a number is added to the new
+# sheet's name), `replace` (the old sheet is dropped) or `overlay` (the new cells are written over the old).
+pub fn excel_writer_open(path: Text, mode: Text, if_sheet_exists: Text) -> Result[ExcelWriter, StdError]:
+    if mode != "w" and mode != "a":
+        return Err(xl_write_failure("mode must be `w` or `a`"))
+    if if_sheet_exists != "error" and if_sheet_exists != "new" and if_sheet_exists != "replace" and if_sheet_exists != "overlay":
+        return Err(xl_write_failure("if_sheet_exists must be `error`, `new`, `replace` or `overlay`"))
+    var fresh = excel_writer(path)
+    set fresh = ExcelWriter(path, if_sheet_exists, fresh.part_names, fresh.part_data, fresh.sheet_names, fresh.sheet_parts, false)
+    if mode == "w":
+        return Ok(fresh)
+    let exists = fs_exists(path)
+    if not is_ok(exists) or not unwrap(exists):
+        return Ok(fresh)
+    let data = source_read_bytes(path, "none")?
+    let book = xl_open(data)?
+    if not list_contains(book.part_names_all, "xl/workbook.xml") or not list_contains(book.part_names_all, "xl/_rels/workbook.xml.rels") or not list_contains(book.part_names_all, "xl/styles.xml"):
+        return Err(xl_format_failure("append needs a workbook with xl/workbook.xml, its relationships and xl/styles.xml"))
+    var part_data: List[Bytes] = []
+    for name in book.part_names_all:
+        set part_data = list_push(part_data, xl_read_part(data, name)?)
+    return Ok(ExcelWriter(path, if_sheet_exists, book.part_names_all, part_data, book.names, book.parts, book.date1904))
+
+fn xl_part_index(writer: ExcelWriter, name: Text) -> Int:
+    match list_index_of(writer.part_names, name):
+        Some(at):
+            return at
+        None:
+            return -1
+
+fn xl_with_part(writer: ExcelWriter, name: Text, data: Bytes) -> ExcelWriter:
+    let at = xl_part_index(writer, name)
+    var names = writer.part_names
+    var datas = writer.part_data
+    if at >= 0:
+        set datas = list_set(datas, at, data)
+    else:
+        set names = list_push(names, name)
+        set datas = list_push(datas, data)
+    return ExcelWriter(writer.path, writer.if_sheet_exists, names, datas, writer.sheet_names, writer.sheet_parts, writer.date1904)
+
+fn xl_without_part(writer: ExcelWriter, name: Text) -> ExcelWriter:
+    var names: List[Text] = []
+    var datas: List[Bytes] = []
+    var at = 0
+    while at < len(writer.part_names):
+        if writer.part_names[at] != name:
+            set names = list_push(names, writer.part_names[at])
+            set datas = list_push(datas, writer.part_data[at])
+        set at = at + 1
+    return ExcelWriter(writer.path, writer.if_sheet_exists, names, datas, writer.sheet_names, writer.sheet_parts, writer.date1904)
+
+fn xl_with_sheets(writer: ExcelWriter, names: List[Text], parts: List[Text]) -> ExcelWriter:
+    return ExcelWriter(writer.path, writer.if_sheet_exists, writer.part_names, writer.part_data, names, parts, writer.date1904)
+
+fn xl_load_part(writer: ExcelWriter, name: Text) -> Result[XmlDocument, StdError]:
+    let at = xl_part_index(writer, name)
+    if at < 0:
+        return Err(xl_format_failure("the workbook has no part " + name))
+    match xml_parse(writer.part_data[at]):
+        Ok(doc):
+            return Ok(doc)
+        Err(problem):
+            return Err(xl_xml_failure(problem, name))
+
+fn xl_store_part(writer: ExcelWriter, name: Text, doc: XmlDocument) -> ExcelWriter:
+    return xl_with_part(writer, name, xml_render(doc))
+
+fn xl_xml_ok(result: Result[Unit, StdError], part: Text) -> Result[Unit, StdError]:
+    match result:
+        Ok(done):
+            return Ok(xl_unit())
+        Err(problem):
+            return Err(xl_xml_failure(problem, part))
+
+# Copies `node` of `source` under `parent` of `target` (names in namespaces keep their namespace).
+fn xl_copy_into(target: XmlDocument, parent: XmlNode, source: XmlDocument, node: XmlNode) -> Result[Unit, StdError]:
+    let kind = xml_kind(source, node)
+    if kind == "text" or kind == "cdata":
+        match xml_append_text(target, parent, xml_text(source, node)):
+            Ok(made):
+                return Ok(xl_unit())
+            Err(problem):
+                return Err(xl_xml_failure(problem, "xml"))
+    if kind != "element":
+        return Ok(xl_unit())
+    let made = xml_append_element(target, parent, xml_name(source, node))
+    if not is_ok(made):
+        return Err(xl_xml_failure(error(made), "xml"))
+    let fresh = unwrap(made)
+    for attribute in xml_attributes(source, node):
+        if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
+            let checked_1 = xl_xml_ok(xml_set_attribute(target, fresh, attribute.name, attribute.value), "xml")?
+    for child in xml_children(source, node):
+        let checked_2 = xl_copy_into(target, fresh, source, child)?
+    return Ok(xl_unit())
+
+# Parses `fragment` (one element holding the main namespace) and copies its children under `parent`.
+fn xl_graft(target: XmlDocument, parent: XmlNode, fragment: Text) -> Result[Unit, StdError]:
+    let parsed = xml_parse(bytes_from_text("<g xmlns=\"" + xl_main_ns() + "\" xmlns:r=\"" + xl_rel_ns() + "\">" + fragment + "</g>"))
+    if not is_ok(parsed):
+        return Err(xl_xml_failure(error(parsed), "fragment"))
+    let source = unwrap(parsed)
+    for child in xl_child_elements(source, xml_root(source)):
+        let checked_3 = xl_copy_into(target, parent, source, child)?
+    return Ok(xl_unit())
+
+fn xl_set_attr(doc: XmlDocument, node: XmlNode, name: Text, value: Text) -> Result[Unit, StdError]:
+    return xl_xml_ok(xml_set_attribute(doc, node, XmlName("", name, ""), value), "xml")
+
+fn xl_valid_sheet_name(name: Text) -> Result[Unit, StdError]:
+    if len(name) == 0 or len(name) > 31:
+        return Err(xl_write_failure("a sheet name has 1 to 31 characters"))
+    for c in text_chars(name):
+        if c == "[" or c == "]" or c == ":" or c == "*" or c == "?" or c == "/" or c == "\\":
+            return Err(xl_write_failure("a sheet name cannot hold `" + c + "`"))
+    if text_starts_with(name, "'") or text_ends_with(name, "'"):
+        return Err(xl_write_failure("a sheet name cannot start or end with an apostrophe"))
+    if docio_has_bad_char(name):
+        return Err(xl_write_failure("a sheet name holds a character XML cannot carry"))
+    return Ok(xl_unit())
+
+fn xl_name_taken(writer: ExcelWriter, name: Text) -> Int:
+    var at = 0
+    while at < len(writer.sheet_names):
+        if text_lower(writer.sheet_names[at]) == text_lower(name):
+            return at
+        set at = at + 1
+    return -1
+
+# Column letters for a 0-based column.
+fn xl_letters(column: Int) -> Text:
+    var number = column + 1
+    var out = ""
+    while number > 0:
+        let digit = (number - 1) % 26
+        set out = text_slice("ABCDEFGHIJKLMNOPQRSTUVWXYZ", digit, digit + 1) + out
+        set number = (number - 1) // 26
+    return out
+
+fn xl_cell_ref(row: Int, column: Int) -> Text:
+    return xl_letters(column) + int_to_text(row + 1)
+
+fn xl_preserve(text: Text) -> Bool:
+    return len(text) > 0 and (text_trim(text) != text or text_contains(text, "\n") or text_contains(text, "\t") or text_contains(text, "  "))
+
+# ---------------------------------------------------------------------------------------------
+# Cells
+# ---------------------------------------------------------------------------------------------
+
+# Python's `%.Nf`, for the float_format option.
+fn xl_float_round(value: Float64, format: Text) -> Result[Float64, StdError]:
+    if format == "":
+        return Ok(value)
+    if text_starts_with(format, "%.") and text_ends_with(format, "f"):
+        match text_parse_int(text_slice(format, 2, len(format) - 1)):
+            Ok(places):
+                if places < 0 or places > 15:
+                    return Err(xl_write_failure("float_format places must be 0 to 15"))
+                var scale = 1.0
+                var step = 0
+                while step < places:
+                    set scale = scale * 10.0
+                    set step = step + 1
+                if math_abs(value) * scale > 4.0e15:
+                    return Ok(value)
+                return Ok(math_round(value * scale) / scale)
+            Err(problem):
+                return Err(xl_write_failure("float_format `" + format + "` is not supported (use `%.Nf`)"))
+    return Err(xl_write_failure("float_format `" + format + "` is not supported (use `%.Nf`)"))
+
+fn xl_string_tail(text: Text) -> Text:
+    if xl_preserve(text):
+        return "<is><t xml:space=\"preserve\">" + xml_escape_text(text) + "</t></is>"
+    return "<is><t>" + xml_escape_text(text) + "</t></is>"
+
+# What goes between `<c r=".." ` and `</c>` for a text, as `type attribute` and `body`.
+fn xl_text_cell(text: Text, formulas: Bool) -> List[Text]:
+    if formulas and text_starts_with(text, "=") and len(text) > 1:
+        return ["", "<f>" + xml_escape_text(text_slice(text, 1, len(text))) + "</f>"]
+    return [" t=\"inlineStr\"", xl_string_tail(text)]
+
+fn xl_style_attr(slot: Int) -> Text:
+    if slot <= 0:
+        return ""
+    return " s=\"" + int_to_text(slot) + "\""
+
+# The serial number of a timestamp in microseconds since 1970, in the 1900 or 1904 date system.
+fn xl_serial_of_micros(micros: Int, date1904: Bool) -> Float64:
+    let days = micros // 86400000000
+    let rest = micros - days * 86400000000
+    var offset = 25569
+    if date1904:
+        set offset = 24107
+    var serial = int_to_float(days + offset) + int_to_float(rest) / 86400000000.0
+    if not date1904 and serial < 60.0 and serial >= 1.0:
+        set serial = serial - 1.0
+    return serial
+
+record XlCol:
+    header: Text
+    mids: List[Text]
+
+# The text of one data column's cells: `mids[i]` is everything of the cell after its reference's quote
+# (empty for no cell).
+fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int]) -> Result[List[Text], StdError]:
+    let rows = column_len(column)
+    var mids: List[Text] = []
+    let valid = column_valid(column)
+    let has_valid = array_size(valid) > 0
+    let kind = column.kind
+    var missing_mid = ""
+    if options.na_rep != "":
+        let made = xl_text_cell(options.na_rep, false)
+        set missing_mid = made[0] + ">" + made[1] + "</c>"
+    if kind == "timestamp" and column_meta_tz(column) != "":
+        return Err(xl_write_failure("Excel does not support datetimes with time zones; column `" + column.name + "` has one"))
+    var dict_mids: List[Text] = []
+    if kind == "text" or kind == "category":
+        for entry in column.dictionary:
+            let made = xl_text_cell(entry, options.strings_to_formulas)
+            if docio_has_bad_char(entry) or len(entry) > 32767:
+                return Err(xl_write_failure("a text in column `" + column.name + "` cannot be written to a cell (a control character or more than 32767 characters)"))
+            set dict_mids = list_push(dict_mids, made[0] + "@STYLE@>" + made[1] + "</c>")
+    var row = 0
+    while row < rows:
+        var slot = 0
+        if array_size(style_cells) > 0:
+            let entry = array_get(style_cells, style_base + row)
+            if entry > 0 and entry <= len(style_slots):
+                set slot = style_slots[entry - 1]
+        var style_attr = xl_style_attr(slot)
+        if has_valid and not array_get(valid, row):
+            if missing_mid == "" and slot == 0:
+                set mids = list_push(mids, "")
+            else if missing_mid == "":
+                set mids = list_push(mids, style_attr + "/>")
+            else:
+                set mids = list_push(mids, text_replace(missing_mid, ">", style_attr + ">"))
+        else if kind == "i64":
+            set mids = list_push(mids, style_attr + "><v>" + int_to_text(array_get(column.ints, row)) + "</v></c>")
+        else if kind == "f64":
+            let value = xl_float_round(array_get(column.floats, row), options.float_format)?
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(value) + "</v></c>")
+        else if kind == "bool":
+            if array_get(column.flags, row):
+                set mids = list_push(mids, " t=\"b\"" + style_attr + "><v>1</v></c>")
+            else:
+                set mids = list_push(mids, " t=\"b\"" + style_attr + "><v>0</v></c>")
+        else if kind == "text" or kind == "category":
+            set mids = list_push(mids, text_replace(dict_mids[array_get(column.codes, row)], "@STYLE@", style_attr))
+        else if kind == "timestamp":
+            if slot == 0:
+                set style_attr = xl_style_attr(slot_datetime)
+            let serial = xl_serial_of_micros(array_get(column.ints, row), options.date1904)
+            if serial < 0.0:
+                return Err(xl_write_failure("a date in column `" + column.name + "` is before 1900 and has no Excel serial number"))
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(serial) + "</v></c>")
+        else if kind == "date":
+            if slot == 0:
+                set style_attr = xl_style_attr(slot_date)
+            var offset = 25569
+            if options.date1904:
+                set offset = 24107
+            let days = array_get(column.ints, row) + offset
+            set mids = list_push(mids, style_attr + "><v>" + int_to_text(days) + "</v></c>")
+        else if kind == "time":
+            if slot == 0:
+                set style_attr = xl_style_attr(slot_time)
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(array_get(column.ints, row)) / 86400000000.0) + "</v></c>")
+        else if kind == "duration":
+            if slot == 0:
+                set style_attr = xl_style_attr(slot_duration)
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(array_get(column.ints, row)) / 86400000000.0) + "</v></c>")
+        else if kind_is_number(kind) and kind != "decimal":
+            set mids = list_push(mids, style_attr + "><v>" + column_cell_text(column, row) + "</v></c>")
+        else:
+            let shown = column_cell_text(column, row)
+            if docio_has_bad_char(shown) or len(shown) > 32767:
+                return Err(xl_write_failure("a value in column `" + column.name + "` cannot be written to a cell"))
+            let made = xl_text_cell(shown, false)
+            set mids = list_push(mids, made[0] + style_attr + ">" + made[1] + "</c>")
+        set row = row + 1
+    return Ok(mids)
+
+fn column_meta_tz(column: Column) -> Text:
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+fn xl_header_mid(text: Text, slot: Int) -> Text:
+    let made = xl_text_cell(text, false)
+    return made[0] + xl_style_attr(slot) + ">" + made[1] + "</c>"
+
+record XlSheet:
+    xml: Text
+    rows: Int
+    cols: Int
+
+# The sheet XML for `frame`. `slots` are the cell format numbers of the date, time and duration formats
+# and of the options' styles (see `excel_writer_add`).
+fn xl_build_sheet(frame: Frame, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_slots: List[Int]) -> Result[XlSheet, StdError]:
+    if options.startrow < 0 or options.startcol < 0:
+        return Err(xl_write_failure("startrow and startcol cannot be negative"))
+    var data_columns: List[Column] = []
+    var index_columns: List[Column] = []
+    let index_names = frame_index_names(frame)
+    var wanted: List[Text] = options.columns
+    if len(wanted) == 0:
+        for column in frame_columns(frame):
+            if not list_contains(index_names, column_name(column)):
+                set wanted = list_push(wanted, column_name(column))
+    for name in wanted:
+        set data_columns = list_push(data_columns, frame_column(frame, name)?)
+    let rows = frame_rows(frame)
+    if options.index:
+        if len(index_names) == 0:
+            set index_columns = list_push(index_columns, column_from_i64("", array_i64_range(0, rows, 1), array_bool_zeros([0])))
+        else:
+            for name in index_names:
+                set index_columns = list_push(index_columns, frame_column(frame, name)?)
+    let total_cols = len(index_columns) + len(data_columns)
+    if options.startrow + rows + 1 > xl_max_rows():
+        return Err(xl_write_failure("the sheet would have more than 1048576 rows"))
+    if options.startcol + total_cols > xl_max_cols():
+        return Err(xl_write_failure("the sheet would have more than 16384 columns"))
+    if len(options.header_names) > 0 and len(options.header_names) != len(data_columns):
+        return Err(xl_write_failure("writing " + int_to_text(len(data_columns)) + " columns but got " + int_to_text(len(options.header_names)) + " header names"))
+    # The cells of every output column.
+    var all_columns: List[Column] = list_concat(index_columns, data_columns)
+    var mids: List[List[Text]] = []
+    var data_at = 0
+    var out_at = 0
+    for column in all_columns:
+        var base = 0
+        var cells = array_i64_zeros([0])
+        if out_at >= len(index_columns):
+            set cells = options.styles.cells
+            set base = data_at * rows
+            set data_at = data_at + 1
+        set mids = list_push(mids, xl_column_mids(column, options, slot_datetime, slot_date, slot_time, slot_duration, cells, base, style_slots)?)
+        set out_at = out_at + 1
+    # Merge the outer labels of a multi-column index.
+    var merges: List[Text] = []
+    let header_rows = xl_flag_int(options.header)
+    if options.merge_cells and len(index_columns) >= 2 and rows > 0:
+        var level = 0
+        while level < len(index_columns) - 1:
+            var run_start = 0
+            var row = 1
+            while row <= rows:
+                var same = false
+                if row < rows:
+                    set same = true
+                    var upto = 0
+                    while upto <= level:
+                        if not column_cell_equal(index_columns[upto], row, index_columns[upto], run_start):
+                            set same = false
+                        set upto = upto + 1
+                if not same:
+                    if row - run_start > 1:
+                        var inside = run_start + 1
+                        while inside < row:
+                            set mids = list_set(mids, level, list_set(mids[level], inside, ""))
+                            set inside = inside + 1
+                        set merges = list_push(merges, xl_cell_ref(options.startrow + header_rows + run_start, options.startcol + level) + ":" + xl_cell_ref(options.startrow + header_rows + row - 1, options.startcol + level))
+                    set run_start = row
+                set row = row + 1
+            set level = level + 1
+    for range in options.merges:
+        set merges = list_push(merges, range)
+    # Rows.
+    var lines: List[Text] = []
+    var letters: List[Text] = []
+    var c = 0
+    while c < total_cols:
+        set letters = list_push(letters, xl_letters(options.startcol + c))
+        set c = c + 1
+    if options.header:
+        var cells: List[Text] = []
+        var col = 0
+        let names_at = len(index_columns)
+        while col < total_cols:
+            var label = ""
+            var has_label = false
+            if col < len(index_columns):
+                if len(options.index_label) > col:
+                    set label = options.index_label[col]
+                    set has_label = true
+                else if len(index_names) > 0:
+                    set label = index_names[col]
+                    set has_label = true
+            else:
+                let at = col - names_at
+                set has_label = true
+                if len(options.header_names) > 0:
+                    set label = options.header_names[at]
+                else:
+                    set label = column_name(data_columns[at])
+            if has_label and label != "":
+                if docio_has_bad_char(label) or len(label) > 32767:
+                    return Err(xl_write_failure("a column name cannot be written to a cell"))
+                set cells = list_push(cells, "<c r=\"" + letters[col] + int_to_text(options.startrow + 1) + "\"" + xl_header_mid(label, xl_slot_of(options.styles.header, style_slots)))
+            set col = col + 1
+        if len(cells) > 0:
+            set lines = list_push(lines, "<row r=\"" + int_to_text(options.startrow + 1) + "\">" + text_join(cells, "") + "</row>")
+    var row = 0
+    while row < rows:
+        let number = int_to_text(options.startrow + header_rows + row + 1)
+        var cells: List[Text] = []
+        var col = 0
+        while col < total_cols:
+            let mid = mids[col][row]
+            if len(mid) > 0:
+                set cells = list_push(cells, "<c r=\"" + letters[col] + number + "\"" + mid)
+            set col = col + 1
+        if len(cells) > 0:
+            set lines = list_push(lines, "<row r=\"" + number + "\">" + text_join(cells, "") + "</row>")
+        set row = row + 1
+    var views = "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>"
+    if options.freeze_row > 0 or options.freeze_col > 0:
+        var pane = "<pane"
+        var active = "topRight"
+        if options.freeze_col > 0:
+            set pane = pane + " xSplit=\"" + int_to_text(options.freeze_col) + "\""
+        if options.freeze_row > 0:
+            set pane = pane + " ySplit=\"" + int_to_text(options.freeze_row) + "\""
+            set active = "bottomLeft"
+        if options.freeze_row > 0 and options.freeze_col > 0:
+            set active = "bottomRight"
+        set pane = pane + " topLeftCell=\"" + xl_cell_ref(options.freeze_row, options.freeze_col) + "\" activePane=\"" + active + "\" state=\"frozen\"/><selection pane=\"" + active + "\"/>"
+        set views = "<sheetViews><sheetView workbookViewId=\"0\">" + pane + "</sheetView></sheetViews>"
+    var tail = ""
+    if len(merges) > 0:
+        var items: List[Text] = []
+        for range in merges:
+            set items = list_push(items, "<mergeCell ref=\"" + xml_escape_attribute(range) + "\"/>")
+        set tail = "<mergeCells count=\"" + int_to_text(len(merges)) + "\">" + text_join(items, "") + "</mergeCells>"
+    var dimension = "A1"
+    if total_cols > 0:
+        set dimension = xl_cell_ref(options.startrow, options.startcol) + ":" + xl_cell_ref(options.startrow + header_rows + max_of(rows - 1, 0), options.startcol + total_cols - 1)
+    let xml = xl_decl() + "<worksheet xmlns=\"" + xl_main_ns() + "\" xmlns:r=\"" + xl_rel_ns() + "\"><dimension ref=\"" + dimension + "\"/>" + views + "<sheetFormatPr defaultRowHeight=\"15\"/><sheetData>" + text_join(lines, "") + "</sheetData>" + tail + "</worksheet>"
+    return Ok(XlSheet(xml, rows, total_cols))
+
+fn xl_slot_of(entry: Int, style_slots: List[Int]) -> Int:
+    if entry > 0 and entry <= len(style_slots):
+        return style_slots[entry - 1]
+    return 0
+
+fn max_of(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+fn xl_flag_int(value: Bool) -> Int:
+    if value:
+        return 1
+    return 0
+
+# ---------------------------------------------------------------------------------------------
+# styles.xml and the workbook parts
+# ---------------------------------------------------------------------------------------------
+
+fn xl_color(hex: Text) -> Text:
+    var code = text_upper(hex)
+    if text_starts_with(code, "#"):
+        set code = text_slice(code, 1, len(code))
+    if len(code) == 6:
+        set code = "FF" + code
+    return code
+
+fn xl_valid_color(hex: Text) -> Bool:
+    if hex == "":
+        return true
+    match regex_is_match("^#?([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$", hex):
+        Ok(found):
+            return found
+        Err(problem):
+            return false
+
+fn xl_border_side(tag: Text, kind: Text, color: Text) -> Text:
+    if color == "":
+        return "<" + tag + " style=\"" + kind + "\"/>"
+    return "<" + tag + " style=\"" + kind + "\"><color rgb=\"" + xl_color(color) + "\"/></" + tag + ">"
+
+fn xl_style_valid(style: ExcelStyle) -> Result[Unit, StdError]:
+    if not xl_valid_color(style.font_color) or not xl_valid_color(style.fill_color) or not xl_valid_color(style.border_color):
+        return Err(xl_write_failure("a style color must be RRGGBB or AARRGGBB hexadecimal"))
+    if style.border != "" and not list_contains(["thin", "medium", "thick", "dashed", "dotted", "double", "hair"], style.border):
+        return Err(xl_write_failure("border `" + style.border + "` is not an Excel border style"))
+    if style.halign != "" and not list_contains(["left", "center", "right", "fill", "justify", "centerContinuous", "distributed", "general"], style.halign):
+        return Err(xl_write_failure("horizontal alignment `" + style.halign + "` is not an Excel alignment"))
+    if style.valign != "" and not list_contains(["top", "center", "bottom", "justify", "distributed"], style.valign):
+        return Err(xl_write_failure("vertical alignment `" + style.valign + "` is not an Excel alignment"))
+    if style.font_size < 0.0 or style.font_size > 409.0:
+        return Err(xl_write_failure("a font size is 0 to 409"))
+    if docio_has_bad_char(style.font_name + style.num_fmt):
+        return Err(xl_write_failure("a style holds a character XML cannot carry"))
+    return Ok(xl_unit())
+
+fn xl_count_of(doc: XmlDocument, root: XmlNode, section: Text) -> Int:
+    match xl_first_named(doc, root, section):
+        Some(node):
+            return len(xl_child_elements(doc, node))
+        None:
+            return 0
+
+# Appends to a styles section (creating it before `cellXfs`'s siblings when it is missing) and fixes its count.
+fn xl_section_add(doc: XmlDocument, root: XmlNode, section: Text, fragment: Text, added: Int) -> Result[Unit, StdError]:
+    if added == 0:
+        return Ok(xl_unit())
+    match xl_first_named(doc, root, section):
+        Some(node):
+            let checked_4 = xl_graft(doc, node, fragment)?
+            let checked_5 = xl_set_attr(doc, node, "count", int_to_text(len(xl_child_elements(doc, node))))?
+        None:
+            let made = xml_append_element(doc, root, XmlName(xl_main_ns(), section, ""))
+            if not is_ok(made):
+                return Err(xl_xml_failure(error(made), "xl/styles.xml"))
+            let checked_6 = xl_graft(doc, unwrap(made), fragment)?
+            let checked_7 = xl_set_attr(doc, unwrap(made), "count", int_to_text(added))?
+    return Ok(xl_unit())
+
+# Adds the cell formats of one sheet write to the workbook's styles: the four date and duration formats
+# first, then one for each style; `first` is the number of the first.
+fn xl_styled_writer(writer: ExcelWriter, formats: List[Text], styles: List[ExcelStyle]) -> Result[XlStyled, StdError]:
+    let doc = xl_load_part(writer, "xl/styles.xml")?
+    let root = xml_root(doc)
+    let fonts = xl_count_of(doc, root, "fonts")
+    let fills = xl_count_of(doc, root, "fills")
+    let borders = xl_count_of(doc, root, "borders")
+    var first_xf = xl_count_of(doc, root, "cellXfs")
+    if first_xf == 0:
+        set first_xf = 1
+    var custom_codes: List[Text] = []
+    var custom_ids: List[Int] = []
+    var next_numfmt = 164
+    match xl_first_named(doc, root, "numFmts"):
+        Some(table):
+            for fmt in xl_child_elements(doc, table):
+                match text_parse_int(xl_attr(doc, fmt, "numFmtId")):
+                    Ok(id):
+                        set custom_ids = list_push(custom_ids, id)
+                        set custom_codes = list_push(custom_codes, xl_attr(doc, fmt, "formatCode"))
+                        if id >= next_numfmt:
+                            set next_numfmt = id + 1
+                    Err(problem):
+                        let skip = 0
+        None:
+            let skip = 0
+    var codes: List[Text] = list_concat(formats, [])
+    for style in styles:
+        let checked_8 = xl_style_valid(style)?
+        set codes = list_push(codes, style.num_fmt)
+    var ids: List[Int] = []
+    var new_codes: List[Text] = []
+    for code in codes:
+        if code == "":
+            set ids = list_push(ids, 0)
+        else:
+            match list_index_of(custom_codes, code):
+                Some(found):
+                    set ids = list_push(ids, custom_ids[found])
+                None:
+                    match list_index_of(new_codes, code):
+                        Some(found):
+                            set ids = list_push(ids, next_numfmt + found)
+                        None:
+                            set ids = list_push(ids, next_numfmt + len(new_codes))
+                            set new_codes = list_push(new_codes, code)
+    var format_xml = ""
+    var at = 0
+    while at < len(new_codes):
+        set format_xml = format_xml + "<numFmt numFmtId=\"" + int_to_text(next_numfmt + at) + "\" formatCode=\"" + xml_escape_attribute(new_codes[at]) + "\"/>"
+        set at = at + 1
+    var font_xml = ""
+    var fill_xml = ""
+    var border_xml = ""
+    var xf_xml = ""
+    var new_fonts = 0
+    var new_fills = 0
+    var new_borders = 0
+    var fixed = 0
+    while fixed < len(formats):
+        set xf_xml = xf_xml + "<xf numFmtId=\"" + int_to_text(ids[fixed]) + "\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+        set fixed = fixed + 1
+    var number = len(formats)
+    for style in styles:
+        var font_id = 0
+        var fill_id = 0
+        var border_id = 0
+        if style.font_name != "" or style.font_size > 0.0 or style.bold or style.italic or style.underline or style.strike or style.font_color != "":
+            var font = "<font>"
+            if style.bold:
+                set font = font + "<b/>"
+            if style.italic:
+                set font = font + "<i/>"
+            if style.strike:
+                set font = font + "<strike/>"
+            if style.underline:
+                set font = font + "<u/>"
+            var size = style.font_size
+            if size == 0.0:
+                set size = 11.0
+            set font = font + "<sz val=\"" + float_to_text(size) + "\"/>"
+            if style.font_color != "":
+                set font = font + "<color rgb=\"" + xl_color(style.font_color) + "\"/>"
+            var face = style.font_name
+            if face == "":
+                set face = "Calibri"
+            set font = font + "<name val=\"" + xml_escape_attribute(face) + "\"/></font>"
+            set font_id = fonts + new_fonts
+            set new_fonts = new_fonts + 1
+            set font_xml = font_xml + font
+        if style.fill_color != "":
+            set fill_id = fills + new_fills
+            set new_fills = new_fills + 1
+            set fill_xml = fill_xml + "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"" + xl_color(style.fill_color) + "\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+        if style.border != "":
+            set border_id = borders + new_borders
+            set new_borders = new_borders + 1
+            set border_xml = border_xml + "<border>" + xl_border_side("left", style.border, style.border_color) + xl_border_side("right", style.border, style.border_color) + xl_border_side("top", style.border, style.border_color) + xl_border_side("bottom", style.border, style.border_color) + "<diagonal/></border>"
+        var xf = "<xf numFmtId=\"" + int_to_text(ids[number]) + "\" fontId=\"" + int_to_text(font_id) + "\" fillId=\"" + int_to_text(fill_id) + "\" borderId=\"" + int_to_text(border_id) + "\" xfId=\"0\""
+        if style.num_fmt != "":
+            set xf = xf + " applyNumberFormat=\"1\""
+        if font_id > 0:
+            set xf = xf + " applyFont=\"1\""
+        if fill_id > 0:
+            set xf = xf + " applyFill=\"1\""
+        if border_id > 0:
+            set xf = xf + " applyBorder=\"1\""
+        if style.halign != "" or style.valign != "" or style.wrap:
+            set xf = xf + " applyAlignment=\"1\"><alignment"
+            if style.halign != "":
+                set xf = xf + " horizontal=\"" + style.halign + "\""
+            if style.valign != "":
+                set xf = xf + " vertical=\"" + style.valign + "\""
+            if style.wrap:
+                set xf = xf + " wrapText=\"1\""
+            set xf = xf + "/></xf>"
+        else:
+            set xf = xf + "/>"
+        set xf_xml = xf_xml + xf
+        set number = number + 1
+    let checked_9 = xl_section_add(doc, root, "numFmts", format_xml, len(new_codes))?
+    let checked_10 = xl_section_add(doc, root, "fonts", font_xml, new_fonts)?
+    let checked_11 = xl_section_add(doc, root, "fills", fill_xml, new_fills)?
+    let checked_12 = xl_section_add(doc, root, "borders", border_xml, new_borders)?
+    let checked_13 = xl_section_add(doc, root, "cellXfs", xf_xml, len(formats) + len(styles))?
+    return Ok(XlStyled(xl_store_part(writer, "xl/styles.xml", doc), first_xf))
+
+record XlStyled:
+    writer: ExcelWriter
+    first: Int
+
+# Registers a sheet in workbook.xml, its relationships and the content types.
+fn xl_register_sheet(writer: ExcelWriter, name: Text, part: Text) -> Result[ExcelWriter, StdError]:
+    var result = writer
+    let book = xl_load_part(result, "xl/workbook.xml")?
+    match xl_first_named(book, xml_root(book), "sheets"):
+        Some(sheets):
+            var max_id = 0
+            for sheet in xl_child_elements(book, sheets):
+                match text_parse_int(xl_attr(book, sheet, "sheetId")):
+                    Ok(id):
+                        if id > max_id:
+                            set max_id = id
+                    Err(problem):
+                        let skip = 0
+            let rels = xl_load_part(result, "xl/_rels/workbook.xml.rels")?
+            var max_rid = 0
+            for rel in xl_child_elements(rels, xml_root(rels)):
+                let id = xl_attr(rels, rel, "Id")
+                if text_starts_with(id, "rId"):
+                    match text_parse_int(text_slice(id, 3, len(id))):
+                        Ok(number):
+                            if number > max_rid:
+                                set max_rid = number
+                        Err(problem):
+                            let skip = 0
+            let rid = "rId" + int_to_text(max_rid + 1)
+            let made = xml_append_element(book, sheets, XmlName(xl_main_ns(), "sheet", ""))
+            if not is_ok(made):
+                return Err(xl_xml_failure(error(made), "xl/workbook.xml"))
+            let checked_14 = xl_set_attr(book, unwrap(made), "name", name)?
+            let checked_15 = xl_set_attr(book, unwrap(made), "sheetId", int_to_text(max_id + 1))?
+            let checked_16 = xl_xml_ok(xml_set_attribute(book, unwrap(made), XmlName(xl_rel_ns(), "id", "r"), rid), "xl/workbook.xml")?
+            let made_rel = xml_append_element(rels, xml_root(rels), XmlName(xl_pkg_rel_ns(), "Relationship", ""))
+            if not is_ok(made_rel):
+                return Err(xl_xml_failure(error(made_rel), "xl/_rels/workbook.xml.rels"))
+            let checked_17 = xl_set_attr(rels, unwrap(made_rel), "Id", rid)?
+            let checked_18 = xl_set_attr(rels, unwrap(made_rel), "Type", xl_rel_ns() + "/worksheet")?
+            let checked_19 = xl_set_attr(rels, unwrap(made_rel), "Target", text_slice(part, 3, len(part)))?
+            let types = xl_load_part(result, "[Content_Types].xml")?
+            let made_type = xml_append_element(types, xml_root(types), XmlName(xl_ct_ns(), "Override", ""))
+            if not is_ok(made_type):
+                return Err(xl_xml_failure(error(made_type), "[Content_Types].xml"))
+            let checked_20 = xl_set_attr(types, unwrap(made_type), "PartName", "/" + part)?
+            let checked_21 = xl_set_attr(types, unwrap(made_type), "ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")?
+            set result = xl_store_part(result, "xl/workbook.xml", book)
+            set result = xl_store_part(result, "xl/_rels/workbook.xml.rels", rels)
+            set result = xl_store_part(result, "[Content_Types].xml", types)
+        None:
+            return Err(xl_format_failure("the workbook has no sheets element"))
+    return Ok(result)
+
+fn xl_unused_sheet_part(writer: ExcelWriter) -> Text:
+    var number = len(writer.sheet_names) + 1
+    while list_contains(writer.part_names, "xl/worksheets/sheet" + int_to_text(number) + ".xml"):
+        set number = number + 1
+    return "xl/worksheets/sheet" + int_to_text(number) + ".xml"
+
+fn xl_ref_parts(reference: Text) -> List[Int]:
+    return xl_parse_ref(reference)
+
+# Writes the cells of `fresh` over those of `old` (rows and cells in order; a cell of `fresh` replaces the
+# one at its reference).
+fn xl_overlay(old: XmlDocument, fresh: XmlDocument) -> Result[Unit, StdError]:
+    let old_data = xl_first_named(old, xml_root(old), "sheetData")
+    let new_data = xl_first_named(fresh, xml_root(fresh), "sheetData")
+    match old_data:
+        Some(target):
+            match new_data:
+                Some(source):
+                    for row in xl_child_elements(fresh, source):
+                        let number = xl_attr(fresh, row, "r")
+                        var match_row: Option[XmlNode] = None
+                        var before: Option[XmlNode] = None
+                        var has_before = false
+                        for candidate in xl_child_elements(old, target):
+                            let other = xl_attr(old, candidate, "r")
+                            match text_parse_int(other):
+                                Ok(value):
+                                    match text_parse_int(number):
+                                        Ok(mine):
+                                            if value == mine:
+                                                set match_row = Some(candidate)
+                                            else if value > mine and not has_before:
+                                                set before = Some(candidate)
+                                                set has_before = true
+                                        Err(problem):
+                                            let skip = 0
+                                Err(problem):
+                                    let skip = 0
+                        var holder = xl_new_row(old, target, match_row, before, fresh, row)?
+                        for cell in xl_child_elements(fresh, row):
+                            let reference = xl_attr(fresh, cell, "r")
+                            let wanted = xl_ref_parts(reference)[0]
+                            for existing in xl_child_elements(old, holder):
+                                if xl_ref_parts(xl_attr(old, existing, "r"))[0] == wanted:
+                                    let checked_22 = xl_xml_ok(xml_remove(old, existing), "sheet")?
+                            var anchor: Option[XmlNode] = None
+                            var has_anchor = false
+                            for existing in xl_child_elements(old, holder):
+                                if xl_ref_parts(xl_attr(old, existing, "r"))[0] > wanted and not has_anchor:
+                                    set anchor = Some(existing)
+                                    set has_anchor = true
+                            let checked_23 = xl_copy_cell(old, holder, anchor, fresh, cell)?
+                None:
+                    return Ok(xl_unit())
+        None:
+            return Err(xl_format_failure("the sheet to write over has no sheetData"))
+    return Ok(xl_unit())
+
+fn xl_new_row(old: XmlDocument, target: XmlNode, found: Option[XmlNode], before: Option[XmlNode], fresh: XmlDocument, row: XmlNode) -> Result[XmlNode, StdError]:
+    match found:
+        Some(existing):
+            return Ok(existing)
+        None:
+            var made: Result[XmlNode, StdError] = Err(xl_write_failure("no row"))
+            match before:
+                Some(sibling):
+                    set made = xml_insert_element_before(old, sibling, XmlName(xl_main_ns(), "row", ""))
+                None:
+                    set made = xml_append_element(old, target, XmlName(xl_main_ns(), "row", ""))
+            if not is_ok(made):
+                return Err(xl_xml_failure(error(made), "sheet"))
+            let checked_24 = xl_set_attr(old, unwrap(made), "r", xl_attr(fresh, row, "r"))?
+            return Ok(unwrap(made))
+
+fn xl_copy_cell(old: XmlDocument, holder: XmlNode, anchor: Option[XmlNode], fresh: XmlDocument, cell: XmlNode) -> Result[Unit, StdError]:
+    var made: Result[XmlNode, StdError] = Err(xl_write_failure("no cell"))
+    match anchor:
+        Some(sibling):
+            set made = xml_insert_element_before(old, sibling, XmlName(xl_main_ns(), "c", ""))
+        None:
+            set made = xml_append_element(old, holder, XmlName(xl_main_ns(), "c", ""))
+    if not is_ok(made):
+        return Err(xl_xml_failure(error(made), "sheet"))
+    let node = unwrap(made)
+    for attribute in xml_attributes(fresh, cell):
+        let checked_25 = xl_xml_ok(xml_set_attribute(old, node, attribute.name, attribute.value), "sheet")?
+    for child in xml_children(fresh, cell):
+        let checked_26 = xl_copy_into(old, node, fresh, child)?
+    return Ok(xl_unit())
+
+# ---------------------------------------------------------------------------------------------
+# Adding sheets, saving
+# ---------------------------------------------------------------------------------------------
+
+fn xl_formats(options: ExcelWriteOptions) -> List[Text]:
+    return [options.datetime_format, options.date_format, options.time_format, "[h]:mm:ss"]
+
+# Adds a sheet holding `frame` to the workbook (see `ExcelWriteOptions`); the writer it returns has the sheet.
+pub fn excel_writer_add(writer: ExcelWriter, frame: Frame, sheet: Text, options: ExcelWriteOptions) -> Result[ExcelWriter, StdError]:
+    let checked_27 = xl_valid_sheet_name(sheet)?
+    var name = sheet
+    var taken = xl_name_taken(writer, name)
+    if taken >= 0:
+        if writer.if_sheet_exists == "error":
+            return Err(xl_write_failure("sheet `" + sheet + "` already exists (if_sheet_exists is `error`)"))
+        if writer.if_sheet_exists == "new":
+            var number = 1
+            while taken >= 0:
+                let suffix = int_to_text(number)
+                set name = text_slice(sheet, 0, min_of(len(sheet), 31 - len(suffix))) + suffix
+                set taken = xl_name_taken(writer, name)
+                set number = number + 1
+    let styled = xl_styled_writer(writer, xl_formats(options), options.styles.styles)?
+    var current = styled.writer
+    let first = styled.first
+    var slots: List[Int] = []
+    var at = 0
+    while at < len(options.styles.styles):
+        set slots = list_push(slots, first + len(xl_formats(options)) + at)
+        set at = at + 1
+    let sheet_data = xl_build_sheet(frame, options, first, first + 1, first + 2, first + 3, slots)?
+    let exists = xl_name_taken(current, name)
+    if exists >= 0:
+        let part = current.sheet_parts[exists]
+        if part == "":
+            return Err(xl_format_failure("sheet `" + name + "` has no part"))
+        if writer.if_sheet_exists == "overlay":
+            let old = xl_load_part(current, part)?
+            let fresh = xml_parse(bytes_from_text(sheet_data.xml))
+            if not is_ok(fresh):
+                return Err(xl_xml_failure(error(fresh), part))
+            let checked_28 = xl_overlay(old, unwrap(fresh))?
+            return Ok(xl_store_part(current, part, old))
+        return Ok(xl_with_part(current, part, bytes_from_text(sheet_data.xml)))
+    let part = xl_unused_sheet_part(current)
+    set current = xl_with_part(current, part, bytes_from_text(sheet_data.xml))
+    set current = xl_register_sheet(current, name, part)?
+    return Ok(xl_with_sheets(current, list_push(current.sheet_names, name), list_push(current.sheet_parts, part)))
+
+# The workbook as the bytes of an `.xlsx` file.
+pub fn excel_writer_bytes(writer: ExcelWriter) -> Result[Bytes, StdError]:
+    if len(writer.sheet_names) == 0:
+        return Err(xl_write_failure("a workbook needs at least one sheet"))
+    var entries: List[ZipInput] = []
+    var at = 0
+    while at < len(writer.part_names):
+        set entries = list_push(entries, ZipInput(writer.part_names[at], writer.part_data[at], 0, 0, ""))
+        set at = at + 1
+    match zip_pack_method(entries, "deflate", 6, ""):
+        Ok(bytes):
+            return Ok(bytes)
+        Err(problem):
+            return Err(xl_zip_failure(problem))
+
+# Saves the workbook at the writer's path and returns the bytes written.
+pub fn excel_writer_close(writer: ExcelWriter) -> Result[Int, StdError]:
+    let bytes = excel_writer_bytes(writer)?
+    return source_write_bytes(writer.path, bytes, "none", false)
+
+# Writes `frame` as the one sheet `sheet` of a new workbook at `path`.
+pub fn frame_write_excel(frame: Frame, path: Text, sheet: Text) -> Result[Int, StdError]:
+    return frame_write_excel_with(frame, path, sheet, excel_write_options())
+
+pub fn frame_write_excel_with(frame: Frame, path: Text, sheet: Text, options: ExcelWriteOptions) -> Result[Int, StdError]:
+    let writer = excel_writer_new(path, options.date1904)
+    let added = excel_writer_add(writer, frame, sheet, options)?
+    return excel_writer_close(added)
+
+# The workbook of one sheet as bytes, for a file the caller stores itself.
+pub fn frame_write_excel_bytes(frame: Frame, sheet: Text, options: ExcelWriteOptions) -> Result[Bytes, StdError]:
+    let writer = excel_writer_new("", options.date1904)
+    let added = excel_writer_add(writer, frame, sheet, options)?
+    return excel_writer_bytes(added)
+
+# Writes several frames, one sheet each (names and frames in order), to a new workbook.
+pub fn frames_write_excel(path: Text, sheets: List[Text], frames: List[Frame], options: ExcelWriteOptions) -> Result[Int, StdError]:
+    if len(sheets) != len(frames):
+        return Err(xl_write_failure("there must be one sheet name for each frame"))
+    var writer = excel_writer_new(path, options.date1904)
+    var at = 0
+    while at < len(frames):
+        set writer = excel_writer_add(writer, frames[at], sheets[at], options)?
+        set at = at + 1
+    return excel_writer_close(writer)

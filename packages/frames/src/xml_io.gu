@@ -35,6 +35,7 @@ import "cells.gu"
 import "source.gu"
 import "scalar.gu"
 import "xpath.gu"
+import "docio.gu"
 
 pub record XmlReadOptions:
     xpath: Text
@@ -447,14 +448,6 @@ fn check_name(text: Text, what: Text) -> Result[Unit, StdError]:
 fn unit_value() -> Unit:
     let nothing = 0
 
-# Text with a character XML 1.0 cannot carry.
-fn has_bad_char(joined: Text) -> Bool:
-    match regex_is_match("[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{fffe}\u{ffff}]", joined):
-        Ok(found):
-            return found
-        Err(problem):
-            return true
-
 fn column_texts(column: Column, options: XmlWriteOptions) -> List[Option[Text]]:
     var out: List[Option[Text]] = []
     var row = 0
@@ -534,9 +527,9 @@ fn xml_text_of(frame: Frame, options: XmlWriteOptions) -> Result[Text, StdError]
                     set shown = list_push(shown, text)
                 None:
                     let nothing = 0
-        if has_bad_char(text_join_native(shown, "")):
+        if docio_has_bad_char(text_join_native(shown, "")):
             return Err(value_failure("a value holds a character XML 1.0 cannot carry"))
-    if has_bad_char(options.na_rep):
+    if docio_has_bad_char(options.na_rep):
         return Err(value_failure("na_rep holds a character XML 1.0 cannot carry"))
     var pad_row = ""
     var pad_cell = ""
