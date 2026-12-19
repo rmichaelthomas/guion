@@ -305,13 +305,16 @@ fn sas_codec(name: Text) -> Result[SasCodec, StdError]:
 # The file
 # ---------------------------------------------------------------------------------------------
 
-# Where the rows of the file are, in file order: a run of rows in a page (`mode` 0: `count` rows from `start`) or one
-# row of a data subheader (`mode` 1: `count` is the length in bytes, which is the row length when it is not compressed,
-# else the row is compressed with the file's compression).
+# Where the rows of the file are, in file order: a run of rows in a page (`mode` 0: `count` rows from byte `start`) or
+# `count` rows held in data subheaders (`mode` 2: the first is the `start`th of `ats` and `sls`; a subheader as long as a
+# row is the row, a shorter one is a row compressed with the file's compression).
 pub record SasSpans:
     starts: List[Int]
     counts: List[Int]
     modes: List[Int]
+    # The rows held in data subheaders (a compressed file): where each is and how long, in file order.
+    ats: Array[i64]
+    sls: Array[i64]
 
 pub record SasBook:
     data: Bytes
@@ -357,45 +360,6 @@ fn sas_trim(piece: Bytes) -> Bytes:
     while end > 0 and (piece[end - 1] == 0 or piece[end - 1] == 32):
         set end = end - 1
     return bytes_slice(piece, 0, end)
-
-# The kind of subheader a signature stands for: 0 row size, 1 column size, 2 counts, 3 column text, 4 column names,
-# 5 column attributes, 6 formats and labels, 7 column list, -1 none of them (a row of data, or something else).
-fn sas_signature(a: Int, b: Int, wide: Bool) -> Int:
-    if not wide:
-        if a == 4160223223:
-            return 0
-        if a == 4143380214:
-            return 1
-        if a == 4294966272 or a == 16580607:
-            return 2
-        if a == 4294967293 or a == 4261412863:
-            return 3
-        if a == 4294967295:
-            return 4
-        if a == 4294967292 or a == 4244635647:
-            return 5
-        if a == 4294966270 or a == 4277927935:
-            return 6
-        if a == 4294967294 or a == 4278190079:
-            return 7
-        return -1
-    if (a == 4160223223 and (b == 0 or b == 4277927935)) or (a == 0 and b == 4160223223):
-        return 0
-    if (a == 4143380214 and (b == 0 or b == 4277927935)) or (a == 0 and b == 4143380214):
-        return 1
-    if (a == 4294966272 and b == 4294967295) or (a == 4294967295 and b == 16580607):
-        return 2
-    if (a == 4294967293 and b == 4294967295) or (a == 4294967295 and b == 4261412863):
-        return 3
-    if a == 4294967295 and b == 4294967295:
-        return 4
-    if (a == 4294967292 and b == 4294967295) or (a == 4294967295 and b == 4244635647):
-        return 5
-    if (a == 4294966270 and b == 4294967295) or (a == 4294967295 and b == 4277927935):
-        return 6
-    if (a == 4294967294 and b == 4294967295) or (a == 4294967295 and b == 4278190079):
-        return 7
-    return -1
 
 # Decodes a short text of the header (a name, a label, a format) with the codec; a byte the codec has no character for is
 # an error naming it.
@@ -474,7 +438,7 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
     let page_length = su(data, 200 + align1, 4, le)
     if header_length < 288 or header_length > len(data):
         return Err(sas_failure("the header is " + int_to_text(header_length) + " bytes long, but the file has " + int_to_text(len(data)) + " (it appears to be truncated)"))
-    if page_length < 64 or page_length > 536870912:
+    if page_length < 64 or page_length > 16777216:
         return Err(sas_failure("a page of " + int_to_text(page_length) + " bytes is not a page size this reader takes"))
     let dataset = text_trim(encoding_utf8_decode_lossy(sas_trim(bytes_slice(data, 92, 156))))
     let created = sf64(data, 164 + align1, le)
@@ -496,11 +460,28 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
     var starts: List[Int] = []
     var counts: List[Int] = []
     var modes: List[Int] = []
+    var at_chunks: List[Array[i64]] = [array_i64_zeros([0])]
+    var sl_chunks: List[Array[i64]] = [array_i64_zeros([0])]
+    var data_total = 0
     var pend_at: List[Int] = []
     var pend_len: List[Int] = []
     var pend_idx: List[Int] = []
     var rows_found = 0
     var meta_done = false
+    var flags = 0
+    if le:
+        set flags = 1
+    if u64:
+        set flags = flags + 2
+    let walked = native_sas_pages(data, header_length, page_length, bit_offset, int_len, ptr_len, flags)
+    var scan = array_i64_zeros([0])
+    match walked:
+        Ok(items):
+            set scan = items
+        Err(problem):
+            return Err(sas_failure(problem.message))
+    var body = ((len(data) - header_length) // page_length) * 5
+    var page_index = 0
     var page_start = header_length
     var more = true
     while more:
@@ -509,42 +490,30 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
                 return Err(sas_failure("a page is cut short: " + int_to_text(len(data) - page_start) + " of " + int_to_text(page_length) + " bytes (the file appears to be truncated)"))
             set more = false
         else:
-            let raw_type = su(data, page_start + bit_offset, 2, le)
+            let raw_type = array_get(scan, page_index * 5)
             let ptype = raw_type - raw_type % 256
-            let block_count = su(data, page_start + bit_offset + 2, 2, le)
-            let sub_count = su(data, page_start + bit_offset + 4, 2, le)
-            if bit_offset + 8 + sub_count * ptr_len > page_length:
-                return Err(sas_failure("a page says it has " + int_to_text(sub_count) + " subheaders, more than fit in it"))
+            let block_count = array_get(scan, page_index * 5 + 1)
+            let sub_count = array_get(scan, page_index * 5 + 2)
+            let meta_n = array_get(scan, page_index * 5 + 3)
+            let data_n = array_get(scan, page_index * 5 + 4)
+            set page_index = page_index + 1
             let is_meta = ptype == 0 or ptype == 16384
             let is_amd = ptype == 1024
             let is_mix = ptype == 512
             let is_data = ptype == 256
             var data_subheaders = 0
             if is_meta or is_mix or is_amd:
-                var i = 0
-                while i < sub_count:
-                    let p = page_start + bit_offset + 8 + i * ptr_len
-                    set i = i + 1
-                    let so = su(data, p, int_len, le)
-                    let sl = su(data, p + int_len, int_len, le)
-                    let compressed = sb(data, p + 2 * int_len)
-                    let styp = sb(data, p + 2 * int_len + 1)
-                    if sl == 0 or compressed == 1:
-                        continue
-                    if so < 0 or sl < 0 or so + sl > page_length:
-                        return Err(sas_failure("a subheader lies outside its page"))
-                    let at = page_start + so
-                    let idx = sas_signature(su(data, at, 4, true), su(data, at + 4, 4, true), u64)
-                    if idx < 0:
-                        if compression != "" and (compressed == 4 or compressed == 0) and styp == 1:
-                            if rows_found + data_subheaders >= row_count:
-                                continue
-                            set starts = list_push(starts, at)
-                            set counts = list_push(counts, sl)
-                            set modes = list_push(modes, 1)
-                            set data_subheaders = data_subheaders + 1
-                            continue
-                        return Err(sas_failure("a subheader has a signature this reader does not know (" + int_to_text(su(data, at, 4, true)) + ", " + int_to_text(su(data, at + 4, 4, true)) + ", page offset " + int_to_text(so) + ", length " + int_to_text(sl) + ", at " + int_to_text(at) + ")"))
+                let first_meta = body
+                let first_data = body + meta_n * 3
+                set body = body + meta_n * 3 + data_n * 2
+                var m = 0
+                while m < meta_n:
+                    let entry = first_meta + m * 3
+                    set m = m + 1
+                    let at = array_get(scan, entry)
+                    let sl = array_get(scan, entry + 1)
+                    let idx = array_get(scan, entry + 2)
+                    let so = at - page_start
                     if idx == 0:
                         if sl < 16 * int_len + 4:
                             return Err(sas_failure("the row size subheader is cut short"))
@@ -587,6 +556,19 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
                             else:
                                 set kinds = list_push(kinds, "s")
                             set k = k + 1
+                if data_n > 0:
+                    if compression == "":
+                        return Err(sas_failure("a subheader has a signature this reader does not know"))
+                    let room = row_count - rows_found
+                    if room > 0:
+                        let take = docio_min(data_n, room)
+                        set at_chunks = list_push(at_chunks, array_slice(scan, first_data, first_data + take))
+                        set sl_chunks = list_push(sl_chunks, array_slice(scan, first_data + data_n, first_data + data_n + take))
+                        set starts = list_push(starts, data_total)
+                        set counts = list_push(counts, take)
+                        set modes = list_push(modes, 2)
+                        set data_total = data_total + take
+                        set data_subheaders = take
             if (is_data or is_mix) and not seen_rowsize:
                 return Err(sas_failure("rows come before the row size is given"))
             if is_data:
@@ -667,205 +649,7 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
         set k = k + 1
     if rows_found < row_count:
         return Err(sas_failure("the file holds " + int_to_text(rows_found) + " rows, but the header says " + int_to_text(row_count) + " (the file appears to be truncated)"))
-    if row_count * row_length > sas_max_matrix():
-        return Err(sas_failure("the rows take " + int_to_text(row_count * row_length) + " bytes, more than a run may hold (the allocation_bytes limit)"))
-    return Ok(SasBook(data, u64, le, encoding_code, page_length, header_length, row_length, row_count, mix_rows, compression, names, labels, formats, kinds, offsets, widths, dataset, created, modified, SasSpans(starts, counts, modes), false))
-
-# ---------------------------------------------------------------------------------------------
-# Compressed rows
-# ---------------------------------------------------------------------------------------------
-
-# Expands a row compressed with SASYZCRL (run-length). The result is `rows_length` bytes and one more: 0 when the input
-# gave exactly the bytes of a row, 1 when it ran out, wrote past the row or did not fill it.
-fn sas_rle(input: Array[u8], rows_length: Int) -> Array[u8]:
-    var out = array_u8_zeros([rows_length + 1])
-    let n = array_size(input)
-    var ip = 0
-    var op = 0
-    var bad = 0
-    while ip < n and bad == 0:
-        let head = array_get(input, ip)
-        let command = head // 16
-        let length = head % 16
-        set ip = ip + 1
-        var copy = 0
-        var repeat = 0
-        var fill = 0
-        var skip = 0
-        if command == 0:
-            if ip >= n:
-                set bad = 1
-            else:
-                set copy = array_get(input, ip) + 64 + length * 256
-                set ip = ip + 1
-        else if command == 1:
-            if ip >= n:
-                set bad = 1
-            else:
-                set copy = array_get(input, ip) + 64 + length * 256 + 4096
-                set ip = ip + 1
-        else if command == 2:
-            set copy = length + 96
-        else if command == 3:
-            set bad = 1
-        else if command == 4:
-            if ip + 1 >= n:
-                set bad = 1
-            else:
-                set repeat = array_get(input, ip) + 18 + length * 256
-                set fill = array_get(input, ip + 1)
-                set ip = ip + 2
-        else if command == 5:
-            if ip >= n:
-                set bad = 1
-            else:
-                set repeat = array_get(input, ip) + 17 + length * 256
-                set fill = 64
-                set ip = ip + 1
-        else if command == 6:
-            if ip >= n:
-                set bad = 1
-            else:
-                set repeat = array_get(input, ip) + 17 + length * 256
-                set fill = 32
-                set ip = ip + 1
-        else if command == 7:
-            if ip >= n:
-                set bad = 1
-            else:
-                set repeat = array_get(input, ip) + 17 + length * 256
-                set fill = 0
-                set ip = ip + 1
-        else if command == 8:
-            set copy = length + 1
-        else if command == 9:
-            set copy = length + 17
-        else if command == 10:
-            set copy = length + 33
-        else if command == 11:
-            set copy = length + 49
-        else if command == 12:
-            if ip >= n:
-                set bad = 1
-            else:
-                set repeat = length + 3
-                set fill = array_get(input, ip)
-                set ip = ip + 1
-        else if command == 13:
-            set repeat = length + 2
-            set fill = 64
-        else if command == 14:
-            set repeat = length + 2
-            set fill = 32
-        else:
-            set repeat = length + 2
-            set fill = 0
-        if bad == 0 and copy > 0:
-            if ip + copy > n or op + copy > rows_length:
-                set bad = 1
-            else:
-                var k = 0
-                while k < copy:
-                    set out = array_set(out, op + k, array_get(input, ip + k))
-                    set k = k + 1
-                set ip = ip + copy
-                set op = op + copy
-        if bad == 0 and repeat > 0:
-            if op + repeat > rows_length:
-                set bad = 1
-            else:
-                var k = 0
-                while k < repeat:
-                    set out = array_set(out, op + k, fill)
-                    set k = k + 1
-                set op = op + repeat
-    if bad != 0 or op != rows_length:
-        set out = array_set(out, rows_length, 1)
-    return out
-
-# Expands a row compressed with SASYZCR2 (Ross Data Compression); the same result as `sas_rle`.
-fn sas_rdc(input: Array[u8], rows_length: Int) -> Array[u8]:
-    var out = array_u8_zeros([rows_length + 1])
-    let n = array_size(input)
-    var ip = 0
-    var op = 0
-    var bad = 0
-    var bits = 0
-    var mask = 0
-    while ip < n and bad == 0:
-        set mask = mask // 2
-        if mask == 0:
-            if ip + 1 >= n:
-                set bad = 1
-            else:
-                set bits = array_get(input, ip) * 256 + array_get(input, ip + 1)
-                set ip = ip + 2
-                set mask = 32768
-        if bad == 0 and ip < n:
-            if (bits // mask) % 2 == 0:
-                if op >= rows_length:
-                    set bad = 1
-                else:
-                    set out = array_set(out, op, array_get(input, ip))
-                    set ip = ip + 1
-                    set op = op + 1
-            else:
-                let head = array_get(input, ip)
-                let command = head // 16
-                var count = head % 16
-                set ip = ip + 1
-                var repeat = 0
-                var fill = 0
-                var back = 0
-                if command == 0:
-                    if ip >= n:
-                        set bad = 1
-                    else:
-                        set repeat = count + 3
-                        set fill = array_get(input, ip)
-                        set ip = ip + 1
-                else if command == 1:
-                    if ip + 1 >= n:
-                        set bad = 1
-                    else:
-                        set repeat = count + array_get(input, ip) * 16 + 19
-                        set fill = array_get(input, ip + 1)
-                        set ip = ip + 2
-                else if command == 2:
-                    if ip + 1 >= n:
-                        set bad = 1
-                    else:
-                        set back = count + 3 + array_get(input, ip) * 16
-                        set count = array_get(input, ip + 1) + 16
-                        set ip = ip + 2
-                else:
-                    if ip >= n:
-                        set bad = 1
-                    else:
-                        set back = count + 3 + array_get(input, ip) * 16
-                        set count = command
-                        set ip = ip + 1
-                if bad == 0 and repeat > 0:
-                    if op + repeat > rows_length:
-                        set bad = 1
-                    else:
-                        var k = 0
-                        while k < repeat:
-                            set out = array_set(out, op + k, fill)
-                            set k = k + 1
-                        set op = op + repeat
-                if bad == 0 and back > 0:
-                    if back > op or op + count > rows_length:
-                        set bad = 1
-                    else:
-                        var k = 0
-                        while k < count:
-                            set out = array_set(out, op + k, array_get(out, op + k - back))
-                            set k = k + 1
-                        set op = op + count
-    if bad != 0 or op != rows_length:
-        set out = array_set(out, rows_length, 1)
-    return out
+    return Ok(SasBook(data, u64, le, encoding_code, page_length, header_length, row_length, row_count, mix_rows, compression, names, labels, formats, kinds, offsets, widths, dataset, created, modified, SasSpans(starts, counts, modes, array_concat(at_chunks), array_concat(sl_chunks)), false))
 
 # ---------------------------------------------------------------------------------------------
 # The rows as one matrix
@@ -883,9 +667,7 @@ fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
         let amount = spans.counts[at]
         let mode = spans.modes[at]
         set at = at + 1
-        var rows_here = 1
-        if mode == 0:
-            set rows_here = amount
+        var rows_here = amount
         if seen + rows_here <= first:
             set seen = seen + rows_here
             continue
@@ -895,20 +677,21 @@ fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
             if rl > 0 and to > from:
                 set pieces = list_push(pieces, bytes_slice(book.data, start + from * rl, start + to * rl))
         else:
-            if amount == rl:
-                set pieces = list_push(pieces, bytes_slice(book.data, start, start + rl))
-            else:
-                let packed = array_u8_from_bytes(bytes_slice(book.data, start, start + amount))
-                var done = array_u8_zeros([1])
+            let from = docio_max(first - seen, 0)
+            let to = docio_min(amount, first + count - seen)
+            if to > from:
+                var how = 0
                 if book.compression == "SASYZCRL":
-                    set done = sas_rle(packed, rl)
+                    set how = 1
                 else if book.compression == "SASYZCR2":
-                    set done = sas_rdc(packed, rl)
+                    set how = 2
                 else:
                     return Err(sas_failure("a row is compressed with " + book.compression + ", which this reader does not know"))
-                if array_size(done) != rl + 1 or array_get(done, rl) != 0:
-                    return Err(sas_failure("a compressed row does not expand to the " + int_to_text(rl) + " bytes of a row; the file is corrupt"))
-                set pieces = list_push(pieces, bytes_slice(array_to_bytes(done), 0, rl))
+                match native_sas_expand(book.data, array_slice(book.spans.ats, start + from, start + to), array_slice(book.spans.sls, start + from, start + to), rl, how):
+                    Ok(rows_bytes):
+                        set pieces = list_push(pieces, rows_bytes)
+                    Err(problem):
+                        return Err(sas_failure(problem.message))
         set seen = seen + rows_here
     return Ok(bytes_join(pieces))
 
@@ -923,15 +706,15 @@ fn docio_max(a: Int, b: Int) -> Int:
 
 # Zeroes the two top bytes of the rows whose double is not a number (a SAS missing value), so the bytes can be read as
 # doubles.
-fn sas_patch(raw: Array[u8], mask: Array[bool]) -> Array[u8]:
+fn sas_patch(raw: Array[u8], which: Array[i64]) -> Array[u8]:
     var out = raw
-    let rows = array_size(mask)
-    var i = 0
-    while i < rows:
-        if array_get(mask, i):
-            set out = array_set(out, i * 8 + 7, 0)
-            set out = array_set(out, i * 8 + 6, 0)
-        set i = i + 1
+    let count = array_size(which)
+    var k = 0
+    while k < count:
+        let i = array_get(which, k)
+        set out = array_set(out, i * 8 + 7, 0)
+        set out = array_set(out, i * 8 + 6, 0)
+        set k = k + 1
     return out
 
 # A numeric column of `width` bytes at `offset` in each row of the matrix: the doubles then, as 0 and 1, whether each
@@ -968,7 +751,7 @@ fn sas_numbers(m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, le: Bool) 
             set j = j + 1
         set raw = array_flatten(array_transpose(array_stack(parts)))
     if array_any(missing):
-        set raw = sas_patch(raw, missing)
+        set raw = sas_patch(raw, array_filter(array_i64_range(0, rows, 1), missing))
     let values = array_f64_from_bytes(array_to_bytes(raw))
     let present = array_where(missing, array_f64_zeros([rows]), array_f64_full([rows], 1.0))
     return Ok(array_concat([values, present]))
@@ -1051,9 +834,68 @@ fn sas_date_format(name: Text) -> Int:
             return 2
     return 0
 
-# SAS has no 29 February in the years divisible by 4000: 1 March 4000 is day 745154 and 1 March 8000 day 2206123 (counted
-# from 1 January 1960), and from them on SAS's count is a day (or 86400 seconds) behind the calendar's.
-fn sas_to_micros(values: Array[f64], present: Array[bool], seconds: Bool) -> Result[Array[i64], StdError]:
+# Day (or second) counts of SAS as microseconds since 1970. SAS has no 29 February in the years divisible by 4000: 1 March
+# 4000 is day 745154 and 1 March 8000 day 2206123 (counted from 1 January 1960), and from them on SAS's count is a day (or
+# 86400 seconds) behind the calendar's. The result is the microseconds, then one more value: 0 when all are fine, 1 when a
+# count is too large for any SAS date (pandas' limit), 2 when one is too far from 1970 for a timestamp column.
+# Rounds to the nearest whole number, a tie to the even one (as numpy does).
+fn sas_round_even(x: Float64) -> Float64:
+    let low = math_floor(x)
+    let gap = x - low
+    if gap < 0.5:
+        return low
+    if gap > 0.5:
+        return low + 1.0
+    if float_to_int(low) % 2 == 0:
+        return low
+    return low + 1.0
+
+fn sas_micros_scan(values: Array[f64], present: Array[bool], seconds: Bool) -> Array[i64]:
+    let rows = array_size(values)
+    var out = array_i64_zeros([rows + 1])
+    var scale = 1.0
+    if seconds:
+        set scale = 86400.0
+    var limit = 9223372036854775808.0
+    if not seconds:
+        set limit = 9223372036854775808.0 / 86400.0
+    var status = 0
+    var i = 0
+    while i < rows:
+        if array_get(present, i):
+            var v = array_get(values, i)
+            if v >= 745154.0 * scale:
+                set v = v + scale
+            if array_get(values, i) >= 2206123.0 * scale:
+                set v = v + scale
+            if v >= limit or v <= 0.0 - limit:
+                set status = 1
+            else:
+                var secs = 0.0
+                if seconds:
+                    set secs = sas_round_even(v * 1000.0) / 1000.0
+                else:
+                    set secs = sas_round_even(v * 86400.0)
+                if secs >= 9000000000000.0 or secs <= -9000000000000.0:
+                    if status == 0:
+                        set status = 2
+                else:
+                    set out = array_set(out, i, math_round_int(secs * 1000.0) * 1000 - 315619200000000)
+        set i = i + 1
+    set out = array_set(out, rows, status)
+    return out
+
+fn sas_micros_slow(values: Array[f64], present: Array[bool], seconds: Bool) -> Result[Array[i64], StdError]:
+    let rows = array_size(values)
+    let scanned = sas_micros_scan(values, present, seconds)
+    let status = array_get(scanned, rows)
+    if status == 1:
+        return Err(sas_failure("a date is out of range: no SAS date can be this large, so the file is corrupt or the column is not a date"))
+    if status == 2:
+        return Err(sas_failure("a date is further from 1970 than a timestamp column holds (about 292,000 years)"))
+    return Ok(array_slice(scanned, 0, rows))
+
+fn sas_micros_fast(values: Array[f64], present: Array[bool], seconds: Bool) -> Result[Array[i64], StdError]:
     let rows = array_size(values)
     var scale = 1.0
     if seconds:
@@ -1066,17 +908,27 @@ fn sas_to_micros(values: Array[f64], present: Array[bool], seconds: Bool) -> Res
     let big = array_and(present, array_or(array_ge_scalar(fixed, limit), array_le_scalar(fixed, 0.0 - limit)))
     if array_any(big):
         return Err(sas_failure("a date is out of range: no SAS date can be this large, so the file is corrupt or the column is not a date"))
+    var scaled = array_mul_scalar(fixed, 86400.0)
+    if seconds:
+        set scaled = array_mul_scalar(fixed, 1000.0)
+    let clean_scaled = array_where(present, scaled, array_f64_zeros([rows]))
+    # A tie rounds to the even number in pandas; the machine-code scan does that.
+    if array_any(array_eq_scalar(array_sub(clean_scaled, array_floor(clean_scaled)), 0.5)):
+        return sas_micros_slow(values, present, seconds)
     var secs = array_f64_zeros([rows])
     if seconds:
-        set secs = array_mul_scalar(array_round(array_mul_scalar(fixed, 1000.0)), 0.001)
+        set secs = array_mul_scalar(array_round(scaled), 0.001)
     else:
-        set secs = array_round(array_mul_scalar(fixed, 86400.0))
+        set secs = array_round(scaled)
     let beyond = array_and(present, array_or(array_ge_scalar(secs, 9000000000000.0), array_le_scalar(secs, -9000000000000.0)))
     if array_any(beyond):
         return Err(sas_failure("a date is further from 1970 than a timestamp column holds (about 292,000 years)"))
     let clean = array_where(present, secs, array_f64_zeros([rows]))
     let micros = array_mul_scalar(array_to_i64(array_round(array_mul_scalar(clean, 1000.0))), 1000)
     return Ok(array_add_scalar(micros, -315619200000000))
+
+fn sas_to_micros(values: Array[f64], present: Array[bool], seconds: Bool) -> Result[Array[i64], StdError]:
+    return sas_micros_fast(values, present, seconds)
 
 # ---------------------------------------------------------------------------------------------
 # Frames
@@ -1529,7 +1381,7 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
                     set rows = rows - 1
             if count == 0:
                 return Err(sas_failure("no columns to parse from the file"))
-            set result = Some(SasBook(data, false, false, 29, 0, 0, obs_length, rows, 0, "", final_names, final_labels, final_formats, kinds, offsets, widths, set_name, 0.0, 0.0, SasSpans([data_start], [rows], [0]), true))
+            set result = Some(SasBook(data, false, false, 29, 0, 0, obs_length, rows, 0, "", final_names, final_labels, final_formats, kinds, offsets, widths, set_name, 0.0, 0.0, SasSpans([data_start], [rows], [0], array_i64_zeros([0]), array_i64_zeros([0])), true))
         set pos = data_end
         set seen = seen + 1
     match result:
@@ -1560,7 +1412,7 @@ fn sas_zero_list(n: Int) -> List[Int]:
 # 1 if it is a number and 0 if it is a missing value (`.`, `._` or `.A` to `.Z`). The bits are the ones pandas makes (the
 # fraction is cut, not rounded, to 52 bits), except that zero is zero (pandas gives 5.4e-79) and a number whose first
 # hexadecimal digit is zero is made right.
-fn sas_ibm_scan(raw: Array[u8], rows: Int) -> Array[i64]:
+fn sas_ibm_scan(raw: Array[i64], rows: Int) -> Array[i64]:
     var out = array_i64_zeros([rows * 2])
     var i = 0
     while i < rows:
@@ -1626,7 +1478,7 @@ fn sas_ibm_numbers(m: Bytes, rows: Int, rl: Int, offset: Int, width: Int) -> Res
                 set parts = list_push(parts, zeros)
             set j = j + 1
         set raw = array_flatten(array_transpose(array_stack(parts)))
-    let scanned = sas_ibm_scan(raw, rows)
+    let scanned = sas_ibm_scan(array_to_i64(raw), rows)
     let bits = array_slice(scanned, 0, rows)
     let flags = array_to_f64(array_slice(scanned, rows, 2 * rows))
     let values = array_f64_from_bytes(array_to_bytes(bits))

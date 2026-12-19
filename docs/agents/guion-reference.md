@@ -420,6 +420,8 @@ native_brotli_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress_window(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
 native_bytes_gather(Bytes, Int, Int, Int, Int, Bool) -> Result[Bytes, Record[StdError]]
 native_bytes_text_column(Bytes, Array[i64], Text, Int) -> Result[Record[TextMapping], Record[StdError]]
+native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
+native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
 native_bytes_xor(Bytes, Bytes) -> Bytes
 native_bzip2_compress(Bytes) -> Bytes
 native_bzip2_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]

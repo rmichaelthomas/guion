@@ -206,6 +206,13 @@ pub fn source_read_bytes(path: Text, compression: Text) -> Result[Bytes, StdErro
                 return Err(StdError("E_FRAME_FORMAT", path + ": " + http_error_code(problem) + ": " + http_error_message(problem), path, 0, 0))
             Ok(body):
                 return Ok(bytes_from_text(body))
+    match fs_size(path):
+        Ok(size):
+            let limit = native_runtime_limit("file_bytes")
+            if size > limit:
+                return Err(format_failure("the file is " + int_to_text(size) + " bytes, more than a run may read (the file_bytes limit is " + int_to_text(limit) + "; raise max_file_bytes in guion.toml [runtime])", path))
+        Err(problem):
+            return Err(source_failure(problem, path))
     let read = read_bytes(path)
     if not is_ok(read):
         return Err(source_failure(error(read), path))

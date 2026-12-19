@@ -345,6 +345,8 @@ pub fn run_frames(
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?
         }
+        FramesFunction::SasExpand => crate::frames_sas::sas_expand(&operands, budget, span)?,
+        FramesFunction::SasPages => crate::frames_sas::sas_pages(&operands, budget, span)?,
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

@@ -5972,6 +5972,32 @@
       ],
       "result": "Result[Record[TextMapping], Record[StdError]]",
       "operation": "BytesTextColumn"
+    },
+    {
+      "name": "native_sas_expand",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "SasExpand"
+    },
+    {
+      "name": "native_sas_pages",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Array[i64], Record[StdError]]",
+      "operation": "SasPages"
     }
   ]
 }
