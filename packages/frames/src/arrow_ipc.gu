@@ -1631,10 +1631,7 @@ fn ar_selection(schema: ArSchema, wanted: List[Text], index_names: List[Text]) -
         if not map_has(seen, name):
             set seen = map_set(seen, name, 1)
             set names = list_push(names, name)
-    for name in index_names:
-        if not map_has(seen, name):
-            set seen = map_set(seen, name, 1)
-            set names = list_push(names, name)
+    # an index column nobody asked for is not read (pandas' `columns` leaves it out, and the index with it)
     var wanted_names: Map[Text, Int] = {}
     for name in wanted:
         set wanted_names = map_set(wanted_names, name, 1)
@@ -2111,6 +2108,7 @@ fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[
     var rows = 0
     if len(columns) > 0:
         set rows = column_len(columns[0])
+    var made_name = ""
     match pandas_range_column(pandas.range, rows):
         Some(made):
             var taken = false
@@ -2120,6 +2118,7 @@ fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[
             if not taken and (len(columns) > 0 or rows > 0):
                 set columns = list_push(columns, made)
                 set index_names = list_push(index_names, column_name(made))
+                set made_name = column_name(made)
         None:
             let skip = 0
     var frame = frame_new(columns)?
@@ -2129,10 +2128,10 @@ fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[
         for name in wanted:
             set order = list_push(order, name)
             set ordered = map_set(ordered, name, 1)
-        for name in index_names:
-            if frame_has(frame, name) and not map_has(ordered, name):
-                set order = list_push(order, name)
-                set ordered = map_set(ordered, name, 1)
+        # a range index of the pandas metadata is the row labels, kept whatever `columns` asks for
+        if made_name != "" and not map_has(ordered, made_name):
+            set order = list_push(order, made_name)
+            set ordered = map_set(ordered, made_name, 1)
         let fixed = docio_dedupe_names(order)
         var repeated = false
         var shown: List[Column] = []
@@ -3169,8 +3168,10 @@ pub fn arrow_write_with_pandas_metadata(options: ArrowWriteOptions, value: Bool)
     return ArrowWriteOptions(options.compression, options.level, options.chunk_rows, options.index, value)
 
 fn arw_codec(options: ArrowWriteOptions) -> Result[Int, StdError]:
-    let name = text_lower(options.compression)
+    let name = options.compression
     if name == "uncompressed" or name == "none":
+        if options.level != -1:
+            return Err(frame_error("E_FRAME_VALUE", "Arrow: the `uncompressed` codec has no compression level (as in pyarrow)"))
         return Ok(-1)
     if name == "lz4" or name == "lz4_frame":
         return Ok(0)
@@ -3313,8 +3314,6 @@ fn arw_prepare(frame: Frame, options: ArrowWriteOptions, feather: Bool) -> Resul
             if not list_contains(index_names, column_name(column)):
                 set columns = list_push(columns, column)
     else:
-        if feather and len(index_names) > 0 and options.index == "auto":
-            return Err(frame_error("E_FRAME_VALUE", "feather does not support serializing a non-default index for the index; you can `frame_reset_index` to make the index into column(s)"))
         for column in frame_columns(frame):
             set columns = list_push(columns, column)
         if len(index_names) > 0:

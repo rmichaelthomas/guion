@@ -129,7 +129,7 @@ def read_fixtures():
             d.to_feather(path, **kw)
             names = [n for n in d.index.names if n is not None]
             sub = [None, ["s"], ["s", "t"], list(names) + ["u"], ["u"] + list(names), list(names)] if names else [None, ["s"], ["t", "u"]]
-            read_cases(name[6:], path, sub, pending_when=lambda cols, names=names: bool(names) and cols is not None)
+            read_cases(name[6:], path, sub)
     # a column that is not there, and a name twice
     r = rel("opt_r_default_d_whole.feather")
     CASES.append(("o_read_missing_column", 'frame_read_feather_columns("%s", ["s", "nope"])' % r, None, "E_FRAME_COLUMN"))
@@ -151,7 +151,7 @@ def write_variants():
     sources = {"plain": "opt_src.feather", "idx": "opt_src_idx.feather", "midx": "opt_src_midx.feather", "ridx": "opt_src_ridx.feather"}
     combos = []
     for comp in ("uncompressed", "lz4", "zstd"):
-        for level in (-1, 1, 19):
+        for level in ((-1,) if comp == "uncompressed" else (-1, 1, 19)):
             for chunk in (0, 2, 3, 65536):
                 combos.append((comp, level, chunk, "auto", True))
     for comp, level, chunk in (("lz4", -1, 3), ("zstd", 3, 2), ("uncompressed", -1, 0)):
@@ -185,7 +185,7 @@ def write_variants():
                     data_names.append(n)
             lines = A.dump_table(pa.table(data, names=data_names), tuple(idx_cols) if (meta and index != "false") else ())
             # the index of a file written without the pandas metadata is only a column when read back
-            pending = (how == "feather" and index == "auto" and bool(idx_cols) and not ranged and False) or (how == "feather" and index == "auto" and (bool(names) or ranged))
+            pending = False
             call = 'write_options("%s", "%s", "%s", "%s", %d, %d, "%s", %s)' % (name, how, rel(sources[src]), comp, level, chunk, index, str(meta).lower())
             # lz4 takes no level in pyarrow's feather writer unless one is asked for; frames takes -1 for the default
             (PENDING_CASES if pending else CASES).append((name, call, A.lst(lines)))
@@ -198,7 +198,7 @@ def errors():
             ("codec_upper", 'write_options_error("e3", "feather", "LZ4", -1, 0, "auto", true)', "E_FRAME_VALUE"),
             ("chunk_negative", 'write_options_error("e4", "feather", "lz4", -1, -1, "auto", true)', "E_FRAME_VALUE"),
             ("index_word", 'write_options_error("e5", "file", "lz4", -1, 0, "maybe", true)', "E_FRAME_VALUE")):
-        (PENDING_CASES if label in ("level_uncompressed", "codec_upper") else CASES).append(("o_write_error_" + label, call, None, code))
+        CASES.append(("o_write_error_" + label, call, None, code))
 
 
 EXTRA = '''

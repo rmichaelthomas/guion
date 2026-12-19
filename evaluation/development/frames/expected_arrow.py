@@ -421,7 +421,7 @@ def pandas_cases():
     lines = ["index=id", "a[i64]:1|2|3|4", "g[category]:u|v|u|w", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"]
     CASES.append(("pandas_index", 'frame_read_feather("%s")' % rel("pd_index.arrow"), lst(lines)))
     CASES.append(("pandas_index_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel("pd_index.arrows"), lst(lines)))
-    CASES.append(("pandas_index_columns", 'frame_read_feather_columns("%s", ["s"])' % rel("pd_index.arrow"), lst(["index=id", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"])))
+    CASES.append(("pandas_index_columns", 'frame_read_feather_columns("%s", ["s"])' % rel("pd_index.arrow"), lst(["index=", "s[text]:a|b|c|d"])))
     assert back.index.tolist() == [10, 20, 30, 40]
     mi = pd.DataFrame({"v": [1.5, 2.5, 3.5]}, index=pd.MultiIndex.from_tuples([("a", 1), ("a", 2), ("b", 1)], names=["k", "n"]))
     t = pa.Table.from_pandas(mi)

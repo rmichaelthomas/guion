@@ -124,17 +124,9 @@ fn roundtrip(name: Text, source: Text, how: Text) -> Unit:
         let wrote = unwrap(frame_write_arrow_file(first, target + ".arrow"))
         set again = frame_read_arrow_bytes(read_bytes_or_empty(target + ".arrow"))
     else:
-        if len(frame_index_names(first)) > 0:
-            # pandas' to_feather refuses a frame with an index of its own, and so does frames.
-            match frame_write_feather(first, target + "." + how + ".feather", how):
-                Ok(size):
-                    assert(false)
-                Err(problem):
-                    assert(problem.code == "E_FRAME_VALUE")
-            set again = Ok(first)
-        else:
-            let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
-            set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
+        # pandas' to_feather writes the index of the frame (pyarrow keeps it in the pandas metadata), and so does frames.
+        let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
+        set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
     match again:
         Ok(second):
             if dump(first) != dump(second):

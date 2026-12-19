@@ -124,17 +124,9 @@ fn roundtrip(name: Text, source: Text, how: Text) -> Unit:
         let wrote = unwrap(frame_write_arrow_file(first, target + ".arrow"))
         set again = frame_read_arrow_bytes(read_bytes_or_empty(target + ".arrow"))
     else:
-        if len(frame_index_names(first)) > 0:
-            # pandas' to_feather refuses a frame with an index of its own, and so does frames.
-            match frame_write_feather(first, target + "." + how + ".feather", how):
-                Ok(size):
-                    assert(false)
-                Err(problem):
-                    assert(problem.code == "E_FRAME_VALUE")
-            set again = Ok(first)
-        else:
-            let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
-            set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
+        # pandas' to_feather writes the index of the frame (pyarrow keeps it in the pandas metadata), and so does frames.
+        let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
+        set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
     match again:
         Ok(second):
             if dump(first) != dump(second):
@@ -392,29 +384,164 @@ fn test_o_read_v1_all_all() -> Unit:
 fn test_o_read_idx_default_whole_all() -> Unit:
     expect("o_read_idx_default_whole_all", frame_read_feather("fixtures/binary/arrow/opt_r_idx_default_whole.feather"), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_o_read_idx_default_whole_s() -> Unit:
+    expect("o_read_idx_default_whole_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_default_whole.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idx_default_whole_s_t() -> Unit:
+    expect("o_read_idx_default_whole_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_default_whole.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idx_default_whole_id_u() -> Unit:
+    expect("o_read_idx_default_whole_id_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_default_whole.feather", ["id", "u"]), ["index=id", "id[i64]:10|20|30|40|50|60|70", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idx_default_whole_u_id() -> Unit:
+    expect("o_read_idx_default_whole_u_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_default_whole.feather", ["u", "id"]), ["index=id", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_o_read_idx_default_whole_id() -> Unit:
+    expect("o_read_idx_default_whole_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_default_whole.feather", ["id"]), ["index=id", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_o_read_idx_zstd_3_all() -> Unit:
     expect("o_read_idx_zstd_3_all", frame_read_feather("fixtures/binary/arrow/opt_r_idx_zstd_3.feather"), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_o_read_idx_zstd_3_s() -> Unit:
+    expect("o_read_idx_zstd_3_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_zstd_3.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idx_zstd_3_s_t() -> Unit:
+    expect("o_read_idx_zstd_3_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_zstd_3.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idx_zstd_3_id_u() -> Unit:
+    expect("o_read_idx_zstd_3_id_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_zstd_3.feather", ["id", "u"]), ["index=id", "id[i64]:10|20|30|40|50|60|70", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idx_zstd_3_u_id() -> Unit:
+    expect("o_read_idx_zstd_3_u_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_zstd_3.feather", ["u", "id"]), ["index=id", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_o_read_idx_zstd_3_id() -> Unit:
+    expect("o_read_idx_zstd_3_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_zstd_3.feather", ["id"]), ["index=id", "id[i64]:10|20|30|40|50|60|70"])
 
 fn test_o_read_idx_uncompressed_2_all() -> Unit:
     expect("o_read_idx_uncompressed_2_all", frame_read_feather("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather"), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_o_read_idx_uncompressed_2_s() -> Unit:
+    expect("o_read_idx_uncompressed_2_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idx_uncompressed_2_s_t() -> Unit:
+    expect("o_read_idx_uncompressed_2_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idx_uncompressed_2_id_u() -> Unit:
+    expect("o_read_idx_uncompressed_2_id_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather", ["id", "u"]), ["index=id", "id[i64]:10|20|30|40|50|60|70", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idx_uncompressed_2_u_id() -> Unit:
+    expect("o_read_idx_uncompressed_2_u_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather", ["u", "id"]), ["index=id", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_o_read_idx_uncompressed_2_id() -> Unit:
+    expect("o_read_idx_uncompressed_2_id", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idx_uncompressed_2.feather", ["id"]), ["index=id", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_o_read_idxs_default_whole_all() -> Unit:
     expect("o_read_idxs_default_whole_all", frame_read_feather("fixtures/binary/arrow/opt_r_idxs_default_whole.feather"), ["index=key", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
+
+fn test_o_read_idxs_default_whole_s() -> Unit:
+    expect("o_read_idxs_default_whole_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_default_whole.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idxs_default_whole_s_t() -> Unit:
+    expect("o_read_idxs_default_whole_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_default_whole.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idxs_default_whole_key_u() -> Unit:
+    expect("o_read_idxs_default_whole_key_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_default_whole.feather", ["key", "u"]), ["index=key", "key[text]:a|b|c|d|e|f|g", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idxs_default_whole_u_key() -> Unit:
+    expect("o_read_idxs_default_whole_u_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_default_whole.feather", ["u", "key"]), ["index=key", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
+
+fn test_o_read_idxs_default_whole_key() -> Unit:
+    expect("o_read_idxs_default_whole_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_default_whole.feather", ["key"]), ["index=key", "key[text]:a|b|c|d|e|f|g"])
 
 fn test_o_read_idxs_zstd_3_all() -> Unit:
     expect("o_read_idxs_zstd_3_all", frame_read_feather("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather"), ["index=key", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
 
+fn test_o_read_idxs_zstd_3_s() -> Unit:
+    expect("o_read_idxs_zstd_3_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idxs_zstd_3_s_t() -> Unit:
+    expect("o_read_idxs_zstd_3_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idxs_zstd_3_key_u() -> Unit:
+    expect("o_read_idxs_zstd_3_key_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather", ["key", "u"]), ["index=key", "key[text]:a|b|c|d|e|f|g", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idxs_zstd_3_u_key() -> Unit:
+    expect("o_read_idxs_zstd_3_u_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather", ["u", "key"]), ["index=key", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
+
+fn test_o_read_idxs_zstd_3_key() -> Unit:
+    expect("o_read_idxs_zstd_3_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_zstd_3.feather", ["key"]), ["index=key", "key[text]:a|b|c|d|e|f|g"])
+
 fn test_o_read_idxs_uncompressed_2_all() -> Unit:
     expect("o_read_idxs_uncompressed_2_all", frame_read_feather("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather"), ["index=key", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
+
+fn test_o_read_idxs_uncompressed_2_s() -> Unit:
+    expect("o_read_idxs_uncompressed_2_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_idxs_uncompressed_2_s_t() -> Unit:
+    expect("o_read_idxs_uncompressed_2_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_idxs_uncompressed_2_key_u() -> Unit:
+    expect("o_read_idxs_uncompressed_2_key_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather", ["key", "u"]), ["index=key", "key[text]:a|b|c|d|e|f|g", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_idxs_uncompressed_2_u_key() -> Unit:
+    expect("o_read_idxs_uncompressed_2_u_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather", ["u", "key"]), ["index=key", "u[u8]:0|1|2|3|4|5|6", "key[text]:a|b|c|d|e|f|g"])
+
+fn test_o_read_idxs_uncompressed_2_key() -> Unit:
+    expect("o_read_idxs_uncompressed_2_key", frame_read_feather_columns("fixtures/binary/arrow/opt_r_idxs_uncompressed_2.feather", ["key"]), ["index=key", "key[text]:a|b|c|d|e|f|g"])
 
 fn test_o_read_midx_default_whole_all() -> Unit:
     expect("o_read_midx_default_whole_all", frame_read_feather("fixtures/binary/arrow/opt_r_midx_default_whole.feather"), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
+fn test_o_read_midx_default_whole_s() -> Unit:
+    expect("o_read_midx_default_whole_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_default_whole.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_midx_default_whole_s_t() -> Unit:
+    expect("o_read_midx_default_whole_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_default_whole.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_midx_default_whole_k_n_u() -> Unit:
+    expect("o_read_midx_default_whole_k_n_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_default_whole.feather", ["k", "n", "u"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_midx_default_whole_u_k_n() -> Unit:
+    expect("o_read_midx_default_whole_u_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_default_whole.feather", ["u", "k", "n"]), ["index=k,n", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_o_read_midx_default_whole_k_n() -> Unit:
+    expect("o_read_midx_default_whole_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_default_whole.feather", ["k", "n"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_o_read_midx_zstd_3_all() -> Unit:
     expect("o_read_midx_zstd_3_all", frame_read_feather("fixtures/binary/arrow/opt_r_midx_zstd_3.feather"), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
+fn test_o_read_midx_zstd_3_s() -> Unit:
+    expect("o_read_midx_zstd_3_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_zstd_3.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_midx_zstd_3_s_t() -> Unit:
+    expect("o_read_midx_zstd_3_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_zstd_3.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_midx_zstd_3_k_n_u() -> Unit:
+    expect("o_read_midx_zstd_3_k_n_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_zstd_3.feather", ["k", "n", "u"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_midx_zstd_3_u_k_n() -> Unit:
+    expect("o_read_midx_zstd_3_u_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_zstd_3.feather", ["u", "k", "n"]), ["index=k,n", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_o_read_midx_zstd_3_k_n() -> Unit:
+    expect("o_read_midx_zstd_3_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_zstd_3.feather", ["k", "n"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_o_read_midx_uncompressed_2_all() -> Unit:
     expect("o_read_midx_uncompressed_2_all", frame_read_feather("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather"), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_o_read_midx_uncompressed_2_s() -> Unit:
+    expect("o_read_midx_uncompressed_2_s", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather", ["s"]), ["index=", "s[text]:a|NA|ccc|d|é||g"])
+
+fn test_o_read_midx_uncompressed_2_s_t() -> Unit:
+    expect("o_read_midx_uncompressed_2_s_t", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather", ["s", "t"]), ["index=", "s[text]:a|NA|ccc|d|é||g", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00"])
+
+fn test_o_read_midx_uncompressed_2_k_n_u() -> Unit:
+    expect("o_read_midx_uncompressed_2_k_n_u", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather", ["k", "n", "u"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_o_read_midx_uncompressed_2_u_k_n() -> Unit:
+    expect("o_read_midx_uncompressed_2_u_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather", ["u", "k", "n"]), ["index=k,n", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_o_read_midx_uncompressed_2_k_n() -> Unit:
+    expect("o_read_midx_uncompressed_2_k_n", frame_read_feather_columns("fixtures/binary/arrow/opt_r_midx_uncompressed_2.feather", ["k", "n"]), ["index=k,n", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
 fn test_o_read_ridx_default_whole_all() -> Unit:
     expect("o_read_ridx_default_whole_all", frame_read_feather("fixtures/binary/arrow/opt_r_ridx_default_whole.feather"), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
@@ -475,30 +602,6 @@ fn test_opt_w_file_uncompressed_d_65536_auto_m_plain() -> Unit:
 
 fn test_opt_w_stream_uncompressed_d_65536_auto_m_plain() -> Unit:
     expect("opt_w_stream_uncompressed_d_65536_auto_m_plain", write_options("opt_w_stream_uncompressed_d_65536_auto_m_plain", "stream", "fixtures/binary/arrow/opt_src.feather", "uncompressed", -1, 65536, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_1_0_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_1_0_auto_m_plain", write_options("opt_w_feather_uncompressed_1_0_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 1, 0, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_1_2_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_1_2_auto_m_plain", write_options("opt_w_feather_uncompressed_1_2_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 1, 2, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_1_3_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_1_3_auto_m_plain", write_options("opt_w_feather_uncompressed_1_3_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 1, 3, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_1_65536_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_1_65536_auto_m_plain", write_options("opt_w_feather_uncompressed_1_65536_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 1, 65536, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_19_0_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_19_0_auto_m_plain", write_options("opt_w_feather_uncompressed_19_0_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 19, 0, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_19_2_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_19_2_auto_m_plain", write_options("opt_w_feather_uncompressed_19_2_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 19, 2, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_19_3_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_19_3_auto_m_plain", write_options("opt_w_feather_uncompressed_19_3_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 19, 3, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
-
-fn test_opt_w_feather_uncompressed_19_65536_auto_m_plain() -> Unit:
-    expect("opt_w_feather_uncompressed_19_65536_auto_m_plain", write_options("opt_w_feather_uncompressed_19_65536_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "uncompressed", 19, 65536, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
 fn test_opt_w_feather_lz4_d_0_auto_m_plain() -> Unit:
     expect("opt_w_feather_lz4_d_0_auto_m_plain", write_options("opt_w_feather_lz4_d_0_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "lz4", -1, 0, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
@@ -608,8 +711,26 @@ fn test_opt_w_feather_zstd_19_3_auto_m_plain() -> Unit:
 fn test_opt_w_feather_zstd_19_65536_auto_m_plain() -> Unit:
     expect("opt_w_feather_zstd_19_65536_auto_m_plain", write_options("opt_w_feather_zstd_19_65536_auto_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "zstd", 19, 65536, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_opt_w_feather_lz4_d_3_auto_m_idx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_m_idx", write_options("opt_w_feather_lz4_d_3_auto_m_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "lz4", -1, 3, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_opt_w_feather_lz4_d_3_auto_m_midx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_m_midx", write_options("opt_w_feather_lz4_d_3_auto_m_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "lz4", -1, 3, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_lz4_d_3_auto_m_ridx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_m_ridx", write_options("opt_w_feather_lz4_d_3_auto_m_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "lz4", -1, 3, "auto", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
+
 fn test_opt_w_feather_lz4_d_3_auto_n_plain() -> Unit:
     expect("opt_w_feather_lz4_d_3_auto_n_plain", write_options("opt_w_feather_lz4_d_3_auto_n_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "lz4", -1, 3, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
+
+fn test_opt_w_feather_lz4_d_3_auto_n_idx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_n_idx", write_options("opt_w_feather_lz4_d_3_auto_n_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "lz4", -1, 3, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
+fn test_opt_w_feather_lz4_d_3_auto_n_midx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_n_midx", write_options("opt_w_feather_lz4_d_3_auto_n_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "lz4", -1, 3, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_lz4_d_3_auto_n_ridx() -> Unit:
+    expect("opt_w_feather_lz4_d_3_auto_n_ridx", write_options("opt_w_feather_lz4_d_3_auto_n_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "lz4", -1, 3, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
 
 fn test_opt_w_feather_lz4_d_3_true_m_plain() -> Unit:
     expect("opt_w_feather_lz4_d_3_true_m_plain", write_options("opt_w_feather_lz4_d_3_true_m_plain", "feather", "fixtures/binary/arrow/opt_src.feather", "lz4", -1, 3, "true", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:0|1|2|3|4|5|6"])
@@ -668,17 +789,26 @@ fn test_opt_w_file_zstd_3_2_auto_m_plain() -> Unit:
 fn test_opt_w_stream_zstd_3_2_auto_m_plain() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_m_plain", write_options("opt_w_stream_zstd_3_2_auto_m_plain", "stream", "fixtures/binary/arrow/opt_src.feather", "zstd", 3, 2, "auto", true), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_opt_w_feather_zstd_3_2_auto_m_idx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_m_idx", write_options("opt_w_feather_zstd_3_2_auto_m_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_opt_w_file_zstd_3_2_auto_m_idx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_m_idx", write_options("opt_w_file_zstd_3_2_auto_m_idx", "file", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
 fn test_opt_w_stream_zstd_3_2_auto_m_idx() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_m_idx", write_options("opt_w_stream_zstd_3_2_auto_m_idx", "stream", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_opt_w_feather_zstd_3_2_auto_m_midx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_m_midx", write_options("opt_w_feather_zstd_3_2_auto_m_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_opt_w_file_zstd_3_2_auto_m_midx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_m_midx", write_options("opt_w_file_zstd_3_2_auto_m_midx", "file", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
 fn test_opt_w_stream_zstd_3_2_auto_m_midx() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_m_midx", write_options("opt_w_stream_zstd_3_2_auto_m_midx", "stream", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_zstd_3_2_auto_m_ridx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_m_ridx", write_options("opt_w_feather_zstd_3_2_auto_m_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "zstd", 3, 2, "auto", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
 
 fn test_opt_w_file_zstd_3_2_auto_m_ridx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_m_ridx", write_options("opt_w_file_zstd_3_2_auto_m_ridx", "file", "fixtures/binary/arrow/opt_src_ridx.feather", "zstd", 3, 2, "auto", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
@@ -695,17 +825,26 @@ fn test_opt_w_file_zstd_3_2_auto_n_plain() -> Unit:
 fn test_opt_w_stream_zstd_3_2_auto_n_plain() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_n_plain", write_options("opt_w_stream_zstd_3_2_auto_n_plain", "stream", "fixtures/binary/arrow/opt_src.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_opt_w_feather_zstd_3_2_auto_n_idx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_n_idx", write_options("opt_w_feather_zstd_3_2_auto_n_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_opt_w_file_zstd_3_2_auto_n_idx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_n_idx", write_options("opt_w_file_zstd_3_2_auto_n_idx", "file", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
 fn test_opt_w_stream_zstd_3_2_auto_n_idx() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_n_idx", write_options("opt_w_stream_zstd_3_2_auto_n_idx", "stream", "fixtures/binary/arrow/opt_src_idx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_opt_w_feather_zstd_3_2_auto_n_midx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_n_midx", write_options("opt_w_feather_zstd_3_2_auto_n_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_opt_w_file_zstd_3_2_auto_n_midx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_n_midx", write_options("opt_w_file_zstd_3_2_auto_n_midx", "file", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
 fn test_opt_w_stream_zstd_3_2_auto_n_midx() -> Unit:
     expect("opt_w_stream_zstd_3_2_auto_n_midx", write_options("opt_w_stream_zstd_3_2_auto_n_midx", "stream", "fixtures/binary/arrow/opt_src_midx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_zstd_3_2_auto_n_ridx() -> Unit:
+    expect("opt_w_feather_zstd_3_2_auto_n_ridx", write_options("opt_w_feather_zstd_3_2_auto_n_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
 
 fn test_opt_w_file_zstd_3_2_auto_n_ridx() -> Unit:
     expect("opt_w_file_zstd_3_2_auto_n_ridx", write_options("opt_w_file_zstd_3_2_auto_n_ridx", "file", "fixtures/binary/arrow/opt_src_ridx.feather", "zstd", 3, 2, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
@@ -857,17 +996,26 @@ fn test_opt_w_file_zstd_3_2_false_n_ridx() -> Unit:
 fn test_opt_w_stream_zstd_3_2_false_n_ridx() -> Unit:
     expect("opt_w_stream_zstd_3_2_false_n_ridx", write_options("opt_w_stream_zstd_3_2_false_n_ridx", "stream", "fixtures/binary/arrow/opt_src_ridx.feather", "zstd", 3, 2, "false", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_opt_w_feather_uncompressed_d_0_auto_m_idx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_m_idx", write_options("opt_w_feather_uncompressed_d_0_auto_m_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_opt_w_file_uncompressed_d_0_auto_m_idx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_m_idx", write_options("opt_w_file_uncompressed_d_0_auto_m_idx", "file", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
 fn test_opt_w_stream_uncompressed_d_0_auto_m_idx() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_auto_m_idx", write_options("opt_w_stream_uncompressed_d_0_auto_m_idx", "stream", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", true), ["index=id", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_opt_w_feather_uncompressed_d_0_auto_m_midx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_m_midx", write_options("opt_w_feather_uncompressed_d_0_auto_m_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_opt_w_file_uncompressed_d_0_auto_m_midx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_m_midx", write_options("opt_w_file_uncompressed_d_0_auto_m_midx", "file", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
 fn test_opt_w_stream_uncompressed_d_0_auto_m_midx() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_auto_m_midx", write_options("opt_w_stream_uncompressed_d_0_auto_m_midx", "stream", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", true), ["index=k,n", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_uncompressed_d_0_auto_m_ridx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_m_ridx", write_options("opt_w_feather_uncompressed_d_0_auto_m_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "uncompressed", -1, 0, "auto", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
 
 fn test_opt_w_file_uncompressed_d_0_auto_m_ridx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_m_ridx", write_options("opt_w_file_uncompressed_d_0_auto_m_ridx", "file", "fixtures/binary/arrow/opt_src_ridx.feather", "uncompressed", -1, 0, "auto", true), ["index=__index_level_0__", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
@@ -884,17 +1032,26 @@ fn test_opt_w_file_uncompressed_d_0_auto_n_plain() -> Unit:
 fn test_opt_w_stream_uncompressed_d_0_auto_n_plain() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_auto_n_plain", write_options("opt_w_stream_uncompressed_d_0_auto_n_plain", "stream", "fixtures/binary/arrow/opt_src.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_opt_w_feather_uncompressed_d_0_auto_n_idx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_n_idx", write_options("opt_w_feather_uncompressed_d_0_auto_n_idx", "feather", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
+
 fn test_opt_w_file_uncompressed_d_0_auto_n_idx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_n_idx", write_options("opt_w_file_uncompressed_d_0_auto_n_idx", "file", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
 fn test_opt_w_stream_uncompressed_d_0_auto_n_idx() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_auto_n_idx", write_options("opt_w_stream_uncompressed_d_0_auto_n_idx", "stream", "fixtures/binary/arrow/opt_src_idx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "id[i64]:10|20|30|40|50|60|70"])
 
+fn test_opt_w_feather_uncompressed_d_0_auto_n_midx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_n_midx", write_options("opt_w_feather_uncompressed_d_0_auto_n_midx", "feather", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
 fn test_opt_w_file_uncompressed_d_0_auto_n_midx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_n_midx", write_options("opt_w_file_uncompressed_d_0_auto_n_midx", "file", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
 
 fn test_opt_w_stream_uncompressed_d_0_auto_n_midx() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_auto_n_midx", write_options("opt_w_stream_uncompressed_d_0_auto_n_midx", "stream", "fixtures/binary/arrow/opt_src_midx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "k[text]:a|a|b|b|c|c|c", "n[i64]:3|1|4|1|5|9|2"])
+
+fn test_opt_w_feather_uncompressed_d_0_auto_n_ridx() -> Unit:
+    expect("opt_w_feather_uncompressed_d_0_auto_n_ridx", write_options("opt_w_feather_uncompressed_d_0_auto_n_ridx", "feather", "fixtures/binary/arrow/opt_src_ridx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
 
 fn test_opt_w_file_uncompressed_d_0_auto_n_ridx() -> Unit:
     expect("opt_w_file_uncompressed_d_0_auto_n_ridx", write_options("opt_w_file_uncompressed_d_0_auto_n_ridx", "file", "fixtures/binary/arrow/opt_src_ridx.feather", "uncompressed", -1, 0, "auto", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6", "__index_level_0__[i64]:5|6|7|8|9|10|11"])
@@ -1046,8 +1203,14 @@ fn test_opt_w_file_uncompressed_d_0_false_n_ridx() -> Unit:
 fn test_opt_w_stream_uncompressed_d_0_false_n_ridx() -> Unit:
     expect("opt_w_stream_uncompressed_d_0_false_n_ridx", write_options("opt_w_stream_uncompressed_d_0_false_n_ridx", "stream", "fixtures/binary/arrow/opt_src_ridx.feather", "uncompressed", -1, 0, "false", false), ["index=", "i[i64]:1|NA|3|4|5|6|7", "f[f64]:1.5|NA|-2.25|4.0|5.5|6.5|7.5", "b[bool]:true|false|NA|true|false|true|true", "s[text]:a|NA|ccc|d|é||g", "c[category]:x|y|NA|x|z|y|x", "d[date]:2020-01-02|NA|1999-12-31|2000-02-29|1970-01-01|2262-04-11|1960-06-15", "t[timestamp]:2020-01-02 03:04:05.250000|NA|1999-12-31 23:59:59|2000-02-29 00:00:00|1970-01-01 00:00:00|2001-09-09 01:46:40.500000|1960-06-15 12:00:00", "u[u8]:0|1|2|3|4|5|6"])
 
+fn test_o_write_error_level_uncompressed() -> Unit:
+    expect_code("o_write_error_level_uncompressed", write_options_error("e1", "feather", "uncompressed", 5, 0, "auto", true), "E_FRAME_VALUE")
+
 fn test_o_write_error_codec_gzip() -> Unit:
     expect_code("o_write_error_codec_gzip", write_options_error("e2", "feather", "gzip", -1, 0, "auto", true), "E_FRAME_VALUE")
+
+fn test_o_write_error_codec_upper() -> Unit:
+    expect_code("o_write_error_codec_upper", write_options_error("e3", "feather", "LZ4", -1, 0, "auto", true), "E_FRAME_VALUE")
 
 fn test_o_write_error_chunk_negative() -> Unit:
     expect_code("o_write_error_chunk_negative", write_options_error("e4", "feather", "lz4", -1, -1, "auto", true), "E_FRAME_VALUE")

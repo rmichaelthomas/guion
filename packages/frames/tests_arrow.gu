@@ -124,17 +124,9 @@ fn roundtrip(name: Text, source: Text, how: Text) -> Unit:
         let wrote = unwrap(frame_write_arrow_file(first, target + ".arrow"))
         set again = frame_read_arrow_bytes(read_bytes_or_empty(target + ".arrow"))
     else:
-        if len(frame_index_names(first)) > 0:
-            # pandas' to_feather refuses a frame with an index of its own, and so does frames.
-            match frame_write_feather(first, target + "." + how + ".feather", how):
-                Ok(size):
-                    assert(false)
-                Err(problem):
-                    assert(problem.code == "E_FRAME_VALUE")
-            set again = Ok(first)
-        else:
-            let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
-            set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
+        # pandas' to_feather writes the index of the frame (pyarrow keeps it in the pandas metadata), and so does frames.
+        let wrote = unwrap(frame_write_feather(first, target + "." + how + ".feather", how))
+        set again = frame_read_arrow_bytes(read_bytes_or_empty(target + "." + how + ".feather"))
     match again:
         Ok(second):
             if dump(first) != dump(second):
@@ -551,7 +543,7 @@ fn test_pandas_index_stream() -> Unit:
     expect("pandas_index_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/pd_index.arrows")), ["index=id", "a[i64]:1|2|3|4", "g[category]:u|v|u|w", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"])
 
 fn test_pandas_index_columns() -> Unit:
-    expect("pandas_index_columns", frame_read_feather_columns("fixtures/binary/arrow/pd_index.arrow", ["s"]), ["index=id", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"])
+    expect("pandas_index_columns", frame_read_feather_columns("fixtures/binary/arrow/pd_index.arrow", ["s"]), ["index=", "s[text]:a|b|c|d"])
 
 fn test_pandas_multiindex() -> Unit:
     expect("pandas_multiindex", frame_read_feather("fixtures/binary/arrow/pd_multi.arrow"), ["index=k,n", "v[f64]:1.5|2.5|3.5", "k[text]:a|a|b", "n[i64]:1|2|1"])

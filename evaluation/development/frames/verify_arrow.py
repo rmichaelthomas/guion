@@ -67,7 +67,7 @@ def main():
     for path in sorted(glob.glob(os.path.join(OUT, "*"))):
         name = os.path.basename(path)
         base = name.rsplit("_", 1)[0]
-        if base.startswith("pd_"):
+        if base.startswith("pd_") or name.startswith("opt_") or name[:1] == "e" and name[1:2].isdigit():
             continue
         want = source_table(base)
         if name.endswith(".arrows"):
