@@ -611,6 +611,7 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_runtime_limit(Text) -> Int
 native_sha1(Bytes) -> Bytes
 native_snappy_compress(Bytes) -> Bytes
 native_snappy_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -2604,4 +2605,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:984ec5d55233de16d1a857c11f23c4ec25260ca01c0eff3c086d28d641ac85ea. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:55a2e6b5fe3a84befdbda150713549cae97ba51510cb4515eb85c95ac69ed2e4. Validated by `cargo xtask agent-reference --check`. -->

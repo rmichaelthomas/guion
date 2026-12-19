@@ -1699,6 +1699,39 @@ fn main() -> Int:
     );
 }
 
+/// `native_runtime_limit` gives a reader the run's own limits (code 24), and the HTML tree reads character references
+/// from the full table, windows-1252 for 128 to 159 and a leading `<` as text: the browser VM answers as native does.
+#[test]
+fn browser_runtime_limit_and_html_references_match_native() {
+    agree(
+        "frames-runtime-limit",
+        r##"import "std:text"
+import "std:types"
+
+fn transcript() -> Text:
+    # The browser VM runs with smaller limits than a native run, so only what holds in both is compared.
+    var out = int_to_text(native_runtime_limit("nothing"))
+    if native_runtime_limit("collection_items") > 0 and native_runtime_limit("file_bytes") > 0 and native_runtime_limit("allocation_bytes") > 0 and native_runtime_limit("text_bytes") > 0:
+        set out = out + "|positive"
+    let page = unwrap(native_html_parse(bytes_from_text("<p>&hearts; &#150; &AMP; &notit; &#x1F600;</p><p><5</p>")))
+    var texts: List[Text] = []
+    for text in page.text:
+        if text != "":
+            set texts = list_push(texts, text)
+    return out + "|" + text_join(texts, ",")
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "-1|positive|",
+            "\u{2665} \u{2013} & \u{ac}it; \u{1f600}",
+            "<5",
+        ],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {
