@@ -346,8 +346,11 @@ fn test_ods_repeats_are_bounded() -> Unit:
     assert(err_code(frame_read_ods_bytes(ods_with(far), excel_read_options())) == "E_FRAME_FORMAT")
     let big_cells = "<table:table-row><table:table-cell office:value-type=\"string\" table:number-columns-repeated=\"100000\"><text:p>x</text:p></table:table-cell></table:table-row>"
     assert(err_code(frame_read_ods_bytes(ods_with(big_cells), excel_read_options())) == "E_FRAME_FORMAT")
-    let big_rows = "<table:table-row table:number-rows-repeated=\"100000\"><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row>"
+    let big_rows = "<table:table-row table:number-rows-repeated=\"2000000\"><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row>"
     assert(err_code(frame_read_ods_bytes(ods_with(big_rows), excel_read_options())) == "E_FRAME_FORMAT")
+    # An ordinary repeat is read as that many rows, however many times.
+    let some_rows = "<table:table-row table:number-rows-repeated=\"5000\"><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(some_rows), excel_read_options())) == "OK")
     let bad_number = "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"zz\"/></table:table-row>"
     assert(err_code(frame_read_ods_bytes(ods_with(bad_number), excel_read_options())) == "E_FRAME_FORMAT")
 

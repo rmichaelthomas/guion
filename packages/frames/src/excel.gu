@@ -66,8 +66,9 @@ fn xl_max_rows() -> Int:
 fn xl_max_cols() -> Int:
     return 16384
 
+# The cells a sheet's used range may hold: the grid takes about 64 bytes a cell, a quarter of the allocation limit at most.
 fn xl_max_cells() -> Int:
-    return 20000000
+    return min_of(20000000, docio_limit("allocation_bytes") // 256)
 
 fn xl_ns() -> Text:
     return "http://www.w3.org/2000/xmlns/"
@@ -517,6 +518,13 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                             set kind = 3
                             if text_trim(v) == "1" or text_trim(v) == "true":
                                 set value = 1.0
+                        else if t == "d":
+                            # An ISO 8601 date or date-time written as text.
+                            let instant = docio_iso_instant(text_trim(v))
+                            if instant[0] < 0.5:
+                                return Err(xl_format_failure("a date cell holds `" + text_trim(v) + "`"))
+                            set kind = 9
+                            set value = instant[1]
                         else if t == "e":
                             set kind = 0
                         else if len(text_trim(v)) > 0:
@@ -531,11 +539,20 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                                         set kind = 4
                                     else if class == 2:
                                         set kind = 5
+                                    else if number >= 9007199254740992.0 or number <= -9007199254740992.0:
+                                        # An integer a float cannot hold keeps its digits: the cell is the text in the string table.
+                                        match text_parse_int(text_trim(v)):
+                                            Ok(exact):
+                                                set kind = 6
+                                                set value = int_to_float(len(strings))
+                                                set strings = list_push(strings, text_trim(v))
+                                            Err(problem):
+                                                let nothing = 0
                                 Err(problem):
                                     return Err(xl_format_failure("a cell holds a number that is not a number"))
                         if kind != 0:
                             if total_cells >= xl_max_cells():
-                                return Err(xl_format_failure("a sheet holds more than 20000000 cells"))
+                                return Err(xl_format_failure("a sheet holds more than " + int_to_text(xl_max_cells()) + " cells"))
                             if kind == 2 and len(strings) > 0:
                                 let idx = float_to_int(value)
                                 if idx < len(strings) and len(strings[idx]) == 0:
@@ -570,7 +587,9 @@ fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[Shee
                     else if in_t:
                         set inline = inline + event.text
     if max_row * max_col > xl_max_cells():
-        return Err(xl_format_failure("the used range of the sheet holds more than 20000000 cells"))
+        return Err(xl_format_failure("the used range of the sheet holds more than " + int_to_text(xl_max_cells()) + " cells"))
+    if max_row > docio_limit("collection_items"):
+        return Err(xl_format_failure("the sheet has more rows than `max_collection_items` allows"))
     var kinds = array_u8_zeros([max_row * max_col])
     var values = array_f64_zeros([max_row * max_col])
     if len(cell_row) > 0:
@@ -664,19 +683,51 @@ fn xl_serial_micros(serial: Float64, date1904: Bool) -> List[Int]:
         set offset = 24107
     return [(day - offset) * 86400000000 + millis * 1000, time_only, millis * 1000]
 
+# Kinds of grid cells that are dates or times: 4 a serial number under a date format (the workbook's own system),
+# 7 a time of day (a fraction of a day) and 9 an instant (days since 1970-01-01, fractional; what an ODS date or an
+# xlsx ISO date cell holds).
+fn xl_is_date_kind(kind: Int) -> Bool:
+    return kind == 4 or kind == 7 or kind == 9
+
+fn xl_date_ok(kind: Int, value: Float64, date1904: Bool) -> Bool:
+    if kind == 4:
+        return xl_serial_in_range(value, date1904)
+    if kind == 9:
+        return value > -719162.0 and value < 2932897.0
+    return value >= 0.0 and value < 1.0e7
+
+# Microseconds since 1970, whether it is a time of day alone, and the microseconds of the day, of a date cell.
+fn xl_date_parts(kind: Int, value: Float64, date1904: Bool) -> List[Int]:
+    if kind == 7:
+        let micros = float_to_int(math_round(value * 86400000.0)) * 1000
+        return [micros, 1, micros]
+    if kind == 9:
+        let days = math_floor(value)
+        let millis = float_to_int(math_round((value - days) * 86400000.0))
+        return [float_to_int(days) * 86400000000 + millis * 1000, 0, millis * 1000]
+    return xl_serial_micros(value, date1904)
+
 fn xl_cell_text(kind: Int, value: Float64, strings: List[Text], date1904: Bool) -> Text:
-    if kind == 2:
+    if kind == 2 or kind == 6:
         return strings[float_to_int(value)]
     if kind == 3:
         if value > 0.5:
             return "True"
         return "False"
-    if kind == 4:
-        let parts = xl_serial_micros(value, date1904)
+    if xl_is_date_kind(kind):
+        if not xl_date_ok(kind, value, date1904):
+            return "NaT"
+        let parts = xl_date_parts(kind, value, date1904)
         if parts[1] == 1:
             return xl_time_text(parts[2])
         return timestamp_text_micros(parts[0])
     return docio_number_text(value)
+
+# Whether a serial number is a date a timestamp can hold (an out-of-range one is NaT, as in pandas).
+fn xl_serial_in_range(serial: Float64, date1904: Bool) -> Bool:
+    if date1904:
+        return serial > -10000000.0 and serial < 2957004.0
+    return serial > -10000000.0 and serial < 2958466.0
 
 fn xl_two(value: Int) -> Text:
     if value < 10:
@@ -707,6 +758,14 @@ fn xl_comment_cut(text: Text, comment: Text) -> Text:
         None:
             return text
 
+# The integer a kind-6 cell holds (the reader only makes such a cell from text `text_parse_int` accepts).
+fn xl_exact_int(text: Text) -> Int:
+    match text_parse_int(text):
+        Ok(value):
+            return value
+        Err(problem):
+            return 0
+
 # One column from the cells of one grid column.
 fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings: List[Text], date1904: Bool, comment: Text, rules: CellRules) -> Result[Column, StdError]:
     var blanks = 0
@@ -718,13 +777,13 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
     for kind in kinds:
         if kind == 0:
             set blanks = blanks + 1
-        else if kind == 1:
+        else if kind == 1 or kind == 6:
             set numbers = numbers + 1
         else if kind == 2:
             set texts = texts + 1
         else if kind == 3:
             set flags = flags + 1
-        else if kind == 4:
+        else if xl_is_date_kind(kind):
             set dates = dates + 1
         else:
             set durations = durations + 1
@@ -748,16 +807,27 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                     let v = values[at]
                     if v != math_floor(v) or v > 9.0e18 or v < -9.0e18:
                         set integral = false
+                        set ints = list_push(ints, 0)
+                    else:
+                        set ints = list_push(ints, float_to_int(v))
                     set floats = list_push(floats, v)
                     set valid = list_push(valid, true)
+                else if kinds[at] == 6:
+                    # The digits of the cell, which a float would round.
+                    let exact = xl_exact_int(strings[float_to_int(values[at])])
+                    set ints = list_push(ints, exact)
+                    set floats = list_push(floats, int_to_float(exact))
+                    set valid = list_push(valid, true)
                 else:
+                    set ints = list_push(ints, 0)
                     set floats = list_push(floats, 0.0)
                     set valid = list_push(valid, false)
                 set at = at + 1
             if integral and blanks == 0:
-                for v in floats:
-                    set ints = list_push(ints, float_to_int(v))
                 return Ok(column_from_i64(name, array_i64(ints), array_bool_zeros([0])))
+            if integral:
+                # Whole numbers with gaps stay `i64` with missing values (the delimited-file and JSON readers do the same).
+                return Ok(column_from_i64(name, array_i64(ints), array_bool(valid)))
             return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
         if flags == rows - blanks and blanks > 0:
             var flag_numbers: List[Float64] = []
@@ -786,8 +856,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             var all_time = true
             var at = 0
             while at < rows:
-                if kinds[at] == 4:
-                    let parts = xl_serial_micros(values[at], date1904)
+                if xl_is_date_kind(kinds[at]) and xl_date_ok(kinds[at], values[at], date1904):
+                    let parts = xl_date_parts(kinds[at], values[at], date1904)
                     if parts[1] == 0:
                         set all_time = false
                     set micros = list_push(micros, parts[0])
@@ -800,8 +870,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 var day_micros: List[Int] = []
                 var index = 0
                 while index < rows:
-                    if kinds[index] == 4:
-                        set day_micros = list_push(day_micros, xl_serial_micros(values[index], date1904)[2])
+                    if xl_is_date_kind(kinds[index]) and xl_date_ok(kinds[index], values[index], date1904):
+                        set day_micros = list_push(day_micros, xl_date_parts(kinds[index], values[index], date1904)[2])
                     else:
                         set day_micros = list_push(day_micros, 0)
                     set index = index + 1
@@ -857,6 +927,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
         let k = kinds[index]
         if k == 0:
             set items = list_push(items, None)
+        else if k == 6:
+            set items = list_push(items, Some(json_int(xl_exact_int(strings[float_to_int(values[index])]))))
         else if k == 1:
             if values[index] == math_floor(values[index]) and values[index] > -9.0e15 and values[index] < 9.0e15:
                 set items = list_push(items, Some(json_int(float_to_int(values[index]))))
@@ -1458,9 +1530,16 @@ fn xl_serial_of_micros(micros: Int, date1904: Bool) -> Float64:
     if date1904:
         set offset = 24107
     var serial = int_to_float(days + offset) + int_to_float(rest) / 86400000000.0
-    if not date1904 and serial < 60.0 and serial >= 1.0:
+    # Before 1 March 1900 the 1900 system counts one day fewer than the calendar does (it has a 29 February 1900).
+    if not date1904 and serial < 61.0 and serial >= 1.0:
         set serial = serial - 1.0
     return serial
+
+# Whether Excel has a date for the serial number (the 1900 system starts at 1 on 1 January 1900, the 1904 one at 0).
+fn xl_serial_writable(serial: Float64, date1904: Bool) -> Bool:
+    if date1904:
+        return serial >= 0.0
+    return serial >= 1.0
 
 record XlCol:
     header: Text
@@ -1468,25 +1547,33 @@ record XlCol:
 
 # The text of one data column's cells: `mids[i]` is everything of the cell after its reference's quote
 # (empty for no cell).
-fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int]) -> Result[List[Text], StdError]:
+fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_cells: Array[i64], style_base: Int, style_slots: List[Int], blanks: Bool) -> Result[List[Text], StdError]:
     let rows = column_len(column)
     var mids: List[Text] = []
     let valid = column_valid(column)
     let has_valid = array_size(valid) > 0
     let kind = column.kind
-    var missing_mid = ""
+    # The cell of a missing value is built from its parts, the style attribute going between the type and the `>`:
+    # the text of a cell is never searched or replaced.
+    var missing_head = ""
+    var missing_body = ""
+    var has_na_rep = false
     if options.na_rep != "":
         let made = xl_text_cell(options.na_rep, false)
-        set missing_mid = made[0] + ">" + made[1] + "</c>"
+        set missing_head = made[0]
+        set missing_body = made[1]
+        set has_na_rep = true
     if kind == "timestamp" and column_meta_tz(column) != "":
         return Err(xl_write_failure("Excel does not support datetimes with time zones; column `" + column.name + "` has one"))
-    var dict_mids: List[Text] = []
+    var dict_heads: List[Text] = []
+    var dict_bodies: List[Text] = []
     if kind == "text" or kind == "category":
         for entry in column.dictionary:
             let made = xl_text_cell(entry, options.strings_to_formulas)
             if docio_has_bad_char(entry) or len(entry) > 32767:
                 return Err(xl_write_failure("a text in column `" + column.name + "` cannot be written to a cell (a control character or more than 32767 characters)"))
-            set dict_mids = list_push(dict_mids, made[0] + "@STYLE@>" + made[1] + "</c>")
+            set dict_heads = list_push(dict_heads, made[0])
+            set dict_bodies = list_push(dict_bodies, made[1])
     var row = 0
     while row < rows:
         var slot = 0
@@ -1496,12 +1583,12 @@ fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int
                 set slot = style_slots[entry - 1]
         var style_attr = xl_style_attr(slot)
         if has_valid and not array_get(valid, row):
-            if missing_mid == "" and slot == 0:
+            if not has_na_rep and slot == 0 and not blanks:
                 set mids = list_push(mids, "")
-            else if missing_mid == "":
+            else if not has_na_rep:
                 set mids = list_push(mids, style_attr + "/>")
             else:
-                set mids = list_push(mids, text_replace(missing_mid, ">", style_attr + ">"))
+                set mids = list_push(mids, missing_head + style_attr + ">" + missing_body + "</c>")
         else if kind == "i64":
             set mids = list_push(mids, style_attr + "><v>" + int_to_text(array_get(column.ints, row)) + "</v></c>")
         else if kind == "f64":
@@ -1513,22 +1600,22 @@ fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int
             else:
                 set mids = list_push(mids, " t=\"b\"" + style_attr + "><v>0</v></c>")
         else if kind == "text" or kind == "category":
-            set mids = list_push(mids, text_replace(dict_mids[array_get(column.codes, row)], "@STYLE@", style_attr))
+            let entry_at = array_get(column.codes, row)
+            set mids = list_push(mids, dict_heads[entry_at] + style_attr + ">" + dict_bodies[entry_at] + "</c>")
         else if kind == "timestamp":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_datetime)
             let serial = xl_serial_of_micros(array_get(column.ints, row), options.date1904)
-            if serial < 0.0:
-                return Err(xl_write_failure("a date in column `" + column.name + "` is before 1900 and has no Excel serial number"))
+            if not xl_serial_writable(serial, options.date1904):
+                return Err(xl_write_failure("a time in column `" + column.name + "` is before " + xl_epoch_text(options.date1904) + " and has no Excel serial number"))
             set mids = list_push(mids, style_attr + "><v>" + float_to_text(serial) + "</v></c>")
         else if kind == "date":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_date)
-            var offset = 25569
-            if options.date1904:
-                set offset = 24107
-            let days = array_get(column.ints, row) + offset
-            set mids = list_push(mids, style_attr + "><v>" + int_to_text(days) + "</v></c>")
+            let serial = xl_serial_of_micros(array_get(column.ints, row) * 86400000000, options.date1904)
+            if not xl_serial_writable(serial, options.date1904):
+                return Err(xl_write_failure("a date in column `" + column.name + "` is before " + xl_epoch_text(options.date1904) + " and has no Excel serial number"))
+            set mids = list_push(mids, style_attr + "><v>" + int_to_text(float_to_int(serial)) + "</v></c>")
         else if kind == "time":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_time)
@@ -1548,6 +1635,11 @@ fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int
         set row = row + 1
     return Ok(mids)
 
+fn xl_epoch_text(date1904: Bool) -> Text:
+    if date1904:
+        return "1904-01-01"
+    return "1900-01-01"
+
 fn column_meta_tz(column: Column) -> Text:
     match map_get(column_meta(column), "tz"):
         Some(zone):
@@ -1566,7 +1658,8 @@ record XlSheet:
 
 # The sheet XML for `frame`. `slots` are the cell format numbers of the date, time and duration formats
 # and of the options' styles (see `excel_writer_add`).
-fn xl_build_sheet(frame: Frame, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_slots: List[Int]) -> Result[XlSheet, StdError]:
+# With `blanks`, a missing value is written as an empty cell (an overlay uses it to clear the cell it covers).
+fn xl_build_sheet(frame: Frame, options: ExcelWriteOptions, slot_datetime: Int, slot_date: Int, slot_time: Int, slot_duration: Int, style_slots: List[Int], blanks: Bool) -> Result[XlSheet, StdError]:
     if options.startrow < 0 or options.startcol < 0:
         return Err(xl_write_failure("startrow and startcol cannot be negative"))
     var data_columns: List[Column] = []
@@ -1605,7 +1698,7 @@ fn xl_build_sheet(frame: Frame, options: ExcelWriteOptions, slot_datetime: Int, 
             set cells = options.styles.cells
             set base = data_at * rows
             set data_at = data_at + 1
-        set mids = list_push(mids, xl_column_mids(column, options, slot_datetime, slot_date, slot_time, slot_duration, cells, base, style_slots)?)
+        set mids = list_push(mids, xl_column_mids(column, options, slot_datetime, slot_date, slot_time, slot_duration, cells, base, style_slots, blanks)?)
         set out_at = out_at + 1
     # Merge the outer labels of a multi-column index.
     var merges: List[Text] = []
@@ -1765,6 +1858,14 @@ fn xl_style_valid(style: ExcelStyle) -> Result[Unit, StdError]:
         return Err(xl_write_failure("a style holds a character XML cannot carry"))
     return Ok(xl_unit())
 
+# The place of `name` in `order`, or -1.
+fn list_index_of_or(order: List[Text], name: Text) -> Int:
+    match list_index_of(order, name):
+        Some(at):
+            return at
+        None:
+            return -1
+
 fn xl_count_of(doc: XmlDocument, root: XmlNode, section: Text) -> Int:
     match xl_first_named(doc, root, section):
         Some(node):
@@ -1781,7 +1882,22 @@ fn xl_section_add(doc: XmlDocument, root: XmlNode, section: Text, fragment: Text
             let checked_4 = xl_graft(doc, node, fragment)?
             let checked_5 = xl_set_attr(doc, node, "count", int_to_text(len(xl_child_elements(doc, node))))?
         None:
-            let made = xml_append_element(doc, root, XmlName(xl_main_ns(), section, ""))
+            # A section the file lacks goes where the schema puts it: before the first section that follows it
+            # (`numFmts` is the first child of `styleSheet`, not the last).
+            let order = ["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors", "extLst"]
+            var later: Option[XmlNode] = None
+            var found_later = false
+            let own = list_index_of_or(order, section)
+            for sibling in xl_child_elements(doc, root):
+                if not found_later and list_index_of_or(order, xml_name(doc, sibling).local) > own:
+                    set later = Some(sibling)
+                    set found_later = true
+            var made: Result[XmlNode, StdError] = Err(xl_write_failure("no section"))
+            match later:
+                Some(next):
+                    set made = xml_insert_element_before(doc, next, XmlName(xl_main_ns(), section, ""))
+                None:
+                    set made = xml_append_element(doc, root, XmlName(xl_main_ns(), section, ""))
             if not is_ok(made):
                 return Err(xl_xml_failure(error(made), "xl/styles.xml"))
             let checked_6 = xl_graft(doc, unwrap(made), fragment)?
@@ -2013,8 +2129,10 @@ fn xl_overlay(old: XmlDocument, fresh: XmlDocument) -> Result[Unit, StdError]:
                         for cell in xl_child_elements(fresh, row):
                             let reference = xl_attr(fresh, cell, "r")
                             let wanted = xl_ref_parts(reference)[0]
+                            var inherited = ""
                             for existing in xl_child_elements(old, holder):
                                 if xl_ref_parts(xl_attr(old, existing, "r"))[0] == wanted:
+                                    set inherited = xl_attr(old, existing, "s")
                                     let checked_22 = xl_xml_ok(xml_remove(old, existing), "sheet")?
                             var anchor: Option[XmlNode] = None
                             var has_anchor = false
@@ -2022,7 +2140,7 @@ fn xl_overlay(old: XmlDocument, fresh: XmlDocument) -> Result[Unit, StdError]:
                                 if xl_ref_parts(xl_attr(old, existing, "r"))[0] > wanted and not has_anchor:
                                     set anchor = Some(existing)
                                     set has_anchor = true
-                            let checked_23 = xl_copy_cell(old, holder, anchor, fresh, cell)?
+                            let checked_23 = xl_copy_cell(old, holder, anchor, fresh, cell, inherited)?
                 None:
                     return Ok(xl_unit())
         None:
@@ -2045,7 +2163,8 @@ fn xl_new_row(old: XmlDocument, target: XmlNode, found: Option[XmlNode], before:
             let checked_24 = xl_set_attr(old, unwrap(made), "r", xl_attr(fresh, row, "r"))?
             return Ok(unwrap(made))
 
-fn xl_copy_cell(old: XmlDocument, holder: XmlNode, anchor: Option[XmlNode], fresh: XmlDocument, cell: XmlNode) -> Result[Unit, StdError]:
+# `inherited` is the style number of the cell this one replaces: a new cell with no style of its own keeps it.
+fn xl_copy_cell(old: XmlDocument, holder: XmlNode, anchor: Option[XmlNode], fresh: XmlDocument, cell: XmlNode, inherited: Text) -> Result[Unit, StdError]:
     var made: Result[XmlNode, StdError] = Err(xl_write_failure("no cell"))
     match anchor:
         Some(sibling):
@@ -2055,8 +2174,13 @@ fn xl_copy_cell(old: XmlDocument, holder: XmlNode, anchor: Option[XmlNode], fres
     if not is_ok(made):
         return Err(xl_xml_failure(error(made), "sheet"))
     let node = unwrap(made)
+    var styled = false
     for attribute in xml_attributes(fresh, cell):
+        if attribute.name.local == "s":
+            set styled = true
         let checked_25 = xl_xml_ok(xml_set_attribute(old, node, attribute.name, attribute.value), "sheet")?
+    if not styled and inherited != "":
+        let checked_25b = xl_set_attr(old, node, "s", inherited)?
     for child in xml_children(fresh, cell):
         let checked_26 = xl_copy_into(old, node, fresh, child)?
     return Ok(xl_unit())
@@ -2068,8 +2192,48 @@ fn xl_copy_cell(old: XmlDocument, holder: XmlNode, anchor: Option[XmlNode], fres
 fn xl_formats(options: ExcelWriteOptions) -> List[Text]:
     return [options.datetime_format, options.date_format, options.time_format, "[h]:mm:ss"]
 
+# `target` (a relationship's target, relative to the folder of `base`) as a part name.
+fn xl_resolve_target(base: Text, target: Text) -> Text:
+    if text_starts_with(target, "/"):
+        return text_slice(target, 1, len(target))
+    var parts: List[Text] = text_split(base, "/")
+    set parts = list_slice(parts, 0, len(parts) - 1)
+    for piece in text_split(target, "/"):
+        if piece == "..":
+            if len(parts) > 0:
+                set parts = list_slice(parts, 0, len(parts) - 1)
+        else if piece != "." and piece != "":
+            set parts = list_push(parts, piece)
+    return text_join(parts, "/")
+
+# The comments and drawings a sheet owns through its relationships, and the relationships part, go with the sheet when
+# it is replaced: a new sheet written over its name must not carry the old one's notes and pictures.
+fn xl_drop_sheet_parts(writer: ExcelWriter, sheet_part: Text) -> Result[ExcelWriter, StdError]:
+    var current = writer
+    let pieces = text_split(sheet_part, "/")
+    let rels_name = text_join(list_slice(pieces, 0, len(pieces) - 1), "/") + "/_rels/" + pieces[len(pieces) - 1] + ".rels"
+    if xl_part_index(current, rels_name) < 0:
+        return Ok(current)
+    let rels = xl_load_part(current, rels_name)?
+    var dropped: List[Text] = []
+    for rel in xl_child_elements(rels, xml_root(rels)):
+        let kind = xl_attr(rels, rel, "Type")
+        if xl_attr(rels, rel, "TargetMode") != "External" and (text_ends_with(kind, "/comments") or text_ends_with(kind, "/vmlDrawing") or text_ends_with(kind, "/drawing") or text_ends_with(kind, "/legacyDrawing")):
+            set dropped = list_push(dropped, xl_resolve_target(sheet_part, xl_attr(rels, rel, "Target")))
+    if len(dropped) > 0:
+        let types = xl_load_part(current, "[Content_Types].xml")?
+        for entry in xl_child_elements(types, xml_root(types)):
+            if xml_name(types, entry).local == "Override" and list_contains(dropped, text_slice(xl_attr(types, entry, "PartName"), 1, len(xl_attr(types, entry, "PartName")))):
+                let checked_dp = xl_xml_ok(xml_remove(types, entry), "[Content_Types].xml")?
+        set current = xl_store_part(current, "[Content_Types].xml", types)
+    for name in dropped:
+        set current = xl_without_part(current, name)
+    return Ok(xl_without_part(current, rels_name))
+
 # Adds a sheet holding `frame` to the workbook (see `ExcelWriteOptions`); the writer it returns has the sheet.
-pub fn excel_writer_add(writer: ExcelWriter, frame: Frame, sheet: Text, options: ExcelWriteOptions) -> Result[ExcelWriter, StdError]:
+pub fn excel_writer_add(writer: ExcelWriter, frame: Frame, sheet: Text, requested: ExcelWriteOptions) -> Result[ExcelWriter, StdError]:
+    # The workbook's own date system wins: a sheet added to a 1904 book is written in 1904 dates.
+    let options = excel_write_with_date1904(requested, writer.date1904)
     let checked_27 = xl_valid_sheet_name(sheet)?
     var name = sheet
     var taken = xl_name_taken(writer, name)
@@ -2091,7 +2255,7 @@ pub fn excel_writer_add(writer: ExcelWriter, frame: Frame, sheet: Text, options:
     while at < len(options.styles.styles):
         set slots = list_push(slots, first + len(xl_formats(options)) + at)
         set at = at + 1
-    let sheet_data = xl_build_sheet(frame, options, first, first + 1, first + 2, first + 3, slots)?
+    let sheet_data = xl_build_sheet(frame, options, first, first + 1, first + 2, first + 3, slots, writer.if_sheet_exists == "overlay" and xl_name_taken(current, name) >= 0)?
     let exists = xl_name_taken(current, name)
     if exists >= 0:
         let part = current.sheet_parts[exists]
@@ -2104,6 +2268,7 @@ pub fn excel_writer_add(writer: ExcelWriter, frame: Frame, sheet: Text, options:
                 return Err(xl_xml_failure(error(fresh), part))
             let checked_28 = xl_overlay(old, unwrap(fresh))?
             return Ok(xl_store_part(current, part, old))
+        set current = xl_drop_sheet_parts(current, part)?
         return Ok(xl_with_part(current, part, bytes_from_text(sheet_data.xml)))
     let part = xl_unused_sheet_part(current)
     set current = xl_with_part(current, part, bytes_from_text(sheet_data.xml))
@@ -2162,7 +2327,8 @@ pub fn frames_write_excel(path: Text, sheets: List[Text], frames: List[Frame], o
 
 # Builds a frame from a grid read elsewhere: `kinds` and `values` hold the cells column by column
 # (`(column) * rows + row`, kinds 0 empty, 1 number, 2 text (the value indexes `strings`), 3 Boolean, 4 date
-# (days since 1904-01-01), 5 duration (days)).
+# (days since 1904-01-01), 5 duration (days), 6 a whole number too big for a float (the value indexes `strings`, which
+# holds its digits), 7 a time of day (a fraction of a day), 9 an instant (days since 1970-01-01)).
 pub fn excel_grid_frame(rows: Int, cols: Int, kinds: Array[u8], values: Array[f64], strings: List[Text], options: ExcelReadOptions) -> Result[Frame, StdError]:
     let grid = SheetCells(rows, cols, kinds, values, strings)
     let none_text: List[Text] = []

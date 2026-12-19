@@ -7,6 +7,16 @@ import "cells.gu"
 import "frame.gu"
 import "std:regex"
 
+# One of the run's limits (`collection_items`, `file_bytes`, `text_bytes` or `allocation_bytes`), so that a reader can
+# refuse input too big for it with an `Err` where the runtime would fault.
+pub fn docio_limit(name: Text) -> Int:
+    return native_runtime_limit(name)
+
+pub fn docio_min(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
 # Makes names unique the way pandas does (`a`, `a.1`, `a.2`).
 pub fn docio_dedupe_names(names: List[Text]) -> List[Text]:
     var seen: Map[Text, Int] = {}
@@ -76,3 +86,84 @@ pub fn docio_floaten_frame(frame: Frame, rules: CellRules) -> Result[Frame, StdE
         set columns = list_push(columns, docio_floaten_column(column, rules))
     let rebuilt = frame_new(columns)?
     return Ok(frame_with_attrs(rebuilt, frame_attrs(frame)))
+
+
+fn docio_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let yoe = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let doy = (153 * shifted + 2) // 5 + day - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+fn docio_month_days(year: Int, month: Int) -> Int:
+    if month == 2:
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+# Seconds in `HH:MM:SS(.fff)` (a `Z` suffix is ignored), or -1.0.
+fn docio_clock_seconds(text: Text) -> Float64:
+    var clock = text
+    if text_ends_with(clock, "Z"):
+        set clock = text_slice(clock, 0, len(clock) - 1)
+    let parts = text_split(clock, ":")
+    if len(parts) != 3:
+        return -1.0
+    match text_parse_int(parts[0]):
+        Ok(hours):
+            match text_parse_int(parts[1]):
+                Ok(minutes):
+                    match text_parse_float(parts[2]):
+                        Ok(seconds):
+                            if hours < 0 or hours > 24 or minutes < 0 or minutes > 59 or seconds < 0.0 or seconds >= 61.0:
+                                return -1.0
+                            return int_to_float(hours * 3600 + minutes * 60) + seconds
+                        Err(problem):
+                            return -1.0
+                Err(problem):
+                    return -1.0
+        Err(problem):
+            return -1.0
+
+# An ISO date (`2020-01-02`) or date-time (`2020-01-02T03:04:05.5`) as `[1.0, days since 1970-01-01 with the time as
+# a fraction of the day]`, or `[0.0, 0.0]` when the text is not one (a day the month does not have is not one).
+pub fn docio_iso_instant(text: Text) -> List[Float64]:
+    let cut = text_find(text, "T", 0)
+    var day = text
+    var clock = ""
+    if cut >= 0:
+        set day = text_slice(text, 0, cut)
+        set clock = text_slice(text, cut + 1, len(text))
+    let parts = text_split(day, "-")
+    if len(parts) != 3:
+        return [0.0, 0.0]
+    match text_parse_int(parts[0]):
+        Ok(year):
+            match text_parse_int(parts[1]):
+                Ok(month):
+                    match text_parse_int(parts[2]):
+                        Ok(dom):
+                            if month < 1 or month > 12 or year < 1 or year > 9999 or dom < 1 or dom > docio_month_days(year, month):
+                                return [0.0, 0.0]
+                            var fraction = 0.0
+                            if clock != "":
+                                let seconds = docio_clock_seconds(clock)
+                                if seconds < 0.0:
+                                    return [0.0, 0.0]
+                                set fraction = seconds / 86400.0
+                            return [1.0, int_to_float(docio_days_from_civil(year, month, dom)) + fraction]
+                        Err(problem):
+                            return [0.0, 0.0]
+                Err(problem):
+                    return [0.0, 0.0]
+        Err(problem):
+            return [0.0, 0.0]
