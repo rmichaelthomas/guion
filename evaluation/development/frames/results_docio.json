@@ -1,0 +1,48 @@
+{
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "runs": 3,
+  "lanes": {
+    "xlsx_read": {
+      "guion_ms": 9978.0,
+      "pandas_ms": 3937.792749988148,
+      "guion_over_pandas": 2.5339068441400405,
+      "checksum": 50090494887.999
+    },
+    "xlsx_write": {
+      "guion_ms": 1552.0,
+      "pandas_ms": 6077.1222909970675,
+      "guion_over_pandas": 0.25538403304787943,
+      "checksum": 100000.0
+    },
+    "sql_read": {
+      "guion_ms": 230.0,
+      "pandas_ms": 832.9319579934236,
+      "guion_over_pandas": 0.27613299957187615,
+      "checksum": 1494764.345556
+    },
+    "sql_write": {
+      "guion_ms": 393.0,
+      "pandas_ms": 884.0314999979455,
+      "guion_over_pandas": 0.44455429472921876,
+      "checksum": 1000000.0
+    },
+    "xml_read": {
+      "guion_ms": 9116.0,
+      "pandas_ms": 1895.205958018778,
+      "guion_over_pandas": 4.810031311599369,
+      "checksum": 50090494887.999
+    },
+    "html_read": {
+      "guion_ms": 15194.0,
+      "pandas_ms": 3338.682749978034,
+      "guion_over_pandas": 4.550896607382048,
+      "checksum": 50090494887.999
+    },
+    "parquet_filtered": {
+      "guion_ms": 37.0,
+      "pandas_ms": 15.322708000894636,
+      "guion_over_pandas": 2.4147167718551907,
+      "checksum": 150778.024578
+    }
+  }
+}

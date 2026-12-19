@@ -1226,3 +1226,25 @@ A page's nodes and a table's cells are held in lists, each at most `[runtime] ma
 - Compression and row groups, written: `parquet_write_with_compression_level(options, level)` (gzip 0 to 9, zstd 1 to 19, brotli 0 to 11) and `parquet_write_with_row_group_size(options, rows)` (1 or more rows to a row group); a level the codec does not take or a size under 1 is `E_PARQUET_ARGUMENT` when the file is written. `frame_write_parquet_with(frame, path, "zstd;level=9;row_group_rows=100000")` takes the same two settings in the codec text. The files are read by pyarrow and pandas.
 - `parquet_key_values(path)` returns the file's key/value metadata as a map; `parquet_set_key_values(path, keys, values)` replaces it by rewriting the footer only (the data pages are not touched). A file with an encrypted footer is `E_PARQUET_UNSUPPORTED`.
 - Datasets: `frame_write_parquet_partitioned(frame, directory, partition_by, codec)` and `frame_write_parquet_dataset(frame, directory, partition_by, options)` write a hive-style folder tree (`k=v/part-0.parquet`) with the partition columns removed from the files; the names and values are percent-encoded (`..`, `/`, `%` and every other unsafe character), so no value can make a path leave the folder. `frame_read_parquet_dataset(directory, options)` reads such a folder, as `pyarrow.dataset`: the folder values come back as `category` columns, and a filter on a partition column skips the folders that cannot match.
+
+### Speed of the document readers and writers (release build, median of three, milliseconds)
+
+A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benchmark table as SQLite and Parquet (Apple M1 Pro, pandas 3.1.1 with openpyxl, lxml, `sqlite3` and pyarrow; the two programs run in turn and the outputs are checked against each other; `evaluation/development/frames/bench_docio.py`). The `[runtime]` limits are raised as described above.
+
+| Lane | Guion | pandas | Guion / pandas |
+|---|---|---|---|
+| xlsx read | 9,978 | 3,938 | 2.5 |
+| xlsx write | 1,552 | 6,077 | 0.26 |
+| SQL read, 1,000,000 rows | 230 | 833 | 0.28 |
+| SQL write, 1,000,000 rows | 393 | 884 | 0.44 |
+| XML read (`read_xml`) | 9,116 | 1,895 | 4.8 |
+| HTML read (`read_html`) | 15,194 | 3,339 | 4.6 |
+| Parquet read with a filter | 37 | 15.3 | 2.4 |
+
+XML and HTML are slower than pandas, whose parsers (lxml, and html5lib or lxml for HTML) are C code. Measured on the 100,000-row files: reading XML takes 0.2 s to parse, 0.4 s for the XPath, 4.9 s to turn the nodes into rows of text and 4.2 s to turn the text into typed columns (`cells_column`, about 4 microseconds a cell, shared with the CSV and clipboard readers); reading HTML takes about 7 s in the tolerant tokenizer (written in Guion, one pass over 7.5 MB), 1 s for the rows and 3.6 s for the typed columns. Neither is quadratic: 4,000 rows take half the time of 8,000.
+
+### Differences from pandas
+
+- One workbook writer, not a choice of engine; strings are written inline and the date formats registered as custom number formats. An `.ods` file's `mimetype` entry is stored deflated (LibreOffice, odfpy and pandas read it). `frame_read_sql` and the other readers give `f64` for an integer column that holds a gap, as pandas does.
+- Categories read from a file pandas wrote come back in order of first appearance, and unused categories are not kept (Parquet, above).
+- Text that starts with `=` is written to a workbook as a string, not as a formula, unless `strings_to_formulas` is set; pandas' `to_excel` with openpyxl writes it as a formula.
