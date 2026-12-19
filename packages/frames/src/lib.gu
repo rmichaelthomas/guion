@@ -65,6 +65,8 @@ pub import "style_excel.gu"
 pub import "ods.gu"
 pub import "sql.gu"
 pub import "clipboard.gu"
+pub import "xlgrid.gu"
+pub import "xls.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"

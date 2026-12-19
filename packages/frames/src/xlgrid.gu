@@ -1,0 +1,12 @@
+# The cells of one sheet of a spreadsheet file that is not read as XML (`.xls`, `.xlsb`), as `excel_grid_frame_dated`
+# takes them: `kinds` and `values` hold the cells column by column (`column * rows + row`; kinds 0 empty, 1 number,
+# 2 text (the value indexes `strings`), 3 Boolean, 4 a serial date under a date format (in the date system `date1904`
+# names), 5 duration, 6 a whole number too big for a float (the value indexes `strings`, which holds its digits),
+# 7 a time of day, 8 a number that is not turned into an integer when it is whole, 9 an instant).
+pub record XlGrid:
+    rows: Int
+    cols: Int
+    kinds: Array[u8]
+    values: Array[f64]
+    strings: List[Text]
+    date1904: Bool

@@ -50,3 +50,6 @@ __pycache__/
 /embedding/ios-smoke/build/
 /embedding/ios-smoke/app/GuionSmoke.xcodeproj/
 /xtask/inputs/
+
+# Binary-format test fixtures (the diffs a failing test writes)
+/packages/frames/fixtures/binary/_diff_*
