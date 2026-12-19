@@ -4,8 +4,12 @@
 # function returns a new `Style`; `style_to_html`, `style_to_latex` and `style_to_string` write it. The computed style of
 # each cell is public: `style_cells` lists them (`StyleCell`: row, column, CSS property, value).
 #
-# Everything written is escaped, as pandas does not by default: a cell, a label or a caption holding `<script>` is written
-# as `&lt;script&gt;`, a CSS value cannot close its rule or its `<style>` element, and an attribute value is quoted.
+# What is written is escaped, as pandas does not by default, and by one rule: text that comes from the data or from a
+# function (a cell, a label, a caption, `na_rep`, the text a `style_format_map` function returns) is escaped for the output
+# (`html` by default, `latex` for LaTeX) unless the format's `escape` is empty; a CSS value cannot close its rule, its
+# `<style>` element or a comment, and its brackets must balance (a declaration that fails this is dropped); a selector
+# cannot hold `{`, `}` or a comment (such a rule is not written) and has `<` and `>` written as CSS escapes; an attribute
+# value is quoted. Only the literal text of a format pattern (`<b>{}</b>`) is written as it is, as in pandas.
 
 import "std:regex"
 import "std:text"
@@ -185,8 +189,47 @@ fn css_value(text: Text) -> Text:
             set out = out + ch
     return out
 
+# Whether the brackets of a CSS value balance, its quotes close and it holds no comment or trailing backslash: a value that
+# does not could swallow the declarations written after it (`color: red /*` hides every later cell's colour in a browser).
+fn css_balanced(text: Text) -> Bool:
+    var round = 0
+    var square = 0
+    var quote = ""
+    var previous = ""
+    var escaped = false
+    for ch in text_chars(text):
+        if escaped:
+            set escaped = false
+            set previous = ch
+            continue
+        if ch == "\\":
+            set escaped = true
+            set previous = ch
+            continue
+        if quote != "":
+            if ch == quote:
+                set quote = ""
+        else if ch == "\"" or ch == "'":
+            set quote = ch
+        else if previous == "/" and ch == "*":
+            return false
+        else if ch == "(":
+            set round = round + 1
+        else if ch == ")":
+            set round = round - 1
+            if round < 0:
+                return false
+        else if ch == "[":
+            set square = square + 1
+        else if ch == "]":
+            set square = square - 1
+            if square < 0:
+                return false
+        set previous = ch
+    return round == 0 and square == 0 and quote == "" and not escaped
+
 # The declarations of `text` (`color: red; font-size: 12px`): a declaration with no name, or a name that is not one a CSS
-# property can have, is dropped.
+# property can have, or a value whose brackets do not balance, is dropped.
 pub fn style_properties(text: Text) -> List[StyleProperty]:
     var out: List[StyleProperty] = []
     for part in text_split(text, ";"):
@@ -195,7 +238,7 @@ pub fn style_properties(text: Text) -> List[StyleProperty]:
             continue
         let name = trim_spaces(text_slice(part, 0, at))
         let value = trim_spaces(text_slice(part, at + 1, len(part)))
-        if is_name(name) and value != "":
+        if is_name(name) and value != "" and css_balanced(value):
             set out = list_push(out, StyleProperty(name, css_value(value)))
     return out
 
@@ -608,8 +651,39 @@ fn escape_with(text: Text, how: Text) -> Text:
 fn link_pattern() -> Text:
     return "((http|ftp)s?://|www.)[\\w/\\-?=%.:@]+\\.[\\w/\\-&?=%.,':;~!@#$*()\\[\\]]+"
 
+# The same where the text is already LaTeX-escaped: `\&`, `\%`, `\_`, `\#` and `\$` belong to the address.
+fn latex_link_pattern() -> Text:
+    return "((http|ftp)s?://|www.)[\\w/\\-?=%.:@]+\\.(?:[\\w/\\-&?=%.,':;~!@#$*()\\[\\]]|\\\\[&%_#$])+"
+
+# The address as `\href` wants it: the escapes of LaTeX text taken off, `%` and `#` escaped.
+fn latex_href(text: Text) -> Text:
+    var out = ""
+    var at = 0
+    let chars = text_chars(text)
+    while at < len(chars):
+        let ch = chars[at]
+        if ch == "\\" and at + 1 < len(chars):
+            set at = at + 1
+            let next = chars[at]
+            if next == "%" or next == "#":
+                set out = out + "\\" + next
+            else:
+                set out = out + next
+        else if ch == "%" or ch == "#":
+            set out = out + "\\" + ch
+        else:
+            set out = out + ch
+        set at = at + 1
+    return out
+
+# `text`, already escaped for the output, with the web addresses in it made links. An address in HTML text holds `&amp;`
+# where it had `&`, which is what an attribute wants, so it is written as it stands; in LaTeX text it holds `\&` and the
+# like, which the link text keeps and the `\href` address loses.
 fn linked(text: Text, how: Text) -> Text:
-    match regex_find_all(link_pattern(), text):
+    var pattern = link_pattern()
+    if how == "latex":
+        set pattern = latex_link_pattern()
+    match regex_find_all(pattern, text):
         Ok(found):
             if len(found) == 0:
                 return text
@@ -621,9 +695,9 @@ fn linked(text: Text, how: Text) -> Text:
                     continue
                 set out = out + text_slice(rest, 0, at)
                 if how == "latex":
-                    set out = out + "\\href{" + one + "}{" + one + "}"
+                    set out = out + "\\href{" + latex_href(one) + "}{" + one + "}"
                 else:
-                    set out = out + "<a href=\"" + html_escape_attribute(one) + "\" target=\"_blank\">" + one + "</a>"
+                    set out = out + "<a href=\"" + one + "\" target=\"_blank\">" + one + "</a>"
                 set rest = text_slice(rest, at + len(one), len(rest))
             return out + rest
         Err(problem):
@@ -673,13 +747,14 @@ fn plain_cell(column: Column, row: Int) -> Text:
 # The text of the cell at `row` of `column` under the format `f` (default format when its pattern is empty).
 fn formatted_cell(f: StyleFormat, column: Column, row: Int, precision: Int, target: Text) -> Result[Text, StdError]:
     let how = escape_for(f.escape, target)
+    # The text a function gave and `na_rep` come from outside the data: they are escaped like the cells.
     for one in f.texts:
         if one.row == row and one.column == column_name(column):
-            return Ok(one.text)
+            return Ok(escape_with(one.text, how))
     let value = cell_scalar(column, row)
     let kind = column_kind(column)
     if value.missing and f.has_na_rep:
-        return Ok(f.na_rep)
+        return Ok(escape_with(f.na_rep, how))
     var raw = ""
     if f.pattern != "":
         var source = value
@@ -715,7 +790,10 @@ fn formatted_cell(f: StyleFormat, column: Column, row: Int, precision: Int, targ
                 set raw = linked(raw, f.hyperlinks)
     if f.pattern != "" and f.hyperlinks != "":
         set raw = linked(raw, f.hyperlinks)
-    return Ok(decimal_thousands(raw, f.decimal, f.thousands))
+    # The decimal mark and the thousands separator are for numbers only: text and the links in it are left as they are.
+    if (kind == "i64" or kind == "f64") and not (value.missing and kind == "i64"):
+        return Ok(decimal_thousands(raw, f.decimal, f.thousands))
+    return Ok(raw)
 
 fn applies_to(f: StyleFormat, name: Text, row: Int) -> Bool:
     if len(f.columns) > 0 and not contains_name(f.columns, name):
@@ -819,8 +897,12 @@ pub fn style_format(style: Style, columns: List[Text], pattern: Text) -> Result[
     set f = StyleFormat(columns, f.rows, pattern, f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, f.escape, f.hyperlinks, f.texts)
     return style_format_with(style, f)
 
-# The cells of `columns` written as the text a function gives for each value.
+# The cells of `columns` written as the text a function gives for each value. The text is escaped as a cell's is (`html`);
+# `style_format_map_with` takes the escape (`html`, `latex`, `latex-math` or empty for none, which writes the text as it is).
 pub fn style_format_map(style: Style, columns: List[Text], func: fn(Scalar) -> Text) -> Result[Style, StdError]:
+    return style_format_map_with(style, columns, func, "html")
+
+pub fn style_format_map_with(style: Style, columns: List[Text], func: fn(Scalar) -> Text, escape: Text) -> Result[Style, StdError]:
     var texts: List[StyleText] = []
     var names = columns
     if len(names) == 0:
@@ -832,7 +914,7 @@ pub fn style_format_map(style: Style, columns: List[Text], func: fn(Scalar) -> T
             set texts = list_push(texts, StyleText(row, name, func(column_get(column, row))))
             set row = row + 1
     var f = style_format_options()
-    set f = StyleFormat(columns, f.rows, "", f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, f.escape, f.hyperlinks, texts)
+    set f = StyleFormat(columns, f.rows, "", f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, escape, f.hyperlinks, texts)
     return style_format_with(style, f)
 
 fn frame_values(frame: Frame) -> Frame:
@@ -1810,12 +1892,23 @@ fn rule_lines(properties: List[StyleProperty]) -> Text:
         set out = out + "  " + one.name + ": " + one.value + ";\n"
     return out
 
+# A selector part is written only if it cannot leave its rule: no `{`, `}`, `;` or comment, and balanced brackets. `<` in
+# it: `<` is written as a CSS escape, so that `</style>` is not in the text of the `<style>` element (`>` is a combinator
+# and stays).
+fn selector_safe(part: Text) -> Bool:
+    if text_find(part, "{", 0) >= 0 or text_find(part, "}", 0) >= 0 or text_find(part, "/*", 0) >= 0 or text_find(part, ";", 0) >= 0:
+        return false
+    return css_balanced(part)
+
+fn selector_escaped(part: Text) -> Text:
+    return text_replace_native(part, "<", "\\3c ")
+
 fn selector_text(id: Text, selector: Text) -> Text:
     var parts: List[Text] = []
     for part in text_split(selector, ","):
         let trimmed = trim_spaces(part)
-        if trimmed != "":
-            set parts = list_push(parts, "#" + id + " " + trimmed)
+        if trimmed != "" and selector_safe(trimmed):
+            set parts = list_push(parts, "#" + id + " " + selector_escaped(trimmed))
     return text_join_native(parts, ", ")
 
 # The CSS key of a cell for grouping: the declarations in order.
@@ -1875,8 +1968,9 @@ fn style_block(style: Style, o: StyleHtmlOptions) -> Text:
     if o.bold_headers:
         set rules = list_push(rules, StyleRule("th", [StyleProperty("font-weight", "bold")]))
     for rule in rules:
-        if len(rule.properties) > 0:
-            set out = out + selector_text(id, rule.selector) + " {\n" + rule_lines(rule.properties) + "}\n"
+        let selector = selector_text(id, rule.selector)
+        if len(rule.properties) > 0 and selector != "":
+            set out = out + selector + " {\n" + rule_lines(rule.properties) + "}\n"
     var groups: List[CssGroup] = cell_groups(style, id + "_", [])
     var foot = 0
     for footer in style.footers:
@@ -2167,7 +2261,35 @@ fn latex_color(value: Text, command: Text, arg: Text) -> Text:
             set short = short + text_upper(text_slice(value, at, at + 1)) + text_upper(text_slice(value, at, at + 1))
             set at = at + 1
         return "\\" + command + "[HTML]{" + short + "}" + arg
-    return "\\" + command + "{" + value + "}" + arg
+    if text_starts_with(text_lower(value), "rgb") and text_ends_with(value, ")"):
+        let open = text_find(value, "(", 0)
+        if open >= 0:
+            let parts = text_split(text_slice(value, open + 1, len(value) - 1), ",")
+            if len(parts) >= 3:
+                var channels: List[Text] = []
+                var at = 0
+                while at < 3:
+                    var part = trim_spaces(parts[at])
+                    var scale = 255.0
+                    if text_ends_with(part, "%"):
+                        set part = text_slice(part, 0, len(part) - 1)
+                        set scale = 100.0
+                    match text_parse_float(part):
+                        Ok(number):
+                            set channels = list_push(channels, fixed_text(number / scale, 3))
+                        Err(problem):
+                            return ""
+                    set at = at + 1
+                return "\\" + command + "[rgb]{" + text_join_native(channels, ", ") + "}" + arg
+        return ""
+    # A colour name: letters only, so that no command can be written in its place.
+    var named = len(value) > 0
+    for ch in text_chars(value):
+        if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z")):
+            set named = false
+    if named:
+        return "\\" + command + "{" + value + "}" + arg
+    return ""
 
 # The LaTeX of a cell with its CSS converted: the most recent style is the innermost.
 fn converted(cell: Text, props: List[StyleProperty]) -> Text:
@@ -2181,9 +2303,9 @@ fn converted(cell: Text, props: List[StyleProperty]) -> Text:
             set out = "\\itshape " + out
         else if one.name == "font-style" and one.value == "oblique":
             set out = "\\slshape " + out
-        else if one.name == "color":
+        else if one.name == "color" and latex_color(one.value, "color", "") != "":
             set out = latex_color(one.value, "color", "") + " " + out
-        else if one.name == "background-color":
+        else if one.name == "background-color" and latex_color(one.value, "cellcolor", "") != "":
             set out = "{" + latex_color(one.value, "cellcolor", "") + "} " + out
         set at = at - 1
     return out

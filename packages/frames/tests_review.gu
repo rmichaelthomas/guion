@@ -139,3 +139,110 @@ fn test_review_mutated_nested_json_never_faults() -> Unit:
             for swap in swaps:
                 assert(nested_reads(text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size), false))
             set cut = cut + 1
+
+# ---- Styler: what is written is escaped by one rule (review H7, M1, M2, M3) -----------------------------------------------
+
+fn untrusted_text(value: Scalar) -> Text:
+    return "<img src=x onerror=alert(1)>"
+
+fn special_text(value: Scalar) -> Text:
+    return "50% & a_b"
+
+fn css_for(value: Scalar) -> Text:
+    if value.int == 1:
+        return "color: red /*"
+    return "color: rgb(0, 128, 0)"
+
+fn small_frame() -> Frame:
+    return unwrap(frame_new([column_text("t", ["a<b", "http://a.b/c.d?x=1&y=2 end"]), column_i64("n", [1, 2])]))
+
+fn test_review_style_selector_cannot_close_the_style_element() -> Unit:
+    let style = style_set_table_styles(style_with_uuid(frame_style(small_frame()), "u"), [style_rule("td</style><script>window.zz=1</script>", "color: red"), style_rule("td", "color: blue"), style_rule("a { } body", "color: red"), style_rule("b /* x", "color: red")], false)
+    let html = unwrap(style_to_html(style))
+    assert(not text_contains(html, "<script"))
+    assert(not text_contains(html, "</style><"))
+    assert(text_contains(html, "#T_u td {"))
+    assert(not text_contains(html, "a { }"))
+    assert(not text_contains(html, "/*"))
+
+fn test_review_style_na_rep_and_format_map_are_escaped() -> Unit:
+    let frame = unwrap(frame_new([column_f64_opt("x", [Some(1.5), None])]))
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "<script>alert(1)</script>", true, -1, ".", "", "html", "", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(frame), "u"), f))))
+    assert(not text_contains(html, "<script"))
+    assert(text_contains(html, "&lt;script&gt;"))
+    let mapped = unwrap(style_to_html(unwrap(style_format_map(style_with_uuid(frame_style(small_frame()), "u"), ["t"], untrusted_text))))
+    assert(not text_contains(mapped, "<img"))
+    assert(text_contains(mapped, "&lt;img"))
+    let raw = unwrap(style_to_html(unwrap(style_format_map_with(style_with_uuid(frame_style(small_frame()), "u"), ["t"], untrusted_text, ""))))
+    assert(text_contains(raw, "<img src=x"))
+    let latex = unwrap(style_to_latex(unwrap(style_format_map(style_with_uuid(frame_style(frame_new_text_for_latex()), "u"), ["t"], special_text))))
+    assert(text_contains(latex, "50\\% \\& a\\_b"))
+
+fn frame_new_text_for_latex() -> Frame:
+    return unwrap(frame_new([column_text("t", ["a&b", "c_d"])]))
+
+fn test_review_style_css_values_cannot_swallow_other_cells() -> Unit:
+    let style = unwrap(style_map(style_with_uuid(frame_style(small_frame()), "u"), ["n"], css_for))
+    let html = unwrap(style_to_html(style))
+    assert(not text_contains(html, "/*"))
+    assert(text_contains(html, "rgb(0, 128, 0)"))
+    assert(len(style_properties("color: red /*")) == 0)
+    assert(len(style_properties("background: url(")) == 0)
+    assert(len(style_properties("color: (")) == 0)
+    assert(len(style_properties("color: [")) == 0)
+    assert(len(style_properties("color: )")) == 0)
+    assert(len(style_properties("color: \"open")) == 0)
+    assert(len(style_properties("background: url(http://a.b/x.png)")) == 1)
+    assert(len(style_properties("font-family: \"a, (b\"")) == 1)
+
+fn test_review_style_latex_colours_cannot_hold_commands() -> Unit:
+    let frame = unwrap(frame_new([column_i64("n", [1, 2])]))
+    let evil = unwrap(style_set_properties(style_with_uuid(frame_style(frame), "u"), ["n"], "color: red \\input /etc/hosts"))
+    let latex = unwrap(style_to_latex_with(evil, style_latex_with_convert_css(style_latex_options(), true)))
+    assert(not text_contains(latex, "input"))
+    let green = unwrap(style_set_properties(style_with_uuid(frame_style(frame), "u"), ["n"], "color: rgb(0, 128, 0); background-color: #abc"))
+    let converted = unwrap(style_to_latex_with(green, style_latex_with_convert_css(style_latex_options(), true)))
+    assert(text_contains(converted, "\\color[rgb]{0.000, 0.502, 0.000}"))
+    assert(text_contains(converted, "\\cellcolor[HTML]{AABBCC}"))
+
+fn test_review_style_links_keep_their_address() -> Unit:
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "", false, -1, ".", "", "html", "html", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(html, "<a href=\"http://a.b/c.d?x=1&amp;y=2\" target=\"_blank\">http://a.b/c.d?x=1&amp;y=2</a> end"))
+    assert(not text_contains(html, "&amp;amp;"))
+    set f = StyleFormat([], [], "", "", false, -1, ",", "", "html", "html", [])
+    let decimal = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(decimal, "http://a.b/c.d?x=1&amp;y=2"))
+    assert(not text_contains(decimal, "a.b/c,d"))
+    set f = StyleFormat([], [], "", "", false, -1, ".", "", "html", "latex", [])
+    let latex = unwrap(style_to_latex(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(latex, "\\href{http://a.b/c.d?x=1&y=2}{http://a.b/c.d?x=1\\&y=2}"))
+
+fn test_review_style_decimal_marks_are_for_numbers_only() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["1.5, 2.5"]), column_f64("x", [1234.5])]))
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "", false, 1, ",", ".", "html", "", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(frame), "u"), f))))
+    assert(text_contains(html, ">1.5, 2.5<"))
+    assert(text_contains(html, "1.234,5"))
+
+# ---- Markdown: a cell with line ends takes a line of the table for each, as tabulate writes it (review Low 12) ------------
+
+fn multiline_frame() -> Frame:
+    return unwrap(frame_new([column_text("a", ["x|y", "l1\nl2\nl3", "ok"]), column_i64("b", [1, 2, 3]), column_f64("c", [1.5, 2.25, 3.0])]))
+
+fn test_review_markdown_multiline_pipe() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "pipe")) == "|    | a   |   b |    c |\n|---:|:----|----:|-----:|\n|  0 | x|y |   1 | 1.5  |\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n|  2 | ok  |   3 | 3    |")
+
+fn test_review_markdown_multiline_github() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "github")) == "|    | a   |   b |    c |\n|----|-----|-----|------|\n|  0 | x|y |   1 | 1.5  |\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n|  2 | ok  |   3 | 3    |")
+
+fn test_review_markdown_multiline_grid() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "grid")) == "+----+-----+-----+------+\n|    | a   |   b |    c |\n+====+=====+=====+======+\n|  0 | x|y |   1 | 1.5  |\n+----+-----+-----+------+\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n+----+-----+-----+------+\n|  2 | ok  |   3 | 3    |\n+----+-----+-----+------+")
+
+fn test_review_markdown_multiline_simple() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "simple")) == "    a      b     c\n--  ---  ---  ----\n 0  x|y    1  1.5\n 1  l1     2  2.25\n    l2\n    l3\n 2  ok     3  3")
+
