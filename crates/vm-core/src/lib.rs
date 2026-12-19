@@ -58,6 +58,7 @@ pub mod data;
 )]
 pub mod deflate;
 pub mod frames_host;
+mod frames_json;
 mod frames_text;
 mod html_tree;
 pub mod lz4;

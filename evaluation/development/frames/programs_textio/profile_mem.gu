@@ -1,0 +1,19 @@
+import "pkg:frames/src/lib.gu"
+
+fn main() -> Unit:
+    let rows = unwrap(frame_read_csv("data/rows.csv"))
+    let key = unwrap(frame_column(rows, "group"))
+    let order = array_i64_range(0, 500000, 2)
+    var t = unix_time_ms()
+    let a = column_take(key, order)
+    print("take 500k of 1M text " + int_to_text(unix_time_ms() - t) + " dict " + int_to_text(len(a.dictionary)))
+    set t = unix_time_ms()
+    let b = column_take(key, array_i64([1, 2, 3]))
+    print("take 3 " + int_to_text(unix_time_ms() - t) + " dict " + int_to_text(len(b.dictionary)))
+    set t = unix_time_ms()
+    let mask = array_lt_scalar(array_i64_range(0, 1000000, 1), 50)
+    let c = column_filter(key, mask)
+    print("filter 50 " + int_to_text(unix_time_ms() - t) + " dict " + int_to_text(len(c.dictionary)))
+    set t = unix_time_ms()
+    let d = column_compact(a)
+    print("compact " + int_to_text(unix_time_ms() - t) + " dict " + int_to_text(len(d.dictionary)))

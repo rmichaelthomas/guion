@@ -5800,6 +5800,27 @@
       "operation": "FormatInstants"
     },
     {
+      "name": "native_json_read_columns",
+      "parameters": [
+        "Bytes",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "JsonReadColumns"
+    },
+    {
+      "name": "native_render_rows",
+      "parameters": [
+        "List[Array[i64]]",
+        "List[Array[f64]]",
+        "List[Array[bool]]",
+        "List[List[Text]]",
+        "List[Text]"
+      ],
+      "result": "Text",
+      "operation": "RenderRows"
+    },
+    {
       "name": "native_lz4_frame_compress",
       "parameters": [
         "Bytes"

@@ -49,7 +49,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let all = text(&tested);
     let first = all.find("1466 tests passed").expect("tests.gu ran");
     let second = all.find("1084 tests passed").expect("tests_frame.gu ran");
-    let third = all.find("12 tests passed").expect("tests_kernels.gu ran");
+    let third = all.find("15 tests passed").expect("tests_kernels.gu ran");
     assert!(first < second && second < third, "{all}");
     let mut named = guion(&package(), &["test", "."]);
     assert!(named.status.success(), "{}", text(&named));
@@ -60,7 +60,24 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         text(&named)
     );
     named = guion(&package(), &["test", "tests_kernels.gu"]);
-    assert!(text(&named).contains("12 tests passed"), "{}", text(&named));
+    assert!(text(&named).contains("15 tests passed"), "{}", text(&named));
+    // The other tests files, each by its own count (a whole line, so "73 tests passed" is not
+    // found inside a larger count).
+    for (file, count) in [
+        ("tests_textio.gu", 162),
+        ("tests_display.gu", 73),
+        ("tests_style.gu", 149),
+    ] {
+        named = guion(&package(), &["test", file]);
+        assert!(named.status.success(), "{file}: {}", text(&named));
+        let line = format!("{count} tests passed");
+        assert!(
+            text(&named).lines().any(|found| found.trim() == line),
+            "{file}: expected `{line}`\n{}",
+            text(&named)
+        );
+        assert!(all.lines().any(|found| found.trim() == line), "{all}");
+    }
 }
 
 #[test]

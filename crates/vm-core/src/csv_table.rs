@@ -1230,6 +1230,15 @@ fn piece_cuts(data: &[u8], options: &Options, threads: usize, balanced: bool) ->
 }
 
 /// The rows of one piece of the input, read from a record boundary, and each column of them.
+/// What a chunk read in pieces must come to: its rows, the records (of every kind) and the
+/// physical lines it spans.
+#[derive(Clone, Copy)]
+struct ChunkSpan {
+    rows: usize,
+    records: usize,
+    lines: usize,
+}
+
 struct Piece<'i> {
     store: Store<'i>,
     /// The tokenizer's line counter when the piece ended.
@@ -2077,7 +2086,7 @@ impl<R: BufRead> ColumnsReader<R> {
             if cuts.len() < 3 {
                 return Ok(None);
             }
-            if let Some(columns) = self.read_pieces(&cuts, threads, meter)? {
+            if let Some(columns) = self.read_pieces(&cuts, threads, None, meter)? {
                 self.ahead = Vec::new();
                 return Ok(Some(columns));
             }
@@ -2165,10 +2174,15 @@ impl<R: BufRead> ColumnsReader<R> {
 
     /// Reads the pieces between `cuts` (see [`Self::read_all_parallel`]); `None` when a cut fell
     /// inside a record.
+    ///
+    /// With `chunk` the pieces are the rows of one chunk of a read that goes on afterwards: the
+    /// read is `None` unless they hold exactly that many rows, and it ends where the pieces end
+    /// (not at the end of the data).
     fn read_pieces(
         &mut self,
         cuts: &[usize],
         threads: usize,
+        chunk: Option<ChunkSpan>,
         meter: &mut Meter<'_>,
     ) -> Result<Option<Vec<ColumnData>>, CsvError> {
         let count = cuts.len() - 1;
@@ -2265,7 +2279,7 @@ impl<R: BufRead> ColumnsReader<R> {
                 drop(pieces);
                 return Err(shift_line(error, delta));
             }
-            if index < count && !pieces[index].clean_end {
+            if (index < count || chunk.is_some()) && !pieces[index].clean_end {
                 drop(pieces);
                 return Ok(None);
             }
@@ -2273,6 +2287,10 @@ impl<R: BufRead> ColumnsReader<R> {
             delta += pieces[index].end_line as i64 - 1;
         }
         let rows: usize = pieces.iter().map(|piece| piece.store.rows).sum();
+        if chunk.is_some_and(|span| span.rows != rows) {
+            drop(pieces);
+            return Ok(None);
+        }
         let arena_bytes: usize = pieces.iter().map(|piece| piece.store.arena.len()).sum();
         if rows == 0 || arena_bytes >= (QUOTED - 1) as usize {
             drop(pieces);
@@ -2326,8 +2344,14 @@ impl<R: BufRead> ColumnsReader<R> {
         }
         drop(pieces);
         self.data_rows += rows;
-        self.tokenizer.eof = true;
-        self.exhausted = true;
+        if let Some(span) = chunk {
+            // The next chunk begins on the line after the chunk's last, with the next record.
+            self.raw_index += span.records;
+            self.tokenizer.line += span.lines;
+        } else {
+            self.tokenizer.eof = true;
+            self.exhausted = true;
+        }
         self.store = Store::default();
         for column in &columns {
             let size = column_bytes(column);
@@ -2342,6 +2366,150 @@ impl<R: BufRead> ColumnsReader<R> {
         #[cfg(test)]
         PARALLEL_READS.with(|reads| reads.set(reads.get() + 1));
         Ok(Some(columns))
+    }
+
+    /// The next `rows` rows, read like [`Self::read_all_parallel`] reads the whole input: the
+    /// bytes of the chunk are found by a scan that follows the quotes (a line end inside a quoted
+    /// field does not end a row; a blank line, and a line that begins with the comment character,
+    /// are not rows), cut at line ends and read on several threads. The scan does not make the
+    /// columns: where it is wrong (a quote in the middle of an unquoted field, say) the pieces do
+    /// not come to exactly `rows` rows ending between records, and the answer is `None`, as it is
+    /// when an escape character, a custom terminator or a bare `\r` is in play, when fewer than
+    /// `rows` rows are left, or when the chunk is small. Nothing has changed then, and the
+    /// single-threaded read reads the chunk and gives the same columns. Cells and missing values
+    /// are read by the pieces' own readers, as for the whole input.
+    fn next_chunk_parallel(
+        &mut self,
+        rows: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Vec<ColumnData>>, CsvError> {
+        let threads = parallel_read_threads();
+        if threads < 2
+            || rows == 0
+            || self.options.terminator.is_some()
+            || self.options.quoting == Quoting::NonNumeric
+            || self.options.escape.is_some()
+            || !matches!(self.options.sep, Separator::Byte(_))
+            || self.options.skipfooter != 0
+            || self.exhausted
+            || self.tokenizer.eof
+            || self.tokenizer.state != State::Start
+            || self.tokenizer.skip_lf
+            || !self.tokenizer.spans.is_empty()
+            || self.store.rows != 0
+            || self.names.is_empty()
+            || self.raw_index < self.options.skiprows
+            || self.options.skip_lines.iter().any(|&i| i >= self.raw_index)
+        {
+            return Ok(None);
+        }
+        let (minimum, _) = parallel_sizes();
+        let minimum = minimum / 4;
+        if self.ahead_at > 0 {
+            self.ahead.drain(..self.ahead_at);
+            self.ahead_at = 0;
+        }
+        let quote = match (self.options.quoting, self.options.quote) {
+            (Quoting::None, _) | (_, None) => None,
+            (_, Some(quote)) => Some(quote),
+        };
+        let comment = self.options.comment;
+        let skip_blank = self.options.skip_blank_lines;
+        // The scan reads whole lines, from `at`, and goes on where it stopped when more is read.
+        let mut at = 0usize;
+        let mut in_quote = false;
+        let (mut content, mut records, mut lines) = (0usize, 0usize, 0usize);
+        let end = loop {
+            let mut done = None;
+            while done.is_none() {
+                let Some(found) = self.ahead[at..].iter().position(|&byte| byte == b'\n') else {
+                    break;
+                };
+                let line = &self.ahead[at..at + found + 1];
+                at += found + 1;
+                lines += 1;
+                let quotes = quote.map_or(0, |q| line.iter().filter(|&&b| b == q).count());
+                if in_quote {
+                    if quotes % 2 == 1 {
+                        in_quote = false;
+                        records += 1;
+                        content += 1;
+                    }
+                } else if line == b"\n" || line == b"\r\n" {
+                    records += 1;
+                    if !skip_blank {
+                        content += 1;
+                    }
+                } else if comment.is_some_and(|c| line[0] == c) {
+                    records += 1;
+                } else if comment.is_some_and(|c| line.contains(&c)) {
+                    // A comment may end the line early: leave it to the single-threaded read.
+                    return Ok(None);
+                } else if quotes % 2 == 1 {
+                    in_quote = true;
+                } else {
+                    records += 1;
+                    content += 1;
+                }
+                if content == rows && !in_quote {
+                    done = Some(at);
+                }
+            }
+            if let Some(end) = done {
+                break end;
+            }
+            if self.ended || self.ahead.len() > PARALLEL_READ_MAX {
+                return Ok(None);
+            }
+            use std::io::Read;
+            let before = self.ahead.len();
+            (&mut self.source)
+                .take(1 << 20)
+                .read_to_end(&mut self.ahead)
+                .map_err(|e| CsvError::Io(e.to_string()))?;
+            if self.ahead.len() == before {
+                self.ended = true;
+                return Ok(None);
+            }
+        };
+        if end < minimum {
+            return Ok(None);
+        }
+        // A `\r` that does not end a line ends a record on its own.
+        let span = &self.ahead[..end];
+        if span.contains(&b'\r')
+            && span
+                .iter()
+                .enumerate()
+                .any(|(index, &byte)| byte == b'\r' && span.get(index + 1) != Some(&b'\n'))
+        {
+            return Ok(None);
+        }
+        let chunk = ChunkSpan {
+            rows,
+            records,
+            lines,
+        };
+        let rest = self.ahead.split_off(end);
+        for balanced in [false, true] {
+            let cuts = piece_cuts(&self.ahead, &self.options, threads, balanced);
+            if cuts.len() < 3 {
+                break;
+            }
+            match self.read_pieces(&cuts, threads, Some(chunk), meter) {
+                Ok(Some(columns)) => {
+                    self.ahead = rest;
+                    return Ok(Some(columns));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.ahead.extend_from_slice(&rest);
+                    return Err(error);
+                }
+            }
+        }
+        self.ahead.extend_from_slice(&rest);
+        Ok(None)
     }
 
     fn drop_rows_after(&mut self, keep: usize) {
@@ -2360,6 +2528,12 @@ impl<R: BufRead> ColumnsReader<R> {
         rows: usize,
         meter: &mut Meter<'_>,
     ) -> Result<Option<Vec<ColumnData>>, CsvError> {
+        if self.options.nrows.is_none() {
+            if let Some(columns) = self.next_chunk_parallel(rows, meter)? {
+                self.handed_out = true;
+                return Ok(Some(columns));
+            }
+        }
         let limit = match self.options.nrows {
             Some(total) => rows.min(total.saturating_sub(self.data_rows)),
             None => rows,
@@ -3010,6 +3184,218 @@ mod tests {
             most = most.max(reads);
         }
         most
+    }
+
+    /// Every chunk of `bytes` read `rows` at a time, and the number of chunks read in pieces.
+    fn chunks(
+        bytes: &[u8],
+        pairs: &[(&str, &str)],
+        rows: usize,
+        pieces: Option<usize>,
+    ) -> (Vec<Result<Vec<ColumnData>, CsvError>>, usize) {
+        FORCED_SIZES.with(|forced| forced.set(pieces.map(|size| (0, size))));
+        let before = PARALLEL_READS.with(|reads| reads.get());
+        let mut charge = |_: usize| true;
+        let mut release = |_: usize| {};
+        let cancelled = || false;
+        let mut meter = Meter {
+            charge: &mut charge,
+            release: &mut release,
+            cancelled: &cancelled,
+        };
+        let mut out = Vec::new();
+        let opened = Options::from_pairs(pairs.iter().copied()).and_then(|options| {
+            let decoded = decode(bytes, &options.encoding, options.encoding_errors)?;
+            let options = options.decoded();
+            ColumnsReader::open_after(
+                decoded,
+                std::io::Cursor::new(Vec::new()),
+                options,
+                &mut meter,
+            )
+        });
+        match opened {
+            Err(error) => out.push(Err(error)),
+            Ok(mut reader) => loop {
+                match reader.next_chunk(rows, &mut meter) {
+                    Ok(Some(columns)) => out.push(Ok(columns)),
+                    Ok(None) => break,
+                    Err(error) => {
+                        out.push(Err(error));
+                        break;
+                    }
+                }
+            },
+        }
+        FORCED_SIZES.with(|forced| forced.set(None));
+        let reads = PARALLEL_READS.with(|reads| reads.get()) - before;
+        (out, reads)
+    }
+
+    /// Lines with no quote, `\r` or blank line, whose columns change kind part way.
+    fn plain_table(rows: usize, seed: u64) -> Vec<u8> {
+        let mut random = Lcg(seed);
+        let mut out = String::from("id,price,name,flag,late\n");
+        for row in 0..rows {
+            let price = if row < rows / 3 {
+                format!("{}", random.next() % 1000)
+            } else {
+                format!("{}.{}", random.next() % 1000, random.next() % 100)
+            };
+            let name = match random.next() % 6 {
+                0 => String::new(),
+                _ => format!("n{}", random.next() % 50),
+            };
+            let late = if row < rows / 2 {
+                String::new()
+            } else if row % 9 == 0 {
+                "x".to_string()
+            } else {
+                format!("{row}")
+            };
+            out.push_str(&format!(
+                "{row},{price},{name},{},{late}\n",
+                if random.next().is_multiple_of(2) {
+                    "true"
+                } else {
+                    "false"
+                }
+            ));
+        }
+        out.into_bytes()
+    }
+
+    fn same_chunks(bytes: &[u8], pairs: &[(&str, &str)], rows: usize) -> usize {
+        let (single, none) = chunks(bytes, pairs, rows, None);
+        assert_eq!(none, 0);
+        let mut most = 0;
+        for piece in [64usize, 500] {
+            let (split, reads) = chunks(bytes, pairs, rows, Some(piece));
+            assert_eq!(
+                split.len(),
+                single.len(),
+                "chunk size {rows}, piece {piece}, options {pairs:?}"
+            );
+            if let [Ok(only)] = split.as_slice() {
+                // One chunk holds everything: it is what the one-shot read gives.
+                let (whole, _) = read(bytes, pairs, None);
+                assert!(
+                    whole.as_ref().is_ok_and(|whole| whole == only),
+                    "chunk size {rows}, options {pairs:?}: not the one-shot read"
+                );
+            }
+            for (at, (a, b)) in split.iter().zip(&single).enumerate() {
+                assert!(
+                    a == b,
+                    "chunk {at} of size {rows}, piece {piece}, options {pairs:?}: {}",
+                    describe_difference(a, b)
+                );
+            }
+            most = most.max(reads);
+        }
+        most
+    }
+
+    #[test]
+    fn chunks_read_in_pieces_are_the_chunks_a_single_thread_reads() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let plain = plain_table(5000, 11);
+        for rows in [
+            1usize, 7, 100, 999, 1000, 1001, 2500, 4999, 5000, 6000, 10000,
+        ] {
+            let pieces = same_chunks(&plain, &[], rows);
+            if (100..=2500).contains(&rows) {
+                assert!(pieces > 0, "chunks of {rows} rows were read in pieces");
+            }
+        }
+        for options in [
+            vec![("header", "none")],
+            vec![("skiprows", "3")],
+            vec![("usecols", "name\u{1f}id")],
+            vec![("kind.id", "text")],
+            vec![("na_values", "n1\u{1f}x")],
+            vec![("on_bad_lines", "skip")],
+        ] {
+            same_chunks(&plain, &options, 700);
+        }
+        // Quotes, quoted line ends (across chunk boundaries too), `\r\n` and blank lines: the chunks
+        // are the same, and they are read in pieces.
+        let awkward = table(3000, 12, true);
+        let quoted = table(3000, 13, false);
+        let mut blank = plain_table(3000, 14);
+        blank.extend_from_slice(b"\n\n7,1.5,x,true,3\n");
+        blank.extend_from_slice(&plain_table(1000, 15)[24..]);
+        let mut commented = String::new();
+        for (index, line) in String::from_utf8(plain_table(3000, 16))
+            .unwrap()
+            .lines()
+            .enumerate()
+        {
+            if index > 0 && index % 17 == 0 {
+                commented.push_str("# a comment, \"with a quote\n");
+            }
+            commented.push_str(line);
+            commented.push('\n');
+        }
+        for (name, data, options) in [
+            ("awkward", &awkward, vec![]),
+            ("quoted", &quoted, vec![]),
+            ("blank", &blank, vec![]),
+            (
+                "blank rows kept",
+                &blank,
+                vec![("skip_blank_lines", "false")],
+            ),
+            (
+                "comments",
+                &commented.clone().into_bytes(),
+                vec![("comment", "#")],
+            ),
+        ] {
+            for rows in [10usize, 333, 1000, 3000] {
+                let pieces = same_chunks(data, &options, rows);
+                if rows <= 1000 {
+                    assert!(
+                        pieces > 0,
+                        "{name}: chunks of {rows} rows were read in pieces"
+                    );
+                }
+            }
+        }
+        // A chunk boundary that falls inside a quoted field with line ends in it.
+        let mut multi = String::from("id,note\n");
+        for row in 0..2000 {
+            multi.push_str(&format!("{row},\"line one\nline two {row}\nline three\"\n"));
+        }
+        for rows in [1usize, 2, 3, 99, 100, 101, 500, 1999, 2000] {
+            same_chunks(multi.as_bytes(), &[], rows);
+        }
+        assert!(same_chunks(multi.as_bytes(), &[], 250) > 0);
+    }
+
+    #[test]
+    fn chunks_in_pieces_report_errors_where_a_single_thread_does() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        let mut ragged = plain_table(2000, 16);
+        ragged.extend_from_slice(b"1,2,3,4,5,6,7\n");
+        ragged.extend_from_slice(&plain_table(500, 17)[24..]);
+        for rows in [100usize, 700, 2500] {
+            same_chunks(&ragged, &[], rows);
+        }
+        let mut text_in_numbers = plain_table(2000, 18);
+        text_in_numbers.extend_from_slice(b"oops,1.5,x,true,\n");
+        for rows in [100usize, 700] {
+            same_chunks(&text_in_numbers, &[("kind.id", "i64")], rows);
+        }
+        let mut bad_utf8 = plain_table(1500, 19);
+        bad_utf8.extend_from_slice(b"1,2.0,\xff\xfe,true,\n");
+        for rows in [100usize, 700] {
+            same_chunks(&bad_utf8, &[], rows);
+        }
     }
 
     #[test]

@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 22);
+        assert_eq!(seen, 24);
     }
 
     #[test]
@@ -7062,6 +7062,14 @@ pub enum FramesFunction {
     /// instant written by a `strftime` format of the directives that need no zone; `None` when the
     /// format uses another directive or an instant lies outside the years 0 to 9999.
     FormatInstants,
+    /// `(data: Bytes, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`
+    /// (format 115): a JSON array of objects, or JSON lines (`lines` `true`), as columns; a column
+    /// of nested or mixed values is kind `json`, with the JSON text of each value in its dictionary.
+    JsonReadColumns,
+    /// `(ints: List[Array[i64]], floats: List[Array[f64]], flags: List[Array[bool]], entries:
+    /// List[List[Text]], texts: List[Text])` -> `Text` (format 115): rows of cells written as
+    /// text, for `to_json` and `to_csv`. `ints[0]` is a control array.
+    RenderRows,
     /// `(transaction: Transaction, sql: Text, values: List[Record[SqlValue]])` ->
     /// `Result[List[Record[SqlColumn]], Record[StdError]]` (format 115): runs a query and returns
     /// its columns as typed arrays (`i64`, `f64` or `text` with a dictionary and codes; NULL is
@@ -7091,8 +7099,9 @@ impl FramesFunction {
     pub const FIRST_FORMAT: u32 = 113;
     /// The first format of the text and `strftime` functions.
     pub const TEXT_FIRST_FORMAT: u32 = 114;
-    /// The first format of the SQLite column functions.
-    pub const SQL_FIRST_FORMAT: u32 = 115;
+    /// The first format of the JSON reader, the row writer, the SQLite column functions, the text
+    /// cell reader and the HTML reader.
+    pub const IO_FIRST_FORMAT: u32 = 115;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7102,18 +7111,17 @@ impl FramesFunction {
             | FramesFunction::TextEntryMask
             | FramesFunction::TextDictionary
             | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
-            FramesFunction::SqliteQueryColumns
+            FramesFunction::JsonReadColumns
+            | FramesFunction::RenderRows
+            | FramesFunction::SqliteQueryColumns
             | FramesFunction::SqliteInsertColumns
             | FramesFunction::TextParseColumn
-            | FramesFunction::HtmlParse => Self::SQL_FIRST_FORMAT,
+            | FramesFunction::HtmlParse => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    /// The functions in code order, from code 0. Codes 18 and 19 are not used here: the
-    /// `JsonReadColumns` and `RenderRows` functions of the same format have them, and `EXTRA`
-    /// carries this branch's functions at their own codes.
-    const ALL: [FramesFunction; 18] = [
+    const ALL: [FramesFunction; 24] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7132,20 +7140,15 @@ impl FramesFunction {
         FramesFunction::TextEntryMask,
         FramesFunction::TextDictionary,
         FramesFunction::FormatInstants,
-    ];
-
-    /// Functions whose codes are not their place in `ALL`.
-    const EXTRA: [(u8, FramesFunction); 4] = [
-        (20, FramesFunction::SqliteQueryColumns),
-        (21, FramesFunction::SqliteInsertColumns),
-        (22, FramesFunction::TextParseColumn),
-        (23, FramesFunction::HtmlParse),
+        FramesFunction::JsonReadColumns,
+        FramesFunction::RenderRows,
+        FramesFunction::SqliteQueryColumns,
+        FramesFunction::SqliteInsertColumns,
+        FramesFunction::TextParseColumn,
+        FramesFunction::HtmlParse,
     ];
 
     pub fn code(self) -> u8 {
-        if let Some((code, _)) = Self::EXTRA.iter().find(|(_, function)| *function == self) {
-            return *code;
-        }
         Self::ALL
             .iter()
             .position(|candidate| *candidate == self)
@@ -7153,9 +7156,6 @@ impl FramesFunction {
     }
 
     pub fn from_code(code: u8) -> Option<Self> {
-        if let Some((_, function)) = Self::EXTRA.iter().find(|(extra, _)| *extra == code) {
-            return Some(*function);
-        }
         Self::ALL.get(code as usize).copied()
     }
 
@@ -7179,6 +7179,8 @@ impl FramesFunction {
             FramesFunction::TextEntryMask => "TextEntryMask",
             FramesFunction::TextDictionary => "TextDictionary",
             FramesFunction::FormatInstants => "FormatInstants",
+            FramesFunction::JsonReadColumns => "JsonReadColumns",
+            FramesFunction::RenderRows => "RenderRows",
             FramesFunction::SqliteQueryColumns => "SqliteQueryColumns",
             FramesFunction::SqliteInsertColumns => "SqliteInsertColumns",
             FramesFunction::TextParseColumn => "TextParseColumn",
@@ -7190,7 +7192,6 @@ impl FramesFunction {
         Self::ALL
             .iter()
             .copied()
-            .chain(Self::EXTRA.iter().map(|(_, function)| *function))
             .find(|candidate| candidate.op_name() == name)
     }
 
@@ -7211,6 +7212,8 @@ impl FramesFunction {
                 | FramesFunction::TextEntryMask
                 | FramesFunction::TextDictionary
                 | FramesFunction::FormatInstants
+                | FramesFunction::JsonReadColumns
+                | FramesFunction::RenderRows
                 | FramesFunction::TextParseColumn
                 | FramesFunction::HtmlParse
         )
@@ -7249,7 +7252,19 @@ impl FramesFunction {
             FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
                 vec![Type::Text, options]
             }
-            FramesFunction::CsvReadColumnsBytes => vec![Type::Bytes, options],
+            FramesFunction::CsvReadColumnsBytes | FramesFunction::JsonReadColumns => {
+                vec![Type::Bytes, options]
+            }
+            FramesFunction::RenderRows => {
+                let list = |inner: Type| Type::List(Box::new(inner));
+                vec![
+                    list(Type::Array(ElementType::I64)),
+                    list(Type::Array(ElementType::F64)),
+                    list(Type::Array(ElementType::Bool)),
+                    list(list(Type::Text)),
+                    list(Type::Text),
+                ]
+            }
             FramesFunction::CsvNextColumns => vec![reader, Type::Int],
             FramesFunction::ParquetRowGroups => vec![Type::Text, keys],
             FramesFunction::ParquetReadColumnsGroups => vec![
@@ -7317,7 +7332,9 @@ impl FramesFunction {
             ),
             FramesFunction::CsvReadColumnsWith
             | FramesFunction::CsvReadColumnsBytes
-            | FramesFunction::TextParseColumn => file(columns()),
+            | FramesFunction::TextParseColumn
+            | FramesFunction::JsonReadColumns => file(columns()),
+            FramesFunction::RenderRows => Type::Text,
             FramesFunction::CsvOpenColumns => file(Type::NativeResource("FileReader".into())),
             FramesFunction::CsvNextColumns => file(Type::Option(Box::new(columns()))),
             FramesFunction::ParquetRowGroups => {
@@ -8449,11 +8466,10 @@ impl Artifact {
                 FRAMES_REQUIRES_113,
             ));
         }
-        if self.format_version < FramesFunction::SQL_FIRST_FORMAT && artifact_uses_frames_sql(self)
-        {
+        if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
-                "the frames package's SQLite column functions require artifact format 115",
+                "the frames package's JSON, row, SQLite column, text cell and HTML functions require artifact format 115",
             ));
         }
         if self.format_version < FramesFunction::TEXT_FIRST_FORMAT
@@ -10248,13 +10264,11 @@ impl Artifact {
                                     Some(function) if function.min_format() > format_version => {
                                         return Err(ArtifactError::new(
                                             "E_ARTIFACT_VERSION",
-                                            if function.min_format()
-                                                >= FramesFunction::SQL_FIRST_FORMAT
-                                            {
-                                                "the frames package's SQLite column functions require artifact format 115"
-                                            } else {
-                                                "the frames package's text and strftime kernels require artifact format 114"
-                                            },
+                                            format!(
+                                                "the frames package's kernel `{}` requires artifact format {}",
+                                                function.op_name(),
+                                                function.min_format()
+                                            ),
                                         ));
                                     }
                                     Some(function) => Op::Frames(function),
@@ -11418,10 +11432,10 @@ fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
     })
 }
 
-fn artifact_uses_frames_sql(artifact: &Artifact) -> bool {
+fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
-            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::SQL_FIRST_FORMAT)
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::IO_FIRST_FORMAT)
         })
     })
 }

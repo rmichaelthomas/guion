@@ -79,22 +79,20 @@ fn sorts_by_several_keys_stably_with_missing_last() {
     assert_eq!(
         out,
         concat!(
-            "k  g     x   n\n",
-            "5  a   3.0  50\n",
-            "2  a    NA  20\n",
-            "1  b   2.0  10\n",
-            "3  b   1.0  30\n",
-            "6  b   1.0  60\n",
-            "4  NA  5.0  40\n",
-            "[6 rows x 4 columns]\n",
-            "k  g     x   n\n",
-            "3  b   1.0  30\n",
-            "6  b   1.0  60\n",
-            "1  b   2.0  10\n",
-            "5  a   3.0  50\n",
-            "4  NA  5.0  40\n",
-            "2  a    NA  20\n",
-            "[6 rows x 4 columns]\n",
+            "   k    g    x   n\n",
+            "0  5    a  3.0  50\n",
+            "1  2    a  NaN  20\n",
+            "2  1    b  2.0  10\n",
+            "3  3    b  1.0  30\n",
+            "4  6    b  1.0  60\n",
+            "5  4  NaN  5.0  40\n",
+            "   k    g    x   n\n",
+            "0  3    b  1.0  30\n",
+            "1  6    b  1.0  60\n",
+            "2  1    b  2.0  10\n",
+            "3  5    a  3.0  50\n",
+            "4  4  NaN  5.0  40\n",
+            "5  2    a  NaN  20\n",
             "E_FRAME_COLUMN\n",
             "E_FRAME_SHAPE\n",
         )
@@ -111,11 +109,10 @@ fn groups_aggregate_present_values_in_first_seen_order() {
     assert_eq!(
         out,
         concat!(
-            "g               x_mean  x_count  n_sum  x_min  n_max\n",
-            "b   1.3333333333333333        3    100    1.0     60\n",
-            "a                  3.0        1     70    3.0     50\n",
-            "NA                 5.0        1     40    5.0     40\n",
-            "[3 rows x 6 columns]\n",
+            "     g    x_mean  x_count  n_sum  x_min  n_max\n",
+            "0    b  1.333333        3    100    1.0     60\n",
+            "1    a  3.000000        1     70    3.0     50\n",
+            "2  NaN  5.000000        1     40    5.0     40\n",
         )
     );
 }
@@ -131,11 +128,10 @@ fn group_by_two_keys_and_all_missing_groups() {
     assert_eq!(
         out,
         concat!(
-            "a  b  v_mean  v_min  v_sum  v_count\n",
-            "x  1      NA     NA      0        0\n",
-            "y  2     4.0      4      4        1\n",
-            "x  2     5.0      5      5        1\n",
-            "[3 rows x 6 columns]\n",
+            "   a  b  v_mean  v_min  v_sum  v_count\n",
+            "0  x  1     NaN   <NA>      0        0\n",
+            "1  y  2     4.0      4      4        1\n",
+            "2  x  2     5.0      5      5        1\n",
         )
     );
 }

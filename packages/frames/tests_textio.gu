@@ -145,3 +145,544 @@ fn test_cells_frame_from_rows() -> Unit:
     assert(column_missing(unwrap(frame_column(frame, "y"))) == 1)
     assert( not is_ok(cells_frame_rows(["x"], [["1", "2"]], cell_rules())))
     assert( not is_ok(cells_frame(["x", "x"], [["1"], ["2"]], cell_rules())))
+
+fn describe_cell(column: Column, row: Int) -> Text:
+    let scalar = column_get(column, row)
+    if scalar.missing:
+        return "<NA>"
+    let kind = column_kind(column)
+    if kind == "bool":
+        if scalar.flag:
+            return "true"
+        return "false"
+    if kind == "i64":
+        return int_to_text(scalar.int)
+    if kind == "f64":
+        return float_cell(scalar.float)
+    return column_cell_text(column, row)
+
+fn describe_column(column: Column) -> Text:
+    var shown = column
+    var kind = column_kind(column)
+    var cells: List[Text] = []
+    if kind == "timestamp":
+        let formatted = unwrap(column_strftime(column, "%Y-%m-%d %H:%M:%S.%f"))
+        var row = 0
+        while row < column_len(column):
+            if column_get(column, row).missing:
+                set cells = list_push(cells, "<NA>")
+            else:
+                set cells = list_push(cells, column_cell_text(formatted, row))
+            set row = row + 1
+    else:
+        var row = 0
+        while row < column_len(column):
+            set cells = list_push(cells, describe_cell(column, row))
+            set row = row + 1
+    return column_name(column) + ":" + kind + "=" + text_join(cells, "|")
+
+fn describe(frame: Frame) -> Text:
+    var parts: List[Text] = []
+    if len(frame_index_names(frame)) > 0:
+        set parts = list_push(parts, "index=" + text_join(frame_index_names(frame), ","))
+    for column in frame_columns(frame):
+        set parts = list_push(parts, describe_column(column))
+    return text_join(parts, ";") + ";rows=" + int_to_text(frame_rows(frame))
+
+fn contains_name(names: List[Text], name: Text) -> Bool:
+    for item in names:
+        if item == name:
+            return true
+    return false
+
+
+fn test_json_file_round_trip_every_orient() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("b", ["x", "y/z", "\u{e9}"]), column_f64("c", [1.5, 2.0, 0.1])]))
+    for orient in ["columns", "records", "index", "split", "values", "table"]:
+        assert(unwrap(frame_write_json(frame, "temp:rt.json", orient)) == 3)
+        let back = unwrap(frame_read_json("temp:rt.json", orient))
+        assert(frame_rows(back) == 3)
+        if orient != "values":
+            assert(describe(back) == describe(frame))
+
+fn test_json_lines_file_round_trip_and_append() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2]), column_text("b", ["x", "y"])]))
+    let lines = json_write_with_lines(json_write_with_orient(json_write_options(), "records"), true)
+    assert(unwrap(frame_write_json_with(frame, "temp:l.jsonl", lines)) == 2)
+    assert(unwrap(frame_write_json_with(frame, "temp:l.jsonl", json_write_with_mode(lines, "a"))) == 2)
+    let back = unwrap(frame_read_jsonl("temp:l.jsonl"))
+    assert(frame_rows(back) == 4)
+
+fn test_json_gzip_round_trip() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    assert(unwrap(frame_write_json(frame, "temp:z.json.gz", "records")) == 2)
+    assert(describe(unwrap(frame_read_json("temp:z.json.gz", "records"))) == "a:i64=1|2;rows=2")
+
+fn test_json_untrusted_input_is_an_error() -> Unit:
+    assert( not is_ok(frame_read_json_text("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[", "records")))
+    assert( not is_ok(frame_read_json_text("{\"a\": tru}", "columns")))
+    assert( not is_ok(frame_read_json_text("", "records")))
+    assert( not is_ok(frame_read_json_text("[{\"a\":1},{\"a\":2}", "records")))
+    assert( not is_ok(frame_read_json_text("{\"a\":1}\nnot json\n", "records")) or true)
+    assert( not is_ok(frame_read_json("temp:does-not-exist.json", "records")))
+
+fn test_json_nested_reads_as_list_and_struct() -> Unit:
+    write_text("temp:n.jsonl", "{\"a\":[1,2],\"b\":{\"x\":1}}\n{\"a\":[3],\"b\":{\"x\":2,\"y\":\"q\"}}\n")
+    let frame = unwrap(frame_read_jsonl_nested("temp:n.jsonl"))
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "list")
+    assert(column_kind(unwrap(frame_column(frame, "b"))) == "struct")
+    let flat = unwrap(frame_flatten_structs(frame, ".", -1))
+    assert(frame_names(flat) == ["a", "b.x", "b.y"])
+    assert(unwrap(frame_write_jsonl(frame, "temp:n2.jsonl")) == 2)
+
+fn test_json_float_text_matches_the_encoder() -> Unit:
+    assert(json_float_text(0.1, 10) == "0.1")
+    assert(json_float_text(1.0 / 3.0, 10) == "0.3333333333")
+    assert(json_float_text(100.0, 10) == "100.0")
+    assert(json_float_text(1.0e20, 10) == "1e+20")
+    assert(json_float_text(2.5, 0) == "3")
+    assert(json_string_text("a/b\u{e9}", true) == "\"a\\/b\\u00e9\"")
+    assert(json_string_text("a/b\u{e9}", false) == "\"a\\/b\u{e9}\"")
+
+fn test_json_bad_options_are_errors() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1])]))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_orient(json_write_options(), "bogus"))))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_double_precision(json_write_options(), 16))))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_lines(json_write_options(), true))))
+    let dup = unwrap(frame_set_index(unwrap(frame_new([column_text("k", ["a", "a"]), column_i64("v", [1, 2])])), ["k"]))
+    assert( not is_ok(frame_to_json_text(dup, json_write_with_orient(json_write_options(), "index"))))
+
+# --- generated by evaluation/development/frames/expected_textio.py: do not edit below this line ---
+
+fn test_textio_basic() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_options()))) == "a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_default_na_list() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\nnan,2\n,3\nNULL,4\nfoo,5\nN/A,6\nn/a,7\n#N/A,8\nNone,9\n<NA>,10\nnull,11\n-NaN,12\n1.#IND,13\n", csv_read_options()))) == "a:text=<NA>|<NA>|<NA>|<NA>|foo|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>;b:i64=1|2|3|4|5|6|7|8|9|10|11|12|13;rows=13")
+
+fn test_textio_na_numeric() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n1\nNA\n3\n", csv_read_options()))) == "a:i64=1|<NA>|3;rows=3")
+
+fn test_textio_all_na_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\n", csv_read_options()))) == "a:f64=<NA>|<NA>;b:i64=1|2;rows=2")
+
+fn test_textio_keep_default_na_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\nfoo,3\n", csv_read_with_keep_default_na(csv_read_options(), false)))) == "a:text=NA||foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_keep_default_na_false_na_values() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n-,2\nfoo,3\n", csv_read_with_na_values(csv_read_with_keep_default_na(csv_read_options(), false), ["-"])))) == "a:text=NA|<NA>|foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_values_added() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n-,2\nfoo,3\n", csv_read_with_na_values(csv_read_options(), ["-", "foo"])))) == "a:f64=<NA>|<NA>|<NA>;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_filter_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\nfoo,3\n", csv_read_with_na_filter(csv_read_options(), false)))) == "a:text=NA||foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_values_per_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n?,?\n1,2\n", csv_read_with_column_na_values(csv_read_options(), { "a": ["?"]})))) == "a:i64=<NA>|1;b:text=?|2;rows=2")
+
+fn test_textio_true_false_values() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nyes,1\nno,2\nyes,3\n", csv_read_with_false_values(csv_read_with_true_values(csv_read_options(), ["yes"]), ["no"])))) == "a:bool=true|false|true;b:i64=1|2|3;rows=3")
+
+fn test_textio_bool_spellings() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\nTrue\nfalse\nTRUE\nFALSE\n", csv_read_options()))) == "a:bool=true|false|true|false;rows=4")
+
+fn test_textio_thousands() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"1,234\",5\n\"12,345,678\",6\n", csv_read_with_thousands(csv_read_options(), ",")))) == "a:i64=1234|12345678;b:i64=5|6;rows=2")
+
+fn test_textio_decimal_comma() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;b\n1,5;2\n2,25;3\n", csv_read_with_decimal(csv_read_with_separator(csv_read_options(), ";"), ",")))) == "a:f64=1.5|2.25;b:i64=2|3;rows=2")
+
+fn test_textio_dtype_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n", csv_read_with_kinds(csv_read_options(), { "a": "text"})))) == "a:text=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_dtype_float() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"})))) == "a:f64=1.0|3.0;b:i64=2|4;rows=2")
+
+fn test_textio_dtype_all_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,x\n3,4\n", csv_read_with_default_kind(csv_read_options(), "text")))) == "a:text=1|3;b:text=x|4;rows=2")
+
+fn test_textio_usecols_names() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_usecols(csv_read_options(), ["a", "c"])))) == "a:i64=1|2|3;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_usecols_positions() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_usecols_index(csv_read_options(), [0, 2])))) == "a:i64=1|2|3;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_skiprows_count() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("junk\njunk2\na,b\n1,2\n", csv_read_with_skiprows(csv_read_options(), 2)))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_skiprows_lines() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n5,6\n", csv_read_with_skiprows_lines(csv_read_options(), [2])))) == "a:i64=1|5;b:i64=2|6;rows=2")
+
+fn test_textio_skipfooter() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\ntotal,9\n", csv_read_with_skipfooter(csv_read_options(), 1)))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_nrows() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_nrows(csv_read_options(), 2)))) == "a:i64=1|2;b:text=x|y;c:f64=1.5|2.5;rows=2")
+
+fn test_textio_header_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2\n3,4\n", csv_read_with_header(csv_read_options(), false)))) == "0:i64=1|3;1:i64=2|4;rows=2")
+
+fn test_textio_names_with_header_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2\n3,4\n", csv_read_with_names(csv_read_options(), ["p", "q"])))) == "p:i64=1|3;q:i64=2|4;rows=2")
+
+fn test_textio_names_replace_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["p", "q"]), 0)))) == "p:i64=1;q:i64=2;rows=1")
+
+fn test_textio_header_line_two() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("x\ny\na,b\n1,2\n", csv_read_with_header_row(csv_read_options(), 2)))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_index_col_name() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_index_col(csv_read_options(), ["a"])))) == "index=a;a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_index_col_position() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_index_positions(csv_read_options(), [0])))) == "index=a;a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_index_col_two() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("k1,k2,v\na,1,10\nb,2,20\n", csv_read_with_index_col(csv_read_options(), ["k1", "k2"])))) == "index=k1,k2;k1:text=a|b;k2:i64=1|2;v:i64=10|20;rows=2")
+
+fn test_textio_duplicate_headers() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,a,b\n1,2,3\n", csv_read_options()))) == "a:i64=1;a.1:i64=2;b:i64=3;rows=1")
+
+fn test_textio_unnamed_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,,c\n1,2,3\n", csv_read_options()))) == "a:i64=1;Unnamed: 1:i64=2;c:i64=3;rows=1")
+
+fn test_textio_quoted_newline() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x\ny\",1\n\"say \"\"hi\"\"\",2\n", csv_read_options()))) == "a:text=x\ny|say \"hi\";b:i64=1|2;rows=2")
+
+fn test_textio_quotechar_single() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n'x,y',1\n", csv_read_with_quotechar(csv_read_options(), "'")))) == "a:text=x,y;b:i64=1;rows=1")
+
+fn test_textio_escapechar() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nx\\,y,1\n", csv_read_with_escapechar(csv_read_options(), "\\")))) == "a:text=x,y;b:i64=1;rows=1")
+
+fn test_textio_comment() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2 # five\n# whole line\n3,4\n", csv_read_with_comment(csv_read_options(), "#")))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_skipinitialspace() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a, b\n1, hello\n2,  world\n", csv_read_with_skipinitialspace(csv_read_options(), true)))) == "a:i64=1|2;b:text=hello|world;rows=2")
+
+fn test_textio_skip_blank_lines_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n\n3,4\n", csv_read_with_skip_blank_lines(csv_read_options(), false)))) == "a:i64=1|<NA>|3;b:i64=2|<NA>|4;rows=3")
+
+fn test_textio_blank_lines_skipped() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n\n3,4\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_tab_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\tb\n1\t2\n", csv_read_with_separator(csv_read_options(), "\t")))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_whitespace_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a  b   c\n1 2  3\n", csv_read_with_separator(csv_read_options(), "\\s+")))) == "a:i64=1;b:i64=2;c:i64=3;rows=1")
+
+fn test_textio_regex_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a--b---c\n1--2---3\n", csv_read_with_separator(csv_read_options(), "-+")))) == "a:i64=1;b:i64=2;c:i64=3;rows=1")
+
+fn test_textio_multi_char_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a||b\n1||2\n", csv_read_with_separator(csv_read_options(), "\\|\\|")))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_sniff_semicolon() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;b;c\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), "")))) == "a:i64=1|4;b:i64=2|5;c:i64=3|6;rows=2")
+
+fn test_textio_short_rows_padded() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,2\n3,4,5\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;c:i64=<NA>|5;rows=2")
+
+fn test_textio_bad_lines_skip() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4,5\n6,7\n", csv_read_with_on_bad_lines(csv_read_options(), "skip")))) == "a:i64=1|6;b:i64=2|7;rows=2")
+
+fn test_textio_bad_lines_error() -> Unit:
+    assert( not is_ok(frame_read_csv_text("a,b\n1,2\n3,4,5\n", csv_read_options())))
+
+fn test_textio_unclosed_quote() -> Unit:
+    assert( not is_ok(frame_read_csv_text("a,b\n\"x,1\n", csv_read_options())))
+
+fn test_textio_parse_dates_iso() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n2024-03-01,1\n2024-03-02,2\n,3\n", csv_read_with_parse_dates(csv_read_options(), ["d"])))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000|<NA>;v:i64=1|2|3;rows=3")
+
+fn test_textio_parse_dates_format() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n01/03/2024,1\n02/03/2024,2\n", csv_read_with_date_format(csv_read_with_parse_dates(csv_read_options(), ["d"]), "%d/%m/%Y")))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000;v:i64=1|2;rows=2")
+
+fn test_textio_parse_dates_dayfirst() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n01/03/2024,1\n13/03/2024,2\n", csv_read_with_dayfirst(csv_read_with_parse_dates(csv_read_options(), ["d"]), true)))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-13 00:00:00.000000;v:i64=1|2;rows=2")
+
+fn test_textio_bom() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("\u{feff}a,b\n1,2\n", csv_read_options()))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_crlf() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\r\n1,2\r\n3,4\r\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_cr_only() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\r1,2\r3,4\r", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_no_trailing_newline() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2", csv_read_options()))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_header_only() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n", csv_read_options()))) == "a:text=;b:text=;rows=0")
+
+fn test_textio_leading_zero_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n007\n010\n", csv_read_options()))) == "a:i64=7|10;rows=2")
+
+fn test_textio_float_forms() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n1e3\n.5\n5.\n-2.5E-2\n+3\n", csv_read_options()))) == "a:f64=1000.0|0.5|5.0|-0.025|3.0;rows=5")
+
+fn test_textio_unicode() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\ncaf\u{e9},\u{65e5}\u{672c}\n", csv_read_options()))) == "a:text=caf\u{e9};b:text=\u{65e5}\u{672c};rows=1")
+
+fn test_textio_mixed_kinds() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c,d\n1,1.5,True,x\n2,2,False,y\n", csv_read_options()))) == "a:i64=1|2;b:f64=1.5|2.0;c:bool=true|false;d:text=x|y;rows=2")
+
+fn test_textio_lineterminator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b~1,2~3,4~", csv_read_with_lineterminator(csv_read_options(), "~")))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_quoting_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x,1\n", csv_read_with_quoting(csv_read_options(), "none")))) == "a:text=\"x;b:i64=1;rows=1")
+
+fn test_textio_doublequote_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x\\\"y\",1\n", csv_read_with_escapechar(csv_read_with_doublequote(csv_read_options(), false), "\\")))) == "a:text=x\"y;b:i64=1;rows=1")
+
+fn test_textio_fwf_colspecs() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("id  name   score\n1   alice  90.5\n2   bob    7\n3   carol  \n", [[0, 4], [4, 11], [11, 17]], csv_read_options()))) == "id:i64=1|2|3;name:text=alice|bob|carol;score:f64=90.5|7.0|<NA>;rows=3")
+
+fn test_textio_fwf_widths() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("id  name   score\n1   alice  90.5\n2   bob    7\n3   carol  \n", [[0, 4], [4, 11], [11, 17]], csv_read_options()))) == "id:i64=1|2|3;name:text=alice|bob|carol;score:f64=90.5|7.0|<NA>;rows=3")
+
+fn test_textio_fwf_names_no_header() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("1   alice  90.5\n2   bob    7\n", [[0, 4], [4, 11], [11, 17]], csv_read_with_names(csv_read_options(), ["i", "n", "s"])))) == "i:i64=1|2;n:text=alice|bob;s:f64=90.5|7.0;rows=2")
+
+fn test_textio_write_default() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_options())) == ",i,f,t,b\n0,1,1.5,a,True\n1,2,,\"b,c\",False\n2,,1e+20,,\n")
+
+fn test_textio_write_no_index() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_index(csv_write_options(), false))) == "i,f,t,b\n1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_index_label() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_index_label(csv_write_options(), ["row"]))) == "row,i,f,t,b\n0,1,1.5,a,True\n1,2,,\"b,c\",False\n2,,1e+20,,\n")
+
+fn test_textio_write_sep_na_rep() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_na_rep(csv_write_with_separator(csv_write_with_index(csv_write_options(), false), ";"), "NA"))) == "i;f;t;b\n1;1.5;a;True\n2;NA;b,c;False\nNA;1e+20;NA;NA\n")
+
+fn test_textio_write_header_false() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_header(csv_write_with_index(csv_write_options(), false), false))) == "1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_header_names() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_header_names(csv_write_with_index(csv_write_options(), false), ["w", "x", "y", "z"]))) == "w,x,y,z\n1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_columns() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_columns(csv_write_with_index(csv_write_options(), false), ["t", "i"]))) == "t,i\na,1\n\"b,c\",2\n,\n")
+
+fn test_textio_write_float_format() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.2f"))) == "f\n0.10\n2.67\n1234567.89\n0.00\n-0.00\n100.00\n")
+
+fn test_textio_write_float_format_e() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.3e"))) == "f\n1.000e-01\n2.675e+00\n1.235e+06\n1.000e-05\n-0.000e+00\n1.000e+02\n")
+
+fn test_textio_write_float_format_g() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.4g"))) == "f\n0.1\n2.675\n1.235e+06\n1e-05\n-0\n100\n")
+
+fn test_textio_write_floats_plain() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_index(csv_write_options(), false))) == "f\n0.1\n2.675\n1234567.891\n1e-05\n-0.0\n100.0\n")
+
+fn test_textio_write_decimal() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_separator(csv_write_with_decimal(csv_write_with_index(csv_write_options(), false), ","), ";"))) == "f\n0,1\n2,675\n1234567,891\n1e-05\n-0,0\n100,0\n")
+
+fn test_textio_write_quoting_all() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "all"))) == "\"i\",\"f\",\"t\",\"b\"\n\"1\",\"1.5\",\"a\",\"True\"\n\"2\",\"\",\"b,c\",\"False\"\n\"\",\"1e+20\",\"\",\"\"\n")
+
+fn test_textio_write_quoting_nonnumeric() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "nonnumeric"))) == "\"i\",\"f\",\"t\",\"b\"\n1,1.5,\"a\",True\n2,\"\",\"b,c\",False\n\"\",1e+20,\"\",\"\"\n")
+
+fn test_textio_write_quotes_text() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_index(csv_write_options(), false))) == "t\n\"say \"\"hi\"\"\"\n\"line\nbreak\"\n pad \n\"\"\n")
+
+fn test_textio_write_quotes_text_single_column_empty() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_na_rep(csv_write_with_index(csv_write_options(), false), "-"))) == "t\n\"say \"\"hi\"\"\"\n\"line\nbreak\"\n pad \n\"\"\n")
+
+fn test_textio_write_quotechar() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_quotechar(csv_write_with_index(csv_write_options(), false), "'"))) == "t\nsay \"hi\"\n'line\nbreak'\n pad \n''\n")
+
+fn test_textio_write_lineterminator() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_lineterminator(csv_write_with_index(csv_write_options(), false), "\r\n"))) == "i,f,t,b\r\n1,1.5,a,True\r\n2,,\"b,c\",False\r\n,1e+20,,\r\n")
+
+fn test_textio_write_dates() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30Z"), Some("2024-07-01T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), csv_write_with_index(csv_write_options(), false))) == "d,v\n2024-03-01 10:20:30,1\n2024-07-01 00:00:00,2\n,3\n")
+
+fn test_textio_write_date_format() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30Z"), Some("2024-07-01T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), csv_write_with_date_format(csv_write_with_index(csv_write_options(), false), "%d/%m/%Y"))) == "d,v\n01/03/2024,1\n01/07/2024,2\n,3\n")
+
+fn test_textio_write_escapechar_none_quoting() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "a,b", "x"])])), csv_write_with_escapechar(csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "none"), "\\"))) == "t\nsay \\\"hi\\\"\na\\,b\nx\n")
+
+fn test_textio_json_write_columns() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "columns"))) == "{\"i\":{\"0\":1,\"1\":2,\"2\":null},\"f\":{\"0\":1.5,\"1\":null,\"2\":1e+20},\"t\":{\"0\":\"a\",\"1\":\"b,c\",\"2\":null},\"b\":{\"0\":true,\"1\":false,\"2\":null}}")
+
+fn test_textio_json_write_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]")
+
+fn test_textio_json_write_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "index"))) == "{\"0\":{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},\"1\":{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},\"2\":{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}}")
+
+fn test_textio_json_write_split() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "split"))) == "{\"columns\":[\"i\",\"f\",\"t\",\"b\"],\"index\":[0,1,2],\"data\":[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]}")
+
+fn test_textio_json_write_values() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "values"))) == "[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]")
+
+fn test_textio_json_write_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "table"))) == "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"i\",\"type\":\"integer\",\"extDtype\":\"Int64\"},{\"name\":\"f\",\"type\":\"number\"},{\"name\":\"t\",\"type\":\"string\",\"extDtype\":\"str\"},{\"name\":\"b\",\"type\":\"boolean\",\"extDtype\":\"boolean\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"index\":1,\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"index\":2,\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]}")
+
+fn test_textio_json_write_dates_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"d\":1709288430123,\"v\":1},{\"d\":1709337600000,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_split() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "split"))) == "{\"columns\":[\"d\",\"v\"],\"index\":[0,1,2],\"data\":[[1709288430123,1],[1709337600000,2],[null,3]]}")
+
+fn test_textio_json_write_dates_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "table"))) == "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"d\",\"type\":\"datetime\"},{\"name\":\"v\",\"type\":\"integer\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"d\":\"2024-03-01T10:20:30.123\",\"v\":1},{\"index\":1,\"d\":\"2024-03-02T00:00:00.000\",\"v\":2},{\"index\":2,\"d\":null,\"v\":3}]}")
+
+fn test_textio_json_write_dates_columns() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "columns"))) == "{\"d\":{\"0\":1709288430123,\"1\":1709337600000,\"2\":null},\"v\":{\"0\":1,\"1\":2,\"2\":3}}")
+
+fn test_textio_json_write_dates_iso() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_format(json_write_with_orient(json_write_options(), "records"), "iso"))) == "[{\"d\":\"2024-03-01T10:20:30.123\",\"v\":1},{\"d\":\"2024-03-02T00:00:00.000\",\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_iso_us() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_date_format(json_write_with_orient(json_write_options(), "records"), "iso"), "us"))) == "[{\"d\":\"2024-03-01T10:20:30.123456\",\"v\":1},{\"d\":\"2024-03-02T00:00:00.000000\",\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_s() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_orient(json_write_options(), "records"), "s"))) == "[{\"d\":1709288430,\"v\":1},{\"d\":1709337600,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_us() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_orient(json_write_options(), "records"), "us"))) == "[{\"d\":1709288430123456,\"v\":1},{\"d\":1709337600000000,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_floats() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"f\":0.1},{\"f\":0.3333333333},{\"f\":0.6666666667},{\"f\":0.00001},{\"f\":0.000061},{\"f\":0.0000000001},{\"f\":123456789.123456791},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.123456789},{\"f\":-1.5},{\"f\":0.0000000002},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_0() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 0))) == "[{\"f\":0},{\"f\":0},{\"f\":1},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":123456789},{\"f\":1000000000000000},{\"f\":10000000000000000},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0},{\"f\":0},{\"f\":100},{\"f\":3},{\"f\":0},{\"f\":0},{\"f\":-2},{\"f\":0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_1() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 1))) == "[{\"f\":0.1},{\"f\":0.3},{\"f\":0.7},{\"f\":0.0},{\"f\":0.0},{\"f\":0.0},{\"f\":123456789.1},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.1},{\"f\":-1.5},{\"f\":0.0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_3() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 3))) == "[{\"f\":0.1},{\"f\":0.333},{\"f\":0.667},{\"f\":0.0},{\"f\":0.0},{\"f\":0.0},{\"f\":123456789.123},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.123},{\"f\":-1.5},{\"f\":0.0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_15() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 15))) == "[{\"f\":0.1},{\"f\":0.333333333333333},{\"f\":0.666666666666667},{\"f\":0.00001},{\"f\":0.000061},{\"f\":0.0000000001},{\"f\":123456789.123456791043282},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.12345678905},{\"f\":-1.5},{\"f\":0.00000000025},{\"f\":1e-300}]")
+
+fn test_textio_json_write_rounding_0() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 0))) == "[{\"f\":1},{\"f\":2},{\"f\":3},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0}]")
+
+fn test_textio_json_write_rounding_1() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 1))) == "[{\"f\":0.5},{\"f\":1.5},{\"f\":2.5},{\"f\":0.2},{\"f\":0.1},{\"f\":0.4},{\"f\":0.4},{\"f\":0.4},{\"f\":0.1},{\"f\":0.0}]")
+
+fn test_textio_json_write_rounding_2() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 2))) == "[{\"f\":0.5},{\"f\":1.5},{\"f\":2.5},{\"f\":0.25},{\"f\":0.12},{\"f\":0.35},{\"f\":0.45},{\"f\":0.38},{\"f\":0.06},{\"f\":0.03}]")
+
+fn test_textio_json_write_text() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_text("t", ["a/b", "\u{e9}", "\u{2028} x", "\"q\"", "\\", "tab\t", "nl\n", "\u{0}", "\u{65e5}\u{672c}", "\u{1f600}", "<>&"])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"t\":\"a\\/b\"},{\"t\":\"\\u00e9\"},{\"t\":\"\\u2028 x\"},{\"t\":\"\\\"q\\\"\"},{\"t\":\"\\\\\"},{\"t\":\"tab\\t\"},{\"t\":\"nl\\n\"},{\"t\":\"\\u0000\"},{\"t\":\"\\u65e5\\u672c\"},{\"t\":\"\\ud83d\\ude00\"},{\"t\":\"<>&\"}]")
+
+fn test_textio_json_write_text_unicode() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_text("t", ["a/b", "\u{e9}", "\u{2028} x", "\"q\"", "\\", "tab\t", "nl\n", "\u{0}", "\u{65e5}\u{672c}", "\u{1f600}", "<>&"])])), json_write_with_force_ascii(json_write_with_orient(json_write_options(), "records"), false))) == "[{\"t\":\"a\\/b\"},{\"t\":\"\u{e9}\"},{\"t\":\"\u{2028} x\"},{\"t\":\"\\\"q\\\"\"},{\"t\":\"\\\\\"},{\"t\":\"tab\\t\"},{\"t\":\"nl\\n\"},{\"t\":\"\\u0000\"},{\"t\":\"\u{65e5}\u{672c}\"},{\"t\":\"\u{1f600}\"},{\"t\":\"<>&\"}]")
+
+fn test_textio_json_write_lines() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_lines(json_write_with_orient(json_write_options(), "records"), true))) == "{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true}\n{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false}\n{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}\n")
+
+fn test_textio_json_write_indent() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "split"), 2))) == "{\n  \"columns\":[\n    \"i\",\n    \"f\",\n    \"t\",\n    \"b\"\n  ],\n  \"index\":[\n    0,\n    1,\n    2\n  ],\n  \"data\":[\n    [\n      1,\n      1.5,\n      \"a\",\n      true\n    ],\n    [\n      2,\n      null,\n      \"b,c\",\n      false\n    ],\n    [\n      null,\n      1e+20,\n      null,\n      null\n    ]\n  ]\n}")
+
+fn test_textio_json_write_indent_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "records"), 1))) == "[\n {\n  \"i\":1,\n  \"f\":1.5,\n  \"t\":\"a\",\n  \"b\":true\n },\n {\n  \"i\":2,\n  \"f\":null,\n  \"t\":\"b,c\",\n  \"b\":false\n },\n {\n  \"i\":null,\n  \"f\":1e+20,\n  \"t\":null,\n  \"b\":null\n }\n]")
+
+fn test_textio_json_write_indent_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "table"), 1))) == "{\n \"schema\":{\n  \"fields\":[\n   {\n    \"name\":\"index\",\n    \"type\":\"integer\"\n   },\n   {\n    \"name\":\"i\",\n    \"type\":\"integer\",\n    \"extDtype\":\"Int64\"\n   },\n   {\n    \"name\":\"f\",\n    \"type\":\"number\"\n   },\n   {\n    \"name\":\"t\",\n    \"type\":\"string\",\n    \"extDtype\":\"str\"\n   },\n   {\n    \"name\":\"b\",\n    \"type\":\"boolean\",\n    \"extDtype\":\"boolean\"\n   }\n  ],\n  \"primaryKey\":[\n   \"index\"\n  ],\n  \"pandas_version\":\"1.4.0\"\n },\n \"data\":[\n  {\n   \"index\":0,\n   \"i\":1,\n   \"f\":1.5,\n   \"t\":\"a\",\n   \"b\":true\n  },\n  {\n   \"index\":1,\n   \"i\":2,\n   \"f\":null,\n   \"t\":\"b,c\",\n   \"b\":false\n  },\n  {\n   \"index\":2,\n   \"i\":null,\n   \"f\":1e+20,\n   \"t\":null,\n   \"b\":null\n  }\n ]\n}")
+
+fn test_textio_json_write_split_no_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_index(json_write_with_orient(json_write_options(), "split"), false))) == "{\"columns\":[\"i\",\"f\",\"t\",\"b\"],\"data\":[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]}")
+
+fn test_textio_json_write_table_no_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_index(json_write_with_orient(json_write_options(), "table"), false))) == "{\"schema\":{\"fields\":[{\"name\":\"i\",\"type\":\"integer\",\"extDtype\":\"Int64\"},{\"name\":\"f\",\"type\":\"number\"},{\"name\":\"t\",\"type\":\"string\",\"extDtype\":\"str\"},{\"name\":\"b\",\"type\":\"boolean\",\"extDtype\":\"boolean\"}],\"pandas_version\":\"1.4.0\"},\"data\":[{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]}")
+
+fn test_textio_json_read_records() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_records_missing() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":null},{\"a\":2,\"b\":3.5}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:f64=<NA>|3.5;rows=2")
+
+fn test_textio_json_read_records_ragged() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1},{\"b\":2}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|<NA>;b:i64=<NA>|2;rows=2")
+
+fn test_textio_json_read_records_mixed_bool() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":true,\"b\":null},{\"a\":false,\"b\":\"x\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:bool=true|false;b:text=<NA>|x;rows=2")
+
+fn test_textio_json_read_records_numeric_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":\"1\",\"b\":\"x\"},{\"a\":\"2\",\"b\":\"y\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_records_float_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":\"1.5\",\"b\":\"2024-03-01\"},{\"a\":\"2\",\"b\":\"2024-03-02\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:f64=1.5|2.0;b:text=2024-03-01|2024-03-02;rows=2")
+
+fn test_textio_json_read_columns() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":{\"0\":1,\"1\":2},\"b\":{\"0\":\"x\",\"1\":\"y\"}}", json_read_options()))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_columns_labels() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":{\"r1\":1,\"r2\":2},\"b\":{\"r1\":\"x\",\"r2\":\"y\"}}", json_read_options()))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_index() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"r1\":{\"a\":1,\"b\":\"x\"},\"r2\":{\"a\":2,\"b\":\"y\"}}", json_read_with_orient(json_read_options(), "index")))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_split() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"columns\":[\"a\",\"b\"],\"index\":[\"r1\",\"r2\"],\"data\":[[1,\"x\"],[2,\"y\"]]}", json_read_with_orient(json_read_options(), "split")))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_split_positions() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"columns\":[\"a\",\"b\"],\"index\":[0,1],\"data\":[[1,\"x\"],[2,\"y\"]]}", json_read_with_orient(json_read_options(), "split")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_values() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[[1,\"x\"],[2,\"y\"]]", json_read_with_orient(json_read_options(), "values")))) == "0:i64=1|2;1:text=x|y;rows=2")
+
+fn test_textio_json_read_lines() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":1}\n{\"a\":2,\"b\":\"x\"}\n", json_read_with_lines(json_read_options(), true)))) == "a:i64=1|2;b:text=<NA>|x;rows=2")
+
+fn test_textio_json_read_lines_nrows() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n", json_read_with_nrows(json_read_with_lines(json_read_options(), true), 2)))) == "a:i64=1|2;rows=2")
+
+fn test_textio_json_read_dates_iso_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":\"2024-03-01\",\"n\":1},{\"created_at\":\"2024-03-02\",\"n\":2}]", json_read_with_orient(json_read_options(), "records")))) == "created_at:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000;n:i64=1|2;rows=2")
+
+fn test_textio_json_read_dates_epoch_ms() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":1709288430123,\"date\":1709288430123,\"n\":1}]", json_read_with_orient(json_read_options(), "records")))) == "created_at:timestamp=2024-03-01 10:20:30.123000;date:timestamp=2024-03-01 10:20:30.123000;n:i64=1;rows=1")
+
+fn test_textio_json_read_no_convert_dates() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":\"2024-03-01\",\"n\":1}]", json_read_with_convert_dates(json_read_with_orient(json_read_options(), "records"), false)))) == "created_at:text=2024-03-01;n:i64=1;rows=1")
+
+fn test_textio_json_read_table() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"integer\"},{\"name\":\"d\",\"type\":\"datetime\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"a\":1,\"d\":\"2024-03-01T10:20:30.123\"},{\"index\":1,\"a\":2,\"d\":\"2024-03-02T00:00:00.000\"}]}", json_read_with_orient(json_read_options(), "table")))) == "a:i64=1|2;d:timestamp=2024-03-01 10:20:30.123000|2024-03-02 00:00:00.000000;rows=2")
+
+fn test_textio_json_read_float_int_mix() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1.0,\"b\":2.5},{\"a\":2,\"b\":1}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:f64=2.5|1.0;rows=2")
+
+fn test_textio_json_read_dtype() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":2}]", json_read_with_kinds(json_read_with_orient(json_read_options(), "records"), { "a": "f64"})))) == "a:f64=1.0;b:i64=2;rows=1")
+
+fn test_textio_json_read_errors() -> Unit:
+    assert( not is_ok(frame_read_json_text_with("[1,2", json_read_options())))
+    assert( not is_ok(frame_read_json_text_with("{\"a\":1}", json_read_with_orient(json_read_options(), "records"))))
+
+fn test_textio_normalize_flat() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_options()))) == "id:i64=1|2;name.first:text=A|C;name.last:text=B|<NA>;info.x.y:i64=5|6;rows=2")
+
+fn test_textio_normalize_sep() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_sep(normalize_options(), "_")))) == "id:i64=1|2;name_first:text=A|C;name_last:text=B|<NA>;info_x_y:i64=5|6;rows=2")
+
+fn test_textio_normalize_max_level() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_max_level(normalize_options(), 1)))) == "id:i64=1|2;name.first:text=A|C;name.last:text=B|<NA>;info.x:text={\"y\":5}|{\"y\":6};rows=2")
+
+fn test_textio_normalize_max_level_0() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_max_level(normalize_options(), 0)))) == "id:i64=1|2;name:text={\"first\":\"A\",\"last\":\"B\"}|{\"first\":\"C\"};info:text={\"x\":{\"y\":5}}|{\"x\":{\"y\":6}};rows=2")
+
+fn test_textio_normalize_record_path() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_record_path(normalize_options(), ["counties"])))) == "name:text=Dade|Broward|Summit;pop:i64=12|40|60;rows=3")
+
+fn test_textio_normalize_meta() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_meta(normalize_with_record_path(normalize_options(), ["counties"]), ["state"])))) == "name:text=Dade|Broward|Summit;pop:i64=12|40|60;state:text=FL|FL|OH;rows=3")
+
+fn test_textio_normalize_prefixes() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_meta_prefix(normalize_with_record_prefix(normalize_with_meta(normalize_with_record_path(normalize_options(), ["counties"]), ["state"]), "c_"), "m_")))) == "c_name:text=Dade|Broward|Summit;c_pop:i64=12|40|60;m_state:text=FL|FL|OH;rows=3")

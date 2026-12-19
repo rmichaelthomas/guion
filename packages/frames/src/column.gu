@@ -1223,9 +1223,51 @@ fn restore(result: Column, source: Column) -> Column:
         set children = source.children
     return Column(result.name, source.kind, result.ints, result.floats, result.flags, result.codes, result.dictionary, result.valid, result.offsets, result.data, children, source.meta)
 
+# The entries of a `text` column's dictionary that no present row uses, dropped, and the codes renumbered in the dictionary's
+# order. Another kind (a `category` keeps all its categories on purpose), and a column that uses every entry, come back
+# unchanged. Filtering and taking rows do this themselves when the dictionary has more than twice the entries in use.
+pub fn column_compact(column: Column) -> Column:
+    if column.kind != "text":
+        return column
+    let size = len(column.dictionary)
+    if size == 0:
+        return column
+    var present = column.codes
+    if array_size(column.valid) > 0:
+        set present = array_filter(column.codes, column.valid)
+    let used = array_gt_scalar(array_count_by(present, size), 0)
+    if array_all(used):
+        return column
+    return compacted(column, used)
+
+fn compacted(column: Column, used: Array[bool]) -> Column:
+    var kept: List[Text] = []
+    var at = 0
+    while at < len(column.dictionary):
+        if array_get(used, at):
+            set kept = list_push(kept, column.dictionary[at])
+        set at = at + 1
+    if len(kept) == 0:
+        set kept = [""]
+    let renumber = array_clip(array_sub_scalar(array_cumsum(array_to_i64(used)), 1), 0, len(kept) - 1)
+    return Column(column.name, column.kind, column.ints, column.floats, column.flags, array_take(renumber, column.codes), kept, column.valid, column.offsets, column.data, column.children, column.meta)
+
+# A text column that a take or a filter left with a dictionary more than twice what its rows use gives the rest back.
+fn compact_after(column: Column) -> Column:
+    if column.kind != "text" or len(column.dictionary) <= 32:
+        return column
+    var present = column.codes
+    if array_size(column.valid) > 0:
+        set present = array_filter(column.codes, column.valid)
+    let size = len(column.dictionary)
+    let used = array_gt_scalar(array_count_by(present, size), 0)
+    if array_count(used) * 2 >= size:
+        return column
+    return compacted(column, used)
+
 # Rows by index; every index must be in range. The kind and the meta are kept.
 pub fn column_take(column: Column, rows: Array[i64]) -> Column:
-    return restore(take_rows(column, rows), column)
+    return compact_after(restore(take_rows(column, rows), column))
 
 fn take_rows(column: Column, rows: Array[i64]) -> Column:
     if nested_kind(column.kind):
@@ -1307,7 +1349,7 @@ fn filter_mask(valid: Array[bool], mask: Array[bool]) -> Array[bool]:
 
 # The rows where `mask` is true. The kind and the meta are kept.
 pub fn column_filter(column: Column, mask: Array[bool]) -> Column:
-    return restore(filter_rows(column, mask), column)
+    return compact_after(restore(filter_rows(column, mask), column))
 
 fn filter_rows(column: Column, mask: Array[bool]) -> Column:
     if nested_kind(column.kind) or column.kind == "sparse" or column.kind == "decimal" or kind_narrow_width(column.kind) > 0:

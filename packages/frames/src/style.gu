@@ -1,0 +1,2366 @@
+# Styler: a frame with formats and CSS styles on its cells, written as HTML, LaTeX or text (pandas `DataFrame.style`).
+#
+# A `Style` holds the frame and what to do to it: formats, cell styles, table styles, hidden rows and columns. Every
+# function returns a new `Style`; `style_to_html`, `style_to_latex` and `style_to_string` write it. The computed style of
+# each cell is public: `style_cells` lists them (`StyleCell`: row, column, CSS property, value).
+#
+# Everything written is escaped, as pandas does not by default: a cell, a label or a caption holding `<script>` is written
+# as `&lt;script&gt;`, a CSS value cannot close its rule or its `<style>` element, and an attribute value is quoted.
+
+import "std:regex"
+import "std:text"
+import "colormaps.gu"
+import "column.gu"
+import "frame.gu"
+import "numfmt.gu"
+import "options.gu"
+import "render.gu"
+import "scalar.gu"
+import "show.gu"
+import "stats.gu"
+import "timestamp.gu"
+
+# One CSS declaration, `name: value`.
+pub record StyleProperty:
+    name: Text
+    value: Text
+
+# The computed style of one cell: the `property` of the cell at `row` of `column` is `value`.
+pub record StyleCell:
+    row: Int
+    column: Text
+    property: Text
+    value: Text
+
+# A rule for the table: `selector` is added after the table's id (`th`, `td:hover`, `.col0`).
+pub record StyleRule:
+    selector: Text
+    properties: List[StyleProperty]
+
+# The text of one cell, written by a function or by hand: used by `style_format_texts`.
+pub record StyleText:
+    row: Int
+    column: Text
+    text: Text
+
+# A format: how the values of `columns` at `rows` (all when empty) are written. `pattern` is a Python format string such as
+# `{:.2f}`, `{:,}`, `{:.1%}` or `#{}` (empty for the default format at `precision`, -1 for the style's own). `na_rep` replaces
+# a missing value when `has_na_rep`. `escape` is `html`, `latex`, `latex-math` or empty (no escaping).
+pub record StyleFormat:
+    columns: List[Text]
+    rows: List[Int]
+    pattern: Text
+    na_rep: Text
+    has_na_rep: Bool
+    precision: Int
+    decimal: Text
+    thousands: Text
+    escape: Text
+    hyperlinks: Text
+    texts: List[StyleText]
+
+pub fn style_format_options() -> StyleFormat:
+    return StyleFormat([], [], "", "", false, -1, ".", "", "html", "", [])
+
+pub record Style:
+    frame: Frame
+    uuid: Text
+    caption: Text
+    short_caption: Text
+    precision: Int
+    cells: List[StyleCell]
+    rules: List[StyleRule]
+    formats: List[StyleFormat]
+    index_formats: List[StyleFormat]
+    header_formats: List[StyleFormat]
+    hidden_index: Bool
+    hidden_columns: List[Text]
+    hidden_rows: List[Int]
+    hidden_index_names: Bool
+    hidden_column_names: Bool
+    attributes: List[StyleProperty]
+    footers: List[Style]
+
+# The style of `frame`: pandas' defaults (floats to 6 digits, every cell and label shown).
+pub fn frame_style(frame: Frame) -> Style:
+    return Style(frame, "", "", "", 6, [], [], [], [], [], false, [], [], false, false, [], [])
+
+fn style_replace_frame(style: Style, frame: Frame) -> Style:
+    return Style(frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+# The `id` of the table is `T_` and this: pandas writes a random one by default, here an unset one comes from the data.
+pub fn style_with_uuid(style: Style, uuid: Text) -> Style:
+    return Style(style.frame, uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+# The caption of the table (written escaped), and the short caption `to_latex` writes in the list of tables.
+pub fn style_set_caption(style: Style, caption: Text) -> Style:
+    return Style(style.frame, style.uuid, caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+pub fn style_set_short_caption(style: Style, short_caption: Text) -> Style:
+    return Style(style.frame, style.uuid, style.caption, short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+# Digits after the point of floats the default format writes (pandas `styler.format.precision`, 6).
+pub fn style_set_precision(style: Style, precision: Int) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_cells(style: Style, cells: List[StyleCell]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_rules(style: Style, rules: List[StyleRule]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_formats(style: Style, formats: List[StyleFormat]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_index_formats(style: Style, formats: List[StyleFormat]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_header_formats(style: Style, formats: List[StyleFormat]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, style.footers)
+
+fn with_hidden(style: Style, index: Bool, columns: List[Text], rows: List[Int], index_names: Bool, column_names: Bool) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, index, columns, rows, index_names, column_names, style.attributes, style.footers)
+
+fn with_attributes(style: Style, attributes: List[StyleProperty]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, attributes, style.footers)
+
+fn with_footers(style: Style, footers: List[Style]) -> Style:
+    return Style(style.frame, style.uuid, style.caption, style.short_caption, style.precision, style.cells, style.rules, style.formats, style.index_formats, style.header_formats, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names, style.attributes, footers)
+
+# ---- text helpers ----------------------------------------------------------------------------------------------------
+
+fn trim_spaces(text: Text) -> Text:
+    var start = 0
+    var end = len(text)
+    while start < end and text_slice(text, start, start + 1) == " ":
+        set start = start + 1
+    while end > start and text_slice(text, end - 1, end) == " ":
+        set end = end - 1
+    return text_slice(text, start, end)
+
+fn repeated(text: Text, count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + text
+        set at = at + 1
+    return out
+
+fn contains_name(names: List[Text], name: Text) -> Bool:
+    for one in names:
+        if one == name:
+            return true
+    return false
+
+fn contains_row(rows: List[Int], row: Int) -> Bool:
+    for one in rows:
+        if one == row:
+            return true
+    return false
+
+fn is_name_char(ch: Text) -> Bool:
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "-" or ch == "_"
+
+fn is_name(text: Text) -> Bool:
+    if len(text) == 0:
+        return false
+    for ch in text_chars(text):
+        if not is_name_char(ch):
+            return false
+    return true
+
+# A CSS value that cannot leave its rule or its `<style>` element: `<`, `>`, `{` and `}` as CSS escapes.
+fn css_value(text: Text) -> Text:
+    var out = ""
+    for ch in text_chars(text):
+        if ch == "<":
+            set out = out + "\\3c "
+        else if ch == ">":
+            set out = out + "\\3e "
+        else if ch == "{":
+            set out = out + "\\7b "
+        else if ch == "}":
+            set out = out + "\\7d "
+        else:
+            set out = out + ch
+    return out
+
+# The declarations of `text` (`color: red; font-size: 12px`): a declaration with no name, or a name that is not one a CSS
+# property can have, is dropped.
+pub fn style_properties(text: Text) -> List[StyleProperty]:
+    var out: List[StyleProperty] = []
+    for part in text_split(text, ";"):
+        let at = text_find(part, ":", 0)
+        if at < 0:
+            continue
+        let name = trim_spaces(text_slice(part, 0, at))
+        let value = trim_spaces(text_slice(part, at + 1, len(part)))
+        if is_name(name) and value != "":
+            set out = list_push(out, StyleProperty(name, css_value(value)))
+    return out
+
+# ---- Python-style formatting -----------------------------------------------------------------------------------------
+
+record Spec:
+    fill: Text
+    align: Text
+    sign: Text
+    zero: Bool
+    width: Int
+    grouping: Text
+    precision: Int
+    kind: Text
+    alternate: Bool
+
+fn spec_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+fn is_digit(ch: Text) -> Bool:
+    return ch >= "0" and ch <= "9"
+
+# `[[fill]align][sign][0][width][grouping][.precision][type]`.
+fn parse_spec(text: Text) -> Result[Spec, StdError]:
+    let chars = text_chars(text)
+    var at = 0
+    var fill = " "
+    var align = ""
+    if len(chars) >= 2 and (chars[1] == "<" or chars[1] == ">" or chars[1] == "^" or chars[1] == "="):
+        set fill = chars[0]
+        set align = chars[1]
+        set at = 2
+    else if len(chars) >= 1 and (chars[0] == "<" or chars[0] == ">" or chars[0] == "^" or chars[0] == "="):
+        set align = chars[0]
+        set at = 1
+    var sign = "-"
+    if at < len(chars) and (chars[at] == "+" or chars[at] == "-" or chars[at] == " "):
+        set sign = chars[at]
+        set at = at + 1
+    var alternate = false
+    if at < len(chars) and chars[at] == "#":
+        set alternate = true
+        set at = at + 1
+    var zero = false
+    if at < len(chars) and chars[at] == "0":
+        set zero = true
+        set at = at + 1
+    var width = 0
+    while at < len(chars) and is_digit(chars[at]):
+        set width = width * 10 + unwrap(text_parse_int(chars[at]))
+        set at = at + 1
+    var grouping = ""
+    if at < len(chars) and (chars[at] == "," or chars[at] == "_"):
+        set grouping = chars[at]
+        set at = at + 1
+    var precision = -1
+    if at < len(chars) and chars[at] == ".":
+        set at = at + 1
+        set precision = 0
+        var seen = false
+        while at < len(chars) and is_digit(chars[at]):
+            set precision = precision * 10 + unwrap(text_parse_int(chars[at]))
+            set at = at + 1
+            set seen = true
+        if not seen:
+            return Err(spec_error("format specifier `" + text + "` has a point with no precision"))
+    var kind = ""
+    if at < len(chars):
+        set kind = chars[at]
+        set at = at + 1
+    if at < len(chars):
+        return Err(spec_error("invalid format specifier `" + text + "`"))
+    if kind != "" and kind != "f" and kind != "F" and kind != "e" and kind != "E" and kind != "g" and kind != "G" and kind != "%" and kind != "d" and kind != "s" and kind != "n" and kind != "x" and kind != "X" and kind != "o" and kind != "b" and kind != "c":
+        return Err(spec_error("unknown format code `" + kind + "`"))
+    return Ok(Spec(fill, align, sign, zero, width, grouping, precision, kind, alternate))
+
+fn padded_to(body: Text, spec: Spec, default_align: Text, sign_len: Int) -> Text:
+    var fill = spec.fill
+    var align = spec.align
+    if align == "":
+        set align = default_align
+    if spec.zero and spec.align == "":
+        set fill = "0"
+        set align = "="
+    let gap = spec.width - len(body)
+    if gap <= 0:
+        return body
+    if align == "<":
+        return body + repeated(fill, gap)
+    if align == "^":
+        let left = gap // 2
+        return repeated(fill, left) + body + repeated(fill, gap - left)
+    if align == "=":
+        return text_slice(body, 0, sign_len) + repeated(fill, gap) + text_slice(body, sign_len, len(body))
+    return repeated(fill, gap) + body
+
+fn signed_body(negative: Bool, digits: Text, sign: Text) -> Text:
+    if negative:
+        return "-" + digits
+    if sign == "+":
+        return "+" + digits
+    if sign == " ":
+        return " " + digits
+    return digits
+
+# A float that is not a number: floats cannot hold one, so a missing float formatted by a Python format is this marker.
+fn nan_marker() -> Scalar:
+    return Scalar("nan", 0, 0.0, false, "", bytes_from_text(""), json_null(), false)
+
+fn format_nan(spec: Spec) -> Result[Text, StdError]:
+    if spec.kind == "s":
+        return Err(spec_error("unknown format code `s` for a float"))
+    var shown = "nan"
+    if spec.kind == "F" or spec.kind == "E" or spec.kind == "G":
+        set shown = "NAN"
+    if spec.kind == "%":
+        set shown = "nan%"
+    var sign_len = 0
+    if spec.sign == "+" or spec.sign == " ":
+        set sign_len = 1
+    return Ok(padded_to(signed_body(false, shown, spec.sign), spec, ">", sign_len))
+
+fn base_digits(value: Int, base: Int, upper: Bool) -> Text:
+    if value == 0:
+        return "0"
+    var out = ""
+    var rest = value
+    let alphabet = "0123456789abcdef"
+    while rest > 0:
+        let digit = text_slice(alphabet, rest % base, rest % base + 1)
+        set out = digit + out
+        set rest = rest // base
+    if upper:
+        return text_upper(out)
+    return out
+
+fn group_by_four(digits: Text) -> Text:
+    var out = ""
+    var count = 0
+    var at = len(digits)
+    while at > 0:
+        if count == 4:
+            set out = "_" + out
+            set count = 0
+        set out = text_slice(digits, at - 1, at) + out
+        set count = count + 1
+        set at = at - 1
+    return out
+
+# `{:x}`, `{:X}`, `{:o}`, `{:b}` and `{:c}` of an integer.
+fn format_radix(spec: Spec, value: Int) -> Result[Text, StdError]:
+    if spec.kind == "c":
+        if value < 0 or value > 1114111 or (value >= 55296 and value <= 57343):
+            return Err(spec_error("`%c` arg not in range(0x110000)"))
+        return Ok(padded_to(codepoint_text(value), spec, "<", 0))
+    var base = 16
+    var prefix = "0x"
+    if spec.kind == "o":
+        set base = 8
+        set prefix = "0o"
+    if spec.kind == "b":
+        set base = 2
+        set prefix = "0b"
+    var absolute = value
+    if value < 0:
+        set absolute = -value
+    var digits = base_digits(absolute, base, spec.kind == "X")
+    if spec.grouping == "_":
+        set digits = group_by_four(digits)
+    else if spec.grouping == ",":
+        return Err(spec_error("Cannot specify ',' with '" + spec.kind + "'."))
+    if spec.alternate:
+        set prefix = prefix
+        if spec.kind == "X":
+            set prefix = "0X"
+    else:
+        set prefix = ""
+    let body = signed_body(value < 0, prefix + digits, spec.sign)
+    var sign_len = len(prefix)
+    if len(body) > len(prefix + digits):
+        set sign_len = sign_len + 1
+    return Ok(padded_to(body, spec, ">", sign_len))
+
+# The text of one code point, from its UTF-8 bytes.
+fn codepoint_text(value: Int) -> Text:
+    var bytes: List[Int] = []
+    if value < 128:
+        set bytes = [value]
+    else if value < 2048:
+        set bytes = [192 + value // 64, 128 + value % 64]
+    else if value < 65536:
+        set bytes = [224 + value // 4096, 128 + value // 64 % 64, 128 + value % 64]
+    else:
+        set bytes = [240 + value // 262144, 128 + value // 4096 % 64, 128 + value // 64 % 64, 128 + value % 64]
+    match text_from_bytes(array_to_bytes(array_u8(bytes))):
+        Some(text):
+            return text
+        None:
+            return ""
+
+fn format_number(spec: Spec, value: Float64, whole: Bool, whole_value: Int) -> Result[Text, StdError]:
+    var negative = value < 0.0 or (whole and whole_value < 0)
+    var magnitude = value
+    if value < 0.0:
+        set magnitude = -value
+    var digits = ""
+    var kind = spec.kind
+    if kind == "d":
+        if not whole:
+            return Err(spec_error("unknown format code `d` for a float"))
+        var absolute = whole_value
+        if whole_value < 0:
+            set absolute = -whole_value
+        set digits = int_to_text(absolute)
+    else if kind == "":
+        if whole:
+            var absolute = whole_value
+            if whole_value < 0:
+                set absolute = -whole_value
+            set digits = int_to_text(absolute)
+        else if spec.precision >= 0:
+            set digits = general_text(magnitude, spec.precision)
+        else:
+            set digits = float_cell(magnitude)
+    else if kind == "f" or kind == "F":
+        var places = spec.precision
+        if places < 0:
+            set places = 6
+        set digits = fixed_text(magnitude, places)
+        if spec.alternate and places == 0:
+            set digits = digits + "."
+    else if kind == "n":
+        if whole:
+            var absolute = whole_value
+            if whole_value < 0:
+                set absolute = -whole_value
+            set digits = int_to_text(absolute)
+        else:
+            var places = spec.precision
+            if places < 0:
+                set places = 6
+            set digits = general_text(magnitude, places)
+    else if kind == "e" or kind == "E":
+        var places = spec.precision
+        if places < 0:
+            set places = 6
+        set digits = exp_text(magnitude, places)
+        if spec.alternate and places == 0:
+            set digits = text_replace_native(digits, "e", ".e")
+        if kind == "E":
+            set digits = text_upper(digits)
+    else if kind == "g" or kind == "G":
+        var places = spec.precision
+        if places < 0:
+            set places = 6
+        set digits = general_text(magnitude, places)
+        if kind == "G":
+            set digits = text_upper(digits)
+    else if kind == "%":
+        var places = spec.precision
+        if places < 0:
+            set places = 6
+        var dot = ""
+        if spec.alternate and places == 0:
+            set dot = "."
+        set digits = fixed_text(magnitude * 100.0, places) + dot + "%"
+    else:
+        return Err(spec_error("unknown format code `" + kind + "` for a number"))
+    if spec.grouping != "" and kind != "e" and kind != "E" and kind != "g" and kind != "G":
+        var mark = ","
+        if spec.grouping == "_":
+            set mark = "_"
+        set digits = group_digits(digits, mark)
+    if negative and fixed_is_zero(digits):
+        set negative = value < 0.0
+    let body = signed_body(negative, digits, spec.sign)
+    var sign_len = 0
+    if len(body) > len(digits):
+        set sign_len = 1
+    return Ok(padded_to(body, spec, ">", sign_len))
+
+fn fixed_is_zero(digits: Text) -> Bool:
+    return false
+
+# `pattern.format(value)` as Python writes it, for patterns with one replacement field (`{}` or `{:spec}`) and text around it.
+pub fn format_python(pattern: Text, value: Scalar) -> Result[Text, StdError]:
+    let chars = text_chars(pattern)
+    var out = ""
+    var at = 0
+    var used = false
+    while at < len(chars):
+        let ch = chars[at]
+        if ch == "{":
+            if at + 1 < len(chars) and chars[at + 1] == "{":
+                set out = out + "{"
+                set at = at + 2
+                continue
+            var close = at + 1
+            while close < len(chars) and chars[close] != "}":
+                set close = close + 1
+            if close >= len(chars):
+                return Err(spec_error("a format string has a `{` with no `}`"))
+            var field = ""
+            var index = at + 1
+            while index < close:
+                set field = field + chars[index]
+                set index = index + 1
+            var spec_text = ""
+            let colon = text_find(field, ":", 0)
+            if colon >= 0:
+                set spec_text = text_slice(field, colon + 1, len(field))
+                set field = text_slice(field, 0, colon)
+            var conversion = ""
+            let bang = text_find(field, "!", 0)
+            if bang >= 0:
+                set conversion = text_slice(field, bang + 1, len(field))
+                set field = text_slice(field, 0, bang)
+                if conversion != "r" and conversion != "s" and conversion != "a":
+                    return Err(spec_error("unknown conversion specifier `" + conversion + "`"))
+            if field != "" and field != "0":
+                return Err(spec_error("a format string names a field `" + field + "`; use `{}` or `{:spec}`"))
+            if used:
+                return Err(spec_error("a format string has more than one replacement field"))
+            set used = true
+            let spec = parse_spec(spec_text)?
+            var shown = value
+            if conversion != "":
+                set shown = Scalar("text", 0, 0.0, false, converted_text(value, conversion), bytes_from_text(""), json_null(), false)
+            set out = out + format_one(spec, shown)?
+            set at = close + 1
+            continue
+        if ch == "}":
+            if at + 1 < len(chars) and chars[at + 1] == "}":
+                set out = out + "}"
+                set at = at + 2
+                continue
+            return Err(spec_error("a format string has a `}` with no `{`"))
+        set out = out + ch
+        set at = at + 1
+    return Ok(out)
+
+# `str(value)`, `repr(value)` or `ascii(value)` of a cell.
+fn converted_text(value: Scalar, conversion: Text) -> Text:
+    let plain = scalar_plain(value)
+    if conversion == "s" or value.kind != "text":
+        return plain
+    var quote = "'"
+    if text_contains(plain, "'") and not text_contains(plain, "\""):
+        set quote = "\""
+    var out = quote
+    for ch in text_chars(plain):
+        if ch == "\\":
+            set out = out + "\\\\"
+        else if ch == quote:
+            set out = out + "\\" + ch
+        else if ch == "\n":
+            set out = out + "\\n"
+        else if ch == "\r":
+            set out = out + "\\r"
+        else if ch == "\t":
+            set out = out + "\\t"
+        else:
+            set out = out + ch
+    return out + quote
+
+fn scalar_plain(value: Scalar) -> Text:
+    if value.kind == "i64":
+        return int_to_text(value.int)
+    if value.kind == "f64":
+        return float_cell(value.float)
+    if value.kind == "bool":
+        if value.flag:
+            return "True"
+        return "False"
+    return value.text
+
+fn format_one(spec: Spec, value: Scalar) -> Result[Text, StdError]:
+    if value.kind == "nan":
+        return format_nan(spec)
+    if value.kind == "i64":
+        if spec.kind == "s":
+            return Err(spec_error("unknown format code `s` for an integer"))
+        if spec.kind == "x" or spec.kind == "X" or spec.kind == "o" or spec.kind == "b" or spec.kind == "c":
+            return format_radix(spec, value.int)
+        if spec.kind == "f" or spec.kind == "F" or spec.kind == "e" or spec.kind == "E" or spec.kind == "g" or spec.kind == "G" or spec.kind == "%":
+            return format_number(spec, int_to_float(value.int), false, 0)
+        return format_number(spec, int_to_float(value.int), true, value.int)
+    if value.kind == "f64":
+        if spec.kind == "s" or spec.kind == "x" or spec.kind == "X" or spec.kind == "o" or spec.kind == "b" or spec.kind == "c" or spec.kind == "d":
+            return Err(spec_error("unknown format code `" + spec.kind + "` for a float"))
+        return format_number(spec, value.float, false, 0)
+    var text = scalar_plain(value)
+    if spec.kind != "" and spec.kind != "s":
+        return Err(spec_error("unknown format code `" + spec.kind + "` for text"))
+    if spec.precision >= 0 and spec.precision < len(text):
+        set text = text_slice(text, 0, spec.precision)
+    return Ok(padded_to(text, spec, "<", 0))
+
+# ---- cell text -------------------------------------------------------------------------------------------------------
+
+fn escape_with(text: Text, how: Text) -> Text:
+    if how == "html":
+        return text_replace_native(text_replace_native(html_escape(text), "\"", "&#34;"), "'", "&#39;")
+    if how == "latex":
+        return latex_escape(text)
+    if how == "latex-math":
+        return latex_escape(text)
+    return text
+
+fn link_pattern() -> Text:
+    return "((http|ftp)s?://|www.)[\\w/\\-?=%.:@]+\\.[\\w/\\-&?=%.,':;~!@#$*()\\[\\]]+"
+
+fn linked(text: Text, how: Text) -> Text:
+    match regex_find_all(link_pattern(), text):
+        Ok(found):
+            if len(found) == 0:
+                return text
+            var out = ""
+            var rest = text
+            for one in found:
+                let at = text_find(rest, one, 0)
+                if at < 0:
+                    continue
+                set out = out + text_slice(rest, 0, at)
+                if how == "latex":
+                    set out = out + "\\href{" + one + "}{" + one + "}"
+                else:
+                    set out = out + "<a href=\"" + html_escape_attribute(one) + "\" target=\"_blank\">" + one + "</a>"
+                set rest = text_slice(rest, at + len(one), len(rest))
+            return out + rest
+        Err(problem):
+            return text
+
+fn decimal_thousands(text: Text, decimal: Text, thousands: Text) -> Text:
+    if decimal == "." and thousands == "":
+        return text
+    var out = ""
+    for ch in text_chars(text):
+        if ch == ".":
+            set out = out + decimal
+        else if ch == "," and thousands != "":
+            set out = out + thousands
+        else:
+            set out = out + ch
+    return out
+
+# The default text of a value: floats to `precision` digits, `nan`, `<NA>` and `NaT` for what is missing.
+fn default_text(value: Scalar, kind: Text, precision: Int, thousands: Bool) -> Text:
+    if value.missing:
+        if kind == "f64" or kind == "text":
+            return "nan"
+        if kind == "timestamp":
+            return "NaT"
+        return "<NA>"
+    if kind == "f64":
+        var shown = fixed_text(value.float, precision)
+        if value.float != value.float:
+            return "nan"
+        if thousands:
+            set shown = group_digits(shown, ",")
+        return shown
+    if kind == "i64":
+        var shown = int_to_text(value.int)
+        if thousands:
+            set shown = group_digits(shown, ",")
+        return shown
+    return ""
+
+fn cell_scalar(column: Column, row: Int) -> Scalar:
+    return column_get(column, row)
+
+fn plain_cell(column: Column, row: Int) -> Text:
+    return column_cell_text(column, row)
+
+# The text of the cell at `row` of `column` under the format `f` (default format when its pattern is empty).
+fn formatted_cell(f: StyleFormat, column: Column, row: Int, precision: Int, target: Text) -> Result[Text, StdError]:
+    let how = escape_for(f.escape, target)
+    for one in f.texts:
+        if one.row == row and one.column == column_name(column):
+            return Ok(one.text)
+    let value = cell_scalar(column, row)
+    let kind = column_kind(column)
+    if value.missing and f.has_na_rep:
+        return Ok(f.na_rep)
+    var raw = ""
+    if f.pattern != "":
+        var source = value
+        if kind == "timestamp":
+            set source = scalar_text(plain_cell(column, row))
+        else if kind != "i64" and kind != "f64":
+            set source = scalar_text(plain_cell(column, row))
+            if kind == "bool":
+                set source = scalar_text(plain_cell(column, row))
+        if value.missing:
+            if kind == "f64":
+                set source = nan_marker()
+            else:
+                set source = scalar_text(default_text(value, kind, precision, false))
+        var text_value = source
+        if source.kind == "text" and how != "":
+            set text_value = scalar_text(escape_with(source.text, how))
+        set raw = format_python(f.pattern, text_value)?
+    else:
+        var digits = precision
+        if f.precision >= 0:
+            set digits = f.precision
+        if kind == "f64" or kind == "i64" or value.missing:
+            set raw = default_text(value, kind, digits, f.thousands != "")
+        else if kind == "bool":
+            set raw = plain_cell(column, row)
+        else:
+            set raw = plain_cell(column, row)
+            if kind == "timestamp" and len(raw) == 10:
+                set raw = raw + " 00:00:00"
+            set raw = escape_with(raw, how)
+            if f.hyperlinks != "":
+                set raw = linked(raw, f.hyperlinks)
+    if f.pattern != "" and f.hyperlinks != "":
+        set raw = linked(raw, f.hyperlinks)
+    return Ok(decimal_thousands(raw, f.decimal, f.thousands))
+
+fn applies_to(f: StyleFormat, name: Text, row: Int) -> Bool:
+    if len(f.columns) > 0 and not contains_name(f.columns, name):
+        return false
+    if len(f.rows) > 0 and not contains_row(f.rows, row):
+        return false
+    return true
+
+fn default_format(style: Style) -> StyleFormat:
+    return StyleFormat([], [], "", "", false, style.precision, ".", "", "html", "", [])
+
+# The text shown for every cell of every value column: `result[column][row]`.
+fn shown_cells(style: Style, target: Text) -> Result[List[List[Text]], StdError]:
+    var out: List[List[Text]] = []
+    let base = default_format(style)
+    for column in frame_value_columns(style.frame):
+        var texts: List[Text] = []
+        var row = 0
+        while row < frame_rows(style.frame):
+            var text = formatted_cell(base, column, row, style.precision, target)?
+            for f in style.formats:
+                if applies_to(f, column_name(column), row):
+                    set text = formatted_cell(f, column, row, style.precision, target)?
+            set texts = list_push(texts, text)
+            set row = row + 1
+        set out = list_push(out, texts)
+    return Ok(out)
+
+# The label texts shown for the index levels (`levels[level][row]`) and the column headers.
+fn label_text(f: StyleFormat, text: Text, row: Int, name: Text, target: Text) -> Result[Text, StdError]:
+    let how = escape_for(f.escape, target)
+    if f.pattern == "":
+        return Ok(escape_with(text, how))
+    return format_python(f.pattern, scalar_text(escape_with(text, how)))
+
+# The escape a format asks for in a target (`html`, `latex` or `text`): the default `html` is the target's own.
+fn escape_for(escape: Text, target: Text) -> Text:
+    if escape == "html" and target == "latex":
+        return "latex"
+    if escape == "html" and target == "text":
+        return ""
+    return escape
+
+fn shown_levels(style: Style, target: Text) -> Result[List[List[Text]], StdError]:
+    var out: List[List[Text]] = []
+    for level in index_display_levels(style.frame):
+        var texts: List[Text] = []
+        var row = 0
+        for label in level:
+            var text = escape_with(label, escape_for("html", target))
+            for f in style.index_formats:
+                if len(f.rows) == 0 or contains_row(f.rows, row):
+                    set text = label_text(f, label, row, "", target)?
+            set texts = list_push(texts, text)
+            set row = row + 1
+        set out = list_push(out, texts)
+    return Ok(out)
+
+fn shown_headers(style: Style, target: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    for column in frame_value_columns(style.frame):
+        var text = escape_with(column_name(column), escape_for("html", target))
+        for f in style.header_formats:
+            if len(f.columns) == 0 or contains_name(f.columns, column_name(column)):
+                set text = label_text(f, column_name(column), 0, column_name(column), target)?
+        set out = list_push(out, text)
+    return Ok(out)
+
+# ---- formats ---------------------------------------------------------------------------------------------------------
+
+fn check_pattern(pattern: Text) -> Result[Bool, StdError]:
+    if pattern == "":
+        return Ok(true)
+    match format_python(pattern, scalar_i64(0)):
+        Ok(text):
+            return Ok(true)
+        Err(first):
+            match format_python(pattern, scalar_text("")):
+                Ok(text):
+                    return Ok(true)
+                Err(second):
+                    return Err(first)
+
+# The style with the format `f` added (applied after the formats already there).
+pub fn style_format_with(style: Style, f: StyleFormat) -> Result[Style, StdError]:
+    let _valid = check_pattern(f.pattern)?
+    if f.escape != "" and f.escape != "html" and f.escape != "latex" and f.escape != "latex-math":
+        return Err(spec_error("`escape` only takes html, latex or latex-math, got `" + f.escape + "`"))
+    if f.hyperlinks != "" and f.hyperlinks != "html" and f.hyperlinks != "latex":
+        return Err(spec_error("`hyperlinks` only takes html or latex, got `" + f.hyperlinks + "`"))
+    var checked = f
+    for name in f.columns:
+        if not frame_has(style.frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column `" + name + "`"))
+    let formats = list_push(style.formats, checked)
+    return Ok(with_formats(style, formats))
+
+# The cells of `columns` (all value columns when empty) written by the Python format `pattern` (`{:.2f}`, `{:,}`, `{:.1%}`).
+pub fn style_format(style: Style, columns: List[Text], pattern: Text) -> Result[Style, StdError]:
+    var f = style_format_options()
+    set f = StyleFormat(columns, f.rows, pattern, f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, f.escape, f.hyperlinks, f.texts)
+    return style_format_with(style, f)
+
+# The cells of `columns` written as the text a function gives for each value.
+pub fn style_format_map(style: Style, columns: List[Text], func: fn(Scalar) -> Text) -> Result[Style, StdError]:
+    var texts: List[StyleText] = []
+    var names = columns
+    if len(names) == 0:
+        set names = frame_names(frame_values(style.frame))
+    for name in names:
+        let column = frame_column(style.frame, name)?
+        var row = 0
+        while row < column_len(column):
+            set texts = list_push(texts, StyleText(row, name, func(column_get(column, row))))
+            set row = row + 1
+    var f = style_format_options()
+    set f = StyleFormat(columns, f.rows, "", f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, f.escape, f.hyperlinks, texts)
+    return style_format_with(style, f)
+
+fn frame_values(frame: Frame) -> Frame:
+    return unwrap(frame_new(frame_value_columns(frame)))
+
+# The labels of the index (`axis` 0) or the column headers (`axis` 1) written by the Python format `pattern`.
+pub fn style_format_index(style: Style, axis: Int, pattern: Text) -> Result[Style, StdError]:
+    let _valid = check_pattern(pattern)?
+    var f = style_format_options()
+    set f = StyleFormat(f.columns, f.rows, pattern, f.na_rep, f.has_na_rep, f.precision, f.decimal, f.thousands, f.escape, f.hyperlinks, f.texts)
+    if axis == 0:
+        return Ok(with_index_formats(style, list_push(style.index_formats, f)))
+    return Ok(with_header_formats(style, list_push(style.header_formats, f)))
+
+# ---- cell styles -----------------------------------------------------------------------------------------------------
+
+fn value_names(style: Style, columns: List[Text]) -> Result[List[Text], StdError]:
+    if len(columns) == 0:
+        return Ok(frame_names(frame_values(style.frame)))
+    for name in columns:
+        if not frame_has(style.frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column `" + name + "`"))
+        if contains_name(frame_index_names(style.frame), name):
+            return Err(frame_error("E_FRAME_COLUMN", "`" + name + "` is an index column, not a value column"))
+    return Ok(columns)
+
+fn cells_of(props: List[StyleProperty], row: Int, column: Text) -> List[StyleCell]:
+    var out: List[StyleCell] = []
+    for one in props:
+        set out = list_push(out, StyleCell(row, column, one.name, one.value))
+    return out
+
+fn is_true_at(flags: List[Bool], at: Int) -> Bool:
+    return flags[at]
+
+# One style (a `props` text such as `color: red;`) added to every cell the `chosen` flags mark: `chosen[c][r]` for the
+# `names[c]` column at row `r`.
+fn add_style(style: Style, names: List[Text], chosen: List[List[Bool]], props: Text) -> Style:
+    let declared = style_properties(props)
+    var cells = style.cells
+    var at = 0
+    for name in names:
+        var row = 0
+        for flag in chosen[at]:
+            if flag:
+                set cells = list_concat(cells, cells_of(declared, row, name))
+            set row = row + 1
+        set at = at + 1
+    return with_cells(style, cells)
+
+# The style with `props` (`color: red; font-weight: bold`) on every cell of `columns` (all when empty).
+pub fn style_set_properties(style: Style, columns: List[Text], props: Text) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    var chosen: List[List[Bool]] = []
+    for name in names:
+        var flags: List[Bool] = []
+        var row = 0
+        while row < frame_rows(style.frame):
+            set flags = list_push(flags, true)
+            set row = row + 1
+        set chosen = list_push(chosen, flags)
+    return Ok(add_style(style, names, chosen, props))
+
+# The computed style of every cell, in the order the styles were added.
+pub fn style_cells(style: Style) -> List[StyleCell]:
+    return style.cells
+
+# The style with the cells of `columns` styled by a function: it takes each value and gives CSS (`color: red;`, or empty).
+pub fn style_map(style: Style, columns: List[Text], func: fn(Scalar) -> Text) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    var out = style
+    for name in names:
+        let column = frame_column(style.frame, name)?
+        var row = 0
+        while row < column_len(column):
+            let css = func(column_get(column, row))
+            if css != "":
+                set out = with_cells(out, list_concat(out.cells, cells_of(style_properties(css), row, name)))
+            set row = row + 1
+    return Ok(out)
+
+# The style with each column of `columns` styled by a function of the column: it gives the CSS of each row (empty for none).
+pub fn style_apply(style: Style, columns: List[Text], func: fn(Column) -> List[Text]) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    var out = style
+    for name in names:
+        let column = frame_column(style.frame, name)?
+        let styles = func(column)
+        if len(styles) != column_len(column):
+            return Err(frame_error("E_FRAME_SHAPE", "the function gave " + int_to_text(len(styles)) + " styles for the " + int_to_text(column_len(column)) + " rows of `" + name + "`"))
+        var row = 0
+        for css in styles:
+            if css != "":
+                set out = with_cells(out, list_concat(out.cells, cells_of(style_properties(css), row, name)))
+            set row = row + 1
+    return Ok(out)
+
+# The style with each row (the values of `columns` as scalars) styled by a function: it gives the CSS of each value.
+pub fn style_apply_rows(style: Style, columns: List[Text], func: fn(List[Scalar]) -> List[Text]) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    var out = style
+    var row = 0
+    while row < frame_rows(style.frame):
+        var values: List[Scalar] = []
+        for name in names:
+            set values = list_push(values, column_get(frame_column(style.frame, name)?, row))
+        let styles = func(values)
+        if len(styles) != len(names):
+            return Err(frame_error("E_FRAME_SHAPE", "the function gave " + int_to_text(len(styles)) + " styles for " + int_to_text(len(names)) + " columns"))
+        var at = 0
+        for css in styles:
+            if css != "":
+                set out = with_cells(out, list_concat(out.cells, cells_of(style_properties(css), row, names[at])))
+            set at = at + 1
+        set row = row + 1
+    return Ok(out)
+
+# ---- numbers of the cells --------------------------------------------------------------------------------------------
+
+record Numbers:
+    values: List[Float64]
+    present: List[Bool]
+
+fn numbers_of(column: Column) -> Numbers:
+    var values: List[Float64] = []
+    var present: List[Bool] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set values = list_push(values, 0.0)
+            set present = list_push(present, false)
+        else if column_kind(column) == "i64":
+            set values = list_push(values, int_to_float(cell.int))
+            set present = list_push(present, true)
+        else if column_kind(column) == "f64":
+            set values = list_push(values, cell.float)
+            set present = list_push(present, cell.float == cell.float)
+        else if column_kind(column) == "bool":
+            if cell.flag:
+                set values = list_push(values, 1.0)
+            else:
+                set values = list_push(values, 0.0)
+            set present = list_push(present, true)
+        else:
+            set values = list_push(values, 0.0)
+            set present = list_push(present, false)
+        set row = row + 1
+    return Numbers(values, present)
+
+fn is_numeric_column(column: Column) -> Bool:
+    let kind = column_kind(column)
+    return kind == "i64" or kind == "f64" or kind == "bool"
+
+fn numeric_names(style: Style, columns: List[Text]) -> Result[List[Text], StdError]:
+    if len(columns) > 0:
+        return value_names(style, columns)
+    var out: List[Text] = []
+    for column in frame_value_columns(style.frame):
+        if is_numeric_column(column):
+            set out = list_push(out, column_name(column))
+    return Ok(out)
+
+fn flags_false(rows: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    var at = 0
+    while at < rows:
+        set out = list_push(out, false)
+        set at = at + 1
+    return out
+
+fn lowest(items: List[Float64], present: List[Bool]) -> Option[Float64]:
+    var found = false
+    var best = 0.0
+    var at = 0
+    for one in items:
+        if present[at]:
+            if not found or one < best:
+                set best = one
+                set found = true
+        set at = at + 1
+    if found:
+        return Some(best)
+    return None
+
+fn highest(items: List[Float64], present: List[Bool]) -> Option[Float64]:
+    var found = false
+    var best = 0.0
+    var at = 0
+    for one in items:
+        if present[at]:
+            if not found or one > best:
+                set best = one
+                set found = true
+        set at = at + 1
+    if found:
+        return Some(best)
+    return None
+
+# Groups of values to compare together: `axis` 0 each column, 1 each row, -1 the whole subset. Each group is a list of
+# (column position, row) pairs.
+fn groups_of(names: List[Text], rows: Int, axis: Int) -> List[List[List[Int]]]:
+    var groups: List[List[List[Int]]] = []
+    if axis == 0:
+        var c = 0
+        for name in names:
+            var group: List[List[Int]] = []
+            var r = 0
+            while r < rows:
+                set group = list_push(group, [c, r])
+                set r = r + 1
+            set groups = list_push(groups, group)
+            set c = c + 1
+        return groups
+    if axis == 1:
+        var r = 0
+        while r < rows:
+            var group: List[List[Int]] = []
+            var c = 0
+            for name in names:
+                set group = list_push(group, [c, r])
+                set c = c + 1
+            set groups = list_push(groups, group)
+            set r = r + 1
+        return groups
+    var group: List[List[Int]] = []
+    var c = 0
+    for name in names:
+        var r = 0
+        while r < rows:
+            set group = list_push(group, [c, r])
+            set r = r + 1
+        set c = c + 1
+    return [group]
+
+fn table_numbers(style: Style, names: List[Text]) -> Result[List[Numbers], StdError]:
+    var out: List[Numbers] = []
+    for name in names:
+        set out = list_push(out, numbers_of(frame_column(style.frame, name)?))
+    return Ok(out)
+
+fn blank_flags(names: List[Text], rows: Int) -> List[List[Bool]]:
+    var out: List[List[Bool]] = []
+    for name in names:
+        set out = list_push(out, flags_false(rows))
+    return out
+
+fn set_flag(flags: List[List[Bool]], c: Int, r: Int) -> List[List[Bool]]:
+    return list_set(flags, c, list_set(flags[c], r, true))
+
+fn extreme(style: Style, columns: List[Text], axis: Int, props: Text, want_max: Bool) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    let rows = frame_rows(style.frame)
+    let numbers = table_numbers(style, names)?
+    var chosen = blank_flags(names, rows)
+    for group in groups_of(names, rows, axis):
+        var values: List[Float64] = []
+        var present: List[Bool] = []
+        for pair in group:
+            set values = list_push(values, numbers[pair[0]].values[pair[1]])
+            set present = list_push(present, numbers[pair[0]].present[pair[1]])
+        var target = 0.0
+        var found = false
+        if want_max:
+            match highest(values, present):
+                Some(best):
+                    set target = best
+                    set found = true
+                None:
+                    set found = false
+        else:
+            match lowest(values, present):
+                Some(best):
+                    set target = best
+                    set found = true
+                None:
+                    set found = false
+        if found:
+            var at = 0
+            for pair in group:
+                if present[at] and values[at] == target:
+                    set chosen = set_flag(chosen, pair[0], pair[1])
+                set at = at + 1
+    return Ok(add_style(style, names, chosen, props))
+
+# `props` on the largest value of each column (`axis` 0), each row (1) or the whole subset (-1).
+pub fn style_highlight_max_with(style: Style, columns: List[Text], axis: Int, props: Text) -> Result[Style, StdError]:
+    return extreme(style, columns, axis, props, true)
+
+pub fn style_highlight_max(style: Style, columns: List[Text], axis: Int, color: Text) -> Result[Style, StdError]:
+    return extreme(style, columns, axis, "background-color: " + color + ";", true)
+
+pub fn style_highlight_min_with(style: Style, columns: List[Text], axis: Int, props: Text) -> Result[Style, StdError]:
+    return extreme(style, columns, axis, props, false)
+
+pub fn style_highlight_min(style: Style, columns: List[Text], axis: Int, color: Text) -> Result[Style, StdError]:
+    return extreme(style, columns, axis, "background-color: " + color + ";", false)
+
+# `props` on every missing value of `columns`.
+pub fn style_highlight_null_with(style: Style, columns: List[Text], props: Text) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    var chosen: List[List[Bool]] = []
+    for name in names:
+        let column = frame_column(style.frame, name)?
+        var flags: List[Bool] = []
+        var row = 0
+        while row < column_len(column):
+            let cell = column_get(column, row)
+            var gone = cell.missing
+            if column_kind(column) == "f64" and cell.float != cell.float:
+                set gone = true
+            set flags = list_push(flags, gone)
+            set row = row + 1
+        set chosen = list_push(chosen, flags)
+    return Ok(add_style(style, names, chosen, props))
+
+pub fn style_highlight_null(style: Style, columns: List[Text], color: Text) -> Result[Style, StdError]:
+    return style_highlight_null_with(style, columns, "background-color: " + color + ";")
+
+fn between_flags(style: Style, columns: List[Text], left: Float64, right: Float64, has_left: Bool, has_right: Bool, inclusive: Text, props: Text) -> Result[Style, StdError]:
+    let names = value_names(style, columns)?
+    let numbers = table_numbers(style, names)?
+    var chosen: List[List[Bool]] = []
+    var c = 0
+    for name in names:
+        var flags: List[Bool] = []
+        var row = 0
+        while row < frame_rows(style.frame):
+            let value = numbers[c].values[row]
+            var inside = numbers[c].present[row]
+            if inside and has_left:
+                if inclusive == "both" or inclusive == "left":
+                    set inside = value >= left
+                else:
+                    set inside = value > left
+            if inside and has_right:
+                if inclusive == "both" or inclusive == "right":
+                    set inside = value <= right
+                else:
+                    set inside = value < right
+            set flags = list_push(flags, inside)
+            set row = row + 1
+        set chosen = list_push(chosen, flags)
+        set c = c + 1
+    return Ok(add_style(style, names, chosen, props))
+
+fn check_inclusive(inclusive: Text) -> Result[Bool, StdError]:
+    if inclusive == "both" or inclusive == "neither" or inclusive == "left" or inclusive == "right":
+        return Ok(true)
+    return Err(spec_error("`inclusive` takes both, left, right or neither, got `" + inclusive + "`"))
+
+# `props` on the values between `left` and `right` (`inclusive`: both, left, right or neither).
+pub fn style_highlight_between_with(style: Style, columns: List[Text], left: Float64, right: Float64, inclusive: Text, props: Text) -> Result[Style, StdError]:
+    let _checked = check_inclusive(inclusive)?
+    return between_flags(style, columns, left, right, true, true, inclusive, props)
+
+pub fn style_highlight_between(style: Style, columns: List[Text], left: Float64, right: Float64, inclusive: Text, color: Text) -> Result[Style, StdError]:
+    return style_highlight_between_with(style, columns, left, right, inclusive, "background-color: " + color + ";")
+
+fn quantile_of(values: List[Float64], q: Float64, how: Text) -> Result[Float64, StdError]:
+    let column = column_f64("q", values)
+    let found = column_quantiles(column, [q], how)?
+    return Ok(array_get(column_floats(found), 0))
+
+# `props` on the values between the `q_left` and `q_right` quantiles of each column (`axis` 0), row (1) or the whole subset (-1).
+pub fn style_highlight_quantile_with(style: Style, columns: List[Text], axis: Int, q_left: Float64, q_right: Float64, interpolation: Text, inclusive: Text, props: Text) -> Result[Style, StdError]:
+    let _checked = check_inclusive(inclusive)?
+    let names = value_names(style, columns)?
+    let rows = frame_rows(style.frame)
+    let numbers = table_numbers(style, names)?
+    var chosen = blank_flags(names, rows)
+    for group in groups_of(names, rows, axis):
+        var values: List[Float64] = []
+        var positions: List[List[Int]] = []
+        for pair in group:
+            if numbers[pair[0]].present[pair[1]]:
+                set values = list_push(values, numbers[pair[0]].values[pair[1]])
+                set positions = list_push(positions, pair)
+        if len(values) == 0:
+            continue
+        let low = quantile_of(values, q_left, interpolation)?
+        let high = quantile_of(values, q_right, interpolation)?
+        var at = 0
+        for value in values:
+            var inside = true
+            if inclusive == "both" or inclusive == "left":
+                set inside = value >= low
+            else:
+                set inside = value > low
+            if inside:
+                if inclusive == "both" or inclusive == "right":
+                    set inside = value <= high
+                else:
+                    set inside = value < high
+            if inside:
+                set chosen = set_flag(chosen, positions[at][0], positions[at][1])
+            set at = at + 1
+    return Ok(add_style(style, names, chosen, props))
+
+pub fn style_highlight_quantile(style: Style, columns: List[Text], axis: Int, q_left: Float64, q_right: Float64, color: Text) -> Result[Style, StdError]:
+    return style_highlight_quantile_with(style, columns, axis, q_left, q_right, "linear", "both", "background-color: " + color + ";")
+
+# ---- gradients -------------------------------------------------------------------------------------------------------
+
+fn hex_value(ch: Text) -> Int:
+    if ch >= "0" and ch <= "9":
+        return unwrap(text_parse_int(ch))
+    return text_find("abcdef", ch, 0) + 10
+
+# The red, green and blue (0 to 65535) of entry `at` (0 to 255) of a colormap table.
+fn table_rgb(table: Text, at: Int) -> List[Int]:
+    var out: List[Int] = []
+    var channel = 0
+    while channel < 3:
+        var value = 0
+        var digit = 0
+        while digit < 4:
+            set value = value * 16 + hex_value(text_slice(table, at * 12 + channel * 4 + digit, at * 12 + channel * 4 + digit + 1))
+            set digit = digit + 1
+        set out = list_push(out, value)
+        set channel = channel + 1
+    return out
+
+fn hex_byte(value: Int) -> Text:
+    let digits = "0123456789abcdef"
+    return text_slice(digits, value // 16, value // 16 + 1) + text_slice(digits, value % 16, value % 16 + 1)
+
+# `#rrggbb` of a colour whose channels are 0 to 65535.
+fn rgb_hex(rgb: List[Int]) -> Text:
+    var out = "#"
+    for channel in rgb:
+        set out = out + hex_byte(round_half_even_int(int_to_float(channel) * 255.0 / 65535.0))
+    return out
+
+fn round_half_even_int(value: Float64) -> Int:
+    let floor = float_to_int(value)
+    var base = floor
+    if int_to_float(floor) > value:
+        set base = floor - 1
+    let fraction = value - int_to_float(base)
+    if fraction < 0.5:
+        return base
+    if fraction > 0.5:
+        return base + 1
+    if base % 2 == 0:
+        return base
+    return base + 1
+
+fn relative_luminance(rgb: List[Int]) -> Float64:
+    var total = 0.0
+    var weights = [0.2126, 0.7152, 0.0722]
+    var at = 0
+    for channel in rgb:
+        let x = int_to_float(channel) / 65535.0
+        var linear = x / 12.92
+        if x > 0.04045:
+            set linear = pow_float((x + 0.055) / 1.055, 2.4)
+        set total = total + weights[at] * linear
+        set at = at + 1
+    return total
+
+fn pow_float(base: Float64, exponent: Float64) -> Float64:
+    return exp_float(exponent * ln_float(base))
+
+fn ln_float(value: Float64) -> Float64:
+    return array_get(array_log(array_f64([value])), 0)
+
+fn exp_float(value: Float64) -> Float64:
+    return array_get(array_exp(array_f64([value])), 0)
+
+# The colormap named `name` (`_r` for reversed): its 256-entry table.
+fn colormap_lookup(name: Text) -> Result[Text, StdError]:
+    var base = name
+    var reverse = false
+    if text_ends_with(name, "_r"):
+        set base = text_slice(name, 0, len(name) - 2)
+        set reverse = true
+    let table = colormap_table(base)
+    if table == "":
+        return Err(frame_error("E_FRAME_ARGUMENT", "unknown colormap `" + name + "`; `colormap_names` lists them"))
+    if not reverse:
+        return Ok(table)
+    var out = ""
+    var at = 255
+    while at >= 0:
+        set out = out + text_slice(table, at * 12, at * 12 + 12)
+        set at = at - 1
+    return Ok(out)
+
+# The colour a colormap gives to `x` after normalising (matplotlib: the entry `int(x * 256)`, clipped, 1.0 the last entry).
+fn colormap_entry(table: Text, x: Float64) -> List[Int]:
+    var scaled = x * 256.0
+    if scaled != scaled:
+        return [0, 0, 0]
+    if scaled >= 256.0:
+        set scaled = 255.0
+    if scaled < 0.0:
+        set scaled = 0.0
+    var at = float_to_int(scaled)
+    if at > 255:
+        set at = 255
+    return table_rgb(table, at)
+
+# The options of `style_background_gradient` and `style_text_gradient`.
+pub record GradientOptions:
+    cmap: Text
+    low: Float64
+    high: Float64
+    axis: Int
+    text_color_threshold: Float64
+    vmin: Float64
+    has_vmin: Bool
+    vmax: Float64
+    has_vmax: Bool
+    gmap: List[Float64]
+
+pub fn gradient_options() -> GradientOptions:
+    return GradientOptions("PuBu", 0.0, 0.0, 0, 0.408, 0.0, false, 0.0, false, [])
+
+pub fn gradient_with_cmap(options: GradientOptions, value: Text) -> GradientOptions:
+    return GradientOptions(value, options.low, options.high, options.axis, options.text_color_threshold, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_low(options: GradientOptions, value: Float64) -> GradientOptions:
+    return GradientOptions(options.cmap, value, options.high, options.axis, options.text_color_threshold, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_high(options: GradientOptions, value: Float64) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, value, options.axis, options.text_color_threshold, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_axis(options: GradientOptions, value: Int) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, options.high, value, options.text_color_threshold, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_text_color_threshold(options: GradientOptions, value: Float64) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, options.high, options.axis, value, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_vmin(options: GradientOptions, value: Float64) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, options.high, options.axis, options.text_color_threshold, value, true, options.vmax, options.has_vmax, options.gmap)
+
+pub fn gradient_with_vmax(options: GradientOptions, value: Float64) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, options.high, options.axis, options.text_color_threshold, options.vmin, options.has_vmin, value, true, options.gmap)
+
+# gmap: the values that decide the colours instead of the data (one per row, shared by the columns).
+pub fn gradient_with_gmap(options: GradientOptions, value: List[Float64]) -> GradientOptions:
+    return GradientOptions(options.cmap, options.low, options.high, options.axis, options.text_color_threshold, options.vmin, options.has_vmin, options.vmax, options.has_vmax, value)
+
+fn gradient(style: Style, columns: List[Text], o: GradientOptions, text_only: Bool) -> Result[Style, StdError]:
+    let names = numeric_names(style, columns)?
+    let rows = frame_rows(style.frame)
+    let table = colormap_lookup(o.cmap)?
+    var numbers = table_numbers(style, names)?
+    if len(o.gmap) > 0:
+        if len(o.gmap) != rows:
+            return Err(frame_error("E_FRAME_SHAPE", "`gmap` has " + int_to_text(len(o.gmap)) + " values for " + int_to_text(rows) + " rows"))
+        var shared: List[Numbers] = []
+        for name in names:
+            set shared = list_push(shared, Numbers(o.gmap, flags_true(rows)))
+        set numbers = shared
+    var out = style
+    var cells = style.cells
+    var chosen = blank_flags(names, rows)
+    # each group is normalised on its own
+    var colors: List[List[Text]] = []
+    for name in names:
+        set colors = list_push(colors, [])
+    var grid: List[List[Text]] = []
+    for name in names:
+        var line: List[Text] = []
+        var row = 0
+        while row < rows:
+            set line = list_push(line, "")
+            set row = row + 1
+        set grid = list_push(grid, line)
+    for group in groups_of(names, rows, o.axis):
+        var values: List[Float64] = []
+        var present: List[Bool] = []
+        for pair in group:
+            set values = list_push(values, numbers[pair[0]].values[pair[1]])
+            set present = list_push(present, numbers[pair[0]].present[pair[1]])
+        var smin = 0.0
+        var smax = 0.0
+        match lowest(values, present):
+            Some(best):
+                set smin = best
+            None:
+                set smin = 0.0
+        match highest(values, present):
+            Some(best):
+                set smax = best
+            None:
+                set smax = 0.0
+        if o.has_vmin:
+            set smin = o.vmin
+        if o.has_vmax:
+            set smax = o.vmax
+        let span = smax - smin
+        let lo = smin - span * o.low
+        let hi = smax + span * o.high
+        var at = 0
+        for pair in group:
+            var rgb = [0, 0, 0]
+            if present[at]:
+                var x = 0.0
+                if hi != lo:
+                    set x = (values[at] - lo) / (hi - lo)
+                set rgb = colormap_entry(table, x)
+            var css = ""
+            if text_only:
+                set css = "color: " + rgb_hex(rgb) + ";"
+            else:
+                var text_color = "#000000"
+                if relative_luminance(rgb) < o.text_color_threshold:
+                    set text_color = "#f1f1f1"
+                set css = "background-color: " + rgb_hex(rgb) + ";color: " + text_color + ";"
+            set grid = list_set(grid, pair[0], list_set(grid[pair[0]], pair[1], css))
+            set at = at + 1
+    var c = 0
+    for name in names:
+        var row = 0
+        while row < rows:
+            set cells = list_concat(cells, cells_of(style_properties(grid[c][row]), row, name))
+            set row = row + 1
+        set c = c + 1
+    return Ok(with_cells(style, cells))
+
+fn flags_true(rows: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    var at = 0
+    while at < rows:
+        set out = list_push(out, true)
+        set at = at + 1
+    return out
+
+# The cells of `columns` (the numeric columns when empty) coloured from a colormap: background and a readable text colour.
+pub fn style_background_gradient(style: Style, columns: List[Text], o: GradientOptions) -> Result[Style, StdError]:
+    return gradient(style, columns, o, false)
+
+# The text of the cells coloured from a colormap.
+pub fn style_text_gradient(style: Style, columns: List[Text], o: GradientOptions) -> Result[Style, StdError]:
+    return gradient(style, columns, o, true)
+
+# ---- bars ------------------------------------------------------------------------------------------------------------
+
+# The options of `style_bar`. `align` is `left`, `right`, `zero`, `mid`, `mean`, or a number as text for the centre line.
+# `color` is one CSS colour, or two joined by a comma for the negative and the positive bars (`#d65f5f,#5fba7d`).
+pub record BarOptions:
+    color: Text
+    cmap: Text
+    width: Float64
+    height: Float64
+    align: Text
+    vmin: Float64
+    has_vmin: Bool
+    vmax: Float64
+    has_vmax: Bool
+    axis: Int
+    props: Text
+
+pub fn bar_options() -> BarOptions:
+    return BarOptions("#d65f5f", "", 100.0, 100.0, "mid", 0.0, false, 0.0, false, 0, "width: 10em;")
+
+pub fn bar_with_color(options: BarOptions, value: Text) -> BarOptions:
+    return BarOptions(value, options.cmap, options.width, options.height, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_cmap(options: BarOptions, value: Text) -> BarOptions:
+    return BarOptions(options.color, value, options.width, options.height, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_width(options: BarOptions, value: Float64) -> BarOptions:
+    return BarOptions(options.color, options.cmap, value, options.height, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_height(options: BarOptions, value: Float64) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, value, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_align(options: BarOptions, value: Text) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, options.height, value, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_vmin(options: BarOptions, value: Float64) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, options.height, options.align, value, true, options.vmax, options.has_vmax, options.axis, options.props)
+
+pub fn bar_with_vmax(options: BarOptions, value: Float64) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, options.height, options.align, options.vmin, options.has_vmin, value, true, options.axis, options.props)
+
+pub fn bar_with_axis(options: BarOptions, value: Int) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, options.height, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, value, options.props)
+
+pub fn bar_with_props(options: BarOptions, value: Text) -> BarOptions:
+    return BarOptions(options.color, options.cmap, options.width, options.height, options.align, options.vmin, options.has_vmin, options.vmax, options.has_vmax, options.axis, value)
+
+fn one_decimal(value: Float64) -> Text:
+    return fixed_text(value, 1)
+
+fn css_bar(base: Text, start: Float64, end: Float64, color: Text) -> Text:
+    var css = base
+    if end > start:
+        set css = css + "background: linear-gradient(90deg,"
+        if start > 0.0:
+            set css = css + " transparent " + one_decimal(start * 100.0) + "%, " + color + " " + one_decimal(start * 100.0) + "%,"
+        set css = css + " " + color + " " + one_decimal(end * 100.0) + "%, transparent " + one_decimal(end * 100.0) + "%)"
+    return css
+
+fn bar_css(x_value: Float64, left_value: Float64, right_value: Float64, align: Text, color: Text, width: Float64, height: Float64, base: Text) -> Text:
+    var x = x_value
+    var left = left_value
+    var right = right_value
+    if x < left:
+        set x = left
+    if x > right:
+        set x = right
+    var start = 0.0
+    var end = 1.0
+    if align == "left":
+        set end = (x - left) / (right - left)
+    else if align == "right":
+        set start = (x - left) / (right - left)
+    else:
+        var z_frac = 0.5
+        if align == "zero":
+            var limit = abs_of(left)
+            if abs_of(right) > limit:
+                set limit = abs_of(right)
+            set left = -limit
+            set right = limit
+        else if align == "mid":
+            let mid = (left + right) / 2.0
+            if mid < 0.0:
+                set z_frac = -mid / (right - left) + 0.5
+            else:
+                set z_frac = -left / (right - left)
+        if x < 0.0:
+            set start = (x - left) / (right - left)
+            set end = z_frac
+        else:
+            set start = z_frac
+            set end = (x - left) / (right - left)
+    let out = css_bar(base, start * width, end * width, color)
+    if height < 1.0 and text_contains(out, "background: linear-gradient("):
+        return out + " no-repeat center; background-size: 100% " + one_decimal(height * 100.0) + "%;"
+    return out
+
+fn abs_of(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+fn mean_of(values: List[Float64], present: List[Bool]) -> Float64:
+    var total = 0.0
+    var count = 0
+    var at = 0
+    for value in values:
+        if present[at]:
+            set total = total + value
+            set count = count + 1
+        set at = at + 1
+    if count == 0:
+        return 0.0
+    return total / int_to_float(count)
+
+# The cells of `columns` (the numeric columns when empty) drawn as bars with a CSS gradient (pandas `Styler.bar`).
+pub fn style_bar(style: Style, columns: List[Text], o: BarOptions) -> Result[Style, StdError]:
+    let names = numeric_names(style, columns)?
+    let rows = frame_rows(style.frame)
+    let numbers = table_numbers(style, names)?
+    var colors: List[Text] = [o.color]
+    if text_find(o.color, ",", 0) >= 0:
+        set colors = text_split(o.color, ",")
+    for a_color in colors:
+        if trim_spaces(a_color) == "":
+            return Err(spec_error("a bar colour is empty"))
+    var table = ""
+    if o.cmap != "":
+        set table = colormap_lookup(o.cmap)?
+    var cells = style.cells
+    var base = ""
+    for one in style_properties(o.props):
+        set base = base + one.name + ": " + one.value + ";\n"
+    set base = ""
+    for one in style_properties(o.props):
+        set base = base + one.name + ": " + one.value + "; "
+    let width = o.width / 100.0
+    let height = o.height / 100.0
+    for group in groups_of(names, rows, o.axis):
+        var values: List[Float64] = []
+        var present: List[Bool] = []
+        for pair in group:
+            set values = list_push(values, numbers[pair[0]].values[pair[1]])
+            set present = list_push(present, numbers[pair[0]].present[pair[1]])
+        var left = 0.0
+        var right = 0.0
+        match lowest(values, present):
+            Some(best):
+                set left = best
+            None:
+                set left = 0.0
+        match highest(values, present):
+            Some(best):
+                set right = best
+            None:
+                set right = 0.0
+        if o.has_vmin:
+            set left = o.vmin
+        if o.has_vmax:
+            set right = o.vmax
+        var align = o.align
+        var z = 0.0
+        if align == "mid":
+            if left >= 0.0:
+                set align = "left"
+                set left = 0.0
+                if o.has_vmin:
+                    set left = o.vmin
+            else if right <= 0.0:
+                set align = "right"
+                set right = 0.0
+                if o.has_vmax:
+                    set right = o.vmax
+        else if align == "mean":
+            set z = mean_of(values, present)
+            set align = "zero"
+        else if align != "left" and align != "right" and align != "zero":
+            match text_parse_float(align):
+                Ok(centre):
+                    set z = centre
+                    set align = "zero"
+                Err(problem):
+                    return Err(spec_error("`align` takes left, right, mid, mean, zero or a number, got `" + align + "`"))
+        var at = 0
+        for pair in group:
+            if present[at]:
+                var color = colors[0]
+                if len(colors) > 1 and values[at] - z >= 0.0:
+                    set color = colors[1]
+                if table != "":
+                    var x = 0.0
+                    if right != left:
+                        set x = (values[at] - left) / (right - left)
+                    set color = rgb_hex(colormap_entry(table, x))
+                let css = bar_css(values[at] - z, left - z, right - z, align, trim_spaces(color), width, height, base)
+                set cells = list_concat(cells, cells_of(style_properties(css), pair[1], names[pair[0]]))
+            else if base != "":
+                set cells = list_concat(cells, cells_of(style_properties(base), pair[1], names[pair[0]]))
+            set at = at + 1
+    return Ok(with_cells(style, cells))
+
+# ---- table styles, hiding, attributes --------------------------------------------------------------------------------
+
+# The style with table rules added (or, with `overwrite`, in place of the ones there): each is a selector that follows the
+# table's id and the declarations to give it.
+pub fn style_set_table_styles(style: Style, rules: List[StyleRule], overwrite: Bool) -> Style:
+    var kept: List[StyleRule] = []
+    if not overwrite:
+        set kept = style.rules
+    var clean: List[StyleRule] = []
+    for rule in rules:
+        var props: List[StyleProperty] = []
+        for one in rule.properties:
+            if is_name(one.name):
+                set props = list_push(props, StyleProperty(one.name, css_value(one.value)))
+        set clean = list_push(clean, StyleRule(rule.selector, props))
+    return with_rules(style, list_concat(kept, clean))
+
+# A rule from a selector and `props` text (`color: red; font-size: 12px`).
+pub fn style_rule(selector: Text, props: Text) -> StyleRule:
+    return StyleRule(selector, style_properties(props))
+
+# Rules for the columns named (`axis` 1) or the rows at the positions (`axis` 0): the selector is the class of each.
+pub fn style_set_column_styles(style: Style, columns: List[Text], props: Text) -> Result[Style, StdError]:
+    var rules: List[StyleRule] = []
+    for name in columns:
+        let position = frame_index(frame_values(style.frame), name)
+        if position < 0:
+            return Err(frame_error("E_FRAME_COLUMN", "no column `" + name + "`"))
+        set rules = list_push(rules, StyleRule(".col" + int_to_text(position), style_properties(props)))
+    return Ok(style_set_table_styles(style, rules, false))
+
+pub fn style_set_row_styles(style: Style, rows: List[Int], props: Text) -> Style:
+    var rules: List[StyleRule] = []
+    for row in rows:
+        set rules = list_push(rules, StyleRule(".row" + int_to_text(row), style_properties(props)))
+    return style_set_table_styles(style, rules, false)
+
+# An attribute of the `<table>` element (`class`, `data-id`): its value is quoted and escaped; a name that is not letters,
+# digits, `-` or `_` is `E_FRAME_ARGUMENT`.
+pub fn style_set_table_attribute(style: Style, name: Text, value: Text) -> Result[Style, StdError]:
+    if not is_name(name):
+        return Err(frame_error("E_FRAME_ARGUMENT", "`" + name + "` is not an attribute name"))
+    return Ok(with_attributes(style, list_push(style.attributes, StyleProperty(name, value))))
+
+# The style with the headers kept in view while scrolling: `axis` 0 the index, 1 the column headers.
+pub fn style_set_sticky(style: Style, axis: Int, pixel_size: Int) -> Style:
+    var rules: List[StyleRule] = []
+    let props = "position: sticky; background-color: inherit;"
+    var px = pixel_size
+    if px < 0:
+        set px = 0
+    if axis == 1:
+        if len(frame_index_names(style.frame)) <= 1:
+            set rules = [StyleRule("thead tr:nth-child(1) th", list_concat(style_properties(props), style_properties("top: 0px; z-index: 2;")))]
+        else:
+            set rules = [StyleRule("thead tr:nth-child(1) th", list_concat(style_properties(props), style_properties("top: 0px; height: " + int_to_text(px) + "px; z-index: 2;")))]
+    else:
+        set rules = [StyleRule("thead tr th:nth-child(1)", list_concat(style_properties(props), style_properties("left: 0px; z-index: 3 !important;"))), StyleRule("tbody tr th:nth-child(1)", list_concat(style_properties(props), style_properties("left: 0px; z-index: 1;")))]
+    return style_set_table_styles(style, rules, false)
+
+# The style with the index (its labels, not its rows' values) hidden.
+pub fn style_hide_index(style: Style) -> Style:
+    return with_hidden(style, true, style.hidden_columns, style.hidden_rows, style.hidden_index_names, style.hidden_column_names)
+
+# The style with these columns hidden (all of them when empty).
+pub fn style_hide_columns(style: Style, columns: List[Text]) -> Style:
+    var hidden = style.hidden_columns
+    if len(columns) == 0:
+        set hidden = frame_names(frame_values(style.frame))
+    else:
+        set hidden = list_concat(hidden, columns)
+    return with_hidden(style, style.hidden_index, hidden, style.hidden_rows, style.hidden_index_names, style.hidden_column_names)
+
+# The style with the rows at these positions hidden.
+pub fn style_hide_rows(style: Style, rows: List[Int]) -> Style:
+    return with_hidden(style, style.hidden_index, style.hidden_columns, list_concat(style.hidden_rows, rows), style.hidden_index_names, style.hidden_column_names)
+
+# The style with the index names (`axis` 0) or the column names (`axis` 1) hidden.
+pub fn style_hide_names(style: Style, axis: Int) -> Style:
+    if axis == 0:
+        return with_hidden(style, style.hidden_index, style.hidden_columns, style.hidden_rows, true, style.hidden_column_names)
+    return with_hidden(style, style.hidden_index, style.hidden_columns, style.hidden_rows, style.hidden_index_names, true)
+
+# The style with the rows of `other` written under its own, as a footer (pandas `Styler.concat`).
+pub fn style_concat(style: Style, other: Style) -> Style:
+    return with_footers(style, list_push(style.footers, other))
+
+# ---- writing: HTML ---------------------------------------------------------------------------------------------------
+
+# The options of `style_to_html_with`.
+pub record StyleHtmlOptions:
+    doctype_html: Bool
+    exclude_styles: Bool
+    bold_headers: Bool
+    sparse_index: Bool
+
+pub fn style_html_options() -> StyleHtmlOptions:
+    return StyleHtmlOptions(false, false, false, true)
+
+pub fn style_html_with_doctype_html(options: StyleHtmlOptions, value: Bool) -> StyleHtmlOptions:
+    return StyleHtmlOptions(value, options.exclude_styles, options.bold_headers, options.sparse_index)
+
+pub fn style_html_with_exclude_styles(options: StyleHtmlOptions, value: Bool) -> StyleHtmlOptions:
+    return StyleHtmlOptions(options.doctype_html, value, options.bold_headers, options.sparse_index)
+
+pub fn style_html_with_bold_headers(options: StyleHtmlOptions, value: Bool) -> StyleHtmlOptions:
+    return StyleHtmlOptions(options.doctype_html, options.exclude_styles, value, options.sparse_index)
+
+pub fn style_html_with_sparse_index(options: StyleHtmlOptions, value: Bool) -> StyleHtmlOptions:
+    return StyleHtmlOptions(options.doctype_html, options.exclude_styles, options.bold_headers, value)
+
+fn hex_digit_text(value: Int) -> Text:
+    return text_slice("0123456789abcdef", value, value + 1)
+
+# The id of the table: its `uuid`, or five hex digits taken from the column names and the number of rows.
+fn table_id(style: Style) -> Text:
+    var uuid = ""
+    if style.uuid != "":
+        for ch in text_chars(style.uuid):
+            if is_name_char(ch):
+                set uuid = uuid + ch
+            else:
+                set uuid = uuid + "_"
+        return "T_" + uuid
+    var hash = frame_rows(style.frame) + 7
+    for name in frame_names(style.frame):
+        for ch in text_chars(name):
+            set hash = (hash * 31 + text_find("0123456789abcdefghijklmnopqrstuvwxyz", text_lower_native(ch), 0) + 2) % 1048576
+    return "T_" + hex_digit_text(hash // 65536 % 16) + hex_digit_text(hash // 4096 % 16) + hex_digit_text(hash // 256 % 16) + hex_digit_text(hash // 16 % 16) + hex_digit_text(hash % 16)
+
+fn rule_lines(properties: List[StyleProperty]) -> Text:
+    var out = ""
+    for one in properties:
+        set out = out + "  " + one.name + ": " + one.value + ";\n"
+    return out
+
+fn selector_text(id: Text, selector: Text) -> Text:
+    var parts: List[Text] = []
+    for part in text_split(selector, ","):
+        let trimmed = trim_spaces(part)
+        if trimmed != "":
+            set parts = list_push(parts, "#" + id + " " + trimmed)
+    return text_join_native(parts, ", ")
+
+# The CSS key of a cell for grouping: the declarations in order.
+fn cell_css_map(cells: List[StyleCell], hidden_rows: List[Int], hidden_columns: List[Text]) -> Map[Text, Text]:
+    var out: Map[Text, Text] = {}
+    for one in cells:
+        let key = int_to_text(one.row) + "|" + one.column
+        var line = "  " + one.property + ": " + one.value + ";\n"
+        match map_get(out, key):
+            Some(before):
+                set out = map_set(out, key, before + line)
+            None:
+                set out = map_set(out, key, line)
+    return out
+
+record CssGroup:
+    body: Text
+    ids: List[Text]
+
+# The cell rules of `style` for the cells that are shown, grouped by identical declarations in the order each first
+# appears reading the table by rows. `prefix` is the part of the id before `row` (`T_u_` or `T_u_foot0_`).
+fn cell_groups(style: Style, prefix: Text, groups_in: List[CssGroup]) -> List[CssGroup]:
+    var groups = groups_in
+    let map = cell_css_map(style.cells, style.hidden_rows, style.hidden_columns)
+    var row = 0
+    while row < frame_rows(style.frame):
+        if contains_row(style.hidden_rows, row):
+            set row = row + 1
+            continue
+        var c = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                match map_get(map, int_to_text(row) + "|" + column_name(column)):
+                    Some(body):
+                        let id = prefix + "row" + int_to_text(row) + "_col" + int_to_text(c)
+                        var found = false
+                        var next: List[CssGroup] = []
+                        for group in groups:
+                            if group.body == body:
+                                set next = list_push(next, CssGroup(group.body, list_push(group.ids, id)))
+                                set found = true
+                            else:
+                                set next = list_push(next, group)
+                        if not found:
+                            set next = list_push(next, CssGroup(body, [id]))
+                        set groups = next
+                    None:
+                        set groups = groups
+            set c = c + 1
+        set row = row + 1
+    return groups
+
+fn style_block(style: Style, o: StyleHtmlOptions) -> Text:
+    let id = table_id(style)
+    var out = "<style type=\"text/css\">\n"
+    var rules = style.rules
+    if o.bold_headers:
+        set rules = list_push(rules, StyleRule("th", [StyleProperty("font-weight", "bold")]))
+    for rule in rules:
+        if len(rule.properties) > 0:
+            set out = out + selector_text(id, rule.selector) + " {\n" + rule_lines(rule.properties) + "}\n"
+    var groups: List[CssGroup] = cell_groups(style, id + "_", [])
+    var foot = 0
+    for footer in style.footers:
+        set groups = cell_groups(footer, id + "_foot" + int_to_text(foot) + "_", groups)
+        set foot = foot + 1
+    for group in groups:
+        var ids: List[Text] = []
+        for one in group.ids:
+            set ids = list_push(ids, "#" + one)
+        set out = out + text_join_native(ids, ", ") + " {\n" + group.body + "}\n"
+    return out + "</style>\n"
+
+fn attribute_text(style: Style) -> Text:
+    var out = ""
+    for one in style.attributes:
+        set out = out + " " + one.name + "=\"" + html_escape_attribute(one.value) + "\""
+    return out
+
+fn index_has_names(style: Style) -> Bool:
+    for name in frame_index_names(style.frame):
+        if name != "":
+            return true
+    return false
+
+fn row_visible(style: Style, row: Int) -> Bool:
+    return not contains_row(style.hidden_rows, row)
+
+fn visible_rows(style: Style) -> List[Int]:
+    var out: List[Int] = []
+    var row = 0
+    while row < frame_rows(style.frame):
+        if row_visible(style, row):
+            set out = list_push(out, row)
+        set row = row + 1
+    return out
+
+# How many visible rows from position `at` of `rows` carry the label of `level` and the labels above it (the rowspan).
+fn level_span(levels: List[List[Text]], level: Int, rows: List[Int], at: Int) -> Int:
+    var count = 1
+    var next = at + 1
+    while next < len(rows):
+        var same = true
+        var up = 0
+        while up <= level:
+            if levels[up][rows[next]] != levels[up][rows[at]]:
+                set same = false
+            set up = up + 1
+        if not same:
+            return count
+        set count = count + 1
+        set next = next + 1
+    return count
+
+fn starts_run(levels: List[List[Text]], level: Int, rows: List[Int], at: Int) -> Bool:
+    if at == 0:
+        return true
+    var up = 0
+    while up <= level:
+        if levels[up][rows[at]] != levels[up][rows[at - 1]]:
+            return true
+        set up = up + 1
+    return false
+
+fn th(id: Text, classes: Text, attributes: Text, text: Text, plain: Bool) -> Text:
+    if plain:
+        return "      <th " + attributes + ">" + text + "</th>"
+    var head = "      <th"
+    if id != "":
+        set head = head + " id=\"" + id + "\""
+    return head + " class=\"" + classes + "\" " + attributes + ">" + text + "</th>"
+
+fn td(id: Text, classes: Text, text: Text, plain: Bool) -> Text:
+    if plain:
+        return "      <td >" + text + "</td>"
+    return "      <td id=\"" + id + "\" class=\"" + classes + "\" >" + text + "</td>"
+
+fn body_rows(style: Style, prefix: Text, foot: Text, sparse: Bool, plain: Bool, levels: List[List[Text]], texts: List[List[Text]]) -> List[Text]:
+    var lines: List[Text] = []
+    let rows = visible_rows(style)
+    var at = 0
+    for row in rows:
+        let r = int_to_text(row)
+        set lines = list_push(lines, "    <tr>")
+        if not style.hidden_index:
+            var level = 0
+            while level < len(levels):
+                let l = int_to_text(level)
+                var show = true
+                var attributes = ""
+                if sparse and len(levels) > 1:
+                    set show = starts_run(levels, level, rows, at)
+                    if show:
+                        let span = level_span(levels, level, rows, at)
+                        if span > 1:
+                            set attributes = "rowspan=\"" + int_to_text(span) + "\""
+                if show:
+                    set lines = list_push(lines, th(prefix + "level" + l + "_" + foot + "row" + r, foot + "row_heading level" + l + " " + foot + "row" + r, attributes, levels[level][row], plain))
+                set level = level + 1
+        var c = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                let cc = int_to_text(c)
+                set lines = list_push(lines, td(prefix + foot + "row" + r + "_col" + cc, foot + "data " + foot + "row" + r + " col" + cc, texts[c][row], plain))
+            set c = c + 1
+        set lines = list_push(lines, "    </tr>")
+        set at = at + 1
+    return lines
+
+# `style` as an HTML table with its CSS in a `<style>` element, as `Styler.to_html` writes it. Every cell, label, caption and
+# attribute is escaped.
+pub fn style_to_html(style: Style) -> Result[Text, StdError]:
+    return style_to_html_with(style, style_html_options())
+
+pub fn style_to_html_with(style: Style, o: StyleHtmlOptions) -> Result[Text, StdError]:
+    let id = table_id(style)
+    let texts = shown_cells(style, "html")?
+    let levels = shown_levels(style, "html")?
+    let headers = shown_headers(style, "html")?
+    var lines: List[Text] = []
+    var open = "<table id=\"" + id + "\"" + attribute_text(style) + ">"
+    if o.exclude_styles:
+        set open = "<table" + attribute_text(style) + ">"
+    set lines = list_push(lines, open)
+    if style.caption != "":
+        set lines = list_push(lines, "  <caption>" + html_escape(style.caption) + "</caption>")
+    set lines = list_push(lines, "  <thead>")
+    set lines = list_push(lines, "    <tr>")
+    var level = 0
+    if not style.hidden_index:
+        while level < len(levels):
+            if level < len(levels) - 1:
+                set lines = list_push(lines, th("", "blank", "", "&nbsp;", o.exclude_styles))
+            else:
+                set lines = list_push(lines, th("", "blank level0", "", "&nbsp;", o.exclude_styles))
+            set level = level + 1
+    var c = 0
+    for column in frame_value_columns(style.frame):
+        if not contains_name(style.hidden_columns, column_name(column)):
+            let cc = int_to_text(c)
+            set lines = list_push(lines, th(id + "_level0_col" + cc, "col_heading level0 col" + cc, "", headers[c], o.exclude_styles))
+        set c = c + 1
+    set lines = list_push(lines, "    </tr>")
+    if index_has_names(style) and not style.hidden_index and not style.hidden_index_names:
+        set lines = list_push(lines, "    <tr>")
+        var k = 0
+        for name in frame_index_names(style.frame):
+            set lines = list_push(lines, th("", "index_name level" + int_to_text(k), "", escape_with(name, "html"), o.exclude_styles))
+            set k = k + 1
+        var d = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                set lines = list_push(lines, th("", "blank col" + int_to_text(d), "", "&nbsp;", o.exclude_styles))
+            set d = d + 1
+        set lines = list_push(lines, "    </tr>")
+    set lines = list_push(lines, "  </thead>")
+    set lines = list_push(lines, "  <tbody>")
+    set lines = list_concat(lines, body_rows(style, id + "_", "", o.sparse_index, o.exclude_styles, levels, texts))
+    var foot = 0
+    for footer in style.footers:
+        let foot_texts = shown_cells(footer, "html")?
+        let foot_levels = shown_levels(footer, "html")?
+        set lines = list_concat(lines, body_rows(footer, id + "_", "foot" + int_to_text(foot) + "_", o.sparse_index, o.exclude_styles, foot_levels, foot_texts))
+        set foot = foot + 1
+    set lines = list_push(lines, "  </tbody>")
+    set lines = list_push(lines, "</table>")
+    var block = ""
+    if not o.exclude_styles:
+        set block = style_block(style, o)
+    let table = text_join_native(lines, "\n") + "\n"
+    if o.doctype_html:
+        return Ok("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n" + block + "</head>\n<body>\n" + table + "</body>\n</html>\n")
+    return Ok(block + table)
+
+# ---- writing: text ---------------------------------------------------------------------------------------------------
+
+# `style` as text with its formatted values joined by `delimiter`, as `Styler.to_string` writes it.
+pub fn style_to_string_with(style: Style, delimiter: Text) -> Result[Text, StdError]:
+    let texts = shown_cells(style, "text")?
+    let levels = shown_levels(style, "text")?
+    let headers = shown_headers(style, "text")?
+    var lines: List[Text] = []
+    var head: List[Text] = []
+    if not style.hidden_index:
+        for level in levels:
+            set head = list_push(head, "")
+    var c = 0
+    for column in frame_value_columns(style.frame):
+        if not contains_name(style.hidden_columns, column_name(column)):
+            set head = list_push(head, headers[c])
+        set c = c + 1
+    set lines = list_push(lines, text_join_native(head, delimiter))
+    if index_has_names(style) and not style.hidden_index and not style.hidden_index_names:
+        var names: List[Text] = []
+        for name in frame_index_names(style.frame):
+            set names = list_push(names, name)
+        var d = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                set names = list_push(names, "")
+            set d = d + 1
+        set lines = list_push(lines, text_join_native(names, delimiter))
+    let rows = visible_rows(style)
+    var at = 0
+    for row in rows:
+        var cells: List[Text] = []
+        if not style.hidden_index:
+            var level = 0
+            while level < len(levels):
+                if len(levels) == 1 or starts_run(levels, level, rows, at):
+                    set cells = list_push(cells, levels[level][row])
+                set level = level + 1
+        var k = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                set cells = list_push(cells, texts[k][row])
+            set k = k + 1
+        set lines = list_push(lines, text_join_native(cells, delimiter))
+        set at = at + 1
+    return Ok(text_join_native(lines, "\n") + "\n")
+
+pub fn style_to_string(style: Style) -> Result[Text, StdError]:
+    return style_to_string_with(style, " ")
+
+# ---- writing: LaTeX --------------------------------------------------------------------------------------------------
+
+# The options of `style_to_latex_with`: `environment` is empty for a `table` around a `tabular` (only with a caption, a label
+# or a position) or `longtable`; `clines` is empty, `all;index` or `skip-last;index`; `convert_css` turns the cell styles
+# that have a LaTeX form (`color`, `background-color`, `font-weight`, `font-style`) into commands.
+pub record StyleLatexOptions:
+    column_format: Text
+    position: Text
+    position_float: Text
+    hrules: Bool
+    label: Text
+    environment: Text
+    clines: Text
+    convert_css: Bool
+    multirow_align: Text
+    multicol_align: Text
+    siunitx: Bool
+
+pub fn style_latex_options() -> StyleLatexOptions:
+    return StyleLatexOptions("", "", "", false, "", "", "", false, "c", "r", false)
+
+pub fn style_latex_with_column_format(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(value, options.position, options.position_float, options.hrules, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_position(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, value, options.position_float, options.hrules, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_position_float(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, value, options.hrules, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_hrules(options: StyleLatexOptions, value: Bool) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, value, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_label(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, value, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_environment(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, value, options.clines, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_clines(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, options.environment, value, options.convert_css, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_convert_css(options: StyleLatexOptions, value: Bool) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, options.environment, options.clines, value, options.multirow_align, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_multirow_align(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, options.environment, options.clines, options.convert_css, value, options.multicol_align, options.siunitx)
+
+pub fn style_latex_with_multicol_align(options: StyleLatexOptions, value: Text) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, value, options.siunitx)
+
+pub fn style_latex_with_siunitx(options: StyleLatexOptions, value: Bool) -> StyleLatexOptions:
+    return StyleLatexOptions(options.column_format, options.position, options.position_float, options.hrules, options.label, options.environment, options.clines, options.convert_css, options.multirow_align, options.multicol_align, value)
+
+fn hex_pair_value(text: Text) -> Int:
+    return hex_value(text_slice(text, 0, 1)) * 16 + hex_value(text_slice(text, 1, 2))
+
+fn latex_color(value: Text, command: Text, arg: Text) -> Text:
+    if text_starts_with(value, "#") and len(value) == 7:
+        return "\\" + command + "[HTML]{" + text_upper(text_slice(value, 1, 7)) + "}" + arg
+    if text_starts_with(value, "#") and len(value) == 4:
+        var short = ""
+        var at = 1
+        while at < 4:
+            set short = short + text_upper(text_slice(value, at, at + 1)) + text_upper(text_slice(value, at, at + 1))
+            set at = at + 1
+        return "\\" + command + "[HTML]{" + short + "}" + arg
+    return "\\" + command + "{" + value + "}" + arg
+
+# The LaTeX of a cell with its CSS converted: the most recent style is the innermost.
+fn converted(cell: Text, props: List[StyleProperty]) -> Text:
+    var out = cell
+    var at = len(props) - 1
+    while at >= 0:
+        let one = props[at]
+        if one.name == "font-weight" and (one.value == "bold" or one.value == "bolder"):
+            set out = "\\bfseries " + out
+        else if one.name == "font-style" and one.value == "italic":
+            set out = "\\itshape " + out
+        else if one.name == "font-style" and one.value == "oblique":
+            set out = "\\slshape " + out
+        else if one.name == "color":
+            set out = latex_color(one.value, "color", "") + " " + out
+        else if one.name == "background-color":
+            set out = "{" + latex_color(one.value, "cellcolor", "") + "} " + out
+        set at = at - 1
+    return out
+
+# Without `convert_css` pandas writes each declaration as a command: `\name value ` before the cell.
+fn latex_styled(cell: Text, props: List[StyleProperty], convert: Bool) -> Text:
+    if len(props) == 0:
+        return cell
+    if convert:
+        return converted(cell, props)
+    var out = cell
+    var at = len(props) - 1
+    while at >= 0:
+        set out = "\\" + props[at].name + props[at].value + " " + out
+        set at = at - 1
+    return out
+
+fn cell_properties(style: Style, row: Int, name: Text) -> List[StyleProperty]:
+    var out: List[StyleProperty] = []
+    for one in style.cells:
+        if one.row == row and one.column == name:
+            set out = list_push(out, StyleProperty(one.property, one.value))
+    return out
+
+fn latex_rule(options: StyleLatexOptions, text: Text) -> List[Text]:
+    if options.hrules:
+        return [text]
+    return []
+
+# `style` as a LaTeX table, as `Styler.to_latex` writes it.
+pub fn style_to_latex(style: Style) -> Result[Text, StdError]:
+    return style_to_latex_with(style, style_latex_options())
+
+pub fn style_to_latex_with(style: Style, o: StyleLatexOptions) -> Result[Text, StdError]:
+    let texts = shown_cells(style, "latex")?
+    let levels = shown_levels(style, "latex")?
+    let headers = shown_headers(style, "latex")?
+    let rows = visible_rows(style)
+    var format = o.column_format
+    var visible: List[Column] = []
+    for column in frame_value_columns(style.frame):
+        if not contains_name(style.hidden_columns, column_name(column)):
+            set visible = list_push(visible, column)
+    var shown_levels_count = len(levels)
+    if style.hidden_index:
+        set shown_levels_count = 0
+    if format == "":
+        var k = 0
+        while k < shown_levels_count:
+            set format = format + "l"
+            set k = k + 1
+        for column in visible:
+            if is_numeric_column(column):
+                if o.siunitx:
+                    set format = format + "S"
+                else:
+                    set format = format + "r"
+            else:
+                set format = format + "l"
+    var head: List[Text] = []
+    var head_cells: List[Text] = []
+    var k = 0
+    while k < shown_levels_count:
+        set head_cells = list_push(head_cells, "")
+        set k = k + 1
+    var c = 0
+    for column in frame_value_columns(style.frame):
+        if not contains_name(style.hidden_columns, column_name(column)):
+            var text = headers[c]
+            if o.siunitx and is_numeric_column(column):
+                set text = "{" + text + "}"
+            set head_cells = list_push(head_cells, text)
+        set c = c + 1
+    set head = list_push(head, text_join_native(head_cells, " & ") + " \\\\")
+    if index_has_names(style) and not style.hidden_index and not style.hidden_index_names:
+        var names: List[Text] = []
+        for name in frame_index_names(style.frame):
+            set names = list_push(names, escape_with(name, "latex"))
+        for column in visible:
+            set names = list_push(names, "")
+        set head = list_push(head, text_join_native(names, " & ") + " \\\\")
+    var body: List[Text] = []
+    var at = 0
+    for row in rows:
+        var cells: List[Text] = []
+        var level = 0
+        while level < shown_levels_count:
+            if len(levels) == 1 or starts_run(levels, level, rows, at):
+                var label = levels[level][row]
+                if len(levels) > 1:
+                    let span = level_span(levels, level, rows, at)
+                    if span > 1:
+                        set label = "\\multirow[" + o.multirow_align + "]{" + int_to_text(span) + "}{*}{" + label + "}"
+                set cells = list_push(cells, label)
+            else:
+                set cells = list_push(cells, "")
+            set level = level + 1
+        var d = 0
+        for column in frame_value_columns(style.frame):
+            if not contains_name(style.hidden_columns, column_name(column)):
+                set cells = list_push(cells, latex_styled(texts[d][row], cell_properties(style, row, column_name(column)), o.convert_css))
+            set d = d + 1
+        set body = list_push(body, text_join_native(cells, " & ") + " \\\\")
+        if o.clines != "" and len(levels) > 1 and not style.hidden_index:
+            var rules: List[Text] = []
+            var up = 0
+            while up < len(levels):
+                var changed = at == len(rows) - 1
+                var below = 0
+                while below <= up and not changed:
+                    if levels[below][rows[at + 1]] != levels[below][row]:
+                        set changed = true
+                    set below = below + 1
+                if changed and not (o.clines == "skip-last;index" and at == len(rows) - 1):
+                    set rules = list_push(rules, "\\cline{" + int_to_text(up + 1) + "-" + int_to_text(shown_levels_count) + "}")
+                set up = up + 1
+            if len(rules) > 0:
+                set body = list_push(body, text_join_native(rules, " "))
+        set at = at + 1
+    var lines: List[Text] = []
+    var floating = style.caption != "" or o.label != "" or o.position != "" or o.position_float != ""
+    if o.environment == "longtable":
+        set lines = list_push(lines, "\\begin{longtable}" + position_text(o.position) + "{" + format + "}")
+        var title = ""
+        if style.caption != "":
+            if style.short_caption != "":
+                set title = "\\caption[" + escape_with(style.short_caption, "latex") + "]{" + escape_with(style.caption, "latex") + "}"
+            else:
+                set title = "\\caption{" + escape_with(style.caption, "latex") + "}"
+        if o.label != "":
+            if title != "":
+                set title = title + " "
+            set title = title + "\\label{" + o.label + "}"
+        if title != "":
+            set lines = list_push(lines, title + " \\\\")
+        set lines = list_concat(lines, latex_rule(o, "\\toprule"))
+        set lines = list_concat(lines, head)
+        set lines = list_concat(lines, latex_rule(o, "\\midrule"))
+        set lines = list_push(lines, "\\endfirsthead")
+        if style.caption != "":
+            set lines = list_push(lines, "\\caption[]{" + escape_with(style.caption, "latex") + "} \\\\")
+        set lines = list_concat(lines, latex_rule(o, "\\toprule"))
+        set lines = list_concat(lines, head)
+        set lines = list_concat(lines, latex_rule(o, "\\midrule"))
+        set lines = list_push(lines, "\\endhead")
+        set lines = list_concat(lines, latex_rule(o, "\\midrule"))
+        set lines = list_push(lines, "\\multicolumn{" + int_to_text(len(head_cells)) + "}{" + o.multicol_align + "}{Continued on next page} \\\\")
+        set lines = list_concat(lines, latex_rule(o, "\\midrule"))
+        set lines = list_push(lines, "\\endfoot")
+        set lines = list_concat(lines, latex_rule(o, "\\bottomrule"))
+        set lines = list_push(lines, "\\endlastfoot")
+        set lines = list_concat(lines, body)
+        set lines = list_push(lines, "\\end{longtable}")
+        return Ok(text_join_native(lines, "\n") + "\n")
+    if floating:
+        set lines = list_push(lines, "\\begin{table}" + position_text(o.position))
+        if o.position_float != "":
+            set lines = list_push(lines, "\\" + o.position_float)
+        if style.caption != "":
+            if style.short_caption != "":
+                set lines = list_push(lines, "\\caption[" + escape_with(style.short_caption, "latex") + "]{" + escape_with(style.caption, "latex") + "}")
+            else:
+                set lines = list_push(lines, "\\caption{" + escape_with(style.caption, "latex") + "}")
+        if o.label != "":
+            set lines = list_push(lines, "\\label{" + o.label + "}")
+    set lines = list_push(lines, "\\begin{tabular}{" + format + "}")
+    set lines = list_concat(lines, latex_rule(o, "\\toprule"))
+    set lines = list_concat(lines, head)
+    set lines = list_concat(lines, latex_rule(o, "\\midrule"))
+    set lines = list_concat(lines, body)
+    set lines = list_concat(lines, latex_rule(o, "\\bottomrule"))
+    set lines = list_push(lines, "\\end{tabular}")
+    if floating:
+        set lines = list_push(lines, "\\end{table}")
+    return Ok(text_join_native(lines, "\n") + "\n")
+
+fn position_text(position: Text) -> Text:
+    if position == "":
+        return ""
+    return "[" + position + "]"
