@@ -2,8 +2,8 @@
 //! tokenizer and tree builder the package had in Guion, with the same results, as one pass over
 //! the bytes. It keeps a tree of parallel lists indexed by node number (node 0 is the document).
 
-/// The most nodes a page may have.
-const MAX_NODES: usize = 20_000_000;
+/// The most nodes a page may have, whatever the collection limit.
+pub const MAX_NODES: usize = 20_000_000;
 /// The deepest nesting of open elements.
 const MAX_DEPTH: usize = 512;
 
@@ -87,80 +87,37 @@ fn is_name_byte(byte: u8) -> bool {
     !(is_white(byte) || byte == 47 || byte == 62 || byte == 61)
 }
 
-fn entity(name: &str) -> Option<&'static str> {
-    match name {
-        "amp" => Some("&"),
-        "lt" => Some("<"),
-        "gt" => Some(">"),
-        "quot" => Some("\""),
-        "apos" => Some("'"),
-        "nbsp" => Some("\u{a0}"),
-        "copy" => Some("\u{a9}"),
-        "reg" => Some("\u{ae}"),
-        "trade" => Some("\u{2122}"),
-        "hellip" => Some("\u{2026}"),
-        "mdash" => Some("\u{2014}"),
-        "ndash" => Some("\u{2013}"),
-        "lsquo" => Some("\u{2018}"),
-        "rsquo" => Some("\u{2019}"),
-        "ldquo" => Some("\u{201c}"),
-        "rdquo" => Some("\u{201d}"),
-        "bull" => Some("\u{2022}"),
-        "middot" => Some("\u{b7}"),
-        "euro" => Some("\u{20ac}"),
-        "pound" => Some("\u{a3}"),
-        "yen" => Some("\u{a5}"),
-        "cent" => Some("\u{a2}"),
-        "sect" => Some("\u{a7}"),
-        "deg" => Some("\u{b0}"),
-        "plusmn" => Some("\u{b1}"),
-        "times" => Some("\u{d7}"),
-        "divide" => Some("\u{f7}"),
-        "laquo" => Some("\u{ab}"),
-        "raquo" => Some("\u{bb}"),
-        "para" => Some("\u{b6}"),
-        "frac12" => Some("\u{bd}"),
-        "frac14" => Some("\u{bc}"),
-        "frac34" => Some("\u{be}"),
-        "sup2" => Some("\u{b2}"),
-        "sup3" => Some("\u{b3}"),
-        "micro" => Some("\u{b5}"),
-        "larr" => Some("\u{2190}"),
-        "rarr" => Some("\u{2192}"),
-        "uarr" => Some("\u{2191}"),
-        "darr" => Some("\u{2193}"),
-        "ensp" => Some("\u{2002}"),
-        "emsp" => Some("\u{2003}"),
-        "thinsp" => Some("\u{2009}"),
-        "zwj" => Some("\u{200d}"),
-        "zwnj" => Some("\u{200c}"),
-        "shy" => Some("\u{ad}"),
-        "iexcl" => Some("\u{a1}"),
-        "iquest" => Some("\u{bf}"),
-        "eacute" => Some("\u{e9}"),
-        "egrave" => Some("\u{e8}"),
-        "agrave" => Some("\u{e0}"),
-        "aacute" => Some("\u{e1}"),
-        "ntilde" => Some("\u{f1}"),
-        "uuml" => Some("\u{fc}"),
-        "ouml" => Some("\u{f6}"),
-        "auml" => Some("\u{e4}"),
-        "szlig" => Some("\u{df}"),
-        "ccedil" => Some("\u{e7}"),
-        "minus" => Some("\u{2212}"),
-        "infin" => Some("\u{221e}"),
-        "ne" => Some("\u{2260}"),
-        "le" => Some("\u{2264}"),
-        "ge" => Some("\u{2265}"),
-        _ => None,
+/// The text a character reference number stands for: the windows-1252 letters for 128 to 159, as pages and
+/// parsers read them, and `None` for 0, a surrogate or a number past U+10FFFF.
+fn numeric_reference(code: u32) -> Option<char> {
+    const CP1252: [u32; 32] = [
+        0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
+        0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
+    ];
+    match code {
+        0 => None,
+        128..=159 => char::from_u32(CP1252[(code - 128) as usize]),
+        _ => char::from_u32(code),
     }
 }
 
-/// The text with its character references replaced; an unknown or unfinished one stays as written.
+/// The value of a name written with its `;` (`amp;`) or, for the legacy names, without it.
+fn named(name: &str) -> Option<&'static str> {
+    crate::html_entities::ENTITIES
+        .binary_search_by(|(known, _)| (*known).cmp(name))
+        .ok()
+        .map(|at| crate::html_entities::ENTITIES[at].1)
+}
+
+/// The text with its character references replaced (the HTML Standard's names, and numbers with or without
+/// the closing `;`); an unknown or unfinished one stays as written. One pass: each `&` looks at the next 33
+/// characters at most.
 pub fn decode(text: &str) -> String {
     if !text.contains('&') {
         return text.to_owned();
     }
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
@@ -170,33 +127,62 @@ pub fn decode(text: &str) -> String {
         };
         let amp = at + found;
         out.push_str(&text[at..amp]);
-        let semi = text[amp..].find(';').map(|offset| amp + offset);
-        let Some(semi) = semi.filter(|semi| text[amp..*semi].chars().count() <= 32) else {
-            out.push('&');
-            at = amp + 1;
-            continue;
-        };
-        let body = &text[amp + 1..semi];
-        let replaced: Option<String> = if let Some(number) = body.strip_prefix('#') {
-            let code = if let Some(hex) = number.strip_prefix(['x', 'X']) {
-                i64::from_str_radix(hex, 16).ok()
-            } else {
-                number.parse::<i64>().ok()
+        let start = amp + 1;
+        if bytes.get(start) == Some(&b'#') {
+            let (radix, digits_at) = match bytes.get(start + 1) {
+                Some(b'x' | b'X') => (16, start + 2),
+                _ => (10, start + 1),
             };
-            code.filter(|code| *code > 0 && *code <= 1_114_111 && !(55_296..=57_343).contains(code))
-                .and_then(|code| char::from_u32(code as u32))
-                .map(|c| c.to_string())
-        } else {
-            entity(body).map(str::to_owned)
-        };
-        match replaced {
-            Some(found) => {
-                out.push_str(&found);
-                at = semi + 1;
+            let mut end = digits_at;
+            while end < bytes.len() && end - digits_at < 8 && (bytes[end] as char).is_digit(radix) {
+                end += 1;
+            }
+            if end > digits_at {
+                let code = u32::from_str_radix(&text[digits_at..end], radix).unwrap_or(u32::MAX);
+                if let Some(c) = numeric_reference(code) {
+                    out.push(c);
+                    at = if bytes.get(end) == Some(&b';') {
+                        end + 1
+                    } else {
+                        end
+                    };
+                    continue;
+                }
+            }
+            out.push('&');
+            at = start;
+            continue;
+        }
+        // The longest run of letters and digits (a name is at most 31 characters).
+        let mut end = start;
+        while end < bytes.len() && end - start < 32 && bytes[end].is_ascii_alphanumeric() {
+            end += 1;
+        }
+        if bytes.get(end) == Some(&b';') && end > start {
+            if let Some(value) = named(&text[start..=end]) {
+                out.push_str(value);
+                at = end + 1;
+                continue;
+            }
+        }
+        // A legacy name stands without its `;`: the longest one that is a prefix of the run.
+        let mut cut = end;
+        let mut hit = None;
+        while cut > start {
+            if let Some(value) = named(&text[start..cut]) {
+                hit = Some((value, cut));
+                break;
+            }
+            cut -= 1;
+        }
+        match hit {
+            Some((value, cut)) => {
+                out.push_str(value);
+                at = cut;
             }
             None => {
                 out.push('&');
-                at = amp + 1;
+                at = start;
             }
         }
     }
@@ -262,8 +248,19 @@ impl Tree {
     }
 }
 
-/// Parses a page. An `Err` is a limit: more than 20,000,000 nodes, or nesting past 512 elements.
-pub fn parse(data: &[u8]) -> Result<Tree, String> {
+/// The bytes one node takes in the tree (its entries in the ten lists, and a short tag).
+pub const NODE_BYTES: usize = 200;
+/// Nodes charged at a time.
+const CHARGE_NODES: usize = 4096;
+
+/// Parses a page into at most `node_cap` nodes. An `Err` is a limit: too many nodes, or nesting past 512
+/// elements, or `charge` (called with the bytes the next 4,096 nodes will take) refusing.
+pub fn parse(
+    data: &[u8],
+    node_cap: usize,
+    charge: &mut dyn FnMut(usize) -> bool,
+) -> Result<Tree, String> {
+    let max_nodes = node_cap.min(MAX_NODES);
     let mut tree = Tree::default();
     tree.tag.push("#document".into());
     tree.text.push(String::new());
@@ -276,7 +273,14 @@ pub fn parse(data: &[u8]) -> Result<Tree, String> {
     let mut open: Vec<usize> = vec![0];
     let size = data.len();
     let mut at = 0usize;
+    let mut charged_to = 0usize;
     while at < size {
+        if tree.tag.len() >= charged_to {
+            if !charge(CHARGE_NODES * NODE_BYTES) {
+                return Err("the page needs more memory than the allocation limit allows".into());
+            }
+            charged_to += CHARGE_NODES;
+        }
         let found = find(data, b"<", at);
         let stop = found.unwrap_or(size);
         if stop > at {
@@ -293,8 +297,8 @@ pub fn parse(data: &[u8]) -> Result<Tree, String> {
                 if last >= 0 && tree.tag[last as usize] == "#text" {
                     tree.text[last as usize].push_str(&chunk);
                 } else {
-                    if tree.tag.len() >= MAX_NODES {
-                        return Err("more than 20000000 nodes".into());
+                    if tree.tag.len() >= max_nodes {
+                        return Err(format!("more than {max_nodes} nodes"));
                     }
                     tree.push_node("#text", chunk, top, None);
                 }
@@ -479,16 +483,16 @@ pub fn parse(data: &[u8]) -> Result<Tree, String> {
                     let top = *open.last().expect("the document is open");
                     let top_tag = tree.tag[top].as_str();
                     if top_tag == "table" || is_section(top_tag) {
-                        if tree.tag.len() >= MAX_NODES {
-                            return Err("more than 20000000 nodes".into());
+                        if tree.tag.len() >= max_nodes {
+                            return Err(format!("more than {max_nodes} nodes"));
                         }
                         let id = tree.push_node("tr", String::new(), top, None);
                         open.push(id);
                     }
                 }
             }
-            if tree.tag.len() >= MAX_NODES {
-                return Err("more than 20000000 nodes".into());
+            if tree.tag.len() >= max_nodes {
+                return Err(format!("more than {max_nodes} nodes"));
             }
             let top = *open.last().expect("the document is open");
             let id = tree.push_node(&name, String::new(), top, Some((names, values)));
@@ -528,6 +532,11 @@ pub fn parse(data: &[u8]) -> Result<Tree, String> {
             let last = tree.last[top];
             if last >= 0 && tree.tag[last as usize] == "#text" {
                 tree.text[last as usize].push('<');
+            } else {
+                if tree.tag.len() >= max_nodes {
+                    return Err(format!("more than {max_nodes} nodes"));
+                }
+                tree.push_node("#text", "<".into(), top, None);
             }
             at += 1;
         }

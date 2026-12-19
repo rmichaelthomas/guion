@@ -6,7 +6,7 @@
 # read by a lenient HTML tokenizer and tree builder written for this reader: tags and names in any case,
 # attributes with or without quotes, void elements, comments, doctypes and CDATA skipped, `<script>` and
 # `<style>` read as raw text and left out of cell text, character references (the numeric ones and the
-# named ones in `html_entity_table`), the optional end tags of `p`, `li`, `td`, `th`, `tr`, `thead`,
+# named ones of the HTML Standard), the optional end tags of `p`, `li`, `td`, `th`, `tr`, `thead`,
 # `tbody`, `tfoot` and `option`, and an end tag with no matching start tag ignored. A table's rows are
 # the `tr` of its `thead`, `tbody` and `tfoot` and its own direct `tr`; with no `thead`, the rows at
 # the top made only of `th` are the header. `colspan` repeats a cell to the right and `rowspan` down the
@@ -19,13 +19,14 @@
 # makes columns the index. Unnamed header cells are `Unnamed: i`, a name used twice gets `.1`, `.2`, and the
 # names of a header of several rows are joined with `_`, as the flattened columns of pandas' MultiIndex.
 #
-# Untrusted pages. Nesting deeper than 512 elements, more than 20,000,000 nodes, a colspan or rowspan
-# over 1,000 (HTML's own ceiling is the same for colspan; a larger value is clamped to 1,000) and a table
-# that would expand to more than 20,000,000 cells are all `E_FRAME_FORMAT`; no input makes the reader
+# Untrusted pages. Nesting deeper than 512 elements, more nodes than the collection limit or the allocation limit
+# allows, a colspan or rowspan over 1,000 (HTML's own ceiling is the same for colspan; a larger value is clamped to
+# 1,000) and a table whose spans make more than 2,000,000 cells are all `E_FRAME_FORMAT`; no input makes the reader
 # loop. A page with no matching table is `E_FRAME_PARSE`, as pandas' `ValueError`.
 
 import "std:text"
 import "std:regex"
+import "std:encoding"
 import "std:types"
 import "column.gu"
 import "frame.gu"
@@ -52,231 +53,14 @@ pub record HtmlTree:
 fn html_format_failure(message: Text) -> StdError:
     return StdError("E_FRAME_FORMAT", "html: " + message, "", 0, 0)
 
-fn html_max_nodes() -> Int:
-    return 20000000
-
-fn html_max_depth() -> Int:
-    return 512
-
 fn html_max_span() -> Int:
     return 1000
 
 fn html_max_cells() -> Int:
-    return 20000000
+    return 2000000
 
-fn is_void_tag(tag: Text) -> Bool:
-    return tag == "br" or tag == "img" or tag == "hr" or tag == "input" or tag == "meta" or tag == "link" or tag == "area" or tag == "base" or tag == "col" or tag == "embed" or tag == "param" or tag == "source" or tag == "track" or tag == "wbr"
-
-fn is_block_tag(tag: Text) -> Bool:
-    return tag == "p" or tag == "div" or tag == "ul" or tag == "ol" or tag == "table" or tag == "h1" or tag == "h2" or tag == "h3" or tag == "h4" or tag == "h5" or tag == "h6" or tag == "pre" or tag == "form" or tag == "blockquote" or tag == "dl" or tag == "hr" or tag == "address" or tag == "fieldset" or tag == "section" or tag == "article" or tag == "header" or tag == "footer" or tag == "nav" or tag == "aside" or tag == "main"
-
-fn is_section_tag(tag: Text) -> Bool:
-    return tag == "thead" or tag == "tbody" or tag == "tfoot"
-
-fn is_cell_tag(tag: Text) -> Bool:
-    return tag == "td" or tag == "th"
-
-fn is_white_byte(b: Int) -> Bool:
-    return b == 32 or b == 9 or b == 10 or b == 13 or b == 12
-
-fn is_name_byte(b: Int) -> Bool:
-    return not (is_white_byte(b) or b == 47 or b == 62 or b == 61)
-
-fn blank_text(text: Text) -> Bool:
-    return len(text_trim(text)) == 0
-
-# The character references this reader knows by name (the HTML 4 set and a few more).
-fn html_entity(name: Text) -> Option[Text]:
-    if name == "amp":
-        return Some("&")
-    if name == "lt":
-        return Some("<")
-    if name == "gt":
-        return Some(">")
-    if name == "quot":
-        return Some("\"")
-    if name == "apos":
-        return Some("'")
-    if name == "nbsp":
-        return Some("\u{a0}")
-    if name == "copy":
-        return Some("\u{a9}")
-    if name == "reg":
-        return Some("\u{ae}")
-    if name == "trade":
-        return Some("\u{2122}")
-    if name == "hellip":
-        return Some("\u{2026}")
-    if name == "mdash":
-        return Some("\u{2014}")
-    if name == "ndash":
-        return Some("\u{2013}")
-    if name == "lsquo":
-        return Some("\u{2018}")
-    if name == "rsquo":
-        return Some("\u{2019}")
-    if name == "ldquo":
-        return Some("\u{201c}")
-    if name == "rdquo":
-        return Some("\u{201d}")
-    if name == "bull":
-        return Some("\u{2022}")
-    if name == "middot":
-        return Some("\u{b7}")
-    if name == "euro":
-        return Some("\u{20ac}")
-    if name == "pound":
-        return Some("\u{a3}")
-    if name == "yen":
-        return Some("\u{a5}")
-    if name == "cent":
-        return Some("\u{a2}")
-    if name == "sect":
-        return Some("\u{a7}")
-    if name == "deg":
-        return Some("\u{b0}")
-    if name == "plusmn":
-        return Some("\u{b1}")
-    if name == "times":
-        return Some("\u{d7}")
-    if name == "divide":
-        return Some("\u{f7}")
-    if name == "laquo":
-        return Some("\u{ab}")
-    if name == "raquo":
-        return Some("\u{bb}")
-    if name == "para":
-        return Some("\u{b6}")
-    if name == "frac12":
-        return Some("\u{bd}")
-    if name == "frac14":
-        return Some("\u{bc}")
-    if name == "frac34":
-        return Some("\u{be}")
-    if name == "sup2":
-        return Some("\u{b2}")
-    if name == "sup3":
-        return Some("\u{b3}")
-    if name == "micro":
-        return Some("\u{b5}")
-    if name == "larr":
-        return Some("\u{2190}")
-    if name == "rarr":
-        return Some("\u{2192}")
-    if name == "uarr":
-        return Some("\u{2191}")
-    if name == "darr":
-        return Some("\u{2193}")
-    if name == "ensp":
-        return Some("\u{2002}")
-    if name == "emsp":
-        return Some("\u{2003}")
-    if name == "thinsp":
-        return Some("\u{2009}")
-    if name == "zwj":
-        return Some("\u{200d}")
-    if name == "zwnj":
-        return Some("\u{200c}")
-    if name == "shy":
-        return Some("\u{ad}")
-    if name == "iexcl":
-        return Some("\u{a1}")
-    if name == "iquest":
-        return Some("\u{bf}")
-    if name == "eacute":
-        return Some("\u{e9}")
-    if name == "egrave":
-        return Some("\u{e8}")
-    if name == "agrave":
-        return Some("\u{e0}")
-    if name == "aacute":
-        return Some("\u{e1}")
-    if name == "ntilde":
-        return Some("\u{f1}")
-    if name == "uuml":
-        return Some("\u{fc}")
-    if name == "ouml":
-        return Some("\u{f6}")
-    if name == "auml":
-        return Some("\u{e4}")
-    if name == "szlig":
-        return Some("\u{df}")
-    if name == "ccedil":
-        return Some("\u{e7}")
-    if name == "minus":
-        return Some("\u{2212}")
-    if name == "infin":
-        return Some("\u{221e}")
-    if name == "ne":
-        return Some("\u{2260}")
-    if name == "le":
-        return Some("\u{2264}")
-    if name == "ge":
-        return Some("\u{2265}")
-    return None
-
-# The text with its character references replaced. An unknown or unfinished reference stays as written.
-pub fn html_decode(text: Text) -> Text:
-    if text_find(text, "&", 0) < 0:
-        return text
-    var out = ""
-    var at = 0
-    let size = len(text)
-    while at < size:
-        let amp = text_find(text, "&", at)
-        if amp < 0:
-            set out = out + text_slice(text, at, size)
-            set at = size
-        else:
-            set out = out + text_slice(text, at, amp)
-            let semi = text_find(text, ";", amp)
-            if semi < 0 or semi - amp > 32:
-                set out = out + "&"
-                set at = amp + 1
-            else:
-                let body = text_slice(text, amp + 1, semi)
-                var replaced: Option[Text] = None
-                if text_starts_with(body, "#"):
-                    var code = -1
-                    if text_starts_with(body, "#x") or text_starts_with(body, "#X"):
-                        match text_parse_int_radix(text_slice(body, 2, len(body)), 16):
-                            Ok(found):
-                                set code = found
-                            Err(problem):
-                                set code = -1
-                    else:
-                        match text_parse_int(text_slice(body, 1, len(body))):
-                            Ok(found):
-                                set code = found
-                            Err(problem):
-                                set code = -1
-                    if code > 0 and code <= 1114111 and not (code >= 55296 and code <= 57343):
-                        set replaced = Some(codepoint_text(code))
-                else:
-                    set replaced = html_entity(body)
-                match replaced:
-                    Some(found):
-                        set out = out + found
-                        set at = semi + 1
-                    None:
-                        set out = out + "&"
-                        set at = amp + 1
-    return out
-
-fn codepoint_text(code: Int) -> Text:
-    if code < 128:
-        return text_from_bytes_lossy(bytes_from_ints([code]))
-    if code < 2048:
-        return text_from_bytes_lossy(bytes_from_ints([192 + code // 64, 128 + code % 64]))
-    if code < 65536:
-        return text_from_bytes_lossy(bytes_from_ints([224 + code // 4096, 128 + (code // 64) % 64, 128 + code % 64]))
-    return text_from_bytes_lossy(bytes_from_ints([240 + code // 262144, 128 + (code // 4096) % 64, 128 + (code // 64) % 64, 128 + code % 64]))
-
-fn slice_text(data: Bytes, start: Int, stop: Int) -> Text:
-    return text_from_bytes_lossy(bytes_slice(data, start, stop))
-
-# Parses a page. Everything that changes the tree is inside this one function so that its lists are
-# extended in place.
+# Parses a page natively (`native_html_parse` is a tokenizer and tree builder in one pass). A page with more nodes
+# than the collection limit, or that needs more memory than the allocation limit allows, is an `Err`.
 pub fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
     match native_html_parse(data):
         Ok(nodes):
@@ -284,314 +68,11 @@ pub fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
         Err(problem):
             return Err(html_format_failure(problem.message))
 
-# The same reading in Guion, which the native one is tested against.
-pub fn html_parse_in_guion(data: Bytes) -> Result[HtmlTree, StdError]:
-    var tag: List[Text] = ["#document"]
-    var text: List[Text] = [""]
-    var parent: List[Int] = [-1]
-    var first: List[Int] = [-1]
-    var last: List[Int] = [-1]
-    var next: List[Int] = [-1]
-    var attr_start: List[Int] = [0]
-    var attr_count: List[Int] = [0]
-    var attr_name: List[Text] = []
-    var attr_value: List[Text] = []
-    var open: List[Int] = [0]
-    let size = len(data)
-    let lt = bytes_from_text("<")
-    var at = 0
-    while at < size:
-        let found = bytes_find(data, lt, at)
-        var stop = found
-        if found < 0:
-            set stop = size
-        # Text before the next tag.
-        if stop > at:
-            var chunk = html_decode(slice_text(data, at, stop))
-            let top = open[len(open) - 1]
-            let top_tag = tag[top]
-            var skip = false
-            if blank_text(chunk) and (top_tag == "table" or top_tag == "tr" or is_section_tag(top_tag) or top_tag == "html" or top_tag == "head" or top_tag == "#document" or top_tag == "colgroup"):
-                set skip = true
-            if not skip:
-                if last[top] >= 0 and tag[last[top]] == "#text":
-                    set text = list_set(text, last[top], text[last[top]] + chunk)
-                else:
-                    if len(tag) >= html_max_nodes():
-                        return Err(html_format_failure("more than 20000000 nodes"))
-                    let id = len(tag)
-                    set tag = list_push(tag, "#text")
-                    set text = list_push(text, chunk)
-                    set parent = list_push(parent, top)
-                    set first = list_push(first, -1)
-                    set last = list_push(last, -1)
-                    set next = list_push(next, -1)
-                    set attr_start = list_push(attr_start, len(attr_name))
-                    set attr_count = list_push(attr_count, 0)
-                    if last[top] >= 0:
-                        set next = list_set(next, last[top], id)
-                    else:
-                        set first = list_set(first, top, id)
-                    set last = list_set(last, top, id)
-        if found < 0:
-            set at = size
-        else:
-            set at = found
-            var c = 0
-            if at + 1 < size:
-                set c = data[at + 1]
-            if c == 33:
-                # `<!--` comment, `<![CDATA[` section or `<!DOCTYPE`.
-                if at + 3 < size and data[at + 2] == 45 and data[at + 3] == 45:
-                    let close = bytes_find(data, bytes_from_text("-->"), at + 4)
-                    if close < 0:
-                        set at = size
-                    else:
-                        set at = close + 3
-                else if at + 8 < size and slice_text(data, at + 2, at + 9) == "[CDATA[":
-                    let close = bytes_find(data, bytes_from_text("]]>"), at + 9)
-                    var inner = ""
-                    if close < 0:
-                        set inner = slice_text(data, at + 9, size)
-                        set at = size
-                    else:
-                        set inner = slice_text(data, at + 9, close)
-                        set at = close + 3
-                    if len(inner) > 0:
-                        let top = open[len(open) - 1]
-                        if last[top] >= 0 and tag[last[top]] == "#text":
-                            set text = list_set(text, last[top], text[last[top]] + inner)
-                        else:
-                            let id = len(tag)
-                            set tag = list_push(tag, "#text")
-                            set text = list_push(text, inner)
-                            set parent = list_push(parent, top)
-                            set first = list_push(first, -1)
-                            set last = list_push(last, -1)
-                            set next = list_push(next, -1)
-                            set attr_start = list_push(attr_start, len(attr_name))
-                            set attr_count = list_push(attr_count, 0)
-                            if last[top] >= 0:
-                                set next = list_set(next, last[top], id)
-                            else:
-                                set first = list_set(first, top, id)
-                            set last = list_set(last, top, id)
-                else:
-                    let close = bytes_find(data, bytes_from_text(">"), at + 2)
-                    if close < 0:
-                        set at = size
-                    else:
-                        set at = close + 1
-            else if c == 63:
-                let close = bytes_find(data, bytes_from_text(">"), at + 2)
-                if close < 0:
-                    set at = size
-                else:
-                    set at = close + 1
-            else if c == 47:
-                # An end tag.
-                var j = at + 2
-                while j < size and is_name_byte(data[j]):
-                    set j = j + 1
-                let name = text_lower(slice_text(data, at + 2, j))
-                let close = bytes_find(data, bytes_from_text(">"), j)
-                if close < 0:
-                    set at = size
-                else:
-                    set at = close + 1
-                if len(name) > 0:
-                    # The nearest open element of that name, not past the scope's boundary.
-                    var k = len(open) - 1
-                    var found_at = -1
-                    var scan = true
-                    while scan and k >= 1:
-                        let t = tag[open[k]]
-                        if t == name:
-                            set found_at = k
-                            set scan = false
-                        else if t == "table" and name != "table":
-                            set scan = false
-                        else if (t == "td" or t == "th" or t == "caption") and not (is_cell_tag(name) or name == "tr" or is_section_tag(name) or name == "caption" or name == "table" or name == "colgroup"):
-                            set scan = false
-                        else:
-                            set k = k - 1
-                    if found_at >= 1:
-                        set open = list_slice(open, 0, found_at)
-            else if (c >= 65 and c <= 90) or (c >= 97 and c <= 122):
-                var j = at + 1
-                while j < size and is_name_byte(data[j]):
-                    set j = j + 1
-                let name = text_lower(slice_text(data, at + 1, j))
-                # The attributes.
-                var names: List[Text] = []
-                var values: List[Text] = []
-                var self_closed = false
-                var done = false
-                while not done:
-                    while j < size and is_white_byte(data[j]):
-                        set j = j + 1
-                    if j >= size:
-                        set done = true
-                    else if data[j] == 62:
-                        set j = j + 1
-                        set done = true
-                    else if data[j] == 47:
-                        set self_closed = true
-                        set j = j + 1
-                    else:
-                        set self_closed = false
-                        let name_start = j
-                        while j < size and not (is_white_byte(data[j]) or data[j] == 61 or data[j] == 62 or data[j] == 47):
-                            set j = j + 1
-                        if j == name_start:
-                            set j = j + 1
-                        else:
-                            let attribute = text_lower(slice_text(data, name_start, j))
-                            while j < size and is_white_byte(data[j]):
-                                set j = j + 1
-                            var value = ""
-                            if j < size and data[j] == 61:
-                                set j = j + 1
-                                while j < size and is_white_byte(data[j]):
-                                    set j = j + 1
-                                if j < size and (data[j] == 34 or data[j] == 39):
-                                    let quote = data[j]
-                                    let value_start = j + 1
-                                    set j = value_start
-                                    while j < size and data[j] != quote:
-                                        set j = j + 1
-                                    set value = html_decode(slice_text(data, value_start, j))
-                                    if j < size:
-                                        set j = j + 1
-                                else:
-                                    let value_start = j
-                                    while j < size and not (is_white_byte(data[j]) or data[j] == 62):
-                                        set j = j + 1
-                                    set value = html_decode(slice_text(data, value_start, j))
-                            if len(names) < 256 and not list_contains(names, attribute):
-                                set names = list_push(names, attribute)
-                                set values = list_push(values, value)
-                set at = j
-                # Implied end tags before this start tag.
-                var closing = true
-                while closing:
-                    let top = open[len(open) - 1]
-                    let top_tag = tag[top]
-                    set closing = false
-                    if len(open) > 1:
-                        if top_tag == "p" and is_block_tag(name):
-                            set closing = true
-                        else if top_tag == "li" and name == "li":
-                            set closing = true
-                        else if (top_tag == "dt" or top_tag == "dd") and (name == "dt" or name == "dd"):
-                            set closing = true
-                        else if top_tag == "option" and (name == "option" or name == "optgroup"):
-                            set closing = true
-                        else if top_tag == "caption" and (is_section_tag(name) or name == "tr" or is_cell_tag(name) or name == "caption"):
-                            set closing = true
-                        else if top_tag == "colgroup" and name != "col":
-                            set closing = true
-                        if closing:
-                            set open = list_slice(open, 0, len(open) - 1)
-                if is_cell_tag(name) or name == "tr" or is_section_tag(name):
-                    # Close the open cell, row and section this tag ends, up to the table.
-                    var k = len(open) - 1
-                    var cut = -1
-                    var scan = true
-                    while scan and k >= 1:
-                        let t = tag[open[k]]
-                        if t == "table":
-                            set scan = false
-                        else if is_cell_tag(t):
-                            if is_cell_tag(name) or name == "tr" or is_section_tag(name):
-                                set cut = k
-                        else if t == "tr":
-                            if name == "tr" or is_section_tag(name):
-                                set cut = k
-                        else if is_section_tag(t):
-                            if is_section_tag(name):
-                                set cut = k
-                        set k = k - 1
-                    if cut >= 1:
-                        set open = list_slice(open, 0, cut)
-                    # A cell with no row, or a row with no section, gets the row an HTML5 parser makes.
-                    if is_cell_tag(name):
-                        let top_tag = tag[open[len(open) - 1]]
-                        if top_tag == "table" or is_section_tag(top_tag):
-                            if len(tag) >= html_max_nodes():
-                                return Err(html_format_failure("more than 20000000 nodes"))
-                            let top = open[len(open) - 1]
-                            let id = len(tag)
-                            set tag = list_push(tag, "tr")
-                            set text = list_push(text, "")
-                            set parent = list_push(parent, top)
-                            set first = list_push(first, -1)
-                            set last = list_push(last, -1)
-                            set next = list_push(next, -1)
-                            set attr_start = list_push(attr_start, len(attr_name))
-                            set attr_count = list_push(attr_count, 0)
-                            if last[top] >= 0:
-                                set next = list_set(next, last[top], id)
-                            else:
-                                set first = list_set(first, top, id)
-                            set last = list_set(last, top, id)
-                            set open = list_push(open, id)
-                # The element itself.
-                if len(tag) >= html_max_nodes():
-                    return Err(html_format_failure("more than 20000000 nodes"))
-                let top = open[len(open) - 1]
-                let id = len(tag)
-                set tag = list_push(tag, name)
-                set text = list_push(text, "")
-                set parent = list_push(parent, top)
-                set first = list_push(first, -1)
-                set last = list_push(last, -1)
-                set next = list_push(next, -1)
-                set attr_start = list_push(attr_start, len(attr_name))
-                set attr_count = list_push(attr_count, len(names))
-                for attribute in names:
-                    set attr_name = list_push(attr_name, attribute)
-                for value in values:
-                    set attr_value = list_push(attr_value, value)
-                if last[top] >= 0:
-                    set next = list_set(next, last[top], id)
-                else:
-                    set first = list_set(first, top, id)
-                set last = list_set(last, top, id)
-                if not (is_void_tag(name) or self_closed):
-                    if len(open) >= html_max_depth():
-                        return Err(html_format_failure("elements nested deeper than 512"))
-                    set open = list_push(open, id)
-                    if name == "script" or name == "style":
-                        # Raw text up to the matching end tag; it is read and dropped.
-                        var scan_from = at
-                        var ended = false
-                        let end_mark = bytes_from_text("</")
-                        while not ended:
-                            let probe = bytes_find(data, end_mark, scan_from)
-                            if probe < 0:
-                                set at = size
-                                set ended = true
-                            else:
-                                let probe_name = text_lower(slice_text(data, probe + 2, min_int(probe + 2 + len(name), size)))
-                                if probe_name == name:
-                                    set at = probe
-                                    set ended = true
-                                else:
-                                    set scan_from = probe + 2
-                        set open = list_slice(open, 0, len(open) - 1)
-                        let close = bytes_find(data, bytes_from_text(">"), at)
-                        if close < 0:
-                            set at = size
-                        else:
-                            set at = close + 1
-            else:
-                # A `<` that starts nothing is text.
-                let top = open[len(open) - 1]
-                if last[top] >= 0 and tag[last[top]] == "#text":
-                    set text = list_set(text, last[top], text[last[top]] + "<")
-                set at = at + 1
-    return Ok(HtmlTree(tag, text, parent, first, last, next, attr_start, attr_count, attr_name, attr_value))
+fn is_section_tag(tag: Text) -> Bool:
+    return tag == "thead" or tag == "tbody" or tag == "tfoot"
+
+fn is_cell_tag(tag: Text) -> Bool:
+    return tag == "td" or tag == "th"
 
 fn min_int(a: Int, b: Int) -> Int:
     if a < b:
@@ -702,6 +183,9 @@ pub fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
             set hidden = true
         if t == "#text":
             set parts = list_push(parts, tree.text[at])
+        else if t == "br" and not hidden:
+            # A line break separates the text around it (pandas puts a newline before the tail of each `br`).
+            set parts = list_push(parts, "\n")
         else if t == "a" and not has_link and not hidden:
             match attr_of(tree, at, "href"):
                 Some(href):
@@ -794,6 +278,7 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
     var in_head = 0
     var in_body = 0
     var in_foot = 0
+    var in_nested = 0
     var at = tree.first[table]
     var below = 0
     while at >= 0:
@@ -808,7 +293,8 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
                 set body_ids = list_push(body_ids, at)
             if in_foot > 0:
                 set foot_ids = list_push(foot_ids, at)
-            if tree.parent[at] == table:
+            # A row of this table that no section holds, however many other elements (a `form`) wrap it.
+            if in_nested == 0 and in_head + in_body + in_foot == 0:
                 set root_ids = list_push(root_ids, at)
         var descend = not hidden and tree.first[at] >= 0
         if descend:
@@ -818,6 +304,8 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
                 set in_body = in_body + 1
             if t == "tfoot":
                 set in_foot = in_foot + 1
+            if t == "table":
+                set in_nested = in_nested + 1
             set at = tree.first[at]
             set below = below + 1
         else:
@@ -839,6 +327,8 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
                         set in_body = in_body - 1
                     if up == "tfoot":
                         set in_foot = in_foot - 1
+                    if up == "table":
+                        set in_nested = in_nested - 1
     var head: List[HtmlRow] = []
     for id in head_ids:
         set head = list_push(head, row_of(tree, id, displayed_only))
@@ -900,9 +390,9 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                     set next_left = list_push(next_left, cell.rowspan - 1)
                 set index = index + 1
                 set copy = copy + 1
-            set count = count + cell.colspan
-            if count > html_max_cells():
-                return Err(html_format_failure("a table expands to more than 20000000 cells"))
+            # `count` is the cells made by spans so far in earlier rows; the cells of this row come on top.
+            if count + len(texts) > html_max_cells():
+                return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
         while rp < len(carry.index):
             set texts = list_push(texts, carry.cell[rp])
             if carry.left[rp] > 1:
@@ -910,9 +400,9 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set next_cell = list_push(next_cell, carry.cell[rp])
                 set next_left = list_push(next_left, carry.left[rp] - 1)
             set rp = rp + 1
-        set count = count + len(texts)
+        set count = count + len(texts) - len(row.cells)
         if count > html_max_cells():
-            return Err(html_format_failure("a table expands to more than 20000000 cells"))
+            return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
         set rows = list_push(rows, texts)
         set carry = Carry(next_index, next_cell, next_left)
     if not overflow:
@@ -931,7 +421,7 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set at = at + 1
             set count = count + len(texts)
             if count > html_max_cells():
-                return Err(html_format_failure("a table expands to more than 20000000 cells"))
+                return Err(html_format_failure("a table expands to more than 2000000 cells by its spans"))
             set rows = list_push(rows, texts)
             set carry = Carry(next_index, next_cell, next_left)
         set carry = Carry([], [], [])
@@ -1198,12 +688,44 @@ fn tables_of(tree: HtmlTree, options: HtmlReadOptions) -> Result[List[Frame], St
         return Err(StdError("E_FRAME_PARSE", "No tables found matching pattern " + options.match_text, "", 0, 0))
     return Ok(frames)
 
+# The encoding a page declares: a byte-order mark, else the `charset` of a `<meta>` in its first 4,096 bytes
+# (`<meta charset=...>` or the `http-equiv` form), else "".
+fn html_declared_encoding(data: Bytes) -> Text:
+    if len(data) >= 2 and data[0] == 255 and data[1] == 254:
+        return "utf-16le"
+    if len(data) >= 2 and data[0] == 254 and data[1] == 255:
+        return "utf-16be"
+    if len(data) >= 3 and data[0] == 239 and data[1] == 187 and data[2] == 191:
+        return "utf-8"
+    let head = text_lower(text_from_bytes_lossy(bytes_slice(data, 0, min_int(len(data), 4096))))
+    match regex_find("<meta[^>]*?charset\\s*=\\s*[\"']?\\s*([a-z0-9_.:-]+)", head):
+        Ok(found):
+            match found:
+                Some(groups):
+                    if len(groups) > 1:
+                        match encoding_name(groups[1]):
+                            Ok(known):
+                                return groups[1]
+                            Err(problem):
+                                return ""
+                None:
+                    return ""
+        Err(problem):
+            return ""
+    return ""
+
 fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[List[Frame], StdError]:
-    var source = data
-    if text_lower(options.encoding) != "utf-8" and text_lower(options.encoding) != "utf8" and options.encoding != "":
-        set source = bytes_from_text(source_decode(data, options.encoding, options.encoding_errors, path)?)
-    else if len(source) >= 3 and source[0] == 239 and source[1] == 187 and source[2] == 191:
-        set source = bytes_slice(source, 3, len(source))
+    var label = options.encoding
+    let given = text_lower(options.encoding)
+    if given == "utf-8" or given == "utf8" or given == "":
+        # No encoding was asked for: the page's own declaration decides, then UTF-8 (a page that is not valid
+        # UTF-8 and declares nothing is an error, not text with replacement characters).
+        let declared = html_declared_encoding(data)
+        if declared != "":
+            set label = declared
+        else:
+            set label = "utf-8"
+    let source = bytes_from_text(source_decode(data, label, options.encoding_errors, path)?)
     let tree = html_parse(source)?
     return tables_of(tree, options)
 

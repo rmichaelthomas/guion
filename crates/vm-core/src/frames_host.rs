@@ -188,7 +188,7 @@ pub fn columns_overhead(value: &Value) -> usize {
 pub fn run_frames(
     function: FramesFunction,
     operands: Vec<Value>,
-    _limits: &VmLimits,
+    limits: &VmLimits,
     decompress_ceiling: u64,
     budget: &Budget,
     span: Span,
@@ -301,9 +301,16 @@ pub fn run_frames(
                     span,
                 ));
             };
-            // The tree is about four times the page: charge it before it is built.
-            charge_allocation(budget, data.len().saturating_mul(6), span)?;
-            match crate::html_tree::parse(data) {
+            // What the tree takes is charged as it grows, 4,096 nodes at a time, and the page's text twice at the
+            // start. A page that needs more is an `Err`, not a fault.
+            let node_cap = limits.max_collection_items.min(crate::html_tree::MAX_NODES);
+            if !budget.allocate(data.len().saturating_mul(2)) {
+                return Ok(Value::ResultErr(Box::new(entropy_error_value(
+                    "E_HTML_LIMIT",
+                    "the page needs more memory than the allocation limit allows".to_owned(),
+                ))));
+            }
+            match crate::html_tree::parse(data, node_cap, &mut |bytes| budget.allocate(bytes)) {
                 Ok(tree) => {
                     let ints = |items: Vec<i64>| {
                         Value::from_list_items(items.into_iter().map(int_value).collect())

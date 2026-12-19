@@ -60,6 +60,7 @@ pub mod deflate;
 pub mod frames_host;
 mod frames_json;
 mod frames_text;
+mod html_entities;
 mod html_tree;
 pub mod lz4;
 pub mod lz4_frame;

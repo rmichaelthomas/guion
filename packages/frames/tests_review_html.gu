@@ -1,0 +1,112 @@
+import "src/lib.gu"
+import "src/html.gu"
+import "std:text"
+
+# Findings of the independent review of the HTML reader (numbers 1, 2, 12, 13, 17, 18, 19 and 32).
+
+fn doubled(piece: Text, size: Int) -> Text:
+    var out = piece
+    while len(out) < size:
+        set out = out + out
+    return out
+
+# The text of the one body cell of `<table><tr><th>k</th></tr><tr><td>BODY</td></tr></table>`, read as text.
+fn one_cell(body: Text) -> Text:
+    let page = "<table><tr><th>k</th></tr><tr><td>" + body + "</td></tr></table>"
+    let frames = unwrap(frames_read_html_text(page, html_read_options()))
+    return column_cell_text(unwrap(frame_column(frames[0], "k")), 0)
+
+fn test_a_less_than_sign_at_the_start_of_cell_text_is_kept() -> Unit:
+    assert(one_cell("<5") == "<5")
+    assert(one_cell("< 5") == "< 5")
+    assert(one_cell("<") == "<")
+    assert(one_cell("a<5") == "a<5")
+    assert(one_cell("<<5") == "<<5")
+
+fn test_a_line_break_separates_the_text_around_it() -> Unit:
+    assert(one_cell("12<br>34") == "12 34")
+    assert(one_cell("x<br/>y") == "x y")
+    assert(one_cell("<br>x") == "x")
+    assert(one_cell("a<br><br>b") == "a b")
+
+fn test_entity_decoding_is_linear_in_the_text() -> Unit:
+    # 600,000 ampersands took nine seconds when every one looked for a `;` to the end of the text.
+    let page = "<table><tr><th>k</th></tr><tr><td>" + doubled("&", 600000) + "</td></tr></table>"
+    let frames = unwrap(frames_read_html_text(page, html_read_options()))
+    assert(len(column_cell_text(unwrap(frame_column(frames[0], "k")), 0)) == 1048576)
+
+fn test_html_names_and_numbers_are_the_standards() -> Unit:
+    assert(one_cell("&ecirc;&oacute;&alpha;&dagger;") == "\u{ea}\u{f3}\u{3b1}\u{2020}")
+    assert(one_cell("&#128;&#150;&#x92;") == "\u{20ac}\u{2013}\u{2019}")
+    assert(one_cell("&#65;&#x42;&#67") == "ABC")
+    assert(one_cell("a&nbsp5") == "a\u{a0}5")
+    assert(one_cell("&notit; &amp;amp; &bogus; &") == "\u{ac}it; &amp; &bogus; &")
+    assert(one_cell("&Aacute;&NotEqualTilde;&fjlig;") == "\u{c1}\u{2242}\u{338}fj")
+    assert(one_cell("&#0;&#xD800;&#x110000;") == "&#0;&#xD800;&#x110000;")
+
+fn test_a_page_with_too_many_nodes_is_an_error_not_a_fault() -> Unit:
+    # Two million `<br>` are two million nodes: past the collection limit.
+    let page = "<table><tr><td>" + doubled("<br>", 8000000) + "</td></tr></table>"
+    let tables = frames_read_html_text(page, html_read_options())
+    assert(is_ok(tables) == false)
+    assert(error(tables).code == "E_FRAME_FORMAT")
+
+fn test_spans_that_expand_to_too_many_cells_are_an_error() -> Unit:
+    var row = ""
+    var at = 0
+    while at < 20:
+        set row = row + "<td colspan=1000 rowspan=1000>x</td>"
+        set at = at + 1
+    let tables = frames_read_html_text("<table><tr>" + row + "</tr></table>", html_read_options())
+    assert(is_ok(tables) == false)
+    assert(error(tables).code == "E_FRAME_FORMAT")
+
+fn read_page(name: Text, data: Bytes) -> Result[List[Frame], StdError]:
+    let path = "temp:review_html_" + name + ".html"
+    let written = source_write_bytes(path, data, "none", false)?
+    return frames_read_html(path)
+
+fn test_the_pages_own_charset_is_used() -> Unit:
+    let head = bytes_from_text("<html><head><meta charset=\"iso-8859-1\"></head><body><table><tr><th>k</th></tr><tr><td>Caf")
+    let tail = bytes_from_text("</td></tr></table>")
+    let page = bytes_join([head, bytes_from_ints([233]), tail])
+    let frames = unwrap(read_page("latin1", page))
+    assert(column_cell_text(unwrap(frame_column(frames[0], "k")), 0) == "Caf\u{e9}")
+    let equiv = bytes_from_text("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\"><table><tr><th>k</th></tr><tr><td>")
+    let page2 = bytes_join([equiv, bytes_from_ints([128]), tail])
+    let frames2 = unwrap(read_page("cp1252", page2))
+    assert(column_cell_text(unwrap(frame_column(frames2[0], "k")), 0) == "\u{20ac}")
+
+fn test_a_utf_16_page_with_a_byte_order_mark_is_read() -> Unit:
+    # ASCII text with one `@` standing for the letter e-acute (code 233).
+    let ascii = bytes_from_text("<table><tr><th>k</th></tr><tr><td>w@</td></tr></table>")
+    var units: List[Int] = [255, 254]
+    var at = 0
+    while at < len(ascii):
+        if ascii[at] == 64:
+            set units = list_push(units, 233)
+        else:
+            set units = list_push(units, ascii[at])
+        set units = list_push(units, 0)
+        set at = at + 1
+    let frames = unwrap(read_page("utf16", bytes_from_ints(units)))
+    assert(column_cell_text(unwrap(frame_column(frames[0], "k")), 0) == "w\u{e9}")
+
+fn test_undeclared_invalid_utf_8_is_an_error() -> Unit:
+    let page = bytes_join([bytes_from_text("<table><tr><th>k</th></tr><tr><td>Caf"), bytes_from_ints([233]), bytes_from_text("</td></tr></table>")])
+    let tables = read_page("badutf8", page)
+    assert(is_ok(tables) == false)
+    assert(error(tables).code == "E_FRAME_PARSE")
+
+fn test_rows_inside_a_form_are_the_tables_rows() -> Unit:
+    let page = "<table><form><tr><th>k</th></tr><tr><td>7</td></tr></form></table>"
+    let frames = unwrap(frames_read_html_text(page, html_read_options()))
+    assert(frame_rows(frames[0]) == 1)
+    assert(column_cell_text(unwrap(frame_column(frames[0], "k")), 0) == "7")
+    # A row of a table inside a cell belongs to the inner table only.
+    let nested = "<table><tr><th>k</th></tr><tr><td><table><tr><td>9</td></tr></table></td></tr></table>"
+    let tables = unwrap(frames_read_html_text(nested, html_read_options()))
+    assert(frame_rows(tables[0]) == 1)
+
+fn main() -> Int:
+    return 0
