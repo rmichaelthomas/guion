@@ -945,8 +945,10 @@ record XlsPass:
     strings: List[Text]
     date1904: Bool
 
+# The cells a sheet's used range may hold: the grid and the frame built from it take about 64 bytes a cell, a quarter of the
+# allocation limit at most (the same as for `.xlsx`).
 fn xls_max_cells() -> Int:
-    return docio_min(20000000, docio_limit("allocation_bytes") // 16)
+    return docio_min(20000000, docio_limit("allocation_bytes") // 256)
 
 # Rows an `.xls` sheet may have, by version.
 fn xls_max_rows(version: Int) -> Int:

@@ -297,6 +297,11 @@ fn test_sector_4096_reads() -> Unit:
     assert(is_ok(got))
     assert(frame_rows(unwrap(got)) == 1)
 
+fn test_used_range_over_the_limit_is_err() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xls_sparse_huge.xls")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "allocation"))
+
 fn test_missing_sheet_is_err() -> Unit:
     assert(not is_ok(frame_read_excel_sheet("fixtures/binary/xls_basic.xls", "nope")))
 

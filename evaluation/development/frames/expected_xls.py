@@ -177,6 +177,8 @@ def build_biff8_edges():
     glob = bof(8, 5) + rec(0x2F, struct.pack("<HHH", 1, 1, 1) + b"\0" * 50) + EOF_REC
     open(fx("xls_encrypted.xls"), "wb").write(ole_file({"Workbook": glob.ljust(4200, b"\0")}))
     open(fx("xls_encrypted_package.xls"), "wb").write(ole_file({"EncryptionInfo": b"\4\0\4\0" * 20, "EncryptedPackage": b"\0" * 5000}))
+    body = number(0, 0, 1.0) + number(65535, 255, 2.0)
+    open(fx("xls_sparse_huge.xls"), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
     # compound file layouts
     sheet = number(0, 0, 3.5) + number(1, 0, 4.5)
     small = workbook8([("S1", sheet)])
@@ -295,6 +297,7 @@ def main():
     C.case_assert("encrypted_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "encrypted"))' % rel("xls_encrypted.xls"))
     C.case_assert("password_protected_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "password"))' % rel("xls_encrypted_package.xls"))
     C.case_assert("sector_4096_reads", '    let got = frame_read_excel("%s")\n    assert(is_ok(got))\n    assert(frame_rows(unwrap(got)) == 1)' % rel("xls_ole_sector4096.xls"))
+    C.case_assert("used_range_over_the_limit_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "allocation"))' % rel("xls_sparse_huge.xls"))
     C.case_assert("missing_sheet_is_err", '    assert(not is_ok(frame_read_excel_sheet("%s", "nope")))' % rel("xls_basic.xls"))
     # damaged files: every cut and a fixed set of changed bytes must come back (Ok or Err) at once
     import random
