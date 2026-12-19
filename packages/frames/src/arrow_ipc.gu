@@ -1914,6 +1914,45 @@ fn ar_merge_categories(chunks: List[Column]) -> Result[Column, StdError]:
         set joined = array_concat(parts)
     return column_category_from_codes_with(column_name(chunks[0]), joined, found.uniques, column_is_ordered(chunks[0]))
 
+fn ar_all_text(chunks: List[Column]) -> Bool:
+    for chunk in chunks:
+        if column_kind(chunk) != "text":
+            return false
+    return true
+
+# The batches of a text column as one column: the dictionaries merged in order of first appearance (a new entry is looked up once, not
+# once for each row), the codes of each batch moved to the merged dictionary. `column_concat` goes through `frame_concat` and costs
+# several times as much.
+fn ar_merge_texts(chunks: List[Column]) -> Result[Column, StdError]:
+    var uniques: List[Text] = []
+    var index: Map[Text, Int] = {}
+    var parts: List[Array[i64]] = []
+    var masks: List[Array[bool]] = []
+    var missing = false
+    for chunk in chunks:
+        var moved: List[Int] = []
+        for entry in column_dictionary(chunk):
+            match map_get(index, entry):
+                Some(at):
+                    set moved = list_push(moved, at)
+                None:
+                    set index = map_set(index, entry, len(uniques))
+                    set moved = list_push(moved, len(uniques))
+                    set uniques = list_push(uniques, entry)
+        let codes = column_codes(chunk)
+        let rows = array_size(codes)
+        if column_missing(chunk) > 0:
+            set missing = true
+        if len(moved) == 0 or rows == 0:
+            set parts = list_push(parts, array_i64_zeros([rows]))
+        else:
+            set parts = list_push(parts, array_take(array_i64(moved), array_clip(codes, 0, len(moved) - 1)))
+        set masks = list_push(masks, column_valid(chunk))
+    var valid = ar_no_flags()
+    if missing:
+        set valid = array_concat(masks)
+    return column_from_codes(column_name(chunks[0]), array_concat(parts), uniques, valid)
+
 fn ar_all_epochs(count: Int) -> List[Int]:
     var out: List[Int] = []
     var at = 0
@@ -1971,6 +2010,8 @@ fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[
             set columns = list_push(columns, chunks[0])
         else if column_kind(chunks[0]) == "category":
             set columns = list_push(columns, ar_merge_categories(chunks)?)
+        else if ar_all_text(chunks):
+            set columns = list_push(columns, ar_merge_texts(chunks)?)
         else:
             set columns = list_push(columns, column_concat(chunks)?)
         set slot = slot + 1
