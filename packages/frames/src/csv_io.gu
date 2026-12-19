@@ -771,6 +771,7 @@ pub fn frame_csv_reader(path: Text, o: CsvReadOptions, chunk_rows: Int) -> Resul
         set temporary = unwrap(made)
         let wrote = write_bytes(temporary, data)
         if not is_ok(wrote):
+            let _gone = fs_remove(temporary)
             return Err(file_failure(error(wrote), path))
         set target = temporary
     let opened = csv_open_columns(target, m)
@@ -823,7 +824,7 @@ fn fwf_lines(text: Text, o: CsvReadOptions) -> List[Text]:
                     continue
                 None:
                     set kept = kept + 1
-        if line == "" and o.skip_blank_lines:
+        if text_trim_native(line) == "" and o.skip_blank_lines:
             continue
         set lines = list_push(lines, line)
     return lines

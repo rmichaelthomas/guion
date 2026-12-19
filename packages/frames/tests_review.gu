@@ -562,3 +562,24 @@ fn test_review_json_errors_carry_the_position_in_the_input() -> Unit:
             assert(false)
         Err(problem):
             assert(text_contains(problem.message, "line 2, column"))
+
+# ---- Fixed-width files and regular-expression separators (review: not reached) -------------------------------------------------
+
+fn test_review_fixed_width_skips_blank_and_white_lines() -> Unit:
+    let o = csv_read_options()
+    let frame = unwrap(frame_read_fwf_text("a  b   c\n\n1  xx  2.5\n   \n22 y   3\n", [[0, 2], [3, 5], [7, 10]], o))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
+    assert(column_kind(unwrap(frame_column(frame, "c"))) == "f64")
+
+fn test_review_regular_expression_separators_read_as_pandas_reads_them() -> Unit:
+    let o = csv_read_options()
+    let blank = unwrap(frame_read_csv_text("a;;b\n1;;2\n3;;x\n\n  \n5;;6\n", csv_read_with_separator(o, ";;")))
+    assert(frame_rows(blank) == 3)
+    assert(column_kind(unwrap(frame_column(blank, "a"))) == "i64")
+    assert(column_kind(unwrap(frame_column(blank, "b"))) == "text")
+    let spaced = unwrap(frame_read_csv_text("a, b\n1,  2\n3,   4\n", csv_read_with_separator(o, ",\\s*")))
+    assert(frame_rows(spaced) == 2)
+    assert(column_kind(unwrap(frame_column(spaced, "b"))) == "i64")
+    let runs = unwrap(frame_read_csv_text("a  b\n1  2\n3  4\n", csv_read_with_separator(o, "\\s+")))
+    assert(frame_rows(runs) == 2)
