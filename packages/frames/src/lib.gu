@@ -69,6 +69,9 @@ pub import "xlgrid.gu"
 pub import "xls.gu"
 pub import "xlsb.gu"
 pub import "sas.gu"
+pub import "arrow_ipc.gu"
+pub import "stata.gu"
+pub import "spss.gu"
 
 pub fn frames_version() -> Text:
     return "0.4.0"

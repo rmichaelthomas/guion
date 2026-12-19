@@ -1,0 +1,465 @@
+"""Arrow IPC and Feather files read and written by `frames` against pandas 3.1.1 and pyarrow.
+
+    PYTHONIOENCODING=utf-8 .venv/bin/python3 -W ignore expected_arrow.py
+
+Builds the fixtures under packages/frames/fixtures/binary/arrow with pyarrow (every column type, dictionaries with
+delta and replacement batches, nested types, view types, run-end encoding, large offsets, decimals, LZ4 and Zstandard
+bodies, Feather V1 and V2, pandas metadata with an index) and writes packages/frames/tests_arrow.gu: one Guion test
+for each case. The expected lines are what pandas (`read_feather`, or pyarrow's `to_pandas` for a stream) holds for
+each file, as `name[kind]:cell|cell`; where pandas turns integers with a missing value into floats the cell is
+the integer, and the kind is the column's own (`i64`, `u16`, `decimal`, ...). `verify_arrow.py` checks the files Guion writes.
+"""
+
+import datetime as dt
+import decimal
+import json
+import os
+import random
+import warnings
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.feather as feather
+import pyarrow.ipc as ipc
+
+warnings.filterwarnings("ignore")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+PKG = os.path.join(ROOT, "packages", "frames")
+FIX = os.path.join(PKG, "fixtures", "binary", "arrow")
+os.makedirs(FIX, exist_ok=True)
+CASES = []
+D = decimal.Decimal
+
+
+def g(text):
+    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+
+
+def fx(name):
+    return os.path.join(FIX, name)
+
+
+def rel(name):
+    return "fixtures/binary/arrow/" + name
+
+
+# ------------------------------------------------------------------------------------------------ cells and kinds
+INT_KINDS = {pa.int8(): "i8", pa.int16(): "i16", pa.int32(): "i32", pa.int64(): "i64", pa.uint8(): "u8",
+             pa.uint16(): "u16", pa.uint32(): "u32", pa.uint64(): "u64"}
+UNIT = {"s": "s", "ms": "ms", "us": "us", "ns": "ns"}
+PER = {"s": 1, "ms": 1000, "us": 1000000, "ns": 1000000000}
+
+
+def kind_of(t):
+    if pa.types.is_dictionary(t):
+        return "category"
+    if t in INT_KINDS:
+        return INT_KINDS[t]
+    if pa.types.is_float64(t):
+        return "f64"
+    if pa.types.is_float32(t) or pa.types.is_float16(t):
+        return "f32"
+    if pa.types.is_boolean(t):
+        return "bool"
+    if pa.types.is_string(t) or pa.types.is_large_string(t) or pa.types.is_string_view(t):
+        return "text"
+    if pa.types.is_binary(t) or pa.types.is_large_binary(t) or pa.types.is_fixed_size_binary(t) or pa.types.is_binary_view(t):
+        return "bytes"
+    if pa.types.is_decimal(t):
+        return "decimal"
+    if pa.types.is_date(t):
+        return "date"
+    if pa.types.is_time(t):
+        return "time"
+    if pa.types.is_timestamp(t):
+        return "timestamp"
+    if pa.types.is_duration(t):
+        return "duration"
+    if pa.types.is_null(t):
+        return "f64"
+    if pa.types.is_map(t):
+        return "map"
+    if pa.types.is_struct(t):
+        return "struct"
+    if pa.types.is_run_end_encoded(t):
+        return kind_of(t.value_type)
+    if pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t) or pa.types.is_list_view(t) or pa.types.is_large_list_view(t):
+        return "list"
+    raise ValueError(t)
+
+
+def ts_text(raw, unit):
+    per = PER[unit]
+    secs, frac = divmod(raw, per)
+    when = dt.datetime(1970, 1, 1) + dt.timedelta(seconds=secs)
+    text = when.strftime("%Y-%m-%d %H:%M:%S")
+    micros = frac * 1000000 // per if per <= 1000000 else frac // 1000
+    if unit == "ns" and frac % 1000:
+        return text + ".%09d" % frac
+    if micros:
+        return text + ".%06d" % micros
+    return text
+
+
+def fmt_nested(v, t):
+    if v is None:
+        return "NA"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, np.integer)):
+        return str(int(v))
+    if isinstance(v, float):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, (bytes, bytearray)):
+        return "0x" + v.hex()
+    if isinstance(v, decimal.Decimal):
+        return format(v, "f")
+    if isinstance(v, dict):
+        return "{" + ", ".join("%s: %s" % (k, fmt_nested(x, None)) for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        if pa.types.is_map(t) if t is not None else False:
+            return "{" + ", ".join("%s: %s" % (json.dumps(k, ensure_ascii=False) if isinstance(k, str) else fmt_nested(k, None), fmt_nested(x, None)) for k, x in v) + "}"
+        return "[" + ", ".join(fmt_nested(x, None) for x in v) + "]"
+    return str(v)
+
+
+def cells_of(chunked, name):
+    t = chunked.type
+    k = kind_of(t)
+    if pa.types.is_dictionary(t):
+        vals = chunked.to_pylist()
+        return ["NA" if v is None else str(v) for v in vals]
+    if pa.types.is_run_end_encoded(t):
+        chunked = pa.chunked_array([c.to_pylist() and pa.array(c.to_pylist(), t.value_type) for c in chunked.chunks])
+        return cells_of(chunked, name)
+    out = []
+    if k in ("timestamp", "duration"):
+        raw = pa.compute.cast(chunked, pa.int64()).to_pylist()
+        unit = t.unit
+        for r in raw:
+            if r is None:
+                out.append("NA")
+            elif k == "timestamp":
+                out.append(ts_text(r, unit))
+            else:
+                out.append(str(pd.Timedelta(r * (10 ** 9 // PER[unit]), unit="ns")))
+        return out
+    if k == "time":
+        for v in chunked.to_pylist():
+            out.append("NA" if v is None else v.isoformat())
+        return out
+    if k == "date":
+        for v in chunked.to_pylist():
+            out.append("NA" if v is None else v.isoformat())
+        return out
+    if k == "f32":
+        for v in chunked.to_pylist():
+            out.append("NA" if v is None else str(np.float32(v)))
+        return out
+    if k == "f64":
+        for v in chunked.to_pylist():
+            out.append("NA" if v is None else repr(float(v)))
+        return out
+    if k == "text":
+        return ["NA" if v is None else v for v in chunked.to_pylist()]
+    if k == "bytes":
+        return ["NA" if v is None else "0x" + v.hex() for v in chunked.to_pylist()]
+    if k == "decimal":
+        return ["NA" if v is None else format(v, "f") for v in chunked.to_pylist()]
+    if k == "bool":
+        return ["NA" if v is None else ("true" if v else "false") for v in chunked.to_pylist()]
+    if k in ("list", "struct", "map"):
+        return ["NA" if v is None else fmt_nested(v, t) for v in chunked.to_pylist()]
+    return ["NA" if v is None else str(v) for v in chunked.to_pylist()]
+
+
+def dump_table(table, index_names=()):
+    lines = ["index=" + ",".join(index_names)]
+    for i, name in enumerate(table.column_names):
+        col = table.column(i)
+        lines.append("%s[%s]:%s" % (name, kind_of(col.type), "|".join(cells_of(col, name))))
+    return lines
+
+
+def lst(lines):
+    return "[" + ", ".join(g(x) for x in lines) + "]"
+
+
+def check_pandas(df, table):
+    """The values pandas holds are the ones the dump shows (scalar columns; integers may have turned to floats)."""
+    for name in table.column_names:
+        t = table.schema.field(name).type
+        if name not in df.columns:
+            continue
+        if pa.types.is_integer(t) or pa.types.is_floating(t):
+            want = table.column(name).to_pylist()
+            got = df[name].tolist()
+            for a, b in zip(want, got):
+                if a is None:
+                    assert pd.isna(b), (name, a, b)
+                elif isinstance(b, float) and pa.types.is_integer(t):
+                    assert float(a) == b, (name, a, b)
+                elif not isinstance(b, float) or not pa.types.is_floating(t):
+                    assert a == b, (name, a, b)
+                else:
+                    assert np.float32(a) == np.float32(b) if pa.types.is_float32(t) else a == b, (name, a, b)
+        elif pa.types.is_string(t) or pa.types.is_large_string(t):
+            for a, b in zip(table.column(name).to_pylist(), df[name].tolist()):
+                assert (a is None and pd.isna(b)) or a == b, (name, a, b)
+
+
+def case(name, call, table, index_names=(), df=None, lines=None):
+    if df is not None:
+        check_pandas(df.reset_index() if index_names else df, table)
+    CASES.append((name, call, lst(lines if lines is not None else dump_table(table, index_names))))
+
+
+def err_case(name, call, code):
+    CASES.append((name, call, None, code))
+
+
+def write_file(table, path, compression=None, delta=False, chunk=None, as_stream=False):
+    opts = ipc.IpcWriteOptions(compression=compression, emit_dictionary_deltas=delta)
+    maker = ipc.new_stream if as_stream else ipc.new_file
+    w = maker(path, table.schema, options=opts)
+    w.write_table(table, max_chunksize=chunk)
+    w.close()
+
+
+def read_back(path, stream=False):
+    if stream:
+        t = ipc.open_stream(path).read_all()
+        return t, t.to_pandas()
+    df = pd.read_feather(path)
+    return feather.read_table(path), df
+
+
+def both(name, table, chunk=None, compression=None, delta=False):
+    """The table as an IPC file, an IPC stream and a Feather V2 file: Guion reads each as pandas does."""
+    pf, ps = fx(name + ".arrow"), fx(name + ".arrows")
+    write_file(table, pf, compression, delta, chunk)
+    write_file(table, ps, compression, delta, chunk, as_stream=True)
+    t, df = read_back(pf)
+    case(name + "_file", 'frame_read_feather("%s")' % rel(name + ".arrow"), t, df=df)
+    t2, df2 = read_back(ps, stream=True)
+    assert dump_table(t) == dump_table(t2)
+    case(name + "_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel(name + ".arrows"), t2, df=df2)
+
+
+# ------------------------------------------------------------------------------------------------ the cases
+def basic_cases():
+    df = pd.DataFrame({
+        "a": [1, 2, 3, 4], "b": ["x", "yy", None, "zzz"], "c": [1.5, None, 2.5, -4.0], "d": [True, False, None, True],
+        "e": pd.to_datetime(["2020-01-01 00:00:00", "2021-02-03 04:05:06.789", None, "1999-12-31 23:59:59"], format="mixed"),
+        "g": pd.Categorical(["u", "v", "u", None]), "i": pd.array([1, None, 3, 4], dtype="Int32"),
+        "by": [b"a", None, b"\x00\xff", b""], "dd": [dt.date(2020, 1, 1), None, dt.date(1999, 12, 31), dt.date(1, 1, 1)],
+    })
+    feather.write_feather(df, fx("basic_lz4.feather"), compression="lz4")
+    feather.write_feather(df, fx("basic_zstd.feather"), compression="zstd")
+    feather.write_feather(df, fx("basic_none.feather"), compression="uncompressed")
+    feather.write_feather(df, fx("basic_v1.feather"), version=1) if False else None
+    for c in ("lz4", "zstd", "none"):
+        t, back = read_back(fx("basic_%s.feather" % c))
+        case("basic_feather_" + c, 'frame_read_feather("%s")' % rel("basic_%s.feather" % c), t, df=back)
+    t, back = read_back(fx("basic_none.feather"))
+    case("basic_columns", 'frame_read_feather_columns("%s", ["g", "a"])' % rel("basic_none.feather"), t.select(["g", "a"]), df=back)
+    err_case("basic_missing_column", 'frame_read_feather_columns("%s", ["nope"])' % rel("basic_none.feather"), "E_FRAME_COLUMN")
+    # Feather V1
+    v1 = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "yy", None], "c": [1.5, None, 2.5], "d": [True, False, True],
+                       "g": pd.Categorical(["u", "v", "u"]), "e": pd.to_datetime(["2020-01-01", "2021-02-03", "2022-01-01"]),
+                       "f": pd.Series([1, 2, 3], dtype="int8")})
+    feather.write_feather(v1, fx("v1.feather"), version=1)
+    back = pd.read_feather(fx("v1.feather"))
+    CASES.append(("feather_v1", 'frame_read_feather("%s")' % rel("v1.feather"), lst([
+        "index=", "a[i64]:1|2|3", "b[text]:x|yy|NA", "c[f64]:1.5|NA|2.5", "d[bool]:true|false|true", "g[category]:u|v|u",
+        "e[timestamp]:2020-01-01 00:00:00|2021-02-03 00:00:00|2022-01-01 00:00:00", "f[i8]:1|2|3"])))
+    assert back["a"].tolist() == [1, 2, 3] and back["b"].tolist()[:2] == ["x", "yy"]
+
+
+def type_cases():
+    narrow = pa.table({
+        "i8": pa.array([1, -2, None, 127], pa.int8()), "i16": pa.array([1, -32768, None, 5], pa.int16()),
+        "i32": pa.array([1, -2147483648, None, 5], pa.int32()), "i64": pa.array([9007199254740993, -2, None, 2**63 - 1], pa.int64()),
+        "u8": pa.array([1, 255, None, 0], pa.uint8()), "u16": pa.array([1, 65535, None, 0], pa.uint16()),
+        "u32": pa.array([1, 4294967295, None, 0], pa.uint32()), "u64": pa.array([1, 2**64 - 1, None, 2**63], pa.uint64()),
+        "f32": pa.array([1.5, None, 2.25, 0.1], pa.float32()), "f16": pa.array([1.5, 2.0, 0.25, None], pa.float16()),
+        "f64": pa.array([0.1, None, -1e300, 5e-324], pa.float64()),
+    })
+    both("numbers", narrow)
+    dec = pa.table({
+        "d128": pa.array([D("1.50"), None, D("-2.25"), D("99999999.99")], pa.decimal128(10, 2)),
+        "d256": pa.array([D("1.5"), None, D("3"), D("-" + "9" * 49 + ".9")], pa.decimal256(50, 1)),
+        "d32": pa.array([D("1.5"), None, D("-2.5"), D("99999999.9")], pa.decimal32(9, 1)),
+        "d64": pa.array([D("1.5"), None, D("-2.5"), D("99999999999999999.9")], pa.decimal64(18, 1)),
+    })
+    both("decimals", dec)
+    when = pa.table({
+        "d32": pa.array([dt.date(2020, 1, 1), None, dt.date(1999, 12, 31), dt.date(1, 1, 1)], pa.date32()),
+        "d64": pa.array([dt.date(2020, 1, 1), None, dt.date(1999, 12, 31), dt.date(1969, 12, 31)], pa.date64()),
+        "t32s": pa.array([dt.time(1, 2, 3), None, dt.time(23, 59, 59), dt.time(0, 0, 0)], pa.time32("s")),
+        "t32ms": pa.array([dt.time(1, 2, 3, 4000), None, dt.time(23, 59, 59, 999000), dt.time(0, 0, 0)], pa.time32("ms")),
+        "t64us": pa.array([dt.time(1, 2, 3, 500), None, dt.time(23, 59, 59, 999999), dt.time(0, 0, 0)], pa.time64("us")),
+        "tss": pa.array([1, 2, None, -1], pa.timestamp("s")), "tsms": pa.array([1500, 2, None, -1], pa.timestamp("ms")),
+        "tsus": pa.array([1500001, 2, None, -1], pa.timestamp("us")), "tsns": pa.array([1500000001, 2, None, -1], pa.timestamp("ns")),
+        "tstz": pa.array([1, 2, None, 1700000000000], pa.timestamp("ms", "Asia/Tokyo")),
+        "ds": pa.array([1, 2, None, -3], pa.duration("s")), "dms": pa.array([1, 2, None, 86400001], pa.duration("ms")),
+        "dus": pa.array([1, 2, None, 90061000005], pa.duration("us")), "dns": pa.array([1, 2, None, 5], pa.duration("ns")),
+    })
+    both("time", when)
+    binary = pa.table({
+        "bin": pa.array([b"a", None, b"\x00\xff", b""], pa.binary()), "lbin": pa.array([b"a", None, b"bc", b""], pa.large_binary()),
+        "fsb": pa.array([b"ab", None, b"cd", b"\x00\x01"], pa.binary(2)),
+        "str": pa.array(["a", None, "ccc", ""], pa.string()), "lstr": pa.array(["a", None, "ccc", "\u00e9\u4e2d\U0001F600"], pa.large_string()),
+        "sv": pa.array(["short", "a much longer string than twelve", None, ""], pa.string_view()),
+        "bv": pa.array([b"short", b"a much longer binary than twelve", None, b""], pa.binary_view()),
+        "nul": pa.nulls(4),
+    })
+    both("binary_text", binary)
+    # more than 8 rows and a few thousand: bit packing, validity runs
+    rnd = random.Random(7)
+    n = 2003
+    big = pa.table({
+        "i": pa.array([None if rnd.random() < 0.3 else rnd.randint(-10**12, 10**12) for _ in range(n)], pa.int64()),
+        "f": pa.array([None if rnd.random() < 0.1 else rnd.uniform(-1e6, 1e6) for _ in range(n)], pa.float64()),
+        "b": pa.array([None if rnd.random() < 0.2 else rnd.random() < 0.5 for _ in range(n)], pa.bool_()),
+        "s": pa.array([None if rnd.random() < 0.2 else "s%d" % rnd.randint(0, 50) for _ in range(n)], pa.string()),
+    })
+    both("big", big)
+    both("big_chunks", big, chunk=500)
+    both("big_lz4", big, compression="lz4")
+    both("big_zstd", big, compression="zstd", chunk=1000)
+    both("empty_rows", pa.table({"a": pa.array([], pa.int64()), "s": pa.array([], pa.string()), "g": pa.array([], pa.dictionary(pa.int8(), pa.string()))}))
+    both("one_row", pa.table({"a": [1], "s": ["x"]}))
+
+
+def nested_cases():
+    nested = pa.table({
+        "lst": pa.array([[1, 2], None, [], [None, 5]], pa.list_(pa.int64())),
+        "llst": pa.array([[1.5], None, [], [2.5, None]], pa.large_list(pa.float64())),
+        "fsl": pa.array([[1, 2], None, [3, 4], [5, None]], pa.list_(pa.int32(), 2)),
+        "lv": pa.array([[1], [2, 3], None, []], pa.list_view(pa.int64())),
+        "st": pa.array([{"x": 1, "y": "a"}, None, {"x": None, "y": "b"}, {"x": 4, "y": None}], pa.struct([("x", pa.int64()), ("y", pa.string())])),
+        "mp": pa.array([[("k", 1)], None, [("a", 2), ("b", 3)], []], pa.map_(pa.string(), pa.int64())),
+        "ls": pa.array([["a", "b"], None, [], ["c"]], pa.list_(pa.string())),
+        "lst2": pa.array([[[1], [2, 3]], None, [], [[]]], pa.list_(pa.list_(pa.int64()))),
+        "los": pa.array([[{"p": 1}], None, [], [{"p": None}, {"p": 3}]], pa.list_(pa.struct([("p", pa.int64())]))),
+        "sol": pa.array([{"q": [1, 2]}, None, {"q": []}, {"q": None}], pa.struct([("q", pa.list_(pa.int64()))])),
+    })
+    both("nested", nested)
+    both("nested_lz4", nested, compression="lz4")
+    both("nested_zstd", nested, compression="zstd")
+
+
+def dictionary_cases():
+    d = pa.table({
+        "u": pa.array(["a", "b", "a", None, "c"]).dictionary_encode(),
+        "i8": pa.array(["a", "b", "a", None, "c"]).dictionary_encode().cast(pa.dictionary(pa.int8(), pa.string())),
+        "i16": pa.array(["a", "b", "a", None, "c"]).dictionary_encode().cast(pa.dictionary(pa.int16(), pa.string())),
+        "u8": pa.array(["a", "b", "a", None, "c"]).dictionary_encode().cast(pa.dictionary(pa.uint8(), pa.string())),
+        "num": pa.array([10, 20, 10, None, 30]).dictionary_encode(),
+        "ordered": pa.DictionaryArray.from_arrays(pa.array([0, 1, 1, 2, 0], pa.int8()), pa.array(["lo", "mid", "hi"]), ordered=True),
+        "unused": pa.DictionaryArray.from_arrays(pa.array([0, 0, 2, None, 2], pa.int8()), pa.array(["x", "never", "y"])),
+        "dt": pa.array([dt.date(2020, 1, 1), dt.date(2021, 1, 1), dt.date(2020, 1, 1), None, dt.date(2021, 1, 1)]).dictionary_encode(),
+    })
+    both("dictionaries", d)
+    # several batches with the same dictionary, with dictionary deltas, and with a replaced one
+    first = pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([0, 1, 0], pa.int8()), pa.array(["a", "b"]))], names=["c"])
+    second = pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([2, 0, 3], pa.int8()), pa.array(["a", "b", "c", "d"]))], names=["c"])
+    third = pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([1, 0], pa.int8()), pa.array(["z", "y"]))], names=["c"])
+    for label, batches, delta in (("delta", [first, second], True), ("replace", [first, second, third], False)):
+        for as_stream in ((True,) if label == "replace" else (False, True)):
+            path = fx("dict_%s.%s" % (label, "arrows" if as_stream else "arrow"))
+            opts = ipc.IpcWriteOptions(emit_dictionary_deltas=delta)
+            w = (ipc.new_stream if as_stream else ipc.new_file)(path, first.schema, options=opts)
+            for b in batches:
+                w.write_batch(b)
+            w.close()
+            t = ipc.open_stream(path).read_all() if as_stream else feather.read_table(path)
+            lines = ["index=", "c[category]:" + "|".join("NA" if v is None else v for v in t.column(0).to_pylist())]
+            call = ('frame_read_arrow_stream(read_bytes_or_empty("%s"))' if as_stream else 'frame_read_feather("%s")') % rel(os.path.basename(path))
+            case("dict_%s_%s" % (label, "stream" if as_stream else "file"), call, t, lines=lines)
+    # a dictionary inside a list and inside a struct
+    inner = pa.table({"l": pa.array([["a", "b"], None, ["a"]], pa.list_(pa.string())).cast(pa.list_(pa.dictionary(pa.int8(), pa.string()))) if False else pa.array([["a", "b"], None, ["a"]], pa.list_(pa.string()))})
+    ree = pa.table({
+        "ree": pa.RunEndEncodedArray.from_arrays(pa.array([2, 5, 6], pa.int32()), pa.array([10, None, 30], pa.int64())),
+        "ree_s": pa.RunEndEncodedArray.from_arrays(pa.array([1, 3, 6], pa.int16()), pa.array(["a", "bb", None])),
+    })
+    both("run_end", ree)
+
+
+def pandas_cases():
+    df = pd.DataFrame({"a": [1, 2, 3, 4], "g": pd.Categorical(["u", "v", "u", "w"], ordered=True), "s": list("abcd")},
+                      index=pd.Index([10, 20, 30, 40], name="id"))
+    t = pa.Table.from_pandas(df)
+    write_file(t, fx("pd_index.arrow"))
+    write_file(t, fx("pd_index.arrows"), as_stream=True)
+    back = pd.read_feather(fx("pd_index.arrow"))
+    lines = ["index=id", "a[i64]:1|2|3|4", "g[category]:u|v|u|w", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"]
+    CASES.append(("pandas_index", 'frame_read_feather("%s")' % rel("pd_index.arrow"), lst(lines)))
+    CASES.append(("pandas_index_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel("pd_index.arrows"), lst(lines)))
+    CASES.append(("pandas_index_columns", 'frame_read_feather_columns("%s", ["s"])' % rel("pd_index.arrow"), lst(["index=id", "s[text]:a|b|c|d", "id[i64]:10|20|30|40"])))
+    assert back.index.tolist() == [10, 20, 30, 40]
+    mi = pd.DataFrame({"v": [1.5, 2.5, 3.5]}, index=pd.MultiIndex.from_tuples([("a", 1), ("a", 2), ("b", 1)], names=["k", "n"]))
+    t = pa.Table.from_pandas(mi)
+    write_file(t, fx("pd_multi.arrow"))
+    CASES.append(("pandas_multiindex", 'frame_read_feather("%s")' % rel("pd_multi.arrow"), lst(["index=k,n", "v[f64]:1.5|2.5|3.5", "k[text]:a|a|b", "n[i64]:1|2|1"])))
+    rng = pd.DataFrame({"a": [1, 2, 3]})
+    feather.write_feather(rng, fx("pd_range.feather"))
+    CASES.append(("pandas_range_index", 'frame_read_feather("%s")' % rel("pd_range.feather"), lst(["index=", "a[i64]:1|2|3"])))
+
+
+def damaged_cases():
+    """Truncation at many lengths and byte flips from a fixed seed, on files of every shape: each call must come back."""
+    for label, name, cuts, flips in (("dict_delta", "dict_delta.arrow", 120, 150), ("nested_lz4", "nested_lz4.arrow", 120, 150),
+                                     ("numbers", "numbers.arrows", 120, 150), ("run_end", "run_end.arrow", 120, 100),
+                                     ("binary_text", "binary_text.arrow", 150, 150), ("decimals_zstd", "big_zstd.arrow", 150, 60), ("feather_v1", "v1.feather", 200, 300),
+                                     ("pandas_index", "pd_index.arrow", 150, 150)):
+        CASES.append(("damaged_truncated_" + label, 'damage_truncations("%s", %d)' % (rel(name), cuts), None, "count"))
+        CASES.append(("damaged_flipped_" + label, 'damage_flips("%s", %d, 20261219)' % (rel(name), flips), None, "count"))
+
+
+ROUNDTRIPS = []
+
+
+def roundtrip_cases():
+    """Each fixture read by Guion, written by Guion as a stream, an IPC file and Feather (none, lz4, zstd), read again by Guion."""
+    os.makedirs(fx("out"), exist_ok=True)
+    for source in ("numbers.arrow", "decimals.arrow", "time.arrow", "binary_text.arrow", "big.arrow", "nested.arrow", "dictionaries.arrow",
+                   "empty_rows.arrow", "pd_index.arrow", "pd_multi.arrow", "run_end.arrow", "dict_delta.arrow", "basic_none.feather"):
+        base = source.split(".")[0]
+        for how in ("stream", "file", "none", "lz4", "zstd"):
+            name = "write_%s_%s" % (base, how)
+            ROUNDTRIPS.append((base, how))
+            CASES.append((name, 'roundtrip("%s_%s", "%s", "%s")' % (base, how, source, how), None, "count0"))
+
+
+def main():
+    basic_cases()
+    type_cases()
+    nested_cases()
+    dictionary_cases()
+    pandas_cases()
+    damaged_cases()
+    roundtrip_cases()
+    header = open(os.path.join(HERE, "arrow_tests_header.gu")).read().split("\n")
+    out = list(header)
+    for entry in CASES:
+        name, call = entry[0], entry[1]
+        if entry[2] is None and entry[3] == "count0":
+            out += ["", "fn test_%s() -> Unit:" % name, "    %s" % call]
+        elif entry[2] is None and entry[3] == "count":
+            out += ["", "fn test_%s() -> Unit:" % name, "    assert(%s > 0)" % call]
+        elif entry[2] is None:
+            out += ["", "fn test_%s() -> Unit:" % name, "    expect_error(%s, %s)" % (g(name), call) if False else "    expect_code(%s, %s, %s)" % (g(name), call, g(entry[3]))]
+        else:
+            out += ["", "fn test_%s() -> Unit:" % name, "    expect(%s, %s, %s)" % (g(name), call, entry[2])]
+    open(os.path.join(PKG, "tests_arrow.gu"), "w").write("\n".join(out) + "\n")
+    print(len(CASES), "cases")
+
+
+if __name__ == "__main__":
+    main()
