@@ -53,26 +53,38 @@ pub fn live_bytes() -> usize {
 /// never returned, and the artifact.
 static RUN_BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// What the allocator held from the system (`HELD_BYTES`) when the guest program began to run.
+static HELD_BASE: AtomicUsize = AtomicUsize::new(0);
+
 /// Marks the start of a guest run. Compiling the program fills chunks that stay with the
 /// process afterwards; they are the compiler's, not the program's, so the limit does not count
 /// them. Without this the limit a program is given would depend on how much compiling it took
 /// (a cache miss compiles, a hit does not).
 pub fn mark_run_start() {
     RUN_BASE.store(live_bytes(), Ordering::Relaxed);
+    HELD_BASE.store(HELD_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
-/// The memory the guest program holds beyond what the process held when it began to run. What
-/// the process held then and has freed since (the compiler's data, a test file's leftovers) is not
-/// credited to the program: the base follows the memory in use down, so only growth above the
-/// lowest point counts.
+/// The memory the guest program holds beyond what the process held when it began to run: the larger
+/// of two growths, the bytes in use (which charges a later test file for the space of earlier files
+/// it uses again) and the bytes held from the system (which charges the chunks a program takes, so
+/// a program that fills 16-byte blocks, frees them, and fills 32-byte blocks cannot hold several
+/// times its limit, chunks serving only their own size class). What the process held at the start
+/// and has freed since (the compiler's data, a test file's leftovers) is not credited to the
+/// program: each base follows its value down, so only growth above the lowest point counts.
 pub fn held_by_program() -> usize {
-    let live = live_bytes();
-    let base = RUN_BASE.load(Ordering::Relaxed);
-    if live < base {
-        RUN_BASE.store(live, Ordering::Relaxed);
-        return 0;
-    }
-    live - base
+    let grown = |now: usize, base: &AtomicUsize| {
+        let was = base.load(Ordering::Relaxed);
+        if now < was {
+            base.store(now, Ordering::Relaxed);
+            0
+        } else {
+            now - was
+        }
+    };
+    let in_use = grown(live_bytes(), &RUN_BASE);
+    let held = grown(HELD_BYTES.load(Ordering::Relaxed), &HELD_BASE);
+    in_use.max(held)
 }
 
 fn note_chunk() {
