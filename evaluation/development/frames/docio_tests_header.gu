@@ -1,0 +1,90 @@
+fn cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        if column_kind(column) == "json":
+            if column_cell_text(column, row) == "NA":
+                set out = list_push(out, "NA")
+            else:
+                set out = list_push(out, column_cell_text(column, row))
+        else:
+            set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump(frame: Frame) -> List[Text]:
+    var lines: List[Text] = ["index=" + text_join(frame_index_names(frame), ",")]
+    for column in frame_columns(frame):
+        set lines = list_push(lines, column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells_of(column), "|"))
+    return lines
+
+# On a mismatch the frame and the expected lines are written to fixtures/docio/_diff_NAME.txt for a look.
+fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
+    match got:
+        Ok(frame):
+            let lines = dump(frame)
+            if lines != want:
+                write_text("fixtures/docio/_diff_" + name + ".txt", "GOT\n" + text_join(lines, "\n") + "\nWANT\n" + text_join(want, "\n") + "\n")
+            assert(lines == want)
+        Err(problem):
+            write_text("fixtures/docio/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+
+fn ns_map(prefix: Text, uri: Text) -> Map[Text, Text]:
+    let none: Map[Text, Text] = {}
+    return map_set(none, prefix, uri)
+
+fn xml_sample() -> Frame:
+    return unwrap(frame_new([column_i64("id", [1, 2, 3]), column_text_opt("name", [Some("a"), Some("b & c"), None]), column_f64("price", [1.5, 2.0, 3.25])]))
+
+fn xml_text_of(frame: Frame, options: XmlWriteOptions) -> Text:
+    match frame_to_xml_text(frame, options):
+        Ok(text):
+            return text
+        Err(problem):
+            return problem.code + ": " + problem.message
+
+fn html_table_at_with(path: Text, options: HtmlReadOptions, at: Int) -> Result[Frame, StdError]:
+    let tables = frames_read_html_with(path, options)?
+    if at >= len(tables):
+        return Err(StdError("E_TEST", "no such table", path, 0, 0))
+    return Ok(tables[at])
+
+fn html_table_at(path: Text, at: Int) -> Result[Frame, StdError]:
+    return html_table_at_with(path, html_read_options(), at)
+
+fn html_first(path: Text, options: HtmlReadOptions) -> Result[Frame, StdError]:
+    return html_table_at_with(path, options, 0)
+
+fn html_count(path: Text) -> Text:
+    match frames_read_html(path):
+        Ok(tables):
+            return int_to_text(len(tables))
+        Err(problem):
+            return problem.code
+
+fn sql_read_with(path: Text, query: Text, options: SqlReadOptions) -> Result[Frame, StdError]:
+    let db = sqlite_open(path)?
+    return frame_read_sql_with(db, query, [], options)
+
+fn sql_read(path: Text, query: Text, params: List[SqlValue]) -> Result[Frame, StdError]:
+    let db = sqlite_open(path)?
+    return frame_read_sql(db, query, params)
+
+fn sql_table(path: Text, table: Text) -> Result[Frame, StdError]:
+    let db = sqlite_open(path)?
+    return frame_read_sql_table(db, table, [])
+
+fn sql_chunk_rows(path: Text, query: Text, size: Int) -> Text:
+    match sqlite_open(path):
+        Ok(db):
+            match frame_read_sql_chunks(db, query, [], size):
+                Ok(frames):
+                    var sizes: List[Text] = []
+                    for frame in frames:
+                        set sizes = list_push(sizes, int_to_text(frame_rows(frame)))
+                    return text_join(sizes, ",")
+                Err(problem):
+                    return problem.code
+        Err(problem):
+            return problem.code

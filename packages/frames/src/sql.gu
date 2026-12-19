@@ -75,6 +75,13 @@ fn sql_column(name: Text, rows: List[List[SqlValue]], at: Int) -> Result[Column,
         for row in rows:
             set empties = list_push(empties, None)
         return Ok(column_text_opt(name, empties))
+    if integers + nulls == count and nulls > 0:
+        var as_floats: List[Float64] = []
+        var present: List[Bool] = []
+        for row in rows:
+            set as_floats = list_push(as_floats, int_to_float(row[at].integer))
+            set present = list_push(present, row[at].kind == "integer")
+        return Ok(column_from_f64(name, array_f64(as_floats), array_bool(present)))
     if integers + nulls == count:
         var ints: List[Int] = []
         var valid: List[Bool] = []
@@ -176,6 +183,14 @@ fn sql_names_of(found: List[SqlRow], fallback: List[Text]) -> List[Text]:
         return found[0].columns
     return fallback
 
+# The column names of a query that returned no rows: a one-row result of the query's columns, from a left join that
+# matches nothing (the query is run again with the same bound parameters).
+fn sql_empty_names(db: Db, query: Text, params: List[SqlValue]) -> List[Text]:
+    let probe = sql_query_rows(db, "SELECT q.* FROM (SELECT 1) LEFT JOIN (" + query + ") AS q ON 0", params)
+    if is_ok(probe) and len(unwrap(probe)) > 0:
+        return unwrap(probe)[0].columns
+    return []
+
 fn sql_finish(frame: Frame, options: SqlReadOptions) -> Result[Frame, StdError]:
     var current = frame
     if len(options.parse_dates) > 0:
@@ -221,7 +236,10 @@ pub fn frame_read_sql(db: Db, query: Text, params: List[SqlValue]) -> Result[Fra
 
 pub fn frame_read_sql_with(db: Db, query: Text, params: List[SqlValue], options: SqlReadOptions) -> Result[Frame, StdError]:
     let found = sql_query_rows(db, query, params)?
-    let frame = frame_from_query_rows(sql_names_of(found, []), sql_rows_of(found))?
+    var fallback: List[Text] = []
+    if len(found) == 0:
+        set fallback = sql_empty_names(db, query, params)
+    let frame = frame_from_query_rows(sql_names_of(found, fallback), sql_rows_of(found))?
     return sql_finish(frame, options)
 
 # Reads a table (every column, or the named ones).

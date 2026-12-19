@@ -1,0 +1,247 @@
+# The system clipboard as a frame (`read_clipboard`, `to_clipboard`), through std:process.
+#
+# The tool is run directly with its arguments, never through a shell: `pbpaste` and `pbcopy` on macOS, `wl-paste` and
+# `wl-copy`, then `xclip` and `xsel` on Linux, PowerShell's `Get-Clipboard` and `Set-Clipboard` on Windows. The first
+# tool that starts is used. `ClipboardOptions.read_command` and `write_command` name another tool (a command and its
+# arguments); that is how the tests run, with a stub that never touches the real clipboard. A tool that is not
+# installed, or that exits with a failure, is `E_FRAME_VALUE` naming it. Reading needs the `process` grant; the
+# browser VM answers `R_HOST_UNSUPPORTED`.
+#
+# `frame_read_clipboard` reads the text as `read_clipboard` does: when every line has the same number of tabs (what a
+# spreadsheet copies) the separator is a tab, otherwise runs of whitespace (`sep` names another separator). The
+# first line is the header; a header with one name fewer than the rows have fields names the columns after the
+# first, which becomes the index (the shape `to_clipboard` writes). A field in double quotes may hold the separator
+# and a doubled quote. `frame_write_clipboard` writes tab-separated text with a header and the index
+# (`excel` true, as pandas) or the frame as `frame_show` shows it (`excel` false).
+
+import "std:process"
+import "std:text"
+import "column.gu"
+import "frame.gu"
+import "cells.gu"
+import "show.gu"
+import "docio.gu"
+
+# read_command and write_command: a command followed by its arguments (empty to try the platform's tools); sep: the
+# separator (empty for tab or whitespace as above); excel: write tab-separated text; rules: how the cells become
+# kinds.
+pub record ClipboardOptions:
+    read_command: List[Text]
+    write_command: List[Text]
+    sep: Text
+    excel: Bool
+    rules: CellRules
+
+pub fn clipboard_options() -> ClipboardOptions:
+    let none: List[Text] = []
+    return ClipboardOptions(none, none, "", true, cell_rules())
+
+pub fn clipboard_with_commands(options: ClipboardOptions, read_command: List[Text], write_command: List[Text]) -> ClipboardOptions:
+    return ClipboardOptions(read_command, write_command, options.sep, options.excel, options.rules)
+
+pub fn clipboard_with_sep(options: ClipboardOptions, sep: Text) -> ClipboardOptions:
+    return ClipboardOptions(options.read_command, options.write_command, sep, options.excel, options.rules)
+
+pub fn clipboard_with_excel(options: ClipboardOptions, excel: Bool) -> ClipboardOptions:
+    return ClipboardOptions(options.read_command, options.write_command, options.sep, excel, options.rules)
+
+pub fn clipboard_with_rules(options: ClipboardOptions, rules: CellRules) -> ClipboardOptions:
+    return ClipboardOptions(options.read_command, options.write_command, options.sep, options.excel, rules)
+
+fn clip_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "clipboard: " + message, "", 0, 0)
+
+fn clip_read_candidates() -> List[List[Text]]:
+    return [["pbpaste"], ["wl-paste", "--no-newline"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"], ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"]]
+
+fn clip_write_candidates() -> List[List[Text]]:
+    return [["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"]]
+
+fn clip_run(command: List[Text], stdin: Text) -> Result[ProcessResult, StdError]:
+    return process_run(command[0], list_slice(command, 1, len(command)), stdin)
+
+fn clip_try(candidates: List[List[Text]], stdin: Text) -> Result[ProcessResult, StdError]:
+    for command in candidates:
+        let ran = clip_run(command, stdin)
+        if is_ok(ran) and unwrap(ran).exit_code == 0:
+            return ran
+    return Err(clip_failure("no clipboard tool found (tried pbpaste, wl-paste, xclip, xsel and PowerShell)"))
+
+# The text on the clipboard.
+pub fn clipboard_text(options: ClipboardOptions) -> Result[Text, StdError]:
+    if len(options.read_command) > 0:
+        let ran = clip_run(options.read_command, "")
+        if not is_ok(ran):
+            return Err(clip_failure("`" + options.read_command[0] + "` did not start: " + error(ran).message))
+        if unwrap(ran).exit_code != 0:
+            return Err(clip_failure("`" + options.read_command[0] + "` exited with " + int_to_text(unwrap(ran).exit_code) + ": " + unwrap(ran).stderr))
+        return Ok(unwrap(ran).stdout)
+    let found = clip_try(clip_read_candidates(), "")?
+    return Ok(found.stdout)
+
+# Puts the text on the clipboard.
+pub fn clipboard_set_text(text: Text, options: ClipboardOptions) -> Result[Unit, StdError]:
+    if len(options.write_command) > 0:
+        let ran = clip_run(options.write_command, text)
+        if not is_ok(ran):
+            return Err(clip_failure("`" + options.write_command[0] + "` did not start: " + error(ran).message))
+        if unwrap(ran).exit_code != 0:
+            return Err(clip_failure("`" + options.write_command[0] + "` exited with " + int_to_text(unwrap(ran).exit_code) + ": " + unwrap(ran).stderr))
+        return Ok(clip_unit())
+    let found = clip_try(clip_write_candidates(), text)?
+    return Ok(clip_unit())
+
+fn clip_unit() -> Unit:
+    let nothing = 0
+
+# Splits one line on `sep` (a tab, a single character or whitespace runs when `whitespace`), reading `"..."` fields.
+fn clip_split(line: Text, sep: Text, whitespace: Bool) -> List[Text]:
+    var fields: List[Text] = []
+    var current = ""
+    var quoted = false
+    var started = false
+    var pending = false
+    let chars = text_chars(line)
+    var at = 0
+    while at < len(chars):
+        let c = chars[at]
+        if quoted:
+            if c == "\"":
+                if at + 1 < len(chars) and chars[at + 1] == "\"":
+                    set current = current + "\""
+                    set at = at + 1
+                else:
+                    set quoted = false
+            else:
+                set current = current + c
+        else if c == "\"" and not started:
+            set quoted = true
+            set started = true
+            set pending = true
+        else if (whitespace and (c == " " or c == "\t")) or (not whitespace and c == sep):
+            if whitespace:
+                if started or pending:
+                    set fields = list_push(fields, current)
+                set current = ""
+                set started = false
+                set pending = false
+            else:
+                set fields = list_push(fields, current)
+                set current = ""
+                set started = false
+                set pending = false
+        else:
+            set current = current + c
+            set started = true
+            set pending = true
+        set at = at + 1
+    if not whitespace or started or pending:
+        set fields = list_push(fields, current)
+    return fields
+
+fn clip_lines(text: Text) -> List[Text]:
+    var out: List[Text] = []
+    for raw in text_split(text_replace(text, "\r\n", "\n"), "\n"):
+        if raw != "":
+            set out = list_push(out, raw)
+    return out
+
+# The frame the text describes (see the module comment).
+pub fn frame_from_clipboard_text(text: Text, options: ClipboardOptions) -> Result[Frame, StdError]:
+    let lines = clip_lines(text)
+    if len(lines) == 0:
+        return Err(clip_failure("the clipboard holds no text"))
+    var sep = options.sep
+    var whitespace = false
+    if sep == "":
+        var tabs_equal = len(lines) > 1
+        let first = len(text_split(lines[0], "\t")) - 1
+        if first == 0:
+            set tabs_equal = false
+        for line in lines:
+            if len(text_split(line, "\t")) - 1 != first:
+                set tabs_equal = false
+        if tabs_equal:
+            set sep = "\t"
+        else:
+            set whitespace = true
+    var rows: List[List[Text]] = []
+    for line in lines:
+        set rows = list_push(rows, clip_split(line, sep, whitespace))
+    let header = rows[0]
+    var width = len(header)
+    for row in list_slice(rows, 1, len(rows)):
+        if len(row) > width + 1:
+            return Err(clip_failure("a row has " + int_to_text(len(row)) + " fields and the header " + int_to_text(len(header))))
+    var implicit = false
+    if len(rows) > 1:
+        set implicit = true
+        for row in list_slice(rows, 1, len(rows)):
+            if len(row) != width + 1:
+                set implicit = false
+    var names = docio_dedupe_names(header)
+    if implicit:
+        set names = list_concat(["index"], names)
+        set width = width + 1
+    var body: List[List[Text]] = []
+    for row in list_slice(rows, 1, len(rows)):
+        var padded = row
+        while len(padded) < width:
+            set padded = list_push(padded, "")
+        set body = list_push(body, padded)
+    var frame = docio_floaten_frame(cells_frame_rows(names, body, options.rules)?, options.rules)?
+    if implicit:
+        set frame = frame_with_index(frame, ["index"])?
+    return Ok(frame)
+
+# Reads the clipboard as a frame.
+pub fn frame_read_clipboard(options: ClipboardOptions) -> Result[Frame, StdError]:
+    let text = clipboard_text(options)?
+    return frame_from_clipboard_text(text, options)
+
+fn clip_quote(field: Text, sep: Text) -> Text:
+    if text_contains(field, sep) or text_contains(field, "\"") or text_contains(field, "\n") or text_contains(field, "\r"):
+        return "\"" + text_replace(field, "\"", "\"\"") + "\""
+    return field
+
+# The text `frame_write_clipboard` puts on the clipboard.
+pub fn frame_to_clipboard_text(frame: Frame, options: ClipboardOptions) -> Text:
+    if not options.excel:
+        return frame_show(frame, frame_rows(frame))
+    var sep = options.sep
+    if sep == "":
+        set sep = "\t"
+    let index = frame_index_names(frame)
+    var lines: List[Text] = []
+    var head: List[Text] = []
+    for name in index:
+        set head = list_push(head, clip_quote(name, sep))
+    for column in frame_columns(frame):
+        if not list_contains(index, column_name(column)):
+            set head = list_push(head, clip_quote(column_name(column), sep))
+    set lines = list_push(lines, text_join(head, sep))
+    var row = 0
+    while row < frame_rows(frame):
+        var fields: List[Text] = []
+        for name in index:
+            set fields = list_push(fields, clip_cell(frame, name, row, sep))
+        for column in frame_columns(frame):
+            if not list_contains(index, column_name(column)):
+                set fields = list_push(fields, clip_cell(frame, column_name(column), row, sep))
+        set lines = list_push(lines, text_join(fields, sep))
+        set row = row + 1
+    return text_join(lines, "\n") + "\n"
+
+fn clip_cell(frame: Frame, name: Text, row: Int, sep: Text) -> Text:
+    match frame_column(frame, name):
+        Ok(column):
+            let valid = column_valid(column)
+            if array_size(valid) > 0 and not array_get(valid, row):
+                return ""
+            return clip_quote(column_cell_text(column, row), sep)
+        Err(problem):
+            return ""
+
+# Puts the frame on the clipboard.
+pub fn frame_write_clipboard(frame: Frame, options: ClipboardOptions) -> Result[Unit, StdError]:
+    return clipboard_set_text(frame_to_clipboard_text(frame, options), options)

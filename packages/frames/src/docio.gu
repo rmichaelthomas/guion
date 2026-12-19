@@ -4,6 +4,7 @@ import "std:text"
 import "std:math"
 import "column.gu"
 import "cells.gu"
+import "frame.gu"
 import "std:regex"
 
 # Makes names unique the way pandas does (`a`, `a.1`, `a.2`).
@@ -55,3 +56,23 @@ pub fn docio_has_bad_char(joined: Text) -> Bool:
         Err(problem):
             return true
 
+
+# pandas reads a column of integers with a gap as floats (NaN is a float); a column read from text cells here is the
+# same unless the caller named its kind.
+pub fn docio_floaten_column(column: Column, rules: CellRules) -> Column:
+    if column_kind(column) != "i64" or column_missing(column) == 0:
+        return column
+    if rules.default_kind != "":
+        return column
+    match map_get(rules.kinds, column_name(column)):
+        Some(chosen):
+            return column
+        None:
+            return column_from_f64(column_name(column), array_to_f64(column_ints(column)), column_valid(column))
+
+pub fn docio_floaten_frame(frame: Frame, rules: CellRules) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        set columns = list_push(columns, docio_floaten_column(column, rules))
+    let rebuilt = frame_new(columns)?
+    return Ok(frame_with_attrs(rebuilt, frame_attrs(frame)))

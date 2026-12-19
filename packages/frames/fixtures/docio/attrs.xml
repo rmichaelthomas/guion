@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<data>
+  <row id="1" name="a">
+    <price>1.5</price>
+  </row>
+  <row id="2" name="b &amp; c">
+    <price>2.0</price>
+  </row>
+  <row id="3">
+    <price>3.25</price>
+  </row>
+</data>

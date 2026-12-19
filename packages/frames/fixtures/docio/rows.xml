@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='utf-8'?>
+<data>
+  <row>
+    <id>1</id>
+    <name>a</name>
+    <price>1.5</price>
+  </row>
+  <row>
+    <id>2</id>
+    <name>b &amp; c</name>
+    <price>2.0</price>
+  </row>
+  <row>
+    <id>3</id>
+    <name/>
+    <price>3.25</price>
+  </row>
+</data>

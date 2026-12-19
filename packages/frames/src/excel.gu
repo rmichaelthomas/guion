@@ -650,8 +650,26 @@ fn xl_cell_text(kind: Int, value: Float64, strings: List[Text], date1904: Bool) 
         return "False"
     if kind == 4:
         let parts = xl_serial_micros(value, date1904)
+        if parts[1] == 1:
+            return xl_time_text(parts[2])
         return timestamp_text_micros(parts[0])
     return docio_number_text(value)
+
+fn xl_two(value: Int) -> Text:
+    if value < 10:
+        return "0" + int_to_text(value)
+    return int_to_text(value)
+
+fn xl_time_text(micros: Int) -> Text:
+    let seconds = micros // 1000000
+    var text = xl_two(seconds // 3600) + ":" + xl_two((seconds // 60) % 60) + ":" + xl_two(seconds % 60)
+    let fraction = micros % 1000000
+    if fraction != 0:
+        var digits = int_to_text(fraction)
+        while len(digits) < 6:
+            set digits = "0" + digits
+        set text = text + "." + digits
+    return text
 
 fn timestamp_text_micros(micros: Int) -> Text:
     let column = column_from_timestamp("t", array_i64([micros]), array_bool_zeros([0]))
@@ -718,6 +736,18 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                     set ints = list_push(ints, float_to_int(v))
                 return Ok(column_from_i64(name, array_i64(ints), array_bool_zeros([0])))
             return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
+        if flags == rows - blanks and blanks > 0:
+            var flag_numbers: List[Float64] = []
+            var flag_present: List[Bool] = []
+            var flag_at = 0
+            while flag_at < rows:
+                if kinds[flag_at] == 3 and values[flag_at] > 0.5:
+                    set flag_numbers = list_push(flag_numbers, 1.0)
+                else:
+                    set flag_numbers = list_push(flag_numbers, 0.0)
+                set flag_present = list_push(flag_present, kinds[flag_at] == 3)
+                set flag_at = flag_at + 1
+            return Ok(column_from_f64(name, array_f64(flag_numbers), array_bool(flag_present)))
         if flags == rows - blanks:
             var items: List[Bool] = []
             var valid: List[Bool] = []
@@ -791,7 +821,7 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 set shown = xl_comment_cut(shown, comment)
             set cells = list_push(cells, shown)
         set at = at + 1
-    let inferred = cells_column(name, cells, rules)?
+    let inferred = docio_floaten_column(cells_column(name, cells, rules)?, rules)
     if forced != "" or texts == rows - blanks:
         return Ok(inferred)
     let kind = column_kind(inferred)
@@ -848,7 +878,14 @@ fn xl_selected_columns(options: ExcelReadOptions, names: List[Text], width: Int)
                 set wanted = list_push(wanted, at)
             None:
                 return Err(frame_error("E_FRAME_COLUMN", "usecols names `" + name + "`, which is not a column"))
-    return Ok(wanted)
+    # The order of the sheet decides, as in pandas, whatever order `usecols` lists the columns in.
+    var ordered: List[Int] = []
+    var column = 0
+    while column < width:
+        if list_contains(wanted, column):
+            set ordered = list_push(ordered, column)
+        set column = column + 1
+    return Ok(ordered)
 
 fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> Result[Frame, StdError]:
     let rows = grid.rows

@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<library>
+  <shelf id="s1">
+    <book year="1999"><title>Alpha</title><price>10.5</price></book>
+    <book year="2005"><title>Beta</title><price>7</price></book>
+  </shelf>
+  <shelf id="s2">
+    <book year="2012"><title>Gamma &amp; Co</title><price>22.25</price></book>
+    <note>skip</note>
+  </shelf>
+</library>

@@ -1127,7 +1127,7 @@ fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[
             let packed = column_from_struct(name, [column_rename(text_column, "text"), column_text_opt("href", hrefs)], array_bool_zeros([0]))?
             set built = list_push(built, packed)
         else:
-            set built = list_push(built, cells_column(name, texts[at], options.rules)?)
+            set built = list_push(built, docio_floaten_column(cells_column(name, texts[at], options.rules)?, options.rules))
         set at = at + 1
     var frame = frame_new(built)?
     for key in header_links:
