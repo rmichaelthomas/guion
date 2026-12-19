@@ -1,0 +1,426 @@
+# One shared way to open input and output for every reader and writer in the package: a path or an
+# `http://` / `https://` address in, a path out; compression named by the file extension or given;
+# text encodings and what to do with bytes that are not in the encoding.
+#
+# Compression names: `infer` (the extension decides), `none`, `gzip`, `bz2`, `zstd`, `xz`, `zip`,
+# `tar`, `tar.gz` (also written `gz`, `bzip2`, `zst`, `tgz`). The extensions `.gz .bz2 .zst .xz .zip
+# .tar .tar.gz .tgz` and `.tar.bz2 .tar.xz .tar.zst` are inferred as pandas does. A zip or tar
+# archive read as one file must hold exactly one file (as pandas); a decompressed size over
+# `source_max_output()` (the runtime's own `decompress_limit_bytes` ceiling, 1 GiB) is `E_FRAME_FORMAT`.
+#
+# Reading an address needs the `net` grant (`http_get`): the body is text, so a compressed body is
+# read only when the server sends it with a `Content-Encoding` the client decodes; an address read
+# with a compression named explicitly is `E_FRAME_FORMAT`. Errors are `Err`, never a fault.
+
+import "std:bytes"
+import "std:compress"
+import "std:encoding"
+import "std:fs"
+import "std:tar"
+import "std:text"
+import "std:zip"
+import "column.gu"
+
+# The most bytes a decompression may produce.
+pub fn source_max_output() -> Int:
+    return 1073741824
+
+fn source_failure(problem: FileError, path: Text) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), path, file_error_line(problem), file_error_column(problem))
+
+fn format_failure(message: Text, path: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", path + ": " + message, path, 0, 0)
+
+fn std_failure(problem: StdError, path: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", path + ": " + problem.code + ": " + problem.message, path, 0, 0)
+
+# Whether the path is an `http://` or `https://` address.
+pub fn source_is_url(path: Text) -> Bool:
+    return text_starts_with(path, "http://") or text_starts_with(path, "https://")
+
+fn ends(path: Text, suffix: Text) -> Bool:
+    return text_ends_with(text_lower(path), suffix)
+
+# The compression the name `compression` asks for, or for `infer` the one the extension of `path` names:
+# `none`, `gzip`, `bz2`, `zstd`, `xz`, `zip`, `tar`, `tar.gz`, `tar.bz2`, `tar.xz` or `tar.zst`.
+pub fn source_compression(path: Text, compression: Text) -> Result[Text, StdError]:
+    let name = text_lower(compression)
+    if name == "infer" or name == "":
+        var bare = path
+        if source_is_url(path):
+            match text_index_of(path, "?"):
+                Some(cut):
+                    set bare = text_slice(path, 0, cut)
+                None:
+                    set bare = path
+        if ends(bare, ".tar.gz") or ends(bare, ".tgz"):
+            return Ok("tar.gz")
+        if ends(bare, ".tar.bz2"):
+            return Ok("tar.bz2")
+        if ends(bare, ".tar.xz"):
+            return Ok("tar.xz")
+        if ends(bare, ".tar.zst"):
+            return Ok("tar.zst")
+        if ends(bare, ".tar"):
+            return Ok("tar")
+        if ends(bare, ".gz"):
+            return Ok("gzip")
+        if ends(bare, ".bz2"):
+            return Ok("bz2")
+        if ends(bare, ".zst"):
+            return Ok("zstd")
+        if ends(bare, ".xz"):
+            return Ok("xz")
+        if ends(bare, ".zip"):
+            return Ok("zip")
+        return Ok("none")
+    if name == "none":
+        return Ok("none")
+    if name == "gzip" or name == "gz":
+        return Ok("gzip")
+    if name == "bz2" or name == "bzip2":
+        return Ok("bz2")
+    if name == "zstd" or name == "zst":
+        return Ok("zstd")
+    if name == "xz":
+        return Ok("xz")
+    if name == "zip":
+        return Ok("zip")
+    if name == "tar":
+        return Ok("tar")
+    if name == "tar.gz" or name == "tgz":
+        return Ok("tar.gz")
+    if name == "tar.bz2" or name == "tar.xz" or name == "tar.zst":
+        return Ok(name)
+    return Err(frame_error("E_FRAME_VALUE", "unknown compression `" + compression + "`"))
+
+fn inflate(data: Bytes, kind: Text, path: Text) -> Result[Bytes, StdError]:
+    let limit = source_max_output()
+    var result: Result[Bytes, StdError] = Ok(data)
+    if kind == "gzip":
+        set result = gzip_decompress(data, limit)
+    else if kind == "bz2":
+        set result = bzip2_decompress(data, limit)
+    else if kind == "zstd":
+        set result = zstd_decompress(data, limit)
+    else if kind == "xz":
+        set result = xz_decompress(data, limit)
+    match result:
+        Ok(bytes):
+            return Ok(bytes)
+        Err(problem):
+            return Err(std_failure(problem, path))
+
+fn base_name(path: Text) -> Text:
+    var name = path
+    let parts = text_split(path, "/")
+    if len(parts) > 0:
+        set name = parts[len(parts) - 1]
+    return name
+
+fn zip_single(data: Bytes, path: Text) -> Result[Bytes, StdError]:
+    match zip_list_bytes(data):
+        Err(problem):
+            return Err(std_failure(problem, path))
+        Ok(entries):
+            var chosen = ""
+            var count = 0
+            for entry in entries:
+                if entry.kind != "directory":
+                    set chosen = entry.name
+                    set count = count + 1
+            if count == 0:
+                return Err(format_failure("zero files found in the ZIP archive", path))
+            if count > 1:
+                return Err(format_failure("multiple files found in the ZIP archive; only one is read", path))
+            match zip_read_entry_bytes(data, chosen, source_max_output()):
+                Ok(bytes):
+                    return Ok(bytes)
+                Err(problem):
+                    return Err(std_failure(problem, path))
+
+fn remove_quietly(path: Text) -> Int:
+    let _removed = fs_remove_all(path)
+    return 0
+
+# The one file inside a tar archive held in `data`.
+fn tar_single(data: Bytes, path: Text) -> Result[Bytes, StdError]:
+    let made = fs_temp_dir("frames-tar")
+    if not is_ok(made):
+        return Err(source_failure(error(made), path))
+    let directory = unwrap(made)
+    let archive = directory + "/in.tar"
+    let extracted = directory + "/out"
+    let wrote = write_bytes(archive, data)
+    if not is_ok(wrote):
+        let _gone = remove_quietly(directory)
+        return Err(source_failure(error(wrote), path))
+    match tar_read(archive, extracted):
+        Err(problem):
+            let _gone = remove_quietly(directory)
+            return Err(std_failure(problem, path))
+        Ok(count):
+            let listing = fs_list_dir(extracted)
+            if not is_ok(listing):
+                let _gone = remove_quietly(directory)
+                return Err(source_failure(error(listing), path))
+            var files: List[Text] = []
+            for name in unwrap(listing):
+                let kind = fs_kind(extracted + "/" + name)
+                if is_ok(kind) and unwrap(kind) == "file":
+                    set files = list_push(files, name)
+            if len(files) != 1 or len(unwrap(listing)) != 1:
+                let _gone = remove_quietly(directory)
+                return Err(format_failure("a tar archive is read only when it holds exactly one file", path))
+            let body = read_bytes(extracted + "/" + files[0])
+            let _gone = remove_quietly(directory)
+            if not is_ok(body):
+                return Err(source_failure(error(body), path))
+            return Ok(unwrap(body))
+
+fn unpack(data: Bytes, kind: Text, path: Text) -> Result[Bytes, StdError]:
+    if kind == "none":
+        return Ok(data)
+    if kind == "zip":
+        return zip_single(data, path)
+    if kind == "tar":
+        return tar_single(data, path)
+    if kind == "tar.gz":
+        return tar_single(inflate(data, "gzip", path)?, path)
+    if kind == "tar.bz2":
+        return tar_single(inflate(data, "bz2", path)?, path)
+    if kind == "tar.xz":
+        return tar_single(inflate(data, "xz", path)?, path)
+    if kind == "tar.zst":
+        return tar_single(inflate(data, "zstd", path)?, path)
+    return inflate(data, kind, path)
+
+# The bytes of the file at `path` (or the body of an address), decompressed as `compression` says.
+pub fn source_read_bytes(path: Text, compression: Text) -> Result[Bytes, StdError]:
+    let kind = source_compression(path, compression)?
+    if source_is_url(path):
+        if kind != "none" and text_lower(compression) != "infer":
+            return Err(format_failure("an address is read as text, so a compressed body cannot be read; fetch it to a file first", path))
+        match http_get(path):
+            Err(problem):
+                return Err(StdError("E_FRAME_FORMAT", path + ": " + http_error_code(problem) + ": " + http_error_message(problem), path, 0, 0))
+            Ok(body):
+                return Ok(bytes_from_text(body))
+    let read = read_bytes(path)
+    if not is_ok(read):
+        return Err(source_failure(error(read), path))
+    return unpack(unwrap(read), kind, path)
+
+fn utf8_replacement() -> Text:
+    return unwrap(encoding_utf8_decode(bytes_from_ints([239, 191, 189])))
+
+fn is_latin1(name: Text) -> Bool:
+    return name == "latin-1" or name == "latin1" or name == "iso-8859-1" or name == "iso8859-1" or name == "l1"
+
+fn latin1_decode(data: Bytes) -> Text:
+    var bytes: List[Int] = []
+    var at = 0
+    let size = len(data)
+    while at < size:
+        let value = data[at]
+        if value < 128:
+            set bytes = list_push(bytes, value)
+        else:
+            set bytes = list_push(bytes, 192 + value // 64)
+            set bytes = list_push(bytes, 128 + value % 64)
+        set at = at + 1
+    return encoding_utf8_decode_lossy(bytes_from_ints(bytes))
+
+fn strip_bom(text: Text) -> Text:
+    if len(text) > 0 and text_slice(text, 0, 1) == unwrap(encoding_utf8_decode(bytes_from_ints([239, 187, 191]))):
+        return text_slice(text, 1, len(text))
+    return text
+
+# Decodes bytes in the encoding a label names; `errors` is `strict` (an invalid byte is `E_FRAME_PARSE`),
+# `replace` (U+FFFD) or `ignore` (dropped). A leading byte-order mark is removed, as pandas does.
+pub fn source_decode(data: Bytes, encoding: Text, errors: Text, path: Text) -> Result[Text, StdError]:
+    let name = text_lower(encoding)
+    if errors != "strict" and errors != "replace" and errors != "ignore":
+        return Err(frame_error("E_FRAME_VALUE", "unknown encoding_errors `" + errors + "`"))
+    var text = ""
+    if is_latin1(name):
+        set text = latin1_decode(data)
+    else if name == "utf-8" or name == "utf8" or name == "utf-8-sig" or name == "utf_8" or name == "u8" or name == "":
+        if errors == "strict":
+            match encoding_utf8_decode(data):
+                Ok(decoded):
+                    set text = decoded
+                Err(problem):
+                    return Err(StdError("E_FRAME_PARSE", path + ": the bytes are not UTF-8: " + problem.message, path, 0, 0))
+        else:
+            set text = encoding_utf8_decode_lossy(data)
+    else if errors == "strict":
+        match encoding_decode_strict(data, name):
+            Ok(decoded):
+                set text = decoded
+            Err(problem):
+                if problem.code == "E_ENCODING_LABEL":
+                    return Err(frame_error("E_FRAME_VALUE", "unknown encoding `" + encoding + "`"))
+                return Err(StdError("E_FRAME_PARSE", path + ": " + problem.message, path, 0, 0))
+    else:
+        match encoding_decode(data, name):
+            Ok(decoded):
+                set text = decoded
+            Err(problem):
+                return Err(frame_error("E_FRAME_VALUE", "unknown encoding `" + encoding + "`"))
+    if errors == "ignore":
+        set text = text_replace_native(text, utf8_replacement(), "")
+    return Ok(strip_bom(text))
+
+# The text of the file at `path` (or an address), decompressed and decoded.
+pub fn source_read_text(path: Text, compression: Text, encoding: Text, errors: Text) -> Result[Text, StdError]:
+    if source_is_url(path) and text_lower(compression) == "infer":
+        match http_get(path):
+            Err(problem):
+                return Err(StdError("E_FRAME_FORMAT", path + ": " + http_error_code(problem) + ": " + http_error_message(problem), path, 0, 0))
+            Ok(body):
+                return Ok(strip_bom(body))
+    let data = source_read_bytes(path, compression)?
+    return source_decode(data, encoding, errors, path)
+
+# `source_read_text` as UTF-8 with strict decoding and the extension deciding the compression.
+pub fn source_read_utf8(path: Text) -> Result[Text, StdError]:
+    return source_read_text(path, "infer", "utf-8", "strict")
+
+fn put_unit(list: List[Int], unit_value: Int, little: Bool, width: Int) -> List[Int]:
+    var out = list
+    if width == 2:
+        if little:
+            set out = list_push(out, unit_value % 256)
+            set out = list_push(out, unit_value // 256)
+        else:
+            set out = list_push(out, unit_value // 256)
+            set out = list_push(out, unit_value % 256)
+    return out
+
+# The UTF-8 bytes of `text` as the code points they spell.
+fn code_points(text: Text) -> List[Int]:
+    let data = bytes_from_text(text)
+    var points: List[Int] = []
+    var at = 0
+    let size = len(data)
+    while at < size:
+        let lead = data[at]
+        if lead < 128:
+            set points = list_push(points, lead)
+            set at = at + 1
+        else if lead < 224:
+            set points = list_push(points, (lead % 32) * 64 + data[at + 1] % 64)
+            set at = at + 2
+        else if lead < 240:
+            set points = list_push(points, (lead % 16) * 4096 + (data[at + 1] % 64) * 64 + data[at + 2] % 64)
+            set at = at + 3
+        else:
+            set points = list_push(points, (lead % 8) * 262144 + (data[at + 1] % 64) * 4096 + (data[at + 2] % 64) * 64 + data[at + 3] % 64)
+            set at = at + 4
+    return points
+
+fn encode_single(text: Text, limit: Int, errors: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
+    var out: List[Int] = []
+    for point in code_points(text):
+        if point < limit:
+            set out = list_push(out, point)
+        else if errors == "replace":
+            set out = list_push(out, 63)
+        else if errors == "ignore":
+            set out = out
+        else:
+            return Err(StdError("E_FRAME_PARSE", path + ": a character cannot be written in " + name, path, 0, 0))
+    return Ok(bytes_from_ints(out))
+
+fn encode_utf16(text: Text, little: Bool, mark: Bool) -> Bytes:
+    var out: List[Int] = []
+    if mark:
+        set out = put_unit(out, 65279, little, 2)
+    for point in code_points(text):
+        if point >= 65536:
+            let rest = point - 65536
+            set out = put_unit(out, 55296 + rest // 1024, little, 2)
+            set out = put_unit(out, 56320 + rest % 1024, little, 2)
+        else:
+            set out = put_unit(out, point, little, 2)
+    return bytes_from_ints(out)
+
+# Encodes text for writing: UTF-8, UTF-8 with a byte-order mark (`utf-8-sig`), ASCII, Latin-1 and
+# UTF-16 (`utf-16` is little-endian with a mark, as Python writes it, `utf-16-le` and `utf-16-be` have none).
+# `errors` is `strict`, `replace` (`?`) or `ignore`.
+pub fn source_encode(text: Text, encoding: Text, errors: Text, path: Text) -> Result[Bytes, StdError]:
+    let name = text_lower(encoding)
+    if errors != "strict" and errors != "replace" and errors != "ignore":
+        return Err(frame_error("E_FRAME_VALUE", "unknown errors `" + errors + "`"))
+    if name == "utf-8" or name == "utf8" or name == "utf_8" or name == "":
+        return Ok(bytes_from_text(text))
+    if name == "utf-8-sig":
+        return Ok(bytes_join([bytes_from_ints([239, 187, 191]), bytes_from_text(text)]))
+    if name == "ascii" or name == "us-ascii":
+        return encode_single(text, 128, errors, name, path)
+    if is_latin1(name):
+        return encode_single(text, 256, errors, name, path)
+    if name == "utf-16" or name == "utf16":
+        return Ok(encode_utf16(text, true, true))
+    if name == "utf-16-le" or name == "utf-16le":
+        return Ok(encode_utf16(text, true, false))
+    if name == "utf-16-be" or name == "utf-16be":
+        return Ok(encode_utf16(text, false, false))
+    return Err(frame_error("E_FRAME_VALUE", "cannot write in encoding `" + encoding + "`; use utf-8, utf-8-sig, ascii, latin-1 or utf-16"))
+
+fn deflate_for(data: Bytes, kind: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
+    if kind == "none":
+        return Ok(data)
+    if kind == "gzip":
+        return Ok(gzip_compress(data))
+    if kind == "bz2":
+        return Ok(bzip2_compress(data))
+    if kind == "zstd":
+        return Ok(zstd_compress(data))
+    if kind == "xz":
+        return Ok(xz_compress(data))
+    if kind == "zip":
+        var inner = base_name(name)
+        if ends(inner, ".zip"):
+            set inner = text_slice(inner, 0, len(inner) - 4)
+        if inner == "":
+            set inner = "data"
+        match zip_pack([ZipInput(inner, data, 420, 0, "")], 6):
+            Ok(packed):
+                return Ok(packed)
+            Err(problem):
+                return Err(std_failure(problem, path))
+    return Err(format_failure("writing a tar archive from memory is not supported; write the file and archive it", path))
+
+# Compresses bytes for a file called `path` with the compression `compression` names.
+pub fn source_pack(data: Bytes, path: Text, compression: Text) -> Result[Bytes, StdError]:
+    let kind = source_compression(path, compression)?
+    return deflate_for(data, kind, path, path)
+
+# Writes bytes to `path` and returns how many bytes of data were given, compressed as `compression` says; `append` adds to a file that is there
+# (a gzip, bz2, zstd or xz file takes one more member, which every reader reads as one stream).
+pub fn source_write_bytes(path: Text, data: Bytes, compression: Text, append: Bool) -> Result[Int, StdError]:
+    if source_is_url(path):
+        return Err(format_failure("an address cannot be written to", path))
+    let kind = source_compression(path, compression)?
+    if append and (kind == "zip" or kind == "tar" or text_starts_with(kind, "tar.")):
+        return Err(format_failure("a " + kind + " archive cannot be appended to", path))
+    let packed = deflate_for(data, kind, path, path)?
+    var out = packed
+    if append:
+        let there = fs_exists(path)
+        if is_ok(there) and unwrap(there):
+            let old = read_bytes(path)
+            if not is_ok(old):
+                return Err(source_failure(error(old), path))
+            set out = bytes_join([unwrap(old), packed])
+    let wrote = write_bytes(path, out)
+    if not is_ok(wrote):
+        return Err(source_failure(error(wrote), path))
+    return Ok(len(data))
+
+# Writes text to `path` in an encoding, compressed as `compression` says.
+pub fn source_write_text(path: Text, text: Text, compression: Text, encoding: Text, errors: Text, append: Bool) -> Result[Int, StdError]:
+    let data = source_encode(text, encoding, errors, path)?
+    return source_write_bytes(path, data, compression, append)

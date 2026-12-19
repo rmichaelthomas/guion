@@ -3,6 +3,16 @@ files = [
     "read",
     "write",
 ]
+network = ["*"]
+processes = [
+    "pbcopy",
+    "pbpaste",
+    "xclip",
+    "xsel",
+    "wl-copy",
+    "wl-paste",
+    "powershell",
+]
 
 [clock]
 enabled = true
