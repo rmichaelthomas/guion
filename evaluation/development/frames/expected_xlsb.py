@@ -260,8 +260,9 @@ def damaged():
                        ("xlsb_dates.xlsb", "xl/styles.bin"), ("calamine/shared_formulas.xlsb", "xl/worksheets/sheet1.bin"), ("calamine/formula_sheet_names.xlsb", "xl/workbook.bin")):
         data = zipfile.ZipFile(fx(name)).read(part)
         size = len(data)
-        step = max(1, size // 300)
-        flips = [(random.randrange(size), random.randrange(256)) for _ in range(150)]
+        big = size > 20000  # each read scans the part as eight bytes a byte and keeps it until the test ends, so fewer reads of a large part
+        step = max(1, size // (30 if big else 120))
+        flips = [(random.randrange(size), random.randrange(256)) for _ in range(20 if big else 70)]
         label = "damaged_" + os.path.basename(name).replace(".xlsb", "") + "_" + part.split("/")[-1].replace(".bin", "")
         body = ['    let data = unwrap(read_bytes("%s"))' % rel(name),
                 '    let part = unwrap(zip_read_entry_bytes(data, "%s", 100000000))' % part,
@@ -283,14 +284,14 @@ def damaged():
     # a whole file cut at many lengths, and with changed bytes
     for name in ("xlsb_basic.xlsb", "calamine/date.xlsb"):
         size = os.path.getsize(fx(name))
-        flips = [(random.randrange(size), random.randrange(256)) for _ in range(100)]
+        flips = [(random.randrange(size), random.randrange(256)) for _ in range(60)]
         body = ['    let data = unwrap(read_bytes("%s"))' % rel(name),
                 '    var n = 0', '    var seen = 0',
                 '    while n < len(data):',
                 '        let got = frame_read_excel_bytes(bytes_slice(data, 0, n), excel_read_options())',
                 '        if is_ok(got):',
                 '            set seen = seen + 1',
-                '        set n = n + %d' % max(1, size // 300),
+                '        set n = n + %d' % max(1, size // 120),
                 '    let flips = [%s]' % ", ".join("[%d, %d]" % f for f in flips),
                 '    let ints = bytes_to_ints(data)',
                 '    for flip in flips:',

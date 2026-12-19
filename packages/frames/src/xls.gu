@@ -1698,6 +1698,9 @@ fn xls_rk_value(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
 fn xls_fast_grid(book: XlsBook, start: Int, sheet_version: Int) -> Result[Option[XlGrid], StdError]:
     if sheet_version < 50:
         return Ok(None)
+    # The scan reads the stream as an array of integers (eight bytes for each); a stream too large for that is read by `xls_pass`.
+    if len(book.stream) * 16 > docio_limit("allocation_bytes") // 2:
+        return Ok(None)
     let a = array_to_i64(array_u8_from_bytes(book.stream))
     let powers = xls_powers()
     let standard = len(book.keys) > 0 and sheet_version >= 50
@@ -1748,4 +1751,3 @@ pub fn xls_grid(book: XlsBook, position: Int) -> Result[XlGrid, StdError]:
         return Err(StdError("E_FRAME_FORMAT", "xls: the sheet's used range holds more than " + int_to_text(xls_max_cells()) + " cells (the run's allocation limit)", "", 0, 0))
     let filled = xls_pass(book, bof.next, sheet_version, true, sized.rows, sized.cols)?
     return Ok(XlGrid(filled.rows, filled.cols, filled.kinds, filled.values, filled.strings, filled.date1904))
-

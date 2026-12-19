@@ -304,8 +304,8 @@ def main():
     random.seed(20261219)
     for name in ("xls_basic.xls", "xls_sst_cut_20.xls", "xls_formulas.xls", "xls_biff3.xls", "xls_biff5_cp1251.xls", "xls_libre.xls"):
         size = os.path.getsize(fx(name))
-        flips = [(random.randrange(size), random.randrange(256)) for _ in range(120)]
-        step = max(1, size // 400)
+        flips = [(random.randrange(size), random.randrange(256)) for _ in range(60)]
+        step = max(1, size // 150)  # a read scans the stream as eight bytes a byte and keeps it until the test ends
         body = ['    let data = unwrap(read_bytes("%s"))' % rel(name),
                 '    var n = 0', '    var seen = 0',
                 '    while n < len(data):',

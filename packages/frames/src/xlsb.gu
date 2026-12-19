@@ -608,6 +608,9 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
         if len(book.shared[at]) == 0:
             set empty = array_set(empty, at, 1)
         set at = at + 1
+    # The scan reads the part as an array of integers, eight bytes for each byte of the part.
+    if len(raw) * 16 > docio_limit("allocation_bytes") // 2:
+        return Err(xlsb_failure("the sheet is " + int_to_text(len(raw)) + " bytes, more than a run's allocation_bytes limit lets this reader scan"))
     let raw_array = array_to_i64(array_u8_from_bytes(raw))
     let powers = xlsb_powers()
     # The dimension record says how large the sheet is; when the cells keep to it and fill it, one pass reads them.

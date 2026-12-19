@@ -406,9 +406,10 @@ def damaged_cases(syn):
         with gzip.open(path_of(name)) as f:
             data = f.read()
         size = len(data)
-        step = max(1, size // 250)
+        big = size > 60000  # a read of a large file keeps megabytes until the test ends, so fewer reads
+        step = max(1, size // (12 if big else 120))
         head = min(size, 6000 if name.endswith(".sas7bdat") else size)
-        flips = [(random.randrange(head if k % 2 == 0 else size), random.randrange(256)) for k in range(160)]
+        flips = [(random.randrange(head if k % 2 == 0 else size), random.randrange(256)) for k in range(14 if big else 80)]
         body = ['    let data = unwrap(source_read_bytes("fixtures/binary/sas/%s.gz", "infer"))' % name,
                 '    var n = 0', '    var seen = 0',
                 '    while n < len(data):',
