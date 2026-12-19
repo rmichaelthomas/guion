@@ -39,6 +39,9 @@ import "kinds_date.gu"
 import "kinds_duration.gu"
 import "docio.gu"
 import "kinds.gu"
+import "xlgrid.gu"
+import "xls.gu"
+import "xlsb.gu"
 import "std:json"
 import "std:fs"
 import "std:regex"
@@ -777,7 +780,7 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
     for kind in kinds:
         if kind == 0:
             set blanks = blanks + 1
-        else if kind == 1 or kind == 6:
+        else if kind == 1 or kind == 6 or kind == 8:
             set numbers = numbers + 1
         else if kind == 2:
             set texts = texts + 1
@@ -796,6 +799,18 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             let nothing = 0
     # A kind named by the caller: read the texts of the cells as a text column is read.
     if forced == "" and texts == 0 and blanks < rows:
+        if numbers > 0 and flags > 0 and numbers + flags == rows - blanks:
+            # Numbers and Booleans in one column: pandas' parser turns the Booleans into 1 and 0.
+            var number_kinds: List[Int] = []
+            var number_values: List[Float64] = []
+            for index in list_range(0, rows):
+                if kinds[index] == 3:
+                    set number_kinds = list_push(number_kinds, 1)
+                    set number_values = list_push(number_values, values[index])
+                else:
+                    set number_kinds = list_push(number_kinds, kinds[index])
+                    set number_values = list_push(number_values, values[index])
+            return xl_build_column(name, number_kinds, number_values, strings, date1904, comment, rules)
         if numbers == rows - blanks:
             var integral = true
             var ints: List[Int] = []
@@ -811,6 +826,11 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                     else:
                         set ints = list_push(ints, float_to_int(v))
                     set floats = list_push(floats, v)
+                    set valid = list_push(valid, true)
+                else if kinds[at] == 8:
+                    set integral = false
+                    set ints = list_push(ints, 0)
+                    set floats = list_push(floats, values[at])
                     set valid = list_push(valid, true)
                 else if kinds[at] == 6:
                     # The digits of the cell, which a float would round.
@@ -854,18 +874,36 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             var micros: List[Int] = []
             var valid: List[Bool] = []
             var all_time = true
+            var any_time = false
             var at = 0
             while at < rows:
                 if xl_is_date_kind(kinds[at]) and xl_date_ok(kinds[at], values[at], date1904):
                     let parts = xl_date_parts(kinds[at], values[at], date1904)
                     if parts[1] == 0:
                         set all_time = false
+                    else:
+                        set any_time = true
                     set micros = list_push(micros, parts[0])
                     set valid = list_push(valid, true)
                 else:
                     set micros = list_push(micros, 0)
                     set valid = list_push(valid, false)
                 set at = at + 1
+            if any_time and not all_time:
+                # Times of day and dates in one column: pandas holds `time` and `datetime` objects side by side.
+                var mixed: List[Option[Json]] = []
+                var slot = 0
+                while slot < rows:
+                    if xl_is_date_kind(kinds[slot]) and xl_date_ok(kinds[slot], values[slot], date1904):
+                        let parts = xl_date_parts(kinds[slot], values[slot], date1904)
+                        if parts[1] == 1:
+                            set mixed = list_push(mixed, Some(json_text(xl_time_text(parts[2]))))
+                        else:
+                            set mixed = list_push(mixed, Some(json_text(timestamp_text_micros(parts[0]))))
+                    else:
+                        set mixed = list_push(mixed, None)
+                    set slot = slot + 1
+                return Ok(column_json_opt(name, mixed))
             if all_time:
                 var day_micros: List[Int] = []
                 var index = 0
@@ -890,6 +928,9 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                     set valid = list_push(valid, false)
                 set at = at + 1
             return Ok(column_from_ints_kind(name, "duration", array_i64(micros), array_bool(valid)))
+    if rows == 0:
+        let no_cells: List[Text] = []
+        return Ok(column_text(name, no_cells))
     if blanks == rows:
         var none_values: List[Float64] = []
         var none_valid: List[Bool] = []
@@ -929,6 +970,8 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             set items = list_push(items, None)
         else if k == 6:
             set items = list_push(items, Some(json_int(xl_exact_int(strings[float_to_int(values[index])]))))
+        else if k == 8:
+            set items = list_push(items, Some(json_float(values[index])))
         else if k == 1:
             if values[index] == math_floor(values[index]) and values[index] > -9.0e15 and values[index] < 9.0e15:
                 set items = list_push(items, Some(json_int(float_to_int(values[index]))))
@@ -994,6 +1037,7 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
         set at = at + 1
     # Header names.
     var names: List[Text] = []
+    var name_keys: List[Text] = []
     var first_data = 0
     if len(options.header) > 0:
         var last_header = 0
@@ -1007,26 +1051,38 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
         while column < width:
             var parts: List[Text] = []
             var level = 0
+            var key_parts: List[Text] = []
             for h in options.header:
                 var shown = ""
+                var compared = ""
                 if h < len(keep):
                     let slot = column * rows + keep[h]
                     let kind = array_get(grid.kinds, slot)
                     if kind != 0:
                         set shown = xl_cell_text(kind, array_get(grid.values, slot), grid.strings, book.date1904)
+                        set compared = shown
+                        if kind == 3:
+                            set compared = "0"
+                            if array_get(grid.values, slot) > 0.5:
+                                set compared = "1"
                 if shown == "":
                     if len(options.header) > 1:
                         set shown = "Unnamed: " + int_to_text(column) + "_level_" + int_to_text(level)
                     else:
                         set shown = "Unnamed: " + int_to_text(column)
                 set parts = list_push(parts, shown)
+                if compared == "":
+                    set compared = shown
+                set key_parts = list_push(key_parts, compared)
                 set level = level + 1
             set names = list_push(names, text_join(parts, "_"))
+            set name_keys = list_push(name_keys, text_join(key_parts, "_"))
             set column = column + 1
     else:
         var column = 0
         while column < width:
             set names = list_push(names, int_to_text(column))
+            set name_keys = list_push(name_keys, int_to_text(column))
             set column = column + 1
     if len(options.names) > 0:
         if len(options.names) != width and len(options.usecols) == 0 and len(options.usecols_names) == 0:
@@ -1041,7 +1097,8 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
                 set renamed = list_push(renamed, names[column])
             set column = column + 1
         set names = renamed
-    set names = docio_dedupe_names(names)
+        set name_keys = renamed
+    set names = docio_dedupe_keyed(names, name_keys)
     var data_rows = list_slice(keep, min_of(first_data, len(keep)), len(keep))
     if options.nrows >= 0 and options.nrows < len(data_rows):
         set data_rows = list_slice(data_rows, 0, options.nrows)
@@ -1076,32 +1133,90 @@ fn min_of(a: Int, b: Int) -> Int:
 # Reading
 # ---------------------------------------------------------------------------------------------
 
-fn xl_sheet_position(book: XlsxBook, options: ExcelReadOptions) -> Result[Int, StdError]:
+fn xl_sheet_position(names: List[Text], options: ExcelReadOptions) -> Result[Int, StdError]:
     if options.sheet != "":
-        match list_index_of(book.names, options.sheet):
+        match list_index_of(names, options.sheet):
             Some(at):
                 return Ok(at)
             None:
                 return Err(frame_error("E_FRAME_COLUMN", "no sheet named `" + options.sheet + "` in the workbook"))
-    if options.sheet_index < 0 or options.sheet_index >= len(book.names):
+    if options.sheet_index < 0 or options.sheet_index >= len(names):
         return Err(frame_error("E_FRAME_COLUMN", "the workbook has no sheet number " + int_to_text(options.sheet_index)))
     return Ok(options.sheet_index)
+
+# A workbook of any of the formats `read_excel` reads here, found by its content as pandas does: a compound file (or a
+# bare BIFF stream) is `.xls`, a zip with `xl/workbook.bin` is `.xlsb`, any other zip is `.xlsx`.
+record ExcelAny:
+    kind: Int
+    names: List[Text]
+    xlsx: XlsxBook
+    xls: XlsBook
+    xlsb: XlsbBook
+    classes: List[Int]
+
+fn xl_open_any(data: Bytes) -> Result[ExcelAny, StdError]:
+    let none_text: List[Text] = []
+    let none_int: List[Int] = []
+    let no_formats: Map[Text, Int] = {}
+    let dummy_xlsx = XlsxBook(bytes_from_text(""), none_text, none_text, false, none_int, none_text, none_text)
+    let dummy_xls = XlsBook(bytes_from_text(""), 0, false, none_text, none_int, none_text, no_formats, none_int, 0, false)
+    let dummy_xlsb = XlsbBook(bytes_from_text(""), none_text, none_text, false, none_text, none_int, none_int, none_text)
+    if xls_is_biff(data):
+        let book = xls_open(data)?
+        return Ok(ExcelAny(1, xls_sheet_names(book), dummy_xlsx, book, dummy_xlsb, none_int))
+    let entries = xl_entry_names(data)?
+    if xlsb_is_package(entries):
+        let book = xlsb_open(data, entries)?
+        return Ok(ExcelAny(2, book.names, dummy_xlsx, dummy_xls, book, xlsb_style_classes(book)))
+    let book = xl_open(data)?
+    return Ok(ExcelAny(0, book.names, book, dummy_xls, dummy_xlsb, none_int))
+
+# The class (number, date, duration) of each cell style of an `.xlsb`, from its number formats.
+fn xlsb_style_classes(book: XlsbBook) -> List[Int]:
+    var custom: Map[Text, Int] = {}
+    var at = 0
+    while at < len(book.format_ids):
+        let code = book.format_codes[at]
+        var class = 0
+        if xl_format_is_date(code):
+            set class = 1
+        if xl_format_is_duration(code):
+            set class = 2
+        set custom = map_set(custom, int_to_text(book.format_ids[at]), class)
+        set at = at + 1
+    var classes: List[Int] = []
+    for id in book.xf_formats:
+        match map_get(custom, int_to_text(id)):
+            Some(class):
+                set classes = list_push(classes, class)
+            None:
+                set classes = list_push(classes, xl_builtin_class(id))
+    return classes
 
 fn xl_read_frame(book: XlsxBook, position: Int, options: ExcelReadOptions) -> Result[Frame, StdError]:
     let grid = xl_read_sheet(book, book.parts[position])?
     return xl_frame_of(book, grid, options)
 
-fn xl_load(path: Text) -> Result[XlsxBook, StdError]:
+fn xl_read_any(book: ExcelAny, position: Int, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    if book.kind == 1:
+        let grid = xls_grid(book.xls, position)?
+        return excel_grid_frame_dated(grid.rows, grid.cols, grid.kinds, grid.values, grid.strings, grid.date1904, options)
+    if book.kind == 2:
+        let grid = xlsb_grid(book.xlsb, position, book.classes)?
+        return excel_grid_frame_dated(grid.rows, grid.cols, grid.kinds, grid.values, grid.strings, grid.date1904, options)
+    return xl_read_frame(book.xlsx, position, options)
+
+fn xl_load_any(path: Text) -> Result[ExcelAny, StdError]:
     let data = source_read_bytes(path, "none")?
-    return xl_open(data)
+    return xl_open_any(data)
 
 # The sheet names of the workbook at `path`, in workbook order.
 pub fn excel_sheet_names(path: Text) -> Result[List[Text], StdError]:
-    let book = xl_load(path)?
+    let book = xl_load_any(path)?
     return Ok(book.names)
 
 pub fn excel_sheet_names_bytes(data: Bytes) -> Result[List[Text], StdError]:
-    let book = xl_open(data)?
+    let book = xl_open_any(data)?
     return Ok(book.names)
 
 # Reads the first sheet of the workbook at `path`.
@@ -1113,34 +1228,34 @@ pub fn frame_read_excel_sheet(path: Text, sheet: Text) -> Result[Frame, StdError
     return frame_read_excel_with(path, excel_read_with_sheet(excel_read_options(), sheet, 0))
 
 pub fn frame_read_excel_with(path: Text, options: ExcelReadOptions) -> Result[Frame, StdError]:
-    let book = xl_load(path)?
-    let position = xl_sheet_position(book, options)?
-    return xl_read_frame(book, position, options)
+    let book = xl_load_any(path)?
+    let position = xl_sheet_position(book.names, options)?
+    return xl_read_any(book, position, options)
 
 # The same for a workbook held in memory.
 pub fn frame_read_excel_bytes(data: Bytes, options: ExcelReadOptions) -> Result[Frame, StdError]:
-    let book = xl_open(data)?
-    let position = xl_sheet_position(book, options)?
-    return xl_read_frame(book, position, options)
+    let book = xl_open_any(data)?
+    let position = xl_sheet_position(book.names, options)?
+    return xl_read_any(book, position, options)
 
 # Every sheet, in workbook order, read with the same options (`sheet_name=None` of `read_excel`).
 pub fn frame_read_excel_sheets(path: Text, options: ExcelReadOptions) -> Result[List[Frame], StdError]:
-    let book = xl_load(path)?
+    let book = xl_load_any(path)?
     var frames: List[Frame] = []
     var at = 0
     while at < len(book.names):
-        set frames = list_push(frames, xl_read_frame(book, at, options)?)
+        set frames = list_push(frames, xl_read_any(book, at, options)?)
         set at = at + 1
     return Ok(frames)
 
 # Every sheet by name (`read_excel(sheet_name=None)`); the map's keys are in sorted order, so use
 # `excel_sheet_names` and `frame_read_excel_sheets` for the workbook order.
 pub fn frame_read_excel_all(path: Text) -> Result[Map[Text, Frame], StdError]:
-    let book = xl_load(path)?
+    let book = xl_load_any(path)?
     var out: Map[Text, Frame] = {}
     var at = 0
     while at < len(book.names):
-        set out = map_set(out, book.names[at], xl_read_frame(book, at, excel_read_options())?)
+        set out = map_set(out, book.names[at], xl_read_any(book, at, excel_read_options())?)
         set at = at + 1
     return Ok(out)
 
@@ -2380,10 +2495,15 @@ pub fn frames_write_excel(path: Text, sheets: List[Text], frames: List[Frame], o
 # (days since 1904-01-01), 5 duration (days), 6 a whole number too big for a float (the value indexes `strings`, which
 # holds its digits), 7 a time of day (a fraction of a day), 9 an instant (days since 1970-01-01)).
 pub fn excel_grid_frame(rows: Int, cols: Int, kinds: Array[u8], values: Array[f64], strings: List[Text], options: ExcelReadOptions) -> Result[Frame, StdError]:
+    return excel_grid_frame_dated(rows, cols, kinds, values, strings, true, options)
+
+# As `excel_grid_frame`, for a grid whose kind-4 serial numbers are in the 1904 date system (`date1904` true) or the 1900 one.
+# Kind 8 is a number that is not turned into an integer when it is whole.
+pub fn excel_grid_frame_dated(rows: Int, cols: Int, kinds: Array[u8], values: Array[f64], strings: List[Text], date1904: Bool, options: ExcelReadOptions) -> Result[Frame, StdError]:
     let grid = SheetCells(rows, cols, kinds, values, strings)
     let none_text: List[Text] = []
     let none_int: List[Int] = []
-    let book = XlsxBook(bytes_from_text(""), none_text, none_text, true, none_int, none_text, none_text)
+    let book = XlsxBook(bytes_from_text(""), none_text, none_text, date1904, none_int, none_text, none_text)
     return xl_frame_of(book, grid, options)
 
 # ---------------------------------------------------------------------------------------------

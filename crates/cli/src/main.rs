@@ -1528,6 +1528,8 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     eprintln!("note: {notice}");
                 }
             }
+            // Loading the program is not what it holds; the run limit counts from here.
+            pool_alloc::mark_run_start();
             let result = instance.invoke("main", vec![]);
             let tape_result = instance.finish_tape();
             let result = match (result, tape_result) {
@@ -5607,6 +5609,9 @@ fn run_tests(
         .load_prototype(artifact.clone(), base_policy.clone())
         .map_err(|error| render_runtime(path, artifact, &error))?;
     prototype.prepare();
+    // What the compiler and the files tested before this one left in the allocator's chunks (they are
+    // never returned) is not what this file's tests hold, so the run limit does not count it.
+    pool_alloc::mark_run_start();
     let jobs = test_jobs(tests.len(), tests_may_run_in_parallel(project_root)?);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let abort = std::sync::atomic::AtomicBool::new(false);

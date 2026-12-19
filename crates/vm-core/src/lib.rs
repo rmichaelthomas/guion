@@ -59,6 +59,7 @@ pub mod data;
 pub mod deflate;
 pub mod frames_host;
 mod frames_json;
+mod frames_sas;
 mod frames_text;
 mod html_entities;
 mod html_tree;

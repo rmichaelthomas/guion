@@ -367,6 +367,8 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
                 | guion_model::FramesFunction::RuntimeLimit
                 | guion_model::FramesFunction::BytesGather
                 | guion_model::FramesFunction::BytesTextColumn
+                | guion_model::FramesFunction::SasExpand
+                | guion_model::FramesFunction::SasPages
         )
 }
 

@@ -1792,6 +1792,123 @@ fn main() -> Int:
     );
 }
 
+/// `native_sas_expand` and `native_sas_pages` (codes 27 and 28) expand SAS rows and walk a data set's pages as the
+/// native runtime does, and answer an `Err` (never a fault) for a place, a copy or a page that is not what it says.
+#[test]
+fn browser_sas_expand_and_pages_match_native() {
+    agree(
+        "frames-sas-expand-pages",
+        r##"import "std:types"
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn pages(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(found):
+            return "n" + int_to_text(array_size(found))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    # SASYZCR2: three literals, then five bytes from three back; a run of eight x; a copy from before the row
+    let rdc = bytes_from_ints([16, 0, 97, 98, 99, 80, 0, 128, 0, 5, 120, 32, 0, 97, 98, 64, 0])
+    var out = shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 8, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([7]), array_i64([4]), 8, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([11]), array_i64([6]), 7, 2))
+    # a row as long as the row is a plain copy
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 7, 1))
+    # places outside the data, sizes that do not match, unknown methods
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([15]), array_i64([7]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0 - 1]), array_i64([7]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 9, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7, 1]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 0 - 1, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 7, 3))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 9223372036854775807, 2))
+    # one 64-byte page after an 8-byte header with no subheaders; a pointer past the page; a layout that is nonsense
+    let blank = array_to_bytes(array_u8_zeros([72]))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 64, 16, 4, 12, 1))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 0, 16, 4, 12, 1))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 64, 16, 4, 12, 7))
+    set out = out + "|" + pages(native_sas_pages(blank, 100, 64, 16, 4, 12, 1))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["8:783|8:960|E_SAS_ROW|7:390|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_BYTES_LIMIT|n5|E_SAS_PAGE|n5|E_SAS_PAGE"],
+    );
+}
+
+/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack` and `native_bytes_expand` (codes 29 to 32) give
+/// the browser VM the same answers as the native runtime, including the empty array for a width, a count or a size that
+/// is not valid and the `Err` of a code or an offset that is not there.
+#[test]
+fn browser_float_bit_and_expand_functions_match_native() {
+    agree(
+        "frames-float-bits-expand",
+        r##"import "std:types"
+
+fn rows(found: Array[i64]) -> Text:
+    var out = "r"
+    var at = 0
+    while at < array_size(found):
+        set out = out + "," + int_to_text(array_get(found, at))
+        set at = at + 1
+    return out
+
+fn flags(found: Array[bool]) -> Text:
+    var out = "b"
+    var at = 0
+    while at < array_size(found):
+        if array_get(found, at):
+            set out = out + "1"
+        else:
+            set out = out + "0"
+        set at = at + 1
+    return out
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let doubles = bytes_from_ints([0, 0, 0, 0, 0, 0, 248, 63, 0, 0, 0, 0, 0, 0, 248, 127, 0, 0, 0, 0, 0, 0, 4, 64, 0, 0, 0, 0, 0, 0, 240, 127, 0, 0, 0, 0, 0, 0, 240, 255])
+    var out = rows(native_f64_nonfinite_rows(doubles, 8))
+    let singles = bytes_from_ints([0, 0, 192, 63, 0, 0, 192, 127, 0, 0, 32, 64])
+    set out = out + "|" + rows(native_f64_nonfinite_rows(singles, 4))
+    set out = out + "|" + rows(native_f64_nonfinite_rows(doubles, 3))
+    set out = out + "|" + rows(native_f64_nonfinite_rows(bytes_from_ints([1, 2, 3]), 8))
+    let bits = bytes_from_ints([5, 1])
+    set out = out + "|" + flags(native_bits_unpack(bits, 9))
+    set out = out + "|" + flags(native_bits_unpack(bits, 17))
+    set out = out + "|" + flags(native_bits_unpack(bits, 0 - 1))
+    set out = out + "|" + int_to_text(len(native_bits_pack(native_bits_unpack(bits, 9)))) + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_bits_pack(native_bits_unpack(bits, 9))))))
+    let data = bytes_from_ints([97, 98, 99, 100, 101])
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([1, 0, 1])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([2])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([0 - 1])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 6]), array_i64([0])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([3, 2]), array_i64([0])))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE"],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

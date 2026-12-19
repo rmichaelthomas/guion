@@ -7111,6 +7111,22 @@ pub enum FramesFunction {
     /// 2 trailing spaces and NULs, 3 everything from the first NUL on. A byte the encoding
     /// cannot read is an `Err`. Pure.
     BytesTextColumn,
+    /// `(data: Bytes, ats: Array[i64], sls: Array[i64], row_length: Int, how: Int)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 115): the rows of a SAS data set held in data
+    /// subheaders (subheader `i` is `sls[i]` bytes at `ats[i]`; one as long as a row is the row),
+    /// expanded to `row_length` bytes each, one after another; `how` 1 is SASYZCRL (run-length), 2
+    /// SASYZCR2 (Ross Data Compression). A place outside `data`, a command cut short, a copy
+    /// from before the row's start, a row that expands to more or fewer bytes than `row_length`
+    /// or a result over the allocation limit is an `Err`. Pure.
+    SasExpand,
+    /// `(data: Bytes, header_length: Int, page_length: Int, bit_offset: Int, int_len: Int, ptr_len: Int,
+    /// flags: Int)` -> `Result[Array[i64], Record[StdError]]` (format 115): the page walk of a
+    /// `.sas7bdat` file (`flags` bit 0 little-endian, bit 1 64-bit). Five numbers for each whole
+    /// page (type word, block count, subheader count, metadata subheaders, data subheaders), then
+    /// page after page the metadata subheaders (place, length, kind 0 to 7) and the places and
+    /// then the lengths of the data subheaders. A pointer or subheader outside its page, a subheader count
+    /// that does not fit in its page or a subheader of no known kind is an `Err`. Pure.
+    SasPages,
     /// `(data: Bytes, width: Int)` -> `Array[i64]` (format 115): the rows (0-based) of 4-byte
     /// (`width` 4) or 8-byte (`width` 8) little-endian floats in `data` that hold a NaN or an
     /// infinity, in order; any other width, or bytes that are not a whole number of values, give an
@@ -7156,6 +7172,8 @@ impl FramesFunction {
             | FramesFunction::RuntimeLimit
             | FramesFunction::BytesGather
             | FramesFunction::BytesTextColumn
+            | FramesFunction::SasExpand
+            | FramesFunction::SasPages
             | FramesFunction::NonfiniteRows
             | FramesFunction::BitsUnpack
             | FramesFunction::BitsPack
@@ -7164,7 +7182,7 @@ impl FramesFunction {
         }
     }
 
-    pub const ALL: [FramesFunction; 31] = [
+    pub const ALL: [FramesFunction; 33] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7192,6 +7210,8 @@ impl FramesFunction {
         FramesFunction::RuntimeLimit,
         FramesFunction::BytesGather,
         FramesFunction::BytesTextColumn,
+        FramesFunction::SasExpand,
+        FramesFunction::SasPages,
         FramesFunction::NonfiniteRows,
         FramesFunction::BitsUnpack,
         FramesFunction::BitsPack,
@@ -7242,6 +7262,8 @@ impl FramesFunction {
             FramesFunction::BitsPack => "BitsPack",
             FramesFunction::BytesExpand => "BytesExpand",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
+            FramesFunction::SasExpand => "SasExpand",
+            FramesFunction::SasPages => "SasPages",
         }
     }
 
@@ -7276,6 +7298,8 @@ impl FramesFunction {
                 | FramesFunction::RuntimeLimit
                 | FramesFunction::BytesGather
                 | FramesFunction::BytesTextColumn
+                | FramesFunction::SasExpand
+                | FramesFunction::SasPages
                 | FramesFunction::NonfiniteRows
                 | FramesFunction::BitsUnpack
                 | FramesFunction::BitsPack
@@ -7365,6 +7389,22 @@ impl FramesFunction {
                 Type::Bytes,
                 Type::Array(ElementType::I64),
                 Type::Text,
+                Type::Int,
+            ],
+            FramesFunction::SasExpand => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::SasPages => vec![
+                Type::Bytes,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
                 Type::Int,
             ],
             FramesFunction::SqliteQueryColumns => vec![
@@ -7457,6 +7497,14 @@ impl FramesFunction {
             ),
             FramesFunction::BytesTextColumn => Type::Result(
                 Box::new(Type::Record("TextMapping".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SasExpand => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SasPages => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
                 Box::new(Type::Record("StdError".into())),
             ),
         }

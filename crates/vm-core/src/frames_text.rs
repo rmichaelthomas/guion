@@ -79,7 +79,12 @@ impl Hasher for TextHasher {
     fn write_u8(&mut self, _byte: u8) {}
 
     fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 29)
+        // A multiply carries bits up, not down, so the low bits (the table slot) must be mixed from the high ones: the last
+        // step of MurmurHash3's finalizer.
+        let mut hash = self.0;
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        hash ^ (hash >> 33)
     }
 }
 
@@ -901,9 +906,12 @@ pub(crate) fn bytes_text_column(
             .as_str(),
         "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "8859" | "cp819"
     );
-    let mut dictionary = Dictionary::for_rows(rows);
+    // Fixed-width text columns repeat their values far more often than they are all different, so the table starts small
+    // (it doubles when the distinct values need it) and stays in cache.
+    let mut dictionary = Dictionary::for_rows(rows.min(2048));
     let mut codes = Vec::with_capacity(rows);
     let mut scratch = String::new();
+    let mut last: Option<(&[u8], i64)> = None;
     for row in 0..rows {
         let mut cell = &data[offsets[row] as usize..offsets[row + 1] as usize];
         cell = match trim {
@@ -924,6 +932,12 @@ pub(crate) fn bytes_text_column(
             }
             _ => cell,
         };
+        if let Some((before, code)) = last {
+            if before == cell {
+                codes.push(code);
+                continue;
+            }
+        }
         let code = if utf8 {
             match std::str::from_utf8(cell) {
                 Ok(text) => dictionary.code(text),
@@ -939,9 +953,14 @@ pub(crate) fn bytes_text_column(
                 }
             }
         } else if latin1 {
-            scratch.clear();
-            scratch.extend(cell.iter().map(|&b| b as char));
-            dictionary.code(&scratch)
+            if cell.is_ascii() {
+                // SAFETY: ASCII is valid UTF-8, and ISO 8859-1 reads an ASCII byte as itself.
+                dictionary.code(unsafe { std::str::from_utf8_unchecked(cell) })
+            } else {
+                scratch.clear();
+                scratch.extend(cell.iter().map(|&b| b as char));
+                dictionary.code(&scratch)
+            }
         } else {
             match crate::csv_table::decode(
                 cell,
@@ -967,6 +986,7 @@ pub(crate) fn bytes_text_column(
             }
         };
         codes.push(code);
+        last = Some((cell, code));
         if row % 4096 == 4095 && budget.is_cancelled() {
             release();
             return Err(RuntimeError::new(
