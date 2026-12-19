@@ -6018,6 +6018,24 @@
       "operation": "F64Blank"
     },
     {
+      "name": "native_f64_infinite_rows",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "InfiniteRows"
+    },
+    {
+      "name": "native_f64_finite_flags",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[bool]",
+      "operation": "FiniteFlags"
+    },
+    {
       "name": "native_bits_unpack",
       "parameters": [
         "Bytes",

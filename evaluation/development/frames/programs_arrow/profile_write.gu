@@ -14,7 +14,7 @@ fn timed_write(label: Text, columns: List[Text]) -> Unit:
             set best = spent
         set round = round + 1
     let start = unix_time_ms()
-    let bytes = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_options()))
+    let bytes = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_with_compression(feather_write_options(), "none")))
     print(label + " write_file " + int_to_text(best) + " bytes_only " + int_to_text(unix_time_ms() - start))
 
 fn main() -> Unit:

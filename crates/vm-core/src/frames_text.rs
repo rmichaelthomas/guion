@@ -714,7 +714,12 @@ pub(crate) fn bits_unpack(
         ));
     }
     let mut flags = Vec::with_capacity(count);
-    for at in 0..count {
+    for byte in &data[..count / 8] {
+        for bit in 0..8 {
+            flags.push(byte >> bit & 1 == 1);
+        }
+    }
+    for at in (count / 8) * 8..count {
         flags.push(data[at / 8] >> (at % 8) & 1 == 1);
     }
     Ok(Value::Array(Shared::new(ArrayValue::vector(
@@ -741,11 +746,22 @@ pub(crate) fn bits_pack(
             span,
         ));
     }
-    let mut out = vec![0u8; size];
-    for (at, flag) in flags.iter().enumerate() {
-        if *flag {
-            out[at / 8] |= 1 << (at % 8);
+    let mut out = Vec::with_capacity(size);
+    let mut groups = flags.chunks_exact(8);
+    for group in &mut groups {
+        let mut byte = 0u8;
+        for (bit, flag) in group.iter().enumerate() {
+            byte |= u8::from(*flag) << bit;
         }
+        out.push(byte);
+    }
+    let rest = groups.remainder();
+    if !rest.is_empty() {
+        let mut byte = 0u8;
+        for (bit, flag) in rest.iter().enumerate() {
+            byte |= u8::from(*flag) << bit;
+        }
+        out.push(byte);
     }
     Ok(Value::Bytes(out.into()))
 }
@@ -778,6 +794,81 @@ pub(crate) fn nonfinite_rows(operands: &[Value], span: Span) -> Result<Value, Ru
         _ => {}
     }
     Ok(i64_array(rows))
+}
+
+/// `native_f64_infinite_rows`: the rows of little-endian 4- or 8-byte floats that hold an infinity (every bit of the exponent set and a
+/// mantissa of zero), in order.
+pub(crate) fn infinite_rows(operands: &[Value], span: Span) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Int(width) = &operands[1] else {
+        return Err(invalid("expected Int", span));
+    };
+    let mut rows = Vec::new();
+    match width.to_i64() {
+        Some(8) if data.len() % 8 == 0 => {
+            for (row, cell) in data.chunks_exact(8).enumerate() {
+                if cell[7] & 0x7f == 0x7f
+                    && cell[6] == 0xf0
+                    && cell[..6].iter().all(|byte| *byte == 0)
+                {
+                    rows.push(row as i64);
+                }
+            }
+        }
+        Some(4) if data.len() % 4 == 0 => {
+            for (row, cell) in data.chunks_exact(4).enumerate() {
+                if cell[3] & 0x7f == 0x7f && cell[2] == 0x80 && cell[0] == 0 && cell[1] == 0 {
+                    rows.push(row as i64);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(i64_array(rows))
+}
+
+/// `native_f64_finite_flags`: for each 4- or 8-byte little-endian float, whether it is finite (no NaN, no infinity); any other width, or bytes
+/// that are not a whole number of values, give an empty array.
+pub(crate) fn finite_flags(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Int(width) = &operands[1] else {
+        return Err(invalid("expected Int", span));
+    };
+    let width = match width.to_i64() {
+        Some(width @ (4 | 8)) if data.len() % width as usize == 0 => width as usize,
+        _ => {
+            return Ok(Value::Array(Shared::new(ArrayValue::vector(
+                ArrayData::Bool(Vec::new()),
+            ))))
+        }
+    };
+    let count = data.len() / width;
+    if !budget.allocate(count) {
+        return Err(invalid(
+            "the flags need more memory than the allocation limit allows",
+            span,
+        ));
+    }
+    let flags: Vec<bool> = if width == 8 {
+        data.chunks_exact(8)
+            .map(|cell| !(cell[7] & 0x7f == 0x7f && cell[6] & 0xf0 == 0xf0))
+            .collect()
+    } else {
+        data.chunks_exact(4)
+            .map(|cell| !(cell[3] & 0x7f == 0x7f && cell[2] & 0x80 == 0x80))
+            .collect()
+    };
+    Ok(Value::Array(Shared::new(ArrayValue::vector(
+        ArrayData::Bool(flags),
+    ))))
 }
 
 /// `native_f64_blank`: the bytes with every NaN and infinity of 4- or 8-byte little-endian floats set to
