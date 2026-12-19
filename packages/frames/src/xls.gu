@@ -158,7 +158,8 @@ fn xls_latin1(d: Bytes, at: Int, count: Int) -> Text:
 fn xls_utf16(d: Bytes, at: Int, chars: Int) -> Result[Text, StdError]:
     if chars <= 0:
         return Ok("")
-    let piece = xslice(d, at, chars * 2)
+    # The decoder drops a byte-order mark at the start; one put in front is the one it drops.
+    let piece = bytes_join([bytes_from_ints([255, 254]), xslice(d, at, chars * 2)])
     match encoding_decode(piece, "utf-16le"):
         Ok(text):
             return Ok(text)
@@ -1004,6 +1005,7 @@ fn xls_string_record(stream: Bytes, body: Int, size: Int, after: Int, version: I
     var more = true
     while more:
         var piece = ""
+        var units = 0
         if version >= 80:
             if offset >= end:
                 set piece = ""
@@ -1011,13 +1013,16 @@ fn xls_string_record(stream: Bytes, body: Int, size: Int, after: Int, version: I
                 let flag = xb(stream, offset) % 2
                 set offset = offset + 1
                 if flag == 1:
-                    set piece = xls_utf16(stream, offset, (end - offset) // 2)?
+                    set units = (end - offset) // 2
+                    set piece = xls_utf16(stream, offset, units)?
                 else:
-                    set piece = xls_latin1(stream, offset, end - offset)
+                    set units = end - offset
+                    set piece = xls_latin1(stream, offset, units)
         else:
             set piece = xls_decode(codec, stream, offset, end - offset)?
+            set units = len(piece)
         set parts = list_push(parts, piece)
-        set found = found + len(piece)
+        set found = found + units
         if found == expected:
             set more = false
         else if found > expected:

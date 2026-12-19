@@ -38,6 +38,32 @@ pub fn docio_dedupe_names(names: List[Text]) -> List[Text]:
     return out
 
 
+# The same, when two names that print differently count as the same name: pandas keeps the header values as Python
+# objects, so a `True` header equals a `1` header and is renamed `True.1`. `keys` holds what each name compares as.
+pub fn docio_dedupe_keyed(names: List[Text], keys: List[Text]) -> List[Text]:
+    var seen: Map[Text, Int] = {}
+    var out: List[Text] = []
+    var at = 0
+    while at < len(names):
+        let name = names[at]
+        let key = keys[at]
+        match map_get(seen, key):
+            None:
+                set seen = map_set(seen, key, 0)
+                set out = list_push(out, name)
+            Some(count):
+                var candidate = name + "." + int_to_text(count + 1)
+                var bump = count + 1
+                while map_has(seen, candidate):
+                    set bump = bump + 1
+                    set candidate = name + "." + int_to_text(bump)
+                set seen = map_set(seen, key, bump)
+                set seen = map_set(seen, candidate, 0)
+                set out = list_push(out, candidate)
+        set at = at + 1
+    return out
+
+
 # The text of a number as Python's `str` shows a float that holds a whole number as an `int` would.
 pub fn docio_number_text(value: Float64) -> Text:
     if value == math_floor(value) and value > -1.0e15 and value < 1.0e15:

@@ -1024,6 +1024,7 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
         set at = at + 1
     # Header names.
     var names: List[Text] = []
+    var name_keys: List[Text] = []
     var first_data = 0
     if len(options.header) > 0:
         var last_header = 0
@@ -1037,26 +1038,38 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
         while column < width:
             var parts: List[Text] = []
             var level = 0
+            var key_parts: List[Text] = []
             for h in options.header:
                 var shown = ""
+                var compared = ""
                 if h < len(keep):
                     let slot = column * rows + keep[h]
                     let kind = array_get(grid.kinds, slot)
                     if kind != 0:
                         set shown = xl_cell_text(kind, array_get(grid.values, slot), grid.strings, book.date1904)
+                        set compared = shown
+                        if kind == 3:
+                            set compared = "0"
+                            if array_get(grid.values, slot) > 0.5:
+                                set compared = "1"
                 if shown == "":
                     if len(options.header) > 1:
                         set shown = "Unnamed: " + int_to_text(column) + "_level_" + int_to_text(level)
                     else:
                         set shown = "Unnamed: " + int_to_text(column)
                 set parts = list_push(parts, shown)
+                if compared == "":
+                    set compared = shown
+                set key_parts = list_push(key_parts, compared)
                 set level = level + 1
             set names = list_push(names, text_join(parts, "_"))
+            set name_keys = list_push(name_keys, text_join(key_parts, "_"))
             set column = column + 1
     else:
         var column = 0
         while column < width:
             set names = list_push(names, int_to_text(column))
+            set name_keys = list_push(name_keys, int_to_text(column))
             set column = column + 1
     if len(options.names) > 0:
         if len(options.names) != width and len(options.usecols) == 0 and len(options.usecols_names) == 0:
@@ -1071,7 +1084,8 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
                 set renamed = list_push(renamed, names[column])
             set column = column + 1
         set names = renamed
-    set names = docio_dedupe_names(names)
+        set name_keys = renamed
+    set names = docio_dedupe_keyed(names, name_keys)
     var data_rows = list_slice(keep, min_of(first_data, len(keep)), len(keep))
     if options.nrows >= 0 and options.nrows < len(data_rows):
         set data_rows = list_slice(data_rows, 0, options.nrows)

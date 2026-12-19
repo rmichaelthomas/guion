@@ -24,6 +24,7 @@ import biffwriter as bw
 from biffwriter import (EOF_REC, XF8, bof, boolerr, boundsheet8, formula_num, formula_special, labelsst, mulrk, number,
                         ole_file, rec, rk, sst_records, string_rec, workbook8, xf8)
 from expected_binary_common import Cases, fx, rel, FIX
+FIX = FIX
 
 warnings.filterwarnings("ignore")
 SOFFICE = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
@@ -269,6 +270,20 @@ def main():
         c(name, 'frame_read_excel("%s")' % rel("xls_%s.xls" % name), read("xls_%s.xls" % name))
     for name in ("biff2_plain", "biff3", "biff4", "biff4_noformat", "biff5_cp1251", "biff5_cp1252", "biff5_cp932", "biff5_cp437", "biff5_cp10000", "biff5_cp1253", "biff5_cp1250"):
         c(name, 'frame_read_excel("%s")' % rel("xls_%s.xls" % name), read("xls_%s.xls" % name))
+    # real workbooks from the calamine repository (see fixtures/binary/README.md)
+    for name in sorted(os.listdir(os.path.join(FIX, "calamine"))):
+        if not name.endswith(".xls"):
+            continue
+        path = os.path.join(FIX, "calamine", name)
+        label = "real_" + name[:-4].replace("-", "_")
+        try:
+            want = na_ints(pd.read_excel(path))
+        except Exception:
+            want = None
+        if want is None:
+            C.case_assert(label + "_is_err", '    assert(not is_ok(frame_read_excel("%s")))' % rel("calamine/" + name))
+        else:
+            c(label, 'frame_read_excel("%s")' % rel("calamine/" + name), want)
     # sheet names, in order
     names = pd.ExcelFile(fx("xls_basic.xls")).sheet_names
     C.case_assert("sheet_names", '    assert(unwrap(excel_sheet_names("%s")) == [%s])' % (rel("xls_basic.xls"), ", ".join('"%s"' % n for n in names)))
