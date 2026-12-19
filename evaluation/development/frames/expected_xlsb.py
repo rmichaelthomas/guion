@@ -222,6 +222,12 @@ def main():
     C.case_assert("sheet_names_in_workbook_order", '    assert(unwrap(excel_sheet_names("%s")) == [%s])' % (rel("xlsb_sheets.xlsb"), ", ".join('"%s"' % n for n in names)))
     C.case_assert("frame_read_excel_sheets_all_sheets", '    let all = unwrap(frame_read_excel_sheets("%s", excel_read_options()))\n    assert(len(all) == 3)' % rel("xlsb_sheets.xlsb"))
     C.case_assert("frame_read_excel_all_map", '    let all = unwrap(frame_read_excel_all("%s"))\n    assert(map_has(all, "Visible") and map_has(all, "Hídden") and map_has(all, "日本"))' % rel("xlsb_sheets.xlsb"))
+    allp = pd.read_excel(fx("xlsb_sheets.xlsb"), engine="pyxlsb", sheet_name=None)
+    assert list(allp) == names, (list(allp), names)
+    for k, nm in enumerate(names):
+        want_sheet = na_ints(allp[nm])
+        c("sheets_content_%d" % k, 'Ok(unwrap(frame_read_excel_sheets("%s", excel_read_options()))[%d])' % (rel("xlsb_sheets.xlsb"), k), want_sheet)
+        c("all_content_%d" % k, 'Ok(unwrap(map_get(unwrap(frame_read_excel_all("%s")), "%s")))' % (rel("xlsb_sheets.xlsb"), nm), want_sheet)
     C.case_assert("by_content_not_name", '    let data = unwrap(read_bytes("%s"))\n    let frame = unwrap(frame_read_excel_bytes(data, excel_read_options()))\n    assert(frame_rows(frame) == 4)' % rel("xlsb_basic.xlsb"))
     C.case_assert("bytes_sheet_names", '    let data = unwrap(read_bytes("%s"))\n    assert(unwrap(excel_sheet_names_bytes(data)) == ["Data", "Second one"])' % rel("xlsb_basic.xlsb"))
     real_files()

@@ -1275,19 +1275,21 @@ Differences from pandas, on purpose:
 - Excel: a date cell is read as a date for `.xlsb` (pyxlsb gives the serial number); an error cell is missing (pandas gives the text `#DIV/0!`, or for `.xlsb` `0x2a`); a byte-order mark at the start of a string is kept; inline strings of an `.xlsb` are read; a cell holding infinity is an `Err` (a `Float64` cannot hold it); an `.xlsb` that is password-protected is an `Err`. Guion refuses two damaged workbooks pandas reads (`shared_string_index_out_of_range` and `short_cell_record` of the calamine set) and reads two pandas refuses (`short_ws_dim_record`, `zip_local_header_mismatch`). A whole-number column with missing cells stays `i64` (pandas has `float64`).
 - SAS: a transport file's zero is `0.0` (pandas gives 5.4e-79, a defect of its conversion); `convert_dates` applies to a transport file too (pandas does not convert), and `blank_missing` does not (an empty text stays `""`); a NaN (a SAS missing value) is missing, and an infinity is an `Err` naming the column and the first row (a `Float64` cannot hold it, where pandas keeps it); `convert_header_text` false is an `Err` because frame names are text; two columns with one name are made unique as an Excel header is (`a`, `a.1`, `a.2`; pandas keeps both); a date beyond about 292,000 years is an `Err` where pandas' `datetime64[s]` holds more; a page longer than 16 MiB, a file that ends inside a page and a numeric column narrower than two bytes are `Err`s; a file whose metadata continues after a mixed page (`amd_page`) is read, where pandas stops with an error; a CPORT file (`**COMPRESSED**`) is an `Err`; a transport file whose length is not a multiple of 80 is an `Err` (pandas warns). Timestamps are in microseconds.
 
+Review fixes (older Excel and SAS): a byte that the file's code page does not define is an `Err` naming the byte and the page (as xlrd's decoder raises), except where pandas reads it; code page 950 reads its lead bytes `C6` and `C7` as Windows has them; a `comment` character ends its row in an `.xls` or `.xlsb` read, as pandas ends it; an `.xlsb` date outside the range Excel has (a 1904 serial above 2,957,003) is the number, not a date; an error cell or a NaN cell at the end of an `.xlsb` sheet makes its row and column part of the sheet (pandas keeps them), while an empty text and a blank cell do not; an infinity in an RK or MULRK cell of an `.xls` and in an RK cell of an `.xlsb` is an `Err` like any other infinity; a compound file whose directory names a stream of more than 4 GiB is an `Err`. The limit on cells of a sheet comes from the run's `allocation_bytes` (48 bytes a cell, at most 20 million), so a 65,535 x 25 sheet reads at the default limits. Every reader of binary files (Excel, SAS, Stata, SPSS, Arrow, Feather, Parquet) reads an `http://` or `https://` address as bytes, as `frame_read_csv` does, with the program's network permission; an answer other than 2xx is `E_FRAME_FORMAT`. Encrypted `.xls` files (XOR, RC4 and RC4 CryptoAPI in a FILEPASS record) are an `Err` that says they are encrypted.
+
 A large workbook is read as it is: the `.xlsb` sheet part and the `.xls` workbook stream are scanned in windows of 1 MiB, so a part of any size that fits the run's limits is read (`xlsb_big_sheet.xlsb` holds a 10 MiB sheet part), and the only refusals are the run's own limits (`allocation_bytes`, `file_bytes`).
 
 Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 rows by 10 columns for the workbooks, 150,000 rows by 9 columns for SAS; pandas 3.1.1 with xlrd 2.0.2, pyxlsb 1.0.10 and its own SAS reader; `evaluation/development/frames/bench_binary.py`):
 
 | Lane | Guion | pandas | pandas time / Guion time |
 | --- | --- | --- | --- |
-| `.xls` read | 431 ms | 490 ms | 1.1 |
-| `.xlsb` read | 440 ms | 951 ms | 2.2 |
-| `.sas7bdat` raw | 50 ms | 21 ms | 0.42 |
-| `.sas7bdat` RLE | 62 ms | 59 ms | 0.96 |
-| `.sas7bdat` RDC | 67 ms | 81 ms | 1.20 |
+| `.xls` read | 381 ms | 486 ms | 1.3 |
+| `.xlsb` read | 393 ms | 963 ms | 2.5 |
+| `.sas7bdat` raw | 39 ms | 22 ms | 0.56 |
+| `.sas7bdat` RLE | 52 ms | 60 ms | 1.15 |
+| `.sas7bdat` RDC | 56 ms | 83 ms | 1.48 |
 
-Only `.xlsb` is above 2 times. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
+Only `.xlsb` is above 2 times; the uncompressed SAS read is 1.8 times pandas' time. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
 
 ### Speed of the document readers and writers (release build, median of three, milliseconds)
 

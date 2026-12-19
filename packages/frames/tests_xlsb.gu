@@ -197,6 +197,24 @@ fn test_frame_read_excel_all_map() -> Unit:
     let all = unwrap(frame_read_excel_all("fixtures/binary/xlsb_sheets.xlsb"))
     assert(map_has(all, "Visible") and map_has(all, "Hídden") and map_has(all, "日本"))
 
+fn test_sheets_content_0() -> Unit:
+    expect("sheets_content_0", Ok(unwrap(frame_read_excel_sheets("fixtures/binary/xlsb_sheets.xlsb", excel_read_options()))[0]), ["index=", "v[i64]:3"])
+
+fn test_all_content_0() -> Unit:
+    expect("all_content_0", Ok(unwrap(map_get(unwrap(frame_read_excel_all("fixtures/binary/xlsb_sheets.xlsb")), "Visible"))), ["index=", "v[i64]:3"])
+
+fn test_sheets_content_1() -> Unit:
+    expect("sheets_content_1", Ok(unwrap(frame_read_excel_sheets("fixtures/binary/xlsb_sheets.xlsb", excel_read_options()))[1]), ["index=", "v[i64]:2"])
+
+fn test_all_content_1() -> Unit:
+    expect("all_content_1", Ok(unwrap(map_get(unwrap(frame_read_excel_all("fixtures/binary/xlsb_sheets.xlsb")), "Hídden"))), ["index=", "v[i64]:2"])
+
+fn test_sheets_content_2() -> Unit:
+    expect("sheets_content_2", Ok(unwrap(frame_read_excel_sheets("fixtures/binary/xlsb_sheets.xlsb", excel_read_options()))[2]), ["index=", "v[i64]:1"])
+
+fn test_all_content_2() -> Unit:
+    expect("all_content_2", Ok(unwrap(map_get(unwrap(frame_read_excel_all("fixtures/binary/xlsb_sheets.xlsb")), "日本"))), ["index=", "v[i64]:1"])
+
 fn test_by_content_not_name() -> Unit:
     let data = unwrap(read_bytes("fixtures/binary/xlsb_basic.xlsb"))
     let frame = unwrap(frame_read_excel_bytes(data, excel_read_options()))

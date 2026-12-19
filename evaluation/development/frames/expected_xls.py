@@ -267,6 +267,66 @@ def build_libre():
     open(fx("xls_sniff.dat"), "wb").write(open(fx("xls_basic.xls"), "rb").read())
 
 
+def build_review_extra():
+    """LibreOffice-converted workbooks (dates, formulas, Unicode, merged cells, a hidden sheet) and encrypted workbooks."""
+    import datetime
+    # 1. dates and times in several formats, with a hidden sheet between two visible ones
+    wb = openpyxl.Workbook(); w = wb.active; w.title = "Dates"
+    w.append(["day", "stamp", "time", "text date", "serial"])
+    formats = ["yyyy-mm-dd", "dd/mm/yyyy hh:mm", "hh:mm:ss", "@", "0.00"]
+    for i in range(1, 15):
+        row = [datetime.date(2019 + i % 3, 1 + i % 12, 1 + (i * 3) % 28), datetime.datetime(2000 + i, 1 + i % 12, 2, i % 24, (i * 7) % 60, (i * 11) % 60),
+               datetime.time(i % 24, (i * 5) % 60, (i * 13) % 60), "2020-01-%02d" % i, 40000.25 + i]
+        w.append(row)
+        for k, f in enumerate(formats):
+            w.cell(row=w.max_row, column=k + 1).number_format = f
+    h = wb.create_sheet("Hidden")
+    h.sheet_state = "hidden"
+    h.append(["secret", "n"])
+    for i in range(5):
+        h.append(["s%d" % i, i])
+    v = wb.create_sheet("After")
+    v.append(["a", "b"]); v.append([7, 2.5]); v.append([None, "x"])
+    # 2. formulas of every cached type
+    f = wb.create_sheet("Formulas")
+    f.append(["sum", "text", "bool", "err", "date", "lookup", "nested"])
+    for i in range(1, 12):
+        f.append([f"=SUM(1,{i})", f'=UPPER("ab{i}")', f"=AND({i}>3,{i}<9)", f"=1/({i}-5)", f"=DATE(2021,{1 + i % 12},{i})",
+                  f"=VLOOKUP({i % 4},{{0,\"zero\";1,\"one\";2,\"two\"}},2,FALSE)", f'=IF({i}>6,"big","small")&{i}'])
+    # 3. Unicode: every plane, combining marks, right-to-left, long cells
+    u = wb.create_sheet("Unicode")
+    u.append(["script", "text"])
+    for name, t in [("latin", "café Zoë Ångström"), ("greek", "Αθήνα άλφα"), ("cyrillic", "Привет, мир"), ("cjk", "日本語の文字 漢字 한국어"),
+                    ("arabic", "مرحبا بالعالم"), ("hebrew", "שלום עולם"), ("emoji", "party \U0001F389 and \U0001F600"), ("math", "\U0001D54F = \u221A2"),
+                    ("combining", "e\u0301 n\u0303"), ("long", "x" * 700 + "é"), ("spaces", "  padded  "), ("quote", 'say "hi"')]:
+        u.append([name, t])
+    # 4. merged cells: the value is in the top-left cell only
+    m = wb.create_sheet("Merged")
+    m.append(["g", "h", "i"])
+    m.append(["wide", None, 1]); m.append(["tall", 2, 3]); m.append([None, 4, 5]); m.append(["x", 6, 7])
+    m.merge_cells("A2:B2"); m.merge_cells("A3:A4")
+    with tempfile.TemporaryDirectory() as d:
+        wb.save(os.path.join(d, "xls_libre2.xlsx"))
+        subprocess.run([SOFFICE, "--headless", "--convert-to", "xls", "--outdir", d, os.path.join(d, "xls_libre2.xlsx")], capture_output=True)
+        os.replace(os.path.join(d, "xls_libre2.xls"), fx("xls_libre2.xls"))
+    # encrypted workbooks: the FILEPASS record after the first BOF, three kinds (XOR, RC4, RC4 CryptoAPI), for BIFF8 and BIFF5
+    body = number(0, 0, 1.0) + number(1, 0, 2.0)
+    plain8 = workbook8([("S1", body)])
+    n = struct.unpack("<H", plain8[2:4])[0]
+    kinds = {"xor": struct.pack("<HHH", 0, 0xABCD, 0x1234), "rc4": struct.pack("<HHH", 1, 1, 1) + b"\x11" * 48,
+             "rc4api": struct.pack("<HHH", 1, 3, 2) + b"\x22" * 60}
+    for kind, payload in kinds.items():
+        data = plain8[: 4 + n] + rec(0x2F, payload) + plain8[4 + n:]
+        open(fx("xls_filepass_%s.xls" % kind), "wb").write(ole_file({"Workbook": data}))
+    import xlrd
+    for kind in kinds:
+        try:
+            xlrd.open_workbook(fx("xls_filepass_%s.xls" % kind))
+            raise SystemExit("xlrd read an encrypted file: " + kind)
+        except xlrd.XLRDError as e:
+            assert "encrypted" in str(e).lower() or "password" in str(e).lower(), e
+
+
 def build_big_sst():
     wb = xlwt.Workbook(); ws = wb.add_sheet("S1")
     ws.write(0, 0, "txt")
@@ -279,7 +339,7 @@ def build_big_sst():
 
 # ---------------------------------------------------------------------------------------------- cases
 def main():
-    build_basic(); build_biff8_edges(); build_old(); build_libre(); build_big_sst()
+    build_basic(); build_biff8_edges(); build_old(); build_libre(); build_review_extra(); build_big_sst()
     c = C.case
     c("basic", 'frame_read_excel("%s")' % rel("xls_basic.xls"), read("xls_basic.xls"))
     c("basic_by_content", 'frame_read_excel("%s")' % rel("xls_sniff.dat"), read("xls_basic.xls"))
@@ -339,6 +399,19 @@ def main():
     C.case_assert("sheet_names_code_page", '    assert(unwrap(excel_sheet_names("%s")) == [%s])' % (rel("xls_biff5_cp1251.xls"), ", ".join('"%s"' % n for n in names)))
     all_sheets = pd.read_excel(fx("xls_basic.xls"), sheet_name=None)
     C.case_assert("all_sheets", '    let all = unwrap(frame_read_excel_all("%s"))\n    assert(map_has(all, "Data") and map_has(all, "Second one"))\n    assert(frame_rows(unwrap(map_get(all, "Data"))) == %d)' % (rel("xls_basic.xls"), len(all_sheets["Data"])))
+    # LibreOffice workbooks: each sheet against pandas, in the workbook's order (the hidden one included), and the whole workbook
+    allp = pd.read_excel(fx("xls_libre2.xls"), sheet_name=None)
+    names = list(allp)
+    assert names == ["Dates", "Hidden", "After", "Formulas", "Unicode", "Merged"], names
+    C.case_assert("libre2_sheet_names_in_order", '    assert(unwrap(excel_sheet_names("%s")) == [%s])' % (rel("xls_libre2.xls"), ", ".join('"%s"' % n for n in names)))
+    for k, nm in enumerate(names):
+        c("libre2_" + nm.lower(), 'frame_read_excel_sheet("%s", "%s")' % (rel("xls_libre2.xls"), nm), na_ints(allp[nm]))
+        c("libre2_sheets_%d" % k, 'Ok(unwrap(frame_read_excel_sheets("%s", excel_read_options()))[%d])' % (rel("xls_libre2.xls"), k), na_ints(allp[nm]))
+        c("libre2_all_" + nm.lower(), 'Ok(unwrap(map_get(unwrap(frame_read_excel_all("%s")), "%s")))' % (rel("xls_libre2.xls"), nm), na_ints(allp[nm]))
+    C.case_assert("libre2_all_has_every_sheet", '    let all = unwrap(frame_read_excel_all("%s"))\n    assert(%s)' % (rel("xls_libre2.xls"), " and ".join('map_has(all, "%s")' % n for n in names)))
+    # encrypted: xlrd refuses the three kinds, so does the reader, naming the encryption
+    for kind in ("xor", "rc4", "rc4api"):
+        C.case_assert("filepass_%s_is_err" % kind, '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "encrypted"))' % rel("xls_filepass_%s.xls" % kind))
     # refusals
     C.case_assert("encrypted_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "encrypted"))' % rel("xls_encrypted.xls"))
     C.case_assert("password_protected_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "password"))' % rel("xls_encrypted_package.xls"))
@@ -381,6 +454,34 @@ def main():
                 '            set seen = seen + 1',
                 '    assert(seen >= 0)']
         C.case_assert("damaged_" + name.replace(".xls", "").replace("xls_", ""), "\n".join(body))
+    # hostile BIFF2 to BIFF4 files (no compound file around them, so a record header is where it appears): every record's length
+    # set to a value that is wrong (0, one more, one less, 0xFFFF, 0x8000) and its type changed to every other type the reader knows
+    for name in ("xls_biff2_plain.xls", "xls_biff3.xls", "xls_biff4.xls", "xls_biff4_noformat.xls"):
+        data = open(fx(name), "rb").read()
+        at, heads = 0, []
+        while at + 4 <= len(data):
+            typ, n = struct.unpack("<HH", data[at:at + 4])
+            heads.append((at, typ, n))
+            at += 4 + n
+        muts = []
+        for at, typ, n in heads[:60]:
+            for bad in (0, n + 1, max(n - 1, 0), 0xFFFF, 0x8000):
+                if bad != n:
+                    muts.append([at + 2, bad & 255, (bad >> 8) & 255])
+            for other in (0x0009, 0x0209, 0x0409, 0x0809, 0x0203, 0x0003, 0x027E, 0x00FD, 0x0001, 0x0006, 0x0085, 0x0014, 0x0004, 0x00FC, 0x000A):
+                if other != typ:
+                    muts.append([at, other & 255, (other >> 8) & 255])
+        body = ['    let data = unwrap(read_bytes("%s"))' % rel(name),
+                '    let ints = bytes_to_ints(data)',
+                '    let muts = [%s]' % ", ".join("[%d, %d, %d]" % tuple(m) for m in muts),
+                '    var seen = 0',
+                '    for m in muts:',
+                '        let a = list_set(list_set(ints, m[0], m[1]), m[0] + 1, m[2])',
+                '        let got = frame_read_excel_bytes(bytes_from_ints(a), excel_read_options())',
+                '        if is_ok(got):',
+                '            set seen = seen + 1',
+                '    assert(seen >= 0)']
+        C.case_assert("hostile_" + name.replace(".xls", "").replace("xls_", ""), "\n".join(body))
     C.write(os.path.join(PKG_DIR, "tests_xls.gu"))
 
 
