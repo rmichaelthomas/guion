@@ -369,6 +369,37 @@ fn json_built_in_machine_code_is_handed_back_with_the_rest_when_a_run_leaves_it(
 
 #[cfg(feature = "jit")]
 #[test]
+fn json_row_writer_of_frames_in_a_callee_loop_match() {
+    let source = r#"record CsvColumn:
+    name: Text
+    kind: Text
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
+fn kernels(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let no_floats: List[Array[f64]] = []
+        let no_entries: List[List[Text]] = [[]]
+        let rows = native_render_rows([array_i64([0, 2, 0, 1, 2, 1, -1, -1, -1, 0]), array_i64([i, 2])], no_floats, [array_bool_full([2], true)], no_entries, [",", "\\n", ",", "\\n", "NA", ""])
+        set total = total + len(rows)
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(kernels(300))
+    print(kernels(3))
+"#;
+    check("json-row-writer", source, "kernels", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn text_kernels_of_frames_in_a_callee_loop_match() {
     let source = r#"record TextMapping:
     codes: Array[i64]

@@ -1645,6 +1645,46 @@ fn main() -> Int:
     );
 }
 
+#[test]
+fn browser_frames_json_reader_and_row_writer_match_native() {
+    agree(
+        "frames-json",
+        r##"import "std:csv"
+
+fn kinds(columns: List[CsvColumn]) -> Text:
+    var out = ""
+    for column in columns:
+        set out = out + column.name + ":" + column.kind + " "
+    return out
+
+fn transcript() -> Text:
+    let empty: Map[Text, Text] = {}
+    let columns = unwrap(native_json_read_columns(bytes_from_text("[{\"a\":1,\"b\":\"x\",\"c\":1.5},{\"a\":null,\"b\":\"y\",\"c\":2,\"d\":[1]}]"), empty))
+    var out = kinds(columns) + int_to_text(array_size(columns[0].ints)) + "," + int_to_text(array_count(columns[0].valid))
+    let lines: Map[Text, Text] = {"lines": "true", "nrows": "1"}
+    let first = unwrap(native_json_read_columns(bytes_from_text("{\"k\":true}\n{\"k\":false}\n"), lines))
+    set out = out + "|" + kinds(first) + int_to_text(array_size(first[0].flags))
+    match native_json_read_columns(bytes_from_text("[{\"a\":1,\"a\":2}]"), empty):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    match native_json_read_columns(bytes_from_text("[1,"), empty):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    let rows = native_render_rows([array_i64([0, 2, -1, 3, 2, 1, -1, -1, -1, 0, 3, -1, 0, -1, -1, 1, 1, -1, -1, -1, 2, 2]), array_i64([7, 8]), array_i64([1, 0])], [array_f64([0.5, 2.0])], [array_bool([true, true]), array_bool([true, false]), array_bool_full([2], true)], [[], [], ["p", "q"]], ["[", "]", ",", ";", "NA", "", "", ""])
+    return out + "|" + rows
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["a:i64 b:text c:f64 d:json 2,1|k:bool 1|E_JSON_DUPLICATE|E_JSON_SHAPE|[7,0.5,q];[8,NA,p];"],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

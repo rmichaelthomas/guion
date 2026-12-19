@@ -1,8 +1,17 @@
-# Printing a frame as an aligned text table.
+# Printing a frame or a column as pandas prints it: `repr(frame)`, `frame.to_string()` and `repr(series)`.
+#
+# The text is built the way pandas builds it: every column is formatted on its own (floats to a common number of decimals,
+# a leading space on numbers, text and missing values, `NaN`, `<NA>` and `NaT` for what is missing), justified to one
+# width with its header, and the columns are joined with one space. Rows or columns past the limits of `ShowOptions` are
+# cut from the middle (`...`), and a table wider than the width wraps into blocks joined by `\`.
 
 import "column.gu"
 import "frame.gu"
+import "numfmt.gu"
+import "options.gu"
+import "scalar.gu"
 import "timestamp.gu"
+import "std:text"
 import "std:unicode"
 
 fn spaces(count: Int) -> Text:
@@ -18,95 +27,775 @@ fn spaces(count: Int) -> Text:
 pub fn display_width(text: Text) -> Int:
     return unicode_width(text)
 
+# The width pandas measures: the number of characters, or the display width with `east_asian_width`.
+fn measure(text: Text, o: ShowOptions) -> Int:
+    if o.east_asian_width:
+        return unicode_width(text)
+    return len(text)
+
 # A cell as it is printed: a newline, carriage return or tab shows as `\n`, `\r` or `\t`.
 fn display_text(text: Text) -> Text:
     return text_replace_native(text_replace_native(text_replace_native(text, "\n", "\\n"), "\r", "\\r"), "\t", "\\t")
 
-fn numeric(column: Column) -> Bool:
-    return column_kind(column) == "i64" or column_kind(column) == "f64" or column_kind(column) == "timestamp"
+# `text` centred in `width` columns, the extra space on the left when it is odd (as Python's `str.center`).
+fn centered(text: Text, width: Int, o: ShowOptions) -> Text:
+    let gap = width - measure(text, o)
+    if gap <= 0:
+        return text
+    var left = gap // 2
+    if gap % 2 == 1 and width % 2 == 1:
+        set left = left + 1
+    return spaces(left) + text + spaces(gap - left)
 
-fn trim_end(text: Text) -> Text:
-    var end = len(text)
-    while end > 0 and text_slice(text, end - 1, end) == " ":
-        set end = end - 1
-    return text_slice(text, 0, end)
+fn pad(text: Text, width: Int, mode: Text, o: ShowOptions) -> Text:
+    let gap = width - measure(text, o)
+    if gap <= 0:
+        return text
+    if mode == "left":
+        return text + spaces(gap)
+    return spaces(gap) + text
 
-# Rows shown: every row when there are at most `max_rows`, otherwise the first and last
-# halves (the first half takes the odd row), with -1 marking the gap.
-fn shown_rows(rows: Int, max_rows: Int) -> List[Int]:
-    var out: List[Int] = []
-    var row = 0
-    if rows <= max_rows:
-        while row < rows:
-            set out = list_push(out, row)
-            set row = row + 1
+# `_make_fixed_width`: the strings brought to one width (at least `minimum`), a cell wider than `max_colwidth` cut to end in
+# `...`, justified as `mode` says.
+fn fixed_width(strings: List[Text], mode: Text, minimum: Int, o: ShowOptions) -> List[Text]:
+    if len(strings) == 0:
+        return strings
+    var width = minimum
+    for one in strings:
+        if measure(one, o) > width:
+            set width = measure(one, o)
+    if o.max_colwidth > 0 and width > o.max_colwidth:
+        set width = o.max_colwidth
+    var out: List[Text] = []
+    for one in strings:
+        var shown = one
+        if o.max_colwidth > 3 and measure(one, o) > width:
+            set shown = text_slice(one, 0, width - 3) + "..."
+        set out = list_push(out, pad(shown, width, mode, o))
+    return out
+
+# ---- numbers ---------------------------------------------------------------------------------------------------------
+
+fn is_trimmable(text: Text) -> Bool:
+    # ^\s*[+-]?[0-9]+\.[0-9]*$
+    let chars = text_chars(text)
+    var at = 0
+    while at < len(chars) and chars[at] == " ":
+        set at = at + 1
+    if at < len(chars) and (chars[at] == "+" or chars[at] == "-"):
+        set at = at + 1
+    var digits = 0
+    while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+        set at = at + 1
+        set digits = digits + 1
+    if digits == 0 or at >= len(chars) or chars[at] != ".":
+        return false
+    set at = at + 1
+    while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+        set at = at + 1
+    return at == len(chars)
+
+# `_trim_zeros_float`: zeros that end every number are dropped, leaving one digit after the point.
+fn trim_zeros(values: List[Text]) -> List[Text]:
+    var trimmed = values
+    var again = true
+    while again:
+        var numbers = 0
+        var all_zero = true
+        for one in trimmed:
+            if is_trimmable(one):
+                set numbers = numbers + 1
+                if not text_ends_with(one, "0"):
+                    set all_zero = false
+        if numbers == 0 or not all_zero:
+            set again = false
+        else:
+            var next: List[Text] = []
+            for one in trimmed:
+                if is_trimmable(one):
+                    set next = list_push(next, text_slice(one, 0, len(one) - 1))
+                else:
+                    set next = list_push(next, one)
+            set trimmed = next
+    var out: List[Text] = []
+    for one in trimmed:
+        if is_trimmable(one) and text_ends_with(one, "."):
+            set out = list_push(out, one + "0")
+        else:
+            set out = list_push(out, one)
+    return out
+
+fn signed(text: Text, leading: Bool) -> Text:
+    if text_starts_with(text, "-"):
+        return text
+    if leading:
+        return " " + text
+    return text
+
+fn float_texts(values: List[Float64], missing: List[Bool], o: ShowOptions, leading: Bool, na: Text, scientific: Bool) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    for value in values:
+        if missing[at]:
+            set out = list_push(out, na)
+        else if o.float_format != "":
+            match float_formatted(o.float_format, value):
+                Ok(shown):
+                    set out = list_push(out, shown)
+                Err(problem):
+                    set out = list_push(out, float_to_text(value))
+        else if scientific:
+            set out = list_push(out, signed(exp_text(value, o.precision), leading))
+        else if value != value:
+            set out = list_push(out, na)
+        else if value > 1.0e308 or value < -1.0e308:
+            if value > 0.0:
+                set out = list_push(out, signed("inf", leading))
+            else:
+                set out = list_push(out, "-inf")
+        else:
+            set out = list_push(out, signed(fixed_text(value, o.precision), leading))
+        set at = at + 1
+    if o.float_format != "":
         return out
-    let head = (max_rows + 1) // 2
-    let tail = max_rows - head
-    while row < head:
-        set out = list_push(out, row)
-        set row = row + 1
-    set out = list_push(out, -1)
-    set row = rows - tail
-    while row < rows:
-        set out = list_push(out, row)
-        set row = row + 1
-    return out
+    return trim_zeros(out)
 
-# The rows that are shown, without the gap marker.
-fn visible(rows: List[Int]) -> List[Int]:
-    var out: List[Int] = []
+fn abs_float(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+# `FloatArrayFormatter`: all values to one number of decimals, in exponent form when a value would show as zero or the
+# column is long and has large values.
+fn format_floats(values: List[Float64], missing: List[Bool], o: ShowOptions, leading: Bool, justify: Text) -> List[Text]:
+    var na = "NaN"
+    if o.na_rep != "":
+        set na = o.na_rep
+    if justify == "left":
+        set na = " " + na
+    var shown: List[Float64] = []
+    var at = 0
+    for value in values:
+        if o.chop_threshold > 0.0 and not missing[at] and abs_float(value) < o.chop_threshold:
+            set shown = list_push(shown, 0.0)
+        else:
+            set shown = list_push(shown, value)
+        set at = at + 1
+    var flags = missing
+    set at = 0
+    for value in shown:
+        if value != value:
+            set flags = list_set(flags, at, true)
+        set at = at + 1
+    var formatted = float_texts(shown, flags, o, leading, na, false)
+    if o.float_format != "":
+        return formatted
+    var longest = 0
+    for one in formatted:
+        if len(one) > longest:
+            set longest = len(one)
+    var large = false
+    var small = false
+    set at = 0
+    for value in shown:
+        if not flags[at]:
+            let size = abs_float(value)
+            if size > 1000000.0:
+                set large = true
+            if size > 0.0 and size < pow10_negative(o.precision):
+                set small = true
+        set at = at + 1
+    if small or (longest > o.precision + 6 and large):
+        set formatted = float_texts(shown, flags, o, leading, na, true)
+    return formatted
+
+fn pow10_negative(places: Int) -> Float64:
+    var result = 1.0
+    var at = 0
+    while at < places:
+        set result = result / 10.0
+        set at = at + 1
+    return result
+
+# ---- columns ---------------------------------------------------------------------------------------------------------
+
+fn is_numeric_kind(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64" or kind == "bool" or kind_is_numeric_name(kind)
+
+fn kind_is_numeric_name(kind: Text) -> Bool:
+    return kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64" or kind == "f32"
+
+fn rows_array(rows: List[Int]) -> Array[i64]:
+    return array_i64(rows)
+
+fn lead(text: Text, leading: Bool) -> Text:
+    if leading:
+        return " " + text
+    return text
+
+# The cells of the rows of a column, as pandas formats the column's values (a leading space on each when `leading`).
+fn format_cells(column: Column, rows: List[Int], o: ShowOptions, leading: Bool, justify: Text) -> List[Text]:
+    let kind = column_kind(column)
+    var na = o.na_rep
+    var out: List[Text] = []
+    if kind == "f64":
+        var values: List[Float64] = []
+        var missing: List[Bool] = []
+        for row in rows:
+            let cell = column_get(column, row)
+            set values = list_push(values, cell.float)
+            set missing = list_push(missing, cell.missing)
+        return format_floats(values, missing, o, leading, justify)
+    if kind == "timestamp":
+        let taken = column_take(column, rows_array(rows))
+        for one in column_timestamp_display(taken, " "):
+            if one == "NA":
+                if na == "":
+                    set na = "NaT"
+                set out = list_push(out, na)
+            else:
+                set out = list_push(out, one)
+        return out
     for row in rows:
-        if row >= 0:
-            set out = list_push(out, row)
+        let cell = column_get(column, row)
+        if cell.missing:
+            if kind == "i64" or kind == "bool":
+                set out = list_push(out, lead("<NA>", leading))
+            else if na != "":
+                set out = list_push(out, lead(na, leading))
+            else if kind == "text":
+                set out = list_push(out, lead("NaN", leading))
+            else:
+                set out = list_push(out, lead("<NA>", leading))
+        else if kind == "i64":
+            set out = list_push(out, signed(int_to_text(cell.int), leading))
+        else if kind == "bool":
+            if cell.flag:
+                set out = list_push(out, lead("True", leading))
+            else:
+                set out = list_push(out, lead("False", leading))
+        else:
+            set out = list_push(out, lead(display_text(column_cell_text(column, row)), leading))
     return out
 
-# A text table of the frame: numbers right-aligned, other values left-aligned, `NA` for a
-# missing value, and `…` rows standing for the rows left out when there are more than
-# `max_rows`. The last line is `[R rows x C columns]`.
-pub fn frame_show(frame: Frame, max_rows: Int) -> Text:
-    let columns = frame_columns(frame)
-    let rows = shown_rows(frame_rows(frame), max_rows)
-    var cells: List[List[Text]] = []
+# ---- the table -------------------------------------------------------------------------------------------------------
+
+fn data_columns(frame: Frame) -> List[Column]:
+    var out: List[Column] = []
+    let names = frame_index_names(frame)
+    for column in frame_columns(frame):
+        var indexed = false
+        for name in names:
+            if name == column_name(column):
+                set indexed = true
+        if not indexed:
+            set out = list_push(out, column)
+    return out
+
+# The columns of the frame that are not its index, in order.
+pub fn frame_value_columns(frame: Frame) -> List[Column]:
+    return data_columns(frame)
+
+# The text of every value of a column as pandas prints it in a table, with no padding: floats to a common number of
+# decimals, `NaN`, `<NA>` and `NaT` for what is missing (`na_rep` of `o`, when not empty, for any).
+pub fn column_display_texts(column: Column, o: ShowOptions) -> List[Text]:
+    return format_cells(column, range_list(0, column_len(column)), o, false, "right")
+
+# The labels of each index level of the frame (as many lists as levels, one text per row); the positions `0, 1, ...`
+# for a frame with no index.
+pub fn index_display_levels(frame: Frame) -> List[List[Text]]:
+    let rows = range_list(0, frame_rows(frame))
+    let index_columns = frame_index_columns(frame)
+    if len(index_columns) == 0:
+        var labels: List[Text] = []
+        for row in rows:
+            set labels = list_push(labels, int_to_text(row))
+        return [labels]
+    var levels: List[List[Text]] = []
+    for column in index_columns:
+        set levels = list_push(levels, index_texts(column, rows, o_plain()))
+    return levels
+
+fn o_plain() -> ShowOptions:
+    return show_options()
+
+fn range_list(from: Int, to: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = from
+    while at < to:
+        set out = list_push(out, at)
+        set at = at + 1
+    return out
+
+# The rows shown: all of them, or the first and last `limit // 2` with -1 between.
+fn shown_rows(rows: Int, limit: Int) -> List[Int]:
+    if limit <= 0 or rows <= limit:
+        return range_list(0, rows)
+    let side = limit // 2
+    if side < 1:
+        return range_list(0, rows)
+    var out = range_list(0, side)
+    set out = list_push(out, -1)
+    for row in range_list(rows - side, rows):
+        set out = list_push(out, row)
+    return out
+
+# The labels of one index level for the rows, as printed.
+fn index_texts(column: Column, rows: List[Int], o: ShowOptions) -> List[Text]:
+    let kind = column_kind(column)
+    var out: List[Text] = []
+    if kind == "timestamp":
+        let taken = column_take(column, rows_array(rows))
+        for one in column_timestamp_display(taken, " "):
+            if one == "NA":
+                set out = list_push(out, "NaT")
+            else:
+                set out = list_push(out, one)
+        return out
+    for row in rows:
+        if column_get(column, row).missing:
+            set out = list_push(out, "NaN")
+        else:
+            set out = list_push(out, display_text(column_cell_text(column, row)))
+    return out
+
+# One column of the table: the cells, a header line and, with index names, a blank line under it.
+record Strcol:
+    lines: List[Text]
+
+fn adjoin(space: Int, columns: List[List[Text]], o: ShowOptions) -> List[Text]:
+    var lengths: List[Int] = []
+    var height = 0
+    var at = 0
+    for column in columns:
+        var widest = 0
+        for one in column:
+            if measure(one, o) > widest:
+                set widest = measure(one, o)
+        if at < len(columns) - 1:
+            set widest = widest + space
+        set lengths = list_push(lengths, widest)
+        if len(column) > height:
+            set height = len(column)
+        set at = at + 1
+    var lines: List[Text] = []
+    var row = 0
+    while row < height:
+        var parts: List[Text] = []
+        var index = 0
+        for column in columns:
+            var cell = ""
+            let blanks = height - len(column)
+            if row >= blanks:
+                set cell = column[row - blanks]
+            set parts = list_push(parts, pad(cell, lengths[index], "left", o))
+            set index = index + 1
+        set lines = list_push(lines, text_join_native(parts, ""))
+        set row = row + 1
+    return lines
+
+fn bins_of(widths: List[Int], line_width: Int) -> List[Int]:
+    var bins: List[Int] = []
+    var current = 0
+    var at = 0
+    while at < len(widths):
+        let adjoined = widths[at] + 1
+        set current = current + adjoined
+        var wrap = false
+        if at == len(widths) - 1:
+            set wrap = current + 1 > line_width and at > 0
+        else:
+            set wrap = current + 2 > line_width and at > 0
+        if wrap:
+            set bins = list_push(bins, at)
+            set current = adjoined
+        set at = at + 1
+    set bins = list_push(bins, len(widths))
+    return bins
+
+fn widest(column: List[Text], o: ShowOptions) -> Int:
+    var out = 0
+    for one in column:
+        if measure(one, o) > out:
+            set out = measure(one, o)
+    return out
+
+# `_join_multiline`: the columns in blocks no wider than `line_width`, each block but the last ending in a `\`.
+fn join_blocks(index_column: List[Text], with_index: Bool, columns: List[List[Text]], line_width: Int, o: ShowOptions) -> Text:
+    var available = line_width
+    if with_index:
+        set available = available - (widest(index_column, o) + 1)
     var widths: List[Int] = []
     for column in columns:
-        let heading = display_text(column_name(column))
-        var texts: List[Text] = [heading]
-        var width = display_width(heading)
-        # A timestamp column shows every value in one style, chosen from the rows shown (as pandas).
-        var stamps: List[Text] = []
-        if column_kind(column) == "timestamp":
-            set stamps = column_timestamp_display(column_take(column, array_i64(visible(rows))), " ")
-        var at = 0
-        for row in rows:
-            var cell = "…"
-            if row >= 0:
-                if column_kind(column) == "timestamp":
-                    set cell = stamps[at]
-                    set at = at + 1
-                else:
-                    set cell = display_text(column_cell_text(column, row))
-            if display_width(cell) > width:
-                set width = display_width(cell)
-            set texts = list_push(texts, cell)
-        set cells = list_push(cells, texts)
-        set widths = list_push(widths, width)
-    var lines: List[Text] = []
-    var line_index = 0
-    while line_index <= len(rows):
-        var line = ""
-        var index = 0
-        while index < len(columns):
-            let cell = cells[index][line_index]
-            let pad = spaces(widths[index] - display_width(cell))
-            if index > 0:
-                set line = line + "  "
-            if numeric(columns[index]):
-                set line = line + pad + cell
+        set widths = list_push(widths, widest(column, o))
+    let bins = bins_of(widths, available)
+    var blocks: List[Text] = []
+    var start = 0
+    var position = 0
+    for end in bins:
+        var row: List[List[Text]] = []
+        if with_index:
+            set row = [index_column]
+        var at = start
+        while at < end:
+            set row = list_push(row, columns[at])
+            set at = at + 1
+        if len(bins) > 1:
+            let height = len(row[len(row) - 1])
+            var tail: List[Text] = []
+            if end <= len(columns) and position < len(bins) - 1:
+                set tail = [" \\"]
+                var more = 1
+                while more < height:
+                    set tail = list_push(tail, "  ")
+                    set more = more + 1
             else:
-                set line = line + cell + pad
-            set index = index + 1
-        set lines = list_push(lines, trim_end(line))
-        set line_index = line_index + 1
-    set lines = list_push(lines, "[" + int_to_text(frame_rows(frame)) + " rows x " + int_to_text(len(columns)) + " columns]")
+                var more = 0
+                while more < height:
+                    set tail = list_push(tail, " ")
+                    set more = more + 1
+            set row = list_push(row, tail)
+        set blocks = list_push(blocks, text_join_native(adjoin(1, row, o), "\n"))
+        set start = end
+        set position = position + 1
+    return text_join_native(blocks, "\n\n")
+
+fn index_has_names(frame: Frame) -> Bool:
+    for name in frame_index_names(frame):
+        if name != "":
+            return true
+    return false
+
+fn index_label_name(name: Text) -> Text:
+    return name
+
+# The whole table as text: `rows_limit` rows and `cols_limit` columns at most (0 for no limit), wrapped at `line_width`
+# (0 for no wrapping).
+fn table_text(frame: Frame, o: ShowOptions, rows_limit: Int, cols_limit: Int, line_width: Int) -> Text:
+    let all_columns = data_columns(frame)
+    let total_rows = frame_rows(frame)
+    if len(all_columns) == 0 or total_rows == 0:
+        var names: List[Text] = []
+        for column in all_columns:
+            set names = list_push(names, column_name(column))
+        return "Empty DataFrame\nColumns: [" + text_join_native(names, ", ") + "]\nIndex: []"
+    let leading = o.index
+    let justify = o.colheader_justify
+    let rows = shown_rows(total_rows, rows_limit)
+    var real_rows: List[Int] = []
+    for row in rows:
+        if row >= 0:
+            set real_rows = list_push(real_rows, row)
+    var picked = range_list(0, len(all_columns))
+    var cut_columns = false
+    if cols_limit > 0 and len(all_columns) > cols_limit and cols_limit // 2 >= 1:
+        let side = cols_limit // 2
+        set picked = range_list(0, side)
+        set picked = list_push(picked, -1)
+        for at in range_list(len(all_columns) - side, len(all_columns)):
+            set picked = list_push(picked, at)
+        set cut_columns = true
+    let names_row = o.index and index_has_names(frame)
+    var strcols: List[List[Text]] = []
+    var dots_at = -1
+    var position = 0
+    for at in picked:
+        if at < 0:
+            set dots_at = position
+            set position = position + 1
+            continue
+        let column = all_columns[at]
+        let kind = column_kind(column)
+        var header = display_text(column_name(column))
+        if is_numeric_kind(kind):
+            set header = " " + header
+        var header_lines = [header]
+        if names_row:
+            set header_lines = list_push(header_lines, "")
+        var cells = format_cells(column, real_rows, o, leading, justify)
+        var minimum = 0
+        for line in header_lines:
+            if measure(line, o) > minimum:
+                set minimum = measure(line, o)
+        set cells = fixed_width(cells, "right", minimum, o)
+        var width = minimum
+        for one in cells:
+            if measure(one, o) > width:
+                set width = measure(one, o)
+        var lines: List[Text] = []
+        if o.header:
+            for line in header_lines:
+                set lines = list_push(lines, pad(line, width, justify, o))
+        for one in cells:
+            set lines = list_push(lines, one)
+        set strcols = list_push(strcols, lines)
+        set position = position + 1
+    # The index.
+    var index_column: List[Text] = []
+    if o.index:
+        let index_columns = frame_index_columns(frame)
+        var levels: List[List[Text]] = []
+        if len(index_columns) == 0:
+            var labels: List[Text] = []
+            for row in real_rows:
+                set labels = list_push(labels, int_to_text(row))
+            set levels = [labels]
+        else:
+            for column in index_columns:
+                set levels = list_push(levels, index_texts(column, real_rows, o))
+        if len(levels) > 1:
+            set levels = sparsified(levels)
+        let level_names = frame_index_names(frame)
+        var level_columns: List[List[Text]] = []
+        var number = 0
+        for level in levels:
+            var entries: List[Text] = []
+            if names_row:
+                if number < len(level_names):
+                    set entries = [level_names[number]]
+                else:
+                    set entries = [""]
+            for one in level:
+                set entries = list_push(entries, one)
+            set level_columns = list_push(level_columns, fixed_width(entries, "left", 0, o))
+            set number = number + 1
+        set index_column = adjoin(1, level_columns, o)
+        if o.header:
+            var head: List[Text] = [""]
+            set index_column = list_concat(head, index_column)
+    # Dots for the rows and columns that are left out.
+    let header_count = len(strcols[0]) - len(real_rows)
+    var cut_rows = false
+    for row in rows:
+        if row < 0:
+            set cut_rows = true
+    if cut_rows:
+        let cut_at = rows_limit // 2
+        var next: List[List[Text]] = []
+        var column_number = 0
+        for column in strcols:
+            let cell = column[cut_at + header_count]
+            var dot = ".."
+            if measure(cell, o) > 3:
+                set dot = "..."
+            set next = list_push(next, list_insert_text(column, cut_at + header_count, pad(dot, measure(cell, o), "right", o)))
+            set column_number = column_number + 1
+        set strcols = next
+        if o.index:
+            let cell = index_column[cut_at + header_count]
+            var dot = ".."
+            if measure(cell, o) > 3:
+                set dot = "..."
+            set index_column = list_insert_text(index_column, cut_at + header_count, pad(dot, measure(cell, o), "left", o))
+    if cut_columns:
+        var dots: List[Text] = []
+        var line = 0
+        let height = len(strcols[0])
+        while line < height:
+            set dots = list_push(dots, " ...")
+            set line = line + 1
+        set strcols = list_insert_column(strcols, dots_at, dots)
+    var all = strcols
+    if o.index:
+        set all = list_concat([index_column], strcols)
+    if line_width > 0 and (cols_limit != 0 or true):
+        return join_blocks(index_column, o.index, strcols, line_width, o)
+    return text_join_native(adjoin(1, all, o), "\n")
+
+fn list_insert_text(items: List[Text], at: Int, value: Text) -> List[Text]:
+    var out: List[Text] = []
+    var position = 0
+    for one in items:
+        if position == at:
+            set out = list_push(out, value)
+        set out = list_push(out, one)
+        set position = position + 1
+    if at >= len(items):
+        set out = list_push(out, value)
+    return out
+
+fn list_insert_column(columns: List[List[Text]], at: Int, value: List[Text]) -> List[List[Text]]:
+    var out: List[List[Text]] = []
+    var position = 0
+    for one in columns:
+        if position == at:
+            set out = list_push(out, value)
+        set out = list_push(out, one)
+        set position = position + 1
+    if at >= len(columns):
+        set out = list_push(out, value)
+    return out
+
+# A MultiIndex shows a label once where it repeats the one above it (and every level above it repeats too).
+fn sparsified(levels: List[List[Text]]) -> List[List[Text]]:
+    var out: List[List[Text]] = []
+    var depth = 0
+    for level in levels:
+        var shown: List[Text] = []
+        var row = 0
+        for label in level:
+            var same = row > 0
+            var up = 0
+            while same and up <= depth:
+                if levels[up][row] != levels[up][row - 1]:
+                    set same = false
+                set up = up + 1
+            if same:
+                set shown = list_push(shown, "")
+            else:
+                set shown = list_push(shown, label)
+            set row = row + 1
+        set out = list_push(out, shown)
+        set depth = depth + 1
+    return out
+
+fn dimensions(frame: Frame) -> Text:
+    return "[" + int_to_text(frame_rows(frame)) + " rows x " + int_to_text(len(data_columns(frame))) + " columns]"
+
+# `repr(frame)`: the frame as pandas prints it under the display options in `o` (`max_rows`, `min_rows`, `max_columns`,
+# `width`, `max_colwidth`, `precision`, `float_format`, `show_dimensions`, `colheader_justify`, `chop_threshold`; also `index`,
+# `na_rep` and `header`).
+pub fn frame_show_with(frame: Frame, o: ShowOptions) -> Text:
+    var rows_limit = 0
+    if o.max_rows > 0 and frame_rows(frame) > o.max_rows:
+        set rows_limit = o.max_rows
+        if o.min_rows > 0 and o.min_rows < o.max_rows:
+            set rows_limit = o.min_rows
+    let columns = len(data_columns(frame))
+    var cols_limit = o.max_columns
+    if cols_limit < 0 or columns <= cols_limit:
+        set cols_limit = 0
+    var width = o.width
+    if o.line_width > 0:
+        set width = o.line_width
+    let text = table_text(frame, o, rows_limit, cols_limit, width)
+    var cut = rows_limit > 0 or cols_limit > 0
+    if rows_limit > 0 and frame_rows(frame) <= rows_limit:
+        set cut = false
+    if o.show_dimensions == "True" or o.show_dimensions == "true" or (o.show_dimensions == "truncate" and cut):
+        return text + "\n\n" + dimensions(frame)
+    return text
+
+# `frame.to_string()` with the options in `o`: every row and column unless `max_rows` or `max_cols` is set (0 and -1 are no
+# limit here), wrapped at `line_width` when that is set, with no dimension line.
+pub fn frame_to_string(frame: Frame, o: ShowOptions) -> Text:
+    var rows_limit = 0
+    if o.max_rows > 0 and frame_rows(frame) > o.max_rows:
+        set rows_limit = o.max_rows
+    var cols_limit = 0
+    if o.max_cols > 0 and len(data_columns(frame)) > o.max_cols:
+        set cols_limit = o.max_cols
+    var width = 0
+    if o.line_width > 0:
+        set width = o.line_width
+    return table_text(frame, o, rows_limit, cols_limit, width)
+
+# The options `frame_to_string` takes for `to_string()`: no row or column limit and no wrapping.
+pub fn to_string_options() -> ShowOptions:
+    return show_with_max_rows(show_options(), 0)
+
+# A text table of the frame, as pandas prints it, with at most `max_rows` rows (the middle cut with `...` past that) and
+# wide characters measured by display width. `frame_show_with` takes every display option.
+pub fn frame_show(frame: Frame, max_rows: Int) -> Text:
+    var o = show_with_max_rows(show_options(), max_rows)
+    set o = show_with_min_rows(o, max_rows)
+    set o = show_with_east_asian_width(o, true)
+    set o = show_with_show_dimensions(o, "truncate")
+    set o = show_with_max_columns(o, -1)
+    set o = show_with_width(o, 0)
+    return frame_show_with(frame, o)
+
+# ---- pandas' names for kinds -----------------------------------------------------------------------------------------
+
+# The dtype name pandas gives a kind (`int64`, `float64`, `bool`, `str`, `datetime64[us]`, `category`, ...); `meta`
+# is the column's own text from `column_kind_text` when it has a zone or a unit.
+pub fn kind_pandas_name(kind: Text) -> Text:
+    if kind == "i64":
+        return "int64"
+    if kind == "f64":
+        return "float64"
+    if kind == "bool":
+        return "bool"
+    if kind == "text":
+        return "str"
+    if kind == "timestamp":
+        return "datetime64[us]"
+    if kind == "i8" or kind == "i16" or kind == "i32":
+        return "int" + text_slice(kind, 1, len(kind))
+    if kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64":
+        return "uint" + text_slice(kind, 1, len(kind))
+    if kind == "f32":
+        return "float32"
+    if kind == "json" or kind == "bytes":
+        return "object"
+    if kind == "duration":
+        return "timedelta64[us]"
+    return kind
+
+# The dtype name of a column as `Series.dtype` prints it: a zone shows as `datetime64[us, Europe/Paris]`, a nullable
+# integer or boolean as `Int64` and `boolean`.
+pub fn column_pandas_name(column: Column) -> Text:
+    let kind = column_kind(column)
+    if kind == "timestamp":
+        match column_tz(column):
+            Some(zone):
+                return "datetime64[us, " + zone + "]"
+            None:
+                return "datetime64[us]"
+    if column_missing(column) > 0:
+        if kind == "i64":
+            return "Int64"
+        if kind == "bool":
+            return "boolean"
+    return kind_pandas_name(kind)
+
+# ---- a column as a Series --------------------------------------------------------------------------------------------
+
+# `repr(series)`: the labels, the values, and the line `Name: x, dtype: int64` (with `Length: n,` when rows are cut).
+pub fn column_show(column: Column, max_rows: Int) -> Text:
+    var o = show_with_max_rows(show_options(), max_rows)
+    set o = show_with_east_asian_width(o, true)
+    return column_show_with(column, o)
+
+pub fn column_show_with(column: Column, o: ShowOptions) -> Text:
+    let total = column_len(column)
+    var limit = 0
+    if o.max_rows > 0 and total > o.max_rows:
+        set limit = o.max_rows
+        if o.min_rows > 0 and o.min_rows < o.max_rows:
+            set limit = o.min_rows
+    let rows = shown_rows(total, limit)
+    var real_rows: List[Int] = []
+    var cut_at = -1
+    var position = 0
+    for row in rows:
+        if row >= 0:
+            set real_rows = list_push(real_rows, row)
+        else:
+            set cut_at = position
+        set position = position + 1
+    var labels: List[Text] = []
+    for row in real_rows:
+        set labels = list_push(labels, int_to_text(row))
+    var cells = format_cells(column, real_rows, o, true, "right")
+    set cells = fixed_width(cells, "right", 0, o)
+    set labels = fixed_width(labels, "left", 0, o)
+    if cut_at >= 0:
+        let label_width = measure(labels[0], o)
+        set labels = list_insert_text(labels, cut_at, spaces(label_width))
+        let cell_width = measure(cells[0], o)
+        var value_dot = ".."
+        if cell_width > 3:
+            set value_dot = "..."
+        set cells = list_insert_text(cells, cut_at, centered(value_dot, cell_width, o))
+    var lines: List[Text] = []
+    if total == 0:
+        return "Series([], Name: " + column_name(column) + ", dtype: " + column_pandas_name(column) + ")"
+    for line in adjoin(3, [labels, cells], o):
+        set lines = list_push(lines, line)
+    var footer = "Name: " + column_name(column) + ", "
+    if cut_at >= 0:
+        set footer = footer + "Length: " + int_to_text(total) + ", "
+    set footer = footer + "dtype: " + column_pandas_name(column)
+    set lines = list_push(lines, footer)
     return text_join_native(lines, "\n")

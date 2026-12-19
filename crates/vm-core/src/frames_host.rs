@@ -293,6 +293,31 @@ pub fn run_frames(
         | FramesFunction::FormatInstants => {
             crate::frames_text::run_text(function, &operands, budget, span)?
         }
+        FramesFunction::RenderRows => {
+            crate::frames_json::run_json(function, &operands, budget, span)?
+        }
+        FramesFunction::JsonReadColumns => {
+            let Value::Bytes(data) = &operands[0] else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "json_read_columns requires Bytes",
+                    span,
+                ));
+            };
+            let (lines, nrows) = crate::frames_json::read_options(&operands[1], span)?;
+            let mut charge = |bytes: usize| budget.allocate(bytes);
+            let mut release = |bytes: usize| budget.refund_allocation(bytes);
+            let cancelled = || budget.is_cancelled();
+            let mut meter = csv_meter(budget, &mut charge, &mut release, &cancelled);
+            match crate::frames_json::read_columns(data, lines, nrows, &mut meter) {
+                Ok(columns) => {
+                    let value = crate::frames_json::columns_value(columns);
+                    charge_allocation(budget, columns_overhead(&value), span)?;
+                    return Ok(Value::ResultOk(Box::new(value)));
+                }
+                Err(error) => return csv_error_value(error, budget, span),
+            }
+        }
         FramesFunction::TimeParseTimestampWith => {
             let text = text_of(&operands[0], span)?;
             let format = text_of(&operands[1], span)?;

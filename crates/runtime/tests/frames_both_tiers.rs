@@ -17,7 +17,12 @@ fn package_root() -> PathBuf {
 }
 
 /// The package's test files: `tests.gu` and every `tests_*.gu`, in name order.
-const TEST_FILES: [&str; 3] = ["tests.gu", "tests_frame.gu", "tests_kernels.gu"];
+const TEST_FILES: [&str; 4] = [
+    "tests.gu",
+    "tests_frame.gu",
+    "tests_kernels.gu",
+    "tests_textio.gu",
+];
 
 fn artifact(file: &str) -> Artifact {
     let root = package_root().canonicalize().unwrap();
@@ -191,14 +196,12 @@ fn the_cell_text_and_json_cell_functions_run_as_machine_code() {
     let _ = std::fs::remove_dir_all(&scratch);
     for function in [
         "float_cell",
-        "json_cells",
+        "json_cell_text",
         // The flat kinds of `column_cell_text` go through `scalar_cell_text`; the nested kinds
         // (lists, structs, maps, bytes) are written by the interpreter's recursion.
         "scalar_cell_text",
         "column_timestamp_texts",
         "timestamp_style",
-        "json_dictionary",
-        "jsonl_lines",
     ] {
         assert!(
             names.iter().any(|name| name.contains(function)),

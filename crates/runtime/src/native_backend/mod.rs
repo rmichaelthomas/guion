@@ -351,6 +351,7 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
             | guion_model::FramesFunction::TextEntryMask
             | guion_model::FramesFunction::TextDictionary
             | guion_model::FramesFunction::FormatInstants
+            | guion_model::FramesFunction::RenderRows
     )
 }
 

@@ -1,0 +1,733 @@
+# A frame as HTML, LaTeX, Markdown or text, as pandas writes `to_html`, `to_latex`, `to_markdown` and `to_string`.
+#
+# `frame_to_html` and `frame_to_latex` escape what they write by default, so a cell holding `<script>` cannot
+# become markup. `frame_to_string` is in show.gu.
+
+import "std:text"
+import "column.gu"
+import "frame.gu"
+import "kinds.gu"
+import "numfmt.gu"
+import "options.gu"
+import "scalar.gu"
+import "show.gu"
+import "timestamp.gu"
+import "std:unicode"
+
+# ---- shared ----------------------------------------------------------------------------------------------------------
+
+fn range_of(from: Int, to: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = from
+    while at < to:
+        set out = list_push(out, at)
+        set at = at + 1
+    return out
+
+# The positions kept when more than `limit` of `total` are shown: the first and last `limit // 2`, with -1 between.
+fn kept(total: Int, limit: Int) -> List[Int]:
+    if limit < 0 or total <= limit:
+        return range_of(0, total)
+    if limit == 1:
+        return [0]
+    let head = (limit + 1) // 2
+    let tail = limit // 2
+    var out = range_of(0, head)
+    set out = list_push(out, -1)
+    for at in range_of(total - tail, total):
+        set out = list_push(out, at)
+    return out
+
+fn kept_columns(total: Int, limit: Int) -> List[Int]:
+    if limit < 0 or total <= limit:
+        return range_of(0, total)
+    let head = (limit + 1) // 2
+    let tail = limit // 2
+    var out = range_of(0, head)
+    set out = list_push(out, -1)
+    for at in range_of(total - tail, total):
+        set out = list_push(out, at)
+    return out
+
+fn real_only(positions: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    for at in positions:
+        if at >= 0:
+            set out = list_push(out, at)
+    return out
+
+fn has_gap(positions: List[Int]) -> Bool:
+    for at in positions:
+        if at < 0:
+            return true
+    return false
+
+fn any_name(names: List[Text]) -> Bool:
+    for name in names:
+        if name != "":
+            return true
+    return false
+
+fn names_or_blank(frame: Frame, levels: Int) -> List[Text]:
+    var out: List[Text] = []
+    let names = frame_index_names(frame)
+    var at = 0
+    while at < levels:
+        if at < len(names):
+            set out = list_push(out, names[at])
+        else:
+            set out = list_push(out, "")
+        set at = at + 1
+    return out
+
+fn display_options(na_rep: Text, precision: Int, float_format: Text) -> ShowOptions:
+    var o = show_with_precision(show_options(), precision)
+    set o = show_with_float_format(o, float_format)
+    if na_rep != "NaN":
+        set o = show_with_na_rep(o, na_rep)
+    return o
+
+# The values of the column for the kept rows, formatted together.
+fn shown_texts(column: Column, rows: List[Int], o: ShowOptions) -> List[Text]:
+    return column_display_texts(column_take(column, array_i64(rows)), o)
+
+fn pick(texts: List[Text], at: Int) -> Text:
+    return texts[at]
+
+# ---- HTML ------------------------------------------------------------------------------------------------------------
+
+# `text` with `&`, `<` and `>` turned into entities.
+pub fn html_escape(text: Text) -> Text:
+    return text_replace_native(text_replace_native(text_replace_native(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+
+# `text` for a double-quoted attribute: also `"` and `'`.
+pub fn html_escape_attribute(text: Text) -> Text:
+    return text_replace_native(text_replace_native(html_escape(text), "\"", "&quot;"), "'", "&#x27;")
+
+fn is_link(text: Text) -> Bool:
+    return text_starts_with(text, "http://") or text_starts_with(text, "https://")
+
+fn html_cell(text: Text, o: HtmlOptions) -> Text:
+    var shown = text
+    if o.escape:
+        set shown = html_escape(text)
+    if o.render_links and is_link(text):
+        return "<a href=\"" + html_escape_attribute(text) + "\" target=\"_blank\">" + shown + "</a>"
+    return shown
+
+fn header_cell(tag: Text, text: Text, o: HtmlOptions) -> Text:
+    var style = ""
+    if o.col_space > 0:
+        set style = " style=\"min-width: " + int_to_text(o.col_space) + "px;\""
+    return "      <" + tag + style + ">" + text + "</" + tag + ">"
+
+fn head_text(text: Text, o: HtmlOptions) -> Text:
+    if o.escape:
+        return html_escape(text)
+    return text
+
+fn label_tag(o: HtmlOptions) -> Text:
+    if o.bold_rows:
+        return "th"
+    return "td"
+
+# Rows from `at` of a level that carry the same label as the row at `at` and the same labels above it.
+fn run_length(levels: List[List[Text]], level: Int, at: Int, rows: List[Int]) -> Int:
+    var count = 1
+    var next = at + 1
+    while next < len(rows):
+        var same = true
+        var up = 0
+        while up <= level:
+            if levels[up][rows[next]] != levels[up][rows[at]]:
+                set same = false
+            set up = up + 1
+        if not same:
+            return count
+        set count = count + 1
+        set next = next + 1
+    return count
+
+# `frame` as an HTML table, as pandas `DataFrame.to_html` writes it.
+pub fn frame_to_html(frame: Frame, o: HtmlOptions) -> Text:
+    let columns = frame_value_columns(frame)
+    let row_positions = kept(frame_rows(frame), o.max_rows)
+    let column_positions = kept_columns(len(columns), o.max_cols)
+    let rows = real_only(row_positions)
+    let shown = display_options(o.na_rep, o.precision, o.float_format)
+    var lines: List[Text] = []
+    var open = "<table"
+    if o.border >= 0:
+        set open = open + " border=\"" + int_to_text(o.border) + "\""
+    var class_text = "dataframe"
+    for one in o.classes:
+        set class_text = class_text + " " + one
+    set open = open + " class=\"" + html_escape_attribute(class_text) + "\""
+    if o.table_id != "":
+        set open = open + " id=\"" + html_escape_attribute(o.table_id) + "\""
+    set lines = list_push(lines, open + ">")
+    var levels: List[List[Text]] = []
+    var level_names: List[Text] = []
+    if o.index:
+        set levels = index_display_levels(frame)
+        set level_names = names_or_blank(frame, len(levels))
+    if o.header:
+        set lines = list_push(lines, "  <thead>")
+        set lines = list_push(lines, "    <tr style=\"text-align: " + html_escape_attribute(o.justify) + ";\">")
+        var blank = 0
+        while blank < len(levels):
+            set lines = list_push(lines, header_cell("th", "", o))
+            set blank = blank + 1
+        for at in column_positions:
+            if at < 0:
+                set lines = list_push(lines, header_cell("th", "...", o))
+            else:
+                set lines = list_push(lines, header_cell("th", head_text(column_name(columns[at]), o), o))
+        set lines = list_push(lines, "    </tr>")
+        if o.index and any_name(level_names):
+            set lines = list_push(lines, "    <tr>")
+            for name in level_names:
+                set lines = list_push(lines, header_cell("th", head_text(name, o), o))
+            for at in column_positions:
+                set lines = list_push(lines, header_cell("th", "", o))
+            set lines = list_push(lines, "    </tr>")
+        set lines = list_push(lines, "  </thead>")
+    set lines = list_push(lines, "  <tbody>")
+    var texts: List[List[Text]] = []
+    for at in column_positions:
+        if at < 0:
+            set texts = list_push(texts, [])
+        else:
+            set texts = list_push(texts, shown_texts(columns[at], rows, shown))
+    let tag = label_tag(o)
+    var line = 0
+    var real = 0
+    # The row positions that are real, so a run of one label is counted over the shown rows only.
+    var spans: List[List[Int]] = []
+    if o.index and o.sparsify and len(levels) > 1:
+        var level = 0
+        while level < len(levels):
+            var counts: List[Int] = []
+            var at = 0
+            while at < len(rows):
+                set counts = list_push(counts, run_length(levels, level, at, rows))
+                set at = at + 1
+            set spans = list_push(spans, counts)
+            set level = level + 1
+    while line < len(row_positions):
+        set lines = list_push(lines, "    <tr>")
+        let row = row_positions[line]
+        if row < 0:
+            if o.index:
+                var level = 0
+                while level < len(levels):
+                    set lines = list_push(lines, "      <" + tag + ">...</" + tag + ">")
+                    set level = level + 1
+            for column_at in range_of(0, len(column_positions)):
+                set lines = list_push(lines, "      <td>...</td>")
+        else:
+            if o.index:
+                var level = 0
+                while level < len(levels):
+                    let label = head_text(levels[level][row], o)
+                    if len(spans) > 0:
+                        var starts = true
+                        if real > 0:
+                            # a label continues the one above it when this row is inside the previous run
+                            var up = 0
+                            var same = true
+                            while up <= level:
+                                if levels[up][rows[real]] != levels[up][rows[real - 1]]:
+                                    set same = false
+                                set up = up + 1
+                            if same:
+                                set starts = false
+                        if starts:
+                            if spans[level][real] > 1:
+                                set lines = list_push(lines, "      <" + tag + " rowspan=\"" + int_to_text(spans[level][real]) + "\" valign=\"top\">" + label + "</" + tag + ">")
+                            else:
+                                set lines = list_push(lines, "      <" + tag + ">" + label + "</" + tag + ">")
+                    else:
+                        set lines = list_push(lines, "      <" + tag + ">" + label + "</" + tag + ">")
+                    set level = level + 1
+            var position = 0
+            for at in column_positions:
+                if at < 0:
+                    set lines = list_push(lines, "      <td>...</td>")
+                else:
+                    set lines = list_push(lines, "      <td>" + html_cell(texts[position][real], o) + "</td>")
+                set position = position + 1
+            set real = real + 1
+        set lines = list_push(lines, "    </tr>")
+        set line = line + 1
+    set lines = list_push(lines, "  </tbody>")
+    set lines = list_push(lines, "</table>")
+    var cut = has_gap(row_positions) or has_gap(column_positions) or len(row_positions) < frame_rows(frame) or len(column_positions) < len(columns)
+    if o.show_dimensions == "true" or (o.show_dimensions == "truncate" and cut):
+        set lines = list_push(lines, "<p>" + int_to_text(frame_rows(frame)) + " rows \u{d7} " + int_to_text(len(columns)) + " columns</p>")
+    return text_join_native(lines, "\n")
+
+# ---- LaTeX -----------------------------------------------------------------------------------------------------------
+
+# `text` as LaTeX writes it: `&`, `%`, `$`, `#`, `_`, `{` and `}` behind a backslash, `~`, `^` and `\` as commands.
+pub fn latex_escape(text: Text) -> Text:
+    var out = ""
+    for ch in text_chars(text):
+        if ch == "&" or ch == "%" or ch == "$" or ch == "#" or ch == "_" or ch == "{" or ch == "}":
+            set out = out + "\\" + ch
+        else if ch == "~":
+            set out = out + "\\textasciitilde "
+        else if ch == "^":
+            set out = out + "\\textasciicircum "
+        else if ch == "\\":
+            set out = out + "\\textbackslash "
+        else:
+            set out = out + ch
+    return out
+
+fn latex_text(text: Text, o: LatexOptions) -> Text:
+    if o.escape:
+        return latex_escape(text)
+    return text
+
+fn latex_kind_is_number(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64" or kind == "bool" or kind == "decimal" or kind_is_numeric(kind)
+
+fn latex_cells(column: Column, rows: List[Int], o: LatexOptions) -> List[Text]:
+    let kind = column_kind(column)
+    let taken = column_take(column, array_i64(rows))
+    var out: List[Text] = []
+    if kind == "timestamp":
+        for one in column_timestamp_display(taken, " "):
+            if one == "NA":
+                set out = list_push(out, o.na_rep)
+            else if len(one) == 10:
+                set out = list_push(out, one + " 00:00:00")
+            else:
+                set out = list_push(out, one)
+        return out
+    var row = 0
+    while row < len(rows):
+        let cell = column_get(taken, row)
+        if cell.missing:
+            set out = list_push(out, o.na_rep)
+        else if kind == "f64":
+            if o.float_format != "":
+                match float_formatted(o.float_format, cell.float):
+                    Ok(text):
+                        set out = list_push(out, text)
+                    Err(problem):
+                        set out = list_push(out, float_to_text(cell.float))
+            else if cell.float != cell.float:
+                set out = list_push(out, o.na_rep)
+            else if cell.float > 1.0e308:
+                set out = list_push(out, "inf")
+            else if cell.float < -1.0e308:
+                set out = list_push(out, "-inf")
+            else:
+                set out = list_push(out, fixed_text(cell.float, o.precision))
+        else if kind == "i64":
+            set out = list_push(out, int_to_text(cell.int))
+        else if kind == "bool":
+            if cell.flag:
+                set out = list_push(out, "True")
+            else:
+                set out = list_push(out, "False")
+        else:
+            set out = list_push(out, column_cell_text(taken, row))
+        set row = row + 1
+    return out
+
+fn join_cells(cells: List[Text]) -> Text:
+    return text_join_native(cells, " & ") + " \\\\"
+
+fn blanks(count: Int) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, "")
+        set at = at + 1
+    return out
+
+# `frame` as a LaTeX table, as pandas `DataFrame.to_latex` writes it.
+pub fn frame_to_latex(frame: Frame, o: LatexOptions) -> Text:
+    let columns = frame_value_columns(frame)
+    let rows = range_of(0, frame_rows(frame))
+    var levels: List[List[Text]] = []
+    var level_names: List[Text] = []
+    if o.index:
+        set levels = index_display_levels(frame)
+        set level_names = names_or_blank(frame, len(levels))
+    var format = o.column_format
+    if format == "":
+        for one in levels:
+            set format = format + "l"
+        for column in columns:
+            if latex_kind_is_number(column_kind(column)):
+                set format = format + "r"
+            else:
+                set format = format + "l"
+    var lines: List[Text] = []
+    var width = len(levels) + len(columns)
+    var heading: List[Text] = []
+    for one in columns:
+        set heading = list_push(heading, latex_text(column_name(one), o))
+    if len(o.headers) == len(columns) and len(columns) > 0:
+        set heading = []
+        for one in o.headers:
+            set heading = list_push(heading, latex_text(one, o))
+    var head_lines: List[Text] = []
+    if o.header:
+        set head_lines = list_push(head_lines, join_cells(list_concat(blanks(len(levels)), heading)))
+        if o.index and any_name(level_names):
+            var named: List[Text] = []
+            for name in level_names:
+                set named = list_push(named, latex_text(name, o))
+            set head_lines = list_push(head_lines, join_cells(list_concat(named, blanks(len(columns)))))
+    var body: List[Text] = []
+    var texts: List[List[Text]] = []
+    for column in columns:
+        set texts = list_push(texts, latex_cells(column, rows, o))
+    var row = 0
+    while row < len(rows):
+        var cells: List[Text] = []
+        var level = 0
+        while level < len(levels):
+            var label = ""
+            var starts = true
+            var up = 0
+            if row > 0:
+                var same = true
+                while up <= level:
+                    if levels[up][row] != levels[up][row - 1]:
+                        set same = false
+                    set up = up + 1
+                if same and len(levels) > 1 and o.multirow:
+                    set starts = false
+            if starts or len(levels) == 1:
+                set label = latex_text(levels[level][row], o)
+                if o.bold_rows:
+                    set label = "\\textbf{" + label + "}"
+                if len(levels) > 1 and o.multirow:
+                    var span = 1
+                    var next = row + 1
+                    while next < len(rows):
+                        var same = true
+                        var above = 0
+                        while above <= level:
+                            if levels[above][next] != levels[above][row]:
+                                set same = false
+                            set above = above + 1
+                        if not same:
+                            break
+                        set span = span + 1
+                        set next = next + 1
+                    if span > 1:
+                        set label = "\\multirow[t]{" + int_to_text(span) + "}{*}{" + label + "}"
+            set cells = list_push(cells, label)
+            set level = level + 1
+        for one in texts:
+            set cells = list_push(cells, latex_text(one[row], o))
+        set body = list_push(body, join_cells(cells))
+        if len(levels) > 1 and o.multirow:
+            # a rule under the last row of each group, from the first level that changes
+            var rules: List[Text] = []
+            var up = 0
+            while up < len(levels) - 1:
+                var changed = row == len(rows) - 1
+                var below = 0
+                while below <= up and not changed:
+                    if levels[below][row + 1] != levels[below][row]:
+                        set changed = true
+                    set below = below + 1
+                if changed:
+                    set rules = list_push(rules, "\\cline{" + int_to_text(up + 1) + "-" + int_to_text(width) + "}")
+                set up = up + 1
+            if len(rules) > 0:
+                set body = list_push(body, text_join_native(rules, " "))
+        set row = row + 1
+    var float_open = false
+    if o.caption != "" or o.label != "" or o.position != "":
+        set float_open = true
+    if o.longtable:
+        set lines = list_push(lines, "\\begin{longtable}{" + format + "}")
+        var title = ""
+        if o.caption != "":
+            if o.short_caption != "":
+                set title = "\\caption[" + o.short_caption + "]{" + o.caption + "}"
+            else:
+                set title = "\\caption{" + o.caption + "}"
+        if o.label != "":
+            if title != "":
+                set title = title + " "
+            set title = title + "\\label{" + o.label + "}"
+        if title != "":
+            set lines = list_push(lines, title + " \\\\")
+        set lines = list_push(lines, "\\toprule")
+        for one in head_lines:
+            set lines = list_push(lines, one)
+        set lines = list_push(lines, "\\midrule")
+        set lines = list_push(lines, "\\endfirsthead")
+        if o.caption != "":
+            set lines = list_push(lines, "\\caption[]{" + o.caption + "} \\\\")
+        set lines = list_push(lines, "\\toprule")
+        for one in head_lines:
+            set lines = list_push(lines, one)
+        set lines = list_push(lines, "\\midrule")
+        set lines = list_push(lines, "\\endhead")
+        set lines = list_push(lines, "\\midrule")
+        set lines = list_push(lines, "\\multicolumn{" + int_to_text(width) + "}{r}{Continued on next page} \\\\")
+        set lines = list_push(lines, "\\midrule")
+        set lines = list_push(lines, "\\endfoot")
+        set lines = list_push(lines, "\\bottomrule")
+        set lines = list_push(lines, "\\endlastfoot")
+        for one in body:
+            set lines = list_push(lines, one)
+        set lines = list_push(lines, "\\end{longtable}")
+        return text_join_native(lines, "\n") + "\n"
+    if float_open:
+        var begin = "\\begin{table}"
+        if o.position != "":
+            set begin = begin + "[" + o.position + "]"
+        set lines = list_push(lines, begin)
+        if o.caption != "":
+            if o.short_caption != "":
+                set lines = list_push(lines, "\\caption[" + o.short_caption + "]{" + o.caption + "}")
+            else:
+                set lines = list_push(lines, "\\caption{" + o.caption + "}")
+        if o.label != "":
+            set lines = list_push(lines, "\\label{" + o.label + "}")
+    set lines = list_push(lines, "\\begin{tabular}{" + format + "}")
+    set lines = list_push(lines, "\\toprule")
+    for one in head_lines:
+        set lines = list_push(lines, one)
+    set lines = list_push(lines, "\\midrule")
+    for one in body:
+        set lines = list_push(lines, one)
+    set lines = list_push(lines, "\\bottomrule")
+    set lines = list_push(lines, "\\end{tabular}")
+    if float_open:
+        set lines = list_push(lines, "\\end{table}")
+    return text_join_native(lines, "\n") + "\n"
+
+# ---- Markdown --------------------------------------------------------------------------------------------------------
+
+fn spaces_of(count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + " "
+        set at = at + 1
+    return out
+
+fn dashes(count: Int, mark: Text) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + mark
+        set at = at + 1
+    return out
+
+fn point_at(text: Text) -> Int:
+    var at = 0
+    for ch in text_chars(text):
+        if ch == ".":
+            return at
+        set at = at + 1
+    return -1
+
+fn markdown_cells(column: Column) -> List[Text]:
+    let kind = column_kind(column)
+    var out: List[Text] = []
+    var row = 0
+    if kind == "timestamp":
+        for one in column_timestamp_display(column, " "):
+            if one == "NA":
+                set out = list_push(out, "NaT")
+            else:
+                set out = list_push(out, one)
+        return out
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, "nan")
+        else if kind == "f64":
+            if cell.float != cell.float:
+                set out = list_push(out, "nan")
+            else:
+                set out = list_push(out, general_text(cell.float, 6))
+        else if kind == "i64":
+            set out = list_push(out, int_to_text(cell.int))
+        else if kind == "bool":
+            if cell.flag:
+                set out = list_push(out, "True")
+            else:
+                set out = list_push(out, "False")
+        else:
+            set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn padded(text: Text, width: Int, align: Text) -> Text:
+    let gap = width - display_width(text)
+    if gap <= 0:
+        return text
+    if align == "left":
+        return text + spaces_of(gap)
+    return spaces_of(gap) + text
+
+# A column of cells aligned as tabulate does: whole numbers to the right, other numbers on their point, text to the left.
+fn aligned(cells: List[Text], align: Text, minimum: Int) -> List[Text]:
+    var width = minimum
+    if align == "decimal":
+        var whole = 0
+        var fraction = 0
+        for one in cells:
+            let at = point_at(one)
+            var left = len(one)
+            var right = 0
+            if at >= 0:
+                set left = at
+                set right = len(one) - at
+            if left > whole:
+                set whole = left
+            if right > fraction:
+                set fraction = right
+        var out: List[Text] = []
+        for one in cells:
+            let at = point_at(one)
+            var left = one
+            var right = ""
+            if at >= 0:
+                set left = text_slice(one, 0, at)
+                set right = text_slice(one, at, len(one))
+            set out = list_push(out, padded(left, whole, "right") + padded(right, fraction, "left"))
+        set width = whole + fraction
+        var done: List[Text] = []
+        for one in out:
+            set done = list_push(done, padded(one, minimum, "right"))
+        return done
+    var out: List[Text] = []
+    for one in cells:
+        set out = list_push(out, padded(one, width, align))
+    return out
+
+# `frame` as a Markdown (or plain text) table, as `DataFrame.to_markdown` writes it through tabulate: `format` is
+# `pipe`, `github`, `grid` or `simple`. The index is the first column. Another format is `E_FRAME_ARGUMENT`.
+pub fn frame_to_markdown(frame: Frame, format: Text) -> Result[Text, StdError]:
+    if format != "pipe" and format != "github" and format != "grid" and format != "simple":
+        return Err(frame_error("E_FRAME_ARGUMENT", "unknown Markdown table format `" + format + "`; use pipe, github, grid or simple"))
+    let columns = frame_value_columns(frame)
+    let levels = index_display_levels(frame)
+    var heads: List[Text] = [""]
+    var cols: List[List[Text]] = []
+    var aligns: List[Text] = []
+    if len(levels) == 1:
+        set cols = [levels[0]]
+    else:
+        var tuples: List[Text] = []
+        var row = 0
+        while row < frame_rows(frame):
+            var parts: List[Text] = []
+            for level in levels:
+                set parts = list_push(parts, "'" + level[row] + "'")
+            set tuples = list_push(tuples, "(" + text_join_native(parts, ", ") + ")")
+            set row = row + 1
+        set cols = [tuples]
+    set aligns = ["right"]
+    if len(frame_index_columns(frame)) > 0 and column_kind(frame_index_columns(frame)[0]) != "i64":
+        set aligns = ["left"]
+    for column in columns:
+        set heads = list_push(heads, column_name(column))
+        set cols = list_push(cols, markdown_cells(column))
+        let kind = column_kind(column)
+        if kind == "i64":
+            set aligns = list_push(aligns, "right")
+        else if kind == "f64":
+            set aligns = list_push(aligns, "decimal")
+        else:
+            set aligns = list_push(aligns, "left")
+    var shown: List[List[Text]] = []
+    var widths: List[Int] = []
+    var at = 0
+    for cells in cols:
+        var width = display_width(heads[at]) + 2
+        let made = aligned(cells, aligns[at], 0)
+        for one in made:
+            if display_width(one) > width:
+                set width = display_width(one)
+        var headed = heads[at]
+        if aligns[at] == "decimal":
+            set headed = padded(headed, width, "right")
+        let again = aligned(cells, aligns[at], width)
+        set shown = list_push(shown, list_concat([padded(headed, width, if_left(aligns[at]))], again_aligned(again, width, aligns[at])))
+        set widths = list_push(widths, width)
+        set at = at + 1
+    return Ok(markdown_table(shown, widths, aligns, format, frame_rows(frame)))
+
+fn if_left(align: Text) -> Text:
+    if align == "left":
+        return "left"
+    return "right"
+
+fn again_aligned(cells: List[Text], width: Int, align: Text) -> List[Text]:
+    var out: List[Text] = []
+    for one in cells:
+        if align == "left":
+            set out = list_push(out, padded(one, width, "left"))
+        else:
+            set out = list_push(out, padded(one, width, "right"))
+    return out
+
+fn markdown_table(columns: List[List[Text]], widths: List[Int], aligns: List[Text], format: Text, rows: Int) -> Text:
+    var lines: List[Text] = []
+    var rule: List[Text] = []
+    var at = 0
+    while at < len(widths):
+        if format == "pipe":
+            if aligns[at] == "left":
+                set rule = list_push(rule, ":" + dashes(widths[at] + 1, "-"))
+            else:
+                set rule = list_push(rule, dashes(widths[at] + 1, "-") + ":")
+        else if format == "simple":
+            set rule = list_push(rule, dashes(widths[at], "-"))
+        else:
+            set rule = list_push(rule, dashes(widths[at] + 2, "-"))
+        set at = at + 1
+    var line = 0
+    while line <= rows:
+        var parts: List[Text] = []
+        for column in columns:
+            set parts = list_push(parts, column[line])
+        if format == "simple":
+            set lines = list_push(lines, trimmed_end(text_join_native(parts, "  ")))
+            if line == 0:
+                set lines = list_push(lines, text_join_native(rule, "  "))
+        else if format == "grid":
+            if line == 0:
+                set lines = list_push(lines, grid_rule(widths, "-"))
+            set lines = list_push(lines, "| " + text_join_native(parts, " | ") + " |")
+            if line == 0:
+                set lines = list_push(lines, grid_rule(widths, "="))
+            else:
+                set lines = list_push(lines, grid_rule(widths, "-"))
+        else:
+            set lines = list_push(lines, "| " + text_join_native(parts, " | ") + " |")
+            if line == 0:
+                set lines = list_push(lines, "|" + text_join_native(rule, "|") + "|")
+        set line = line + 1
+    if rows == 0 and format == "grid":
+        set lines = list_push(lines, grid_rule(widths, "-"))
+    return text_join_native(lines, "\n")
+
+fn trimmed_end(text: Text) -> Text:
+    var end = len(text)
+    while end > 0 and text_slice(text, end - 1, end) == " ":
+        set end = end - 1
+    return text_slice(text, 0, end)
+
+fn grid_rule(widths: List[Int], mark: Text) -> Text:
+    var parts: List[Text] = []
+    for width in widths:
+        set parts = list_push(parts, dashes(width + 2, mark))
+    return "+" + text_join_native(parts, "+") + "+"

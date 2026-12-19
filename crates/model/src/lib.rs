@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 18);
+        assert_eq!(seen, 20);
     }
 
     #[test]
@@ -7062,12 +7062,22 @@ pub enum FramesFunction {
     /// instant written by a `strftime` format of the directives that need no zone; `None` when the
     /// format uses another directive or an instant lies outside the years 0 to 9999.
     FormatInstants,
+    /// `(data: Bytes, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`
+    /// (format 115): a JSON array of objects, or JSON lines (`lines` `true`), as columns; a column
+    /// of nested or mixed values is kind `json`, with the JSON text of each value in its dictionary.
+    JsonReadColumns,
+    /// `(ints: List[Array[i64]], floats: List[Array[f64]], flags: List[Array[bool]], entries:
+    /// List[List[Text]], texts: List[Text])` -> `Text` (format 115): rows of cells written as
+    /// text, for `to_json` and `to_csv`. `ints[0]` is a control array.
+    RenderRows,
 }
 
 impl FramesFunction {
     pub const FIRST_FORMAT: u32 = 113;
     /// The first format of the text and `strftime` functions.
     pub const TEXT_FIRST_FORMAT: u32 = 114;
+    /// The first format of the JSON reader and the row writer.
+    pub const JSON_FIRST_FORMAT: u32 = 115;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7077,11 +7087,12 @@ impl FramesFunction {
             | FramesFunction::TextEntryMask
             | FramesFunction::TextDictionary
             | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
+            FramesFunction::JsonReadColumns | FramesFunction::RenderRows => Self::JSON_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 18] = [
+    const ALL: [FramesFunction; 20] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7100,6 +7111,8 @@ impl FramesFunction {
         FramesFunction::TextEntryMask,
         FramesFunction::TextDictionary,
         FramesFunction::FormatInstants,
+        FramesFunction::JsonReadColumns,
+        FramesFunction::RenderRows,
     ];
 
     pub fn code(self) -> u8 {
@@ -7133,6 +7146,8 @@ impl FramesFunction {
             FramesFunction::TextEntryMask => "TextEntryMask",
             FramesFunction::TextDictionary => "TextDictionary",
             FramesFunction::FormatInstants => "FormatInstants",
+            FramesFunction::JsonReadColumns => "JsonReadColumns",
+            FramesFunction::RenderRows => "RenderRows",
         }
     }
 
@@ -7160,6 +7175,8 @@ impl FramesFunction {
                 | FramesFunction::TextEntryMask
                 | FramesFunction::TextDictionary
                 | FramesFunction::FormatInstants
+                | FramesFunction::JsonReadColumns
+                | FramesFunction::RenderRows
         )
     }
 
@@ -7196,7 +7213,19 @@ impl FramesFunction {
             FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
                 vec![Type::Text, options]
             }
-            FramesFunction::CsvReadColumnsBytes => vec![Type::Bytes, options],
+            FramesFunction::CsvReadColumnsBytes | FramesFunction::JsonReadColumns => {
+                vec![Type::Bytes, options]
+            }
+            FramesFunction::RenderRows => {
+                let list = |inner: Type| Type::List(Box::new(inner));
+                vec![
+                    list(Type::Array(ElementType::I64)),
+                    list(Type::Array(ElementType::F64)),
+                    list(Type::Array(ElementType::Bool)),
+                    list(list(Type::Text)),
+                    list(Type::Text),
+                ]
+            }
             FramesFunction::CsvNextColumns => vec![reader, Type::Int],
             FramesFunction::ParquetRowGroups => vec![Type::Text, keys],
             FramesFunction::ParquetReadColumnsGroups => vec![
@@ -7247,9 +7276,10 @@ impl FramesFunction {
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
-            FramesFunction::CsvReadColumnsWith | FramesFunction::CsvReadColumnsBytes => {
-                file(columns())
-            }
+            FramesFunction::CsvReadColumnsWith
+            | FramesFunction::CsvReadColumnsBytes
+            | FramesFunction::JsonReadColumns => file(columns()),
+            FramesFunction::RenderRows => Type::Text,
             FramesFunction::CsvOpenColumns => file(Type::NativeResource("FileReader".into())),
             FramesFunction::CsvNextColumns => file(Type::Option(Box::new(columns()))),
             FramesFunction::ParquetRowGroups => {
@@ -7948,7 +7978,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 114;
+    pub const CURRENT_VERSION: u32 = 115;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8367,6 +8397,14 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::JSON_FIRST_FORMAT
+            && artifact_uses_frames_json(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's JSON reader and row writer require artifact format 115",
             ));
         }
         if self.format_version < FramesFunction::TEXT_FIRST_FORMAT
@@ -10161,7 +10199,11 @@ impl Artifact {
                                     Some(function) if function.min_format() > format_version => {
                                         return Err(ArtifactError::new(
                                             "E_ARTIFACT_VERSION",
-                                            "the frames package's text and strftime kernels require artifact format 114",
+                                            format!(
+                                                "the frames package's kernel `{}` requires artifact format {}",
+                                                function.op_name(),
+                                                function.min_format()
+                                            ),
                                         ));
                                     }
                                     Some(function) => Op::Frames(function),
@@ -11321,6 +11363,14 @@ fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
             matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::TEXT_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_json(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::JSON_FIRST_FORMAT)
         })
     })
 }

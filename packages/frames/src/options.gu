@@ -497,69 +497,74 @@ pub record ShowOptions:
     header: Bool
     line_width: Int
     max_cols: Int
+    east_asian_width: Bool
 
 pub fn show_options() -> ShowOptions:
-    return ShowOptions(60, 10, 20, 80, 50, 6, "", "truncate", "right", -1.0, true, "", true, -1, -1)
+    return ShowOptions(60, 10, 20, 80, 50, 6, "", "truncate", "right", -1.0, true, "", true, -1, -1, false)
 
 # max_rows: rows above which the middle is cut (`display.max_rows`).
 pub fn show_with_max_rows(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(value, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(value, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # min_rows: rows shown when the middle is cut (`display.min_rows`).
 pub fn show_with_min_rows(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, value, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, value, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # max_columns: columns above which the middle is cut (`display.max_columns`).
 pub fn show_with_max_columns(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, value, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, value, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # width: characters across before the columns wrap into blocks (`display.width`).
 pub fn show_with_width(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, value, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, value, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # max_colwidth: characters of a cell before `...` (`display.max_colwidth`).
 pub fn show_with_max_colwidth(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, value, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, value, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # precision: digits after the point for floats (`display.precision`).
 pub fn show_with_precision(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, value, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, value, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # float_format: a format such as `%.3f` for floats (`display.float_format`).
 pub fn show_with_float_format(options: ShowOptions, value: Text) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, value, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, value, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # show_dimensions: `truncate`, `true` or `false`: a `[rows x columns]` line (`display.show_dimensions`).
 pub fn show_with_show_dimensions(options: ShowOptions, value: Text) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, value, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, value, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # colheader_justify: `left`, `right` or `center` (`display.colheader_justify`).
 pub fn show_with_colheader_justify(options: ShowOptions, value: Text) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, value, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, value, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # chop_threshold: floats below this absolute value show as 0, -1.0 for off (`display.chop_threshold`).
 pub fn show_with_chop_threshold(options: ShowOptions, value: Float64) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, value, options.index, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, value, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # index: show the row labels (`to_string(index=)`).
 pub fn show_with_index(options: ShowOptions, value: Bool) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, value, options.na_rep, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, value, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # na_rep: the text for a missing value; empty uses pandas' own (`NaN`, `<NA>`, `NaT`) (`to_string(na_rep=)`).
 pub fn show_with_na_rep(options: ShowOptions, value: Text) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, value, options.header, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, value, options.header, options.line_width, options.max_cols, options.east_asian_width)
 
 # header: show the column names (`to_string(header=)`).
 pub fn show_with_header(options: ShowOptions, value: Bool) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, value, options.line_width, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, value, options.line_width, options.max_cols, options.east_asian_width)
 
 # line_width: wrap wide frames at this many characters, -1 for `width` (`to_string(line_width=)`).
 pub fn show_with_line_width(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, value, options.max_cols)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, value, options.max_cols, options.east_asian_width)
 
 # max_cols: columns shown before the middle is cut, -1 for `max_columns` (`to_string(max_cols=)`).
 pub fn show_with_max_cols(options: ShowOptions, value: Int) -> ShowOptions:
-    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, value)
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, value, options.east_asian_width)
+
+# east_asian_width: measure text by display width, so wide characters take two columns (`display.unicode.east_asian_width`).
+pub fn show_with_east_asian_width(options: ShowOptions, value: Bool) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, value)
 
 
 # `pd.concat`: `frame_concat_with(frames, options)`.
@@ -1037,3 +1042,175 @@ pub fn json_write_with_encoding(options: JsonWriteOptions, value: Text) -> JsonW
 # mode: `w`, or `a` to append (lines only) (`mode`).
 pub fn json_write_with_mode(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
     return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, value)
+
+# The options of `frame_to_html` (pandas `DataFrame.to_html`); `html_options()` has pandas' defaults.
+pub record HtmlOptions:
+    index: Bool
+    header: Bool
+    na_rep: Text
+    escape: Bool
+    border: Int
+    classes: List[Text]
+    justify: Text
+    max_rows: Int
+    max_cols: Int
+    show_dimensions: Text
+    table_id: Text
+    render_links: Bool
+    col_space: Int
+    bold_rows: Bool
+    float_format: Text
+    precision: Int
+    sparsify: Bool
+
+pub fn html_options() -> HtmlOptions:
+    return HtmlOptions(true, true, "NaN", true, 1, [], "right", -1, -1, "false", "", false, 0, true, "", 6, true)
+
+# index: write the row labels
+pub fn html_with_index(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(value, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# header: write the column header
+pub fn html_with_header(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, value, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# na_rep: the text of a missing float; a missing value of another kind keeps its own (`<NA>`, `NaT`)
+pub fn html_with_na_rep(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, value, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# escape: turn `&`, `<` and `>` of a cell into entities
+pub fn html_with_escape(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, value, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# border: the `border` attribute of the table (-1 leaves it out)
+pub fn html_with_border(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, value, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# classes: classes added after `dataframe`
+pub fn html_with_classes(options: HtmlOptions, value: List[Text]) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, value, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# justify: the `text-align` of the header cells (`left`, `right`, `center`, ...)
+pub fn html_with_justify(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, value, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# max_rows: rows shown before the middle is cut (-1 shows all)
+pub fn html_with_max_rows(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, value, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# max_cols: columns shown before the middle is cut (-1 shows all)
+pub fn html_with_max_cols(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, value, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# show_dimensions: `true`, `false` or `truncate`: a line with the number of rows and columns
+pub fn html_with_show_dimensions(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, value, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# table_id: the `id` attribute of the table
+pub fn html_with_table_id(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, value, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# render_links: turn a cell that is an `http://` or `https://` address into a link
+pub fn html_with_render_links(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, value, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# col_space: the `min-width` in pixels of the header cells (0 for none)
+pub fn html_with_col_space(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, value, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# bold_rows: write row labels as `<th>` (otherwise as `<td>`)
+pub fn html_with_bold_rows(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, value, options.float_format, options.precision, options.sparsify)
+
+# float_format: a format such as `%.2f` for floats
+pub fn html_with_float_format(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, value, options.precision, options.sparsify)
+
+# precision: digits after the point for floats
+pub fn html_with_precision(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, value, options.sparsify)
+
+# sparsify: write a repeated label of a multi-level index once, with a `rowspan`
+pub fn html_with_sparsify(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, value)
+
+# The options of `frame_to_latex` (pandas `DataFrame.to_latex`); `latex_options()` has pandas' defaults except that text is escaped.
+pub record LatexOptions:
+    index: Bool
+    header: Bool
+    na_rep: Text
+    escape: Bool
+    caption: Text
+    short_caption: Text
+    label: Text
+    position: Text
+    column_format: Text
+    longtable: Bool
+    float_format: Text
+    precision: Int
+    bold_rows: Bool
+    multirow: Bool
+    headers: List[Text]
+
+pub fn latex_options() -> LatexOptions:
+    return LatexOptions(true, true, "NaN", true, "", "", "", "", "", false, "", 6, false, true, [])
+
+# index: write the row labels
+pub fn latex_with_index(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(value, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# header: write the column header
+pub fn latex_with_header(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, value, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# na_rep: the text of a missing value
+pub fn latex_with_na_rep(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, value, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# escape: write `&`, `%`, `$`, `#`, `_`, `{`, `}`, `~`, `^` and `\` as LaTeX does (pandas' default is not to)
+pub fn latex_with_escape(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, value, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# caption: the caption (a `\caption` line)
+pub fn latex_with_caption(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, value, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# short_caption: the short caption for the list of tables
+pub fn latex_with_short_caption(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, value, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# label: the label (a `\label` line)
+pub fn latex_with_label(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, value, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# position: the float position, such as `h` or `htbp`
+pub fn latex_with_position(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, value, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# column_format: the column format, such as `lrr` (empty for `l` for text and `r` for numbers)
+pub fn latex_with_column_format(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, value, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# longtable: write a `longtable` that breaks across pages
+pub fn latex_with_longtable(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, value, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# float_format: a format such as `%.2f` for floats
+pub fn latex_with_float_format(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, value, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# precision: digits after the point for floats
+pub fn latex_with_precision(options: LatexOptions, value: Int) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, value, options.bold_rows, options.multirow, options.headers)
+
+# bold_rows: write row labels in `\textbf`
+pub fn latex_with_bold_rows(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, value, options.multirow, options.headers)
+
+# multirow: write a repeated label of a multi-level index once, in a `\multirow`
+pub fn latex_with_multirow(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, value, options.headers)
+
+# headers: column labels to write instead of the column names (empty to keep them)
+pub fn latex_with_headers(options: LatexOptions, value: List[Text]) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, value)

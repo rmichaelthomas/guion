@@ -1,0 +1,57 @@
+# Rows of cells written as text by the runtime: the part of `to_csv` and `to_json` that visits every cell. A writer turns
+# each column into a `RowsColumn` (how its values are written) and `rows_text` writes a run of rows in one call.
+
+import "std:csv"
+import "column.gu"
+
+# How the runtime writes one column's cells for rows `from` up to `to`:
+#   mode 0  `entries` holds the finished text of each row of the run (`entries[row - from]`), a missing value included;
+#   mode 1  a text column: `entries` holds each dictionary entry as it is written;
+#   mode 2  an integer column, written in decimal;
+#   mode 3  a float column, written as Python's `repr` (`1.0`, `1e+20`); a NaN is the missing text, an infinity `inf`;
+#   mode 4  a float column written with `precision` decimals as pandas' JSON encoder does; a NaN or an infinity is the
+#           missing text;
+#   mode 5  a bool column: `entries` is the text of false and then of true.
+# A row the column's mask marks missing is the missing text in every mode but 0. `prefix` is written before each cell
+# (a JSON key and its colon).
+pub record RowsColumn:
+    column: Column
+    mode: Int
+    entries: List[Text]
+    prefix: Text
+
+# Rows `from` up to `to` of `columns`: each row is `open`, the cells joined by `separator`, `close` and `row_end`. The
+# runtime's own writer, the same text as writing every cell in Guion; `precision` is for mode 4.
+pub fn rows_text(columns: List[RowsColumn], from: Int, to: Int, open: Text, close: Text, separator: Text, row_end: Text, missing: Text, precision: Int) -> Text:
+    var control: List[Int] = [from, to, precision, len(columns)]
+    var ints: List[Array[i64]] = [array_i64([0])]
+    var floats: List[Array[f64]] = []
+    var flags: List[Array[bool]] = []
+    var entries: List[List[Text]] = []
+    var texts: List[Text] = [open, close, separator, row_end, missing]
+    for one in columns:
+        var int_at = -1
+        var float_at = -1
+        var flag_at = -1
+        var code_at = -1
+        var valid_at = -1
+        if one.mode == 2:
+            set int_at = len(ints)
+            set ints = list_push(ints, one.column.ints)
+        else if one.mode == 3 or one.mode == 4:
+            set float_at = len(floats)
+            set floats = list_push(floats, one.column.floats)
+        else if one.mode == 5:
+            set flag_at = len(flags)
+            set flags = list_push(flags, one.column.flags)
+        else if one.mode == 1:
+            set code_at = len(ints)
+            set ints = list_push(ints, one.column.codes)
+        if one.mode != 0:
+            set valid_at = len(flags)
+            set flags = list_push(flags, one.column.valid)
+        set control = list_concat(control, [one.mode, int_at, float_at, flag_at, code_at, valid_at])
+        set entries = list_push(entries, one.entries)
+        set texts = list_push(texts, one.prefix)
+    set ints = list_set(ints, 0, array_i64(control))
+    return native_render_rows(ints, floats, flags, entries, texts)

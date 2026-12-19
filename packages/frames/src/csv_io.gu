@@ -16,6 +16,7 @@ import "column.gu"
 import "frame.gu"
 import "index.gu"
 import "options.gu"
+import "rows_text.gu"
 import "scalar.gu"
 import "source.gu"
 import "timestamp.gu"
@@ -34,7 +35,9 @@ fn read_failure(problem: FileError, path: Text) -> StdError:
         if text_slice(message, 0, 12) == "unknown kind":
             return frame_error("E_FRAME_KIND", "unknown column " + message)
         return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(file_error_line(problem)) + ", " + message)
-    if code == "R_CSV_MALFORMED" or code == "E_CSV_EMPTY":
+    if code == "E_CSV_EMPTY":
+        return frame_error("E_FRAME_PARSE", path + ": " + message)
+    if code == "R_CSV_MALFORMED":
         return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(file_error_line(problem)) + ": " + message)
     if code == "E_CSV_OPTION":
         return frame_error("E_FRAME_VALUE", "read_csv: " + message)
@@ -1010,6 +1013,18 @@ fn plan_of(column: Column, o: CsvWriteOptions, special: List[Text], single: Bool
             set stamps = list_push(stamps, written_field(one, false, o, special, single)?)
     return Ok(CsvColumnPlan(column, mode, entries, stamps))
 
+# The written timestamps of the rows, the missing ones as `na`.
+fn stamps_or(stamps: List[Text], column: Column, from: Int, na: Text) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    for one in stamps:
+        if array_get(column.valid, from + at):
+            set out = list_push(out, one)
+        else:
+            set out = list_push(out, na)
+        set at = at + 1
+    return out
+
 fn column_texts_of(column: Column) -> List[Text]:
     var out: List[Text] = []
     var row = 0
@@ -1131,6 +1146,10 @@ fn csv_pieces(frame: Frame, o: CsvWriteOptions, legacy: Bool, start: Int, stop: 
     if o.na_rep != "" or o.quoting == "all" or o.quoting == "nonnumeric" or single:
         set na_written = written_field(o.na_rep, false, o, special, single)?
     let numeric_clash = has_any(o.separator, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "-", "+", "e", "E"]) or o.decimal != "." or o.quoting == "all" or o.quoting == "nonnumeric" or has_any(o.float_format, [o.separator])
+    var native_rows = not numeric_clash and len(plans) > 0
+    for plan in plans:
+        if plan.mode == 3 and (o.float_format != "" or o.decimal != "."):
+            set native_rows = false
     var pieces: List[Text] = []
     if with_header and o.header:
         set pieces = list_push(pieces, header_line(frame, index_columns, data, o, special, single)? + o.lineterminator)
@@ -1139,6 +1158,24 @@ fn csv_pieces(frame: Frame, o: CsvWriteOptions, legacy: Bool, start: Int, stop: 
         var to = row + write_chunk_rows()
         if to > stop:
             set to = stop
+        if native_rows:
+            var columns: List[RowsColumn] = []
+            for plan in plans:
+                if plan.mode == 1:
+                    set columns = list_push(columns, RowsColumn(plan.column, 1, plan.entries, ""))
+                else if plan.mode == 2:
+                    set columns = list_push(columns, RowsColumn(plan.column, 2, [], ""))
+                else if plan.mode == 3:
+                    set columns = list_push(columns, RowsColumn(plan.column, 3, [], ""))
+                else if plan.mode == 4:
+                    set columns = list_push(columns, RowsColumn(plan.column, 5, ["False", "True"], ""))
+                else if plan.mode == 5:
+                    set columns = list_push(columns, RowsColumn(plan.column, 0, stamps_or(list_slice(plan.stamps, row, to), plan.column, row, na_written), ""))
+                else:
+                    set columns = list_push(columns, RowsColumn(plan.column, 0, plan_cells(plan, row, to, o, special, single, numeric_clash, na_written)?, ""))
+            set pieces = list_push(pieces, rows_text(columns, row, to, "", "", o.separator, o.lineterminator, na_written, 0))
+            set row = to
+            continue
         var cells: List[List[Text]] = []
         for plan in plans:
             set cells = list_push(cells, plan_cells(plan, row, to, o, special, single, numeric_clash, na_written)?)

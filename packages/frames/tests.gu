@@ -974,7 +974,7 @@ fn test_timestamp_keys_group_and_join() -> Unit:
 fn test_timestamp_show_csv_and_jsonl() -> Unit:
     let frame = moment_frame()
     let shown = frame_show(frame, 10)
-    assert(shown == "                  t  n\n2024-03-01 10:20:30  0\n1969-07-20 20:17:40  1\n                 NA  2\n2000-02-29 00:00:00  3\n2024-12-31 23:59:59  4\n1900-01-01 00:00:01  5\n2024-03-01 10:20:30  6\n[7 rows x 2 columns]")
+    assert(shown == "                    t  n\n0 2024-03-01 10:20:30  0\n1 1969-07-20 20:17:40  1\n2                 NaT  2\n3 2000-02-29 00:00:00  3\n4 2024-12-31 23:59:59  4\n5 1900-01-01 00:00:01  5\n6 2024-03-01 10:20:30  6")
     assert(unwrap(frame_write_csv(frame, "temp:out.csv")) == 7)
     assert(unwrap(read_text("temp:out.csv")) == "t,n\n2024-03-01 10:20:30,0\n1969-07-20 20:17:40,1\n,2\n2000-02-29 00:00:00,3\n2024-12-31 23:59:59,4\n1900-01-01 00:00:01,5\n2024-03-01 10:20:30,6\n")
     assert(unwrap(frame_write_jsonl(frame, "temp:out.jsonl")) == 7)
@@ -987,7 +987,7 @@ fn test_timestamp_show_csv_and_jsonl() -> Unit:
     assert(cells(gcol(back, "t")) == ["2024-03-01T10:20:30.123456", "2024-03-01T00:00:00.000000", "NA"])
     # pandas shows a column in one style, chosen from the rows shown.
     let long = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 1709288430500000, 1709288431000000, 1709288431123000]), array_bool_zeros([0]))]))
-    assert(frame_show(long, 2) == "                      t\n2024-03-01 10:20:30.000\n                      …\n2024-03-01 10:20:31.123\n[4 rows x 1 columns]")
+    assert(frame_show(long, 2) == "                         t\n0  2024-03-01 10:20:30.000\n..                     ...\n3  2024-03-01 10:20:31.123\n\n[4 rows x 1 columns]")
 
 fn test_timestamp_in_melt_pivot_and_counts() -> Unit:
     let a = column_from_timestamp("a", array_i64([1709288430000000, 0]), array_bool([true, false]))

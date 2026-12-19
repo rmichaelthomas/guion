@@ -5,6 +5,7 @@
 # rounding, `/` written as `\/`, non-ASCII as `\uXXXX` when `force_ascii` is true, no spaces. The readers take any
 # orient pandas writes and turn nested values into `list` and `struct` columns on request.
 
+import "std:csv"
 import "std:fs"
 import "std:json"
 import "std:jsonl"
@@ -18,6 +19,7 @@ import "group.gu"
 import "index.gu"
 import "numfmt.gu"
 import "options.gu"
+import "rows_text.gu"
 import "scalar.gu"
 import "source.gu"
 import "timestamp.gu"
@@ -377,6 +379,48 @@ fn array_texts(plans: List[JsonPlan], from: Int, to: Int, o: JsonWriteOptions) -
         set at = at + 1
     return rows
 
+
+# One column as the runtime writes it for rows `from` up to `to` (see `RowsColumn`).
+fn rows_column(plan: JsonPlan, prefix: Text, from: Int, to: Int, o: JsonWriteOptions) -> RowsColumn:
+    if plan.mode == 0:
+        return RowsColumn(plan.column, 1, plan.entries, prefix)
+    if plan.mode == 1:
+        return RowsColumn(plan.column, 2, [], prefix)
+    if plan.mode == 2:
+        if o.double_precision < 0:
+            return RowsColumn(plan.column, 3, [], prefix)
+        return RowsColumn(plan.column, 4, [], prefix)
+    if plan.mode == 3:
+        return RowsColumn(plan.column, 5, ["false", "true"], prefix)
+    if plan.mode == 4:
+        return RowsColumn(plan.column, 0, list_slice(plan.stamps, from, to), prefix)
+    return RowsColumn(plan.column, 0, plan_cells(plan, from, to, o), prefix)
+
+# Rows `from` up to `to` as objects (`keys` are the `"name":` prefixes) or, with no keys, as arrays; each row ends with
+# `row_end`.
+fn rows_run(plans: List[JsonPlan], keys: List[Text], from: Int, to: Int, o: JsonWriteOptions, row_end: Text) -> Text:
+    var columns: List[RowsColumn] = []
+    var at = 0
+    for plan in plans:
+        var prefix = ""
+        if len(keys) > 0:
+            set prefix = keys[at]
+        set columns = list_push(columns, rows_column(plan, prefix, from, to, o))
+        set at = at + 1
+    var open = "["
+    var close = "]"
+    if len(keys) > 0:
+        set open = "{"
+        set close = "}"
+    return rows_text(columns, from, to, open, close, ",", row_end, "null", o.double_precision)
+
+# The same rows joined by commas.
+fn rows_joined(plans: List[JsonPlan], keys: List[Text], from: Int, to: Int, o: JsonWriteOptions) -> Text:
+    let text = rows_run(plans, keys, from, to, o, ",")
+    if len(text) == 0:
+        return ""
+    return text_slice(text, 0, len(text) - 1)
+
 fn plans_of(columns: List[Column], o: JsonWriteOptions) -> Result[List[JsonPlan], StdError]:
     var plans: List[JsonPlan] = []
     for column in columns:
@@ -470,9 +514,9 @@ fn json_document(frame: Frame, o: JsonWriteOptions) -> Result[Text, StdError]:
     let plans = plans_of(columns, o)?
     let keys = key_prefixes(columns, o)
     if o.orient == "records":
-        return Ok(indented("[" + text_join_native(record_texts(plans, keys, 0, rows, o), ",") + "]", o.indent))
+        return Ok(indented("[" + rows_joined(plans, keys, 0, rows, o) + "]", o.indent))
     if o.orient == "values":
-        return Ok(indented("[" + text_join_native(array_texts(plans, 0, rows, o), ",") + "]", o.indent))
+        return Ok(indented("[" + rows_joined(plans, [], 0, rows, o) + "]", o.indent))
     let labels = index_label_cells(frame, o)?
     if o.orient == "split":
         var names: List[Text] = []
@@ -481,7 +525,7 @@ fn json_document(frame: Frame, o: JsonWriteOptions) -> Result[Text, StdError]:
         var body = "{\"columns\":[" + text_join_native(names, ",") + "]"
         if o.index:
             set body = body + ",\"index\":[" + text_join_native(labels, ",") + "]"
-        set body = body + ",\"data\":[" + text_join_native(array_texts(plans, 0, rows, o), ",") + "]}"
+        set body = body + ",\"data\":[" + rows_joined(plans, [], 0, rows, o) + "]}"
         return Ok(indented(body, o.indent))
     if o.orient == "table":
         var fields: List[Text] = []
@@ -528,7 +572,7 @@ fn json_document(frame: Frame, o: JsonWriteOptions) -> Result[Text, StdError]:
                     set index_keys = list_push(index_keys, json_string_text(column_name(column), o.force_ascii) + ":")
         let all_plans = list_concat(index_plans, table_plans)
         let all_keys = list_concat(index_keys, keys)
-        return Ok(indented("{\"schema\":" + schema + ",\"data\":[" + text_join_native(record_texts(all_plans, all_keys, 0, rows, iso), ",") + "]}", o.indent))
+        return Ok(indented("{\"schema\":" + schema + ",\"data\":[" + rows_joined(all_plans, all_keys, 0, rows, iso) + "]}", o.indent))
     if not unique_labels(labels):
         return Err(frame_error("E_FRAME_VALUE", "to_json: the index must be unique for orient `" + o.orient + "`"))
     if o.orient == "index":
@@ -561,10 +605,7 @@ pub fn frame_to_json_text(frame: Frame, o: JsonWriteOptions) -> Result[Text, Std
         let columns = data_columns(frame, o)
         let plans = plans_of(columns, o)?
         let keys = key_prefixes(columns, o)
-        let lines = record_texts(plans, keys, 0, frame_rows(frame), o)
-        if len(lines) == 0:
-            return Ok("")
-        return Ok(text_join_native(lines, "\n") + "\n")
+        return Ok(rows_run(plans, keys, 0, frame_rows(frame), o, "\n"))
     return json_document(frame, o)
 
 fn lines_chunk_rows() -> Int:
@@ -589,8 +630,7 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
             var stop = row + lines_chunk_rows()
             if stop > rows:
                 set stop = rows
-            let lines = record_texts(plans, keys, row, stop, o)
-            let written = fs_write(writer, text_join_native(lines, "\n") + "\n")
+            let written = fs_write(writer, rows_run(plans, keys, row, stop, o, "\n"))
             set row = stop
             if not is_ok(written):
                 let _closed = fs_close_writer(writer)
@@ -622,7 +662,7 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
             var stop = row + lines_chunk_rows()
             if stop > rows:
                 set stop = rows
-            var body = text_join_native(record_texts(plans, keys, row, stop, o), ",")
+            var body = rows_joined(plans, keys, row, stop, o)
             if not first:
                 set body = "," + body
             set first = false
@@ -911,55 +951,52 @@ fn to_date_column(column: Column, o: JsonReadOptions) -> Column:
 fn numeric_text_column(column: Column) -> Column:
     if column_kind(column) != "text":
         return column
-    var rules = cell_rules()
-    set rules = cell_rules_with_na_values(rules, [])
-    set rules = cell_rules_with_keep_default_na(rules, false)
-    var cells: List[Text] = []
-    var any = false
-    var row = 0
-    var present: List[Bool] = []
-    while row < column_len(column):
-        if column_get(column, row).missing:
-            set cells = list_push(cells, "")
-            set present = list_push(present, false)
-        else:
-            set cells = list_push(cells, column_cell_text(column, row))
-            set present = list_push(present, true)
-            set any = true
-        set row = row + 1
-    if not any:
+    let entries = column_dictionary(column)
+    if len(entries) == 0 or contains_text(entries, ""):
         return column
-    for cell in cells:
-        if cell == "":
-            return column
-    var rules_na = cell_rules_with_na_values(rules, [""])
-    let read = cells_column(column_name(column), cells, rules_na)
+    if column_missing(column) == column_len(column):
+        return column
+    var rules = cell_rules()
+    set rules = cell_rules_with_na_values(rules, [""])
+    set rules = cell_rules_with_keep_default_na(rules, false)
+    let read = cells_column(column_name(column), entries, rules)
     if not is_ok(read):
         return column
     let numeric = unwrap(read)
-    if column_kind(numeric) != "i64" and column_kind(numeric) != "f64":
+    if column_missing(numeric) > 0:
         return column
-    return numeric
+    let codes = column_codes(column)
+    if column_kind(numeric) == "i64":
+        return column_from_i64(column_name(column), array_take(numeric.ints, codes), column.valid)
+    if column_kind(numeric) == "f64":
+        return column_from_f64(column_name(column), array_take(numeric.floats, codes), column.valid)
+    return column
 
 # pandas turns a float column whose values are all whole numbers (and none missing) into integers.
 fn whole_floats_to_ints(column: Column) -> Column:
     if column_kind(column) != "f64" or column_missing(column) > 0:
         return column
-    var ints: List[Int] = []
-    var row = 0
-    while row < column_len(column):
-        let value = array_get(column.floats, row)
-        if value != int_to_float(float_to_int(value)) or value >= 9007199254740992.0 or value <= -9007199254740992.0:
-            return column
-        set ints = list_push(ints, float_to_int(value))
-        set row = row + 1
-    return column_i64(column_name(column), ints)
+    let floats = column.floats
+    if not array_all(array_eq(array_floor(floats), floats)):
+        return column
+    if not array_all(array_lt_scalar(array_abs(floats), 9007199254740992.0)):
+        return column
+    return column_from_i64(column_name(column), array_to_i64(floats), column.valid)
 
 fn finish_json_frame(names: List[Text], values: List[List[Json]], o: JsonReadOptions, path: Text) -> Result[Frame, StdError]:
     var columns: List[Column] = []
     var at = 0
     for name in names:
-        var made = json_values_column(name, values[at], o.nested)?
+        set columns = list_push(columns, json_values_column(name, values[at], o.nested)?)
+        set at = at + 1
+    return finish_columns(columns, o)
+
+# pandas' reading rules applied to read columns: `dtype`, dates, numbers in text.
+fn finish_columns(read: List[Column], o: JsonReadOptions) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for column in read:
+        let name = column_name(column)
+        var made = column
         var wanted = ""
         match map_get(o.kinds, name):
             Some(kind):
@@ -973,8 +1010,59 @@ fn finish_json_frame(names: List[Text], values: List[List[Json]], o: JsonReadOpt
         else if o.numeric_text:
             set made = whole_floats_to_ints(numeric_text_column(made))
         set columns = list_push(columns, made)
-        set at = at + 1
     return frame_new(columns)
+
+# A column the runtime left as the JSON text of each value (`json` kind): nested values or several types.
+fn raw_column(part: CsvColumn, nested: Bool) -> Result[Column, StdError]:
+    var parsed: List[Json] = []
+    for entry in part.dictionary:
+        match json_parse(entry):
+            Ok(value):
+                set parsed = list_push(parsed, value)
+            Err(problem):
+                return Err(frame_error("E_FRAME_PARSE", "a value of column `" + part.name + "`: " + json_error_message(problem)))
+    var values: List[Json] = []
+    var row = 0
+    while row < array_size(part.codes):
+        if array_get(part.valid, row):
+            set values = list_push(values, parsed[array_get(part.codes, row)])
+        else:
+            set values = list_push(values, json_null())
+        set row = row + 1
+    return json_values_column(part.name, values, nested)
+
+fn native_column(part: CsvColumn, nested: Bool) -> Result[Column, StdError]:
+    if part.kind == "json":
+        return raw_column(part, nested)
+    if part.kind == "i64":
+        return Ok(column_from_i64(part.name, part.ints, part.valid))
+    if part.kind == "f64":
+        return Ok(column_from_f64(part.name, part.floats, part.valid))
+    if part.kind == "bool":
+        return Ok(column_from_bool(part.name, part.flags, part.valid))
+    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+
+# `records` and JSON lines read by the runtime in one pass over the bytes.
+fn native_frame(data: Bytes, o: JsonReadOptions, lines: Bool, path: Text) -> Result[Frame, StdError]:
+    var options: Map[Text, Text] = {}
+    if lines:
+        set options = map_set(options, "lines", "true")
+    if o.nrows >= 0:
+        set options = map_set(options, "nrows", int_to_text(o.nrows))
+    let read = native_json_read_columns(data, options)
+    if not is_ok(read):
+        let problem = error(read)
+        if lines:
+            return Err(frame_error("E_FRAME_PARSE", path + " line " + int_to_text(file_error_line(problem)) + ": " + file_error_message(problem)))
+        return Err(frame_error("E_FRAME_PARSE", path + ": " + file_error_message(problem) + " (line " + int_to_text(file_error_line(problem)) + ", column " + int_to_text(file_error_column(problem)) + ")"))
+    var columns: List[Column] = []
+    var seen: Map[Text, Int] = {}
+    for part in unwrap(read):
+        set seen = map_set(seen, part.name, 1)
+        set columns = list_push(columns, native_column(part, o.nested)?)
+    if len(columns) == 0:
+        return Ok(frame_empty())
+    return finish_columns(columns, o)
 
 fn text_from_source(path: Text, o: JsonReadOptions) -> Result[Text, StdError]:
     return source_read_text(path, o.compression, o.encoding, o.encoding_errors)
@@ -1221,6 +1309,9 @@ pub fn frame_read_json(path: Text, orient: Text) -> Result[Frame, StdError]:
 pub fn frame_read_json_with(path: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
     if o.lines:
         return frame_read_jsonl_with(path, o)
+    if is_utf8_name(o.encoding) and (o.orient == "records"):
+        let data = source_read_bytes(path, o.compression)?
+        return native_frame(data, o, false, path)
     let text = text_from_source(path, o)?
     return frame_read_json_text_with(text, o)
 
@@ -1230,7 +1321,9 @@ pub fn frame_read_json_text(text: Text, orient: Text) -> Result[Frame, StdError]
 
 pub fn frame_read_json_text_with(text: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
     if o.lines:
-        return lines_frame_from_text(text, o, "<text>")
+        return native_frame(bytes_from_text(text), o, true, "<text>")
+    if o.orient == "records":
+        return native_frame(bytes_from_text(text), o, false, "<text>")
     let document = parse_document(text, "<text>")?
     return frame_from_document(document, o, "<text>")
 
@@ -1250,10 +1343,21 @@ pub fn frame_read_jsonl_nested(path: Text) -> Result[Frame, StdError]:
     return frame_read_jsonl_with(path, json_read_with_nested(json_read_with_lines(json_read_options_lines(), true), true))
 
 pub fn frame_read_jsonl_with(path: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
+    if is_utf8_name(o.encoding):
+        match source_read_bytes(path, o.compression):
+            Ok(data):
+                return native_frame(data, o, true, path)
+            Err(problem):
+                if problem.code != "R_FILE_LIMIT" and problem.code != "R_TEXT_LIMIT":
+                    return Err(problem)
     if source_is_url(path) or text_lower(o.compression) != "infer" or (text_lower(o.encoding) != "utf-8" and text_lower(o.encoding) != "utf8") or not path_is_plain(path):
         let text = text_from_source(path, o)?
         return lines_frame_from_text(text, o, path)
     return jsonl_file_frame(path, o)
+
+fn is_utf8_name(encoding: Text) -> Bool:
+    let name = text_lower(encoding)
+    return name == "utf-8" or name == "utf8" or name == "utf_8"
 
 fn path_is_plain(path: Text) -> Bool:
     match source_compression(path, "infer"):
