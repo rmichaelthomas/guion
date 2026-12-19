@@ -400,6 +400,32 @@ fn main() -> Unit:
 
 #[cfg(feature = "jit")]
 #[test]
+fn column_readers_of_frames_in_a_callee_loop_match() {
+    let source = r#"import "std:csv"
+
+fn kernels(json: Bytes, csv: Bytes, options: Map[Text, Text], n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        if is_ok(native_json_read_columns(json, options)):
+            set total = total + 1
+        if is_ok(csv_read_columns_bytes(csv, options)):
+            set total = total + 10
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    let options: Map[Text, Text] = {}
+    let json = bytes_from_text("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]")
+    let csv = bytes_from_text("a,b\n1,x\n2,y\n")
+    print(kernels(json, csv, options, 300))
+    print(kernels(json, csv, options, 3))
+"#;
+    check("column-readers", source, "kernels", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn text_kernels_of_frames_in_a_callee_loop_match() {
     let source = r#"record TextMapping:
     codes: Array[i64]

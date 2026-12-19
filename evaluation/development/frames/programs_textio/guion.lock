@@ -63,7 +63,7 @@ exports = [
     "src/style.gu",
     "src/colormaps.gu",
 ]
-sha256 = "b09b17555a12e8477ad22a293b034b8d5f6d06edf99758c9756dedf711ccfd30"
+sha256 = "e6fc75a4b22b6fb09bc2040d80d5da92bd261348f15eed9b2c72c6795b0be6a3"
 source = "../../../../packages/frames"
 source_kind = "path"
 version = "0.4.0"

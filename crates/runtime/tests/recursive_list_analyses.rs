@@ -8,7 +8,7 @@
 
 mod sort_support;
 
-use sort_support::{build_artifact, policy, same_tiers};
+use sort_support::same_tiers;
 
 fn agree(label: &str, source: &str, expected: &str) {
     agree_with(label, source, expected, true);

@@ -16,7 +16,10 @@ fn read_opts() -> CsvReadOptions:
     return o
 
 fn chunked() -> Float64:
-    let opened = unwrap(frame_csv_reader("data/rows.csv", csv_read_options(), 100000))
+    return chunked_file("data/rows.csv")
+
+fn chunked_file(path: Text) -> Float64:
+    let opened = unwrap(frame_csv_reader(path, csv_read_options(), 100000))
     var rows = 0
     var sum = 0.0
     var more = true
@@ -51,6 +54,11 @@ fn lane(index: Int, rows: Frame, lookup: Frame) -> Float64:
         return int_to_float(unwrap(frame_write_json(rows, "out_guion.json", "records")))
     else if index == 7:
         return int_to_float(unwrap(frame_write_jsonl(rows, "out_guion.jsonl")))
+    else if index == 9:
+        let frame = unwrap(frame_read_csv("data/rows_quoted.csv"))
+        return int_to_float(frame_rows(frame)) + total(frame, "x")
+    else if index == 10:
+        return chunked_file("data/rows_quoted.csv")
     else:
         let joined = unwrap(frame_join(rows, lookup, ["group"], "outer"))
         return int_to_float(frame_rows(joined)) + total(joined, "weight")
@@ -71,7 +79,7 @@ fn timed(label: Text, index: Int, rows: Frame, lookup: Frame) -> Unit:
 fn main() -> Unit:
     let rows = unwrap(frame_read_csv("data/rows.csv"))
     let lookup = unwrap(frame_read_csv("data/lookup.csv"))
-    let names = ["read_csv_opts", "read_csv", "read_csv_chunked", "to_csv", "read_json_records", "read_json_lines", "to_json_records", "to_json_lines", "join_outer"]
+    let names = ["read_csv_opts", "read_csv", "read_csv_chunked", "to_csv", "read_json_records", "read_json_lines", "to_json_records", "to_json_lines", "join_outer", "read_csv_quoted", "read_csv_quoted_chunked"]
     var only = ""
     match env("LANE"):
         Some(name):
@@ -79,7 +87,7 @@ fn main() -> Unit:
         None:
             set only = ""
     var index = 0
-    while index < 9:
+    while index < 11:
         if only == "" or only == names[index]:
             timed(names[index], index, rows, lookup)
         set index = index + 1

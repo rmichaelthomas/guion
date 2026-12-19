@@ -6209,6 +6209,19 @@ impl NativeListArena {
                                 _ => return None,
                             }
                         }
+                        // Bytes and maps are held as arena handles, as text is.
+                        guion_model::Type::Bytes | guion_model::Type::Map(_) => {
+                            if argument_tags[slot] != 4 {
+                                return None;
+                            }
+                            let value =
+                                self.bridge_handle_argument(arguments, argument_tags, slot)?;
+                            match (expected, value) {
+                                (guion_model::Type::Bytes, Value::Bytes(_))
+                                | (guion_model::Type::Map(_), Value::Map(_)) => value.clone(),
+                                _ => return None,
+                            }
+                        }
                         // Integers, lists and arrays cross as the machine-code tier holds them.
                         guion_model::Type::Int
                         | guion_model::Type::List(_)

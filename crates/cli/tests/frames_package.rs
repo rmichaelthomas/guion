@@ -61,6 +61,23 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     );
     named = guion(&package(), &["test", "tests_kernels.gu"]);
     assert!(text(&named).contains("15 tests passed"), "{}", text(&named));
+    // The other tests files, each by its own count (a whole line, so "73 tests passed" is not
+    // found inside a larger count).
+    for (file, count) in [
+        ("tests_textio.gu", 162),
+        ("tests_display.gu", 73),
+        ("tests_style.gu", 149),
+    ] {
+        named = guion(&package(), &["test", file]);
+        assert!(named.status.success(), "{file}: {}", text(&named));
+        let line = format!("{count} tests passed");
+        assert!(
+            text(&named).lines().any(|found| found.trim() == line),
+            "{file}: expected `{line}`\n{}",
+            text(&named)
+        );
+        assert!(all.lines().any(|found| found.trim() == line), "{all}");
+    }
 }
 
 #[test]

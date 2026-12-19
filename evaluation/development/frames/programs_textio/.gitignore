@@ -3,3 +3,4 @@ data/rows_records.json
 data/rows.jsonl
 out_*
 .guion/
+data/rows_quoted.csv
