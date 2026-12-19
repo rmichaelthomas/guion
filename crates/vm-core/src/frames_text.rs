@@ -467,7 +467,8 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
         };
         match d {
             'Y' => {
-                push_padded(out, year, 1);
+                // Four digits, as pandas writes a year (`0001`), not the bare number the C library gives.
+                push_padded(out, year, 4);
             }
             'y' => {
                 push_padded(out, year % 100, 2);
@@ -523,7 +524,7 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
                 let _ = write!(out, "{}", weekday + 1);
             }
             'G' => {
-                let _ = write!(out, "{}", iso().0);
+                let _ = write!(out, "{:04}", iso().0);
             }
             'g' => {
                 let _ = write!(out, "{:02}", iso().0 % 100);
@@ -535,7 +536,7 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
             'n' => out.push('\n'),
             't' => out.push('\t'),
             'F' => {
-                let _ = write!(out, "{year}-{month:02}-{day:02}");
+                let _ = write!(out, "{year:04}-{month:02}-{day:02}");
             }
             'D' | 'x' => {
                 let _ = write!(out, "{month:02}/{day:02}/{:02}", year % 100);

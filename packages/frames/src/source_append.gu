@@ -1,0 +1,37 @@
+# Writing text to a file in the mode `to_csv` and `to_json` ask for: `w` replaces the file, `a` adds to it. Appending to a file
+# that already holds data writes no second byte-order mark (Python's text files write the mark at the start of a file only), and
+# a file whose existence cannot be told is an error, never a file that is replaced.
+
+import "std:fs"
+import "std:text"
+import "column.gu"
+import "source.gu"
+
+fn append_failure(problem: FileError, path: Text) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), path, file_error_line(problem), file_error_column(problem))
+
+# The encoding that writes the continuation of a file the encoding `name` began: no byte-order mark, the byte order a
+# `utf-16` file was written in (little-endian).
+fn continuing_encoding(name: Text) -> Text:
+    let lower = text_lower(name)
+    if lower == "utf-8-sig" or lower == "utf_8_sig":
+        return "utf-8"
+    if lower == "utf-16" or lower == "utf16":
+        return "utf-16-le"
+    return name
+
+pub fn source_write_text_in_mode(path: Text, text: Text, compression: Text, encoding: Text, errors: Text, append: Bool) -> Result[Int, StdError]:
+    var how = encoding
+    if append and not source_is_url(path):
+        match fs_exists(path):
+            Ok(there):
+                if there:
+                    match fs_size(path):
+                        Ok(size):
+                            if size > 0:
+                                set how = continuing_encoding(encoding)
+                        Err(problem):
+                            return Err(append_failure(problem, path))
+            Err(problem):
+                return Err(append_failure(problem, path))
+    return source_write_text(path, text, compression, how, errors, append)

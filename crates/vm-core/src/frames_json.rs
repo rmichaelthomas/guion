@@ -574,6 +574,14 @@ fn read_row(
 }
 
 /// A column's final kind and storage from its cells.
+/// The 1-based line and column (in characters) of the byte `offset` of `text`.
+fn position_in(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset.min(text.len())];
+    let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let start = before.rfind('\n').map_or(0, |at| at + 1);
+    (line, before[start..].chars().count() + 1)
+}
+
 fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError> {
     let mut counts = [0usize; 8];
     for tag in &cells.tags {
@@ -596,8 +604,16 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
         dictionary: Vec::new(),
         valid: valid.clone(),
     };
-    let bad = || fault("E_JSON_SYNTAX", "a number does not fit a float", 0, 0);
     let span = |row: usize| &text[cells.spans[row].0..cells.spans[row].1];
+    let bad = |row: usize| {
+        let (line, column) = position_in(text, cells.spans[row].0);
+        fault(
+            "E_JSON_SYNTAX",
+            "a number does not fit a float",
+            line,
+            column,
+        )
+    };
     if nested > 0 || kinds > 1 {
         // The package reads these again: the JSON text of every value.
         let mut column = empty(Kind::Text);
@@ -645,8 +661,10 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
                     }
                 }
             } else {
-                let decoded = unescape(raw)
-                    .ok_or_else(|| fault("E_JSON_SYNTAX", "a bad escape in a string", 0, 0))?;
+                let decoded = unescape(raw).ok_or_else(|| {
+                    let (line, column) = position_in(text, cells.spans[row].0);
+                    fault("E_JSON_SYNTAX", "a bad escape in a string", line, column)
+                })?;
                 match dictionary.get(&decoded) {
                     Some(code) => *code,
                     None => {
@@ -678,9 +696,9 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
                 values.push(0.0);
                 continue;
             }
-            let value: f64 = span(row).parse().map_err(|_| bad())?;
+            let value: f64 = span(row).parse().map_err(|_| bad(row))?;
             if !value.is_finite() {
-                return Err(bad());
+                return Err(bad(row));
             }
             values.push(value);
         }
@@ -712,9 +730,9 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
                 values.push(0.0);
                 continue;
             }
-            let value: f64 = span(row).parse().map_err(|_| bad())?;
+            let value: f64 = span(row).parse().map_err(|_| bad(row))?;
             if !value.is_finite() {
-                return Err(bad());
+                return Err(bad(row));
             }
             values.push(value);
         }

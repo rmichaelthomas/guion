@@ -747,7 +747,7 @@ fn format_micros(micros: Int, format: Text, zone: Text, offset: Int) -> Result[T
             let d = chars[at + 1]
             set at = at + 2
             if d == "Y":
-                set out = out + int_to_text(year)
+                set out = out + cal_zpad(year, 4)
             else if d == "y":
                 set out = out + cal_zpad(year % 100, 2)
             else if d == "C":
@@ -795,7 +795,7 @@ fn format_micros(micros: Int, format: Text, zone: Text, offset: Int) -> Result[T
             else if d == "u":
                 set out = out + int_to_text(weekday + 1)
             else if d == "G":
-                set out = out + int_to_text(iso_parts(days)[0])
+                set out = out + cal_zpad(iso_parts(days)[0], 4)
             else if d == "g":
                 set out = out + cal_zpad(iso_parts(days)[0] % 100, 2)
             else if d == "V":

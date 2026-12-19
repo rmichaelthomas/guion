@@ -1,4 +1,6 @@
 import "src/lib.gu"
+import "src/source.gu"
+import "src/numfmt.gu"
 import "std:text"
 
 # Reading what is malformed: a document that does not have the shape its orient needs is an error (`E_FRAME_PARSE`), never a
@@ -474,3 +476,89 @@ fn test_review_number_cells_are_read_as_pandas_reads_them() -> Unit:
     assert(kind_of_cell("1e400", o) == "text")
     assert(kind_of_cell("inf", o) == "text")
     assert(kind_of_cell("1e-400", o) == "f64")
+
+# ---- Appending (review Low 1, Unconfirmed 3, and appending to compressed files) -------------------------------------------------
+
+fn plain_write() -> CsvWriteOptions:
+    return csv_write_with_index(csv_write_options(), false)
+
+fn test_review_append_writes_one_byte_order_mark() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    let sig = csv_write_with_encoding(plain_write(), "utf-8-sig")
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig.csv", sig)) == 2)
+    let again = csv_write_with_header(csv_write_with_mode(sig, "a"), false)
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig.csv", again)) == 2)
+    let read = csv_read_with_encoding(csv_read_options(), "utf-8-sig")
+    let back = unwrap(frame_read_csv_opts("temp:sig.csv", read))
+    assert(frame_rows(back) == 4)
+    assert(column_kind(unwrap(frame_column(back, "a"))) == "i64")
+    let wide = csv_write_with_encoding(plain_write(), "utf-16")
+    assert(unwrap(frame_write_csv_opts(frame, "temp:w16.csv", wide)) == 2)
+    assert(unwrap(frame_write_csv_opts(frame, "temp:w16.csv", csv_write_with_header(csv_write_with_mode(wide, "a"), false))) == 2)
+    let back16 = unwrap(frame_read_csv_opts("temp:w16.csv", csv_read_with_encoding(csv_read_options(), "utf-16")))
+    assert(frame_rows(back16) == 4)
+    assert(column_kind(unwrap(frame_column(back16, "a"))) == "i64")
+    # an empty or missing file still gets its mark
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig_new.csv", csv_write_with_mode(sig, "a"))) == 2)
+    assert(len(unwrap(source_read_bytes("temp:sig_new.csv", "none"))) == 3 + len("a\n1\n2\n"))
+
+fn test_review_append_to_every_compression_reads_as_one_stream() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    for path in ["temp:ap.csv", "temp:ap.csv.gz", "temp:ap.csv.bz2", "temp:ap.csv.zst", "temp:ap.csv.xz"]:
+        assert(unwrap(frame_write_csv_opts(frame, path, plain_write())) == 2)
+        assert(unwrap(frame_write_csv_opts(frame, path, csv_write_with_header(csv_write_with_mode(plain_write(), "a"), false))) == 2)
+        let back = unwrap(frame_read_csv_opts(path, csv_read_options()))
+        assert(frame_rows(back) == 4)
+
+fn test_review_append_never_replaces_a_file_it_could_not_look_at() -> Unit:
+    # a path through a file: whatever `fs_exists` makes of it, the file that is there stays
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    assert(unwrap(frame_write_csv_opts(frame, "temp:keep.txt", plain_write())) == 2)
+    let through = csv_write_with_mode(plain_write(), "a")
+    let wrote = frame_write_csv_opts(frame, "temp:keep.txt/inside.csv", through)
+    assert(not is_ok(wrote))
+    assert(unwrap(source_read_utf8("temp:keep.txt")) == "a\n1\n2\n")
+
+# ---- Output byte for byte as pandas writes it (review Low 11, 4) ---------------------------------------------------------------
+
+fn test_review_json_writes_del_as_it_is_and_escapes_the_rest() -> Unit:
+    let frame = unwrap(frame_new([column_text("a", ["x\u{7f}y", "\u{1f}", "\u{2028}", "\u{e9}"])]))
+    let text = unwrap(frame_to_json_text(frame, json_write_with_orient(json_write_options(), "records")))
+    assert(text == "[{\"a\":\"x\u{7f}y\"},{\"a\":\"\\u001f\"},{\"a\":\"\\u2028\"},{\"a\":\"\\u00e9\"}]")
+
+fn test_review_years_below_1000_are_written_with_four_digits() -> Unit:
+    let stamps = column_from_ints_kind("t", "timestamp", array_i64([-62135596800000000, -59011541877000000, 0]), array_bool([true, true, true]))
+    let frame = unwrap(frame_new([stamps]))
+    let plain = csv_write_with_index(csv_write_options(), false)
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_date_format(plain, "%Y-%m-%d"))) == "t\n0001-01-01\n0099-12-31\n1970-01-01\n")
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_date_format(plain, "%Y|%y|%G|%C|%j|%e|%F"))) == "t\n0001|01|0001|00|001| 1|0001-01-01\n0099|99|0099|00|365|31|0099-12-31\n1970|70|1970|19|001| 1|1970-01-01\n")
+    # the package's own writer agrees with the native one for a column too long for the native writer's runs
+    assert(unwrap(frame_to_csv_text(frame, plain)) == "t\n0001-01-01 00:00:00\n0099-12-31 01:02:03\n1970-01-01 00:00:00\n")
+
+fn test_review_a_timestamp_column_with_every_value_present_is_written() -> Unit:
+    let stamps = unwrap(column_to_datetime_with(column_text("t", ["2020-01-01", "2021-05-06"]), datetime_options()))
+    let frame = unwrap(frame_new([stamps]))
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_index(csv_write_options(), false))) == "t\n2020-01-01\n2021-05-06\n")
+
+fn test_review_fixed_text_is_the_exact_value_as_c_printf_writes_it() -> Unit:
+    assert(fixed_text(9.35e49, 3) == "93500000000000004018456686300017770962494450302976.000")
+    assert(fixed_text(0.1, 20) == "0.10000000000000000555")
+    assert(fixed_text(1e22, 3) == "10000000000000000000000.000")
+    assert(fixed_text(123456789012345678.0, 3) == "123456789012345680.000")
+    assert(fixed_text(1e-7, 12) == "0.000000100000")
+    assert(fixed_text(2.5, 0) == "2")
+    assert(fixed_text(0.125, 2) == "0.12")
+    assert(fixed_text(2.675, 2) == "2.67")
+
+fn test_review_json_errors_carry_the_position_in_the_input() -> Unit:
+    match frame_read_json_text("[{\"a\":1},\n{\"a\":1e400}]", "records"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "line 2, column"))
+            assert(not text_contains(problem.message, "line 10"))
+    match frame_read_json_text("[{\"a\":\"x\"},\n{\"a\":\"y\\qz\"}]", "records"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "line 2, column"))

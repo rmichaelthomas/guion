@@ -19,6 +19,7 @@ import "options.gu"
 import "rows_text.gu"
 import "scalar.gu"
 import "source.gu"
+import "source_append.gu"
 import "timestamp.gu"
 import "timestamp_parse.gu"
 
@@ -1083,7 +1084,7 @@ fn stamps_or(stamps: List[Text], column: Column, from: Int, na: Text) -> List[Te
     var out: List[Text] = []
     var at = 0
     for one in stamps:
-        if array_get(column.valid, from + at):
+        if column_is_valid_at(column, from + at):
             set out = list_push(out, one)
         else:
             set out = list_push(out, na)
@@ -1315,7 +1316,7 @@ fn write_all(frame: Frame, path: Text, o: CsvWriteOptions, legacy: Bool) -> Resu
             return Err(file_failure(error(closed), path))
         return Ok(rows)
     let text = csv_pieces(frame, o, legacy, 0, frame_rows(frame), true)?
-    let _wrote = source_write_text(path, text, o.compression, o.encoding, o.errors, o.mode == "a")?
+    let _wrote = source_write_text_in_mode(path, text, o.compression, o.encoding, o.errors, o.mode == "a")?
     return Ok(frame_rows(frame))
 
 # `DataFrame.to_csv(path, ...)`: writes the file and returns the number of rows written. The header (`header`), the

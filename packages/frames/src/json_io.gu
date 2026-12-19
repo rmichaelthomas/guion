@@ -22,6 +22,7 @@ import "options.gu"
 import "rows_text.gu"
 import "scalar.gu"
 import "source.gu"
+import "source_append.gu"
 import "timestamp.gu"
 import "timestamp_parse.gu"
 
@@ -44,11 +45,11 @@ fn hex4(code: Int) -> Text:
     return "\\u" + text_slice(digits, (code // 4096) % 16, (code // 4096) % 16 + 1) + text_slice(digits, (code // 256) % 16, (code // 256) % 16 + 1) + text_slice(digits, (code // 16) % 16, (code // 16) % 16 + 1) + text_slice(digits, code % 16, code % 16 + 1)
 
 # A text as a JSON string the way pandas writes it: `"` `\` and the control characters escaped, `/` as `\/`, and
-# with `ascii_only` every character above U+007E as `\uXXXX` (a pair of them above U+FFFF).
+# with `ascii_only` every character above U+007F as `\uXXXX` (DEL itself is written as it is, as pandas writes it) (a pair of them above U+FFFF).
 pub fn json_string_text(text: Text, ascii_only: Bool) -> Text:
     var plain = true
     for one in text_chars(text):
-        if one == "\"" or one == "\\" or one == "/" or one < " " or (ascii_only and one > "~"):
+        if one == "\"" or one == "\\" or one == "/" or one < " " or (ascii_only and one > "\u{7f}"):
             set plain = false
     if plain:
         return "\"" + text + "\""
@@ -72,7 +73,7 @@ pub fn json_string_text(text: Text, ascii_only: Bool) -> Text:
             set out = list_push(out, "\\f")
         else if one < " ":
             set out = list_push(out, hex4(code_of(one)))
-        else if ascii_only and one > "~":
+        else if ascii_only and one > "\u{7f}":
             let code = code_of(one)
             if code >= 65536:
                 let rest = code - 65536
@@ -641,7 +642,7 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         return Ok(rows)
     if o.lines:
         let text = frame_to_json_text(frame, o)?
-        let _wrote = source_write_text(path, text, o.compression, o.encoding, "strict", o.mode == "a")?
+        let _wrote = source_write_text_in_mode(path, text, o.compression, o.encoding, "strict", o.mode == "a")?
         return Ok(frame_rows(frame))
     if plain and o.orient == "records" and o.indent == 0:
         # A records array is written in pieces so a frame larger than the text limit can be written.
