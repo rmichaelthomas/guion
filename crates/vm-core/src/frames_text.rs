@@ -628,6 +628,153 @@ fn bytes_error(code: &str, message: impl Into<String>) -> Value {
     crate::entropy_error_value(code, message.into())
 }
 
+/// `native_bytes_expand`: the bytes between successive offsets for each code, one after another.
+pub(crate) fn bytes_expand(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let (Value::Array(offsets), Value::Array(codes)) = (&operands[1], &operands[2]) else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    let (ArrayData::I64(offsets), ArrayData::I64(codes)) = (&offsets.data, &codes.data) else {
+        return Err(invalid("expected Array[i64]", span));
+    };
+    let refuse =
+        |code: &str, message: &str| Ok(Value::ResultErr(Box::new(bytes_error(code, message))));
+    let entries = offsets.len().saturating_sub(1);
+    for pair in offsets.windows(2) {
+        if pair[0] < 0 || pair[1] < pair[0] || pair[1] as u64 > data.len() as u64 {
+            return refuse(
+                "E_BYTES_RANGE",
+                "the offsets decrease or lie outside the bytes",
+            );
+        }
+    }
+    let mut total: u64 = 0;
+    for code in codes.iter() {
+        if *code < 0 || (*code as u64) >= entries as u64 {
+            return refuse("E_BYTES_RANGE", "a code is outside the entries");
+        }
+        let at = *code as usize;
+        total += (offsets[at + 1] - offsets[at]) as u64;
+        if total > usize::MAX as u64 / 2 {
+            return refuse(
+                "E_BYTES_LIMIT",
+                "the rows need more memory than the allocation limit allows",
+            );
+        }
+    }
+    if !budget.allocate(total as usize) {
+        return refuse(
+            "E_BYTES_LIMIT",
+            "the rows need more memory than the allocation limit allows",
+        );
+    }
+    let mut out = Vec::with_capacity(total as usize);
+    for code in codes.iter() {
+        let at = *code as usize;
+        out.extend_from_slice(&data[offsets[at] as usize..offsets[at + 1] as usize]);
+    }
+    Ok(Value::ResultOk(Box::new(Value::Bytes(out.into()))))
+}
+
+/// `native_bits_unpack`: the first `count` bits of the bytes (least significant bit first) as flags.
+pub(crate) fn bits_unpack(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Int(count) = &operands[1] else {
+        return Err(invalid("expected Int", span));
+    };
+    let count = match count.to_i64() {
+        Some(count) if count >= 0 && (count as u64) <= (data.len() as u64) * 8 => count as usize,
+        _ => {
+            return Ok(Value::Array(Shared::new(ArrayValue::vector(
+                ArrayData::Bool(Vec::new()),
+            ))))
+        }
+    };
+    if !budget.allocate(count) {
+        return Err(invalid(
+            "the flags need more memory than the allocation limit allows",
+            span,
+        ));
+    }
+    let mut flags = Vec::with_capacity(count);
+    for at in 0..count {
+        flags.push(data[at / 8] >> (at % 8) & 1 == 1);
+    }
+    Ok(Value::Array(Shared::new(ArrayValue::vector(
+        ArrayData::Bool(flags),
+    ))))
+}
+
+/// `native_bits_pack`: the flags packed into bytes, least significant bit first.
+pub(crate) fn bits_pack(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Array(array) = &operands[0] else {
+        return Err(invalid("expected Array[bool]", span));
+    };
+    let ArrayData::Bool(flags) = &array.data else {
+        return Err(invalid("expected Array[bool]", span));
+    };
+    let size = flags.len().div_ceil(8);
+    if !budget.allocate(size) {
+        return Err(invalid(
+            "the bytes need more memory than the allocation limit allows",
+            span,
+        ));
+    }
+    let mut out = vec![0u8; size];
+    for (at, flag) in flags.iter().enumerate() {
+        if *flag {
+            out[at / 8] |= 1 << (at % 8);
+        }
+    }
+    Ok(Value::Bytes(out.into()))
+}
+
+/// `native_f64_nonfinite_rows`: the rows of little-endian 4- or 8-byte floats that hold a NaN or an
+/// infinity (every bit of the exponent set), in order.
+pub(crate) fn nonfinite_rows(operands: &[Value], span: Span) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Int(width) = &operands[1] else {
+        return Err(invalid("expected Int", span));
+    };
+    let mut rows = Vec::new();
+    match width.to_i64() {
+        Some(8) if data.len() % 8 == 0 => {
+            for (row, cell) in data.chunks_exact(8).enumerate() {
+                if cell[7] & 0x7f == 0x7f && cell[6] & 0xf0 == 0xf0 {
+                    rows.push(row as i64);
+                }
+            }
+        }
+        Some(4) if data.len() % 4 == 0 => {
+            for (row, cell) in data.chunks_exact(4).enumerate() {
+                if cell[3] & 0x7f == 0x7f && cell[2] & 0x80 == 0x80 {
+                    rows.push(row as i64);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(i64_array(rows))
+}
+
 /// `native_bytes_gather`: the `width` bytes at `start + i * stride` of each of `rows` rows, one after
 /// another, each value's bytes reversed when `reverse` is set. Every number is checked against the
 /// bytes that are there before anything is allocated; a refusal is an `Err` value.

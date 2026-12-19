@@ -659,7 +659,14 @@ impl Builder {
     }
 
     /// Adds the values of a page; `valid` is `None` when every row has one.
-    pub(super) fn append(&mut self, out: Out, valid: Option<&[bool]>, rows: usize) {
+    pub(super) fn append(
+        &mut self,
+        out: Out,
+        valid: Option<&[bool]>,
+        rows: usize,
+    ) -> Result<(), Failure> {
+        let first_row = self.valid.len();
+        let first_float = self.floats.len();
         macro_rules! scatter {
             ($target:expr, $values:expr, $zero:expr) => {{
                 match valid {
@@ -726,6 +733,29 @@ impl Builder {
             None => self.valid.extend(std::iter::repeat_n(true, rows)),
             Some(valid) => self.valid.extend_from_slice(valid),
         }
+        // A NaN is a missing value; an infinity in a present row cannot be held, and the error names the
+        // column and the first such row (counting from 0 in the rows read so far).
+        for at in first_float..self.floats.len() {
+            let value = self.floats[at];
+            if value.is_finite() {
+                continue;
+            }
+            let row = first_row + (at - first_float);
+            if !self.valid.get(row).copied().unwrap_or(true) {
+                self.floats[at] = 0.0;
+            } else if value.is_nan() {
+                self.floats[at] = 0.0;
+                self.valid[row] = false;
+            } else {
+                return Err(value_error(
+                    &self.name,
+                    format!(
+                        "row {row} of the file (counting from 0) holds an infinity, which a float column cannot hold (read the other columns by naming them)"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Turns what was read as text into bytes: a value that is not UTF-8 was found.
@@ -867,14 +897,8 @@ impl Converter<'_> {
 
     /// Converts non-text values. `index` is what an error reports as the offending value.
     fn scalars(&self, values: &Values) -> Result<Out, Failure> {
-        let out = self.scalars_unchecked(values)?;
-        if matches!(&out, Out::Floats(floats) if floats.iter().any(|value| !value.is_finite())) {
-            return Err(value_error(
-                self.column,
-                "a NaN or infinite float is outside what a Guion Float64 holds",
-            ));
-        }
-        Ok(out)
+        // A NaN or an infinity is dealt with where the page's values are added to the column (`Builder::append`).
+        self.scalars_unchecked(values)
     }
 
     fn scalars_unchecked(&self, values: &Values) -> Result<Out, Failure> {
@@ -2012,7 +2036,7 @@ fn read_chunk_pages(
                             }
                         }
                     }
-                    builder.append(out, valid.as_deref(), count);
+                    builder.append(out, valid.as_deref(), count)?;
                     builder.settle(meter)?;
                     Ok(count)
                 }
@@ -2455,8 +2479,16 @@ pub fn row_groups(
                                 decode_stat(conv, leaf.physical, low),
                                 decode_stat(conv, leaf.physical, high),
                             ) {
-                                stats.min = Some(low);
-                                stats.max = Some(high);
+                                // A float range that is not ordered (a writer that let a NaN into the
+                                // comparisons) rules nothing out.
+                                let ordered = match (&low, &high) {
+                                    (Stat::Float(low), Stat::Float(high)) => low <= high,
+                                    _ => true,
+                                };
+                                if ordered {
+                                    stats.min = Some(low);
+                                    stats.max = Some(high);
+                                }
                             }
                         }
                     }

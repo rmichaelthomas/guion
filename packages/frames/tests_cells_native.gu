@@ -144,5 +144,23 @@ fn test_cells_frame_rows_pads_and_refuses_long_rows() -> Unit:
     assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
     assert(is_ok(cells_frame_rows(["a"], [["1", "2"]], cell_rules())) == false)
 
+# `native_bytes_gather` takes six arguments: the native bridge carries up to eight, so a hot loop calls it in machine code.
+fn gather_sum(data: Bytes, rounds: Int) -> Int:
+    var total = 0
+    var at = 0
+    while at < rounds:
+        match native_bytes_gather(data, at % 4, 4, 1, 4, false):
+            Ok(found):
+                set total = total + array_get(array_u8_from_bytes(found), 3)
+            Err(problem):
+                return -1
+        set at = at + 1
+    return total
+
+fn test_a_six_argument_native_function_runs_in_a_hot_loop() -> Unit:
+    let data = bytes_from_ints([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    assert(gather_sum(data, 4) == 13 + 14 + 15 + 16)
+    assert(gather_sum(data, 20000) == 5000 * (13 + 14 + 15 + 16))
+
 fn main() -> Int:
     return 0

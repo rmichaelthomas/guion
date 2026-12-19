@@ -1940,6 +1940,9 @@ impl Instance {
                     native_direct_frames_3 as *const () as *const u8,
                     native_direct_frames_4 as *const () as *const u8,
                     native_direct_frames_5 as *const () as *const u8,
+                    native_direct_frames_6 as *const () as *const u8,
+                    native_direct_frames_7 as *const () as *const u8,
+                    native_direct_frames_8 as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -14032,14 +14035,29 @@ unsafe fn native_direct_operation_impl(
     fourth_tag: i64,
     fifth: i64,
     fifth_tag: i64,
+    sixth: i64,
+    sixth_tag: i64,
+    seventh: i64,
+    seventh_tag: i64,
+    eighth: i64,
+    eighth_tag: i64,
     result_tag: i64,
     output: *mut i64,
 ) -> i32 {
-    if arena.is_null() || output.is_null() || argument_count > 5 {
+    if arena.is_null() || output.is_null() || argument_count > 8 {
         return 0;
     }
-    let values = [first, second, third, fourth, fifth];
-    let tags = [first_tag, second_tag, third_tag, fourth_tag, fifth_tag];
+    let values = [first, second, third, fourth, fifth, sixth, seventh, eighth];
+    let tags = [
+        first_tag,
+        second_tag,
+        third_tag,
+        fourth_tag,
+        fifth_tag,
+        sixth_tag,
+        seventh_tag,
+        eighth_tag,
+    ];
     // SAFETY: these pointers are supplied by the active JIT invocation.
     let arena = unsafe { &mut *arena };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -14083,6 +14101,12 @@ macro_rules! native_direct_operation_entry {
             fourth_tag: i64,
             fifth: i64,
             fifth_tag: i64,
+            sixth: i64,
+            sixth_tag: i64,
+            seventh: i64,
+            seventh_tag: i64,
+            eighth: i64,
+            eighth_tag: i64,
             result_tag: i64,
             output: *mut i64,
         ) -> i32 {
@@ -14104,6 +14128,12 @@ macro_rules! native_direct_operation_entry {
                     fourth_tag,
                     fifth,
                     fifth_tag,
+                    sixth,
+                    sixth_tag,
+                    seventh,
+                    seventh_tag,
+                    eighth,
+                    eighth_tag,
                     result_tag,
                     output,
                 )
@@ -14327,6 +14357,21 @@ native_direct_operation_entry!(
     native_direct_frames_5,
     native_backend::NATIVE_BRIDGE_FRAMES,
     5
+);
+native_direct_operation_entry!(
+    native_direct_frames_6,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    6
+);
+native_direct_operation_entry!(
+    native_direct_frames_7,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    7
+);
+native_direct_operation_entry!(
+    native_direct_frames_8,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    8
 );
 native_direct_operation_entry!(native_direct_list_1, native_backend::NATIVE_BRIDGE_LIST, 1);
 native_direct_operation_entry!(native_direct_list_2, native_backend::NATIVE_BRIDGE_LIST, 2);

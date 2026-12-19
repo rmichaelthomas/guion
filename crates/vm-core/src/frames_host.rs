@@ -342,6 +342,10 @@ pub fn run_frames(
             }
         }
         FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
+        FramesFunction::BytesExpand => crate::frames_text::bytes_expand(&operands, budget, span)?,
+        FramesFunction::BitsUnpack => crate::frames_text::bits_unpack(&operands, budget, span)?,
+        FramesFunction::BitsPack => crate::frames_text::bits_pack(&operands, budget, span)?,
+        FramesFunction::NonfiniteRows => crate::frames_text::nonfinite_rows(&operands, span)?,
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?
         }

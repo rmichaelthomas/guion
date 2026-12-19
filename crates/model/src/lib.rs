@@ -1895,7 +1895,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 27);
+        assert_eq!(seen, FramesFunction::ALL.len());
     }
 
     #[test]
@@ -7111,6 +7111,24 @@ pub enum FramesFunction {
     /// 2 trailing spaces and NULs, 3 everything from the first NUL on. A byte the encoding
     /// cannot read is an `Err`. Pure.
     BytesTextColumn,
+    /// `(data: Bytes, width: Int)` -> `Array[i64]` (format 115): the rows (0-based) of 4-byte
+    /// (`width` 4) or 8-byte (`width` 8) little-endian floats in `data` that hold a NaN or an
+    /// infinity, in order; any other width, or bytes that are not a whole number of values, give an
+    /// empty array. One pass over the bytes. Pure.
+    NonfiniteRows,
+    /// `(data: Bytes, count: Int)` -> `Array[bool]` (format 115): the first `count` bits of `data`
+    /// (least significant bit of each byte first), as flags. A `count` that is negative or more
+    /// than the bits there are gives an empty array. Pure.
+    BitsUnpack,
+    /// `(flags: Array[bool])` -> `Bytes` (format 115): the flags packed into bytes, least
+    /// significant bit first, padded with zero bits to a whole number of bytes. Pure.
+    BitsPack,
+    /// `(data: Bytes, offsets: Array[i64], codes: Array[i64])` -> `Result[Bytes, Record[StdError]]`
+    /// (format 115): the bytes `data[offsets[c]..offsets[c + 1]]` of each code `c`, one after
+    /// another (a dictionary of texts expanded to the rows that use it). A code outside
+    /// `0..len(offsets) - 1`, offsets that decrease or lie outside `data`, or a result over the
+    /// allocation limit is an `Err`. Pure.
+    BytesExpand,
 }
 
 impl FramesFunction {
@@ -7137,12 +7155,16 @@ impl FramesFunction {
             | FramesFunction::HtmlParse
             | FramesFunction::RuntimeLimit
             | FramesFunction::BytesGather
-            | FramesFunction::BytesTextColumn => Self::IO_FIRST_FORMAT,
+            | FramesFunction::BytesTextColumn
+            | FramesFunction::NonfiniteRows
+            | FramesFunction::BitsUnpack
+            | FramesFunction::BitsPack
+            | FramesFunction::BytesExpand => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 27] = [
+    pub const ALL: [FramesFunction; 31] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7170,6 +7192,10 @@ impl FramesFunction {
         FramesFunction::RuntimeLimit,
         FramesFunction::BytesGather,
         FramesFunction::BytesTextColumn,
+        FramesFunction::NonfiniteRows,
+        FramesFunction::BitsUnpack,
+        FramesFunction::BitsPack,
+        FramesFunction::BytesExpand,
     ];
 
     pub fn code(self) -> u8 {
@@ -7211,6 +7237,10 @@ impl FramesFunction {
             FramesFunction::HtmlParse => "HtmlParse",
             FramesFunction::RuntimeLimit => "RuntimeLimit",
             FramesFunction::BytesGather => "BytesGather",
+            FramesFunction::NonfiniteRows => "NonfiniteRows",
+            FramesFunction::BitsUnpack => "BitsUnpack",
+            FramesFunction::BitsPack => "BitsPack",
+            FramesFunction::BytesExpand => "BytesExpand",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
         }
     }
@@ -7246,6 +7276,10 @@ impl FramesFunction {
                 | FramesFunction::RuntimeLimit
                 | FramesFunction::BytesGather
                 | FramesFunction::BytesTextColumn
+                | FramesFunction::NonfiniteRows
+                | FramesFunction::BitsUnpack
+                | FramesFunction::BitsPack
+                | FramesFunction::BytesExpand
         )
     }
 
@@ -7318,6 +7352,14 @@ impl FramesFunction {
                 Type::Int,
                 Type::Int,
                 Type::Bool,
+            ],
+            FramesFunction::NonfiniteRows => vec![Type::Bytes, Type::Int],
+            FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
+            FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
+            FramesFunction::BytesExpand => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
             ],
             FramesFunction::BytesTextColumn => vec![
                 Type::Bytes,
@@ -7403,6 +7445,13 @@ impl FramesFunction {
             ),
             FramesFunction::RuntimeLimit => Type::Int,
             FramesFunction::BytesGather => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::NonfiniteRows => Type::Array(ElementType::I64),
+            FramesFunction::BitsUnpack => Type::Array(ElementType::Bool),
+            FramesFunction::BitsPack => Type::Bytes,
+            FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),

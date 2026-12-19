@@ -746,7 +746,7 @@ pub(super) fn read_leaf_chunk(
                             }
                         }
                     }
-                    data.builder.append(out, None, present);
+                    data.builder.append(out, None, present)?;
                     data.builder.settle(meter)?;
                     if max_rep > 0 {
                         data.rep.extend_from_slice(&rep);
@@ -862,11 +862,15 @@ fn leaf_column(node: &Node, levels: &Levels<'_>) -> Column {
     let rows = slots(levels, node.r, node.dr);
     let values = &levels.values;
     let mut out = Column::empty(&node.name, values.kind);
+    let pick = |entry: &usize| levels.ranks[*entry] as usize;
+    // A value the reader made missing (a NaN) is missing here too.
     out.valid = rows
         .iter()
-        .map(|entry| levels.def[*entry] == levels.max_def)
+        .map(|entry| {
+            levels.def[*entry] == levels.max_def
+                && values.valid.get(pick(entry)).copied().unwrap_or(true)
+        })
         .collect();
-    let pick = |entry: &usize| levels.ranks[*entry] as usize;
     match values.kind {
         Kind::I64 | Kind::Timestamp => {
             out.ints = rows

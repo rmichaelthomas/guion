@@ -133,7 +133,7 @@ pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 51] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 54] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -185,6 +185,9 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 51] = [
     "frames_3",
     "frames_4",
     "frames_5",
+    "frames_6",
+    "frames_7",
+    "frames_8",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -340,27 +343,31 @@ pub(crate) fn native_array_function(_function: guion_model::ArrayFunction) -> bo
 /// operands (`time_local_datetime`, `time_zone_offset`, `parse_timestamp_with`), which a loop over
 /// timestamps calls. The runtime runs the interpreter's own function over decoded operands, with
 /// the same charges.
-// The functions of Frames that machine code calls through the bridge. The bridge takes at most five arguments (`frames_5`), so a function of six
-// (`BytesGather`) runs in the interpreter's tier.
+// The functions of Frames that machine code calls through the bridge. The bridge takes at most `NATIVE_BRIDGE_MAX_ARGUMENTS` arguments
+// (`frames_1` to `frames_8`); a function with more is not native, and runs in the interpreter's tier.
+pub(crate) const NATIVE_BRIDGE_MAX_ARGUMENTS: usize = 8;
+
 pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> bool {
-    matches!(
-        function,
-        guion_model::FramesFunction::TimeLocalDatetime
-            | guion_model::FramesFunction::TimeZoneOffset
-            | guion_model::FramesFunction::TimeParseTimestampWith
-            | guion_model::FramesFunction::TextEntryInts
-            | guion_model::FramesFunction::TextEntryMap
-            | guion_model::FramesFunction::TextEntryMask
-            | guion_model::FramesFunction::TextDictionary
-            | guion_model::FramesFunction::FormatInstants
-            | guion_model::FramesFunction::JsonReadColumns
-            | guion_model::FramesFunction::CsvReadColumnsBytes
-            | guion_model::FramesFunction::RenderRows
-            | guion_model::FramesFunction::TextParseColumn
-            | guion_model::FramesFunction::HtmlParse
-            | guion_model::FramesFunction::RuntimeLimit
-            | guion_model::FramesFunction::BytesTextColumn
-    )
+    function.arity() <= NATIVE_BRIDGE_MAX_ARGUMENTS
+        && matches!(
+            function,
+            guion_model::FramesFunction::TimeLocalDatetime
+                | guion_model::FramesFunction::TimeZoneOffset
+                | guion_model::FramesFunction::TimeParseTimestampWith
+                | guion_model::FramesFunction::TextEntryInts
+                | guion_model::FramesFunction::TextEntryMap
+                | guion_model::FramesFunction::TextEntryMask
+                | guion_model::FramesFunction::TextDictionary
+                | guion_model::FramesFunction::FormatInstants
+                | guion_model::FramesFunction::JsonReadColumns
+                | guion_model::FramesFunction::CsvReadColumnsBytes
+                | guion_model::FramesFunction::RenderRows
+                | guion_model::FramesFunction::TextParseColumn
+                | guion_model::FramesFunction::HtmlParse
+                | guion_model::FramesFunction::RuntimeLimit
+                | guion_model::FramesFunction::BytesGather
+                | guion_model::FramesFunction::BytesTextColumn
+        )
 }
 
 fn native_direct_operation_index(op: &Op) -> Option<usize> {
@@ -6643,6 +6650,34 @@ fn fuel_reservation_requirements(
 mod direct_operation_slot_tests {
     use super::*;
     use guion_model::{ArrayFunction, ElementType};
+
+    // Every Frames function that is native has a slot inside the table (`frames_1` to `frames_8`), and one with more
+    // arguments than the bridge takes is not native: it runs in the interpreter's tier and the compiler never meets it.
+    #[test]
+    fn frames_direct_operation_slots_stay_inside_the_table() {
+        for function in guion_model::FramesFunction::ALL {
+            let slot = native_direct_operation_index(&Op::Frames(function));
+            assert_eq!(
+                slot.is_some(),
+                native_frames_function(function),
+                "{function:?}"
+            );
+            if let Some(slot) = slot {
+                assert!(
+                    function.arity() <= NATIVE_BRIDGE_MAX_ARGUMENTS,
+                    "{function:?}"
+                );
+                assert_eq!(
+                    NATIVE_DIRECT_OPERATION_NAMES[slot],
+                    format!("frames_{}", function.arity())
+                );
+            }
+        }
+        // the six-argument `native_bytes_gather` is native
+        assert!(native_frames_function(
+            guion_model::FramesFunction::BytesGather
+        ));
+    }
 
     #[test]
     fn list_direct_operation_slots_stay_inside_the_table() {

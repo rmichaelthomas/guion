@@ -5963,6 +5963,42 @@
       "operation": "BytesGather"
     },
     {
+      "name": "native_f64_nonfinite_rows",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "NonfiniteRows"
+    },
+    {
+      "name": "native_bits_unpack",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[bool]",
+      "operation": "BitsUnpack"
+    },
+    {
+      "name": "native_bits_pack",
+      "parameters": [
+        "Array[bool]"
+      ],
+      "result": "Bytes",
+      "operation": "BitsPack"
+    },
+    {
+      "name": "native_bytes_expand",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Array[i64]"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BytesExpand"
+    },
+    {
       "name": "native_bytes_text_column",
       "parameters": [
         "Bytes",
