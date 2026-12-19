@@ -1,0 +1,518 @@
+# SQL tables and queries as frames, through std:sqlite (`read_sql`, `read_sql_query`, `read_sql_table`, `to_sql`).
+#
+# The database is the `Db` that `sqlite_open` returns. Every value a caller supplies goes to SQLite as a
+# bound parameter, never into the SQL text; table and column names are quoted as identifiers (`"` doubled,
+# a name with a NUL character or no characters is `E_FRAME_VALUE`). A query is read inside a read transaction.
+#
+# `frame_read_sql(db, query, params)` runs a query and builds the frame: a column of integers is `i64`
+# (SQLite has no Boolean type), integers and reals together are `f64`, text is `text`, a BLOB is `bytes`, NULL is a
+# missing value; a column that mixes text with numbers is a `json` column holding each value as it came.
+# `frame_read_sql_table(db, table, columns)` reads a table. `frame_read_sql_with` takes `SqlReadOptions`: columns
+# that become the index, columns of ISO-8601 text parsed as dates, and a chunk size. A chunked read returns the
+# frames in order (`frame_read_sql_chunks`) or one at a time (`sql_chunks`, `sql_chunks_next`); each chunk is read
+# with `LIMIT` and `OFFSET` inside one read transaction, so the chunks see one snapshot and memory is bounded by a
+# chunk. `frame_from_query_rows(names, rows)` builds a frame from rows already in memory (the form every
+# row-wise source gives), with the same column kinds.
+#
+# `frame_write_sql(frame, db, table, options)` writes a frame (`to_sql`): `if_exists` is `fail` (the default;
+# `E_FRAME_VALUE` when the table is there), `replace` (drop and recreate) or `append`. The table is created
+# with a SQLite type for each column (`INTEGER` for `i64`, `bool` and `duration` (microseconds), `REAL`, `TEXT`
+# for text and for timestamps, dates and times in ISO-8601 text, `BLOB` for bytes), unless `dtype` names one.
+# The write is one transaction, rolled back on any error. Rows go in with multi-row `INSERT` statements of up to
+# `chunksize` rows (the default holds the bound parameters to 900 a statement); `method` `single` inserts one row at a
+# time. A missing value is NULL. The index is written when `index` is true (as columns named by the index, or `index`
+# when it has no name).
+
+import "std:sqlite"
+import "std:text"
+import "std:json"
+import "column.gu"
+import "frame.gu"
+import "cells.gu"
+import "docio.gu"
+import "kinds.gu"
+
+fn sql_failure(code: Text, message: Text) -> StdError:
+    return StdError(code, "sql: " + message, "", 0, 0)
+
+fn sql_database_failure(problem: StdError) -> StdError:
+    return StdError("E_FRAME_VALUE", "sql: " + problem.code + ": " + problem.message, problem.path, problem.line, problem.column)
+
+# A name as a quoted SQLite identifier.
+pub fn sql_quote_identifier(name: Text) -> Result[Text, StdError]:
+    if len(name) == 0:
+        return Err(sql_failure("E_FRAME_VALUE", "an identifier cannot be empty"))
+    if text_contains(name, "\u{0}"):
+        return Err(sql_failure("E_FRAME_VALUE", "an identifier cannot hold a NUL character"))
+    return Ok("\"" + text_replace(name, "\"", "\"\"") + "\"")
+
+# ---------------------------------------------------------------------------------------------
+# Rows to columns
+# ---------------------------------------------------------------------------------------------
+
+# One column from the values at position `at` of every row.
+fn sql_column(name: Text, rows: List[List[SqlValue]], at: Int) -> Result[Column, StdError]:
+    var integers = 0
+    var reals = 0
+    var texts = 0
+    var blobs = 0
+    var nulls = 0
+    for row in rows:
+        let kind = row[at].kind
+        if kind == "integer":
+            set integers = integers + 1
+        else if kind == "real":
+            set reals = reals + 1
+        else if kind == "text":
+            set texts = texts + 1
+        else if kind == "blob":
+            set blobs = blobs + 1
+        else:
+            set nulls = nulls + 1
+    let count = len(rows)
+    if nulls == count:
+        var empties: List[Option[Text]] = []
+        for row in rows:
+            set empties = list_push(empties, None)
+        return Ok(column_text_opt(name, empties))
+    if integers + nulls == count:
+        var ints: List[Int] = []
+        var valid: List[Bool] = []
+        for row in rows:
+            set ints = list_push(ints, row[at].integer)
+            set valid = list_push(valid, row[at].kind == "integer")
+        return Ok(column_from_i64(name, array_i64(ints), array_bool(valid)))
+    if integers + reals + nulls == count:
+        var floats: List[Float64] = []
+        var valid: List[Bool] = []
+        for row in rows:
+            let value = row[at]
+            if value.kind == "integer":
+                set floats = list_push(floats, int_to_float(value.integer))
+            else:
+                set floats = list_push(floats, value.real)
+            set valid = list_push(valid, value.kind != "null")
+        return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
+    if texts + nulls == count:
+        var items: List[Option[Text]] = []
+        for row in rows:
+            if row[at].kind == "null":
+                set items = list_push(items, None)
+            else:
+                set items = list_push(items, Some(row[at].text))
+        return Ok(column_text_opt(name, items))
+    if blobs + nulls == count:
+        var items: List[Option[Bytes]] = []
+        for row in rows:
+            if row[at].kind == "null":
+                set items = list_push(items, None)
+            else:
+                set items = list_push(items, Some(row[at].blob))
+        return Ok(column_bytes_opt(name, items))
+    var items: List[Option[Json]] = []
+    for row in rows:
+        let value = row[at]
+        if value.kind == "null":
+            set items = list_push(items, None)
+        else if value.kind == "integer":
+            set items = list_push(items, Some(json_int(value.integer)))
+        else if value.kind == "real":
+            set items = list_push(items, Some(json_float(value.real)))
+        else if value.kind == "text":
+            set items = list_push(items, Some(json_text(value.text)))
+        else:
+            return Err(sql_failure("E_FRAME_VALUE", "column `" + name + "` mixes BLOB values with other kinds"))
+    return Ok(column_json_opt(name, items))
+
+# Names for the columns of a query: a repeated name gets `.1`, `.2` (`read_sql` keeps duplicates; a frame cannot).
+fn sql_unique_names(names: List[Text]) -> List[Text]:
+    return docio_dedupe_names(names)
+
+# Builds a frame from rows of SQLite values, `names[i]` naming the column of `row[i]`.
+pub fn frame_from_query_rows(names: List[Text], rows: List[List[SqlValue]]) -> Result[Frame, StdError]:
+    for row in rows:
+        if len(row) != len(names):
+            return Err(sql_failure("E_FRAME_SHAPE", "a row has " + int_to_text(len(row)) + " values for " + int_to_text(len(names)) + " columns"))
+    let unique = sql_unique_names(names)
+    var columns: List[Column] = []
+    var at = 0
+    while at < len(unique):
+        set columns = list_push(columns, sql_column(unique[at], rows, at)?)
+        set at = at + 1
+    return frame_new(columns)
+
+# ---------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------
+
+# index_col: columns that become the index; parse_dates: text columns read as dates; chunksize: rows to a chunk (0 for
+# one frame).
+pub record SqlReadOptions:
+    index_col: List[Text]
+    parse_dates: List[Text]
+    chunksize: Int
+
+pub fn sql_read_options() -> SqlReadOptions:
+    let none: List[Text] = []
+    return SqlReadOptions(none, none, 0)
+
+pub fn sql_read_with_index(options: SqlReadOptions, columns: List[Text]) -> SqlReadOptions:
+    return SqlReadOptions(columns, options.parse_dates, options.chunksize)
+
+pub fn sql_read_with_dates(options: SqlReadOptions, columns: List[Text]) -> SqlReadOptions:
+    return SqlReadOptions(options.index_col, columns, options.chunksize)
+
+pub fn sql_read_with_chunks(options: SqlReadOptions, size: Int) -> SqlReadOptions:
+    return SqlReadOptions(options.index_col, options.parse_dates, size)
+
+fn sql_rows_of(found: List[SqlRow]) -> List[List[SqlValue]]:
+    var rows: List[List[SqlValue]] = []
+    for row in found:
+        set rows = list_push(rows, row.values)
+    return rows
+
+fn sql_names_of(found: List[SqlRow], fallback: List[Text]) -> List[Text]:
+    if len(found) > 0:
+        return found[0].columns
+    return fallback
+
+fn sql_finish(frame: Frame, options: SqlReadOptions) -> Result[Frame, StdError]:
+    var current = frame
+    if len(options.parse_dates) > 0:
+        var columns: List[Column] = []
+        for column in frame_columns(current):
+            if list_contains(options.parse_dates, column_name(column)) and column_kind(column) == "text":
+                var cells: List[Text] = []
+                var row = 0
+                while row < column_len(column):
+                    if sql_missing(column, row):
+                        set cells = list_push(cells, "")
+                    else:
+                        set cells = list_push(cells, column_cell_text(column, row))
+                    set row = row + 1
+                set columns = list_push(columns, cells_column(column_name(column), cells, cell_rules_with_parse_dates(cell_rules(), [column_name(column)]))?)
+            else:
+                set columns = list_push(columns, column)
+        for name in options.parse_dates:
+            if not is_ok(frame_column(current, name)):
+                return Err(sql_failure("E_FRAME_COLUMN", "parse_dates names `" + name + "`, which is not a column"))
+        set current = frame_new(columns)?
+    if len(options.index_col) > 0:
+        set current = frame_with_index(current, options.index_col)?
+    return Ok(current)
+
+fn sql_query_rows(db: Db, query: Text, params: List[SqlValue]) -> Result[List[SqlRow], StdError]:
+    let started = sqlite_begin_read(db)
+    if not is_ok(started):
+        return Err(sql_database_failure(error(started)))
+    let transaction = unwrap(started)
+    let found = sqlite_query(transaction, query, params)
+    if not is_ok(found):
+        let rolled = sqlite_rollback(transaction)
+        return Err(sql_database_failure(error(found)))
+    let done = sqlite_commit(transaction)
+    if not is_ok(done):
+        return Err(sql_database_failure(error(done)))
+    return Ok(unwrap(found))
+
+# Runs `query` with the bound `params` and returns its rows as a frame.
+pub fn frame_read_sql(db: Db, query: Text, params: List[SqlValue]) -> Result[Frame, StdError]:
+    return frame_read_sql_with(db, query, params, sql_read_options())
+
+pub fn frame_read_sql_with(db: Db, query: Text, params: List[SqlValue], options: SqlReadOptions) -> Result[Frame, StdError]:
+    let found = sql_query_rows(db, query, params)?
+    let frame = frame_from_query_rows(sql_names_of(found, []), sql_rows_of(found))?
+    return sql_finish(frame, options)
+
+# Reads a table (every column, or the named ones).
+pub fn frame_read_sql_table(db: Db, table: Text, columns: List[Text]) -> Result[Frame, StdError]:
+    return frame_read_sql_table_with(db, table, columns, sql_read_options())
+
+pub fn frame_read_sql_table_with(db: Db, table: Text, columns: List[Text], options: SqlReadOptions) -> Result[Frame, StdError]:
+    let quoted = sql_quote_identifier(table)?
+    var select = "*"
+    if len(columns) > 0:
+        var names: List[Text] = []
+        for name in columns:
+            set names = list_push(names, sql_quote_identifier(name)?)
+        set select = text_join(names, ", ")
+    let found = sql_query_rows(db, "SELECT " + select + " FROM " + quoted, [])?
+    var fallback = columns
+    if len(found) == 0 and len(columns) == 0:
+        let probe = sql_query_rows(db, "SELECT * FROM " + quoted + " LIMIT 0", [])?
+        let info = sql_query_rows(db, "SELECT name FROM pragma_table_info(?)", [sql_text(table)])?
+        var table_names: List[Text] = []
+        for row in info:
+            set table_names = list_push(table_names, row.values[0].text)
+        set fallback = table_names
+    let frame = frame_from_query_rows(sql_names_of(found, fallback), sql_rows_of(found))?
+    return sql_finish(frame, options)
+
+# A chunked read in progress: `sql_chunks` opens one, `sql_chunks_next` returns the next frame.
+pub record SqlChunks:
+    db: Db
+    query: Text
+    params: List[SqlValue]
+    size: Int
+    offset: Int
+    options: SqlReadOptions
+    done: Bool
+
+pub fn sql_chunks(db: Db, query: Text, params: List[SqlValue], size: Int, options: SqlReadOptions) -> Result[SqlChunks, StdError]:
+    if size < 1:
+        return Err(sql_failure("E_FRAME_VALUE", "chunksize must be at least 1"))
+    return Ok(SqlChunks(db, query, params, size, 0, options, false))
+
+# The next chunk's frame and the reader after it; the frame is empty (no rows) once there is nothing left, and
+# `done` of the returned reader is then true.
+pub fn sql_chunks_next(chunks: SqlChunks) -> Result[SqlChunkStep, StdError]:
+    var params = chunks.params
+    set params = list_push(params, sql_integer(chunks.size))
+    set params = list_push(params, sql_integer(chunks.offset))
+    let found = sql_query_rows(chunks.db, "SELECT * FROM (" + chunks.query + ") LIMIT ? OFFSET ?", params)?
+    let frame = frame_from_query_rows(sql_names_of(found, []), sql_rows_of(found))?
+    let finished = len(found) < chunks.size
+    let next = SqlChunks(chunks.db, chunks.query, chunks.params, chunks.size, chunks.offset + chunks.size, chunks.options, finished)
+    return Ok(SqlChunkStep(sql_finish(frame, chunks.options)?, next))
+
+pub record SqlChunkStep:
+    frame: Frame
+    chunks: SqlChunks
+
+# Every chunk of a query, in order.
+pub fn frame_read_sql_chunks(db: Db, query: Text, params: List[SqlValue], size: Int) -> Result[List[Frame], StdError]:
+    var reader = sql_chunks(db, query, params, size, sql_read_options())?
+    var frames: List[Frame] = []
+    while not reader.done:
+        let step = sql_chunks_next(reader)?
+        if frame_rows(step.frame) > 0 or len(frames) == 0:
+            set frames = list_push(frames, step.frame)
+        set reader = step.chunks
+    return Ok(frames)
+
+# ---------------------------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------------------------
+
+# if_exists: `fail`, `replace` or `append`; index and index_label: write the index (its names, or these labels);
+# chunksize: rows to an INSERT (0 for as many as fit); dtype: SQLite type text by column name; method: `multi`
+# (several rows to an INSERT) or `single`.
+pub record SqlWriteOptions:
+    if_exists: Text
+    index: Bool
+    index_label: List[Text]
+    chunksize: Int
+    dtype: Map[Text, Text]
+    method: Text
+
+pub fn sql_write_options() -> SqlWriteOptions:
+    let none: List[Text] = []
+    let types: Map[Text, Text] = {}
+    return SqlWriteOptions("fail", false, none, 0, types, "multi")
+
+pub fn sql_write_with_if_exists(options: SqlWriteOptions, value: Text) -> SqlWriteOptions:
+    return SqlWriteOptions(value, options.index, options.index_label, options.chunksize, options.dtype, options.method)
+
+pub fn sql_write_with_index(options: SqlWriteOptions, index: Bool, labels: List[Text]) -> SqlWriteOptions:
+    return SqlWriteOptions(options.if_exists, index, labels, options.chunksize, options.dtype, options.method)
+
+pub fn sql_write_with_chunks(options: SqlWriteOptions, size: Int, method: Text) -> SqlWriteOptions:
+    return SqlWriteOptions(options.if_exists, options.index, options.index_label, size, options.dtype, method)
+
+pub fn sql_write_with_dtype(options: SqlWriteOptions, types: Map[Text, Text]) -> SqlWriteOptions:
+    return SqlWriteOptions(options.if_exists, options.index, options.index_label, options.chunksize, types, options.method)
+
+fn sql_missing(column: Column, row: Int) -> Bool:
+    let valid = column_valid(column)
+    return array_size(valid) > 0 and not array_get(valid, row)
+
+fn sql_type_of(column: Column, override: Map[Text, Text]) -> Result[Text, StdError]:
+    match map_get(override, column_name(column)):
+        Some(chosen):
+            if not regex_type_ok(chosen):
+                return Err(sql_failure("E_FRAME_VALUE", "dtype `" + chosen + "` is not a SQLite type name"))
+            return Ok(chosen)
+        None:
+            let kind = column_kind(column)
+            if kind_is_integer(kind) or kind == "bool" or kind == "duration":
+                return Ok("INTEGER")
+            if kind_is_float(kind) or kind == "decimal":
+                return Ok("REAL")
+            if kind == "bytes":
+                return Ok("BLOB")
+            return Ok("TEXT")
+
+# A SQLite type name is letters, digits, spaces, underscores, commas and parentheses (for `VARCHAR(20)`).
+fn regex_type_ok(name: Text) -> Bool:
+    if len(name) == 0 or len(name) > 64:
+        return false
+    for c in text_chars(name):
+        if not ((c >= "A" and c <= "Z") or (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == " " or c == "_" or c == "(" or c == ")" or c == ","):
+            return false
+    return true
+
+fn sql_value_of(column: Column, row: Int, texts: List[Text]) -> SqlValue:
+    if sql_missing(column, row):
+        return sql_null()
+    let kind = column_kind(column)
+    if kind == "i64":
+        return sql_integer(array_get(column_ints(column), row))
+    if kind == "bool":
+        if array_get(column_flags(column), row):
+            return sql_integer(1)
+        return sql_integer(0)
+    if kind == "f64":
+        return sql_real(array_get(column_floats(column), row))
+    if kind == "text":
+        return sql_text(column_cell_text(column, row))
+    if kind == "duration":
+        return sql_integer(array_get(column_ints(column), row))
+    if kind == "bytes":
+        return sql_blob(unwrap(column_get_bytes(column, row)))
+    if len(texts) > 0:
+        return sql_text(texts[row])
+    if kind_is_integer(kind):
+        return sql_integer(array_get(column_ints(column), row))
+    if kind_is_float(kind):
+        return sql_real(array_get(column_floats(column), row))
+    return sql_text(column_cell_text(column, row))
+
+fn sql_table_exists(transaction: Transaction, table: Text) -> Result[Bool, StdError]:
+    let found = sqlite_query(transaction, "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?", [sql_text(table)])
+    if not is_ok(found):
+        return Err(sql_database_failure(error(found)))
+    return Ok(len(unwrap(found)) > 0)
+
+# Writes `frame` to the table `table` and returns the number of rows written.
+pub fn frame_write_sql(frame: Frame, db: Db, table: Text, options: SqlWriteOptions) -> Result[Int, StdError]:
+    if options.if_exists != "fail" and options.if_exists != "replace" and options.if_exists != "append":
+        return Err(sql_failure("E_FRAME_VALUE", "if_exists must be `fail`, `replace` or `append`"))
+    if options.method != "multi" and options.method != "single":
+        return Err(sql_failure("E_FRAME_VALUE", "method must be `multi` or `single`"))
+    let quoted_table = sql_quote_identifier(table)?
+    var columns: List[Column] = []
+    let index_names = frame_index_names(frame)
+    var labels: List[Text] = []
+    if options.index:
+        if len(index_names) == 0:
+            var numbers: List[Int] = []
+            var at = 0
+            while at < frame_rows(frame):
+                set numbers = list_push(numbers, at)
+                set at = at + 1
+            var label = "index"
+            if len(options.index_label) > 0:
+                set label = options.index_label[0]
+            set columns = list_push(columns, column_i64(label, numbers))
+        else:
+            var at = 0
+            for name in index_names:
+                var label = name
+                if len(options.index_label) > at:
+                    set label = options.index_label[at]
+                set columns = list_push(columns, column_rename(frame_column(frame, name)?, label))
+                set at = at + 1
+    for column in frame_columns(frame):
+        if not list_contains(index_names, column_name(column)):
+            set columns = list_push(columns, column)
+    if len(columns) == 0:
+        return Err(sql_failure("E_FRAME_SHAPE", "a table needs at least one column"))
+    var seen: List[Text] = []
+    var quoted_names: List[Text] = []
+    var definitions: List[Text] = []
+    var texts: List[List[Text]] = []
+    for column in columns:
+        if list_contains(seen, column_name(column)):
+            return Err(sql_failure("E_FRAME_COLUMN", "column `" + column_name(column) + "` would be written twice"))
+        set seen = list_push(seen, column_name(column))
+        let quoted = sql_quote_identifier(column_name(column))?
+        set quoted_names = list_push(quoted_names, quoted)
+        set definitions = list_push(definitions, quoted + " " + sql_type_of(column, options.dtype)?)
+        let kind = column_kind(column)
+        if kind == "timestamp":
+            set texts = list_push(texts, column_timestamp_texts(column, " "))
+        else if kind == "text" or kind == "i64" or kind == "f64" or kind == "bool" or kind == "bytes" or kind == "duration":
+            set texts = list_push(texts, [])
+        else:
+            var shown: List[Text] = []
+            var row = 0
+            while row < column_len(column):
+                set shown = list_push(shown, column_cell_text(column, row))
+                set row = row + 1
+            set texts = list_push(texts, shown)
+    let width = len(columns)
+    var per_statement = 900 // width
+    if per_statement < 1:
+        set per_statement = 1
+    if options.method == "single":
+        set per_statement = 1
+    if options.chunksize > 0 and options.chunksize < per_statement:
+        set per_statement = options.chunksize
+    let started = sqlite_begin(db)
+    if not is_ok(started):
+        return Err(sql_database_failure(error(started)))
+    let transaction = unwrap(started)
+    let written = sql_write_rows(transaction, frame_rows(frame), quoted_table, quoted_names, definitions, columns, texts, per_statement, options)
+    if not is_ok(written):
+        let rolled = sqlite_rollback(transaction)
+        return Err(error(written))
+    let done = sqlite_commit(transaction)
+    if not is_ok(done):
+        return Err(sql_database_failure(error(done)))
+    return written
+
+fn sql_write_rows(transaction: Transaction, rows: Int, quoted_table: Text, quoted_names: List[Text], definitions: List[Text], columns: List[Column], texts: List[List[Text]], per_statement: Int, options: SqlWriteOptions) -> Result[Int, StdError]:
+    let table = sql_unquote(quoted_table)
+    let exists = sql_table_exists(transaction, table)?
+    var create = true
+    if exists:
+        if options.if_exists == "fail":
+            return Err(sql_failure("E_FRAME_VALUE", "table `" + table + "` already exists (if_exists is `fail`)"))
+        if options.if_exists == "replace":
+            let dropped = sqlite_execute(transaction, "DROP TABLE " + quoted_table, [])
+            if not is_ok(dropped):
+                return Err(sql_database_failure(error(dropped)))
+        else:
+            set create = false
+    if create:
+        let made = sqlite_execute(transaction, "CREATE TABLE " + quoted_table + " (" + text_join(definitions, ", ") + ")", [])
+        if not is_ok(made):
+            return Err(sql_database_failure(error(made)))
+    let width = len(columns)
+    let head = "INSERT INTO " + quoted_table + " (" + text_join(quoted_names, ", ") + ") VALUES "
+    var marks: List[Text] = []
+    var c = 0
+    while c < width:
+        set marks = list_push(marks, "?")
+        set c = c + 1
+    let tuple = "(" + text_join(marks, ", ") + ")"
+    var full_tuples: List[Text] = []
+    var k = 0
+    while k < per_statement:
+        set full_tuples = list_push(full_tuples, tuple)
+        set k = k + 1
+    let full_sql = head + text_join(full_tuples, ", ")
+    var row = 0
+    while row < rows:
+        var stop = row + per_statement
+        if stop > rows:
+            set stop = rows
+        var values: List[SqlValue] = []
+        var r = row
+        while r < stop:
+            var col = 0
+            while col < width:
+                set values = list_push(values, sql_value_of(columns[col], r, texts[col]))
+                set col = col + 1
+            set r = r + 1
+        var statement = full_sql
+        if stop - row < per_statement:
+            set statement = head + text_join(list_slice(full_tuples, 0, stop - row), ", ")
+        let ran = sqlite_execute(transaction, statement, values)
+        if not is_ok(ran):
+            return Err(sql_database_failure(error(ran)))
+        set row = stop
+    return Ok(rows)
+
+fn sql_unquote(quoted: Text) -> Text:
+    return text_replace(text_slice(quoted, 1, len(quoted) - 1), "\"\"", "\"")

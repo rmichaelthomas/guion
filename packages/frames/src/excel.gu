@@ -2095,3 +2095,78 @@ pub fn frames_write_excel(path: Text, sheets: List[Text], frames: List[Frame], o
         set writer = excel_writer_add(writer, frames[at], sheets[at], options)?
         set at = at + 1
     return excel_writer_close(writer)
+
+# ---------------------------------------------------------------------------------------------
+# A grid of cells from another format (ODS) read as a sheet
+# ---------------------------------------------------------------------------------------------
+
+# Builds a frame from a grid read elsewhere: `kinds` and `values` hold the cells column by column
+# (`(column) * rows + row`, kinds 0 empty, 1 number, 2 text (the value indexes `strings`), 3 Boolean, 4 date
+# (days since 1904-01-01), 5 duration (days)).
+pub fn excel_grid_frame(rows: Int, cols: Int, kinds: Array[u8], values: Array[f64], strings: List[Text], options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let grid = SheetCells(rows, cols, kinds, values, strings)
+    let none_text: List[Text] = []
+    let none_int: List[Int] = []
+    let book = XlsxBook(bytes_from_text(""), none_text, none_text, true, none_int, none_text, none_text)
+    return xl_frame_of(book, grid, options)
+
+# ---------------------------------------------------------------------------------------------
+# Layout shared by the writers of the other spreadsheet formats
+# ---------------------------------------------------------------------------------------------
+
+# The columns a sheet write has (the index columns first, then the data columns) and the header text of each
+# (`has_label` false for a cell with no header, as pandas leaves an unnamed index).
+pub record ExcelLayout:
+    columns: List[Column]
+    labels: List[Text]
+    has_label: List[Bool]
+    index_count: Int
+
+pub fn excel_layout(frame: Frame, options: ExcelWriteOptions) -> Result[ExcelLayout, StdError]:
+    var data_columns: List[Column] = []
+    var index_columns: List[Column] = []
+    let index_names = frame_index_names(frame)
+    var wanted: List[Text] = options.columns
+    if len(wanted) == 0:
+        for column in frame_columns(frame):
+            if not list_contains(index_names, column_name(column)):
+                set wanted = list_push(wanted, column_name(column))
+    for name in wanted:
+        set data_columns = list_push(data_columns, frame_column(frame, name)?)
+    let rows = frame_rows(frame)
+    if options.index:
+        if len(index_names) == 0:
+            set index_columns = list_push(index_columns, column_from_i64("", array_i64_range(0, rows, 1), array_bool_zeros([0])))
+        else:
+            for name in index_names:
+                set index_columns = list_push(index_columns, frame_column(frame, name)?)
+    if len(options.header_names) > 0 and len(options.header_names) != len(data_columns):
+        return Err(xl_write_failure("writing " + int_to_text(len(data_columns)) + " columns but got " + int_to_text(len(options.header_names)) + " header names"))
+    var labels: List[Text] = []
+    var has_label: List[Bool] = []
+    var col = 0
+    while col < len(index_columns) + len(data_columns):
+        var label = ""
+        var present = false
+        if col < len(index_columns):
+            if len(options.index_label) > col:
+                set label = options.index_label[col]
+                set present = true
+            else if len(index_names) > 0:
+                set label = index_names[col]
+                set present = true
+        else:
+            let at = col - len(index_columns)
+            set present = true
+            if len(options.header_names) > 0:
+                set label = options.header_names[at]
+            else:
+                set label = column_name(data_columns[at])
+        set labels = list_push(labels, label)
+        set has_label = list_push(has_label, present and label != "")
+        set col = col + 1
+    return Ok(ExcelLayout(list_concat(index_columns, data_columns), labels, has_label, len(index_columns)))
+
+# A float with a `%.Nf` float_format applied, as the writers apply it.
+pub fn excel_round_float(value: Float64, format: Text) -> Result[Float64, StdError]:
+    return xl_float_round(value, format)

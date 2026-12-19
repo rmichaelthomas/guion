@@ -1,0 +1,648 @@
+# Reading and writing OpenDocument spreadsheets (`.ods`) as frames (`read_excel(engine="odf")`, `to_excel` to `.ods`).
+#
+# The file is a zip whose `content.xml` holds the sheets. `ods_sheet_names` lists them, `frame_read_ods` reads
+# the first, `frame_read_ods_with` takes the same `ExcelReadOptions` as `frame_read_excel` (sheet, header rows,
+# names, index, columns, skipped rows, row count, footer, comment, NA strings, dates). Cell types read as pandas
+# reads them with odfpy: a float, percentage or currency cell is a number (whole numbers are integers), a date cell a
+# timestamp, a time cell a time of day (more than a day: a duration), a Boolean cell a Boolean, a string cell
+# text (paragraphs joined by a newline; `text:s`, `text:tab` and `text:line-break` expanded). A cell repeated by
+# `number-columns-repeated` or `number-rows-repeated` is expanded, except that repeated empty cells and rows
+# take no room, so a sheet that claims a million empty rows costs nothing; a sheet whose cells would number more
+# than 20,000,000 is `E_FRAME_FORMAT`. DTDs and entities are refused by std:xml; a damaged zip, a missing
+# `content.xml` and XML that is not well formed are `Err`, never a panic.
+#
+# `frame_write_ods` writes one sheet, `frames_write_ods` several. The cells are written as ODF 1.2 cells
+# (`float`, `string`, `boolean`, `date` and `time` value types; a date or timestamp has a date style, a time of
+# day a time style). `ExcelWriteOptions` apply as they do to `.xlsx` for the columns, header, index, na_rep,
+# float_format, startrow and startcol; cell styles, freeze panes and merges are not written to `.ods`. Text with a
+# control character XML cannot carry is `E_FRAME_VALUE`.
+
+import "std:text"
+import "std:xml"
+import "std:zip"
+import "column.gu"
+import "frame.gu"
+import "source.gu"
+import "docio.gu"
+import "excel.gu"
+import "kinds.gu"
+
+fn ods_format_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "ods: " + message, "", 0, 0)
+
+fn ods_xml_failure(problem: StdError) -> StdError:
+    var code = "E_FRAME_PARSE"
+    if problem.code == "E_XML_LIMIT" or problem.code == "E_XML_DOCTYPE" or problem.code == "E_XML_ENCODING":
+        set code = "E_FRAME_FORMAT"
+    return StdError(code, "ods: content.xml: " + problem.code + ": " + problem.message, "content.xml", problem.line, problem.column)
+
+fn ods_max_cells() -> Int:
+    return 20000000
+
+# Days since 1904-01-01 of an ISO date or date-time text, or -1.0 when it is not one; the hour part is returned
+# in `parts[1]` as a fraction of a day.
+fn ods_date_serial(text: Text) -> List[Float64]:
+    let cut = text_find(text, "T", 0)
+    var day = text
+    var clock = ""
+    if cut >= 0:
+        set day = text_slice(text, 0, cut)
+        set clock = text_slice(text, cut + 1, len(text))
+    let parts = text_split(day, "-")
+    var sign = 1
+    if len(parts) == 4 and parts[0] == "":
+        return [-1.0, 0.0]
+    if len(parts) != 3:
+        return [-1.0, 0.0]
+    match text_parse_int(parts[0]):
+        Ok(year):
+            match text_parse_int(parts[1]):
+                Ok(month):
+                    match text_parse_int(parts[2]):
+                        Ok(dom):
+                            if month < 1 or month > 12 or dom < 1 or dom > 31 or year < 1 or year > 9999:
+                                return [-1.0, 0.0]
+                            let days = ods_days_from_civil(year, month, dom) - ods_days_from_civil(1904, 1, 1)
+                            var fraction = 0.0
+                            if clock != "":
+                                let seconds = ods_clock_seconds(clock)
+                                if seconds < 0.0:
+                                    return [-1.0, 0.0]
+                                set fraction = seconds / 86400.0
+                            return [int_to_float(days), fraction]
+                        Err(problem):
+                            return [-1.0, 0.0]
+                Err(problem):
+                    return [-1.0, 0.0]
+        Err(problem):
+            return [-1.0, 0.0]
+
+fn ods_days_from_civil(year: Int, month: Int, day: Int) -> Int:
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let yoe = y - era * 400
+    var shifted = month - 3
+    if month <= 2:
+        set shifted = month + 9
+    let doy = (153 * shifted + 2) // 5 + day - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+# Seconds in `HH:MM:SS(.fff)` (a zone suffix is ignored), or -1.0.
+fn ods_clock_seconds(text: Text) -> Float64:
+    var clock = text
+    if text_ends_with(clock, "Z"):
+        set clock = text_slice(clock, 0, len(clock) - 1)
+    let parts = text_split(clock, ":")
+    if len(parts) != 3:
+        return -1.0
+    match text_parse_int(parts[0]):
+        Ok(hours):
+            match text_parse_int(parts[1]):
+                Ok(minutes):
+                    match text_parse_float(parts[2]):
+                        Ok(seconds):
+                            return int_to_float(hours * 3600 + minutes * 60) + seconds
+                        Err(problem):
+                            return -1.0
+                Err(problem):
+                    return -1.0
+        Err(problem):
+            return -1.0
+
+# Seconds in an ISO-8601 duration `PT12H30M05S` (`P1DT..` too), or -1.0.
+fn ods_duration_seconds(text: Text) -> Float64:
+    if not text_starts_with(text, "P"):
+        return -1.0
+    var total = 0.0
+    var number = ""
+    var in_time = false
+    for c in text_chars(text_slice(text, 1, len(text))):
+        if c == "T":
+            set in_time = true
+        else if (c >= "0" and c <= "9") or c == "." or c == "-":
+            set number = number + c
+        else:
+            match text_parse_float(number):
+                Ok(value):
+                    if c == "D":
+                        set total = total + value * 86400.0
+                    else if c == "H" and in_time:
+                        set total = total + value * 3600.0
+                    else if c == "M" and in_time:
+                        set total = total + value * 60.0
+                    else if c == "S" and in_time:
+                        set total = total + value
+                    else:
+                        return -1.0
+                Err(problem):
+                    return -1.0
+            set number = ""
+    return total
+
+record OdsScan:
+    names: List[Text]
+    rows: Int
+    cols: Int
+    kinds: Array[u8]
+    values: Array[f64]
+    strings: List[Text]
+    found: Bool
+
+fn ods_content(data: Bytes) -> Result[Bytes, StdError]:
+    let read = zip_read_entry_bytes(data, "content.xml", 1073741824)
+    if not is_ok(read):
+        return Err(ods_format_failure("not a spreadsheet: " + error(read).code + ": " + error(read).message))
+    return Ok(unwrap(read))
+
+fn ods_attr(attributes: List[XmlAttribute], local: Text) -> Text:
+    for attribute in attributes:
+        if attribute.name.local == local:
+            return attribute.value
+    return ""
+
+fn ods_repeat(attributes: List[XmlAttribute], local: Text) -> Result[Int, StdError]:
+    let text = ods_attr(attributes, local)
+    if text == "":
+        return Ok(1)
+    match text_parse_int(text):
+        Ok(count):
+            if count < 1:
+                return Err(ods_format_failure(local + " is not a positive number"))
+            return Ok(count)
+        Err(problem):
+            return Err(ods_format_failure(local + " is not a number"))
+
+# Reads the sheet names and, for the sheet chosen by `want` (a name, or the position when `want` is empty), its cells.
+fn ods_scan(data: Bytes, want: Text, position: Int) -> Result[OdsScan, StdError]:
+    let raw = ods_content(data)?
+    let opened = xml_reader(raw, xml_limits_default())
+    if not is_ok(opened):
+        return Err(ods_xml_failure(error(opened)))
+    let reader = unwrap(opened)
+    var names: List[Text] = []
+    var cell_row: List[Int] = []
+    var cell_col: List[Int] = []
+    var cell_kind: List[Int] = []
+    var cell_value: List[Float64] = []
+    var strings: List[Text] = []
+    var found = false
+    var max_row = 0
+    var max_col = 0
+    var table_depth = 0
+    var in_target = false
+    var row_no = 0
+    var col_no = 0
+    var row_repeat = 1
+    var row_cells_start = 0
+    var in_cell = false
+    var cell_type = ""
+    var cell_number = ""
+    var cell_text = ""
+    var cell_repeat = 1
+    var paragraphs = 0
+    var in_p = false
+    var more = true
+    while more:
+        match xml_next(reader):
+            Err(problem):
+                return Err(ods_xml_failure(problem))
+            Ok(event):
+                if event.kind == "eof":
+                    set more = false
+                else if event.kind == "start":
+                    let local = event.name.local
+                    if local == "table" and event.name.namespace != "" and table_depth == 0:
+                        set table_depth = 1
+                        let name = ods_attr(event.attributes, "name")
+                        set names = list_push(names, name)
+                        var pick = false
+                        if want != "":
+                            set pick = name == want and not found
+                        else:
+                            set pick = len(names) - 1 == position
+                        if pick:
+                            set in_target = true
+                            set found = true
+                            set row_no = 0
+                        else:
+                            let skipped = xml_skip(reader)
+                            if not is_ok(skipped):
+                                return Err(ods_xml_failure(error(skipped)))
+                            set table_depth = 0
+                    else if in_target and local == "table" and table_depth >= 1:
+                        set table_depth = table_depth + 1
+                    else if in_target and table_depth == 1 and local == "table-row":
+                        set col_no = 0
+                        set row_repeat = ods_repeat(event.attributes, "number-rows-repeated")?
+                        set row_cells_start = len(cell_row)
+                    else if in_target and table_depth == 1 and (local == "table-cell" or local == "covered-table-cell"):
+                        set in_cell = true
+                        set cell_type = ods_attr(event.attributes, "value-type")
+                        set cell_text = ""
+                        set paragraphs = 0
+                        set cell_repeat = ods_repeat(event.attributes, "number-columns-repeated")?
+                        set cell_number = ""
+                        if local == "covered-table-cell":
+                            set cell_type = ""
+                        else if cell_type == "float" or cell_type == "percentage" or cell_type == "currency":
+                            set cell_number = ods_attr(event.attributes, "value")
+                        else if cell_type == "date":
+                            set cell_number = ods_attr(event.attributes, "date-value")
+                        else if cell_type == "time":
+                            set cell_number = ods_attr(event.attributes, "time-value")
+                        else if cell_type == "boolean":
+                            set cell_number = ods_attr(event.attributes, "boolean-value")
+                        else if cell_type == "string":
+                            set cell_number = ods_attr(event.attributes, "string-value")
+                        if event.empty:
+                            let stored = ods_store_cell(cell_type, cell_number, cell_text, cell_repeat, row_no, col_no, row_repeat, cell_row, cell_col, cell_kind, cell_value, strings)
+                            let finished = stored?
+                            set cell_row = finished.cell_row
+                            set cell_col = finished.cell_col
+                            set cell_kind = finished.cell_kind
+                            set cell_value = finished.cell_value
+                            set strings = finished.strings
+                            set col_no = col_no + cell_repeat
+                            set in_cell = false
+                    else if in_cell and local == "p":
+                        if paragraphs > 0:
+                            set cell_text = cell_text + "\n"
+                        set paragraphs = paragraphs + 1
+                        set in_p = true
+                    else if in_cell and in_p and local == "s":
+                        match text_parse_int(ods_attr(event.attributes, "c")):
+                            Ok(count):
+                                if count > 0 and count < 10000:
+                                    set cell_text = cell_text + text_repeat(" ", count)
+                            Err(problem):
+                                set cell_text = cell_text + " "
+                        if ods_attr(event.attributes, "c") == "":
+                            set cell_text = cell_text + " "
+                    else if in_cell and in_p and local == "tab":
+                        set cell_text = cell_text + "\t"
+                    else if in_cell and in_p and local == "line-break":
+                        set cell_text = cell_text + "\n"
+                else if event.kind == "end":
+                    let local = event.name.local
+                    if in_target and local == "table" and table_depth > 1:
+                        set table_depth = table_depth - 1
+                    else if in_target and local == "table" and table_depth == 1:
+                        set in_target = false
+                        set table_depth = 0
+                    else if in_target and table_depth == 1 and local == "table-row":
+                        # Rows that hold no cells at all take no room; a repeated row repeats its cells.
+                        if len(cell_row) > row_cells_start:
+                            if row_repeat > 1:
+                                let made = ods_repeat_row(cell_row, cell_col, cell_kind, cell_value, row_cells_start, row_no, row_repeat)?
+                                set cell_row = made.cell_row
+                                set cell_col = made.cell_col
+                                set cell_kind = made.cell_kind
+                                set cell_value = made.cell_value
+                        set row_no = row_no + row_repeat
+                        set col_no = 0
+                    else if in_cell and (local == "table-cell" or local == "covered-table-cell"):
+                        let stored = ods_store_cell(cell_type, cell_number, cell_text, cell_repeat, row_no, col_no, row_repeat, cell_row, cell_col, cell_kind, cell_value, strings)
+                        let finished = stored?
+                        set cell_row = finished.cell_row
+                        set cell_col = finished.cell_col
+                        set cell_kind = finished.cell_kind
+                        set cell_value = finished.cell_value
+                        set strings = finished.strings
+                        set col_no = col_no + cell_repeat
+                        set in_cell = false
+                    else if in_cell and local == "p":
+                        set in_p = false
+                else if event.kind == "text" or event.kind == "cdata":
+                    if in_cell and in_p:
+                        set cell_text = cell_text + event.text
+    for at in list_range(0, len(cell_row)):
+        if cell_row[at] + 1 > max_row:
+            set max_row = cell_row[at] + 1
+        if cell_col[at] + 1 > max_col:
+            set max_col = cell_col[at] + 1
+    if max_row * max_col > ods_max_cells():
+        return Err(ods_format_failure("the used range of the sheet holds more than 20000000 cells"))
+    var kinds = array_u8_zeros([max_row * max_col])
+    var values = array_f64_zeros([max_row * max_col])
+    var at = 0
+    while at < len(cell_row):
+        let slot = cell_col[at] * max_row + cell_row[at]
+        set kinds = array_set(kinds, slot, cell_kind[at])
+        set values = array_set(values, slot, cell_value[at])
+        set at = at + 1
+    return Ok(OdsScan(names, max_row, max_col, kinds, values, strings, found))
+
+record OdsCells:
+    cell_row: List[Int]
+    cell_col: List[Int]
+    cell_kind: List[Int]
+    cell_value: List[Float64]
+    strings: List[Text]
+
+fn text_repeat(piece: Text, count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + piece
+        set at = at + 1
+    return out
+
+# Stores one cell (repeated across columns when it holds something; an empty cell stores nothing).
+fn ods_store_cell(cell_type: Text, number: Text, text: Text, repeat: Int, row_no: Int, col_no: Int, row_repeat: Int, cell_row: List[Int], cell_col: List[Int], cell_kind: List[Int], cell_value: List[Float64], strings: List[Text]) -> Result[OdsCells, StdError]:
+    var kind = 0
+    var value = 0.0
+    var rows = cell_row
+    var cols = cell_col
+    var kinds = cell_kind
+    var values = cell_value
+    var table = strings
+    if cell_type == "float" or cell_type == "percentage" or cell_type == "currency":
+        match text_parse_float(number):
+            Ok(parsed):
+                set kind = 1
+                set value = parsed
+            Err(problem):
+                return Err(ods_format_failure("a number cell holds `" + number + "`"))
+    else if cell_type == "date":
+        let serial = ods_date_serial(number)
+        if serial[0] < 0.0 and not text_starts_with(number, "1904-01-0"):
+            return Err(ods_format_failure("a date cell holds `" + number + "`"))
+        set kind = 4
+        set value = serial[0] + serial[1]
+    else if cell_type == "time":
+        let seconds = ods_duration_seconds(number)
+        if seconds < 0.0:
+            return Err(ods_format_failure("a time cell holds `" + number + "`"))
+        if seconds >= 86400.0:
+            set kind = 5
+        else:
+            set kind = 4
+        set value = seconds / 86400.0
+    else if cell_type == "boolean":
+        set kind = 3
+        if number == "true":
+            set value = 1.0
+    else if cell_type == "string":
+        var shown = text
+        if number != "" and text == "":
+            set shown = number
+        if shown != "":
+            set kind = 2
+            set value = int_to_float(len(table))
+            set table = list_push(table, shown)
+    if kind != 0:
+        if repeat > 4096 or len(rows) + repeat > ods_max_cells():
+            return Err(ods_format_failure("a cell is repeated more than 4096 times"))
+        var step = 0
+        while step < repeat:
+            set rows = list_push(rows, row_no)
+            set cols = list_push(cols, col_no + step)
+            set kinds = list_push(kinds, kind)
+            if kind == 2 and step > 0:
+                set value = int_to_float(len(table) - 1)
+            set values = list_push(values, value)
+            set step = step + 1
+    return Ok(OdsCells(rows, cols, kinds, values, table))
+
+fn ods_repeat_row(cell_row: List[Int], cell_col: List[Int], cell_kind: List[Int], cell_value: List[Float64], start: Int, row_no: Int, repeat: Int) -> Result[OdsCells, StdError]:
+    if repeat > 4096 or (len(cell_row) - start) * repeat + len(cell_row) > ods_max_cells():
+        return Err(ods_format_failure("a row is repeated more than 4096 times"))
+    var rows = cell_row
+    var cols = cell_col
+    var kinds = cell_kind
+    var values = cell_value
+    var again = 1
+    while again < repeat:
+        var at = start
+        while at < start + (len(cell_row) - start):
+            set rows = list_push(rows, row_no + again)
+            set cols = list_push(cols, cell_col[at])
+            set kinds = list_push(kinds, cell_kind[at])
+            set values = list_push(values, cell_value[at])
+            set at = at + 1
+        set again = again + 1
+    let none: List[Text] = []
+    return Ok(OdsCells(rows, cols, kinds, values, none))
+
+# The sheet names of the spreadsheet at `path`, in order.
+pub fn ods_sheet_names(path: Text) -> Result[List[Text], StdError]:
+    let data = source_read_bytes(path, "none")?
+    let scan = ods_scan(data, "\u{1}never", 0)?
+    return Ok(scan.names)
+
+pub fn frame_read_ods(path: Text) -> Result[Frame, StdError]:
+    return frame_read_ods_with(path, excel_read_options())
+
+pub fn frame_read_ods_with(path: Text, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let data = source_read_bytes(path, "none")?
+    return frame_read_ods_bytes(data, options)
+
+pub fn frame_read_ods_bytes(data: Bytes, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let scan = ods_scan(data, options.sheet, options.sheet_index)?
+    if not scan.found:
+        if options.sheet != "":
+            return Err(StdError("E_FRAME_COLUMN", "ods: no sheet named `" + options.sheet + "` in the spreadsheet", "", 0, 0))
+        return Err(StdError("E_FRAME_COLUMN", "ods: the spreadsheet has no sheet number " + int_to_text(options.sheet_index), "", 0, 0))
+    return excel_grid_frame(scan.rows, scan.cols, scan.kinds, scan.values, scan.strings, options)
+
+# ---------------------------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------------------------
+
+fn ods_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "ods: " + message, "", 0, 0)
+
+fn ods_paragraphs(text: Text) -> Text:
+    var out = ""
+    for line in text_split(text, "\n"):
+        var body = ""
+        var spaces = 0
+        for c in text_chars(line):
+            if c == " ":
+                set spaces = spaces + 1
+            else:
+                if spaces > 0:
+                    set body = body + ods_spaces(spaces, len(body) == 0)
+                    set spaces = 0
+                if c == "\t":
+                    set body = body + "<text:tab/>"
+                else:
+                    set body = body + xml_escape_text(c)
+        if spaces > 0:
+            set body = body + ods_spaces(spaces, len(body) == 0)
+        set out = out + "<text:p>" + body + "</text:p>"
+    return out
+
+fn ods_spaces(count: Int, at_start: Bool) -> Text:
+    if count == 1 and not at_start:
+        return " "
+    if at_start:
+        return "<text:s text:c=\"" + int_to_text(count) + "\"/>"
+    return " <text:s text:c=\"" + int_to_text(count - 1) + "\"/>"
+
+fn ods_string_cell(text: Text) -> Result[Text, StdError]:
+    if docio_has_bad_char(text) or len(text) > 1000000:
+        return Err(ods_failure("a text cannot be written to a cell (a control character or more than 1000000 characters)"))
+    return Ok("<table:table-cell office:value-type=\"string\" calcext:value-type=\"string\">" + ods_paragraphs(text) + "</table:table-cell>")
+
+fn ods_float_cell(shown: Text) -> Text:
+    return "<table:table-cell office:value-type=\"float\" calcext:value-type=\"float\" office:value=\"" + shown + "\"><text:p>" + shown + "</text:p></table:table-cell>"
+
+fn ods_duration_text(micros: Int) -> Text:
+    var left = micros
+    var sign = ""
+    if left < 0:
+        set sign = "-"
+        set left = -left
+    let hours = left // 3600000000
+    let minutes = (left // 60000000) % 60
+    let seconds = int_to_float(left % 60000000) / 1000000.0
+    return sign + "PT" + int_to_text(hours) + "H" + int_to_text(minutes) + "M" + float_to_text(seconds) + "S"
+
+# The cells of one output column as ODF cell elements.
+fn ods_column_cells(column: Column, options: ExcelWriteOptions) -> Result[List[Text], StdError]:
+    let rows = column_len(column)
+    var cells: List[Text] = []
+    let valid = column_valid(column)
+    let has_valid = array_size(valid) > 0
+    let kind = column.kind
+    var missing = "<table:table-cell/>"
+    if options.na_rep != "":
+        set missing = ods_string_cell(options.na_rep)?
+    var stamps: List[Text] = []
+    if kind == "timestamp":
+        match map_get(column_meta(column), "tz"):
+            Some(zone):
+                if zone != "":
+                    return Err(ods_failure("a spreadsheet does not hold datetimes with time zones; column `" + column.name + "` has one"))
+            None:
+                let nothing = 0
+        set stamps = column_timestamp_texts(column, "T")
+    var row = 0
+    while row < rows:
+        if has_valid and not array_get(valid, row):
+            set cells = list_push(cells, missing)
+        else if kind == "i64":
+            set cells = list_push(cells, ods_float_cell(int_to_text(array_get(column.ints, row))))
+        else if kind == "f64":
+            let value = excel_round_float(array_get(column.floats, row), options.float_format)?
+            set cells = list_push(cells, ods_float_cell(float_to_text(value)))
+        else if kind == "bool":
+            var flag = "false"
+            if array_get(column.flags, row):
+                set flag = "true"
+            set cells = list_push(cells, "<table:table-cell office:value-type=\"boolean\" calcext:value-type=\"boolean\" office:boolean-value=\"" + flag + "\"><text:p>" + text_upper(flag) + "</text:p></table:table-cell>")
+        else if kind == "text" or kind == "category":
+            set cells = list_push(cells, ods_string_cell(column.dictionary[array_get(column.codes, row)])?)
+        else if kind == "timestamp":
+            set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_dt\" office:value-type=\"date\" calcext:value-type=\"date\" office:date-value=\"" + stamps[row] + "\"><text:p>" + stamps[row] + "</text:p></table:table-cell>")
+        else if kind == "date":
+            let shown = column_cell_text(column, row)
+            set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_d\" office:value-type=\"date\" calcext:value-type=\"date\" office:date-value=\"" + shown + "\"><text:p>" + shown + "</text:p></table:table-cell>")
+        else if kind == "time":
+            let micros = array_get(column.ints, row)
+            let shown = column_cell_text(column, row)
+            set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_t\" office:value-type=\"time\" calcext:value-type=\"time\" office:time-value=\"" + ods_duration_text(micros) + "\"><text:p>" + shown + "</text:p></table:table-cell>")
+        else if kind == "duration":
+            let micros = array_get(column.ints, row)
+            set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_t\" office:value-type=\"time\" calcext:value-type=\"time\" office:time-value=\"" + ods_duration_text(micros) + "\"><text:p>" + ods_duration_text(micros) + "</text:p></table:table-cell>")
+        else if kind_is_number(kind) and kind != "decimal":
+            set cells = list_push(cells, ods_float_cell(column_cell_text(column, row)))
+        else:
+            set cells = list_push(cells, ods_string_cell(column_cell_text(column, row))?)
+        set row = row + 1
+    return Ok(cells)
+
+fn ods_sheet_xml(frame: Frame, name: Text, options: ExcelWriteOptions) -> Result[Text, StdError]:
+    if options.startrow < 0 or options.startcol < 0:
+        return Err(ods_failure("startrow and startcol cannot be negative"))
+    let layout = excel_layout(frame, options)?
+    let rows = frame_rows(frame)
+    var columns: List[List[Text]] = []
+    for column in layout.columns:
+        set columns = list_push(columns, ods_column_cells(column, options)?)
+    let width = len(layout.columns)
+    var lines: List[Text] = []
+    if options.startrow > 0:
+        set lines = list_push(lines, "<table:table-row table:number-rows-repeated=\"" + int_to_text(options.startrow) + "\"><table:table-cell/></table:table-row>")
+    var lead = ""
+    if options.startcol > 0:
+        set lead = "<table:table-cell table:number-columns-repeated=\"" + int_to_text(options.startcol) + "\"/>"
+    if options.header:
+        var cells: List[Text] = []
+        var col = 0
+        while col < width:
+            if layout.has_label[col]:
+                set cells = list_push(cells, ods_string_cell(layout.labels[col])?)
+            else:
+                set cells = list_push(cells, "<table:table-cell/>")
+            set col = col + 1
+        set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
+    var row = 0
+    while row < rows:
+        var cells: List[Text] = []
+        var col = 0
+        while col < width:
+            set cells = list_push(cells, columns[col][row])
+            set col = col + 1
+        set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
+        set row = row + 1
+    return Ok("<table:table table:name=\"" + xml_escape_attribute(name) + "\"><table:table-column table:number-columns-repeated=\"" + int_to_text(max_int(width + options.startcol, 1)) + "\"/>" + text_join(lines, "") + "</table:table>")
+
+fn max_int(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+fn ods_namespaces() -> Text:
+    return "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\""
+
+fn ods_styles_xml() -> Text:
+    return "<office:automatic-styles>" + "<number:date-style style:name=\"N_d\"><number:year number:style=\"long\"/><number:text>-</number:text><number:month number:style=\"long\"/><number:text>-</number:text><number:day number:style=\"long\"/></number:date-style>" + "<number:date-style style:name=\"N_dt\"><number:year number:style=\"long\"/><number:text>-</number:text><number:month number:style=\"long\"/><number:text>-</number:text><number:day number:style=\"long\"/><number:text> </number:text><number:hours number:style=\"long\"/><number:text>:</number:text><number:minutes number:style=\"long\"/><number:text>:</number:text><number:seconds number:style=\"long\"/></number:date-style>" + "<number:time-style style:name=\"N_t\"><number:hours number:style=\"long\"/><number:text>:</number:text><number:minutes number:style=\"long\"/><number:text>:</number:text><number:seconds number:style=\"long\"/></number:time-style>" + "<style:style style:name=\"ce_d\" style:family=\"table-cell\" style:data-style-name=\"N_d\"/>" + "<style:style style:name=\"ce_dt\" style:family=\"table-cell\" style:data-style-name=\"N_dt\"/>" + "<style:style style:name=\"ce_t\" style:family=\"table-cell\" style:data-style-name=\"N_t\"/>" + "</office:automatic-styles>"
+
+# The spreadsheet of `sheets` (names and frames in order) as the bytes of an `.ods` file.
+pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelWriteOptions) -> Result[Bytes, StdError]:
+    if len(sheets) != len(frames) or len(frames) == 0:
+        return Err(ods_failure("there must be one sheet name for each frame, and at least one"))
+    var tables: List[Text] = []
+    var at = 0
+    while at < len(frames):
+        let name = sheets[at]
+        if len(name) == 0 or len(name) > 31 or docio_has_bad_char(name):
+            return Err(ods_failure("a sheet name has 1 to 31 characters and no control character"))
+        for c in text_chars(name):
+            if c == "[" or c == "]" or c == ":" or c == "*" or c == "?" or c == "/" or c == "\\":
+                return Err(ods_failure("a sheet name cannot hold `" + c + "`"))
+        if list_contains(tables, name):
+            return Err(ods_failure("two sheets are named `" + name + "`"))
+        set tables = list_push(tables, ods_sheet_xml(frames[at], name, options)?)
+        set at = at + 1
+    var names_seen: List[Text] = []
+    for name in sheets:
+        if list_contains(names_seen, text_lower(name)):
+            return Err(ods_failure("two sheets are named `" + name + "` (sheet names ignore case)"))
+        set names_seen = list_push(names_seen, text_lower(name))
+    let decl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    let content = decl + "<office:document-content " + ods_namespaces() + " office:version=\"1.2\">" + ods_styles_xml() + "<office:body><office:spreadsheet>" + text_join(tables, "") + "</office:spreadsheet></office:body></office:document-content>"
+    let manifest = decl + "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.2\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/><manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>"
+    let styles = decl + "<office:document-styles " + ods_namespaces() + " office:version=\"1.2\"></office:document-styles>"
+    let entries = [ZipInput("mimetype", bytes_from_text("application/vnd.oasis.opendocument.spreadsheet"), 0, 0, ""), ZipInput("META-INF/manifest.xml", bytes_from_text(manifest), 0, 0, ""), ZipInput("content.xml", bytes_from_text(content), 0, 0, ""), ZipInput("styles.xml", bytes_from_text(styles), 0, 0, "")]
+    match zip_pack_method(entries, "deflate", 6, ""):
+        Ok(bytes):
+            return Ok(bytes)
+        Err(problem):
+            return Err(ods_failure(problem.code + ": " + problem.message))
+
+# Writes one frame as the sheet `sheet` of a new `.ods` file; returns the bytes written.
+pub fn frame_write_ods(frame: Frame, path: Text, sheet: Text) -> Result[Int, StdError]:
+    return frame_write_ods_with(frame, path, sheet, excel_write_options())
+
+pub fn frame_write_ods_with(frame: Frame, path: Text, sheet: Text, options: ExcelWriteOptions) -> Result[Int, StdError]:
+    return frames_write_ods(path, [sheet], [frame], options)
+
+pub fn frames_write_ods(path: Text, sheets: List[Text], frames: List[Frame], options: ExcelWriteOptions) -> Result[Int, StdError]:
+    let bytes = frames_ods_bytes(sheets, frames, options)?
+    return source_write_bytes(path, bytes, "none", false)
