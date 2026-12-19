@@ -1,0 +1,1230 @@
+# Reading and writing delimited text: `read_csv`, `read_table`, `read_fwf` and `to_csv` with their options.
+#
+# The common cases run in the runtime's own reader (`std:csv`'s `csv_read_columns_with`), which reads a large file
+# on every core. What it does not read (a separator of several characters or a pattern, a separator found from
+# the first lines, a header of several lines, `converters`, a `skiprows` or `on_bad_lines` function) is read by the
+# reader in this file, which splits the text itself and builds the columns with `cells.gu`.
+
+import "std:csv"
+import "std:fs"
+import "std:regex"
+import "std:text"
+import "cast.gu"
+import "cells.gu"
+import "numfmt.gu"
+import "column.gu"
+import "frame.gu"
+import "index.gu"
+import "options.gu"
+import "scalar.gu"
+import "source.gu"
+import "timestamp.gu"
+import "timestamp_parse.gu"
+
+fn file_failure(problem: FileError, path: Text) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), path, file_error_line(problem), file_error_column(problem))
+
+# Maps the reader's errors onto the frames error codes.
+fn read_failure(problem: FileError, path: Text) -> StdError:
+    let code = file_error_code(problem)
+    let message = file_error_message(problem)
+    if code == "E_CSV_VALUE":
+        if text_slice(message, 0, 15) == "no column named":
+            return frame_error("E_FRAME_COLUMN", message + " in " + path)
+        if text_slice(message, 0, 12) == "unknown kind":
+            return frame_error("E_FRAME_KIND", "unknown column " + message)
+        return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(file_error_line(problem)) + ", " + message)
+    if code == "R_CSV_MALFORMED" or code == "E_CSV_EMPTY":
+        return frame_error("E_FRAME_PARSE", path + " line " + int_to_text(file_error_line(problem)) + ": " + message)
+    if code == "E_CSV_OPTION":
+        return frame_error("E_FRAME_VALUE", "read_csv: " + message)
+    if code == "R_FILE_UTF8":
+        return frame_error("E_FRAME_PARSE", path + ": " + message)
+    return file_failure(problem, path)
+
+fn base_kind(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64" or kind == "bool" or kind == "text"
+
+fn contains_text(items: List[Text], value: Text) -> Bool:
+    for item in items:
+        if item == value:
+            return true
+    return false
+
+fn int_list_text(values: List[Int]) -> List[Text]:
+    var out: List[Text] = []
+    for value in values:
+        set out = list_push(out, int_to_text(value))
+    return out
+
+fn bool_text(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
+# ---- reading: the runtime's reader ------------------------------------------------------------------
+
+fn separator_is_native(separator: Text) -> Bool:
+    if separator == "\\s+":
+        return true
+    if len(separator) != 1:
+        return false
+    return len(bytes_from_text(separator)) == 1
+
+fn needs_text_engine(o: CsvReadOptions) -> Bool:
+    return not separator_is_native(o.separator) or len(o.header_rows) > 0
+
+# The date columns of the options that are not named by their position yet.
+fn date_names(o: CsvReadOptions) -> List[Text]:
+    return o.parse_dates
+
+# The options as the runtime's reader takes them. A kind the reader does not have (`timestamp`, `category`, ...) and a
+# date column are read as text and converted afterwards, which `finish_frame` does.
+fn native_options(o: CsvReadOptions) -> Result[Map[Text, Text], StdError]:
+    var m: Map[Text, Text] = {}
+    set m = map_set(m, "sep", o.separator)
+    set m = map_set(m, "quotechar", o.quotechar)
+    set m = map_set(m, "doublequote", bool_text(o.doublequote))
+    if o.escapechar != "":
+        set m = map_set(m, "escapechar", o.escapechar)
+    set m = map_set(m, "quoting", o.quoting)
+    if o.comment != "":
+        set m = map_set(m, "comment", o.comment)
+    if o.lineterminator != "":
+        set m = map_set(m, "lineterminator", o.lineterminator)
+    set m = map_set(m, "skipinitialspace", bool_text(o.skipinitialspace))
+    set m = map_set(m, "skip_blank_lines", bool_text(o.skip_blank_lines))
+    if o.header_row >= 0:
+        set m = map_set(m, "header", int_to_text(o.header_row))
+    else if not o.header:
+        set m = map_set(m, "header", "none")
+    else if len(o.names) > 0:
+        set m = map_set(m, "header", "none")
+    if len(o.names) > 0:
+        set m = map_set(m, "names", csv_list(o.names))
+    if len(o.usecols) > 0:
+        set m = map_set(m, "usecols", csv_list(o.usecols))
+    if len(o.usecols_index) > 0:
+        set m = map_set(m, "usecols_index", csv_list(int_list_text(o.usecols_index)))
+    if o.skiprows > 0:
+        set m = map_set(m, "skiprows", int_to_text(o.skiprows))
+    if len(o.skiprows_lines) > 0:
+        set m = map_set(m, "skiprows_lines", csv_list(int_list_text(o.skiprows_lines)))
+    if o.skipfooter > 0:
+        set m = map_set(m, "skipfooter", int_to_text(o.skipfooter))
+    if o.nrows >= 0:
+        set m = map_set(m, "nrows", int_to_text(o.nrows))
+    set m = map_set(m, "na_filter", bool_text(o.na_filter))
+    set m = map_set(m, "keep_default_na", bool_text(o.keep_default_na))
+    if len(o.na_values) > 0:
+        set m = map_set(m, "na_values", csv_list(o.na_values))
+    for name in o.column_na_values:
+        match map_get(o.column_na_values, name):
+            Some(values):
+                set m = map_set(m, "na_values." + name, csv_list(values))
+            None:
+                set m = m
+    if len(o.true_values) > 0:
+        set m = map_set(m, "true_values", csv_list(o.true_values))
+    if len(o.false_values) > 0:
+        set m = map_set(m, "false_values", csv_list(o.false_values))
+    if o.thousands != "":
+        set m = map_set(m, "thousands", o.thousands)
+    set m = map_set(m, "decimal", o.decimal)
+    set m = map_set(m, "encoding", o.encoding)
+    set m = map_set(m, "encoding_errors", o.encoding_errors)
+    set m = map_set(m, "on_bad_lines", o.on_bad_lines)
+    for name in o.kinds:
+        let kind = unwrap(map_get(o.kinds, name))
+        if base_kind(kind) and not contains_text(date_names(o), name):
+            set m = map_set(m, "kind." + name, kind)
+        else:
+            set m = map_set(m, "kind." + name, "text")
+    if o.default_kind != "":
+        if base_kind(o.default_kind):
+            set m = map_set(m, "default_kind", o.default_kind)
+        else:
+            set m = map_set(m, "default_kind", "text")
+    return Ok(m)
+
+fn column_of(part: CsvColumn) -> Result[Column, StdError]:
+    if part.kind == "i64":
+        return Ok(column_from_i64(part.name, part.ints, part.valid))
+    if part.kind == "f64":
+        return Ok(column_from_f64(part.name, part.floats, part.valid))
+    if part.kind == "bool":
+        return Ok(column_from_bool(part.name, part.flags, part.valid))
+    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+
+fn frame_of_parts(parts: List[CsvColumn], where: Text) -> Result[Frame, StdError]:
+    var seen: Map[Text, Int] = {}
+    var columns: List[Column] = []
+    for part in parts:
+        if map_has(seen, part.name):
+            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + part.name + "` in " + where))
+        set seen = map_set(seen, part.name, 1)
+        set columns = list_push(columns, column_of(part)?)
+    return frame_new(columns)
+
+# The date columns, by name or (a number) by position.
+fn date_columns(frame: Frame, o: CsvReadOptions) -> List[Text]:
+    var found: List[Text] = []
+    let names = frame_names(frame)
+    for item in o.parse_dates:
+        if contains_text(names, item):
+            set found = list_push(found, item)
+        else:
+            match text_parse_int(item):
+                Ok(position):
+                    if position >= 0 and position < len(names):
+                        set found = list_push(found, names[position])
+                Err(problem):
+                    set found = found
+    return found
+
+fn date_options(o: CsvReadOptions) -> DatetimeOptions:
+    var d = datetime_options()
+    set d = datetime_with_format(d, o.date_format)
+    set d = datetime_with_dayfirst(d, o.dayfirst)
+    return d
+
+# What the runtime's reader leaves undone: kinds it has no name for, dates, and the index.
+fn finish_frame(frame: Frame, o: CsvReadOptions) -> Result[Frame, StdError]:
+    var out = frame
+    let dates = date_columns(frame, o)
+    var columns: List[Column] = []
+    for column in frame_columns(out):
+        let name = column_name(column)
+        var made = column
+        var wanted = o.default_kind
+        var explicit = false
+        match map_get(o.kinds, name):
+            Some(kind):
+                set wanted = kind
+                set explicit = true
+            None:
+                set wanted = o.default_kind
+        if contains_text(dates, name):
+            if column_kind(made) != "text":
+                set made = column_cast(made, "text")?
+            let parsed = column_to_datetime_with(made, date_options(o))
+            if is_ok(parsed):
+                set made = unwrap(parsed)
+            else if o.date_format != "":
+                return Err(error(parsed))
+        else if wanted != "" and not base_kind(wanted):
+            set made = column_cast(made, wanted)?
+        set columns = list_push(columns, made)
+    set out = frame_new(columns)?
+    return index_of(out, o)
+
+fn index_of(frame: Frame, o: CsvReadOptions) -> Result[Frame, StdError]:
+    var names: List[Text] = o.index_col
+    let all = frame_names(frame)
+    for position in o.index_positions:
+        if position < 0 or position >= len(all):
+            return Err(frame_error("E_FRAME_COLUMN", "index_col position " + int_to_text(position) + " is out of range"))
+        set names = list_push(names, all[position])
+    if len(names) == 0:
+        return Ok(frame)
+    return frame_set_index(frame, names)
+
+fn read_native_bytes(data: Bytes, o: CsvReadOptions, where: Text) -> Result[Frame, StdError]:
+    let m = native_options(o)?
+    let read = csv_read_columns_bytes(data, m)
+    if not is_ok(read):
+        return Err(read_failure(error(read), where))
+    return finish_frame(frame_of_parts(unwrap(read), where)?, o)
+
+fn plain_file(path: Text, o: CsvReadOptions) -> Bool:
+    if source_is_url(path):
+        return false
+    match source_compression(path, o.compression):
+        Ok(kind):
+            return kind == "none"
+        Err(problem):
+            return false
+
+# Reads a delimited text file with a header row (`pandas.read_csv(path)`), with every default as pandas has it:
+# a column is `i64` when every present value is an integer, else `f64`, else `bool` (`True`/`False`, any
+# of the three spellings pandas knows), else `text`; the texts of `cells_default_na()` are missing.
+pub fn frame_read_csv(path: Text) -> Result[Frame, StdError]:
+    return frame_read_csv_opts(path, csv_read_options())
+
+# As `frame_read_csv`, with the kinds of some columns fixed (`dtype`): `"i64"`, `"f64"`, `"bool"`, `"text"` or any kind
+# `column_cast` knows. A value that does not fit is `E_FRAME_PARSE`.
+pub fn frame_read_csv_with(path: Text, kinds: Map[Text, Text]) -> Result[Frame, StdError]:
+    return frame_read_csv_opts(path, csv_read_with_kinds(csv_read_options(), kinds))
+
+# `pandas.read_csv(path, ...)` with the options of `csv_read_options()`. The path may be a file, a file of any
+# compression `source.gu` reads, or an `http://` / `https://` address.
+pub fn frame_read_csv_opts(path: Text, o: CsvReadOptions) -> Result[Frame, StdError]:
+    if needs_text_engine(o):
+        return read_with_engine(path, o, empty_converters(), false, skip_none, false, bad_none, false)
+    if plain_file(path, o):
+        let m = native_options(o)?
+        let read = csv_read_columns_with(path, m)
+        if not is_ok(read):
+            return Err(read_failure(error(read), path))
+        return finish_frame(frame_of_parts(unwrap(read), path)?, o)
+    let data = source_read_bytes(path, o.compression)?
+    return read_native_bytes(data, o, path)
+
+# `pandas.read_csv(io.BytesIO(data), ...)`.
+pub fn frame_read_csv_bytes(data: Bytes, o: CsvReadOptions) -> Result[Frame, StdError]:
+    if needs_text_engine(o):
+        let text = source_decode(data, o.encoding, o.encoding_errors, "<bytes>")?
+        return table_from_text(text, "<bytes>", o, empty_converters(), false, skip_none, false, bad_none, false)
+    return read_native_bytes(data, o, "<bytes>")
+
+# `pandas.read_csv(io.StringIO(text), ...)`.
+pub fn frame_read_csv_text(text: Text, o: CsvReadOptions) -> Result[Frame, StdError]:
+    if needs_text_engine(o):
+        return table_from_text(text, "<text>", o, empty_converters(), false, skip_none, false, bad_none, false)
+    return read_native_bytes(bytes_from_text(text), o, "<text>")
+
+# `pandas.read_table`: the same reader; start from `csv_table_options()`, whose separator is a tab.
+pub fn frame_read_table(path: Text, o: CsvReadOptions) -> Result[Frame, StdError]:
+    return frame_read_csv_opts(path, o)
+
+# The options of `read_table`: `csv_read_options()` with a tab as separator.
+pub fn csv_table_options() -> CsvReadOptions:
+    return csv_read_with_separator(csv_read_options(), "\t")
+
+# `read_csv(converters={name: f})`: `converters` maps a column name to a function that turns each text cell of that
+# column into a `Scalar` (the cell is passed unchanged, a missing-looking text too); the other columns read as usual.
+pub fn frame_read_csv_converters(path: Text, o: CsvReadOptions, converters: Map[Text, fn(Text) -> Scalar]) -> Result[Frame, StdError]:
+    return read_with_engine(path, o, converters, true, skip_none, false, bad_none, false)
+
+# `read_csv(skiprows=f)`: `skip` is called with each 0-based line number and the line is skipped when it returns true.
+pub fn frame_read_csv_skipping(path: Text, o: CsvReadOptions, skip: fn(Int) -> Bool) -> Result[Frame, StdError]:
+    return read_with_engine(path, o, empty_converters(), false, skip, true, bad_none, false)
+
+# `read_csv(on_bad_lines=f)`: `fix` is called with the fields of a line that has more fields than the header; it returns
+# the fields to use instead, or `None` to drop the line.
+pub fn frame_read_csv_bad_lines(path: Text, o: CsvReadOptions, fix: fn(List[Text]) -> Option[List[Text]]) -> Result[Frame, StdError]:
+    return read_with_engine(path, o, empty_converters(), false, skip_none, false, fix, true)
+
+fn empty_converters() -> Map[Text, fn(Text) -> Scalar]:
+    let none: Map[Text, fn(Text) -> Scalar] = {}
+    return none
+
+fn skip_none(line: Int) -> Bool:
+    return false
+
+fn bad_none(fields: List[Text]) -> Option[List[Text]]:
+    return None
+
+# ---- reading: the reader in this file ---------------------------------------------------------------
+
+fn read_with_engine(path: Text, o: CsvReadOptions, converters: Map[Text, fn(Text) -> Scalar], has_converters: Bool, skip: fn(Int) -> Bool, has_skip: Bool, fix: fn(List[Text]) -> Option[List[Text]], has_fix: Bool) -> Result[Frame, StdError]:
+    let text = source_read_text(path, o.compression, o.encoding, o.encoding_errors)?
+    return table_from_text(text, path, o, converters, has_converters, skip, has_skip, fix, has_fix)
+
+fn is_space(one: Text) -> Bool:
+    return one == " " or one == "\t"
+
+# Splits `text` into records of fields with a single-character separator, quotes, an escape character, comments and
+# line ends of any of `\n`, `\r\n` and `\r` (or one `lineterminator` character). Each record is paired with nothing
+# else: a blank line is the empty list.
+fn split_records(text: Text, o: CsvReadOptions, sep: Text, where: Text) -> Result[List[List[Text]], StdError]:
+    var records: List[List[Text]] = []
+    var fields: List[Text] = []
+    var pieces: List[Text] = []
+    var in_quote = false
+    var quoted_field = false
+    var at_start = true
+    var skip_lf = false
+    var escaped = false
+    var in_comment = false
+    let chars = text_chars(text)
+    let quote = o.quotechar
+    let terminator = o.lineterminator
+    var index = 0
+    let count = len(chars)
+    var line = 1
+    while index < count:
+        let one = chars[index]
+        set index = index + 1
+        if skip_lf:
+            set skip_lf = false
+            if one == "\n":
+                continue
+        if in_comment:
+            if (terminator == "" and (one == "\n" or one == "\r")) or (terminator != "" and one == terminator):
+                set in_comment = false
+                if terminator == "" and one == "\r":
+                    set skip_lf = true
+                set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+                set fields = []
+                set pieces = []
+                set quoted_field = false
+                set at_start = true
+                set line = line + 1
+            continue
+        if escaped:
+            set pieces = list_push(pieces, one)
+            set escaped = false
+            set at_start = false
+            continue
+        if in_quote:
+            if one == quote and quote != "":
+                if o.doublequote and index < count and chars[index] == quote:
+                    set pieces = list_push(pieces, quote)
+                    set index = index + 1
+                else:
+                    set in_quote = false
+            else if o.escapechar != "" and one == o.escapechar:
+                set escaped = true
+            else:
+                if one == "\n":
+                    set line = line + 1
+                set pieces = list_push(pieces, one)
+            continue
+        if o.escapechar != "" and one == o.escapechar:
+            set escaped = true
+            continue
+        if quote != "" and one == quote and o.quoting != "none" and (at_start or (len(pieces) == 0 and not quoted_field)):
+            set in_quote = true
+            set quoted_field = true
+            set at_start = false
+            continue
+        if one == sep:
+            set fields = list_push(fields, text_join_native(pieces, ""))
+            set pieces = []
+            set quoted_field = false
+            set at_start = true
+            continue
+        if o.comment != "" and one == o.comment:
+            set in_comment = true
+            continue
+        let ends = (terminator == "" and (one == "\n" or one == "\r")) or (terminator != "" and one == terminator)
+        if ends:
+            if terminator == "" and one == "\r":
+                set skip_lf = true
+            set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+            set fields = []
+            set pieces = []
+            set quoted_field = false
+            set at_start = true
+            set line = line + 1
+            continue
+        if o.skipinitialspace and at_start and is_space(one) and len(pieces) == 0:
+            continue
+        set pieces = list_push(pieces, one)
+        set at_start = false
+    if in_quote:
+        return Err(frame_error("E_FRAME_PARSE", where + ": a quoted field is not closed (EOF inside a string)"))
+    if len(fields) > 0 or len(pieces) > 0 or quoted_field:
+        set records = list_push(records, finish_record(fields, pieces, quoted_field, at_start))
+    return Ok(records)
+
+# A record's fields once its line ends: nothing on the line is the empty list (a blank line).
+fn finish_record(fields: List[Text], pieces: List[Text], quoted: Bool, at_start: Bool) -> List[Text]:
+    if len(fields) == 0 and len(pieces) == 0 and not quoted:
+        let blank: List[Text] = []
+        return blank
+    return list_push(fields, text_join_native(pieces, ""))
+
+# The records of text whose lines are split by a regular expression (a separator of several characters).
+fn split_by_pattern(text: Text, o: CsvReadOptions, pattern: Text, where: Text) -> Result[List[List[Text]], StdError]:
+    var records: List[List[Text]] = []
+    var lines = text_split(text_replace_native(text, "\r\n", "\n"), "\n")
+    if o.lineterminator != "":
+        set lines = text_split(text, o.lineterminator)
+    var at = 0
+    for one in lines:
+        set at = at + 1
+        if at == len(lines) and one == "":
+            continue
+        var line = one
+        if o.comment != "":
+            match text_index_of(line, o.comment):
+                Some(cut):
+                    set line = text_slice(line, 0, cut)
+                None:
+                    set line = line
+        if line == "":
+            let blank: List[Text] = []
+            set records = list_push(records, blank)
+            continue
+        match regex_split(pattern, line):
+            Ok(parts):
+                set records = list_push(records, parts)
+            Err(problem):
+                return Err(frame_error("E_FRAME_VALUE", "the separator `" + pattern + "` is not a pattern: " + problem.message))
+    return Ok(records)
+
+fn sniff(lines: List[Text]) -> Text:
+    let candidates = [",", ";", "\t", "|", ":", " "]
+    var best = ","
+    var best_count = 0
+    for candidate in candidates:
+        var counts: List[Int] = []
+        for line in lines:
+            if line != "":
+                set counts = list_push(counts, len(text_split(line, candidate)) - 1)
+        if len(counts) > 0 and counts[0] > 0:
+            var same = true
+            for count in counts:
+                if count != counts[0]:
+                    set same = false
+            if same and counts[0] > best_count:
+                set best = candidate
+                set best_count = counts[0]
+    return best
+
+fn first_lines(text: Text, count: Int) -> List[Text]:
+    var out: List[Text] = []
+    for line in text_split(text_replace_native(text, "\r\n", "\n"), "\n"):
+        if len(out) >= count:
+            break
+        if line != "":
+            set out = list_push(out, line)
+    return out
+
+fn records_of(text: Text, o: CsvReadOptions, where: Text) -> Result[List[List[Text]], StdError]:
+    var sep = o.separator
+    if sep == "":
+        set sep = sniff(first_lines(text, 5))
+    if len(sep) == 1:
+        return split_records(text, o, sep, where)
+    return split_by_pattern(text, o, sep, where)
+
+fn mangled(names: List[Text]) -> List[Text]:
+    var seen: Map[Text, Int] = {}
+    var out: List[Text] = []
+    var at = 0
+    for name in names:
+        var label = name
+        if label == "":
+            set label = "Unnamed: " + int_to_text(at)
+        match map_get(seen, label):
+            Some(times):
+                set seen = map_set(seen, label, times + 1)
+                var candidate = label + "." + int_to_text(times)
+                while map_has(seen, candidate):
+                    set candidate = candidate + "_"
+                set label = candidate
+                set seen = map_set(seen, label, 1)
+            None:
+                set seen = map_set(seen, label, 1)
+        set out = list_push(out, label)
+        set at = at + 1
+    return out
+
+# Selects the columns `usecols` (names) and `usecols_index` (positions) name, keeping file order.
+fn selected_positions(names: List[Text], o: CsvReadOptions) -> Result[List[Int], StdError]:
+    var keep: List[Int] = []
+    var at = 0
+    if len(o.usecols) > 0:
+        for wanted in o.usecols:
+            if not contains_text(names, wanted):
+                return Err(frame_error("E_FRAME_COLUMN", "usecols names `" + wanted + "`, which is not a column"))
+        for name in names:
+            if contains_text(o.usecols, name):
+                set keep = list_push(keep, at)
+            set at = at + 1
+        return Ok(keep)
+    if len(o.usecols_index) > 0:
+        for position in o.usecols_index:
+            if position < 0 or position >= len(names):
+                return Err(frame_error("E_FRAME_COLUMN", "usecols position " + int_to_text(position) + " is out of range"))
+        for name in names:
+            var wanted = false
+            for position in o.usecols_index:
+                if position == at:
+                    set wanted = true
+            if wanted:
+                set keep = list_push(keep, at)
+            set at = at + 1
+        return Ok(keep)
+    for name in names:
+        set keep = list_push(keep, at)
+        set at = at + 1
+    return Ok(keep)
+
+fn rules_of(o: CsvReadOptions) -> CellRules:
+    var r = cell_rules()
+    set r = cell_rules_with_na_values(r, o.na_values)
+    set r = cell_rules_with_keep_default_na(r, o.keep_default_na)
+    set r = cell_rules_with_na_filter(r, o.na_filter)
+    set r = cell_rules_with_column_na_values(r, o.column_na_values)
+    set r = cell_rules_with_true_values(r, o.true_values)
+    set r = cell_rules_with_false_values(r, o.false_values)
+    set r = cell_rules_with_thousands(r, o.thousands)
+    set r = cell_rules_with_decimal(r, o.decimal)
+    var kinds: Map[Text, Text] = {}
+    for name in o.kinds:
+        let kind = unwrap(map_get(o.kinds, name))
+        if base_kind(kind):
+            set kinds = map_set(kinds, name, kind)
+    set r = cell_rules_with_kinds(r, kinds)
+    if base_kind(o.default_kind):
+        set r = cell_rules_with_default_kind(r, o.default_kind)
+    return r
+
+fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[Text, fn(Text) -> Scalar], has_converters: Bool, skip: fn(Int) -> Bool, has_skip: Bool, fix: fn(List[Text]) -> Option[List[Text]], has_fix: Bool) -> Result[Frame, StdError]:
+    let all = records_of(text, o, where)?
+    # Lines that are skipped, then blank lines.
+    var rows: List[List[Text]] = []
+    var line = 0
+    for record in all:
+        var dropped = false
+        if line < o.skiprows or contains_int(o.skiprows_lines, line):
+            set dropped = true
+        else if has_skip and skip(line):
+            set dropped = true
+        else if len(record) == 0 and o.skip_blank_lines:
+            set dropped = true
+        set line = line + 1
+        if not dropped:
+            set rows = list_push(rows, record)
+    var header: List[Text] = []
+    var data_from = 0
+    var width = 0
+    if len(o.header_rows) > 0:
+        var last = 0
+        for number in o.header_rows:
+            if number >= len(rows):
+                return Err(frame_error("E_FRAME_PARSE", where + ": the header line " + int_to_text(number) + " is past the end of the file"))
+            if number + 1 > last:
+                set last = number + 1
+        set width = len(rows[o.header_rows[0]])
+        var joined: List[Text] = []
+        var column = 0
+        while column < width:
+            var parts: List[Text] = []
+            for number in o.header_rows:
+                if column < len(rows[number]):
+                    set parts = list_push(parts, rows[number][column])
+            set joined = list_push(joined, text_join_native(parts, "_"))
+            set column = column + 1
+        set header = joined
+        set data_from = last
+    else if len(o.names) > 0 and o.header_row < 0:
+        set header = o.names
+        set width = len(o.names)
+    else if o.header or o.header_row >= 0:
+        var at_row = 0
+        if o.header_row > 0:
+            set at_row = o.header_row
+        if at_row >= len(rows):
+            if len(rows) == 0 and len(o.names) == 0:
+                return Err(frame_error("E_FRAME_PARSE", where + ": there is no header line to take the names from"))
+            set header = o.names
+        else:
+            set header = rows[at_row]
+            set data_from = at_row + 1
+        set width = len(header)
+        if len(o.names) > 0:
+            set header = o.names
+            set width = len(o.names)
+    else:
+        for record in rows:
+            if len(record) > width:
+                set width = len(record)
+        var numbers: List[Text] = []
+        var at = 0
+        while at < width:
+            set numbers = list_push(numbers, int_to_text(at))
+            set at = at + 1
+        set header = numbers
+    if len(header) < width:
+        var padded = header
+        while len(padded) < width:
+            set padded = list_push(padded, "")
+        set header = padded
+    set header = mangled(header)
+    var data: List[List[Text]] = []
+    var number = data_from
+    var done = 0
+    while number < len(rows):
+        if o.nrows >= 0 and done >= o.nrows:
+            break
+        var record = rows[number]
+        set number = number + 1
+        if len(record) > width:
+            if has_fix:
+                match fix(record):
+                    Some(replaced):
+                        set record = replaced
+                    None:
+                        continue
+            else if o.on_bad_lines == "skip" or o.on_bad_lines == "warn":
+                continue
+            else:
+                return Err(frame_error("E_FRAME_PARSE", where + ": expected " + int_to_text(width) + " fields in a line, saw " + int_to_text(len(record))))
+        set data = list_push(data, record)
+        set done = done + 1
+    if o.skipfooter > 0:
+        var keep = len(data) - o.skipfooter
+        if keep < 0:
+            set keep = 0
+        var trimmed: List[List[Text]] = []
+        var at = 0
+        while at < keep:
+            set trimmed = list_push(trimmed, data[at])
+            set at = at + 1
+        set data = trimmed
+    let positions = selected_positions(header, o)?
+    var names: List[Text] = []
+    var cells: List[List[Text]] = []
+    for position in positions:
+        set names = list_push(names, header[position])
+        var column: List[Text] = []
+        for record in data:
+            if position < len(record):
+                set column = list_push(column, record[position])
+            else:
+                set column = list_push(column, "")
+        set cells = list_push(cells, column)
+    let rules = rules_of(o)
+    var built: List[Column] = []
+    var at = 0
+    for name in names:
+        match map_get(converters, name):
+            Some(convert):
+                set built = list_push(built, cells_column_converted(name, cells[at], convert)?)
+            None:
+                set built = list_push(built, cells_column(name, cells[at], rules)?)
+        set at = at + 1
+    return finish_frame(frame_new(built)?, o)
+
+fn contains_int(values: List[Int], value: Int) -> Bool:
+    for item in values:
+        if item == value:
+            return true
+    return false
+
+# ---- reading in chunks -------------------------------------------------------------------------------
+
+# A reader that hands out a CSV file `chunk_rows` rows at a time (`read_csv(chunksize=n)`).
+pub record CsvFrameReader:
+    handle: FileReader
+    options: CsvReadOptions
+    chunk_rows: Int
+    path: Text
+    temporary: Text
+
+# Opens a chunked reader. Each chunk's kinds are inferred from its own rows, as pandas does. A file with a
+# compression or an address is first read into a temporary file. A separator the runtime's reader does not
+# take (a pattern, or sniffed) is `E_FRAME_VALUE`: read the whole file instead.
+pub fn frame_csv_reader(path: Text, o: CsvReadOptions, chunk_rows: Int) -> Result[CsvFrameReader, StdError]:
+    if chunk_rows < 1:
+        return Err(frame_error("E_FRAME_VALUE", "chunk_rows must be at least 1"))
+    if needs_text_engine(o):
+        return Err(frame_error("E_FRAME_VALUE", "a chunked read needs a one-character separator and a one-line header"))
+    let m = native_options(o)?
+    var target = path
+    var temporary = ""
+    if not plain_file(path, o):
+        let data = source_read_bytes(path, o.compression)?
+        let made = fs_temp_file("frames-csv")
+        if not is_ok(made):
+            return Err(file_failure(error(made), path))
+        set temporary = unwrap(made)
+        let wrote = write_bytes(temporary, data)
+        if not is_ok(wrote):
+            return Err(file_failure(error(wrote), path))
+        set target = temporary
+    let opened = csv_open_columns(target, m)
+    if not is_ok(opened):
+        if temporary != "":
+            let _gone = fs_remove(temporary)
+        return Err(read_failure(error(opened), path))
+    return Ok(CsvFrameReader(unwrap(opened), o, chunk_rows, path, temporary))
+
+# The next chunk, or `None` after the last. A file with a header and no rows gives one chunk with no rows.
+pub fn frame_csv_next(reader: CsvFrameReader) -> Result[Option[Frame], StdError]:
+    let next = csv_next_columns(reader.handle, reader.chunk_rows)
+    if not is_ok(next):
+        return Err(read_failure(error(next), reader.path))
+    match unwrap(next):
+        None:
+            return Ok(None)
+        Some(parts):
+            let frame = finish_frame(frame_of_parts(parts, reader.path)?, reader.options)?
+            return Ok(Some(frame))
+
+# Closes the reader and removes its temporary file.
+pub fn frame_csv_close(reader: CsvFrameReader) -> Result[Int, StdError]:
+    let closed = fs_close_reader(reader.handle)
+    if reader.temporary != "":
+        let _gone = fs_remove(reader.temporary)
+    if not is_ok(closed):
+        return Err(file_failure(error(closed), reader.path))
+    return Ok(0)
+
+# ---- fixed-width files ---------------------------------------------------------------------------------
+
+fn fwf_lines(text: Text, o: CsvReadOptions) -> List[Text]:
+    var lines: List[Text] = []
+    var at = 0
+    var kept = 0
+    let all = text_split(text_replace_native(text_replace_native(text, "\r\n", "\n"), "\r", "\n"), "\n")
+    for line in all:
+        set at = at + 1
+        if at == len(all) and line == "":
+            continue
+        if at - 1 < o.skiprows:
+            continue
+        if o.comment != "":
+            match text_index_of(line, o.comment):
+                Some(cut):
+                    if text_trim_native(text_slice(line, 0, cut)) == "":
+                        continue
+                    set lines = list_push(lines, text_slice(line, 0, cut))
+                    continue
+                None:
+                    set kept = kept + 1
+        if line == "" and o.skip_blank_lines:
+            continue
+        set lines = list_push(lines, line)
+    return lines
+
+fn field_of(line: Text, from: Int, to: Int) -> Text:
+    let size = len(line)
+    if from >= size:
+        return ""
+    var stop = to
+    if stop > size:
+        set stop = size
+    return text_trim_native(text_slice(line, from, stop))
+
+# Column boundaries found from the first `rows` lines: a run of columns that are blank on every line separates fields.
+fn infer_colspecs(lines: List[Text], rows: Int) -> List[List[Int]]:
+    var width = 0
+    var taken = 0
+    for line in lines:
+        if taken >= rows:
+            break
+        if len(line) > width:
+            set width = len(line)
+        set taken = taken + 1
+    var blank: List[Bool] = []
+    var column = 0
+    while column < width:
+        var every = true
+        var seen = 0
+        for line in lines:
+            if seen >= rows:
+                break
+            set seen = seen + 1
+            if column < len(line) and text_slice(line, column, column + 1) != " " and text_slice(line, column, column + 1) != "\t":
+                set every = false
+        set blank = list_push(blank, every)
+        set column = column + 1
+    var specs: List[List[Int]] = []
+    var start = -1
+    set column = 0
+    while column < width:
+        if not blank[column] and start < 0:
+            set start = column
+        if blank[column] and start >= 0:
+            set specs = list_push(specs, [start, column])
+            set start = -1
+        set column = column + 1
+    if start >= 0:
+        set specs = list_push(specs, [start, width])
+    return specs
+
+fn fwf_frame(text: Text, specs: List[List[Int]], infer_rows: Int, o: CsvReadOptions, where: Text) -> Result[Frame, StdError]:
+    let lines = fwf_lines(text, o)
+    var bounds = specs
+    if len(specs) == 0:
+        set bounds = infer_colspecs(lines, infer_rows)
+    for spec in bounds:
+        if len(spec) != 2 or spec[0] < 0 or spec[1] < spec[0]:
+            return Err(frame_error("E_FRAME_VALUE", "a colspec is a [from, to) pair of positions with from <= to"))
+    var header: List[Text] = []
+    var first = 0
+    if len(o.names) > 0:
+        set header = o.names
+        if len(o.names) != len(bounds):
+            return Err(frame_error("E_FRAME_SHAPE", "names has " + int_to_text(len(o.names)) + " names for " + int_to_text(len(bounds)) + " columns"))
+    else if o.header and len(lines) > 0:
+        for spec in bounds:
+            set header = list_push(header, field_of(lines[0], spec[0], spec[1]))
+        set first = 1
+    else:
+        var at = 0
+        for spec in bounds:
+            set header = list_push(header, int_to_text(at))
+            set at = at + 1
+    set header = mangled(header)
+    var columns: List[List[Text]] = []
+    for spec in bounds:
+        set columns = list_push(columns, [])
+    var count = 0
+    var row = first
+    while row < len(lines):
+        if o.nrows >= 0 and count >= o.nrows:
+            break
+        var at = 0
+        for spec in bounds:
+            set columns = list_set(columns, at, list_push(columns[at], field_of(lines[row], spec[0], spec[1])))
+            set at = at + 1
+        set count = count + 1
+        set row = row + 1
+    let positions = selected_positions(header, o)?
+    var names: List[Text] = []
+    var cells: List[List[Text]] = []
+    for position in positions:
+        set names = list_push(names, header[position])
+        set cells = list_push(cells, columns[position])
+    let frame = cells_frame(names, cells, rules_of(o))?
+    return finish_frame(frame, o)
+
+# `pandas.read_fwf(path, colspecs=...)`: each column is a `[from, to)` pair of character positions. `o` gives the header,
+# names, skiprows, nrows, comment and cell rules (`csv_read_options()`).
+pub fn frame_read_fwf(path: Text, colspecs: List[List[Int]], o: CsvReadOptions) -> Result[Frame, StdError]:
+    let text = source_read_text(path, o.compression, o.encoding, o.encoding_errors)?
+    return fwf_frame(text, colspecs, 100, o, path)
+
+# `read_fwf(widths=[...])`: columns of the given widths, one after another.
+pub fn frame_read_fwf_widths(path: Text, widths: List[Int], o: CsvReadOptions) -> Result[Frame, StdError]:
+    var specs: List[List[Int]] = []
+    var at = 0
+    for width in widths:
+        if width < 0:
+            return Err(frame_error("E_FRAME_VALUE", "a width must not be negative"))
+        set specs = list_push(specs, [at, at + width])
+        set at = at + width
+    return frame_read_fwf(path, specs, o)
+
+# `read_fwf(colspecs="infer", infer_nrows=n)`: the column boundaries are the runs of columns blank in the first `infer_rows` lines.
+pub fn frame_read_fwf_infer(path: Text, infer_rows: Int, o: CsvReadOptions) -> Result[Frame, StdError]:
+    let text = source_read_text(path, o.compression, o.encoding, o.encoding_errors)?
+    return fwf_frame(text, [], infer_rows, o, path)
+
+# The text of a fixed-width table held in memory, as `read_fwf(io.StringIO(text))`.
+pub fn frame_read_fwf_text(text: Text, colspecs: List[List[Int]], o: CsvReadOptions) -> Result[Frame, StdError]:
+    return fwf_frame(text, colspecs, 100, o, "<text>")
+
+# ---- writing ------------------------------------------------------------------------------------------
+
+# Rows turned into text at a time.
+fn write_chunk_rows() -> Int:
+    return 20000
+
+# One column ready to be written: its cells rendered a chunk at a time.
+record CsvColumnPlan:
+    column: Column
+    mode: Int
+    # For a text column: each dictionary entry as it is written, quotes included.
+    entries: List[Text]
+    # For a timestamp column: every row, as written.
+    stamps: List[Text]
+
+fn escape_failure() -> StdError:
+    return frame_error("E_FRAME_VALUE", "to_csv: a field holds a character that needs an escape character and escapechar is not set")
+
+fn has_any(text: Text, chars: List[Text]) -> Bool:
+    for one in chars:
+        if one != "" and text_find(text, one, 0) >= 0:
+            return true
+    return false
+
+fn special_chars(o: CsvWriteOptions) -> List[Text]:
+    var chars = [o.separator, "\n", "\r"]
+    if o.quotechar != "":
+        set chars = list_push(chars, o.quotechar)
+    if o.escapechar != "":
+        set chars = list_push(chars, o.escapechar)
+    for one in text_chars(o.lineterminator):
+        set chars = list_push(chars, one)
+    return chars
+
+# A field's text as it is written: quoted when `csv.writer` would, with the quote character doubled or escaped.
+fn written_field(text: Text, numeric: Bool, o: CsvWriteOptions, special: List[Text], single: Bool) -> Result[Text, StdError]:
+    var quote = false
+    if o.quoting == "all":
+        set quote = true
+    else if o.quoting == "nonnumeric":
+        set quote = not numeric
+    else if o.quoting == "none":
+        set quote = false
+    else:
+        set quote = has_any(text, special) or (single and text == "")
+    if o.quoting == "none":
+        if has_any(text, special):
+            if o.escapechar == "":
+                return Err(escape_failure())
+            var escaped = text_replace_native(text, o.escapechar, o.escapechar + o.escapechar)
+            for one in special:
+                if one != o.escapechar and one != "" and text_find(escaped, one, 0) >= 0:
+                    set escaped = text_replace_native(escaped, one, o.escapechar + one)
+            return Ok(escaped)
+        return Ok(text)
+    if not quote:
+        return Ok(text)
+    var inner = text
+    if o.quotechar != "" and text_find(text, o.quotechar, 0) >= 0:
+        if o.doublequote:
+            set inner = text_replace_native(text, o.quotechar, o.quotechar + o.quotechar)
+        else if o.escapechar != "":
+            set inner = text_replace_native(text, o.quotechar, o.escapechar + o.quotechar)
+        else:
+            return Err(escape_failure())
+    if o.quotechar == "":
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: quotechar is empty but a field needs quoting"))
+    return Ok(o.quotechar + inner + o.quotechar)
+
+fn float_written(value: Float64, o: CsvWriteOptions) -> Result[Text, StdError]:
+    var shown = ""
+    if o.float_format != "":
+        set shown = float_formatted(o.float_format, value)?
+    else:
+        set shown = float_cell(value)
+    if o.decimal != ".":
+        set shown = text_replace_native(shown, ".", o.decimal)
+    return Ok(shown)
+
+fn plan_of(column: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
+    var entries: List[Text] = []
+    var stamps: List[Text] = []
+    var mode = 9
+    let kind = column_kind(column)
+    if kind == "text":
+        set mode = 1
+        for entry in column_dictionary(column):
+            if legacy_quote_empty and entry == "":
+                set entries = list_push(entries, o.quotechar + o.quotechar)
+            else:
+                set entries = list_push(entries, written_field(entry, false, o, special, single)?)
+    else if kind == "i64":
+        set mode = 2
+    else if kind == "f64":
+        set mode = 3
+    else if kind == "bool":
+        set mode = 4
+    else if kind == "timestamp":
+        set mode = 5
+        var texts: List[Text] = []
+        if o.date_format != "":
+            set texts = column_texts_of(column_strftime(column, o.date_format)?)
+        else:
+            set texts = column_timestamp_display(column, " ")
+        for one in texts:
+            set stamps = list_push(stamps, written_field(one, false, o, special, single)?)
+    return Ok(CsvColumnPlan(column, mode, entries, stamps))
+
+fn column_texts_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        if column_is_valid_at(column, row):
+            set out = list_push(out, column_cell_text(column, row))
+        else:
+            set out = list_push(out, "")
+        set row = row + 1
+    return out
+
+fn column_is_valid_at(column: Column, row: Int) -> Bool:
+    let valid = column_valid(column)
+    if array_size(valid) == 0:
+        return true
+    return array_get(valid, row)
+
+# The written cells of rows `from` up to `to` of a column.
+fn plan_cells(plan: CsvColumnPlan, from: Int, to: Int, o: CsvWriteOptions, special: List[Text], single: Bool, numeric_clash: Bool, na_written: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    let column = plan.column
+    var valid = column.valid
+    if array_size(valid) == 0:
+        set valid = array_bool_full([to], true)
+    var row = from
+    while row < to:
+        if not array_get(valid, row):
+            set out = list_push(out, na_written)
+        else if plan.mode == 1:
+            set out = list_push(out, plan.entries[array_get(column.codes, row)])
+        else if plan.mode == 2:
+            if numeric_clash:
+                set out = list_push(out, written_field(int_to_text(array_get(column.ints, row)), true, o, special, single)?)
+            else:
+                set out = list_push(out, int_to_text(array_get(column.ints, row)))
+        else if plan.mode == 3:
+            let shown = float_written(array_get(column.floats, row), o)?
+            if numeric_clash:
+                set out = list_push(out, written_field(shown, true, o, special, single)?)
+            else:
+                set out = list_push(out, shown)
+        else if plan.mode == 4:
+            var word = "False"
+            if array_get(column.flags, row):
+                set word = "True"
+            if numeric_clash:
+                set out = list_push(out, written_field(word, true, o, special, single)?)
+            else:
+                set out = list_push(out, word)
+        else if plan.mode == 5:
+            set out = list_push(out, plan.stamps[row])
+        else:
+            set out = list_push(out, written_field(column_cell_text(column, row), false, o, special, single)?)
+        set row = row + 1
+    return Ok(out)
+
+# What an index column (or the positions) contributes: its columns, and the labels for the header.
+fn index_plan(frame: Frame, o: CsvWriteOptions, legacy: Bool) -> Result[List[Column], StdError]:
+    var out: List[Column] = []
+    if legacy or not o.index:
+        return Ok(out)
+    if len(frame_index_names(frame)) > 0:
+        return Ok(frame_index_columns(frame))
+    var positions: List[Int] = []
+    var at = 0
+    while at < frame_rows(frame):
+        set positions = list_push(positions, at)
+        set at = at + 1
+    return Ok([column_i64("", positions)])
+
+fn data_columns(frame: Frame, o: CsvWriteOptions, legacy: Bool) -> Result[List[Column], StdError]:
+    var out: List[Column] = []
+    var names = o.columns
+    if len(names) == 0:
+        for column in frame_columns(frame):
+            if legacy or not o.index or not contains_text(frame_index_names(frame), column_name(column)):
+                set out = list_push(out, column)
+        return Ok(out)
+    for name in names:
+        set out = list_push(out, frame_column(frame, name)?)
+    return Ok(out)
+
+fn header_line(frame: Frame, index_columns: List[Column], data: List[Column], o: CsvWriteOptions, special: List[Text], single: Bool) -> Result[Text, StdError]:
+    var labels: List[Text] = []
+    var at = 0
+    for column in index_columns:
+        if at < len(o.index_label):
+            set labels = list_push(labels, o.index_label[at])
+        else:
+            set labels = list_push(labels, column_name(column))
+        set at = at + 1
+    if len(o.header_names) > 0:
+        if len(o.header_names) != len(data):
+            return Err(frame_error("E_FRAME_SHAPE", "header has " + int_to_text(len(o.header_names)) + " names for " + int_to_text(len(data)) + " columns"))
+        for name in o.header_names:
+            set labels = list_push(labels, name)
+    else:
+        for column in data:
+            set labels = list_push(labels, column_name(column))
+    var cells: List[Text] = []
+    for label in labels:
+        set cells = list_push(cells, written_field(label, false, o, special, len(labels) == 1)?)
+    return Ok(text_join_native(cells, o.separator))
+
+# The pieces of the file: the header line and then the rows, `write_chunk_rows` rows to a piece, each line ending in the
+# line terminator.
+fn csv_pieces(frame: Frame, o: CsvWriteOptions, legacy: Bool, start: Int, stop: Int, with_header: Bool) -> Result[Text, StdError]:
+    let special = special_chars(o)
+    let index_columns = index_plan(frame, o, legacy)?
+    let data = data_columns(frame, o, legacy)?
+    let width = len(index_columns) + len(data)
+    let single = width == 1
+    var plans: List[CsvColumnPlan] = []
+    for column in index_columns:
+        set plans = list_push(plans, plan_of(column, o, special, single, false)?)
+    for column in data:
+        set plans = list_push(plans, plan_of(column, o, special, single, legacy)?)
+    var na_written = o.na_rep
+    if o.na_rep != "" or o.quoting == "all" or o.quoting == "nonnumeric" or single:
+        set na_written = written_field(o.na_rep, false, o, special, single)?
+    let numeric_clash = has_any(o.separator, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "-", "+", "e", "E"]) or o.decimal != "." or o.quoting == "all" or o.quoting == "nonnumeric" or has_any(o.float_format, [o.separator])
+    var pieces: List[Text] = []
+    if with_header and o.header:
+        set pieces = list_push(pieces, header_line(frame, index_columns, data, o, special, single)? + o.lineterminator)
+    var row = start
+    while row < stop:
+        var to = row + write_chunk_rows()
+        if to > stop:
+            set to = stop
+        var cells: List[List[Text]] = []
+        for plan in plans:
+            set cells = list_push(cells, plan_cells(plan, row, to, o, special, single, numeric_clash, na_written)?)
+        var lines: List[Text] = []
+        var at = 0
+        while at < to - row:
+            var fields: List[Text] = []
+            var index = 0
+            while index < len(cells):
+                set fields = list_push(fields, cells[index][at])
+                set index = index + 1
+            set lines = list_push(lines, text_join_native(fields, o.separator))
+            set at = at + 1
+        if len(lines) > 0:
+            set pieces = list_push(pieces, text_join_native(lines, o.lineterminator) + o.lineterminator)
+        set row = to
+    return Ok(text_join_native(pieces, ""))
+
+fn csv_checks(o: CsvWriteOptions) -> Result[Int, StdError]:
+    if len(o.separator) != 1:
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: sep must be one character"))
+    if o.quoting != "minimal" and o.quoting != "all" and o.quoting != "nonnumeric" and o.quoting != "none":
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: quoting is `" + o.quoting + "`, not minimal, all, nonnumeric or none"))
+    if o.mode != "w" and o.mode != "a":
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: mode is `" + o.mode + "`, not w or a"))
+    if o.lineterminator == "":
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: lineterminator must not be empty"))
+    if o.errors != "strict" and o.errors != "replace" and o.errors != "ignore":
+        return Err(frame_error("E_FRAME_VALUE", "to_csv: errors is `" + o.errors + "`, not strict, replace or ignore"))
+    return Ok(0)
+
+# `DataFrame.to_csv()` with no path: the whole text. The text is bounded by the runtime's text limit; write a large
+# frame with `frame_write_csv_opts`, which streams.
+pub fn frame_to_csv_text(frame: Frame, o: CsvWriteOptions) -> Result[Text, StdError]:
+    let _checked = csv_checks(o)?
+    return csv_pieces(frame, o, false, 0, frame_rows(frame), true)
+
+fn write_all(frame: Frame, path: Text, o: CsvWriteOptions, legacy: Bool) -> Result[Int, StdError]:
+    let _checked = csv_checks(o)?
+    let kind = source_compression(path, o.compression)?
+    let name = text_lower(o.encoding)
+    let streamable = kind == "none" and (name == "utf-8" or name == "utf8" or name == "utf_8") and o.mode == "w" and not source_is_url(path)
+    if streamable:
+        let opened = fs_open_writer(path)
+        if not is_ok(opened):
+            return Err(file_failure(error(opened), path))
+        let writer = unwrap(opened)
+        var start = 0
+        let rows = frame_rows(frame)
+        var first = true
+        if rows == 0:
+            let text = csv_pieces(frame, o, legacy, 0, 0, true)?
+            let written = fs_write(writer, text)
+            if not is_ok(written):
+                return Err(file_failure(error(written), path))
+        while start < rows:
+            var stop = start + 100000
+            if stop > rows:
+                set stop = rows
+            let text = csv_pieces(frame, o, legacy, start, stop, first)
+            if not is_ok(text):
+                let _closed = fs_close_writer(writer)
+                return Err(error(text))
+            set first = false
+            let written = fs_write(writer, unwrap(text))
+            if not is_ok(written):
+                let _closed = fs_close_writer(writer)
+                return Err(file_failure(error(written), path))
+            set start = stop
+        let closed = fs_close_writer(writer)
+        if not is_ok(closed):
+            return Err(file_failure(error(closed), path))
+        return Ok(rows)
+    let text = csv_pieces(frame, o, legacy, 0, frame_rows(frame), true)?
+    let _wrote = source_write_text(path, text, o.compression, o.encoding, o.errors, o.mode == "a")?
+    return Ok(frame_rows(frame))
+
+# `DataFrame.to_csv(path, ...)`: writes the file and returns the number of rows written. The header (`header`), the
+# index (`index`, `index_label`; the default writes the row numbers, or the index columns of a frame that has them,
+# as pandas does), missing values as `na_rep`, `float_format`, `decimal`, `date_format`, the quoting rules, the line
+# terminator, an encoding, a compression (inferred from the extension) and `mode` `a` to append are all as pandas'.
+pub fn frame_write_csv_opts(frame: Frame, path: Text, o: CsvWriteOptions) -> Result[Int, StdError]:
+    return write_all(frame, path, o, false)
+
+# Writes a header and the rows (`to_csv(path, index=False)`); a missing value is an empty field and an empty text
+# value is `""`, so a file read back with `csv_read_options_legacy_na()` has the same missing values and texts. Every
+# column, an index column too, is written as a column. Returns the number of data rows written.
+pub fn frame_write_csv(frame: Frame, path: Text) -> Result[Int, StdError]:
+    return write_all(frame, path, csv_write_with_index(csv_write_options(), false), true)

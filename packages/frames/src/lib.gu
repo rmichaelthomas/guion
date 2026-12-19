@@ -50,6 +50,8 @@ pub import "holidays.gu"
 pub import "timeseries.gu"
 pub import "weights.gu"
 pub import "source.gu"
+pub import "numfmt.gu"
+pub import "csv_io.gu"
 pub import "cells.gu"
 
 pub fn frames_version() -> Text:
