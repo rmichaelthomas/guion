@@ -153,3 +153,85 @@ fn main() -> Unit:
 "#;
     agree("arrays-and-cycles", source, "5\n3\n");
 }
+
+/// Two functions that call each other and take and return lists (the reviewer's smallest case).
+/// Loading it used to overflow the stack, though `main` never called them.
+#[test]
+fn mutually_recursive_list_functions_load_although_main_never_calls_them() {
+    let source = r#"fn f0(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    var v0: List[Int] = [len(ws), n]
+    var v2 = f1(xs, ws, n - 1)
+    var v3 = f1(v2, ws, n - 1)
+    var v4 = v3
+    var v6 = f1(v4, v4, n - 1)
+    return f0(v0, v3, n - 1)
+
+fn f1(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_push(xs, n)
+    var v0: List[Int] = [len(ws), n]
+    var v1 = f0(v0, v0, n - 1)
+    return v0
+
+fn main() -> Unit:
+    let a = [1, 2, 3]
+    print(len(a))
+"#;
+    agree_with("min1", source, "3\n", false);
+}
+
+/// A chain of functions that each copy their list and call the next one twice has no cycle, and
+/// asking the same question of the next function twice at every step took time exponential in
+/// the length of the chain (22 functions: over 40 seconds). Answers are kept now.
+#[test]
+fn a_chain_of_functions_that_each_call_the_next_twice_loads_at_once() {
+    let n = 30;
+    let mut source = String::new();
+    for i in 0..n {
+        source.push_str(&format!(
+            "fn f{i}(xs: List[Int], n: Int) -> Int:\n    var total = 0\n    let ys = xs\n    for x in xs:\n        set total = total + x\n    if n <= 0:\n        return total\n"
+        ));
+        if i + 1 < n {
+            for _ in 0..2 {
+                source.push_str(&format!(
+                    "    if n % {n} == 0:\n        set total = total + f{}(ys, n - 1)\n",
+                    i + 1
+                ));
+            }
+        }
+        source.push_str("    return total\n\n");
+    }
+    source.push_str("fn main() -> Unit:\n    print(f0([1, 2, 3], 5))\n");
+    let start = std::time::Instant::now();
+    agree_with("chain", &source, "6\n", false);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "the chain took {:?}",
+        start.elapsed()
+    );
+}
+
+/// Random programs of two to four functions that call each other and pass, copy, push to and
+/// set lists, with the output a Python model of the same programs gives (`s*.out`). The
+/// first fourteen were found by the reviewer's random check to overflow the stack or run
+/// slowly; none changes a list another name still holds. Machine code on and off must agree
+/// with the model.
+#[test]
+fn random_recursive_list_programs_match_a_model_with_machine_code_on_and_off() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recursive_lists");
+    let mut count = 0;
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "gu"))
+        .collect();
+    names.sort();
+    for path in names {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
+        agree_with(path.to_str().unwrap(), &source, &expected, false);
+        count += 1;
+    }
+    assert!(count >= 20, "{count} programs");
+}

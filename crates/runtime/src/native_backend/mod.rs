@@ -1767,9 +1767,204 @@ struct ListFlow<'a> {
     alias_stores: Vec<bool>,
 }
 
+/// The questions the call-graph analyses ask of a function (`ListFlow` alias stores, whether a
+/// callee only reads a list parameter, whether its results are fresh, ...). Each is asked of a
+/// function and can lead back to itself through the calls it makes, so every one runs inside
+/// `analysed`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Query {
+    Flow,
+    ParameterReadOnly(usize),
+    ReturnsBlocker(bool),
+    FreshLists,
+    ListExclusive(usize, bool),
+    ReadOrReturned(usize),
+    KeepsNothing(usize),
+    OwnerTrackedCallee,
+    FreshArrays,
+    ArrayReturnsOrParameters,
+    ArrayExclusive(usize),
+    ArrayParameterReadOrReturned(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Flag(bool),
+    Blocker(Option<usize>),
+    Exclusive(Result<(), usize>),
+}
+
+#[derive(Default)]
+struct Analysis {
+    /// The questions being answered, outermost first.
+    active: Vec<(Query, usize)>,
+    /// The lowest position in `active` that a question met again while it was open (the answer
+    /// then assumed that question's own answer was the cautious one), within the question
+    /// being answered now.
+    lowest_hit: Option<usize>,
+    /// Finished answers that did not lean on an open question, kept until the outermost
+    /// question is answered (the functions are the same for as long as it takes).
+    memo: std::collections::HashMap<(Query, usize), Answer>,
+    aliases: std::collections::HashMap<usize, Vec<bool>>,
+}
+
 thread_local! {
-    /// The functions whose `ListFlow` is being built on this thread (see `ListFlow::new`).
-    static BUILDING_FLOWS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ANALYSIS: std::cell::RefCell<Analysis> = std::cell::RefCell::new(Analysis::default());
+}
+
+/// What `enter` found.
+enum Entry {
+    /// The answer is known (finished before, or the question is open and the cautious answer
+    /// stands in for it).
+    Known,
+    /// The question is open now; `depth` is its place in `active` and `saved` the hit mark of
+    /// the question that asked it.
+    Open { depth: usize, saved: Option<usize> },
+}
+
+fn analysis_key(function: &Function, query: Query) -> (Query, usize) {
+    (query, function as *const Function as usize)
+}
+
+/// Opens the question `query` of `function`, or says it is already answered or open. A question
+/// that is open when it is asked again is a cycle in the calls: the caller gets the cautious
+/// answer, and the questions between hold answers that lean on it, which are not kept.
+fn enter(key: (Query, usize), known: impl FnOnce(&Analysis) -> bool) -> Entry {
+    ANALYSIS.with(|analysis| {
+        let mut analysis = analysis.borrow_mut();
+        if known(&analysis) {
+            return Entry::Known;
+        }
+        if let Some(position) = analysis.active.iter().position(|open| *open == key) {
+            analysis.lowest_hit = Some(
+                analysis
+                    .lowest_hit
+                    .map_or(position, |low| low.min(position)),
+            );
+            return Entry::Known;
+        }
+        let depth = analysis.active.len();
+        analysis.active.push(key);
+        let saved = analysis.lowest_hit.take();
+        Entry::Open { depth, saved }
+    })
+}
+
+/// Closes the question opened at `depth`. Returns whether its answer may be kept: it leaned on
+/// no question open above it (it may have met itself).
+fn leave(depth: usize, saved: Option<usize>) -> bool {
+    ANALYSIS.with(|analysis| {
+        let mut analysis = analysis.borrow_mut();
+        analysis.active.pop();
+        let own = analysis.lowest_hit.take();
+        let independent = own.is_none_or(|low| low >= depth);
+        analysis.lowest_hit = match (saved, own.filter(|low| *low < depth)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        independent
+    })
+}
+
+fn finish_outermost() {
+    ANALYSIS.with(|analysis| {
+        let mut analysis = analysis.borrow_mut();
+        if analysis.active.is_empty() {
+            analysis.memo.clear();
+            analysis.aliases.clear();
+            analysis.lowest_hit = None;
+        }
+    });
+}
+
+/// Runs `compute` as the question `query` of `function`: once for the whole of one outermost
+/// question, never inside itself (it answers `cut` there), and with the answer kept only when it
+/// does not lean on a question still open. Without that, a function that calls itself (or two
+/// that call each other) asked the same question without end, and a chain of functions that each
+/// call the next twice asked it exponentially often.
+fn analysed(
+    query: Query,
+    function: &Function,
+    cut: Answer,
+    compute: impl FnOnce() -> Answer,
+) -> Answer {
+    let key = analysis_key(function, query);
+    let mut remembered = None;
+    let entry = enter(key, |analysis| {
+        remembered = analysis.memo.get(&key).copied();
+        remembered.is_some()
+    });
+    match entry {
+        Entry::Known => remembered.unwrap_or(cut),
+        Entry::Open { depth, saved } => {
+            let answer = compute();
+            if leave(depth, saved) {
+                ANALYSIS.with(|analysis| analysis.borrow_mut().memo.insert(key, answer));
+            }
+            finish_outermost();
+            answer
+        }
+    }
+}
+
+fn analysed_flag(query: Query, function: &Function, compute: impl FnOnce() -> bool) -> bool {
+    match analysed(query, function, Answer::Flag(false), || {
+        Answer::Flag(compute())
+    }) {
+        Answer::Flag(flag) => flag,
+        _ => false,
+    }
+}
+
+fn analysed_blocker(
+    query: Query,
+    function: &Function,
+    compute: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    match analysed(query, function, Answer::Blocker(Some(0)), || {
+        Answer::Blocker(compute())
+    }) {
+        Answer::Blocker(blocker) => blocker,
+        _ => Some(0),
+    }
+}
+
+fn analysed_exclusive(
+    query: Query,
+    function: &Function,
+    compute: impl FnOnce() -> Result<(), usize>,
+) -> Result<(), usize> {
+    match analysed(query, function, Answer::Exclusive(Err(0)), || {
+        Answer::Exclusive(compute())
+    }) {
+        Answer::Exclusive(found) => found,
+        _ => Err(0),
+    }
+}
+
+/// Marks the answer being computed as one that must not be kept (it was cut short for a reason
+/// other than a repeated question).
+fn analysis_cut_short() {
+    ANALYSIS.with(|analysis| analysis.borrow_mut().lowest_hit = Some(0));
+}
+
+/// Whether the question is open now (and records that the answer being computed leans on it).
+fn analysis_is_open(function: &Function, query: Query) -> bool {
+    let key = analysis_key(function, query);
+    ANALYSIS.with(|analysis| {
+        let mut analysis = analysis.borrow_mut();
+        match analysis.active.iter().position(|open| *open == key) {
+            Some(position) => {
+                analysis.lowest_hit = Some(
+                    analysis
+                        .lowest_hit
+                        .map_or(position, |low| low.min(position)),
+                );
+                true
+            }
+            None => false,
+        }
+    })
 }
 
 impl<'a> ListFlow<'a> {
@@ -1788,26 +1983,34 @@ impl<'a> ListFlow<'a> {
             jump_targets,
             alias_stores: vec![false; function.code.len()],
         };
-        // Finding the harmless copies asks whether callees only read a list, and that builds the
-        // callee's flow, which asks the same of its callees: round a cycle of calls (a function
-        // that calls itself, or two that call each other) the question comes back to a flow that
-        // is still being built. Such a flow trusts no copy (`alias_stores` stays false), which
-        // only ever makes the answer more cautious.
-        let key = function as *const Function as usize;
-        let building = BUILDING_FLOWS.with(|active| {
-            let mut active = active.borrow_mut();
-            if active.contains(&key) {
-                false
-            } else {
-                active.push(key);
-                true
-            }
+        // Finding the harmless copies asks whether callees only read a list, which builds the
+        // callee's flow, which asks the same of its callees: round a cycle of calls the question
+        // comes back to a flow still being built, and that flow trusts no copy (the cautious
+        // answer). The answer is kept only when it leaned on no question still open.
+        let key = analysis_key(function, Query::Flow);
+        let mut remembered = None;
+        let entry = enter(key, |analysis| {
+            remembered = analysis.aliases.get(&key.1).cloned();
+            remembered.is_some()
         });
-        if building {
-            flow.alias_stores = flow.list_alias_stores();
-            BUILDING_FLOWS.with(|active| {
-                active.borrow_mut().retain(|other| *other != key);
-            });
+        match entry {
+            Entry::Known => {
+                if let Some(aliases) = remembered {
+                    flow.alias_stores = aliases;
+                }
+            }
+            Entry::Open { depth, saved } => {
+                flow.alias_stores = flow.list_alias_stores();
+                if leave(depth, saved) {
+                    ANALYSIS.with(|analysis| {
+                        analysis
+                            .borrow_mut()
+                            .aliases
+                            .insert(key.1, flow.alias_stores.clone())
+                    });
+                }
+                finish_outermost();
+            }
         }
         Some(flow)
     }
@@ -1874,7 +2077,7 @@ impl<'a> ListFlow<'a> {
                 };
                 let reads_only = code.iter().enumerate().all(|(at, instruction)| {
                     !matches!(instruction.op, Op::Load(slot) if slot == target)
-                        || self.load_is_read_only(at, &[], &candidates).is_ok()
+                        || self.load_is_read_only(at, &candidates).is_ok()
                 });
                 if !reads_only {
                     candidates[ip] = false;
@@ -1890,7 +2093,7 @@ impl<'a> ListFlow<'a> {
     /// Whether the list the `Load` at `ip` leaves on the stack is consumed by an operation that
     /// only reads it. The scan follows straight-line code; a branch or a join before the
     /// consumer is reported as not provable.
-    fn load_is_read_only(&self, ip: usize, calls: &[usize], aliases: &[bool]) -> Result<(), usize> {
+    fn load_is_read_only(&self, ip: usize, aliases: &[bool]) -> Result<(), usize> {
         let position = self.depths.get(ip).copied().flatten().ok_or(ip)?;
         let mut at = ip + 1;
         loop {
@@ -1925,28 +2128,17 @@ impl<'a> ListFlow<'a> {
                 Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
                 Op::Call(target, argc) => {
                     let argument = position + argc - before;
-                    if calls.contains(target)
-                        || !self.functions.get(*target).is_some_and(|callee| {
-                            callee.parameters.len() == *argc
-                                && (list_parameter_is_read_only(
-                                    callee,
-                                    self.functions,
-                                    argument,
-                                    &[calls, &[*target][..]].concat(),
-                                ) || (list_parameter_keeps_nothing(
-                                    callee,
-                                    self.functions,
-                                    argument,
-                                ) && (callee.parameters[argument] != callee.result
-                                    || list_returns_blocker(
-                                        callee,
-                                        self.functions,
-                                        &[calls, &[*target][..]].concat(),
-                                        true,
-                                    )
-                                    .is_none())))
-                        })
-                    {
+                    // A callee whose question about this parameter is open is a cycle of calls.
+                    if self.functions.get(*target).is_none_or(|callee| {
+                        analysis_is_open(callee, Query::ParameterReadOnly(argument))
+                    }) || !self.functions.get(*target).is_some_and(|callee| {
+                        callee.parameters.len() == *argc
+                            && (list_parameter_is_read_only(callee, self.functions, argument)
+                                || (list_parameter_keeps_nothing(callee, self.functions, argument)
+                                    && (callee.parameters[argument] != callee.result
+                                        || list_returns_blocker(callee, self.functions, true)
+                                            .is_none())))
+                    }) {
                         return Err(at);
                     }
                     Ok(())
@@ -1977,13 +2169,23 @@ impl<'a> ListFlow<'a> {
 /// closure and returning it all end up here, and those functions stay in the interpreter, where
 /// the holder count is exact.
 /// `list_local_is_exclusive` (see above), where `allow_return` also accepts a load that is returned (the
-/// function then hands its only holder to the caller) and `visiting` lists the functions whose
-/// results are being judged (a call to one of them is not known to give a fresh list).
+/// function then hands its only holder to the caller).
 fn list_local_is_exclusive(
     flow: &ListFlow<'_>,
     local: usize,
     allow_return: bool,
-    visiting: &[usize],
+) -> Result<(), usize> {
+    analysed_exclusive(
+        Query::ListExclusive(local, allow_return),
+        flow.function,
+        || list_local_is_exclusive_unchecked(flow, local, allow_return),
+    )
+}
+
+fn list_local_is_exclusive_unchecked(
+    flow: &ListFlow<'_>,
+    local: usize,
+    allow_return: bool,
 ) -> Result<(), usize> {
     if local < flow.function.parameters.len() {
         return Err(0);
@@ -2012,7 +2214,7 @@ fn list_local_is_exclusive(
                         Op::Array(_, _) => true,
                         // A list a function made and returned is held by no one else.
                         Op::Call(target, _) => {
-                            function_returns_fresh_lists(flow.functions, *target, visiting)
+                            function_returns_fresh_lists(flow.functions, *target)
                         }
                         _ => false,
                     };
@@ -2028,7 +2230,7 @@ fn list_local_is_exclusive(
                         Some(Op::Return)
                     );
                 if !returned {
-                    if let Err(blocker) = flow.load_is_read_only(ip, &[], &flow.alias_stores) {
+                    if let Err(blocker) = flow.load_is_read_only(ip, &flow.alias_stores) {
                         if !captured_by_a_held_closure(flow, ip, local) {
                             return Err(blocker);
                         }
@@ -2102,24 +2304,19 @@ fn captured_by_a_held_closure(flow: &ListFlow<'_>, ip: usize, local: usize) -> b
 /// to such a function, or a local that holds only lists made that way and is not shared. A list
 /// that is a parameter, an alias, a field or the result of a toolkit function is not known to be
 /// fresh, and a function that returns one is left to the interpreter, which counts holders.
-fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: &[usize]) -> bool {
+fn function_returns_fresh_lists(functions: &[Function], index: usize) -> bool {
     let Some(function) = functions.get(index) else {
         return false;
     };
     if !matches!(&function.result, Type::List(item)
         if matches!(**item, Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_) | Type::Record(_))
             || native_row_type(item))
-        || visiting.contains(&index)
     {
         return false;
     }
-    list_returns_blocker(
-        function,
-        functions,
-        &[visiting, &[index][..]].concat(),
-        true,
-    )
-    .is_none()
+    analysed_flag(Query::FreshLists, function, || {
+        list_returns_blocker(function, functions, true).is_none()
+    })
 }
 
 /// The first `Return` of a list-returning function whose list is not known to be fresh.
@@ -2131,12 +2328,21 @@ fn function_returns_fresh_lists(functions: &[Function], index: usize, visiting: 
 fn list_returns_blocker(
     function: &Function,
     functions: &[Function],
-    visiting: &[usize],
     fresh_only: bool,
 ) -> Option<usize> {
     if !matches!(function.result, Type::List(_)) {
         return None;
     }
+    analysed_blocker(Query::ReturnsBlocker(fresh_only), function, || {
+        list_returns_blocker_unchecked(function, functions, fresh_only)
+    })
+}
+
+fn list_returns_blocker_unchecked(
+    function: &Function,
+    functions: &[Function],
+    fresh_only: bool,
+) -> Option<usize> {
     let Some(flow) = ListFlow::new(function, functions) else {
         return Some(0);
     };
@@ -2165,17 +2371,10 @@ fn list_returns_blocker(
                 | Op::MergeSortedByIntKey(_)
                 | Op::SortNatural => true,
                 Op::Call(target, _) => {
-                    function_returns_fresh_lists(functions, *target, visiting)
+                    function_returns_fresh_lists(functions, *target)
                         || (!fresh_only
-                            && !visiting.contains(target)
                             && functions.get(*target).is_some_and(|callee| {
-                                list_returns_blocker(
-                                    callee,
-                                    functions,
-                                    &[visiting, &[*target][..]].concat(),
-                                    false,
-                                )
-                                .is_none()
+                                list_returns_blocker(callee, functions, false).is_none()
                             }))
                 }
                 Op::Load(slot) if *slot < function.parameters.len() => {
@@ -2186,7 +2385,7 @@ fn list_returns_blocker(
                                 | Op::ListPushLocal(stored) if stored == slot)
                         })
                 }
-                Op::Load(slot) => list_local_is_exclusive(&flow, *slot, true, visiting).is_ok(),
+                Op::Load(slot) => list_local_is_exclusive(&flow, *slot, true).is_ok(),
                 _ => false,
             };
         if !fresh {
@@ -2201,7 +2400,16 @@ fn list_parameter_is_read_only(
     callee: &Function,
     functions: &[Function],
     parameter: usize,
-    calls: &[usize],
+) -> bool {
+    analysed_flag(Query::ParameterReadOnly(parameter), callee, || {
+        list_parameter_is_read_only_unchecked(callee, functions, parameter)
+    })
+}
+
+fn list_parameter_is_read_only_unchecked(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
 ) -> bool {
     let Some(flow) = ListFlow::new(callee, functions) else {
         return false;
@@ -2216,9 +2424,9 @@ fn list_parameter_is_read_only(
             {
                 false
             }
-            Op::Load(slot) if *slot == parameter => flow
-                .load_is_read_only(ip, calls, &flow.alias_stores)
-                .is_ok(),
+            Op::Load(slot) if *slot == parameter => {
+                flow.load_is_read_only(ip, &flow.alias_stores).is_ok()
+            }
             _ => true,
         })
 }
@@ -2240,7 +2448,7 @@ fn list_push_ownership_blocker(function: &Function, functions: &[Function]) -> O
         return Some(first_push);
     };
     for (ip, local) in pushed {
-        if let Err(blocker) = list_local_is_exclusive(&flow, local, true, &[]) {
+        if let Err(blocker) = list_local_is_exclusive(&flow, local, true) {
             if !counted_list_push_local(function, functions, local) {
                 return Some(if blocker == 0 { ip } else { blocker });
             }
@@ -2257,7 +2465,7 @@ pub(crate) fn list_local_is_exclusive_in(
     slot: usize,
 ) -> bool {
     ListFlow::new(function, functions)
-        .is_some_and(|flow| list_local_is_exclusive(&flow, slot, true, &[]).is_ok())
+        .is_some_and(|flow| list_local_is_exclusive(&flow, slot, true).is_ok())
 }
 
 /// Whether a push to the list local `slot` (`set xs = list_push(xs, v)`, `Op::ListPushLocal`)
@@ -2398,6 +2606,16 @@ fn list_parameter_read_or_returned(
     functions: &[Function],
     parameter: usize,
 ) -> bool {
+    analysed_flag(Query::ReadOrReturned(parameter), callee, || {
+        list_parameter_read_or_returned_unchecked(callee, functions, parameter)
+    })
+}
+
+fn list_parameter_read_or_returned_unchecked(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+) -> bool {
     let Some(flow) = ListFlow::new(callee, functions) else {
         return false;
     };
@@ -2417,7 +2635,7 @@ fn list_parameter_read_or_returned(
                         callee.code.get(ip + 1).map(|next| &next.op),
                         Some(Op::Return)
                     );
-                returned || flow.load_is_read_only(ip, &[], &flow.alias_stores).is_ok()
+                returned || flow.load_is_read_only(ip, &flow.alias_stores).is_ok()
             }
             _ => true,
         })
@@ -2443,19 +2661,23 @@ fn list_parameter_keeps_nothing(
 ) -> bool {
     const MAX_DEPTH: usize = 4;
     if PARAMETER_FOLLOW_DEPTH.with(std::cell::Cell::get) >= MAX_DEPTH {
+        // Cut short by depth, which the answers above must not keep.
+        analysis_cut_short();
         return false;
     }
-    let Some(flow) = ListFlow::new(callee, functions) else {
-        return false;
-    };
-    PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() + 1));
-    let keeps_nothing = OwnerTracking {
-        flow,
-        counted_pushes: false,
-    }
-    .local(parameter, &mut Vec::new());
-    PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() - 1));
-    keeps_nothing
+    analysed_flag(Query::KeepsNothing(parameter), callee, || {
+        let Some(flow) = ListFlow::new(callee, functions) else {
+            return false;
+        };
+        PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        let keeps_nothing = OwnerTracking {
+            flow,
+            counted_pushes: false,
+        }
+        .local(parameter, &mut Vec::new());
+        PARAMETER_FOLLOW_DEPTH.with(|depth| depth.set(depth.get() - 1));
+        keeps_nothing
+    })
 }
 
 /// The item types `list_push` and `list_set` that hand back a list run with in machine code.
@@ -2506,8 +2728,7 @@ impl<'a> OwnerTracking<'a> {
                 };
                 if !matches!(callee.result, Type::List(_))
                     || callee.parameters.len() != *argc
-                    || list_returns_blocker(callee, self.flow.functions, &[*target], false)
-                        .is_some()
+                    || list_returns_blocker(callee, self.flow.functions, false).is_some()
                 {
                     return false;
                 }
@@ -2542,7 +2763,7 @@ impl<'a> OwnerTracking<'a> {
         if matches!(function.code[producer].op, Op::Load(_))
             && self
                 .flow
-                .load_is_read_only(producer, &[], &self.flow.alias_stores)
+                .load_is_read_only(producer, &self.flow.alias_stores)
                 .is_ok()
         {
             return true;
@@ -2618,6 +2839,12 @@ fn owner_tracked_update(function: &Function, functions: &[Function], ip: usize) 
 /// Whether every update in `callee` of a list it may have been handed is one machine code
 /// decides at run time (`owner_tracked_update`), and it calls nothing it hands a list.
 fn owner_tracked_callee(callee: &Function, functions: &[Function]) -> bool {
+    analysed_flag(Query::OwnerTrackedCallee, callee, || {
+        owner_tracked_callee_unchecked(callee, functions)
+    })
+}
+
+fn owner_tracked_callee_unchecked(callee: &Function, functions: &[Function]) -> bool {
     let mut tracked_update = false;
     for (ip, instruction) in callee.code.iter().enumerate() {
         match instruction.op {
@@ -2778,7 +3005,7 @@ pub(crate) fn array_reuse_plan(
             // and charges a whole copy when something does; a local that is exclusive gives a
             // count machine code knows, and one whose array is followed (`ArrayTracking`) is
             // counted at run time.
-            match array_local_is_exclusive(&flow, *slot, &[]) {
+            match array_local_is_exclusive(&flow, *slot) {
                 Ok(()) => plan[ip] |= 1,
                 Err(blocker) => {
                     if !tracking.local(*slot, &mut Vec::new()) {
@@ -2814,7 +3041,7 @@ pub(crate) fn array_reuse_plan(
                             other != operand && *held == ArrayHeld::Local(slot)
                         });
                         if stored_back && !again {
-                            match array_local_is_exclusive(&flow, slot, &[]) {
+                            match array_local_is_exclusive(&flow, slot) {
                                 Ok(()) => true,
                                 Err(blocker) => {
                                     if !tracking.local(slot, &mut Vec::new()) {
@@ -2851,7 +3078,7 @@ pub(crate) fn array_reuse_plan(
             Op::Array(_, _) => ArrayHeld::Fresh,
             Op::Load(slot) => ArrayHeld::Local(*slot),
             Op::GetField(_, _) | Op::Index | Op::Unwrap if inside_a_local => ArrayHeld::Held,
-            Op::Call(target, _) if function_returns_fresh_arrays(functions, *target, &[]) => {
+            Op::Call(target, _) if function_returns_fresh_arrays(functions, *target) => {
                 ArrayHeld::Fresh
             }
             _ => ArrayHeld::Other,
@@ -3016,6 +3243,18 @@ fn array_parameter_read_or_returned(
     functions: &[Function],
     parameter: usize,
 ) -> bool {
+    analysed_flag(
+        Query::ArrayParameterReadOrReturned(parameter),
+        callee,
+        || array_parameter_read_or_returned_unchecked(callee, functions, parameter),
+    )
+}
+
+fn array_parameter_read_or_returned_unchecked(
+    callee: &Function,
+    functions: &[Function],
+    parameter: usize,
+) -> bool {
     let Some(flow) = ListFlow::new(callee, functions) else {
         return false;
     };
@@ -3043,7 +3282,18 @@ fn array_returns_fresh_or_parameters(functions: &[Function], index: usize) -> bo
     let Some(function) = functions.get(index) else {
         return false;
     };
-    if function_returns_fresh_arrays(functions, index, &[]) {
+    analysed_flag(Query::ArrayReturnsOrParameters, function, || {
+        array_returns_fresh_or_parameters_unchecked(functions, function)
+    })
+}
+
+fn array_returns_fresh_or_parameters_unchecked(
+    functions: &[Function],
+    function: &Function,
+) -> bool {
+    let index = function as *const Function as usize - functions.as_ptr() as usize;
+    let index = index / std::mem::size_of::<Function>();
+    if function_returns_fresh_arrays(functions, index) {
         return true;
     }
     let Some(flow) = ListFlow::new(function, functions) else {
@@ -3057,12 +3307,12 @@ fn array_returns_fresh_or_parameters(functions: &[Function], index: usize) -> bo
             && !flow.jump_targets[ip]
             && match &function.code[ip - 1].op {
                 Op::Array(_, _) => true,
-                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target, &[index]),
+                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target),
                 Op::Load(slot) if *slot < function.parameters.len() => {
                     function.parameters[*slot] == function.result
                         && array_parameter_read_or_returned(function, functions, *slot)
                 }
-                Op::Load(slot) => array_local_is_exclusive(&flow, *slot, &[index]).is_ok(),
+                Op::Load(slot) => array_local_is_exclusive(&flow, *slot).is_ok(),
                 _ => false,
             }
     })
@@ -3141,11 +3391,13 @@ pub(crate) fn array_sensitive_functions(functions: &[Function]) -> Vec<bool> {
 /// every store into it is the result of an array kernel (or of a function that returns arrays it
 /// made) at an instruction no jump lands on, and every load of it is consumed by an array
 /// kernel, which keeps no reference, or is returned.
-fn array_local_is_exclusive(
-    flow: &ListFlow<'_>,
-    local: usize,
-    visiting: &[usize],
-) -> Result<(), usize> {
+fn array_local_is_exclusive(flow: &ListFlow<'_>, local: usize) -> Result<(), usize> {
+    analysed_exclusive(Query::ArrayExclusive(local), flow.function, || {
+        array_local_is_exclusive_unchecked(flow, local)
+    })
+}
+
+fn array_local_is_exclusive_unchecked(flow: &ListFlow<'_>, local: usize) -> Result<(), usize> {
     if local < flow.function.parameters.len() {
         return Err(0);
     }
@@ -3157,7 +3409,7 @@ fn array_local_is_exclusive(
                     && match &flow.function.code[ip - 1].op {
                         Op::Array(_, _) => true,
                         Op::Call(target, _) => {
-                            function_returns_fresh_arrays(flow.functions, *target, visiting)
+                            function_returns_fresh_arrays(flow.functions, *target)
                         }
                         _ => false,
                     };
@@ -3210,14 +3462,19 @@ fn array_load_consumer<'a>(flow: &'a ListFlow<'_>, ip: usize) -> Option<&'a Op> 
 /// Whether every array `functions[index]` returns was made by the function and is held by
 /// nothing else: the result of an array kernel, of a call to such a function, or a local that is
 /// exclusive.
-fn function_returns_fresh_arrays(functions: &[Function], index: usize, visiting: &[usize]) -> bool {
+fn function_returns_fresh_arrays(functions: &[Function], index: usize) -> bool {
     let Some(function) = functions.get(index) else {
         return false;
     };
-    if !matches!(function.result, Type::Array(_)) || visiting.contains(&index) {
+    if !matches!(function.result, Type::Array(_)) {
         return false;
     }
-    let visiting = [visiting, &[index][..]].concat();
+    analysed_flag(Query::FreshArrays, function, || {
+        function_returns_fresh_arrays_unchecked(functions, function)
+    })
+}
+
+fn function_returns_fresh_arrays_unchecked(functions: &[Function], function: &Function) -> bool {
     let Some(flow) = ListFlow::new(function, functions) else {
         return false;
     };
@@ -3229,8 +3486,8 @@ fn function_returns_fresh_arrays(functions: &[Function], index: usize, visiting:
             && !flow.jump_targets[ip]
             && match &function.code[ip - 1].op {
                 Op::Array(_, _) => true,
-                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target, &visiting),
-                Op::Load(slot) => array_local_is_exclusive(&flow, *slot, &visiting).is_ok(),
+                Op::Call(target, _) => function_returns_fresh_arrays(functions, *target),
+                Op::Load(slot) => array_local_is_exclusive(&flow, *slot).is_ok(),
                 _ => false,
             }
     })
@@ -3308,7 +3565,7 @@ fn infer_native_types(
             return None;
         }
     }
-    if let Some(blocker) = list_returns_blocker(function, functions, &[], false) {
+    if let Some(blocker) = list_returns_blocker(function, functions, false) {
         *blocking_ip = Some(blocker);
         return None;
     }
@@ -3356,7 +3613,7 @@ fn infer_native_types(
             for (ip, instruction) in function.code.iter().enumerate() {
                 if let Op::Load(slot) = instruction.op {
                     if updated.contains(&slot) {
-                        if let Err(at) = flow.load_is_read_only(ip, &[], &flow.alias_stores) {
+                        if let Err(at) = flow.load_is_read_only(ip, &flow.alias_stores) {
                             if matches!(
                                 function.code.get(at).map(|next| &next.op),
                                 Some(Op::Call(_, _) | Op::CallFn(_))

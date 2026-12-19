@@ -1,0 +1,62 @@
+fn f0(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_set(ws, 0, 7)
+    var v0: List[Int] = [len(xs), n]
+    if n % 2 == 1:
+        set v0 = f2(v0, xs, n - 1)
+    var v2 = ws
+    set v0 = list_push(v0, n + 3)
+    var v4 = xs
+    var v5: List[Int] = [len(v2), n]
+    return list_push(v4, len(xs))
+
+fn f1(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return xs
+    var v0 = f0(xs, ws, n - 1)
+    set v0 = list_set(v0, 0, n * 1)
+    return list_push(v0, len(xs))
+
+fn f2(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return []
+    var v0 = ws
+    set v0 = list_push(v0, n + 1)
+    return v0
+
+fn show(xs: List[Int]) -> Text:
+    var t = ""
+    for x in xs:
+        set t = t + int_to_text(x) + ","
+    return t
+
+fn main() -> Unit:
+    let a = [1, 2, 3]
+    var b = [4, 5]
+    print(show(f0(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    let c = a
+    let z = f0(b, b, 3)
+    print(show(c) + show(b) + show(z))
