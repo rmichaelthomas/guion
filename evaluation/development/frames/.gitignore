@@ -23,3 +23,8 @@ programs_arrow/guion.lock
 programs_arrow/.guion/
 programs_arrow/*.gu
 programs_arrow/bench_pd.py
+programs_stata/data/
+programs_stata/guion.lock
+programs_stata/.guion/
+programs_stata/*.gu
+programs_stata/bench_pd.py

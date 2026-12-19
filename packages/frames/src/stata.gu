@@ -1,0 +1,2188 @@
+# Stata `.dta` files, read and written. Reading takes every version pandas reads (102 to 115 with the fixed header, 117, 118 and
+# 119 with the tagged one), either byte order, value labels, `strL` strings, the date formats, the missing-value codes and
+# chunks of rows; writing makes versions 114, 117, 118 and 119 as `DataFrame.to_stata` does.
+#
+# Numbers are read with `native_bytes_gather` (the bytes of one variable in every row, reversed for a big-endian file) and
+# `array_*_from_bytes`, text with `native_bytes_text_column`, so a variable is read with a few array calls, not one call per
+# value. Every count, offset and length of the file is checked against the bytes that are there before it is used: a damaged or
+# hostile file is an `Err` (`E_FRAME_PARSE`, `E_FRAME_FORMAT` for a version or feature this reader does not have).
+
+import "std:text"
+import "std:math"
+import "std:fs"
+import "std:json"
+import "column.gu"
+import "frame.gu"
+import "source.gu"
+import "docio.gu"
+import "convert.gu"
+import "factorize.gu"
+import "core_calendar.gu"
+import "kinds_category.gu"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Errors and small helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "Stata: " + message, "", 0, 0)
+
+fn st_format(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "Stata: " + message, "", 0, 0)
+
+fn st_value_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "Stata: " + message, "", 0, 0)
+
+fn st_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn st_no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn st_no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn st_no_ints_list() -> List[Int]:
+    let none: List[Int] = []
+    return none
+
+
+# An integer of `width` bytes at `at` in the file's byte order (an `Int` is arbitrary precision, so 8 bytes are exact).
+fn st_int(data: Bytes, at: Int, width: Int, big: Bool, signed: Bool) -> Result[Int, StdError]:
+    if at < 0 or width < 1 or width > 8 or at > len(data) - width:
+        return Err(st_fail("the file ends inside its header (" + int_to_text(len(data)) + " bytes)"))
+    let parts = bytes_to_ints(bytes_slice(data, at, at + width))
+    var value = 0
+    var index = 0
+    while index < width:
+        if big:
+            set value = value * 256 + parts[index]
+        else:
+            set value = value * 256 + parts[width - 1 - index]
+        set index = index + 1
+    if signed:
+        let half = st_pow256(width) // 2
+        if value >= half:
+            set value = value - half * 2
+    return Ok(value)
+
+fn st_pow256(count: Int) -> Int:
+    var value = 1
+    var at = 0
+    while at < count:
+        set value = value * 256
+        set at = at + 1
+    return value
+
+fn st_pow2(count: Int) -> Int:
+    var value = 1
+    var at = 0
+    while at < count:
+        set value = value * 2
+        set at = at + 1
+    return value
+
+# Fixed-width text fields: `count` fields of `width` bytes from `at`, each cut at its first NUL and decoded (a file of
+# format 118 or later is UTF-8, an older one latin-1; a UTF-8 file with a string that is not UTF-8 is read as latin-1, as pandas
+# does for that string).
+fn st_fields(data: Bytes, at: Int, count: Int, width: Int, encoding: Text) -> Result[List[Text], StdError]:
+    if count == 0:
+        return Ok(st_no_texts())
+    if at < 0 or width < 1 or count < 0 or count > (len(data) - at) // width:
+        return Err(st_fail("the file ends inside a table of " + int_to_text(count) + " names or labels"))
+    let block = bytes_slice(data, at, at + count * width)
+    let offsets = array_mul_scalar(array_i64_range(0, count + 1, 1), width)
+    let mapped = st_decode_block(block, offsets, encoding, 3)?
+    var out: List[Text] = []
+    var row = 0
+    while row < count:
+        set out = list_push(out, mapped.unique[array_get(mapped.codes, row)])
+        set row = row + 1
+    return Ok(out)
+
+fn st_decode_block(block: Bytes, offsets: Array[i64], encoding: Text, trim: Int) -> Result[TextMapping, StdError]:
+    match native_bytes_text_column(block, offsets, encoding, trim):
+        Ok(mapped):
+            return Ok(mapped)
+        Err(problem):
+            if encoding == "utf-8" and problem.code == "E_ENCODING_INVALID":
+                match native_bytes_text_column(block, offsets, "latin-1", trim):
+                    Ok(mapped):
+                        return Ok(mapped)
+                    Err(second):
+                        return Err(st_fail(second.message))
+            return Err(st_fail(problem.message))
+
+# One string of `size` bytes at `at`.
+fn st_text_at(data: Bytes, at: Int, size: Int, encoding: Text) -> Result[Text, StdError]:
+    if size < 0 or at < 0 or at > len(data) - size:
+        return Err(st_fail("the file ends inside its header"))
+    if size == 0:
+        return Ok("")
+    let found = st_fields(data, at, 1, size, encoding)?
+    return Ok(found[0])
+
+# ---------------------------------------------------------------------------------------------------------------
+# The header
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record StataVariable:
+    name: Text
+    type_code: Int
+    format: Text
+    label_name: Text
+    label: Text
+    offset: Int
+    width: Int
+
+pub record StataReader:
+    data: Bytes
+    version: Int
+    big: Bool
+    rows: Int
+    data_label: Text
+    time_stamp: Text
+    variables: List[StataVariable]
+    data_at: Int
+    row_width: Int
+    strls_at: Int
+    labels_at: Int
+    encoding: Text
+
+fn st_numeric_width(code: Int) -> Int:
+    if code == 100001:
+        return 1
+    if code == 100002:
+        return 2
+    if code == 100003 or code == 100004:
+        return 4
+    return 8
+
+fn st_type_width(code: Int) -> Int:
+    if code >= 1 and code <= 2045:
+        return code
+    if code == 32768:
+        return 8
+    return st_numeric_width(code)
+
+fn st_variables(types: List[Int], names: List[Text], formats: List[Text], label_names: List[Text], labels: List[Text]) -> Result[List[StataVariable], StdError]:
+    var out: List[StataVariable] = []
+    var offset = 0
+    var at = 0
+    while at < len(types):
+        let width = st_type_width(types[at])
+        set out = list_push(out, StataVariable(names[at], types[at], formats[at], label_names[at], labels[at], offset, width))
+        set offset = offset + width
+        set at = at + 1
+    return Ok(out)
+
+fn st_row_width(variables: List[StataVariable]) -> Int:
+    var total = 0
+    for variable in variables:
+        set total = total + variable.width
+    return total
+
+fn st_check_data(reader_rows: Int, row_width: Int, data_at: Int, size: Int) -> Result[Int, StdError]:
+    if reader_rows < 0 or data_at < 0 or data_at > size:
+        return Err(st_fail("the data starts outside the file"))
+    if row_width > 0 and reader_rows > (size - data_at) // row_width:
+        return Err(st_fail("the file holds fewer than the " + int_to_text(reader_rows) + " rows its header says"))
+    if row_width == 0 and reader_rows > docio_limit("collection_items"):
+        return Err(st_fail("a file of " + int_to_text(reader_rows) + " rows and no variables is over the run's limit"))
+    return Ok(0)
+
+# Types of format 111 and later (the byte is the width of a string or 251 to 255) and of 102 to 110 (letters), as one number
+# system: 1 to 2045 a string of that many bytes, 100001 byte, 100002 int, 100003 long, 100004 float, 100005 double, 32768 strL.
+fn st_old_type(raw: Int, version: Int) -> Result[Int, StdError]:
+    if version >= 111:
+        if raw >= 1 and raw <= 244:
+            return Ok(raw)
+        if raw >= 251 and raw <= 255:
+            return Ok(100001 + raw - 251)
+        return Err(st_fail("cannot convert stata types [" + int_to_text(raw) + "]"))
+    if raw == 98:
+        return Ok(100001)
+    if raw == 105:
+        return Ok(100002)
+    if raw == 108:
+        return Ok(100003)
+    if raw == 102:
+        return Ok(100004)
+    if raw == 100:
+        return Ok(100005)
+    if raw >= 128 and raw <= 127 + 244:
+        return Ok(raw - 127)
+    return Err(st_fail("cannot convert stata types [" + int_to_text(raw) + "]"))
+
+fn st_new_type(raw: Int) -> Result[Int, StdError]:
+    if raw >= 1 and raw <= 2045:
+        return Ok(raw)
+    if raw == 32768:
+        return Ok(32768)
+    if raw == 65530:
+        return Ok(100001)
+    if raw == 65529:
+        return Ok(100002)
+    if raw == 65528:
+        return Ok(100003)
+    if raw == 65527:
+        return Ok(100004)
+    if raw == 65526:
+        return Ok(100005)
+    return Err(st_fail("cannot convert stata types [" + int_to_text(raw) + "]"))
+
+fn st_read_header_old(data: Bytes, version: Int) -> Result[StataReader, StdError]:
+    var big = false
+    let order = st_int(data, 1, 1, false, true)?
+    if order == 1:
+        set big = true
+    let nvar = st_int(data, 4, 2, big, false)?
+    var rows = 0
+    var at = 6
+    if version >= 103:
+        set rows = st_int(data, 6, 4, big, false)?
+        set at = 10
+    else:
+        set rows = st_int(data, 6, 2, big, false)?
+        set at = 8
+    var encoding = "latin-1"
+    var label_size = 32
+    if version > 105:
+        set label_size = 81
+    let data_label = st_text_at(data, at, label_size, encoding)?
+    set at = at + label_size
+    var time_stamp = ""
+    if version >= 105:
+        set time_stamp = st_text_at(data, at, 18, encoding)?
+        set at = at + 18
+    if nvar > docio_limit("collection_items") or nvar > len(data):
+        return Err(st_fail("the header says " + int_to_text(nvar) + " variables, more than the file holds"))
+    if at > len(data) - nvar:
+        return Err(st_fail("the file ends inside its header"))
+    let type_bytes = bytes_to_ints(bytes_slice(data, at, at + nvar))
+    var types: List[Int] = []
+    for raw in type_bytes:
+        set types = list_push(types, st_old_type(raw, version)?)
+    set at = at + nvar
+    var name_size = 9
+    if version > 108:
+        set name_size = 33
+    let names = st_fields(data, at, nvar, name_size, encoding)?
+    set at = at + nvar * name_size
+    set at = at + (nvar + 1) * 2
+    var format_size = 7
+    if version > 113:
+        set format_size = 49
+    else if version > 104:
+        set format_size = 12
+    let formats = st_fields(data, at, nvar, format_size, encoding)?
+    set at = at + nvar * format_size
+    var lbl_size = 9
+    if version > 108:
+        set lbl_size = 33
+    let label_names = st_fields(data, at, nvar, lbl_size, encoding)?
+    set at = at + nvar * lbl_size
+    var var_label_size = 32
+    if version > 105:
+        set var_label_size = 81
+    let var_labels = st_fields(data, at, nvar, var_label_size, encoding)?
+    set at = at + nvar * var_label_size
+    if version > 104:
+        var more = true
+        while more:
+            let kind = st_int(data, at, 1, big, true)?
+            var size = 0
+            if version > 108:
+                set size = st_int(data, at + 1, 4, big, true)?
+                set at = at + 5
+            else:
+                set size = st_int(data, at + 1, 2, big, true)?
+                set at = at + 3
+            if kind == 0:
+                set more = false
+            else:
+                if size < 0 or size > len(data) - at:
+                    return Err(st_fail("an expansion field runs past the end of the file"))
+                set at = at + size
+    let variables = st_variables(types, names, formats, label_names, var_labels)?
+    let row_width = st_row_width(variables)
+    let checked = st_check_data(rows, row_width, at, len(data))?
+    return Ok(StataReader(data, version, big, rows, data_label, time_stamp, variables, at, row_width, -1, -1, encoding))
+
+fn st_tag_at(data: Bytes, at: Int, tag: Text) -> Bool:
+    let size = len(tag)
+    if at < 0 or at > len(data) - size:
+        return false
+    return bytes_slice(data, at, at + size) == bytes_from_text(tag)
+
+fn st_section(data: Bytes, position: Int, tag: Text, version_note: Text) -> Result[Int, StdError]:
+    let open = "<" + tag + ">"
+    if position < 0 or not st_tag_at(data, position, open):
+        return Err(st_fail("the " + tag + " section is not where the map says it is"))
+    return Ok(position + len(open))
+
+fn st_read_header_new(data: Bytes) -> Result[StataReader, StdError]:
+    if not st_tag_at(data, 0, "<stata_dta><header><release>"):
+        return Err(st_format("not a Stata dataset or a version this reader does not know"))
+    let release = st_text_at(data, 28, 3, "latin-1")?
+    var version = 0
+    match text_parse_integer(release):
+        Ok(found):
+            set version = found
+        Err(problem):
+            return Err(st_format("not a Stata dataset or a version this reader does not know (detected: " + release + ")"))
+    if version != 117 and version != 118 and version != 119:
+        return Err(st_format("This is either not a valid Stata dataset or a Stata dataset from a version pandas does not support (detected: " + int_to_text(version) + ")"))
+    var encoding = "latin-1"
+    if version >= 118:
+        set encoding = "utf-8"
+    var big = false
+    if st_tag_at(data, 52, "MSF"):
+        set big = true
+    else if not st_tag_at(data, 52, "LSF"):
+        return Err(st_fail("the byte order is neither MSF nor LSF"))
+    var at = 70
+    var nvar = 0
+    if version <= 118:
+        set nvar = st_int(data, at, 2, big, false)?
+        set at = at + 2
+    else:
+        set nvar = st_int(data, at, 4, big, false)?
+        set at = at + 4
+    set at = at + 7
+    var rows = 0
+    if version == 117:
+        set rows = st_int(data, at, 4, big, false)?
+        set at = at + 4
+    else:
+        set rows = st_int(data, at, 8, big, false)?
+        set at = at + 8
+    set at = at + 11
+    var data_label = ""
+    if version >= 118:
+        let size = st_int(data, at, 2, big, false)?
+        set data_label = st_text_at(data, at + 2, size, encoding)?
+        set at = at + 2 + size
+    else:
+        let size = st_int(data, at, 1, big, false)?
+        set data_label = st_text_at(data, at + 1, size, encoding)?
+        set at = at + 1 + size
+    set at = at + 19
+    let stamp_size = st_int(data, at, 1, big, true)?
+    let time_stamp = st_text_at(data, at + 1, stamp_size, "latin-1")?
+    set at = at + 1 + stamp_size
+    set at = at + 26
+    set at = at + 16
+    let seek_types = st_int(data, at, 8, big, true)? + 16
+    let seek_names = st_int(data, at + 8, 8, big, true)? + 10
+    let seek_formats = st_int(data, at + 24, 8, big, true)? + 9
+    let seek_label_names = st_int(data, at + 32, 8, big, true)? + 19
+    var seek_var_labels = 0
+    var next = at + 40
+    if version == 117:
+        set seek_var_labels = seek_label_names + 33 * nvar + 20 + 17
+        set next = next + 8
+    else:
+        set seek_var_labels = st_int(data, at + 40, 8, big, true)? + 17
+        set next = next + 8
+    set next = next + 8
+    let data_position = st_int(data, next, 8, big, true)? + 6
+    let seek_strls = st_int(data, next + 8, 8, big, true)? + 7
+    let seek_labels = st_int(data, next + 16, 8, big, true)? + 14
+    if nvar > docio_limit("collection_items") or nvar > len(data):
+        return Err(st_fail("the header says " + int_to_text(nvar) + " variables, more than the file holds"))
+    if seek_types < 0 or seek_types > len(data) - nvar * 2:
+        return Err(st_fail("the variable types lie outside the file"))
+    let raw_types = array_to_i64(array_u16_from_bytes(st_swap(bytes_slice(data, seek_types, seek_types + nvar * 2), 2, big)))
+    var types: List[Int] = []
+    var index = 0
+    while index < nvar:
+        set types = list_push(types, st_new_type(array_get(raw_types, index))?)
+        set index = index + 1
+    var name_size = 33
+    var format_size = 49
+    var label_size = 33
+    var var_label_size = 81
+    if version >= 118:
+        set name_size = 129
+        set format_size = 57
+        set label_size = 129
+        set var_label_size = 321
+    let names = st_fields(data, seek_names, nvar, name_size, encoding)?
+    let formats = st_fields(data, seek_formats, nvar, format_size, encoding)?
+    let label_names = st_fields(data, seek_label_names, nvar, label_size, encoding)?
+    let var_labels = st_fields(data, seek_var_labels, nvar, var_label_size, encoding)?
+    let variables = st_variables(types, names, formats, label_names, var_labels)?
+    let row_width = st_row_width(variables)
+    let checked = st_check_data(rows, row_width, data_position, len(data))?
+    return Ok(StataReader(data, version, big, rows, data_label, time_stamp, variables, data_position, row_width, seek_strls, seek_labels, encoding))
+
+# The bytes with each value of `width` bytes reversed when the file is big-endian (for the `array_*_from_bytes` reads).
+fn st_swap(raw: Bytes, width: Int, big: Bool) -> Bytes:
+    if not big or width < 2 or len(raw) == 0:
+        return raw
+    match native_bytes_gather(raw, 0, width, width, len(raw) // width, true):
+        Ok(swapped):
+            return swapped
+        Err(problem):
+            return raw
+
+pub fn stata_reader_from_bytes(data: Bytes) -> Result[StataReader, StdError]:
+    if len(data) < 4:
+        return Err(st_fail("the file is too short to be a Stata dataset"))
+    let first = bytes_to_ints(bytes_slice(data, 0, 1))[0]
+    if first == 60:
+        return st_read_header_new(data)
+    if first == 102 or first == 103 or first == 104 or first == 105 or first == 108 or first == 110 or first == 111 or first == 113 or first == 114 or first == 115:
+        return st_read_header_old(data, first)
+    return Err(st_format("This is either not a valid Stata dataset or a Stata dataset from a version pandas does not support (detected: " + int_to_text(first) + ")"))
+
+pub fn stata_reader_open(path: Text) -> Result[StataReader, StdError]:
+    let data = source_read_bytes(path, "infer")?
+    match stata_reader_from_bytes(data):
+        Ok(reader):
+            return Ok(reader)
+        Err(problem):
+            return Err(StdError(problem.code, problem.message, path, problem.line, problem.column))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Value labels
+# ---------------------------------------------------------------------------------------------------------------
+
+# One set of value labels: the values and their labels, in the order the file lists them (by text offset, as pandas').
+pub record StataValueLabelSet:
+    name: Text
+    values: List[Int]
+    labels: List[Text]
+
+fn st_i32_array(data: Bytes, at: Int, count: Int, big: Bool) -> Result[Array[i64], StdError]:
+    if count == 0:
+        return Ok(st_no_ints())
+    match native_bytes_gather(data, at, 4, 4, count, big):
+        Ok(raw):
+            return Ok(array_to_i64(array_i32_from_bytes(raw)))
+        Err(problem):
+            return Err(st_fail("a table of " + int_to_text(count) + " values runs past the end of the file"))
+
+# One label table at `at` (after its length field): name, three bytes of padding, `n`, `txtlen`, offsets, values and text.
+fn st_read_label_table(reader: StataReader, at: Int, name_size: Int) -> Result[StataValueLabelSet, StdError]:
+    let data = reader.data
+    let name = st_text_at(data, at, name_size, reader.encoding)?
+    let n = st_int(data, at + name_size + 3, 4, reader.big, false)?
+    let text_len = st_int(data, at + name_size + 7, 4, reader.big, false)?
+    let table = at + name_size + 11
+    if n > (len(data) - table) // 8 or text_len > len(data) - table - n * 8 or text_len < 0:
+        return Err(st_fail("the value label table `" + name + "` is longer than the file"))
+    let offsets = st_i32_array(data, table, n, reader.big)?
+    let values = st_i32_array(data, table + n * 4, n, reader.big)?
+    let text_at = table + n * 8
+    var order = st_no_ints()
+    var sorted_offsets = st_no_ints()
+    var sorted_values = st_no_ints()
+    if n > 0:
+        set order = array_argsort(offsets)
+        set sorted_offsets = array_take(offsets, order)
+        set sorted_values = array_take(values, order)
+        if array_get(sorted_offsets, 0) < 0 or array_get(sorted_offsets, n - 1) > text_len:
+            return Err(st_fail("a label of `" + name + "` starts outside the label text"))
+    let edges = array_concat([sorted_offsets, array_i64([text_len])])
+    var texts: List[Text] = []
+    if n > 0:
+        let mapped = st_decode_block(bytes_slice(data, text_at, text_at + text_len), edges, reader.encoding, 3)?
+        var row = 0
+        while row < n:
+            set texts = list_push(texts, mapped.unique[array_get(mapped.codes, row)])
+            set row = row + 1
+    # A value that appears twice keeps its first place and its last label, as a dictionary does.
+    var seen: Map[Text, Int] = {}
+    var keys: List[Int] = []
+    var labels: List[Text] = []
+    var row = 0
+    while row < n:
+        let key = array_get(sorted_values, row)
+        match map_get(seen, int_to_text(key)):
+            Some(place):
+                set labels = list_set(labels, place, texts[row])
+            None:
+                set seen = map_set(seen, int_to_text(key), len(keys))
+                set keys = list_push(keys, key)
+                set labels = list_push(labels, texts[row])
+        set row = row + 1
+    return Ok(StataValueLabelSet(name, keys, labels))
+
+fn st_table_end(reader: StataReader, at: Int, name_size: Int) -> Result[Int, StdError]:
+    let n = st_int(reader.data, at + name_size + 3, 4, reader.big, false)?
+    let text_len = st_int(reader.data, at + name_size + 7, 4, reader.big, false)?
+    return Ok(at + name_size + 11 + n * 8 + text_len)
+
+pub fn stata_value_labels(reader: StataReader) -> Result[List[StataValueLabelSet], StdError]:
+    let data = reader.data
+    var out: List[StataValueLabelSet] = []
+    if reader.version >= 117:
+        var at = reader.labels_at
+        if at < 0 or at > len(data):
+            return Err(st_fail("the value labels lie outside the file"))
+        var name_size = 33
+        if reader.version >= 118:
+            set name_size = 129
+        var more = true
+        while more:
+            if at > len(data) - 5:
+                return Err(st_fail("the value labels end without their closing tag"))
+            if st_tag_at(data, at, "</val"):
+                set more = false
+            else:
+                if not st_tag_at(data, at, "<lbl>"):
+                    return Err(st_fail("a value label table does not start with <lbl>"))
+                let body = at + 5 + 4
+                let set_found = st_read_label_table(reader, body, name_size)?
+                set out = list_push(out, set_found)
+                let end = st_table_end(reader, body, name_size)?
+                set at = end + 6
+        return Ok(out)
+    if reader.version >= 108:
+        var at = reader.data_at + reader.rows * reader.row_width
+        var name_size = 33
+        if reader.version == 108:
+            set name_size = 9
+        while at <= len(data) - 4:
+            let body = at + 4
+            let set_found = st_read_label_table(reader, body, name_size)?
+            set out = list_push(out, set_found)
+            let end = st_table_end(reader, body, name_size)?
+            set at = end
+        return Ok(out)
+    var at = reader.data_at + reader.rows * reader.row_width
+    while at <= len(data) - 2:
+        let n = st_int(data, at, 2, reader.big, false)?
+        let name = st_text_at(data, at + 2, 9, reader.encoding)?
+        let table = at + 12
+        if n > (len(data) - table) // 10:
+            return Err(st_fail("the value label table `" + name + "` is longer than the file"))
+        let codes = st_i16_array(data, table, n, reader.big)?
+        var keys: List[Int] = []
+        var labels: List[Text] = []
+        var seen: Map[Text, Int] = {}
+        let texts = st_fields(data, table + n * 2, n, 8, reader.encoding)?
+        var row = 0
+        while row < n:
+            let key = array_get(codes, row)
+            match map_get(seen, int_to_text(key)):
+                Some(place):
+                    set labels = list_set(labels, place, texts[row])
+                None:
+                    set seen = map_set(seen, int_to_text(key), len(keys))
+                    set keys = list_push(keys, key)
+                    set labels = list_push(labels, texts[row])
+            set row = row + 1
+        set out = list_push(out, StataValueLabelSet(name, keys, labels))
+        set at = table + n * 10
+    return Ok(out)
+
+fn st_i16_array(data: Bytes, at: Int, count: Int, big: Bool) -> Result[Array[i64], StdError]:
+    if count == 0:
+        return Ok(st_no_ints())
+    match native_bytes_gather(data, at, 2, 2, count, big):
+        Ok(raw):
+            return Ok(array_to_i64(array_i16_from_bytes(raw)))
+        Err(problem):
+            return Err(st_fail("a table of " + int_to_text(count) + " values runs past the end of the file"))
+
+# The variable labels, by variable name.
+pub fn stata_variable_labels(reader: StataReader) -> Map[Text, Text]:
+    var out: Map[Text, Text] = {}
+    for variable in reader.variables:
+        set out = map_set(out, variable.name, variable.label)
+    return out
+
+# ---------------------------------------------------------------------------------------------------------------
+# strL strings
+# ---------------------------------------------------------------------------------------------------------------
+
+record StataStrls:
+    index: Map[Text, Int]
+    kinds: List[Int]
+    payloads: List[Bytes]
+
+# The number a `strL` cell holds for the entry (v, o): v in the low bytes of a little-endian file, in the high bytes of a
+# big-endian one, as pandas lays them out (v takes 4 bytes in 117, 2 in 118 and 3 in 119).
+fn st_strl_key(version: Int, big: Bool, v: Int, o: Int) -> Int:
+    var v_size = 4
+    if version == 118:
+        set v_size = 2
+    else if version == 119:
+        set v_size = 3
+    let v_low = v % st_pow256(v_size)
+    let o_low = o % st_pow256(8 - v_size)
+    if big:
+        return v_low * st_pow256(8 - v_size) + o_low
+    return v_low + o_low * st_pow256(v_size)
+
+fn st_read_strls(reader: StataReader) -> Result[StataStrls, StdError]:
+    let data = reader.data
+    var index: Map[Text, Int] = {}
+    var kinds: List[Int] = []
+    var payloads: List[Bytes] = []
+    var at = reader.strls_at
+    if reader.version < 117:
+        return Ok(StataStrls(index, kinds, payloads))
+    if at < 0 or at > len(data):
+        return Err(st_fail("the strL section lies outside the file"))
+    while st_tag_at(data, at, "GSO"):
+        var key = 0
+        var next = 0
+        if reader.version == 117:
+            let v = st_int(data, at + 3, 4, reader.big, false)?
+            let o = st_int(data, at + 7, 4, reader.big, false)?
+            set key = st_strl_key(117, reader.big, v, o)
+            set next = at + 11
+        else:
+            let v = st_int(data, at + 3, 4, reader.big, false)?
+            let o = st_int(data, at + 7, 8, reader.big, false)?
+            set key = st_strl_key(reader.version, reader.big, v, o)
+            set next = at + 15
+        let kind = st_int(data, next, 1, reader.big, false)?
+        let size = st_int(data, next + 1, 4, reader.big, false)?
+        let start = next + 5
+        if size > len(data) - start:
+            return Err(st_fail("a strL string of " + int_to_text(size) + " bytes runs past the end of the file"))
+        set index = map_set(index, int_to_text(key), len(kinds))
+        set kinds = list_push(kinds, kind)
+        set payloads = list_push(payloads, bytes_slice(data, start, start + size))
+        set at = start + size
+    return Ok(StataStrls(index, kinds, payloads))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------------------------
+
+# `convert_missing` makes a variable that has missing values a `json` column of numbers and the Stata codes (`".a"`) in place of
+# pandas' object column of numbers and `StataMissingValue`s.
+pub record StataReadOptions:
+    convert_dates: Bool
+    convert_categoricals: Bool
+    convert_missing: Bool
+    preserve_dtypes: Bool
+    order_categoricals: Bool
+    columns: List[Text]
+    index_col: Text
+
+pub fn stata_read_options() -> StataReadOptions:
+    return StataReadOptions(true, true, false, true, true, st_no_texts(), "")
+
+pub fn stata_read_with_dates(options: StataReadOptions, value: Bool) -> StataReadOptions:
+    return StataReadOptions(value, options.convert_categoricals, options.convert_missing, options.preserve_dtypes, options.order_categoricals, options.columns, options.index_col)
+
+pub fn stata_read_with_categoricals(options: StataReadOptions, value: Bool) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, value, options.convert_missing, options.preserve_dtypes, options.order_categoricals, options.columns, options.index_col)
+
+pub fn stata_read_with_missing(options: StataReadOptions, value: Bool) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, options.convert_categoricals, value, options.preserve_dtypes, options.order_categoricals, options.columns, options.index_col)
+
+pub fn stata_read_with_preserve_dtypes(options: StataReadOptions, value: Bool) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, options.convert_categoricals, options.convert_missing, value, options.order_categoricals, options.columns, options.index_col)
+
+pub fn stata_read_with_ordered(options: StataReadOptions, value: Bool) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, options.convert_categoricals, options.convert_missing, options.preserve_dtypes, value, options.columns, options.index_col)
+
+pub fn stata_read_with_columns(options: StataReadOptions, names: List[Text]) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, options.convert_categoricals, options.convert_missing, options.preserve_dtypes, options.order_categoricals, names, options.index_col)
+
+pub fn stata_read_with_index_col(options: StataReadOptions, name: Text) -> StataReadOptions:
+    return StataReadOptions(options.convert_dates, options.convert_categoricals, options.convert_missing, options.preserve_dtypes, options.order_categoricals, options.columns, name)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Numbers
+# ---------------------------------------------------------------------------------------------------------------
+
+# One numeric variable as read: raw integers (byte, int, long) or floats, the rows that hold a number, and the Stata missing code
+# of each row that does not (0 for `.`, 1 to 26 for `.a` to `.z`; -1 where a row is present or the value is not a code).
+record StataRaw:
+    code: Int
+    ints: Array[i64]
+    floats: Array[f64]
+    single_bytes: Bytes
+    valid: Array[bool]
+    codes: Array[i64]
+
+fn st_gather(reader: StataReader, variable: StataVariable, start: Int, count: Int, reverse: Bool) -> Result[Bytes, StdError]:
+    if count == 0:
+        return Ok(bytes_from_ints([]))
+    match native_bytes_gather(reader.data, reader.data_at + start * reader.row_width + variable.offset, reader.row_width, variable.width, count, reverse):
+        Ok(raw):
+            return Ok(raw)
+        Err(problem):
+            return Err(st_fail("the data of `" + variable.name + "` runs past the end of the file"))
+
+fn st_numeric(reader: StataReader, variable: StataVariable, start: Int, count: Int, want_codes: Bool) -> Result[StataRaw, StdError]:
+    let code = variable.type_code
+    let old = reader.version <= 111
+    let raw = st_gather(reader, variable, start, count, reader.big)?
+    var ints = st_no_ints()
+    var floats = array_f64_zeros([0])
+    var single = bytes_from_ints([])
+    var missing = st_no_flags()
+    var codes = st_no_ints()
+    if count == 0:
+        return Ok(StataRaw(code, ints, floats, single, st_no_flags(), codes))
+    if code == 100001 or code == 100002 or code == 100003:
+        var lo = -127
+        var hi = 100
+        var base = 101
+        if code == 100001:
+            set ints = array_to_i64(array_i8_from_bytes(raw))
+            if old:
+                set lo = -128
+                set hi = 126
+        else if code == 100002:
+            set ints = array_to_i64(array_i16_from_bytes(raw))
+            set lo = -32767
+            set hi = 32740
+            set base = 32741
+            if old:
+                set lo = -32768
+                set hi = 32766
+        else:
+            set ints = array_to_i64(array_i32_from_bytes(raw))
+            set lo = -2147483647
+            set hi = 2147483620
+            set base = 2147483621
+            if old:
+                set lo = -2147483648
+                set hi = 2147483646
+        set missing = array_or(array_lt_scalar(ints, lo), array_gt_scalar(ints, hi))
+        if want_codes and array_any(missing):
+            if old:
+                set codes = array_where(missing, array_i64_zeros([count]), array_i64_full([count], -1))
+            else:
+                let k = array_sub_scalar(ints, base)
+                let known = array_and(missing, array_and(array_ge_scalar(k, 0), array_le_scalar(k, 26)))
+                set codes = array_where(known, k, array_i64_full([count], -1))
+    else if code == 100004:
+        let bits = array_to_i64(array_u32_from_bytes(raw))
+        let bad = array_eq_scalar(array_sub(array_div_scalar(bits, 8388608), array_mul_scalar(array_div_scalar(bits, 2147483648), 256)), 255)
+        let clean = array_where(bad, array_i64_zeros([count]), bits)
+        set single = array_to_bytes(array_to_u32(clean))
+        set floats = array_to_f64(array_f32_from_bytes(single))
+        set missing = array_or(bad, array_or(array_lt_scalar(floats, -1.7014117331926443e38), array_gt_scalar(floats, 1.7014117331926443e38)))
+        if want_codes and array_any(missing):
+            let k = array_div_scalar(array_sub_scalar(bits, 2130706432), 2048)
+            let exact = array_eq(array_mul_scalar(k, 2048), array_sub_scalar(bits, 2130706432))
+            let known = array_and(missing, array_and(exact, array_and(array_ge_scalar(k, 0), array_le_scalar(k, 26))))
+            set codes = array_where(known, k, array_i64_full([count], -1))
+            if old:
+                set codes = array_where(missing, array_i64_zeros([count]), array_i64_full([count], -1))
+    else:
+        let bits = array_i64_from_bytes(raw)
+        let bad = array_or(array_ge_scalar(bits, 9218868437227405312), array_and(array_ge_scalar(bits, -4503599627370496), array_lt_scalar(bits, 0)))
+        let clean = array_where(bad, array_i64_zeros([count]), bits)
+        set floats = array_f64_from_bytes(array_to_bytes(clean))
+        set missing = array_or(bad, array_ge_scalar(floats, 8.98846567431158e307))
+        if reader.version <= 105:
+            set missing = array_or(missing, array_eq_scalar(floats, 1.7498005798264095e100))
+        if want_codes and array_any(missing):
+            let shifted = array_sub_scalar(array_where(missing, bits, array_i64_full([count], 9214364837600034816)), 9214364837600034816)
+            let k = array_div_scalar(shifted, 1099511627776)
+            let exact = array_eq(array_mul_scalar(k, 1099511627776), shifted)
+            let known = array_and(missing, array_and(exact, array_and(array_ge_scalar(k, 0), array_le_scalar(k, 26))))
+            set codes = array_where(known, k, array_i64_full([count], -1))
+            if old:
+                set codes = array_where(missing, array_i64_zeros([count]), array_i64_full([count], -1))
+            else if reader.version <= 105:
+                set codes = array_where(array_eq_scalar(floats, 1.7498005798264095e100), array_i64_zeros([count]), codes)
+    return Ok(StataRaw(code, ints, floats, single, array_not(missing), codes))
+
+fn st_missing_text(index: Int) -> Text:
+    if index == 0:
+        return "."
+    return "." + text_slice("abcdefghijklmnopqrstuvwxyz", index - 1, index)
+
+# The raw numbers as a column of the kind pandas' dtype corresponds to; `convert_missing` gives a `json` column when any row is missing.
+fn st_numeric_column(name: Text, raw: StataRaw, options: StataReadOptions) -> Result[Column, StdError]:
+    let count = array_size(raw.valid)
+    let any_missing = count > 0 and not array_all(raw.valid)
+    if options.convert_missing and any_missing:
+        var cells: List[Option[Json]] = []
+        var row = 0
+        while row < count:
+            if array_get(raw.valid, row):
+                if raw.code >= 100004:
+                    set cells = list_push(cells, Some(json_float(array_get(raw.floats, row))))
+                else:
+                    set cells = list_push(cells, Some(json_int(array_get(raw.ints, row))))
+            else:
+                let k = array_get(raw.codes, row)
+                if k < 0:
+                    return Err(st_fail("row " + int_to_text(row) + " of `" + name + "` holds a value that is not a Stata missing-value code"))
+                set cells = list_push(cells, Some(unwrap(json_parse("\"" + st_missing_text(k) + "\""))))
+            set row = row + 1
+        return Ok(column_json_opt(name, cells))
+    if raw.code <= 100003:
+        let kept = array_where(raw.valid, raw.ints, array_i64_zeros([count]))
+        if not options.preserve_dtypes:
+            return Ok(column_from_i64(name, kept, raw.valid))
+        if raw.code == 100001:
+            return Ok(column_assemble(name, "i8", raw.valid, st_no_ints(), array_to_bytes(array_to_i8(kept)), [], ""))
+        if raw.code == 100002:
+            return Ok(column_assemble(name, "i16", raw.valid, st_no_ints(), array_to_bytes(array_to_i16(kept)), [], ""))
+        return Ok(column_assemble(name, "i32", raw.valid, st_no_ints(), array_to_bytes(array_to_i32(kept)), [], ""))
+    let kept = array_where(raw.valid, raw.floats, array_f64_zeros([count]))
+    if raw.code == 100004 and options.preserve_dtypes:
+        let zeroed = array_to_f32(kept)
+        return Ok(column_assemble(name, "f32", raw.valid, st_no_ints(), array_to_bytes(zeroed), [], ""))
+    return Ok(column_from_f64(name, kept, raw.valid))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Dates
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_is_date_format(format: Text) -> Bool:
+    for prefix in ["%tc", "%tC", "%td", "%d", "%tw", "%tm", "%tq", "%th", "%ty"]:
+        if text_starts_with(format, prefix):
+            return true
+    return false
+
+fn st_date_kind(format: Text) -> Text:
+    if text_starts_with(format, "%tc"):
+        return "tc"
+    if text_starts_with(format, "%tC"):
+        return "tC"
+    if text_starts_with(format, "%td") or text_starts_with(format, "%d"):
+        return "td"
+    if text_starts_with(format, "%tw"):
+        return "tw"
+    if text_starts_with(format, "%tm"):
+        return "tm"
+    if text_starts_with(format, "%tq"):
+        return "tq"
+    if text_starts_with(format, "%th"):
+        return "th"
+    return "ty"
+
+# Whole numbers from the raw values: integers as they are, floats cut toward zero. A value too large for a date is an error, as
+# pandas' `OutOfBoundsDatetime`.
+fn st_ordinals(name: Text, raw: StataRaw, bound: Int) -> Result[Array[i64], StdError]:
+    let count = array_size(raw.valid)
+    if raw.code <= 100003:
+        let kept = array_where(raw.valid, raw.ints, array_i64_zeros([count]))
+        return Ok(kept)
+    let limit = int_to_float(bound)
+    let kept = array_where(raw.valid, raw.floats, array_f64_zeros([count]))
+    if array_any(array_or(array_ge_scalar(kept, limit), array_le_scalar(kept, 0.0 - limit))):
+        return Err(st_value_fail("Out of bounds date value in `" + name + "`"))
+    return Ok(array_to_i64(array_where(array_lt_scalar(kept, 0.0), array_ceil(kept), array_floor(kept))))
+
+fn st_date_column(name: Text, raw: StataRaw, format: Text) -> Result[Column, StdError]:
+    let kind = st_date_kind(format)
+    let count = array_size(raw.valid)
+    if count == 0:
+        return Ok(column_with_meta(column_from_timestamp(name, st_no_ints(), st_no_flags()), "unit", "s"))
+    if kind == "tc":
+        let ordinals = st_ordinals(name, raw, 9000000000000000000)?
+        let ms = array_where(raw.valid, array_sub_scalar(ordinals, 315619200000), array_i64_zeros([count]))
+        return Ok(column_with_meta(column_from_timestamp(name, ms, raw.valid), "unit", "ms"))
+    if kind == "td":
+        let ordinals = st_ordinals(name, raw, 100000000000000)?
+        let seconds = array_where(raw.valid, array_mul_scalar(array_sub_scalar(ordinals, 3653), 86400), array_i64_zeros([count]))
+        return Ok(column_with_meta(column_from_timestamp(name, seconds, raw.valid), "unit", "s"))
+    let ordinals = st_ordinals(name, raw, 1000000000000)?
+    var seconds: List[Int] = []
+    var row = 0
+    while row < count:
+        if array_get(raw.valid, row):
+            let o = array_get(ordinals, row)
+            var days = 0
+            if kind == "tw":
+                let year = 1960 + o // 52
+                set days = cal_days_from_civil(year, 1, 1) + (o % 52) * 7
+            else if kind == "tm":
+                let m = o - 120
+                set days = cal_days_from_civil(1970 + m // 12, m % 12 + 1, 1)
+            else if kind == "tq":
+                let m = (o - 40) * 3
+                set days = cal_days_from_civil(1970 + m // 12, m % 12 + 1, 1)
+            else if kind == "th":
+                let m = (o - 20) * 6
+                set days = cal_days_from_civil(1970 + m // 12, m % 12 + 1, 1)
+            else:
+                set days = cal_days_from_civil(o, 1, 1)
+            set seconds = list_push(seconds, days * 86400)
+        else:
+            set seconds = list_push(seconds, 0)
+        set row = row + 1
+    return Ok(column_with_meta(column_from_timestamp(name, array_i64(seconds), raw.valid), "unit", "s"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Value labels as categories
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_key_text(value: Float64) -> Text:
+    return int_to_text(float_to_int(value))
+
+# `Categorical(column, ordered=...)` renamed with the value labels: the categories are the distinct values present, in
+# ascending order, each shown as its label (a value with no label shows as itself). With `iterating` and every row labelled, the
+# categories are all the labels, in the file's order, so every chunk has the same ones.
+fn st_categorical(name: Text, raw: StataRaw, labels: StataValueLabelSet, ordered: Bool, iterating: Bool) -> Result[Column, StdError]:
+    let count = array_size(raw.valid)
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(labels.values):
+        set places = map_set(places, int_to_text(labels.values[at]), at)
+        set at = at + 1
+    var base = column_from_i64(name, array_where(raw.valid, raw.ints, array_i64_zeros([count])), raw.valid)
+    if raw.code >= 100004:
+        set base = column_from_f64(name, array_where(raw.valid, raw.floats, array_f64_zeros([count])), raw.valid)
+    let found = column_factorize(base, true)?
+    let codes = column_ints(found.codes)
+    var level_labels: List[Text] = []
+    var level_place: List[Int] = []
+    var all_match = array_all(raw.valid)
+    var index = 0
+    while index < column_len(found.uniques):
+        var key = ""
+        if raw.code >= 100004:
+            let value = array_get(column_floats(found.uniques), index)
+            if value == int_to_float(float_to_int(value)):
+                set key = st_key_text(value)
+        else:
+            set key = int_to_text(array_get(column_ints(found.uniques), index))
+        match map_get(places, key):
+            Some(place):
+                set level_place = list_push(level_place, place)
+                set level_labels = list_push(level_labels, labels.labels[place])
+            None:
+                set all_match = false
+                set level_place = list_push(level_place, -1)
+                set level_labels = list_push(level_labels, column_cell_text(found.uniques, index))
+        set index = index + 1
+    if iterating and all_match:
+        var remap: List[Int] = []
+        for place in level_place:
+            set remap = list_push(remap, place)
+        var final_codes = codes
+        if array_size(codes) > 0:
+            set final_codes = array_take(array_i64(remap), array_clip(codes, 0, len(remap) - 1))
+        let unique_check = st_unique_labels(name, labels.name, labels.labels)?
+        return column_category_from_codes_with(name, final_codes, column_text(name, labels.labels), ordered)
+    let unique_check = st_unique_labels(name, labels.name, level_labels)?
+    return column_category_from_codes_with(name, codes, column_text(name, level_labels), ordered)
+
+fn st_unique_labels(column: Text, label_name: Text, texts: List[Text]) -> Result[Int, StdError]:
+    var seen: Map[Text, Int] = {}
+    for text in texts:
+        if map_has(seen, text):
+            return Err(st_value_fail("Value labels for column " + column + " are not unique. These cannot be converted to pandas categoricals. Either read the file with convert_categoricals set to False or read the labels with stata_value_labels. This column's labels are stored under the key '" + label_name + "'. The repeated label is: " + text))
+        set seen = map_set(seen, text, 1)
+    return Ok(0)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Strings
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_string_column(reader: StataReader, variable: StataVariable, start: Int, count: Int) -> Result[Column, StdError]:
+    if count == 0:
+        return column_from_codes(variable.name, st_no_ints(), st_no_texts(), st_no_flags())
+    let raw = st_gather(reader, variable, start, count, false)?
+    let offsets = array_mul_scalar(array_i64_range(0, count + 1, 1), variable.width)
+    let mapped = st_decode_block(raw, offsets, reader.encoding, 3)?
+    return column_from_codes(variable.name, mapped.codes, mapped.unique, st_no_flags())
+
+# A `strL` variable: each cell names a string of the file's string table. A string of type 129 holds bytes: a column that has one
+# is a `bytes` column (pandas shows the Python repr of such a value as text).
+fn st_strl_column(reader: StataReader, variable: StataVariable, start: Int, count: Int, strls: StataStrls) -> Result[Column, StdError]:
+    if count == 0:
+        return column_from_codes(variable.name, st_no_ints(), st_no_texts(), st_no_flags())
+    let raw = st_gather(reader, variable, start, count, reader.big)?
+    let keys = column_from_i64(variable.name, array_i64_from_bytes(raw), st_no_flags())
+    let found = column_factorize(keys, false)?
+    let codes = column_ints(found.codes)
+    let uniques = column_ints(found.uniques)
+    var payloads: List[Bytes] = []
+    var binary = false
+    var index = 0
+    while index < array_size(uniques):
+        var key = array_get(uniques, index)
+        if key < 0:
+            set key = key + st_pow2(64)
+        if key == 0:
+            set payloads = list_push(payloads, bytes_from_ints([]))
+        else:
+            match map_get(strls.index, int_to_text(key)):
+                Some(place):
+                    let kind = strls.kinds[place]
+                    let payload = strls.payloads[place]
+                    if kind == 130:
+                        if len(payload) == 0:
+                            return Err(st_fail("a strL string has no end mark"))
+                        set payloads = list_push(payloads, bytes_slice(payload, 0, len(payload) - 1))
+                    else:
+                        set binary = true
+                        set payloads = list_push(payloads, payload)
+                None:
+                    return Err(st_fail("`" + variable.name + "` refers to a strL string that is not in the file"))
+        set index = index + 1
+    var lengths: List[Int] = [0]
+    var total = 0
+    for payload in payloads:
+        set total = total + len(payload)
+        set lengths = list_push(lengths, total)
+    let offsets = array_i64(lengths)
+    let joined = bytes_join(payloads)
+    if binary:
+        var per_row: List[Int] = [0]
+        var cursor = 0
+        var chunks: List[Bytes] = []
+        var row = 0
+        while row < count:
+            let payload = payloads[array_get(codes, row)]
+            set chunks = list_push(chunks, payload)
+            set cursor = cursor + len(payload)
+            set per_row = list_push(per_row, cursor)
+            set row = row + 1
+        return column_from_bytes(variable.name, array_i64(per_row), bytes_join(chunks), st_no_flags())
+    let mapped = st_decode_block(joined, offsets, reader.encoding, 0)?
+    let picks = array_take(mapped.codes, codes)
+    return column_from_codes(variable.name, picks, mapped.unique, st_no_flags())
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading rows
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_selected(reader: StataReader, options: StataReadOptions) -> Result[List[Int], StdError]:
+    var picks: List[Int] = []
+    if len(options.columns) == 0:
+        var at = 0
+        while at < len(reader.variables):
+            set picks = list_push(picks, at)
+            set at = at + 1
+        return Ok(picks)
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(reader.variables):
+        set places = map_set(places, reader.variables[at].name, at)
+        set at = at + 1
+    var seen: Map[Text, Int] = {}
+    var missing: List[Text] = []
+    for name in options.columns:
+        if map_has(seen, name):
+            return Err(frame_error("E_FRAME_COLUMN", "columns contains duplicate entries"))
+        set seen = map_set(seen, name, 1)
+        match map_get(places, name):
+            Some(place):
+                set picks = list_push(picks, place)
+            None:
+                set missing = list_push(missing, name)
+    if len(missing) > 0:
+        return Err(frame_error("E_FRAME_COLUMN", "The following columns were not found in the Stata data set: " + text_join(missing, ", ")))
+    return Ok(picks)
+
+fn st_read_chunk(reader: StataReader, start: Int, count: Int, options: StataReadOptions, iterating: Bool, labels: List[StataValueLabelSet], strls: StataStrls) -> Result[Frame, StdError]:
+    let picks = st_selected(reader, options)?
+    var by_name: Map[Text, Int] = {}
+    var at = 0
+    while at < len(labels):
+        set by_name = map_set(by_name, labels[at].name, at)
+        set at = at + 1
+    var columns: List[Column] = []
+    for place in picks:
+        let variable = reader.variables[place]
+        let code = variable.type_code
+        if code == 32768:
+            set columns = list_push(columns, st_strl_column(reader, variable, start, count, strls)?)
+        else if code <= 2045:
+            set columns = list_push(columns, st_string_column(reader, variable, start, count)?)
+        else:
+            let raw = st_numeric(reader, variable, start, count, options.convert_missing)?
+            var made = st_numeric_column(variable.name, raw, options)?
+            if column_kind(made) != "json":
+                var done = false
+                if options.convert_dates and st_is_date_format(variable.format):
+                    if st_date_kind(variable.format) != "tC":
+                        set made = st_date_column(variable.name, raw, variable.format)?
+                    set done = true
+                if not done and options.convert_categoricals:
+                    match map_get(by_name, variable.label_name):
+                        Some(found):
+                            if variable.label_name != "":
+                                set made = st_categorical(variable.name, raw, labels[found], options.order_categoricals, iterating)?
+                        None:
+                            let skip = 0
+            set columns = list_push(columns, made)
+    if options.index_col != "":
+        # The index column goes last, as the readers of the other formats place it.
+        var kept: List[Column] = []
+        var index_column: List[Column] = []
+        for column in columns:
+            if column_name(column) == options.index_col:
+                set index_column = list_push(index_column, column)
+            else:
+                set kept = list_push(kept, column)
+        if len(index_column) == 0:
+            return Err(frame_error("E_FRAME_COLUMN", "index_col `" + options.index_col + "` is not among the columns read"))
+        set kept = list_push(kept, index_column[0])
+        let frame = frame_new(kept)?
+        return frame_with_index(frame, [options.index_col])
+    return frame_new(columns)
+
+fn st_needs_strls(reader: StataReader) -> Bool:
+    for variable in reader.variables:
+        if variable.type_code == 32768:
+            return true
+    return false
+
+fn st_load_labels(reader: StataReader, options: StataReadOptions) -> Result[List[StataValueLabelSet], StdError]:
+    if options.convert_categoricals:
+        return stata_value_labels(reader)
+    let none: List[StataValueLabelSet] = []
+    return Ok(none)
+
+fn st_load_strls(reader: StataReader) -> Result[StataStrls, StdError]:
+    if st_needs_strls(reader):
+        return st_read_strls(reader)
+    let none_kinds: List[Int] = []
+    let none_payloads: List[Bytes] = []
+    let none_index: Map[Text, Int] = {}
+    return Ok(StataStrls(none_index, none_kinds, none_payloads))
+
+# `count` rows from row `start` (as `StataReader.read(nrows)` after `start` rows). Categories are those of the rows read.
+pub fn stata_read_rows(reader: StataReader, start: Int, count: Int, options: StataReadOptions) -> Result[Frame, StdError]:
+    if start < 0 or count < 0 or start > reader.rows:
+        return Err(st_value_fail("rows " + int_to_text(start) + " and " + int_to_text(count) + " are outside the " + int_to_text(reader.rows) + " rows of the file"))
+    var take = count
+    if take > reader.rows - start:
+        set take = reader.rows - start
+    let labels = st_load_labels(reader, options)?
+    let strls = st_load_strls(reader)?
+    return st_read_chunk(reader, start, take, options, false, labels, strls)
+
+pub fn stata_read_all(reader: StataReader, options: StataReadOptions) -> Result[Frame, StdError]:
+    return stata_read_rows(reader, 0, reader.rows, options)
+
+# The chunks of `size` rows `pd.read_stata(chunksize=size)` gives. A variable whose value labels do not cover every value has
+# different categories in different chunks, as in pandas.
+pub fn stata_read_chunks(reader: StataReader, size: Int, options: StataReadOptions) -> Result[List[Frame], StdError]:
+    if size < 1:
+        return Err(st_value_fail("chunksize must be a positive integer when set."))
+    let labels = st_load_labels(reader, options)?
+    let strls = st_load_strls(reader)?
+    var frames: List[Frame] = []
+    var start = 0
+    while start < reader.rows:
+        var take = size
+        if take > reader.rows - start:
+            set take = reader.rows - start
+        set frames = list_push(frames, st_read_chunk(reader, start, take, options, true, labels, strls)?)
+        set start = start + take
+    return Ok(frames)
+
+pub fn frame_read_stata_bytes_with(data: Bytes, options: StataReadOptions) -> Result[Frame, StdError]:
+    let reader = stata_reader_from_bytes(data)?
+    return stata_read_all(reader, options)
+
+pub fn frame_read_stata_bytes(data: Bytes) -> Result[Frame, StdError]:
+    return frame_read_stata_bytes_with(data, stata_read_options())
+
+pub fn frame_read_stata_with(path: Text, options: StataReadOptions) -> Result[Frame, StdError]:
+    let reader = stata_reader_open(path)?
+    match stata_read_all(reader, options):
+        Ok(frame):
+            return Ok(frame)
+        Err(problem):
+            return Err(StdError(problem.code, problem.message, path, problem.line, problem.column))
+
+pub fn frame_read_stata(path: Text) -> Result[Frame, StdError]:
+    return frame_read_stata_with(path, stata_read_options())
+
+pub fn frame_read_stata_chunks(path: Text, size: Int, options: StataReadOptions) -> Result[List[Frame], StdError]:
+    let reader = stata_reader_open(path)?
+    return stata_read_chunks(reader, size, options)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: options
+# ---------------------------------------------------------------------------------------------------------------
+
+# `version` is 114 (the default of `DataFrame.to_stata`), 117, 118 or 119; `convert_dates` maps a timestamp column to `tc`, `td`, `tw`,
+# `tm`, `tq`, `th` or `ty` (a timestamp column not named is `tc`); `byteorder` is `little` or `big`; `time_stamp` is `dd Mon yyyy hh:mm`
+# (pandas puts the time of the write; with none given the file says `01 Jan 1970 00:00`, so the same frame always gives the same
+# bytes); `value_labels` gives label tables to numeric columns (the `name` of a set is the column).
+pub record StataWriteOptions:
+    version: Int
+    convert_dates: Map[Text, Text]
+    write_index: Bool
+    byteorder: Text
+    time_stamp: Text
+    data_label: Text
+    variable_labels: Map[Text, Text]
+    value_labels: List[StataValueLabelSet]
+    convert_strl: List[Text]
+
+pub fn stata_write_options() -> StataWriteOptions:
+    let none_dates: Map[Text, Text] = {}
+    let none_labels: Map[Text, Text] = {}
+    let none_sets: List[StataValueLabelSet] = []
+    return StataWriteOptions(114, none_dates, true, "little", "", "", none_labels, none_sets, st_no_texts())
+
+pub fn stata_write_with_version(options: StataWriteOptions, version: Int) -> StataWriteOptions:
+    return StataWriteOptions(version, options.convert_dates, options.write_index, options.byteorder, options.time_stamp, options.data_label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_dates(options: StataWriteOptions, dates: Map[Text, Text]) -> StataWriteOptions:
+    return StataWriteOptions(options.version, dates, options.write_index, options.byteorder, options.time_stamp, options.data_label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_index(options: StataWriteOptions, value: Bool) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, value, options.byteorder, options.time_stamp, options.data_label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_byteorder(options: StataWriteOptions, order: Text) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, order, options.time_stamp, options.data_label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_time_stamp(options: StataWriteOptions, stamp: Text) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, options.byteorder, stamp, options.data_label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_data_label(options: StataWriteOptions, label: Text) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, options.byteorder, options.time_stamp, label, options.variable_labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_variable_labels(options: StataWriteOptions, labels: Map[Text, Text]) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, options.byteorder, options.time_stamp, options.data_label, labels, options.value_labels, options.convert_strl)
+
+pub fn stata_write_with_value_labels(options: StataWriteOptions, sets: List[StataValueLabelSet]) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, options.byteorder, options.time_stamp, options.data_label, options.variable_labels, sets, options.convert_strl)
+
+pub fn stata_write_with_strl(options: StataWriteOptions, columns: List[Text]) -> StataWriteOptions:
+    return StataWriteOptions(options.version, options.convert_dates, options.write_index, options.byteorder, options.time_stamp, options.data_label, options.variable_labels, options.value_labels, columns)
+
+# What a write made: the bytes and the warnings pandas would have raised (renamed columns, precision loss, value labels that are not
+# text).
+pub record StataBuilt:
+    data: Bytes
+    warnings: List[Text]
+
+pub record StataWritten:
+    bytes: Int
+    warnings: List[Text]
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: names
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_reserved() -> List[Text]:
+    return ["aggregate", "array", "boolean", "break", "byte", "case", "catch", "class", "colvector", "complex", "const", "continue", "default", "delegate", "delete", "do", "double", "else", "eltypedef", "end", "enum", "explicit", "export", "external", "float", "for", "friend", "function", "global", "goto", "if", "inline", "int", "local", "long", "NULL", "pragma", "protected", "quad", "rowvector", "short", "typedef", "typename", "virtual", "_all", "_N", "_skip", "_b", "_pi", "str#", "in", "_pred", "strL", "_coef", "_rc", "using", "_cons", "_se", "with", "_n"]
+
+# Characters Stata allows in a name: ASCII letters, digits and `_`; for 118 and 119 also letters above ASCII (not the range 128 to 191
+# nor the signs for times and division).
+fn st_name_char(char: Text, utf8: Bool) -> Bool:
+    let code = bytes_to_ints(bytes_from_text(char))
+    if len(code) == 1:
+        let c = code[0]
+        return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95
+    if not utf8:
+        return false
+    if char == "×" or char == "÷":
+        return false
+    if len(code) == 2 and code[0] == 194 and code[1] < 192:
+        return false
+    return true
+
+fn st_valid_name(name: Text, utf8: Bool) -> Text:
+    var out: List[Text] = []
+    for char in text_chars(name):
+        if st_name_char(char, utf8):
+            set out = list_push(out, char)
+        else:
+            set out = list_push(out, "_")
+    return text_join(out, "")
+
+fn st_first_chars(text: Text, count: Int) -> Text:
+    if len(text) <= count:
+        return text
+    return text_slice(text, 0, count)
+
+# The Stata names of the columns: invalid characters become `_`, a reserved word or a leading digit gets a `_` in front, names are cut
+# to 32 characters and made distinct, as `StataWriter._check_column_names` does.
+record StNames:
+    names: List[Text]
+    changes: List[Text]
+
+fn st_names(columns: List[Text], utf8: Bool) -> Result[StNames, StdError]:
+    var names = columns
+    var changes: List[Text] = []
+    var duplicate_id = 0
+    var at = 0
+    while at < len(columns):
+        let original = columns[at]
+        var name = st_valid_name(original, utf8)
+        if len(name) == 0:
+            return Err(st_value_fail("a column has an empty name"))
+        for word in st_reserved():
+            if word == name:
+                set name = "_" + name
+        let first = bytes_to_ints(bytes_from_text(st_first_chars(name, 1)))[0]
+        if first >= 48 and first <= 57:
+            set name = "_" + name
+        set name = st_first_chars(name, 32)
+        if name != original:
+            while list_contains(names, name):
+                set name = "_" + int_to_text(duplicate_id) + name
+                set name = st_first_chars(name, 32)
+                set duplicate_id = duplicate_id + 1
+            set changes = list_push(changes, original + "   ->   " + name)
+        set names = list_set(names, at, name)
+        set at = at + 1
+    return Ok(StNames(names, changes))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: values
+# ---------------------------------------------------------------------------------------------------------------
+
+# A numeric column as it will be written: a Stata type (100001 byte, 100002 int, 100003 long, 100004 float, 100005 double), the
+# numbers (`ints` for the three integer types, `floats` for the others) and where there is no number.
+record StwNum:
+    code: Int
+    ints: Array[i64]
+    floats: Array[f64]
+    miss: Array[bool]
+    warnings: List[Text]
+
+fn st_precision_warning(from_type: Text) -> Text:
+    return "\nColumn converted from " + from_type + " to float64, and some data are outside of the lossless\nconversion range. This may result in a loss of precision in the saved data.\n"
+
+fn st_int_num(code: Int, ints: Array[i64], miss: Array[bool], warnings: List[Text]) -> StwNum:
+    return StwNum(code, ints, array_f64_zeros([0]), miss, warnings)
+
+# `_cast_to_stata_types` for an integer column given as its dtype name, its values (a missing row counts as 0, as pandas fills
+# it first) and the rows that are missing.
+fn stw_integer(dtype_name: Text, values: Array[i64], miss: Array[bool], big_unsigned: Bool) -> StwNum:
+    let count = array_size(values)
+    let none: List[Text] = []
+    var dtype = dtype_name
+    var mx = 0
+    var mn = 0
+    if count > 0:
+        set mx = array_max(values)
+        set mn = array_min(values)
+    let empty = count == 0
+    if dtype == "bool":
+        set dtype = "int8"
+    else if dtype == "uint8":
+        set dtype = "int16"
+        if empty or mx <= 127:
+            set dtype = "int8"
+    else if dtype == "uint16":
+        set dtype = "int32"
+        if empty or mx <= 32767:
+            set dtype = "int16"
+    else if dtype == "uint32":
+        set dtype = "int64"
+        if empty or mx <= 2147483647:
+            set dtype = "int32"
+    else if dtype == "uint64":
+        set dtype = "float64"
+        if not big_unsigned:
+            set dtype = "int64"
+    if dtype == "int8":
+        if not empty and (mx > 100 or mn < -127):
+            return st_int_num(100002, values, miss, none)
+        return st_int_num(100001, values, miss, none)
+    if dtype == "int16":
+        if not empty and (mx > 32740 or mn < -32767):
+            return st_int_num(100003, values, miss, none)
+        return st_int_num(100002, values, miss, none)
+    if dtype == "int32":
+        return st_int_num(100003, values, miss, none)
+    if dtype == "int64":
+        if empty or (mx <= 2147483620 and mn >= -2147483647):
+            return st_int_num(100003, values, miss, none)
+        var warnings = none
+        if mx >= 9007199254740992 or mn <= -9007199254740992:
+            set warnings = [st_precision_warning("int64")]
+        return StwNum(100005, st_no_ints(), array_to_f64(values), miss, warnings)
+    # uint64 above the int64 range: the values are stored as bit patterns, so negatives are the big ones.
+    let unsigned = array_where(array_lt_scalar(values, 0), array_add_scalar(array_to_f64(values), 18446744073709551616.0), array_to_f64(values))
+    return StwNum(100005, st_no_ints(), unsigned, miss, none)
+
+fn stw_float(name: Text, floats: Array[f64], miss: Array[bool], single: Bool) -> Result[StwNum, StdError]:
+    let count = array_size(floats)
+    let none: List[Text] = []
+    var top = 0.0
+    if count > 0:
+        let present = array_where(miss, array_f64_full([count], -1.0e308), floats)
+        set top = array_max(present)
+    if single:
+        if top > 1.7014117331926443e38:
+            return Ok(StwNum(100005, st_no_ints(), floats, miss, none))
+        return Ok(StwNum(100004, st_no_ints(), floats, miss, none))
+    if top > 8.988465674311579e307:
+        return Err(st_value_fail("Column " + name + " has a maximum value (" + float_to_text(top) + ") outside the range supported by Stata (8.988465674311579e+307)"))
+    return Ok(StwNum(100005, st_no_ints(), floats, miss, none))
+
+fn st_numeric_kind(kind: Text) -> Bool:
+    return kind == "i8" or kind == "i16" or kind == "i32" or kind == "i64" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64" or kind == "f32" or kind == "f64" or kind == "bool"
+
+fn stw_number(column: Column) -> Result[StwNum, StdError]:
+    let kind = column_kind(column)
+    let name = column_name(column)
+    let count = column_len(column)
+    let valid = column_valid(column)
+    let miss = array_not(valid)
+    if kind == "f64":
+        return stw_float(name, array_where(valid, column_floats(column), array_f64_zeros([count])), miss, false)
+    if kind == "f32":
+        var floats = array_f64_zeros([0])
+        if count > 0:
+            set floats = array_to_f64(array_f32_from_bytes(column.data))
+        return stw_float(name, array_where(valid, floats, array_f64_zeros([count])), miss, true)
+    var values = st_no_ints()
+    var dtype = kind
+    if kind == "bool":
+        set values = array_to_i64(column_flags(column))
+        set dtype = "bool"
+    else if kind == "i64":
+        set values = column_ints(column)
+        set dtype = "int64"
+    else if kind == "u64":
+        set values = narrow_ints(column)
+        set dtype = "uint64"
+    else if kind == "i8" or kind == "i16" or kind == "i32":
+        set values = narrow_ints(column)
+        set dtype = "int" + text_slice(kind, 1, len(kind))
+    else:
+        set values = narrow_ints(column)
+        set dtype = "uint" + text_slice(kind, 1, len(kind))
+    var big_unsigned = false
+    if kind == "u64" and count > 0 and array_min(array_where(valid, values, array_i64_zeros([count]))) < 0:
+        set big_unsigned = true
+    return Ok(stw_integer(dtype, array_where(valid, values, array_i64_zeros([count])), miss, big_unsigned))
+
+fn st_floor_div(values: Array[i64], by: Int) -> Array[i64]:
+    return array_div_scalar(values, by)
+
+# The elapsed value Stata stores for each timestamp in the format `kind` (`tc`, `td`, `tw`, `tm`, `tq`, `th` or `ty`).
+fn stw_dates(name: Text, column: Column, kind: Text) -> Result[StwNum, StdError]:
+    let count = column_len(column)
+    let valid = column_valid(column)
+    let miss = array_not(valid)
+    let none: List[Text] = []
+    let unit = column_unit(column)
+    let raw = array_where(valid, column_ints(column), array_i64_zeros([count]))
+    var ms = raw
+    if unit == "s":
+        set ms = array_mul_scalar(raw, 1000)
+    else if unit == "us" or unit == "":
+        set ms = array_div_scalar(raw, 1000)
+    else if unit == "ns":
+        set ms = array_div_scalar(raw, 1000000)
+    let delta = array_add_scalar(ms, 315619200000)
+    if kind == "tc":
+        return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_where(valid, delta, array_i64_zeros([count]))), miss, none))
+    if kind == "td":
+        return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_where(valid, array_div_scalar(delta, 86400000), array_i64_zeros([count]))), miss, none))
+    var values: List[Int] = []
+    var row = 0
+    while row < count:
+        if array_get(valid, row):
+            let days = array_get(ms, row) // 86400000
+            let civil = cal_civil_from_days(days)
+            let year = civil[0]
+            let month = civil[1]
+            if kind == "tw":
+                let into_year = days - cal_days_from_civil(year, 1, 1)
+                set values = list_push(values, 52 * (year - 1960) + into_year // 7)
+            else if kind == "tm":
+                set values = list_push(values, 12 * (year - 1960) + month - 1)
+            else if kind == "tq":
+                set values = list_push(values, 4 * (year - 1960) + (month - 1) // 3)
+            else if kind == "th":
+                var half = 0
+                if month > 6:
+                    set half = 1
+                set values = list_push(values, 2 * (year - 1960) + half)
+            else:
+                set values = list_push(values, year)
+        else:
+            set values = list_push(values, 0)
+        set row = row + 1
+    return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_i64(values)), miss, none))
+
+fn st_date_format_ok(kind: Text) -> Bool:
+    return kind == "tc" or kind == "td" or kind == "tw" or kind == "tm" or kind == "tq" or kind == "th" or kind == "ty"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: text
+# ---------------------------------------------------------------------------------------------------------------
+
+# The text in the file's encoding: UTF-8, or latin-1 (a character above U+00FF is an error, as `str.encode` raises).
+fn stw_encode(text: Text, utf8: Bool, column: Text) -> Result[Bytes, StdError]:
+    let raw = bytes_from_text(text)
+    if utf8 or len(raw) == len(text):
+        return Ok(raw)
+    let parts = bytes_to_ints(raw)
+    var out: List[Int] = []
+    var at = 0
+    while at < len(parts):
+        let b = parts[at]
+        if b < 128:
+            set out = list_push(out, b)
+            set at = at + 1
+        else if b == 194 or b == 195:
+            if at + 1 >= len(parts):
+                return Err(st_value_fail("column `" + column + "` has text that cannot be encoded as latin-1"))
+            set out = list_push(out, (b - 192) * 64 + (parts[at + 1] - 128))
+            set at = at + 2
+        else:
+            return Err(st_value_fail("column `" + column + "` has text that cannot be encoded as latin-1"))
+    return Ok(bytes_from_ints(out))
+
+# The texts of a column row by row, a missing row as "".
+fn stw_row_texts(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    let count = column_len(column)
+    let valid = column_valid(column)
+    var row = 0
+    while row < count:
+        if array_get(valid, row):
+            set out = list_push(out, column.dictionary[array_get(column.codes, row)])
+        else:
+            set out = list_push(out, "")
+        set row = row + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: columns of the file
+# ---------------------------------------------------------------------------------------------------------------
+
+record StwColumn:
+    name: Text
+    code: Int
+    width: Int
+    format: Text
+    cells: Bytes
+    strl: List[Text]
+    labeled: Bool
+
+# A table of value labels as it is written: the name, the values (int32) and the texts in the file's encoding.
+record StwTable:
+    name: Text
+    values: List[Int]
+    texts: List[Bytes]
+
+fn st_zeros(count: Int) -> Bytes:
+    var parts: List[Int] = []
+    var at = 0
+    while at < count:
+        set parts = list_push(parts, 0)
+        set at = at + 1
+    return bytes_from_ints(parts)
+
+# `bytes` cut or padded with NULs to exactly `width` bytes.
+fn st_padded(data: Bytes, width: Int) -> Bytes:
+    if len(data) >= width:
+        return bytes_slice(data, 0, width)
+    return bytes_join([data, st_zeros(width - len(data))])
+
+# An integer of `width` bytes in the file's byte order.
+fn st_put(value: Int, width: Int, big: Bool) -> Bytes:
+    var digits: List[Int] = []
+    var rest = value
+    if rest < 0:
+        set rest = rest + st_pow256(width)
+    var at = 0
+    while at < width:
+        set digits = list_push(digits, rest % 256)
+        set rest = rest // 256
+        set at = at + 1
+    if big:
+        var reversed: List[Int] = []
+        var back = width - 1
+        while back >= 0:
+            set reversed = list_push(reversed, digits[back])
+            set back = back - 1
+        return bytes_from_ints(reversed)
+    return bytes_from_ints(digits)
+
+fn st_numeric_format(code: Int) -> Text:
+    if code == 100001 or code == 100002:
+        return "%8.0g"
+    if code == 100003:
+        return "%12.0g"
+    if code == 100004:
+        return "%9.0g"
+    return "%10.0g"
+
+# The little-endian bytes of a number column: the values, with the generic Stata missing value (`.`) where there is none.
+fn stw_num_cells(num: StwNum) -> Bytes:
+    let count = array_size(num.miss)
+    if count == 0:
+        return bytes_from_ints([])
+    if num.code == 100001:
+        return array_to_bytes(array_to_i8(array_where(num.miss, array_i64_full([count], 101), num.ints)))
+    if num.code == 100002:
+        return array_to_bytes(array_to_i16(array_where(num.miss, array_i64_full([count], 32741), num.ints)))
+    if num.code == 100003:
+        return array_to_bytes(array_to_i32(array_where(num.miss, array_i64_full([count], 2147483621), num.ints)))
+    if num.code == 100004:
+        let bits = array_to_i64(array_i32_from_bytes(array_to_bytes(array_to_f32(num.floats))))
+        return array_to_bytes(array_to_i32(array_where(num.miss, array_i64_full([count], 2130706432), bits)))
+    let bits = array_i64_from_bytes(array_to_bytes(num.floats))
+    return array_to_bytes(array_where(num.miss, array_i64_full([count], 9214364837600034816), bits))
+
+fn stw_number_column(name: Text, num: StwNum, format: Text) -> StwColumn:
+    var width = 8
+    if num.code == 100001:
+        set width = 1
+    else if num.code == 100002:
+        set width = 2
+    else if num.code == 100003 or num.code == 100004:
+        set width = 4
+    return StwColumn(name, num.code, width, format, stw_num_cells(num), st_no_texts(), false)
+
+fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -> Result[StwColumn, StdError]:
+    let utf8 = version >= 118
+    var limit = 244
+    if version >= 117:
+        set limit = 2045
+    let count = column_len(column)
+    let compact = column_compact(column)
+    var widest = 0
+    for entry in compact.dictionary:
+        if len(entry) > widest:
+            set widest = len(entry)
+    var too_long = widest > limit
+    if too_long and version < 117:
+        return Err(st_value_fail("Fixed width strings in Stata .dta files are limited to 244 (or fewer) characters. Column '" + name + "' does not satisfy this restriction. Use the 'version=117' parameter to write the newer (Stata 13 and later) format."))
+    var encoded: List[Bytes] = []
+    var itemsize = 1
+    if not too_long and not force_strl:
+        for entry in compact.dictionary:
+            let bytes = stw_encode(entry, utf8, name)?
+            set encoded = list_push(encoded, bytes)
+            if len(bytes) > itemsize:
+                set itemsize = len(bytes)
+        if itemsize > limit:
+            set too_long = true
+    if force_strl or too_long:
+        return Ok(StwColumn(name, 32768, 8, "%9s", bytes_from_ints([]), stw_row_texts(compact), false))
+    let format = "%" + int_to_text(itemsize) + "s"
+    if count == 0:
+        return Ok(StwColumn(name, itemsize, itemsize, format, bytes_from_ints([]), st_no_texts(), false))
+    # A table with one padded entry per distinct text and a last, empty one for a missing row.
+    var padded: List[Bytes] = []
+    for bytes in encoded:
+        set padded = list_push(padded, st_padded(bytes, itemsize))
+    set padded = list_push(padded, st_zeros(itemsize))
+    let table = bytes_join(padded)
+    let entries = len(padded)
+    let valid = column_valid(compact)
+    let codes = array_where(valid, compact.codes, array_i64_full([count], entries - 1))
+    var planes: List[Array[u8]] = []
+    var k = 0
+    while k < itemsize:
+        match native_bytes_gather(table, k, itemsize, 1, entries, false):
+            Ok(slice):
+                set planes = list_push(planes, array_take(array_u8_from_bytes(slice), codes))
+            Err(problem):
+                return Err(st_fail(problem.message))
+        set k = k + 1
+    let rowwise = array_flatten(array_transpose(array_stack(planes)))
+    return Ok(StwColumn(name, itemsize, itemsize, format, array_to_bytes(rowwise), st_no_texts(), false))
+
+fn st_mismatch_warning(name: Text) -> Text:
+    return "\nStata value labels (pandas categories) must be strings. Column " + name + " contains\nnon-string labels which will be converted to strings.  Please check that the\nStata data file created has not lost information due to duplicate labels.\n"
+
+fn st_base_missing(code: Int) -> Int:
+    if code == 100001:
+        return 101
+    if code == 100002:
+        return 32741
+    return 2147483621
+
+# A category column as Stata holds it: the codes as a byte, int or long (a missing row the generic missing value of that type) and
+# a table of the categories as labels.
+fn stw_category_parts(column: Column, name: Text, version: Int) -> Result[StwNum, StdError]:
+    let count = column_len(column)
+    let categories = column_categories(column)?
+    let n = column_len(categories)
+    if count == 0:
+        return Err(st_value_fail("zero-size array to reduction operation maximum which has no identity"))
+    var code = 100001
+    if n >= 32767:
+        set code = 100003
+    else if n >= 127:
+        set code = 100002
+    if n >= 2147483647:
+        return Err(st_value_fail("It is not possible to export int64-based categorical data to Stata."))
+    let valid = column_valid(column)
+    let codes = array_where(valid, column_codes(column), array_i64_full([count], -1))
+    let top = array_max(codes)
+    if top >= st_base_missing(code):
+        if code == 100001:
+            set code = 100002
+        else if code == 100002:
+            set code = 100003
+        else:
+            let doubles = array_to_f64(codes)
+            let missing = array_lt_scalar(codes, 0)
+            return Ok(StwNum(100005, st_no_ints(), array_where(missing, array_f64_zeros([count]), doubles), missing, st_no_texts()))
+    let missing = array_lt_scalar(codes, 0)
+    return Ok(StwNum(code, array_where(missing, array_i64_zeros([count]), codes), array_f64_zeros([0]), missing, st_no_texts()))
+
+fn stw_label_table(name: Text, values: List[Int], labels: List[Text], utf8: Bool) -> Result[StwTable, StdError]:
+    var texts: List[Bytes] = []
+    for label in labels:
+        set texts = list_push(texts, stw_encode(label, utf8, name)?)
+    return Ok(StwTable(name, values, texts))
+
+# `StataValueLabel.generate_value_label`.
+fn stw_table_bytes(table: StwTable, big: Bool, utf8: Bool) -> Bytes:
+    let n = len(table.values)
+    var name_len = 32
+    if utf8:
+        set name_len = 128
+    var offsets: List[Bytes] = []
+    var values: List[Bytes] = []
+    var text_len = 0
+    var chunks: List[Bytes] = []
+    var at = 0
+    while at < n:
+        set offsets = list_push(offsets, st_put(text_len, 4, big))
+        set values = list_push(values, st_put(table.values[at], 4, big))
+        set chunks = list_push(chunks, bytes_join([table.texts[at], st_zeros(1)]))
+        set text_len = text_len + len(table.texts[at]) + 1
+        set at = at + 1
+    let total = 4 + 4 + 4 * n + 4 * n + text_len
+    let label_name = st_padded(bytes_from_text(st_first_chars(table.name, 32)), name_len + 1)
+    return bytes_join([st_put(total, 4, big), label_name, st_zeros(3), st_put(n, 4, big), st_put(text_len, 4, big), bytes_join(offsets), bytes_join(values), bytes_join(chunks)])
+
+# ---------------------------------------------------------------------------------------------------------------
+# Writing: the file
+# ---------------------------------------------------------------------------------------------------------------
+
+fn st_month_names() -> List[Text]:
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn st_stamp(options: StataWriteOptions) -> Result[Text, StdError]:
+    if options.time_stamp == "":
+        return Ok("01 Jan 1970 00:00")
+    if len(options.time_stamp) != 17:
+        return Err(st_value_fail("time_stamp must read `dd Mon yyyy hh:mm`"))
+    return Ok(options.time_stamp)
+
+# The columns in the order they are written: the index columns first (`reset_index`; an unnamed index is the column `index`).
+fn stw_columns(frame: Frame, options: StataWriteOptions) -> Result[List[Column], StdError]:
+    var columns: List[Column] = []
+    if options.write_index:
+        let names = frame_index_names(frame)
+        if len(names) == 0:
+            # `reset_index` names the new column `index`, or `level_0` when a column has that name.
+            var label = "index"
+            if frame_has(frame, "index"):
+                set label = "level_0"
+            if frame_has(frame, label):
+                return Err(st_value_fail("cannot insert " + label + ", already exists"))
+            set columns = [column_from_i64(label, array_i64_range(0, frame_rows(frame), 1), st_no_flags())]
+        else:
+            for name in names:
+                set columns = list_push(columns, frame_column(frame, name)?)
+        for column in frame_columns(frame):
+            if not list_contains(names, column_name(column)):
+                set columns = list_push(columns, column)
+        return Ok(columns)
+    # Without the index, a frame's index columns are left out.
+    let dropped = frame_index_names(frame)
+    for column in frame_columns(frame):
+        if not list_contains(dropped, column_name(column)):
+            set columns = list_push(columns, column)
+    return Ok(columns)
+
+fn stw_label_field(label: Text, utf8: Bool, size: Int) -> Result[Bytes, StdError]:
+    if len(label) > 80:
+        return Err(st_value_fail("Variable labels must be 80 characters or fewer"))
+    match stw_encode(label, utf8, "a variable label"):
+        Ok(bytes):
+            return Ok(st_padded(bytes, size))
+        Err(problem):
+            var encoding = "latin-1"
+            if utf8:
+                set encoding = "utf-8"
+            return Err(st_value_fail("Variable labels must contain only characters that can be encoded in " + encoding))
+
+fn stw_tag(tag: Text, content: Bytes) -> Bytes:
+    return bytes_join([bytes_from_text("<" + tag + ">"), content, bytes_from_text("</" + tag + ">")])
+
+# The data of every column as rows: each column is `rows * width` little-endian bytes, joined row by row in the file's byte order.
+fn stw_rows(columns: List[StwColumn], rows: Int, big: Bool, keys: List[Array[i64]]) -> Result[Bytes, StdError]:
+    var width = 0
+    for column in columns:
+        set width = width + column.width
+    if rows == 0 or width == 0:
+        return Ok(bytes_from_ints([]))
+    if rows * width > docio_limit("allocation_bytes"):
+        return Err(st_value_fail("the data of " + int_to_text(rows) + " rows of " + int_to_text(width) + " bytes is over the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes)"))
+    # One plane of `rows` bytes for each byte of a row: the k-th byte of every value of the column (the bytes of a value in the order the
+    # file's byte order wants), then the planes are stacked and turned so that a row's bytes follow one another.
+    var planes: List[Array[u8]] = []
+    var key_at = 0
+    for column in columns:
+        var cells = column.cells
+        if column.code == 32768:
+            set cells = array_to_bytes(keys[key_at])
+            set key_at = key_at + 1
+        if column.width == 1:
+            set planes = list_push(planes, array_u8_from_bytes(cells))
+        else:
+            var k = 0
+            while k < column.width:
+                var at = k
+                if big and column.code > 2045:
+                    set at = column.width - 1 - k
+                match native_bytes_gather(cells, at, column.width, 1, rows, false):
+                    Ok(plane):
+                        set planes = list_push(planes, array_u8_from_bytes(plane))
+                    Err(problem):
+                        return Err(st_fail(problem.message))
+                set k = k + 1
+    let stacked = array_stack(planes)
+    return Ok(array_to_bytes(array_flatten(array_transpose(stacked))))
+
+# The strL cells of every strL column (one `Array[i64]` of the numbers each cell holds, in the byte order of the file) and the
+# strings that follow the data: the first place a text appears (reading row by row, columns in order) is its (v, o), v the column
+# number from 1 and o the row number from 1.
+record StwStrls:
+    keys: List[Array[i64]]
+    blob: Bytes
+
+fn stw_strl_cell(version: Int, big: Bool, v: Int, o: Int) -> Int:
+    var o_size = 4
+    if version == 118:
+        set o_size = 6
+    else if version == 119:
+        set o_size = 5
+    if big:
+        return o + st_pow256(o_size) * v
+    return v + st_pow256(8 - o_size) * o
+
+fn stw_strls(columns: List[StwColumn], rows: Int, version: Int, big: Bool) -> StwStrls:
+    var picks: List[Int] = []
+    var at = 0
+    while at < len(columns):
+        if columns[at].code == 32768:
+            set picks = list_push(picks, at)
+        set at = at + 1
+    var keys: List[List[Int]] = []
+    for pick in picks:
+        let empty: List[Int] = []
+        set keys = list_push(keys, empty)
+    var seen: Map[Text, Int] = {}
+    var blob: List[Bytes] = []
+    var row = 0
+    if len(picks) == 0:
+        set row = rows
+    while row < rows:
+        var slot = 0
+        while slot < len(picks):
+            let column = columns[picks[slot]]
+            let text = column.strl[row]
+            var key = 0
+            if text != "":
+                match map_get(seen, text):
+                    Some(found):
+                        set key = found
+                    None:
+                        set key = stw_strl_cell(version, big, picks[slot] + 1, row + 1)
+                        set seen = map_set(seen, text, key)
+                        let payload = bytes_from_text(text)
+                        var o_width = 4
+                        if version > 117:
+                            set o_width = 8
+                        set blob = list_push(blob, bytes_join([bytes_from_text("GSO"), st_put(picks[slot] + 1, 4, big), st_put(row + 1, o_width, big), st_put(130, 1, big), st_put(len(payload) + 1, 4, big), payload, st_zeros(1)]))
+            set keys = list_set(keys, slot, list_push(keys[slot], key))
+            set slot = slot + 1
+        set row = row + 1
+    var arrays: List[Array[i64]] = []
+    for list in keys:
+        set arrays = list_push(arrays, array_i64(list))
+    return StwStrls(arrays, bytes_join(blob))
+
+fn st_endian(order: Text) -> Result[Bool, StdError]:
+    if order == "big" or order == ">":
+        return Ok(true)
+    if order == "little" or order == "<":
+        return Ok(false)
+    return Err(st_value_fail("Endianness " + order + " not understood"))
+
+fn st_with_percent(format: Text) -> Text:
+    if text_starts_with(format, "%"):
+        return format
+    return "%" + format
+
+# Checks and conversions before the file is laid out: the columns as they will be written and the label tables.
+record StwPrepared:
+    columns: List[StwColumn]
+    tables: List[StwTable]
+    warnings: List[Text]
+    rows: Int
+
+fn stw_prepare(frame: Frame, options: StataWriteOptions) -> Result[StwPrepared, StdError]:
+    let version = options.version
+    let utf8 = version >= 118
+    let source = stw_columns(frame, options)?
+    var originals: List[Text] = []
+    for column in source:
+        set originals = list_push(originals, column_name(column))
+    let named = st_names(originals, utf8)?
+    var warnings: List[Text] = []
+    if len(named.changes) > 0:
+        set warnings = list_push(warnings, "\nNot all pandas column names were valid Stata variable names.\nThe following replacements have been made:\n\n    " + text_join(named.changes, "\n    ") + "\n\nIf this is not what you expect, please make sure you have Stata-compliant\ncolumn names in your DataFrame (strings only, max 32 characters, only\nalphanumerics and underscores, no Stata reserved words)\n")
+    var by_original: Map[Text, Text] = {}
+    var by_name: Map[Text, Int] = {}
+    var at = 0
+    while at < len(originals):
+        set by_original = map_set(by_original, originals[at], named.names[at])
+        set by_name = map_set(by_name, named.names[at], at)
+        set at = at + 1
+    var dates: Map[Text, Text] = {}
+    for key in options.convert_dates:
+        var column_name_found = ""
+        if map_has(by_original, key):
+            set column_name_found = unwrap(map_get(by_original, key))
+        else if map_has(by_name, key):
+            set column_name_found = key
+        else:
+            return Err(st_value_fail("convert_dates key must be a column or an integer"))
+        set dates = map_set(dates, column_name_found, st_with_percent(unwrap(map_get(options.convert_dates, key))))
+    var strl_names: Map[Text, Int] = {}
+    for key in options.convert_strl:
+        if map_has(by_original, key):
+            set strl_names = map_set(strl_names, unwrap(map_get(by_original, key)), 1)
+        else:
+            set strl_names = map_set(strl_names, key, 1)
+    var labels_for: Map[Text, StataValueLabelSet] = {}
+    var label_order: List[Text] = []
+    for entry in options.value_labels:
+        var target = entry.name
+        if map_has(by_original, entry.name):
+            set target = unwrap(map_get(by_original, entry.name))
+        else if not map_has(by_name, entry.name):
+            return Err(frame_error("E_FRAME_COLUMN", "Can't create value labels for " + entry.name + ", it wasn't found in the dataset."))
+        set labels_for = map_set(labels_for, target, entry)
+        set label_order = list_push(label_order, target)
+    var precision: List[Text] = []
+    var mismatch: List[Text] = []
+    var columns: List[StwColumn] = []
+    var plain_tables: List[StwTable] = []
+    var category_tables: List[StwTable] = []
+    let rows = frame_rows(frame)
+    set at = 0
+    while at < len(source):
+        let column = column_rename(source[at], named.names[at])
+        let name = named.names[at]
+        let kind = column_kind(column)
+        var made = StwColumn(name, 1, 1, "%1s", bytes_from_ints([]), st_no_texts(), false)
+        if map_has(dates, name) and kind != "timestamp":
+            return Err(st_value_fail("Columns containing dates must contain either datetime64, datetime or null values."))
+        if kind == "timestamp":
+            if map_has(column_meta(column), "tz"):
+                return Err(StdError("E_FRAME_KIND", "Stata: column `" + name + "` has timezone information, which Stata dates cannot hold", "", 0, 0))
+            var format = "%tc"
+            if map_has(dates, name):
+                set format = unwrap(map_get(dates, name))
+            let date_kind = text_slice(format, 1, len(format))
+            if not st_date_format_ok(date_kind):
+                return Err(StdError("E_FRAME_VALUE", "Stata: Format " + format + " not implemented", "", 0, 0))
+            let num = stw_dates(name, column, date_kind)?
+            set made = stw_number_column(name, num, format)
+        else if st_numeric_kind(kind):
+            let num = stw_number(column)?
+            for warning in num.warnings:
+                if not list_contains(precision, warning):
+                    set precision = list_push(precision, warning)
+            set made = stw_number_column(name, num, st_numeric_format(num.code))
+        else if kind == "category":
+            let num = stw_category_parts(column, name, version)?
+            let categories = column_categories(column)?
+            var texts: List[Text] = []
+            if column_kind(categories) == "text":
+                set texts = column_dictionary(categories)
+            else:
+                var row = 0
+                while row < column_len(categories):
+                    set texts = list_push(texts, column_cell_text(categories, row))
+                    set row = row + 1
+                set mismatch = list_push(mismatch, st_mismatch_warning(name))
+            var positions: List[Int] = []
+            var place = 0
+            while place < len(texts):
+                set positions = list_push(positions, place)
+                set place = place + 1
+            set category_tables = list_push(category_tables, stw_label_table(name, positions, texts, utf8)?)
+            set made = stw_number_column(name, num, st_numeric_format(num.code))
+            set made = StwColumn(made.name, made.code, made.width, made.format, made.cells, made.strl, true)
+        else if kind == "text":
+            set made = stw_text_column(column, name, version, map_has(strl_names, name))?
+        else:
+            return Err(StdError("E_FRAME_KIND", "Stata: column `" + name + "` is " + kind + ", which cannot be exported to Stata. Only strings, numbers, booleans, categories and timestamps can be", "", 0, 0))
+        if map_has(strl_names, name) and made.code != 32768:
+            return Err(st_value_fail("convert_strl names `" + name + "`, which is not a text column"))
+        set columns = list_push(columns, made)
+        set at = at + 1
+    for target in label_order:
+        let entry = unwrap(map_get(labels_for, target))
+        let place = unwrap(map_get(by_name, target))
+        let kind = column_kind(source[place])
+        if not st_numeric_kind(kind):
+            return Err(st_value_fail("Can't create value labels for " + entry.name + ", value labels can only be applied to numeric columns."))
+        var order = array_argsort(array_i64(entry.values))
+        var values: List[Int] = []
+        var texts: List[Text] = []
+        var slot = 0
+        while slot < len(entry.values):
+            let pick = array_get(order, slot)
+            if entry.values[pick] < -2147483648 or entry.values[pick] > 2147483647:
+                return Err(st_value_fail("value label " + int_to_text(entry.values[pick]) + " of " + entry.name + " does not fit 32 bits"))
+            set values = list_push(values, entry.values[pick])
+            set texts = list_push(texts, entry.labels[pick])
+            set slot = slot + 1
+        set plain_tables = list_push(plain_tables, stw_label_table(target, values, texts, utf8)?)
+        let at_column = unwrap(map_get(by_name, target))
+        let old = columns[at_column]
+        set columns = list_set(columns, at_column, StwColumn(old.name, old.code, old.width, old.format, old.cells, old.strl, true))
+    for warning in precision:
+        set warnings = list_push(warnings, warning)
+    for warning in mismatch:
+        set warnings = list_push(warnings, warning)
+    var tables = plain_tables
+    for table in category_tables:
+        set tables = list_push(tables, table)
+    return Ok(StwPrepared(columns, tables, warnings, rows))
+
+fn stw_padded_texts(texts: List[Text], utf8: Bool, width: Int) -> Result[Bytes, StdError]:
+    var parts: List[Bytes] = []
+    for text in texts:
+        let bytes = stw_encode(st_first_chars(text, 32), utf8, text)?
+        set parts = list_push(parts, st_padded(bytes, width))
+    return Ok(bytes_join(parts))
+
+pub fn stata_write_bytes(frame: Frame, options: StataWriteOptions) -> Result[StataBuilt, StdError]:
+    let version = options.version
+    if version != 114 and version != 117 and version != 118 and version != 119:
+        return Err(st_value_fail("version must be 114, 117, 118 or 119"))
+    let big = st_endian(options.byteorder)?
+    let utf8 = version >= 118
+    let prepared = stw_prepare(frame, options)?
+    let columns = prepared.columns
+    let nvar = len(columns)
+    let rows = prepared.rows
+    if (version < 119 and nvar > 32767) or nvar > 2147483647:
+        return Err(st_value_fail("a Stata " + int_to_text(version) + " file holds at most " + int_to_text(32767) + " variables (version 119 takes more)"))
+    let stamp = st_stamp(options)?
+    let label_text = st_first_chars(options.data_label, 80)
+    var names: List[Text] = []
+    var formats: List[Text] = []
+    var label_names: List[Text] = []
+    var var_labels: List[Text] = []
+    for column in columns:
+        set names = list_push(names, column.name)
+        set formats = list_push(formats, column.format)
+        if column.labeled:
+            set label_names = list_push(label_names, column.name)
+        else:
+            set label_names = list_push(label_names, "")
+        if map_has(options.variable_labels, column.name):
+            set var_labels = list_push(var_labels, unwrap(map_get(options.variable_labels, column.name)))
+        else:
+            set var_labels = list_push(var_labels, "")
+    var name_width = 33
+    var format_width = 49
+    var var_label_width = 81
+    if utf8:
+        set name_width = 129
+        set format_width = 57
+        set var_label_width = 321
+    var label_blocks: List[Bytes] = []
+    for text in var_labels:
+        set label_blocks = list_push(label_blocks, stw_label_field(text, utf8, var_label_width)?)
+    let name_block = stw_padded_texts(names, utf8, name_width)?
+    let label_name_block = stw_padded_texts(label_names, utf8, name_width)?
+    var format_parts: List[Bytes] = []
+    for format in formats:
+        set format_parts = list_push(format_parts, st_padded(stw_encode(format, utf8, "a format")?, format_width))
+    let format_block = bytes_join(format_parts)
+    let strls = stw_strls(columns, rows, version, big)
+    let data = stw_rows(columns, rows, big, strls.keys)?
+    var table_parts: List[Bytes] = []
+    for table in prepared.tables:
+        set table_parts = list_push(table_parts, stw_table_bytes(table, big, utf8))
+    var built = bytes_from_ints([])
+    if version == 114:
+        let label_bytes = stw_encode(label_text, false, "the data label")?
+        var types: List[Int] = []
+        for column in columns:
+            if column.code <= 2045:
+                set types = list_push(types, column.code)
+            else:
+                set types = list_push(types, 251 + column.code - 100001)
+        var order = 2
+        if big:
+            set order = 1
+        let tables = bytes_join(table_parts)
+        var pieces: List[Bytes] = [bytes_from_ints([114, order, 1, 0]), st_put(nvar, 2, big), st_put(rows, 4, big), st_padded(label_bytes, 81), st_padded(bytes_from_text(stamp), 18)]
+        set pieces = list_concat(pieces, [bytes_from_ints(types), name_block, st_zeros(2 * (nvar + 1)), format_block, label_name_block])
+        set pieces = list_concat(pieces, [bytes_join(label_blocks), st_zeros(5), data, tables])
+        set built = bytes_join(pieces)
+        return Ok(StataBuilt(built, prepared.warnings))
+    var order_tag = "LSF"
+    if big:
+        set order_tag = "MSF"
+    var nvar_width = 2
+    if version == 119:
+        set nvar_width = 4
+    var rows_width = 8
+    if version == 117:
+        set rows_width = 4
+    var label_size_width = 2
+    if version == 117:
+        set label_size_width = 1
+    let label_bytes = stw_encode(label_text, utf8, "the data label")?
+    var head: List[Bytes] = [stw_tag("release", bytes_from_text(int_to_text(version))), stw_tag("byteorder", bytes_from_text(order_tag))]
+    set head = list_concat(head, [stw_tag("K", st_put(nvar, nvar_width, big)), stw_tag("N", st_put(rows, rows_width, big))])
+    set head = list_concat(head, [stw_tag("label", bytes_join([st_put(len(label_bytes), label_size_width, big), label_bytes]))])
+    set head = list_concat(head, [stw_tag("timestamp", bytes_join([bytes_from_ints([17]), bytes_from_text(stamp)]))])
+    let header = stw_tag("header", bytes_join(head))
+    var type_parts: List[Bytes] = []
+    for column in columns:
+        if column.code <= 2045 or column.code == 32768:
+            set type_parts = list_push(type_parts, st_put(column.code, 2, big))
+        else:
+            set type_parts = list_push(type_parts, st_put(65530 - (column.code - 100001), 2, big))
+    var sort_width = 2
+    if version == 119:
+        set sort_width = 4
+    var label_tables: List[Bytes] = []
+    for table in table_parts:
+        set label_tables = list_push(label_tables, stw_tag("lbl", table))
+    var sections: List[Bytes] = [stw_tag("variable_types", bytes_join(type_parts)), stw_tag("varnames", name_block), stw_tag("sortlist", st_zeros(sort_width * (nvar + 1))), stw_tag("formats", format_block)]
+    set sections = list_concat(sections, [stw_tag("value_label_names", label_name_block), stw_tag("variable_labels", bytes_join(label_blocks)), stw_tag("characteristics", bytes_from_ints([]))])
+    set sections = list_concat(sections, [bytes_join([bytes_from_text("<data>"), data, bytes_from_text("</data>")]), stw_tag("strls", strls.blob), stw_tag("value_labels", bytes_join(label_tables))])
+    let start = len(bytes_from_text("<stata_dta>")) + len(header)
+    let map_size = len(stw_tag("map", st_zeros(8 * 14)))
+    var positions: List[Int] = [0, start]
+    var cursor = start + map_size
+    for section in sections:
+        set positions = list_push(positions, cursor)
+        set cursor = cursor + len(section)
+    set positions = list_push(positions, cursor)
+    set cursor = cursor + len(bytes_from_text("</stata_dta>"))
+    set positions = list_push(positions, cursor)
+    var map_parts: List[Bytes] = []
+    for position in positions:
+        set map_parts = list_push(map_parts, st_put(position, 8, big))
+    set built = bytes_join([bytes_from_text("<stata_dta>"), header, stw_tag("map", bytes_join(map_parts)), bytes_join(sections), bytes_from_text("</stata_dta>")])
+    return Ok(StataBuilt(built, prepared.warnings))
+
+# `to_stata`: the file is written whole or not at all. The result says how many bytes and carries the warnings pandas would raise.
+pub fn frame_write_stata_with(frame: Frame, path: Text, options: StataWriteOptions) -> Result[StataWritten, StdError]:
+    let built = stata_write_bytes(frame, options)?
+    let size = source_write_bytes(path, built.data, "infer", false)?
+    return Ok(StataWritten(size, built.warnings))
+
+pub fn frame_write_stata(frame: Frame, path: Text) -> Result[Int, StdError]:
+    let written = frame_write_stata_with(frame, path, stata_write_options())?
+    return Ok(written.bytes)
