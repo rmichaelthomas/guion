@@ -279,6 +279,12 @@ fn test_infinity_is_an_error_naming_column_and_row() -> Unit:
     assert(text_contains(error(got).message, "row 2"))
     assert(text_contains(error(got).message, "infinity"))
 
+fn test_undefined_code_page_byte_is_err() -> Unit:
+    let got = frame_read_sas("fixtures/binary/sas/undefined_byte.sas7bdat.gz", sas_read_options())
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "byte 129"))
+    assert(text_contains(error(got).message, "1252"))
+
 fn test_nan_is_missing() -> Unit:
     let got = unwrap(frame_read_sas("fixtures/binary/sas/nan_value.sas7bdat.gz", sas_read_options()))
     let column = unwrap(frame_column(got, "x"))

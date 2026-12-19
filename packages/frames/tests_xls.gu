@@ -337,6 +337,28 @@ fn test_many_cells_read_at_default_limits() -> Unit:
     assert(column_sum(unwrap(frame_column(frame, "24"))) == 42000.0 * 25.0)
 
 
+fn test_comment_ends_the_row() -> Unit:
+    expect("comment_ends_the_row", frame_read_excel_with("fixtures/binary/xls_comment.xls", excel_read_with_comment(excel_read_options(), "#")), ["index=", "a[i64]:1|2|3", "b[text]:x |y|z", "c[i64]:NA|3|5", "d[text]:NA|NA|w", "e[i64]:NA|NA|7"])
+
+fn test_cp950_c6_c7_leads() -> Unit:
+    expect("cp950_c6_c7_leads", frame_read_excel("fixtures/binary/xls_biff5_cp950_leads.xls"), ["index=", "h[text]:abヾcd一Ёはe"])
+
+fn test_undefined_code_page_byte_is_err() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xls_biff5_undefined_byte.xls")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "byte 129"))
+    assert(text_contains(error(got).message, "1252"))
+
+fn test_stream_size_out_of_range_message() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xls_stream_size_64.xls")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "out of range"))
+
+fn test_sst_claim_message_is_unsigned() -> Unit:
+    let got = frame_read_excel("fixtures/binary/xls_sst_claim.xls")
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "4294967295"))
+
 fn test_damaged_basic() -> Unit:
     let data = unwrap(read_bytes("fixtures/binary/xls_basic.xls"))
     var n = 0

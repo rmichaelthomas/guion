@@ -1110,14 +1110,33 @@ fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> R
     var wanted = list_range(0, width)
     if options.usecols != "" or len(options.usecols_names) > 0:
         set wanted = xl_selected_columns(options, names, width)?
+    # A text cell holding the comment character ends its row for pandas: what follows it in the row is not read.
+    var row_ends: List[Int] = []
+    if options.comment != "":
+        for row in data_rows:
+            var end = width
+            var scan = 0
+            while scan < width and end == width:
+                let slot = scan * rows + row
+                if array_get(grid.kinds, slot) == 2:
+                    if text_contains(grid.strings[float_to_int(array_get(grid.values, slot))], options.comment):
+                        set end = scan
+                set scan = scan + 1
+            set row_ends = list_push(row_ends, end)
     var columns: List[Column] = []
     for column in wanted:
         var kinds: List[Int] = []
         var values: List[Float64] = []
+        var seen = 0
         for row in data_rows:
             let slot = column * rows + row
-            set kinds = list_push(kinds, array_get(grid.kinds, slot))
-            set values = list_push(values, array_get(grid.values, slot))
+            if options.comment != "" and column > row_ends[seen]:
+                set kinds = list_push(kinds, 0)
+                set values = list_push(values, 0.0)
+            else:
+                set kinds = list_push(kinds, array_get(grid.kinds, slot))
+                set values = list_push(values, array_get(grid.values, slot))
+            set seen = seen + 1
         set columns = list_push(columns, xl_build_column(names[column], kinds, values, grid.strings, book.date1904, options.comment, options.rules)?)
     var frame = frame_new(columns)?
     if len(options.index_col) > 0:

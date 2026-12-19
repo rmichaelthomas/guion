@@ -110,6 +110,9 @@ def build():
          (3, [rk(0, 44199, 6), real(1, 0.125, 9), rk(2, 2, 3), rk(3, 5, 4), real(4, 36526.0, 5)])]
     for system in (False, True):
         put("xlsb_dates%s.xlsb" % ("1904" if system else ""), package(["D"], [sheet(d, 5)], shared=["dt", "t", "dur", "n", "dt2"], style_bytes=styles(custom, xf), date1904=system))
+    # a serial number past 9999-12-31 under a date format (in the 1904 system, 2958465 is past it) is a number
+    for system in (False, True):
+        put("xlsb_far_date%s.xlsb" % ("1904" if system else ""), package(["D"], [sheet([(0, [isst(0, 0)]), (1, [real(0, 2958465.0, 1)])], 1)], shared=["d"], style_bytes=styles([(164, "yyyy-mm-dd")], [0, 164]), date1904=system))
     # shared strings: empty, rich text flag, a byte-order mark, many
     many = ["s%d" % i for i in range(3000)]
     sh = [(0, [isst(0, 0), isst(1, 1)])] + [(i, [isst(0, 2 + i), isst(1, 5000 - i if False else 2 + (i * 7) % 3000)]) for i in range(1, 400)]
@@ -169,6 +172,8 @@ def main():
     # pyxlsb has no strings it can read here: it reads the bare package's inline string as empty; Guion reads it
     C.case_lines("bare_inline_string", 'frame_read_excel("%s")' % rel("xlsb_bare.xlsb"), ["index=", "h[i64]:4"])
     # an error cell is a missing cell (pyxlsb: the text `0x2a`)
+    C.case_lines("far_date_1904_is_a_number", 'frame_read_excel("%s")' % rel("xlsb_far_date1904.xlsb"), ["index=", "d[i64]:2958465"])
+    C.case_lines("far_date_1900_is_the_last_day", 'frame_read_excel("%s")' % rel("xlsb_far_date.xlsb"), ["index=", "d[timestamp]:9999-12-31 00:00:00"])
     C.case_lines("error_row_at_the_end_is_a_row", 'frame_read_excel("%s")' % rel("xlsb_err_trail_row.xlsb"), ["index=", "a[i64]:1|NA", "b[i64]:2|NA"])
     C.case_lines("error_column_at_the_end_is_a_column", 'frame_read_excel("%s")' % rel("xlsb_err_trail_col.xlsb"), ["index=", "a[i64]:1", "b[f64]:NA"])
     C.case_lines("nan_row_at_the_end_is_a_row", 'frame_read_excel("%s")' % rel("xlsb_nan_trail_row.xlsb"), ["index=", "a[i64]:1|NA"])

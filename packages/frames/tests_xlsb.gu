@@ -110,6 +110,12 @@ fn test_sheets_second() -> Unit:
 fn test_bare_inline_string() -> Unit:
     expect("bare_inline_string", frame_read_excel("fixtures/binary/xlsb_bare.xlsb"), ["index=", "h[i64]:4"])
 
+fn test_far_date_1904_is_a_number() -> Unit:
+    expect("far_date_1904_is_a_number", frame_read_excel("fixtures/binary/xlsb_far_date1904.xlsb"), ["index=", "d[i64]:2958465"])
+
+fn test_far_date_1900_is_the_last_day() -> Unit:
+    expect("far_date_1900_is_the_last_day", frame_read_excel("fixtures/binary/xlsb_far_date.xlsb"), ["index=", "d[timestamp]:9999-12-31 00:00:00"])
+
 fn test_error_row_at_the_end_is_a_row() -> Unit:
     expect("error_row_at_the_end_is_a_row", frame_read_excel("fixtures/binary/xlsb_err_trail_row.xlsb"), ["index=", "a[i64]:1|NA", "b[i64]:2|NA"])
 

@@ -79,7 +79,11 @@ pub fn frame_read_parquet_columns(path: Text, columns: List[Text]) -> Result[Fra
     return frame_read_parquet_columns_with(path, columns, parquet_keys_none())
 
 pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: ParquetKeys) -> Result[Frame, StdError]:
-    let read = parquet_read_columns_with(path, columns, keys)
+    var read = parquet_read_columns_with(path, columns, keys)
+    if source_is_url(path):
+        # An address: the body's bytes are read as a file's are.
+        let body = source_read_bytes(path, "none")?
+        set read = parquet_read_columns_bytes_with(body, columns, keys)
     if not is_ok(read):
         return Err(parquet_failure(error(read), path))
     return parquet_frame(unwrap(read), path)

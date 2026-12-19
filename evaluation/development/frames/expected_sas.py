@@ -160,6 +160,7 @@ def synthetic():
     ic = [Column("id", "n", 8), Column("x", "n", 8)]
     out["infinity"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")], [3.0, float("inf")], [4.0, float("-inf")]]).build()
     out["nan_value"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")]]).build()
+    out["undefined_byte"] = Writer([Column("t", "s", 8), Column("n", "n", 8)], [["a\x81b", 1.0]], encoding_code=62, text_encoding="latin-1").build()
     out["dupnames"] = Writer(dc2, [[1.0, "x", 2.0, 3.0, 4.0], [5.0, "y", 6.0, 7.0, 8.0]]).build()
     out["_cols"] = cols
     return out
@@ -276,7 +277,7 @@ def write_tmp(name):
 
 def synthetic_cases(syn):
     for name in syn:
-        if name in ("zerorows", "dupnames", "infinity", "nan_value"):
+        if name in ("zerorows", "dupnames", "infinity", "nan_value", "undefined_byte"):
             continue
         try:
             df = pandas_sas(path_of(name + ".sas7bdat"))
@@ -296,6 +297,10 @@ def synthetic_cases(syn):
     assert(text_contains(error(got).message, "`x`"))
     assert(text_contains(error(got).message, "row 2"))
     assert(text_contains(error(got).message, "infinity"))''')
+    C.case_assert("undefined_code_page_byte_is_err", '''    let got = frame_read_sas("fixtures/binary/sas/undefined_byte.sas7bdat.gz", sas_read_options())
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "byte 129"))
+    assert(text_contains(error(got).message, "1252"))''')
     C.case_assert("nan_is_missing", '''    let got = unwrap(frame_read_sas("fixtures/binary/sas/nan_value.sas7bdat.gz", sas_read_options()))
     let column = unwrap(frame_column(got, "x"))
     assert(column_cell_text(column, 0) == "1.5")
