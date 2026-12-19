@@ -1,6 +1,7 @@
-//! `guion test` over a directory: the allocation limit counts what a file's tests hold, not what the
-//! files tested before them left in the allocator's chunks (which are never returned), so a test
-//! that passes alone passes in a whole-package run.
+//! `guion test` over a directory: the allocation limit counts the bytes a file's tests have in use,
+//! not the chunks the allocator took for earlier files (which it never returns). A test that passes
+//! alone passes in a whole-package run; and one that goes over the limit alone goes over it after
+//! other files ran, which freed space in those chunks that the test then uses again.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -31,7 +32,7 @@ fn test_a_fills_small_chunks() -> Unit:
 "#;
 
 /// Charges more than the limit in all, one block at a time, and holds little at any moment.
-const SECOND: &str = r#"fn main() -> Int:
+const CHURN: &str = r#"fn main() -> Int:
     return 0
 
 fn test_b_churns_blocks() -> Unit:
@@ -44,14 +45,55 @@ fn test_b_churns_blocks() -> Unit:
     assert(total == 20000000)
 "#;
 
-#[test]
-fn a_file_is_not_charged_for_what_earlier_files_left_in_the_allocator() {
-    let directory = std::env::temp_dir().join(format!("guion-run-limit-{}", std::process::id()));
+/// Keeps about 45 MB of small texts, over the 40 MB limit.
+const HOLDS: &str = r#"import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn test_b_holds_too_much() -> Unit:
+    var items: List[Text] = []
+    var at = 0
+    while at < 500000:
+        set items = list_push(items, "text number " + int_to_text(at))
+        set at = at + 1
+    assert(len(items) == 500000)
+"#;
+
+fn setup(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!("guion-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("guion.toml"), MANIFEST).unwrap();
-    std::fs::write(directory.join("tests_a.gu"), FIRST).unwrap();
-    std::fs::write(directory.join("tests_b.gu"), SECOND).unwrap();
+    for (file, source) in files {
+        std::fs::write(directory.join(file), source).unwrap();
+    }
+    directory
+}
+
+#[test]
+fn a_test_over_the_limit_is_stopped_after_other_files_ran_too() {
+    let directory = setup(
+        "run-limit-over",
+        &[("tests_a.gu", FIRST), ("tests_b.gu", HOLDS)],
+    );
+    let alone = guion(&directory, &["test", "tests_b.gu"]);
+    let all = guion(&directory, &["test", "."]);
+    let _ = std::fs::remove_dir_all(&directory);
+    for run in [&alone, &all] {
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(!run.status.success(), "{shown}");
+        assert!(shown.contains("R_ALLOCATION_LIMIT"), "{shown}");
+    }
+}
+
+#[test]
+fn a_file_is_not_charged_for_what_earlier_files_left_in_the_allocator() {
+    let directory = setup("run-limit", &[("tests_a.gu", FIRST), ("tests_b.gu", CHURN)]);
     let alone = guion(&directory, &["test", "tests_b.gu"]);
     let all = guion(&directory, &["test", "."]);
     let _ = std::fs::remove_dir_all(&directory);

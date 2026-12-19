@@ -13,16 +13,40 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 /// Bytes this allocator holds from the system: every small-object chunk (chunks are never
 /// returned) plus the large blocks currently allocated. Updated once per chunk or large block,
 /// so small allocations stay free of shared atomics.
 static HELD_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// The memory the program holds, for the runtime's allocation limit.
+/// The bytes this allocator holds from the system (chunks and large blocks).
+#[cfg(test)]
 pub fn held_bytes() -> usize {
     HELD_BYTES.load(Ordering::Relaxed)
+}
+
+/// The bytes of the small-object chunks taken from the system (part of `HELD_BYTES`).
+static CHUNK_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+/// Small blocks allocated minus small blocks freed, in the size of their class, as the threads have
+/// reported them: each thread adds what it allocates and subtracts what it frees to a count of its
+/// own and reports it here once it passes `REPORT_BYTES`, so a small allocation or free touches no
+/// shared atomic. What is wrong at any moment is at most `REPORT_BYTES` for each thread.
+static LIVE_SMALL: AtomicIsize = AtomicIsize::new(0);
+
+/// The bytes a thread's own count of small blocks may reach before it is reported.
+const REPORT_BYTES: isize = 64 * 1024;
+
+/// The bytes in use: the large blocks allocated and the small blocks allocated and not freed.
+/// Unlike `held_bytes` it does not count the room a chunk has left over from blocks freed, which
+/// the allocator keeps for the next allocation, so memory that a finished test freed is charged
+/// again when a later one uses it, and not before.
+pub fn live_bytes() -> usize {
+    let large = HELD_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_sub(CHUNK_TOTAL.load(Ordering::Relaxed));
+    large.saturating_add(LIVE_SMALL.load(Ordering::Relaxed).max(0) as usize)
 }
 
 /// What the process held when the guest program began to run: the compiler's chunks, which are
@@ -34,12 +58,48 @@ static RUN_BASE: AtomicUsize = AtomicUsize::new(0);
 /// them. Without this the limit a program is given would depend on how much compiling it took
 /// (a cache miss compiles, a hit does not).
 pub fn mark_run_start() {
-    RUN_BASE.store(held_bytes(), Ordering::Relaxed);
+    RUN_BASE.store(live_bytes(), Ordering::Relaxed);
 }
 
-/// The memory the guest program holds beyond what the process held when it began to run.
+/// The memory the guest program holds beyond what the process held when it began to run. What
+/// the process held then and has freed since (the compiler's data, a test file's leftovers) is not
+/// credited to the program: the base follows the memory in use down, so only growth above the
+/// lowest point counts.
 pub fn held_by_program() -> usize {
-    held_bytes().saturating_sub(RUN_BASE.load(Ordering::Relaxed))
+    let live = live_bytes();
+    let base = RUN_BASE.load(Ordering::Relaxed);
+    if live < base {
+        RUN_BASE.store(live, Ordering::Relaxed);
+        return 0;
+    }
+    live - base
+}
+
+fn note_chunk() {
+    HELD_BYTES.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
+    CHUNK_TOTAL.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
+}
+
+/// Adds `bytes` allocated to the thread's own count of small bytes, and reports the count when it has
+/// passed `REPORT_BYTES`.
+#[inline(always)]
+fn track_alloc(local: &mut Local, bytes: isize) {
+    local.delta += bytes;
+    if local.delta >= REPORT_BYTES {
+        LIVE_SMALL.fetch_add(local.delta, Ordering::Relaxed);
+        local.delta = 0;
+    }
+}
+
+/// Takes `bytes` freed off the thread's own count, and reports the count when it has passed
+/// `-REPORT_BYTES`.
+#[inline(always)]
+fn track_free(local: &mut Local, bytes: isize) {
+    local.delta -= bytes;
+    if local.delta <= -REPORT_BYTES {
+        LIVE_SMALL.fetch_add(local.delta, Ordering::Relaxed);
+        local.delta = 0;
+    }
 }
 
 fn note_large(block: *mut u8, bytes: usize) -> *mut u8 {
@@ -70,6 +130,8 @@ struct Local {
     spill_at: [usize; CLASSES],
     bump: *mut u8,
     bump_end: *mut u8,
+    /// Small bytes this thread allocated minus freed since it last reported them (`LIVE_SMALL`).
+    delta: isize,
     /// The exit guard has been registered (set before registering, so registering, which may
     /// allocate, does not recurse).
     guarded: bool,
@@ -84,6 +146,7 @@ impl Local {
         spill_at: [SPILL_LIMIT; CLASSES],
         bump: ptr::null_mut(),
         bump_end: ptr::null_mut(),
+        delta: 0,
         guarded: false,
         retired: false,
     };
@@ -367,6 +430,8 @@ unsafe fn retire(local: &mut Local) {
 /// already counted in `HELD_BYTES`.
 unsafe fn retire_into(local: &mut Local, shared: &Shared, spins: usize) {
     local.retired = true;
+    LIVE_SMALL.fetch_add(local.delta, Ordering::Relaxed);
+    local.delta = 0;
     let mut lists = [(ptr::null_mut::<u8>(), ptr::null_mut::<u8>()); CLASSES];
     for (class, list) in lists.iter_mut().enumerate() {
         let head = local.heads[class];
@@ -429,7 +494,7 @@ unsafe fn shared_alloc_from(class: usize, shared: &Shared, spins: usize) -> *mut
     if chunk.is_null() {
         return ptr::null_mut();
     }
-    HELD_BYTES.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
+    note_chunk();
     if found.is_some() {
         // The lock was taken and nothing was there: share the rest of the chunk.
         let _ = shared.try_with(spins, |state| unsafe {
@@ -497,7 +562,7 @@ unsafe fn refill_from(local: &mut Local, class: usize, shared: &Shared, spins: u
             if chunk.is_null() {
                 return ptr::null_mut();
             }
-            HELD_BYTES.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
+            note_chunk();
             local.bump = chunk;
             local.bump_end = unsafe { chunk.add(CHUNK_BYTES) };
         }
@@ -515,6 +580,7 @@ unsafe impl GlobalAlloc for PoolAllocator {
         }
         let class = class_of(layout.size());
         with_local(|local| {
+            track_alloc(local, ((class + 1) * GRANULE) as isize);
             let head = local.heads[class];
             if head.is_null() {
                 unsafe { refill(local, class) }
@@ -534,7 +600,10 @@ unsafe impl GlobalAlloc for PoolAllocator {
         }
         let class = class_of(layout.size());
         // SAFETY: `block` is a free block of this class.
-        with_local(|local| unsafe { push(local, class, block) });
+        with_local(|local| {
+            track_free(local, ((class + 1) * GRANULE) as isize);
+            unsafe { push(local, class, block) }
+        });
     }
 
     #[inline]
@@ -579,7 +648,7 @@ unsafe impl GlobalAlloc for PoolAllocator {
 #[cfg(test)]
 mod tests {
     use super::{
-        held_bytes, pop_region, push_in, push_region, refill_from, retire, retire_into,
+        held_bytes, live_bytes, pop_region, push_in, push_region, refill_from, retire, retire_into,
         shared_alloc_from, spill_from, spill_retired, Local, Shared, SharedState, ADOPT_LIMIT,
         CHUNK_BYTES, CLASSES, LOCAL, SPILL_LIMIT,
     };
@@ -1115,5 +1184,32 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// `live_bytes` counts the small blocks in use, not the chunks they came from: blocks freed
+    /// stop counting while their chunks stay held, and the next ones allocated count again.
+    #[test]
+    fn live_bytes_follow_blocks_in_use_and_not_chunks() {
+        if !isolated("pool_alloc::tests::live_bytes_follow_blocks_in_use_and_not_chunks") {
+            return;
+        }
+        let blocks = 200_000;
+        let start = live_bytes();
+        let held_start = held_bytes();
+        let first: Vec<Box<[u8; 48]>> = (0..blocks).map(|_| Box::new([1u8; 48])).collect();
+        let used = live_bytes() - start;
+        assert!(used >= blocks * 48 - 262_144, "in use {used}");
+        assert!(used <= blocks * 56 + 262_144, "in use {used}");
+        drop(first);
+        let after_free = live_bytes() - start.min(live_bytes());
+        assert!(after_free <= 262_144, "after the free {after_free}");
+        // The chunks are still held; allocating again takes them back and is counted again.
+        let held_full = held_bytes();
+        assert!(held_full + 262_144 >= held_start + blocks * 40);
+        let second: Vec<Box<[u8; 48]>> = (0..blocks).map(|_| Box::new([2u8; 48])).collect();
+        assert!(held_bytes() - held_full <= 2 * CHUNK_BYTES + blocks * 8);
+        let again = live_bytes() - start.min(live_bytes());
+        assert!(again >= blocks * 48 - 262_144, "in use again {again}");
+        drop(second);
     }
 }
