@@ -2502,6 +2502,11 @@ impl<R: BufRead> ColumnsReader<R> {
                     return Ok(Some(columns));
                 }
                 Ok(None) => {}
+                // The scan took the end of the chunk inside a quoted field (a stray quote in an
+                // unquoted field, say) or the data is malformed: one thread reads the chunk and
+                // says what is wrong, after the chunks before it, as it always did. Only a
+                // budget or cancellation answer is final here.
+                Err(CsvError::Fault { .. }) => {}
                 Err(error) => {
                     self.ahead.extend_from_slice(&rest);
                     return Err(error);
@@ -3373,6 +3378,38 @@ mod tests {
             same_chunks(multi.as_bytes(), &[], rows);
         }
         assert!(same_chunks(multi.as_bytes(), &[], 250) > 0);
+    }
+
+    /// A stray quote in an unquoted field (`6" pipe`) puts the scan for the end of a chunk inside
+    /// a quoted field, so the pieces fail where one thread reads the chunk fine: the chunk must
+    /// then be read by one thread, not refused (review H1).
+    #[test]
+    fn a_stray_quote_in_an_unquoted_field_does_not_refuse_a_chunk() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        for (rows, stray) in [(3000usize, 1999usize), (3000, 2000), (2500, 1000)] {
+            let mut text = String::from("id,note\n");
+            for row in 0..rows {
+                if row == stray {
+                    text.push_str(&format!("{row},6\" pipe\n"));
+                } else if row == stray + 1 {
+                    text.push_str(&format!("{row},\"first line\nsecond line\"\n"));
+                } else {
+                    text.push_str(&format!("{row},plain text {row}\n"));
+                }
+            }
+            for size in [1usize, 7, 1000, 2000, 2001, 5000] {
+                same_chunks(text.as_bytes(), &[], size);
+            }
+        }
+        // Rows that cannot be read at all: the error is the one a single thread gives, after the
+        // chunks before it.
+        let mut broken = plain_table(3000, 21);
+        broken.extend_from_slice(b"1,2,\"never closed\n");
+        for size in [100usize, 1000, 2999] {
+            same_chunks(&broken, &[], size);
+        }
     }
 
     #[test]

@@ -1,0 +1,141 @@
+import "src/lib.gu"
+import "std:text"
+
+# Reading what is malformed: a document that does not have the shape its orient needs is an error (`E_FRAME_PARSE`), never a
+# fault that stops the program. Each orient is read from its documents with a character deleted, replaced or cut off.
+
+fn main() -> Int:
+    return 0
+
+fn read_orient(text: Text, orient: Text) -> Bool:
+    # Ok or Err are both fine; a fault never gets here.
+    match frame_read_json_text(text, orient):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn failure_code(text: Text, orient: Text) -> Text:
+    match frame_read_json_text(text, orient):
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn documents() -> List[Text]:
+    let all = ["columns", "{\"a\":{\"0\":1,\"1\":2},\"b\":{\"0\":\"x\",\"1\":\"y\"}}", "index", "{\"r1\":{\"a\":1,\"b\":\"x\"},\"r2\":{\"a\":2,\"b\":\"y\"}}", "records", "[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]", "split", "{\"columns\":[\"a\",\"b\"],\"index\":[0,1],\"data\":[[1,\"x\"],[2,\"y\"]]}", "values", "[[1,\"x\"],[2,\"y\"]]", "table", "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"a\":1},{\"index\":1,\"a\":2}]}"]
+    return all
+
+fn test_review_malformed_shapes_are_errors() -> Unit:
+    let bad = ["columns", "[1,2]", "columns", "5", "columns", "{\"a\":5}", "columns", "null", "index", "[1]", "index", "{\"0\":5}", "index", "5", "split", "{\"data\":[[1]]}", "split", "[1]", "split", "{\"columns\":[\"a\",\"b\"],\"data\":[[1]]}", "split", "{\"columns\":[\"a\"],\"data\":[[1,2]]}", "split", "{\"columns\":[\"a\"],\"data\":5}", "split", "{\"columns\":[\"a\"],\"data\":[[1]],\"index\":[1,2]}", "split", "{\"columns\":5,\"data\":[]}", "split", "{\"columns\":[\"a\"],\"data\":[5]}", "values", "[5]", "values", "{\"a\":1}", "values", "7", "records", "[1]", "records", "{\"a\":1}", "table", "{\"data\":[]}", "table", "[1]", "table", "{\"schema\":5,\"data\":[]}", "table", "{\"schema\":{},\"data\":[]}", "table", "{\"schema\":{\"fields\":[1]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":5,\"type\":\"integer\"}]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\"}]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":[\"zz\"]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":5},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}]},\"data\":[5]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}]},\"data\":5}"]
+    var at = 0
+    while at < len(bad):
+        assert(failure_code(bad[at + 1], bad[at]) == "E_FRAME_PARSE")
+        set at = at + 2
+
+fn test_review_mutated_documents_never_fault() -> Unit:
+    let docs = documents()
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "1.5", "true"]
+    var read = 0
+    var at = 0
+    while at < len(docs):
+        let orient = docs[at]
+        let text = docs[at + 1]
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            # cut off, character deleted, character replaced
+            assert(read_orient(text_slice(text, 0, cut), orient))
+            assert(read_orient(text_slice(text, 0, cut) + text_slice(text, cut + 1, size), orient))
+            for swap in swaps:
+                assert(read_orient(text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size), orient))
+                set read = read + 1
+            set cut = cut + 1
+        set at = at + 2
+    assert(read > 2000)
+
+fn test_review_mutated_documents_of_the_other_orients_never_fault() -> Unit:
+    # Every document read under every orient, so that the shape of one meets the checks of the others.
+    let docs = documents()
+    var at = 0
+    while at < len(docs):
+        var other = 0
+        while other < len(docs):
+            assert(read_orient(docs[at + 1], docs[other]))
+            set other = other + 2
+        set at = at + 2
+
+fn test_review_columns_orient_reads_arrays_as_pandas_does() -> Unit:
+    let frame = unwrap(frame_read_json_text("{\"a\":[1,2],\"b\":{\"1\":5}}", "columns"))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
+    assert(column_missing(unwrap(frame_column(frame, "b"))) == 1)
+
+fn test_review_split_extra_values_are_an_error() -> Unit:
+    assert(failure_code("{\"columns\":[\"a\"],\"data\":[[1,2]]}", "split") == "E_FRAME_PARSE")
+
+fn test_review_split_text_labels_stay_text_and_dates_convert() -> Unit:
+    let frame = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[\"01\",\"2\"]}", "split"))
+    assert(frame_index_names(frame) == ["index"])
+    assert(column_kind(unwrap(frame_column(frame, "index"))) == "text")
+    let numbers = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[5,6]}", "split"))
+    assert(column_kind(unwrap(frame_column(numbers, "index"))) == "i64")
+    let dates = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[\"2020-01-01\",\"2020-01-02\"]}", "split"))
+    assert(column_kind(unwrap(frame_column(dates, "index"))) == "timestamp")
+    let keys = unwrap(frame_read_json_text("{\"01\":{\"a\":1},\"2\":{\"a\":2}}", "index"))
+    assert(column_kind(unwrap(frame_column(keys, "index"))) == "i64")
+
+fn test_review_small_numbers_in_a_date_column_stay_numbers() -> Unit:
+    for text in ["{\"date\":{\"0\":5,\"1\":6},\"a\":{\"0\":1,\"1\":2}}", "{\"a_time\":[12,13]}", "{\"timestamp\":[31536000,2]}"]:
+        let frame = unwrap(frame_read_json_text(text, "columns"))
+        for name in frame_names(frame):
+            assert(column_kind(unwrap(frame_column(frame, name))) == "i64")
+
+fn normalize_reads(text: Text, paths: Bool) -> Bool:
+    var o = normalize_options()
+    if paths:
+        set o = normalize_with_meta(normalize_with_record_path(o, ["c"]), ["id"])
+    match frame_json_normalize_text(text, o):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn test_review_mutated_normalize_documents_never_fault() -> Unit:
+    let docs = ["[{\"id\":1,\"n\":{\"a\":2,\"b\":{\"z\":3}},\"c\":[{\"x\":1},{\"x\":2}]},{\"id\":2,\"n\":{\"a\":4},\"c\":[]}]", "{\"id\":1,\"n\":{\"a\":2},\"c\":[{\"x\":1}]}", "[1,2]", "5", "[{\"c\":5}]", "[{\"c\":[1,2],\"id\":1}]", "[{\"c\":[{\"x\":1}]}]", "[{\"c\":null,\"id\":1}]"]
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "true"]
+    for text in docs:
+        assert(normalize_reads(text, true))
+        assert(normalize_reads(text, false))
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            assert(normalize_reads(text_slice(text, 0, cut), true))
+            assert(normalize_reads(text_slice(text, 0, cut) + text_slice(text, cut + 1, size), true))
+            for swap in swaps:
+                let changed = text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size)
+                assert(normalize_reads(changed, true))
+                assert(normalize_reads(changed, false))
+            set cut = cut + 1
+
+fn nested_reads(text: Text, lines: Bool) -> Bool:
+    var o = json_read_with_nested(json_read_options(), true)
+    if lines:
+        set o = json_read_with_orient(o, "lines")
+    match frame_read_json_text_with(text, o):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn test_review_mutated_nested_json_never_faults() -> Unit:
+    let docs = ["[{\"a\":[1,2],\"b\":{\"x\":1,\"y\":[true,null]}},{\"a\":[3],\"b\":{\"x\":2}},{\"a\":null,\"b\":null}]", "[{\"a\":[[1],[2,3]]},{\"a\":[]}]", "[{\"a\":[{\"p\":1},{\"p\":\"s\"}]}]"]
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "true"]
+    for text in docs:
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            assert(nested_reads(text_slice(text, 0, cut), false))
+            for swap in swaps:
+                assert(nested_reads(text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size), false))
+            set cut = cut + 1
