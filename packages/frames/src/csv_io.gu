@@ -98,6 +98,8 @@ fn native_options(o: CsvReadOptions) -> Result[Map[Text, Text], StdError]:
         set m = map_set(m, "lineterminator", o.lineterminator)
     set m = map_set(m, "skipinitialspace", bool_text(o.skipinitialspace))
     set m = map_set(m, "skip_blank_lines", bool_text(o.skip_blank_lines))
+    if o.index_false:
+        set m = map_set(m, "index_false", "true")
     if o.header_row >= 0:
         set m = map_set(m, "header", int_to_text(o.header_row))
     else if not o.header:
@@ -170,10 +172,41 @@ fn frame_of_parts(parts: List[CsvColumn], where: Text) -> Result[Frame, StdError
         set columns = list_push(columns, column_of(part)?)
     return frame_new(columns)
 
+# The name of the column that holds the Nth field more than the header in the first data row (pandas makes these fields the
+# index, with no name). The reader gives them these names; `finish_frame` makes them the index.
+fn implicit_name(position: Int) -> Text:
+    return "\u{1}" + int_to_text(position)
+
+fn is_implicit(name: Text) -> Bool:
+    return text_starts_with(name, "\u{1}")
+
+# The names of the columns that are the header's, in order.
+fn header_names(frame: Frame) -> List[Text]:
+    var names: List[Text] = []
+    for name in frame_names(frame):
+        if not is_implicit(name):
+            set names = list_push(names, name)
+    return names
+
+# What the leading columns are called once they are in a frame: `index`, or `level_0`, `level_1`... when there are several, with a `_` added until
+# the name is not a column of the header.
+fn implicit_labels(count: Int, taken: List[Text]) -> List[Text]:
+    var labels: List[Text] = []
+    var position = 0
+    while position < count:
+        var label = "index"
+        if count > 1:
+            set label = "level_" + int_to_text(position)
+        while contains_text(taken, label):
+            set label = label + "_"
+        set labels = list_push(labels, label)
+        set position = position + 1
+    return labels
+
 # The date columns, by name or (a number) by position.
 fn date_columns(frame: Frame, o: CsvReadOptions) -> List[Text]:
     var found: List[Text] = []
-    let names = frame_names(frame)
+    let names = header_names(frame)
     for item in o.parse_dates:
         if contains_text(names, item):
             set found = list_push(found, item)
@@ -196,9 +229,21 @@ fn date_options(o: CsvReadOptions) -> DatetimeOptions:
 fn finish_frame(frame: Frame, o: CsvReadOptions) -> Result[Frame, StdError]:
     var out = frame
     let dates = date_columns(frame, o)
+    var leading = 0
+    for name in frame_names(frame):
+        if is_implicit(name):
+            set leading = leading + 1
+    let labels = implicit_labels(leading, header_names(frame))
     var columns: List[Column] = []
     for column in frame_columns(out):
         let name = column_name(column)
+        if is_implicit(name):
+            match text_parse_int(text_slice(name, 1, len(name))):
+                Ok(position):
+                    set columns = list_push(columns, column_rename(column, labels[position]))
+                Err(problem):
+                    return Err(frame_error("E_FRAME_PARSE", "a leading column has the name " + name))
+            continue
         var made = column
         var wanted = o.default_kind
         var explicit = false
@@ -220,9 +265,22 @@ fn finish_frame(frame: Frame, o: CsvReadOptions) -> Result[Frame, StdError]:
             set made = column_cast(made, wanted)?
         set columns = list_push(columns, made)
     set out = frame_new(columns)?
-    return index_of(out, o)
+    return index_of(out, o, labels)
 
-fn index_of(frame: Frame, o: CsvReadOptions) -> Result[Frame, StdError]:
+fn index_of(frame: Frame, o: CsvReadOptions, leading: List[Text]) -> Result[Frame, StdError]:
+    if len(leading) > 0:
+        # The first data row has fields more than the header: they are the index, and `index_col` may only say so.
+        var said = len(o.index_col) == 0
+        var at = 0
+        for position in o.index_positions:
+            if position != at:
+                set said = false
+            set at = at + 1
+        if len(o.index_positions) > 0 and len(o.index_positions) != len(leading):
+            set said = false
+        if not said:
+            return Err(frame_error("E_FRAME_PARSE", "could not construct the index: the first data row has " + int_to_text(len(leading)) + " fields more than the header, so they are the index"))
+        return frame_set_index(frame, leading)
     var names: List[Text] = o.index_col
     let all = frame_names(frame)
     for position in o.index_positions:
@@ -681,6 +739,14 @@ fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[T
             set padded = list_push(padded, "")
         set header = padded
     set header = mangled(header)
+    # The first data row says how wide the data is: fields more than the header has are the index (or, with `index_col=False`,
+    # are dropped); a later row longer than the first is a bad line.
+    var lead = 0
+    var wide = width
+    if data_from < len(rows) and o.nrows != 0 and len(rows[data_from]) > width:
+        set wide = len(rows[data_from])
+        if not o.index_false:
+            set lead = wide - width
     var data: List[List[Text]] = []
     var number = data_from
     var done = 0
@@ -689,7 +755,7 @@ fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[T
             break
         var record = rows[number]
         set number = number + 1
-        if len(record) > width:
+        if len(record) > wide:
             if has_fix:
                 match fix(record):
                     Some(replaced):
@@ -699,7 +765,7 @@ fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[T
             else if o.on_bad_lines == "skip" or o.on_bad_lines == "warn":
                 continue
             else:
-                return Err(frame_error("E_FRAME_PARSE", where + ": expected " + int_to_text(width) + " fields in a line, saw " + int_to_text(len(record))))
+                return Err(frame_error("E_FRAME_PARSE", where + ": expected " + int_to_text(wide) + " fields in a line, saw " + int_to_text(len(record))))
         set data = list_push(data, record)
         set done = done + 1
     if o.skipfooter > 0:
@@ -715,15 +781,14 @@ fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[T
     let positions = selected_positions(header, o)?
     var names: List[Text] = []
     var cells: List[List[Text]] = []
+    var first = 0
+    while first < lead:
+        set names = list_push(names, implicit_name(first))
+        set cells = list_push(cells, field_column(data, first))
+        set first = first + 1
     for position in positions:
         set names = list_push(names, header[position])
-        var column: List[Text] = []
-        for record in data:
-            if position < len(record):
-                set column = list_push(column, record[position])
-            else:
-                set column = list_push(column, "")
-        set cells = list_push(cells, column)
+        set cells = list_push(cells, field_column(data, position + lead))
     let rules = rules_of(o)
     var built: List[Column] = []
     var at = 0
@@ -735,6 +800,16 @@ fn table_from_text(text: Text, where: Text, o: CsvReadOptions, converters: Map[T
                 set built = list_push(built, cells_column(name, cells[at], rules)?)
         set at = at + 1
     return finish_frame(frame_new(built)?, o)
+
+# The cells of one field of every record (the empty text where a record is shorter).
+fn field_column(data: List[List[Text]], position: Int) -> List[Text]:
+    var column: List[Text] = []
+    for record in data:
+        if position < len(record):
+            set column = list_push(column, record[position])
+        else:
+            set column = list_push(column, "")
+    return column
 
 fn contains_int(values: List[Int], value: Int) -> Bool:
     for item in values:
