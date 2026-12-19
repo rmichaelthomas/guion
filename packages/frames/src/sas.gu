@@ -1,0 +1,1232 @@
+# SAS data sets: `.sas7bdat` files (32 and 64 bit, either byte order, uncompressed or compressed with SASYZCRL (RLE) or
+# SASYZCR2 (RDC)) and transport files (`.xpt`, XPORT versions 5 and 8; see sas_xport.gu).
+#
+# What is read, against pandas 3.1.1 (`read_sas`) and pyreadstat:
+#   - numbers of 3 to 8 bytes (a short number holds the high bytes of a double), every special missing value (`.`, `._`,
+#     `.A` to `.Z`) as a missing cell; a column whose format is a date or a datetime format (pandas' list) as a timestamp,
+#     with SAS's calendar (no 29 February in the years divisible by 4000);
+#   - text in the encoding the file names (or the one the caller gives), trailing blanks and NULs dropped, a blank value
+#     missing (`blank_missing`, as pandas has it);
+#   - the column names, labels and formats; the number of rows the header gives (pages after the last row are not read).
+# A hostile file is an `Err` (`E_FRAME_FORMAT`): every offset, length and count is checked against the bytes there, a page
+# or a compressed row that does not hold what it says is refused, and the rows are not more than a run may hold.
+
+import "std:text"
+import "std:math"
+import "std:encoding"
+import "docio.gu"
+import "source.gu"
+import "codepages.gu"
+import "column.gu"
+import "frame.gu"
+
+fn sas_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "sas: " + message, "", 0, 0)
+
+# ---------------------------------------------------------------------------------------------
+# Bytes in either order
+# ---------------------------------------------------------------------------------------------
+
+fn sb(d: Bytes, at: Int) -> Int:
+    if at < 0 or at >= len(d):
+        return 0
+    return d[at]
+
+# An unsigned integer of `n` bytes (1, 2, 4 or 8) at `at`, in the file's byte order. A value that does not fit in 62 bits
+# is -1 (no offset or count in a real file is that large).
+fn su(d: Bytes, at: Int, n: Int, le: Bool) -> Int:
+    var v = 0
+    var k = 0
+    while k < n:
+        var b = 0
+        if le:
+            set b = sb(d, at + n - 1 - k)
+        else:
+            set b = sb(d, at + k)
+        if v >= 36028797018963968:
+            return -1
+        set v = v * 256 + b
+        set k = k + 1
+    return v
+
+fn sf64(d: Bytes, at: Int, le: Bool) -> Float64:
+    if at < 0 or at + 8 > len(d):
+        return 0.0
+    var piece = bytes_slice(d, at, at + 8)
+    if not le:
+        set piece = bytes_from_ints(list_reverse(bytes_to_ints(piece)))
+    if su(piece, 0, 8, true) % 9223372036854775808 >= 9218868437227405312 and false:
+        return 0.0
+    return array_get(array_f64_from_bytes(piece), 0)
+
+fn sslice(d: Bytes, start: Int, count: Int) -> Bytes:
+    var from = start
+    if from < 0:
+        set from = 0
+    var to = start + count
+    if to > len(d):
+        set to = len(d)
+    if to < from:
+        return bytes_from_ints([])
+    return bytes_slice(d, from, to)
+
+# ---------------------------------------------------------------------------------------------
+# Encodings
+# ---------------------------------------------------------------------------------------------
+
+# The Python name of the encoding the header's code stands for ("" for a code with none).
+fn sas_encoding_name(code: Int) -> Text:
+    if code == 0 or code == 62 or code == 204:
+        return "cp1252"
+    if code == 20:
+        return "utf-8"
+    if code == 28:
+        return "ascii"
+    if code == 29:
+        return "latin1"
+    if code == 30:
+        return "latin2"
+    if code == 31:
+        return "latin3"
+    if code == 32:
+        return "latin4"
+    if code == 33:
+        return "cyrillic"
+    if code == 34:
+        return "arabic"
+    if code == 35:
+        return "greek"
+    if code == 36:
+        return "hebrew"
+    if code == 37:
+        return "latin5"
+    if code == 38:
+        return "latin6"
+    if code == 39 or code == 51:
+        return "cp874"
+    if code == 40:
+        return "latin9"
+    if code == 41:
+        return "cp437"
+    if code == 42:
+        return "cp850"
+    if code == 43:
+        return "cp852"
+    if code == 44:
+        return "cp857"
+    if code == 45:
+        return "cp858"
+    if code == 46:
+        return "cp862"
+    if code == 47:
+        return "cp864"
+    if code == 48:
+        return "cp865"
+    if code == 49:
+        return "cp866"
+    if code == 50:
+        return "cp869"
+    if code == 55:
+        return "cp720"
+    if code == 56:
+        return "cp737"
+    if code == 57:
+        return "cp775"
+    if code == 58:
+        return "cp860"
+    if code == 59:
+        return "cp863"
+    if code >= 60 and code <= 68:
+        return "cp" + int_to_text(1190 + code)
+    if code == 69:
+        return "mac_roman"
+    if code == 70:
+        return "mac_arabic"
+    if code == 72:
+        return "mac_greek"
+    if code == 75:
+        return "mac_turkish"
+    if code == 118:
+        return "cp950"
+    if code == 123:
+        return "big5"
+    if code == 125 or code == 205:
+        return "gb18030"
+    if code == 126:
+        return "cp936"
+    if code == 134:
+        return "euc_jp"
+    if code == 136:
+        return "cp932"
+    if code == 138:
+        return "shift_jis"
+    if code == 140:
+        return "euc-kr"
+    if code == 141 or code == 142:
+        return "cp949"
+    if code == 163:
+        return "mac_iceland"
+    if code == 167:
+        return "iso2022_jp"
+    if code == 168:
+        return "iso2022_kr"
+    if code == 227:
+        return "latin8"
+    if code == 242:
+        return "iso8859_13"
+    if code == 245:
+        return "mac_croatian"
+    if code == 246:
+        return "mac_cyrillic"
+    if code == 247:
+        return "mac_romanian"
+    if code == 248:
+        return "shift_jisx0213"
+    return ""
+
+# How to turn the bytes of a text into characters: `label` is an Encoding Standard label the runtime's decoder takes (or
+# empty), `page` a code page of codepages.gu for the single-byte pages the standard has no label for.
+record SasCodec:
+    label: Text
+    page: Int
+    name: Text
+
+# Python's codec names (and the Encoding Standard's labels) as the codec to use.
+fn sas_codec(name: Text) -> Result[SasCodec, StdError]:
+    let n = text_replace_native(text_replace_native(text_lower(text_trim(name)), "_", "-"), " ", "-")
+    if n == "utf-8" or n == "utf8" or n == "u8":
+        return Ok(SasCodec("utf-8", 0, name))
+    if n == "ascii" or n == "us-ascii" or n == "646":
+        return Ok(SasCodec("ascii", 0, name))
+    if n == "latin1" or n == "latin-1" or n == "iso-8859-1" or n == "iso8859-1" or n == "l1" or n == "8859" or n == "cp819":
+        return Ok(SasCodec("latin-1", 0, name))
+    if n == "latin2" or n == "iso-8859-2" or n == "l2" or n == "iso8859-2":
+        return Ok(SasCodec("iso-8859-2", 0, name))
+    if n == "latin3" or n == "iso-8859-3" or n == "l3" or n == "iso8859-3":
+        return Ok(SasCodec("iso-8859-3", 0, name))
+    if n == "latin4" or n == "iso-8859-4" or n == "l4" or n == "iso8859-4":
+        return Ok(SasCodec("iso-8859-4", 0, name))
+    if n == "cyrillic" or n == "iso-8859-5" or n == "iso8859-5":
+        return Ok(SasCodec("iso-8859-5", 0, name))
+    if n == "arabic" or n == "iso-8859-6" or n == "iso8859-6":
+        return Ok(SasCodec("iso-8859-6", 0, name))
+    if n == "greek" or n == "iso-8859-7" or n == "iso8859-7":
+        return Ok(SasCodec("iso-8859-7", 0, name))
+    if n == "hebrew" or n == "iso-8859-8" or n == "iso8859-8":
+        return Ok(SasCodec("iso-8859-8", 0, name))
+    if n == "latin5" or n == "iso-8859-9" or n == "l5" or n == "iso8859-9":
+        return Ok(SasCodec("windows-1254", 0, name))
+    if n == "latin6" or n == "iso-8859-10" or n == "l6" or n == "iso8859-10":
+        return Ok(SasCodec("iso-8859-10", 0, name))
+    if n == "iso8859-13" or n == "iso-8859-13":
+        return Ok(SasCodec("iso-8859-13", 0, name))
+    if n == "latin8" or n == "iso-8859-14" or n == "iso8859-14":
+        return Ok(SasCodec("iso-8859-14", 0, name))
+    if n == "latin9" or n == "iso-8859-15" or n == "iso8859-15":
+        return Ok(SasCodec("iso-8859-15", 0, name))
+    if n == "cp874" or n == "windows-874":
+        return Ok(SasCodec("windows-874", 0, name))
+    if n == "cp1250" or n == "windows-1250":
+        return Ok(SasCodec("windows-1250", 0, name))
+    if n == "cp1251" or n == "windows-1251":
+        return Ok(SasCodec("windows-1251", 0, name))
+    if n == "cp1252" or n == "windows-1252":
+        return Ok(SasCodec("windows-1252", 0, name))
+    if n == "cp1253" or n == "windows-1253":
+        return Ok(SasCodec("windows-1253", 0, name))
+    if n == "cp1254" or n == "windows-1254":
+        return Ok(SasCodec("windows-1254", 0, name))
+    if n == "cp1255" or n == "windows-1255":
+        return Ok(SasCodec("windows-1255", 0, name))
+    if n == "cp1256" or n == "windows-1256":
+        return Ok(SasCodec("windows-1256", 0, name))
+    if n == "cp1257" or n == "windows-1257":
+        return Ok(SasCodec("windows-1257", 0, name))
+    if n == "cp1258" or n == "windows-1258":
+        return Ok(SasCodec("windows-1258", 0, name))
+    if n == "cp437" or n == "ibm437" or n == "437":
+        return Ok(SasCodec("", 437, name))
+    if n == "cp720":
+        return Ok(SasCodec("", 720, name))
+    if n == "cp737":
+        return Ok(SasCodec("", 737, name))
+    if n == "cp775":
+        return Ok(SasCodec("", 775, name))
+    if n == "cp850" or n == "ibm850" or n == "850":
+        return Ok(SasCodec("", 850, name))
+    if n == "cp852" or n == "ibm852" or n == "852":
+        return Ok(SasCodec("", 852, name))
+    if n == "cp857":
+        return Ok(SasCodec("", 857, name))
+    if n == "cp858":
+        return Ok(SasCodec("", 858, name))
+    if n == "cp860":
+        return Ok(SasCodec("", 860, name))
+    if n == "cp862":
+        return Ok(SasCodec("", 862, name))
+    if n == "cp863":
+        return Ok(SasCodec("", 863, name))
+    if n == "cp864":
+        return Ok(SasCodec("", 864, name))
+    if n == "cp865":
+        return Ok(SasCodec("", 865, name))
+    if n == "cp866" or n == "ibm866":
+        return Ok(SasCodec("ibm866", 0, name))
+    if n == "cp869":
+        return Ok(SasCodec("", 869, name))
+    if n == "mac-roman" or n == "macroman" or n == "macintosh":
+        return Ok(SasCodec("macintosh", 0, name))
+    if n == "mac-cyrillic" or n == "maccyrillic" or n == "x-mac-cyrillic":
+        return Ok(SasCodec("x-mac-cyrillic", 0, name))
+    if n == "mac-greek":
+        return Ok(SasCodec("", 10006, name))
+    if n == "mac-iceland":
+        return Ok(SasCodec("", 10079, name))
+    if n == "mac-turkish":
+        return Ok(SasCodec("", 10081, name))
+    if n == "big5" or n == "cp950" or n == "big5-hkscs" or n == "big5hkscs":
+        return Ok(SasCodec("big5", 0, name))
+    if n == "gbk" or n == "cp936" or n == "936" or n == "gb2312":
+        return Ok(SasCodec("gbk", 0, name))
+    if n == "gb18030":
+        return Ok(SasCodec("gb18030", 0, name))
+    if n == "euc-jp" or n == "eucjp" or n == "ujis":
+        return Ok(SasCodec("euc-jp", 0, name))
+    if n == "cp932" or n == "shift-jis" or n == "sjis" or n == "s-jis" or n == "shiftjis" or n == "ms932" or n == "windows-31j":
+        return Ok(SasCodec("shift_jis", 0, name))
+    if n == "euc-kr" or n == "euckr" or n == "cp949" or n == "ms949" or n == "uhc":
+        return Ok(SasCodec("euc-kr", 0, name))
+    if n == "iso2022-jp" or n == "iso-2022-jp":
+        return Ok(SasCodec("iso-2022-jp", 0, name))
+    return Err(sas_failure("the text encoding `" + name + "` is not one this reader knows; give another with the `encoding` option"))
+
+# ---------------------------------------------------------------------------------------------
+# The file
+# ---------------------------------------------------------------------------------------------
+
+# Where the rows of the file are, in file order: a run of rows in a page (`mode` 0: `count` rows from `start`) or one
+# row of a data subheader (`mode` 1: `count` is the length in bytes, which is the row length when it is not compressed,
+# else the row is compressed with the file's compression).
+pub record SasSpans:
+    starts: List[Int]
+    counts: List[Int]
+    modes: List[Int]
+
+pub record SasBook:
+    data: Bytes
+    u64: Bool
+    le: Bool
+    encoding_code: Int
+    page_length: Int
+    header_length: Int
+    # What the metadata subheaders gave.
+    row_length: Int
+    row_count: Int
+    mix_rows: Int
+    compression: Text
+    names: List[Text]
+    labels: List[Text]
+    formats: List[Text]
+    kinds: List[Text]
+    offsets: List[Int]
+    widths: List[Int]
+    dataset: Text
+    created: Float64
+    modified: Float64
+    spans: SasSpans
+
+fn sas_magic_ok(d: Bytes) -> Bool:
+    if len(d) < 32:
+        return false
+    let magic = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 194, 234, 129, 96, 179, 20, 17, 207, 189, 146, 8, 0, 9, 199, 49, 140, 24, 31, 16, 17]
+    var at = 0
+    while at < 32:
+        if d[at] != magic[at]:
+            return false
+        set at = at + 1
+    return true
+
+# Whether the bytes are a `.sas7bdat` file (its magic number).
+pub fn sas_is_sas7bdat(d: Bytes) -> Bool:
+    return sas_magic_ok(d)
+
+fn sas_trim(piece: Bytes) -> Bytes:
+    var end = len(piece)
+    while end > 0 and (piece[end - 1] == 0 or piece[end - 1] == 32):
+        set end = end - 1
+    return bytes_slice(piece, 0, end)
+
+# The kind of subheader a signature stands for: 0 row size, 1 column size, 2 counts, 3 column text, 4 column names,
+# 5 column attributes, 6 formats and labels, 7 column list, -1 none of them (a row of data, or something else).
+fn sas_signature(a: Int, b: Int, wide: Bool) -> Int:
+    if not wide:
+        if a == 4160223223:
+            return 0
+        if a == 4143380214:
+            return 1
+        if a == 4294966272 or a == 16580607:
+            return 2
+        if a == 4294967293 or a == 4261412863:
+            return 3
+        if a == 4294967295:
+            return 4
+        if a == 4294967292 or a == 4244635647:
+            return 5
+        if a == 4294966270 or a == 4277927935:
+            return 6
+        if a == 4294967294 or a == 4278190079:
+            return 7
+        return -1
+    if (a == 4160223223 and (b == 0 or b == 4277927935)) or (a == 0 and b == 4160223223):
+        return 0
+    if (a == 4143380214 and (b == 0 or b == 4277927935)) or (a == 0 and b == 4143380214):
+        return 1
+    if (a == 4294966272 and b == 4294967295) or (a == 4294967295 and b == 16580607):
+        return 2
+    if (a == 4294967293 and b == 4294967295) or (a == 4294967295 and b == 4261412863):
+        return 3
+    if a == 4294967295 and b == 4294967295:
+        return 4
+    if (a == 4294967292 and b == 4294967295) or (a == 4294967295 and b == 4244635647):
+        return 5
+    if (a == 4294966270 and b == 4294967295) or (a == 4294967295 and b == 4277927935):
+        return 6
+    if (a == 4294967294 and b == 4294967295) or (a == 4294967295 and b == 4278190079):
+        return 7
+    return -1
+
+# Decodes a short text of the header (a name, a label, a format) with the codec; a byte the codec has no character for is
+# an error naming it.
+fn sas_header_text(piece: Bytes, codec: SasCodec) -> Result[Text, StdError]:
+    let bytes = sas_trim(piece)
+    if len(bytes) == 0:
+        return Ok("")
+    if codec.page != 0:
+        return sas_table_text(bytes, codec.page)
+    match native_bytes_text_column(bytes, array_i64([0, len(bytes)]), codec.label, 0):
+        Ok(found):
+            return Ok(found.unique[0])
+        Err(problem):
+            return Err(sas_failure("a name in the header is not " + codec.name + " text: " + problem.message))
+
+# Text in a single-byte code page of codepages.gu (the bytes below 128 are ASCII).
+fn sas_table_text(bytes: Bytes, page: Int) -> Result[Text, StdError]:
+    let upper = text_chars(codepage_upper(page))
+    if len(upper) != 128:
+        return Err(sas_failure("the code page " + int_to_text(page) + " is not one this reader knows"))
+    var parts: List[Text] = []
+    for code in bytes_to_ints(bytes):
+        if code < 128:
+            match text_from_bytes(bytes_from_ints([code])):
+                Some(piece):
+                    set parts = list_push(parts, piece)
+                None:
+                    set parts = list_push(parts, "")
+        else:
+            set parts = list_push(parts, upper[code - 128])
+    return Ok(text_join(parts, ""))
+
+fn sas_contains(block: Bytes, literal: List[Int]) -> Bool:
+    let ints = bytes_to_ints(block)
+    var at = 0
+    while at + len(literal) <= len(ints):
+        var same = true
+        var k = 0
+        while k < len(literal) and same:
+            if ints[at + k] != literal[k]:
+                set same = false
+            set k = k + 1
+        if same:
+            return true
+        set at = at + 1
+    return false
+
+fn sas_max_matrix() -> Int:
+    return docio_limit("allocation_bytes") // 2
+
+# Reads the header and the metadata of a `.sas7bdat` file and finds where its rows are. `encoding` is the name of the
+# encoding of the text (empty: the one the file names).
+pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
+    if len(data) < 288 or not sas_magic_ok(data):
+        return Err(sas_failure("not a SAS7BDAT file (the magic number is not there)"))
+    let u64 = data[32] == 51
+    var align1 = 0
+    if data[35] == 51:
+        set align1 = 4
+    let le = data[37] == 1
+    var int_len = 4
+    var bit_offset = 16
+    var ptr_len = 12
+    if u64:
+        set int_len = 8
+        set bit_offset = 32
+        set ptr_len = 24
+    let encoding_code = data[70]
+    var chosen = encoding
+    if chosen == "":
+        set chosen = sas_encoding_name(encoding_code)
+        if chosen == "":
+            return Err(sas_failure("the file names the text encoding " + int_to_text(encoding_code) + ", which this reader does not know; give one with the `encoding` option"))
+    let codec = sas_codec(chosen)?
+    let header_length = su(data, 196 + align1, 4, le)
+    let page_length = su(data, 200 + align1, 4, le)
+    if header_length < 288 or header_length > len(data):
+        return Err(sas_failure("the header is " + int_to_text(header_length) + " bytes long, but the file has " + int_to_text(len(data)) + " (it appears to be truncated)"))
+    if page_length < 64 or page_length > 536870912:
+        return Err(sas_failure("a page of " + int_to_text(page_length) + " bytes is not a page size this reader takes"))
+    let dataset = text_trim(encoding_utf8_decode_lossy(sas_trim(bytes_slice(data, 92, 156))))
+    let created = sf64(data, 164 + align1, le)
+    let modified = sf64(data, 172 + align1, le)
+    # What the subheaders say.
+    var row_length = 0
+    var row_count = 0
+    var mix_rows = 0
+    var column_count = 0
+    var compression = ""
+    var seen_rowsize = false
+    var blocks: List[Bytes] = []
+    var names: List[Text] = []
+    var kinds: List[Text] = []
+    var offsets: List[Int] = []
+    var widths: List[Int] = []
+    var formats: List[Text] = []
+    var labels: List[Text] = []
+    var starts: List[Int] = []
+    var counts: List[Int] = []
+    var modes: List[Int] = []
+    var rows_found = 0
+    var meta_done = false
+    var page_start = header_length
+    var more = true
+    while more:
+        if meta_done and rows_found >= row_count:
+            set more = false
+        else if page_start + page_length > len(data):
+            if len(data) - page_start > 0 and meta_done:
+                return Err(sas_failure("a page is cut short: " + int_to_text(len(data) - page_start) + " of " + int_to_text(page_length) + " bytes (the file appears to be truncated)"))
+            set more = false
+        else:
+            let raw_type = su(data, page_start + bit_offset, 2, le)
+            let ptype = raw_type - raw_type % 256
+            let block_count = su(data, page_start + bit_offset + 2, 2, le)
+            let sub_count = su(data, page_start + bit_offset + 4, 2, le)
+            if bit_offset + 8 + sub_count * ptr_len > page_length:
+                return Err(sas_failure("a page says it has " + int_to_text(sub_count) + " subheaders, more than fit in it"))
+            let is_meta = ptype == 0 or ptype == 16384
+            let is_amd = ptype == 1024
+            let is_mix = ptype == 512
+            let is_data = ptype == 256
+            var data_subheaders = 0
+            if is_meta or is_mix or (is_amd and not meta_done):
+                var i = 0
+                while i < sub_count:
+                    let p = page_start + bit_offset + 8 + i * ptr_len
+                    set i = i + 1
+                    let so = su(data, p, int_len, le)
+                    let sl = su(data, p + int_len, int_len, le)
+                    let compressed = sb(data, p + 2 * int_len)
+                    let styp = sb(data, p + 2 * int_len + 1)
+                    if sl == 0 or compressed == 1:
+                        continue
+                    if so < 0 or sl < 0 or so + sl > page_length:
+                        return Err(sas_failure("a subheader lies outside its page"))
+                    let at = page_start + so
+                    let idx = sas_signature(su(data, at, 4, true), su(data, at + 4, 4, true), u64)
+                    if idx < 0:
+                        if compression != "" and (compressed == 4 or compressed == 0) and styp == 1:
+                            set starts = list_push(starts, at)
+                            set counts = list_push(counts, sl)
+                            set modes = list_push(modes, 1)
+                            set data_subheaders = data_subheaders + 1
+                            continue
+                        return Err(sas_failure("a subheader has a signature this reader does not know (" + int_to_text(su(data, at, 4, true)) + ", " + int_to_text(su(data, at + 4, 4, true)) + ", page offset " + int_to_text(so) + ", length " + int_to_text(sl) + ", at " + int_to_text(at) + ")"))
+                    if meta_done and idx != 2 and idx != 7:
+                        continue
+                    if idx == 0:
+                        if sl < 16 * int_len + 4:
+                            return Err(sas_failure("the row size subheader is cut short"))
+                        set row_length = su(data, at + 5 * int_len, int_len, le)
+                        set row_count = su(data, at + 6 * int_len, int_len, le)
+                        set mix_rows = su(data, at + 15 * int_len, int_len, le)
+                        set seen_rowsize = true
+                        if row_length < 0 or row_length > page_length:
+                            return Err(sas_failure("the row length " + int_to_text(row_length) + " is more than a page holds; the file is corrupt"))
+                        if row_count < 0 or mix_rows < 0:
+                            return Err(sas_failure("a row count is not a number; the file is corrupt"))
+                    else if idx == 1:
+                        set column_count = su(data, at + int_len, int_len, le)
+                        if column_count < 0 or column_count > 1000000:
+                            return Err(sas_failure("the column count " + int_to_text(column_count) + " is not one this reader takes"))
+                    else if idx == 3:
+                        let size = su(data, at + int_len, 2, le)
+                        if int_len + size > sl or size < 0:
+                            return Err(sas_failure("a column text subheader is longer than itself"))
+                        let block = bytes_slice(data, at + int_len, at + int_len + size)
+                        if len(blocks) == 0:
+                            if sas_contains(block, [83, 65, 83, 89, 90, 67, 82, 76]):
+                                set compression = "SASYZCRL"
+                            if sas_contains(block, [83, 65, 83, 89, 90, 67, 82, 50]):
+                                set compression = "SASYZCR2"
+                        set blocks = list_push(blocks, block)
+                    else if idx == 4:
+                        let count = (sl - 2 * int_len - 12) // 8
+                        var k = 0
+                        while k < count:
+                            let base = at + int_len + 8 * (k + 1)
+                            let which = su(data, base, 2, le)
+                            let from = su(data, base + 2, 2, le)
+                            let length = su(data, base + 4, 2, le)
+                            if which >= len(blocks):
+                                return Err(sas_failure("a column name points at a text block that is not there"))
+                            let block = blocks[which]
+                            set names = list_push(names, sas_header_text(sslice(block, from, length), codec)?)
+                            set k = k + 1
+                    else if idx == 5:
+                        let count = (sl - 2 * int_len - 12) // (int_len + 8)
+                        var k = 0
+                        while k < count:
+                            let width_at = at + 2 * int_len + 8 + k * (int_len + 8)
+                            set offsets = list_push(offsets, su(data, at + int_len + 8 + k * (int_len + 8), int_len, le))
+                            set widths = list_push(widths, su(data, width_at, 4, le))
+                            if su(data, at + 2 * int_len + 14 + k * (int_len + 8), 1, le) == 1:
+                                set kinds = list_push(kinds, "d")
+                            else:
+                                set kinds = list_push(kinds, "s")
+                            set k = k + 1
+                    else if idx == 6:
+                        if len(blocks) == 0:
+                            return Err(sas_failure("a format subheader comes before any column text"))
+                        let base = at + 3 * int_len
+                        var format_block = su(data, base + 22, 2, le)
+                        if format_block >= len(blocks):
+                            set format_block = len(blocks) - 1
+                        let format_from = su(data, base + 24, 2, le)
+                        let format_len = su(data, base + 26, 2, le)
+                        var label_block = su(data, base + 28, 2, le)
+                        if label_block >= len(blocks):
+                            set label_block = len(blocks) - 1
+                        let label_from = su(data, base + 30, 2, le)
+                        let label_len = su(data, base + 32, 2, le)
+                        set formats = list_push(formats, sas_header_text(sslice(blocks[format_block], format_from, format_len), codec)?)
+                        set labels = list_push(labels, sas_header_text(sslice(blocks[label_block], label_from, label_len), codec)?)
+            if (is_data or is_mix) and not seen_rowsize:
+                return Err(sas_failure("rows come before the row size is given"))
+            if is_data:
+                if row_length > 0:
+                    if bit_offset + 8 + block_count * row_length > page_length:
+                        return Err(sas_failure("a data page holds " + int_to_text(block_count) + " rows, more than fit in it"))
+                    let take = docio_min(block_count, row_count - rows_found)
+                    if take > 0:
+                        set starts = list_push(starts, page_start + bit_offset + 8)
+                        set counts = list_push(counts, take)
+                        set modes = list_push(modes, 0)
+                        set rows_found = rows_found + take
+            if is_mix:
+                let x = bit_offset + 8 + sub_count * ptr_len
+                let first = x + x % 8
+                var take = docio_min(mix_rows, row_count - rows_found)
+                if row_length > 0 and take > 0:
+                    if first + take * row_length > page_length:
+                        return Err(sas_failure("a mixed page holds " + int_to_text(take) + " rows, more than fit in it"))
+                    set starts = list_push(starts, page_start + first)
+                    set counts = list_push(counts, take)
+                    set modes = list_push(modes, 0)
+                    set rows_found = rows_found + take
+            set rows_found = rows_found + data_subheaders
+            if is_data or is_mix or data_subheaders > 0:
+                set meta_done = true
+            set page_start = page_start + page_length
+    if column_count == 0 or len(kinds) == 0:
+        return Err(sas_failure("no columns to parse from the file"))
+    if len(kinds) != column_count or len(names) != column_count or len(offsets) != column_count:
+        return Err(sas_failure("the column subheaders give " + int_to_text(len(names)) + " names, " + int_to_text(len(kinds)) + " types and " + int_to_text(column_count) + " columns; the file is corrupt"))
+    # A column without a format subheader has no format and no label.
+    while len(formats) < column_count:
+        set formats = list_push(formats, "")
+        set labels = list_push(labels, "")
+    var k = 0
+    while k < column_count:
+        if kinds[k] == "d" and widths[k] > 8:
+            return Err(sas_failure("column " + int_to_text(k) + " is numeric but declares " + int_to_text(widths[k]) + " bytes, more than the 8 a SAS number can occupy; the file is corrupt"))
+        if offsets[k] < 0 or widths[k] < 0 or offsets[k] + widths[k] > row_length:
+            return Err(sas_failure("column " + int_to_text(k) + " lies outside the " + int_to_text(row_length) + "-byte row; the file is corrupt"))
+        set k = k + 1
+    if rows_found < row_count:
+        return Err(sas_failure("the file holds " + int_to_text(rows_found) + " rows, but the header says " + int_to_text(row_count) + " (the file appears to be truncated)"))
+    if row_count * row_length > sas_max_matrix():
+        return Err(sas_failure("the rows take " + int_to_text(row_count * row_length) + " bytes, more than a run may hold (the allocation_bytes limit)"))
+    return Ok(SasBook(data, u64, le, encoding_code, page_length, header_length, row_length, row_count, mix_rows, compression, names, labels, formats, kinds, offsets, widths, dataset, created, modified, SasSpans(starts, counts, modes)))
+
+# ---------------------------------------------------------------------------------------------
+# Compressed rows
+# ---------------------------------------------------------------------------------------------
+
+# Expands a row compressed with SASYZCRL (run-length). The result is `rows_length` bytes and one more: 0 when the input
+# gave exactly the bytes of a row, 1 when it ran out, wrote past the row or did not fill it.
+fn sas_rle(input: Array[u8], rows_length: Int) -> Array[u8]:
+    var out = array_u8_zeros([rows_length + 1])
+    let n = array_size(input)
+    var ip = 0
+    var op = 0
+    var bad = 0
+    while ip < n and bad == 0:
+        let head = array_get(input, ip)
+        let command = head // 16
+        let length = head % 16
+        set ip = ip + 1
+        var copy = 0
+        var repeat = 0
+        var fill = 0
+        var skip = 0
+        if command == 0:
+            if ip >= n:
+                set bad = 1
+            else:
+                set copy = array_get(input, ip) + 64 + length * 256
+                set ip = ip + 1
+        else if command == 1:
+            if ip >= n:
+                set bad = 1
+            else:
+                set copy = array_get(input, ip) + 64 + length * 256 + 4096
+                set ip = ip + 1
+        else if command == 2:
+            set copy = length + 96
+        else if command == 3:
+            set bad = 1
+        else if command == 4:
+            if ip + 1 >= n:
+                set bad = 1
+            else:
+                set repeat = array_get(input, ip) + 18 + length * 256
+                set fill = array_get(input, ip + 1)
+                set ip = ip + 2
+        else if command == 5:
+            if ip >= n:
+                set bad = 1
+            else:
+                set repeat = array_get(input, ip) + 17 + length * 256
+                set fill = 64
+                set ip = ip + 1
+        else if command == 6:
+            if ip >= n:
+                set bad = 1
+            else:
+                set repeat = array_get(input, ip) + 17 + length * 256
+                set fill = 32
+                set ip = ip + 1
+        else if command == 7:
+            if ip >= n:
+                set bad = 1
+            else:
+                set repeat = array_get(input, ip) + 17 + length * 256
+                set fill = 0
+                set ip = ip + 1
+        else if command == 8:
+            set copy = length + 1
+        else if command == 9:
+            set copy = length + 17
+        else if command == 10:
+            set copy = length + 33
+        else if command == 11:
+            set copy = length + 49
+        else if command == 12:
+            if ip >= n:
+                set bad = 1
+            else:
+                set repeat = length + 3
+                set fill = array_get(input, ip)
+                set ip = ip + 1
+        else if command == 13:
+            set repeat = length + 2
+            set fill = 64
+        else if command == 14:
+            set repeat = length + 2
+            set fill = 32
+        else:
+            set repeat = length + 2
+            set fill = 0
+        if bad == 0 and copy > 0:
+            if ip + copy > n or op + copy > rows_length:
+                set bad = 1
+            else:
+                var k = 0
+                while k < copy:
+                    set out = array_set(out, op + k, array_get(input, ip + k))
+                    set k = k + 1
+                set ip = ip + copy
+                set op = op + copy
+        if bad == 0 and repeat > 0:
+            if op + repeat > rows_length:
+                set bad = 1
+            else:
+                var k = 0
+                while k < repeat:
+                    set out = array_set(out, op + k, fill)
+                    set k = k + 1
+                set op = op + repeat
+    if bad != 0 or op != rows_length:
+        set out = array_set(out, rows_length, 1)
+    return out
+
+# Expands a row compressed with SASYZCR2 (Ross Data Compression); the same result as `sas_rle`.
+fn sas_rdc(input: Array[u8], rows_length: Int) -> Array[u8]:
+    var out = array_u8_zeros([rows_length + 1])
+    let n = array_size(input)
+    var ip = 0
+    var op = 0
+    var bad = 0
+    var bits = 0
+    var mask = 0
+    while ip < n and bad == 0:
+        set mask = mask // 2
+        if mask == 0:
+            if ip + 1 >= n:
+                set bad = 1
+            else:
+                set bits = array_get(input, ip) * 256 + array_get(input, ip + 1)
+                set ip = ip + 2
+                set mask = 32768
+        if bad == 0 and ip < n:
+            if (bits // mask) % 2 == 0:
+                if op >= rows_length:
+                    set bad = 1
+                else:
+                    set out = array_set(out, op, array_get(input, ip))
+                    set ip = ip + 1
+                    set op = op + 1
+            else:
+                let head = array_get(input, ip)
+                let command = head // 16
+                var count = head % 16
+                set ip = ip + 1
+                var repeat = 0
+                var fill = 0
+                var back = 0
+                if command == 0:
+                    if ip >= n:
+                        set bad = 1
+                    else:
+                        set repeat = count + 3
+                        set fill = array_get(input, ip)
+                        set ip = ip + 1
+                else if command == 1:
+                    if ip + 1 >= n:
+                        set bad = 1
+                    else:
+                        set repeat = count + array_get(input, ip) * 16 + 19
+                        set fill = array_get(input, ip + 1)
+                        set ip = ip + 2
+                else if command == 2:
+                    if ip + 1 >= n:
+                        set bad = 1
+                    else:
+                        set back = count + 3 + array_get(input, ip) * 16
+                        set count = array_get(input, ip + 1) + 16
+                        set ip = ip + 2
+                else:
+                    if ip >= n:
+                        set bad = 1
+                    else:
+                        set back = count + 3 + array_get(input, ip) * 16
+                        set count = command
+                        set ip = ip + 1
+                if bad == 0 and repeat > 0:
+                    if op + repeat > rows_length:
+                        set bad = 1
+                    else:
+                        var k = 0
+                        while k < repeat:
+                            set out = array_set(out, op + k, fill)
+                            set k = k + 1
+                        set op = op + repeat
+                if bad == 0 and back > 0:
+                    if back > op or op + count > rows_length:
+                        set bad = 1
+                    else:
+                        var k = 0
+                        while k < count:
+                            set out = array_set(out, op + k, array_get(out, op + k - back))
+                            set k = k + 1
+                        set op = op + count
+    if bad != 0 or op != rows_length:
+        set out = array_set(out, rows_length, 1)
+    return out
+
+# ---------------------------------------------------------------------------------------------
+# The rows as one matrix
+# ---------------------------------------------------------------------------------------------
+
+# The bytes of rows `first` up to `first + count` of the data set, `row_length` bytes each, one after the other.
+fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
+    var pieces: List[Bytes] = []
+    var seen = 0
+    var at = 0
+    let spans = book.spans
+    let rl = book.row_length
+    while at < len(spans.starts) and seen < first + count:
+        let start = spans.starts[at]
+        let amount = spans.counts[at]
+        let mode = spans.modes[at]
+        set at = at + 1
+        var rows_here = 1
+        if mode == 0:
+            set rows_here = amount
+        if seen + rows_here <= first:
+            set seen = seen + rows_here
+            continue
+        if mode == 0:
+            let from = docio_max(first - seen, 0)
+            let to = docio_min(rows_here, first + count - seen)
+            if rl > 0 and to > from:
+                set pieces = list_push(pieces, bytes_slice(book.data, start + from * rl, start + to * rl))
+        else:
+            if amount == rl:
+                set pieces = list_push(pieces, bytes_slice(book.data, start, start + rl))
+            else:
+                let packed = array_u8_from_bytes(bytes_slice(book.data, start, start + amount))
+                var done = array_u8_zeros([1])
+                if book.compression == "SASYZCRL":
+                    set done = sas_rle(packed, rl)
+                else if book.compression == "SASYZCR2":
+                    set done = sas_rdc(packed, rl)
+                else:
+                    return Err(sas_failure("a row is compressed with " + book.compression + ", which this reader does not know"))
+                if array_size(done) != rl + 1 or array_get(done, rl) != 0:
+                    return Err(sas_failure("a compressed row does not expand to the " + int_to_text(rl) + " bytes of a row; the file is corrupt"))
+                set pieces = list_push(pieces, bytes_slice(array_to_bytes(done), 0, rl))
+        set seen = seen + rows_here
+    return Ok(bytes_join(pieces))
+
+fn docio_max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+# ---------------------------------------------------------------------------------------------
+# Columns
+# ---------------------------------------------------------------------------------------------
+
+# Zeroes the two top bytes of the rows whose double is not a number (a SAS missing value), so the bytes can be read as
+# doubles.
+fn sas_patch(raw: Array[u8], mask: Array[bool]) -> Array[u8]:
+    var out = raw
+    let rows = array_size(mask)
+    var i = 0
+    while i < rows:
+        if array_get(mask, i):
+            set out = array_set(out, i * 8 + 7, 0)
+            set out = array_set(out, i * 8 + 6, 0)
+        set i = i + 1
+    return out
+
+# A numeric column of `width` bytes at `offset` in each row of the matrix: the doubles then, as 0 and 1, whether each
+# is a number (a SAS missing value, ordinary or special, is not). A number shorter than 8 bytes is the high bytes of a
+# double.
+fn sas_numbers(m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, le: Bool) -> Result[Array[f64], StdError]:
+    var top_at = offset
+    var next_at = offset + 1
+    if width < 8 and le:
+        set top_at = offset + width - 1
+        set next_at = offset + width - 2
+    else if le:
+        set top_at = offset + 7
+        set next_at = offset + 6
+    if width < 2:
+        return Err(sas_failure("a numeric column of " + int_to_text(width) + " byte cannot hold a number"))
+    let top = array_to_i64(array_u8_from_bytes(native_bytes_gather(m, top_at, rl, 1, rows, false)?))
+    let next = array_to_i64(array_u8_from_bytes(native_bytes_gather(m, next_at, rl, 1, rows, false)?))
+    let missing = array_and(array_or(array_eq_scalar(top, 127), array_eq_scalar(top, 255)), array_ge_scalar(next, 240))
+    var raw = array_u8_zeros([1])
+    if width == 8:
+        set raw = array_u8_from_bytes(native_bytes_gather(m, offset, rl, 8, rows, not le)?)
+    else:
+        var parts: List[Array[u8]] = []
+        let zeros = array_u8_zeros([rows])
+        var j = 0
+        while j < 8:
+            if j < 8 - width:
+                set parts = list_push(parts, zeros)
+            else if le:
+                set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + j - (8 - width), rl, 1, rows, false)?))
+            else:
+                set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + 7 - j, rl, 1, rows, false)?))
+            set j = j + 1
+        set raw = array_flatten(array_transpose(array_stack(parts)))
+    if array_any(missing):
+        set raw = sas_patch(raw, missing)
+    let values = array_f64_from_bytes(array_to_bytes(raw))
+    let present = array_where(missing, array_f64_zeros([rows]), array_f64_full([rows], 1.0))
+    return Ok(array_concat([values, present]))
+
+# A text column of `width` bytes at `offset` in each row: trailing blanks and NULs dropped, and an empty text missing
+# when `blank_missing`.
+fn sas_text_column(name: Text, m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, codec: SasCodec, blank_missing: Bool) -> Result[Column, StdError]:
+    if width == 0:
+        return Ok(column_text_present(name, TextMapping(array_i64_zeros([rows]), [""]), array_bool_full([rows], not blank_missing)))
+    let cells = native_bytes_gather(m, offset, rl, width, rows, false)?
+    let bounds = array_mul_scalar(array_i64_range(0, rows + 1, 1), width)
+    var label = codec.label
+    if codec.page != 0:
+        set label = "latin-1"
+    var found = native_bytes_text_column(cells, bounds, label, 2)?
+    if codec.page != 0:
+        set found = sas_remap(found, codec.page)?
+    var valid = array_bool_full([rows], true)
+    if blank_missing:
+        var at = 0
+        var empty = -1
+        for piece in found.unique:
+            if piece == "":
+                set empty = at
+            set at = at + 1
+        if empty >= 0:
+            set valid = array_ne_scalar(found.codes, empty)
+    return Ok(column_text_present(name, found, valid))
+
+# Texts read as ISO 8859-1 (each byte its own character) turned into the characters of a single-byte code page.
+fn sas_remap(found: TextMapping, page: Int) -> Result[TextMapping, StdError]:
+    let upper = text_chars(codepage_upper(page))
+    if len(upper) != 128:
+        return Err(sas_failure("the code page " + int_to_text(page) + " is not one this reader knows"))
+    var table: Map[Text, Text] = {}
+    let identity = native_bytes_text_column(bytes_from_ints(sas_iota(256)), array_i64_range(0, 257, 1), "latin-1", 0)?
+    var at = 0
+    for key in identity.unique:
+        if at < 128:
+            match text_from_bytes(bytes_from_ints([at])):
+                Some(piece):
+                    set table = map_set(table, key, piece)
+                None:
+                    set table = map_set(table, key, "?")
+        else:
+            set table = map_set(table, key, upper[at - 128])
+        set at = at + 1
+    var out: List[Text] = []
+    for piece in found.unique:
+        var parts: List[Text] = []
+        for c in text_chars(piece):
+            match map_get(table, c):
+                Some(mapped):
+                    set parts = list_push(parts, mapped)
+                None:
+                    set parts = list_push(parts, c)
+        set out = list_push(out, text_join(parts, ""))
+    return Ok(TextMapping(found.codes, out))
+
+fn sas_iota(n: Int) -> List[Int]:
+    var out: List[Int] = []
+    var i = 0
+    while i < n:
+        set out = list_push(out, i)
+        set i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------
+# Dates
+# ---------------------------------------------------------------------------------------------
+
+fn sas_date_format(name: Text) -> Int:
+    let dates = ["DATE", "DAY", "DDMMYY", "DOWNAME", "JULDAY", "JULIAN", "MMDDYY", "MMYY", "MMYYC", "MMYYD", "MMYYP", "MMYYS", "MMYYN", "MONNAME", "MONTH", "MONYY", "QTR", "QTRR", "NENGO", "WEEKDATE", "WEEKDATX", "WEEKDAY", "WEEKV", "WORDDATE", "WORDDATX", "YEAR", "YYMM", "YYMMC", "YYMMD", "YYMMP", "YYMMS", "YYMMN", "YYMON", "YYMMDD", "YYQ", "YYQC", "YYQD", "YYQP", "YYQS", "YYQN", "YYQR", "YYQRC", "YYQRD", "YYQRP", "YYQRS", "YYQRN", "YYMMDDP", "YYMMDDC", "E8601DA", "YYMMDDN", "MMDDYYC", "MMDDYYS", "MMDDYYD", "YYMMDDS", "B8601DA", "DDMMYYN", "YYMMDDD", "DDMMYYB", "DDMMYYP", "MMDDYYP", "YYMMDDB", "MMDDYYN", "DDMMYYC", "DDMMYYD", "DDMMYYS", "MINGUO"]
+    let stamps = ["DATETIME", "DTWKDATX", "B8601DN", "B8601DT", "B8601DX", "B8601DZ", "B8601LX", "E8601DN", "E8601DT", "E8601DX", "E8601DZ", "E8601LX", "DATEAMPM", "DTDATE", "DTMONYY", "DTYEAR", "TOD", "MDYAMPM"]
+    for d in dates:
+        if d == name:
+            return 1
+    for s in stamps:
+        if s == name:
+            return 2
+    return 0
+
+# SAS has no 29 February in the years divisible by 4000: 1 March 4000 is day 745154 and 1 March 8000 day 2206123 (counted
+# from 1 January 1960), and from them on SAS's count is a day (or 86400 seconds) behind the calendar's.
+fn sas_to_micros(values: Array[f64], present: Array[bool], seconds: Bool) -> Result[Array[i64], StdError]:
+    let rows = array_size(values)
+    var scale = 1.0
+    if seconds:
+        set scale = 86400.0
+    let correction = array_add(array_mul_scalar(array_where(array_ge_scalar(values, 745154.0 * scale), array_f64_full([rows], 1.0), array_f64_zeros([rows])), scale), array_mul_scalar(array_where(array_ge_scalar(values, 2206123.0 * scale), array_f64_full([rows], 1.0), array_f64_zeros([rows])), scale))
+    let fixed = array_add(values, correction)
+    var limit = 9223372036854775808.0
+    if not seconds:
+        set limit = 9223372036854775808.0 / 86400.0
+    let big = array_and(present, array_or(array_ge_scalar(fixed, limit), array_le_scalar(fixed, 0.0 - limit)))
+    if array_any(big):
+        return Err(sas_failure("a date is out of range: no SAS date can be this large, so the file is corrupt or the column is not a date"))
+    var secs = array_f64_zeros([rows])
+    if seconds:
+        set secs = array_mul_scalar(array_round(array_mul_scalar(fixed, 1000.0)), 0.001)
+    else:
+        set secs = array_round(array_mul_scalar(fixed, 86400.0))
+    let beyond = array_and(present, array_or(array_ge_scalar(secs, 9000000000000.0), array_le_scalar(secs, -9000000000000.0)))
+    if array_any(beyond):
+        return Err(sas_failure("a date is further from 1970 than a timestamp column holds (about 292,000 years)"))
+    let clean = array_where(present, secs, array_f64_zeros([rows]))
+    let micros = array_mul_scalar(array_to_i64(array_round(array_mul_scalar(clean, 1000.0))), 1000)
+    return Ok(array_add_scalar(micros, -315619200000000))
+
+# ---------------------------------------------------------------------------------------------
+# Frames
+# ---------------------------------------------------------------------------------------------
+
+# What `read_sas` takes. `format` is "" (decided by the file), "xport" or "sas7bdat"; `encoding` "" is the encoding the file
+# names (pandas' `encoding="infer"`); `index` the name of the column that becomes the index, or "";
+# `convert_dates` turns the columns with a date or datetime format into timestamps; `convert_text` false leaves text
+# as bytes; `blank_missing` makes an empty text missing; `compression` is as the other readers have it ("infer").
+pub record SasReadOptions:
+    format: Text
+    encoding: Text
+    index: Text
+    convert_dates: Bool
+    convert_text: Bool
+    convert_header_text: Bool
+    blank_missing: Bool
+    compression: Text
+
+pub fn sas_read_options() -> SasReadOptions:
+    return SasReadOptions("", "", "", true, true, true, true, "infer")
+
+fn sas_check_options(o: SasReadOptions) -> Result[Int, StdError]:
+    if not o.convert_header_text:
+        return Err(frame_error("E_FRAME_VALUE", "sas: convert_header_text=false gives column names as bytes, and a frame's column names are text"))
+    if o.format != "" and o.format != "xport" and o.format != "sas7bdat":
+        return Err(frame_error("E_FRAME_VALUE", "sas: format must be \"xport\" or \"sas7bdat\", not `" + o.format + "`"))
+    return Ok(0)
+
+# The rows `first` up to `first + count` of an opened data set as a frame.
+fn sas_frame(book: SasBook, first: Int, count: Int, o: SasReadOptions) -> Result[Frame, StdError]:
+    let rl = book.row_length
+    if count * rl > sas_max_matrix():
+        return Err(sas_failure("the " + int_to_text(count) + " rows take " + int_to_text(count * rl) + " bytes, more than a run may hold (the allocation_bytes limit); read the file in chunks"))
+    var chosen = o.encoding
+    if chosen == "":
+        set chosen = sas_encoding_name(book.encoding_code)
+    let codec = sas_codec(chosen)?
+    let m = sas_matrix(book, first, count)?
+    if len(m) != count * rl:
+        return Err(sas_failure("the rows are not all in the file (the file appears to be truncated)"))
+    var columns: List[Column] = []
+    var j = 0
+    while j < len(book.names):
+        let name = book.names[j]
+        if book.kinds[j] == "d":
+            if count == 0:
+                if o.convert_dates and sas_date_format(book.formats[j]) != 0:
+                    set columns = list_push(columns, column_from_timestamp(name, array_i64_zeros([0]), array_bool_full([0], true)))
+                else:
+                    set columns = list_push(columns, column_from_f64(name, array_f64_zeros([0]), array_bool_full([0], true)))
+            else:
+                let both = sas_numbers(m, count, rl, book.offsets[j], book.widths[j], book.le)?
+                let values = array_slice(both, 0, count)
+                let valid = array_gt_scalar(array_slice(both, count, 2 * count), 0.5)
+                let class = sas_date_format(book.formats[j])
+                if o.convert_dates and class != 0:
+                    let micros = sas_to_micros(values, valid, class == 2)?
+                    set columns = list_push(columns, column_from_timestamp(name, micros, valid))
+                else:
+                    set columns = list_push(columns, column_from_f64(name, values, valid))
+        else:
+            if not o.convert_text:
+                set columns = list_push(columns, sas_bytes_column(name, m, count, rl, book.offsets[j], book.widths[j], o.blank_missing))
+            else if count == 0:
+                set columns = list_push(columns, column_text(name, []))
+            else:
+                set columns = list_push(columns, sas_text_column(name, m, count, rl, book.offsets[j], book.widths[j], codec, o.blank_missing)?)
+        set j = j + 1
+    var frame = frame_new(columns)?
+    if len(columns) == 0:
+        return Err(sas_failure("no columns to parse from the file"))
+    if o.index != "":
+        set frame = frame_with_index(frame, [o.index])?
+    return Ok(frame)
+
+# Text left as bytes, the trailing blanks and NULs dropped (`convert_text=false`).
+fn sas_bytes_column(name: Text, m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, blank_missing: Bool) -> Column:
+    var cells: List[Option[Bytes]] = []
+    var i = 0
+    while i < rows:
+        let piece = sas_trim(bytes_slice(m, i * rl + offset, i * rl + offset + width))
+        if len(piece) == 0 and blank_missing:
+            set cells = list_push(cells, None)
+        else:
+            set cells = list_push(cells, Some(piece))
+        set i = i + 1
+    return column_bytes_opt(name, cells)
+
+# Whether the bytes are a transport (XPORT) file.
+fn sas_is_xport(d: Bytes) -> Bool:
+    return len(d) >= 48 and sas_has_text(d, 0, "HEADER RECORD*******LIBRARY")
+
+fn sas_has_text(d: Bytes, at: Int, literal: Text) -> Bool:
+    let want = bytes_to_ints(bytes_from_text(literal))
+    if at + len(want) > len(d):
+        return false
+    var k = 0
+    while k < len(want):
+        if d[at + k] != want[k]:
+            return false
+        set k = k + 1
+    return true
+
+# Reads a SAS file held in memory.
+pub fn frame_read_sas_bytes(data: Bytes, o: SasReadOptions) -> Result[Frame, StdError]:
+    let _checked = sas_check_options(o)?
+    if o.format == "xport" or (o.format == "" and sas_is_xport(data)):
+        return Err(sas_failure("transport files are read by frame_read_xport"))
+    let book = sas_open(data, o.encoding)?
+    if book.row_count * book.row_length > sas_max_matrix():
+        return Err(sas_failure("the rows take " + int_to_text(book.row_count * book.row_length) + " bytes, more than a run may hold (the allocation_bytes limit); read the file in chunks"))
+    return sas_frame(book, 0, book.row_count, o)
+
+# Reads a SAS file (`read_sas`).
+pub fn frame_read_sas(path: Text, o: SasReadOptions) -> Result[Frame, StdError]:
+    let data = source_read_bytes(path, o.compression)?
+    return frame_read_sas_bytes(data, o)
+
+# A reader that gives a data set `chunk_rows` rows at a time (`read_sas(chunksize=n)`).
+pub record SasReader:
+    book: SasBook
+    options: SasReadOptions
+    chunk_rows: Int
+    next_row: Int
+
+pub fn frame_sas_reader_bytes(data: Bytes, o: SasReadOptions, chunk_rows: Int) -> Result[SasReader, StdError]:
+    let _checked = sas_check_options(o)?
+    if chunk_rows < 1:
+        return Err(frame_error("E_FRAME_VALUE", "chunk_rows must be at least 1"))
+    let book = sas_open(data, o.encoding)?
+    return Ok(SasReader(book, o, chunk_rows, 0))
+
+pub fn frame_sas_reader(path: Text, o: SasReadOptions, chunk_rows: Int) -> Result[SasReader, StdError]:
+    let data = source_read_bytes(path, o.compression)?
+    return frame_sas_reader_bytes(data, o, chunk_rows)
+
+# The next chunk, or `None` after the last. Use `sas_advance` to move the reader on. A data set with no rows gives one
+# chunk with no rows.
+pub fn frame_sas_chunk(reader: SasReader) -> Result[Option[Frame], StdError]:
+    let total = reader.book.row_count
+    if reader.next_row >= total and not (total == 0 and reader.next_row == 0):
+        return Ok(None)
+    let take = docio_min(reader.chunk_rows, total - reader.next_row)
+    let frame = sas_frame(reader.book, reader.next_row, take, reader.options)?
+    return Ok(Some(frame))
+
+# The reader after the chunk `frame_sas_chunk` gave.
+pub fn sas_advance(reader: SasReader) -> SasReader:
+    var next = reader.next_row + reader.chunk_rows
+    if reader.book.row_count == 0:
+        set next = 1
+    return SasReader(reader.book, reader.options, reader.chunk_rows, next)
+
+# Every chunk of a file.
+pub fn frame_sas_chunks(path: Text, o: SasReadOptions, chunk_rows: Int) -> Result[List[Frame], StdError]:
+    var reader = frame_sas_reader(path, o, chunk_rows)?
+    var out: List[Frame] = []
+    var more = true
+    while more:
+        match frame_sas_chunk(reader)?:
+            Some(frame):
+                set out = list_push(out, frame)
+                set reader = sas_advance(reader)
+            None:
+                set more = false
+    return Ok(out)
