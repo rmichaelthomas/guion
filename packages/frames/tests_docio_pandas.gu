@@ -246,7 +246,7 @@ fn test_sql_read_params() -> Unit:
     expect("sql_read_params", sql_read("fixtures/docio/data.sqlite", "select id, name from t where id > ? and score < ? order by id", [sql_integer(1), sql_real(5.0)]), ["index=", "id[i64]:3|4", "name[text]:NA|d"])
 
 fn test_sql_read_table() -> Unit:
-    expect("sql_read_table", sql_table("fixtures/docio/data.sqlite", "odd"), ["index=", "a[text]:x|y", "we\"ird name[f64]:1.0|NA"])
+    expect("sql_read_table", sql_table("fixtures/docio/data.sqlite", "odd"), ["index=", "a[text]:x|y", "we\"ird name[i64]:1|NA"])
 
 fn test_sql_mixed_column() -> Unit:
     expect("sql_mixed_column", sql_read("fixtures/docio/data.sqlite", "select v from mixed", []), ["index=", "v[json]:1|\"two\"|3.5|NA"])

@@ -75,13 +75,6 @@ fn sql_column(name: Text, rows: List[List[SqlValue]], at: Int) -> Result[Column,
         for row in rows:
             set empties = list_push(empties, None)
         return Ok(column_text_opt(name, empties))
-    if integers + nulls == count and nulls > 0:
-        var as_floats: List[Float64] = []
-        var present: List[Bool] = []
-        for row in rows:
-            set as_floats = list_push(as_floats, int_to_float(row[at].integer))
-            set present = list_push(present, row[at].kind == "integer")
-        return Ok(column_from_f64(name, array_f64(as_floats), array_bool(present)))
     if integers + nulls == count:
         var ints: List[Int] = []
         var valid: List[Bool] = []
@@ -234,16 +227,22 @@ fn sql_columns_frame(db: Db, query: Text, params: List[SqlValue]) -> Result[Opti
     if not is_ok(done):
         return Err(sql_database_failure(error(done)))
     var built: List[Column] = []
+    var part_names: List[Text] = []
     for part in unwrap(found):
-        if part.kind == "i64" and not array_all(part.valid):
-            # A gap makes whole numbers floats, as pandas has them (a NULL is NaN).
-            set built = list_push(built, column_from_f64(part.name, array_to_f64(part.ints), part.valid))
-        else if part.kind == "i64":
-            set built = list_push(built, column_from_i64(part.name, part.ints, part.valid))
+        set part_names = list_push(part_names, part.name)
+    let unique_names = sql_unique_names(part_names)
+    var part_at = 0
+    for part in unwrap(found):
+        let name = unique_names[part_at]
+        set part_at = part_at + 1
+        if part.kind == "i64":
+            # Whole numbers stay whole numbers when a NULL is among them (pandas has floats there, which cannot hold
+            # every 64-bit integer); the NULLs are missing values.
+            set built = list_push(built, column_from_i64(name, part.ints, part.valid))
         else if part.kind == "f64":
-            set built = list_push(built, column_from_f64(part.name, part.floats, part.valid))
+            set built = list_push(built, column_from_f64(name, part.floats, part.valid))
         else:
-            set built = list_push(built, column_from_codes(part.name, part.codes, part.dictionary, part.valid)?)
+            set built = list_push(built, column_from_codes(name, part.codes, part.dictionary, part.valid)?)
     return Ok(Some(frame_new(built)?))
 
 fn sql_query_rows(db: Db, query: Text, params: List[SqlValue]) -> Result[List[SqlRow], StdError]:
@@ -285,6 +284,16 @@ pub fn frame_read_sql_table_with(db: Db, table: Text, columns: List[Text], optio
     let quoted = sql_quote_identifier(table)?
     var select = "*"
     if len(columns) > 0:
+        # SQLite reads a quoted name that is no column as text; a name that is not a column is an error here.
+        let have = sql_query_rows(db, "SELECT name FROM pragma_table_info(?)", [sql_text(table)])?
+        var known: List[Text] = []
+        for row in have:
+            set known = list_push(known, text_lower(row.values[0].text))
+        if len(known) == 0:
+            return Err(sql_failure("E_FRAME_COLUMN", "no table `" + table + "`"))
+        for name in columns:
+            if not list_contains(known, text_lower(name)):
+                return Err(sql_failure("E_FRAME_COLUMN", "table `" + table + "` has no column `" + name + "`"))
         var names: List[Text] = []
         for name in columns:
             set names = list_push(names, sql_quote_identifier(name)?)
@@ -321,13 +330,21 @@ pub fn sql_chunks(db: Db, query: Text, params: List[SqlValue], size: Int, option
         return Err(sql_failure("E_FRAME_VALUE", "chunksize must be at least 1"))
     return Ok(SqlChunks(db, query, params, size, 0, options, false))
 
+# A query without the white space and `;` after it, so that it can sit inside parentheses; a `--` comment at its end
+# is closed by the newline that follows.
+fn sql_without_end(query: Text) -> Text:
+    var out = text_trim(query)
+    while text_ends_with(out, ";"):
+        set out = text_trim(text_slice(out, 0, len(out) - 1))
+    return out
+
 # The next chunk's frame and the reader after it; the frame is empty (no rows) once there is nothing left, and
 # `done` of the returned reader is then true.
 pub fn sql_chunks_next(chunks: SqlChunks) -> Result[SqlChunkStep, StdError]:
     var params = chunks.params
     set params = list_push(params, sql_integer(chunks.size))
     set params = list_push(params, sql_integer(chunks.offset))
-    let chunk_query = "SELECT * FROM (" + chunks.query + ") LIMIT ? OFFSET ?"
+    let chunk_query = "SELECT * FROM (" + sql_without_end(chunks.query) + "\n) LIMIT ? OFFSET ?"
     match sql_columns_frame(chunks.db, chunk_query, params)?:
         Some(frame):
             let finished_early = frame_rows(frame) < chunks.size
@@ -402,19 +419,47 @@ fn sql_type_of(column: Column, override: Map[Text, Text]) -> Result[Text, StdErr
             let kind = column_kind(column)
             if kind_is_integer(kind) or kind == "bool" or kind == "duration":
                 return Ok("INTEGER")
-            if kind_is_float(kind) or kind == "decimal":
+            if kind == "decimal":
+                # REAL would round the digits (12345678901234567.89 is not a double); text keeps them.
+                return Ok("TEXT")
+            if kind_is_float(kind):
                 return Ok("REAL")
             if kind == "bytes":
                 return Ok("BLOB")
             return Ok("TEXT")
 
-# A SQLite type name is letters, digits, spaces, underscores, commas and parentheses (for `VARCHAR(20)`).
+# A SQLite type name is letters, digits, spaces and underscores, with at most one `(n)` or `(n, m)` after them
+# (`VARCHAR(20)`, `DECIMAL(10, 2)`): a comma is allowed only between the digits inside those parentheses.
 fn regex_type_ok(name: Text) -> Bool:
     if len(name) == 0 or len(name) > 64:
         return false
-    for c in text_chars(name):
-        if not ((c >= "A" and c <= "Z") or (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == " " or c == "_" or c == "(" or c == ")" or c == ","):
+    var base = name
+    var inside = ""
+    match text_index_of(name, "("):
+        Some(open):
+            if not text_ends_with(name, ")") or open == 0:
+                return false
+            set base = text_slice(name, 0, open)
+            set inside = text_slice(name, open + 1, len(name) - 1)
+            if len(inside) == 0:
+                return false
+            let numbers = text_split(inside, ",")
+            if len(numbers) > 2:
+                return false
+            for number in numbers:
+                let trimmed = text_trim(number)
+                if len(trimmed) == 0:
+                    return false
+                for c in text_chars(trimmed):
+                    if c < "0" or c > "9":
+                        return false
+        None:
+            let nothing = 0
+    for c in text_chars(base):
+        if not ((c >= "A" and c <= "Z") or (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == " " or c == "_"):
             return false
+    if len(text_trim(base)) == 0:
+        return false
     return true
 
 fn sql_value_of(column: Column, row: Int, texts: List[Text]) -> SqlValue:
@@ -444,7 +489,7 @@ fn sql_value_of(column: Column, row: Int, texts: List[Text]) -> SqlValue:
     return sql_text(column_cell_text(column, row))
 
 fn sql_table_exists(transaction: Transaction, table: Text) -> Result[Bool, StdError]:
-    let found = sqlite_query(transaction, "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?", [sql_text(table)])
+    let found = sqlite_query(transaction, "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE", [sql_text(table)])
     if not is_ok(found):
         return Err(sql_database_failure(error(found)))
     return Ok(len(unwrap(found)) > 0)

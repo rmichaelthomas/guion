@@ -405,7 +405,7 @@ fn test_sql_chunks_and_rows() -> Unit:
     assert(frame_rows(first.frame) == 5)
     let rows = [[sql_integer(1), sql_text("a")], [sql_null(), sql_text("b")]]
     let built = unwrap(frame_from_query_rows(["n", "s"], rows))
-    assert(dump(built) == "n[f64]:1.0|NA\ns[text]:a|b\n")
+    assert(dump(built) == "n[i64]:1|NA\ns[text]:a|b\n")
     assert(is_ok(frame_from_query_rows(["n"], rows)) == false)
     assert(is_ok(sql_chunks(db, "select 1", [], 0, sql_read_options())) == false)
 
@@ -428,7 +428,7 @@ fn test_sql_typed_columns_nulls_blobs_and_mixed_columns() -> Unit:
     unwrap(sqlite_rollback(reading))
     let frame = unwrap(frame_read_sql(db, "SELECT i, f, s, m, b, n FROM t ORDER BY rowid", []))
     assert(frame_rows(frame) == 3)
-    assert(column_kind(unwrap(frame_column(frame, "i"))) == "f64")
+    assert(column_kind(unwrap(frame_column(frame, "i"))) == "i64")
     assert(column_kind(unwrap(frame_column(frame, "m"))) == "json")
     assert(column_kind(unwrap(frame_column(frame, "b"))) == "bytes")
     let none = unwrap(frame_read_sql(db, "SELECT i FROM t WHERE i > 100", []))
