@@ -83,6 +83,9 @@ pub fn toml_to_json(value: &guion_toml::Value) -> guion_json::Value {
     }
 }
 
+/// The `network` entry that stands for every host.
+pub const ANY_HOST: &str = "*";
+
 impl Capabilities {
     pub fn is_empty(&self) -> bool {
         *self == Capabilities::default()
@@ -199,6 +202,25 @@ impl Capabilities {
     /// `network: +hosts ["api.example.com"]`. Empty when nothing is beyond it.
     pub fn delta_beyond(&self, approved: &Capabilities) -> Vec<String> {
         let mut lines = Vec::new();
+        // `"*"` is the wildcard: an approval of "*" covers every host, and a request for "*" is
+        // shown as "any host", not as a host named `*`.
+        if !approved.network.contains(ANY_HOST) {
+            let extra: Vec<String> = self
+                .network
+                .iter()
+                .filter(|host| !approved.network.contains(*host))
+                .map(|host| {
+                    if host == ANY_HOST {
+                        "any host".to_owned()
+                    } else {
+                        format!("{host:?}")
+                    }
+                })
+                .collect();
+            if !extra.is_empty() {
+                lines.push(format!("network: +hosts [{}]", extra.join(", ")));
+            }
+        }
         let mut extend =
             |label: &str, noun: &str, now: &BTreeSet<String>, ok: &BTreeSet<String>| {
                 let extra: Vec<String> =
@@ -207,7 +229,6 @@ impl Capabilities {
                     lines.push(format!("{label}: +{noun} [{}]", extra.join(", ")));
                 }
             };
-        extend("network", "hosts", &self.network, &approved.network);
         extend("files", "modes", &self.files, &approved.files);
         extend(
             "environment",
@@ -361,6 +382,11 @@ impl Capabilities {
             .iter()
             .map(|host| host.to_ascii_lowercase())
             .collect();
+        // `"*"` lists every host: no literal host can be undeclared, and there is no narrower
+        // declaration to confirm against the code.
+        if declared.contains(ANY_HOST) {
+            return (errors, warnings);
+        }
         for (host, function) in literal_hosts {
             if !declared.contains(host) {
                 errors.push(format!("`{function}` contacts `{host}`, which [capabilities] `network` does not list; add it to `network` in guion.toml"));
@@ -400,6 +426,64 @@ mod tests {
         let again = Capabilities::from_toml(Some(&declared.to_toml())).unwrap();
         assert_eq!(declared, again);
         assert!(Capabilities::default().is_empty());
+    }
+
+    fn hosts(items: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        items
+            .iter()
+            .map(|(host, function)| ((*host).to_owned(), (*function).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_wildcard_network_declaration_covers_every_literal_host() {
+        let used = effects(&["network.http"]);
+        let literals = hosts(&[("www.w3.org", "ns"), ("example.com", "get")]);
+        let (errors, warnings) =
+            parse("[capabilities]\nnetwork = [\"*\"]\n").compare_with_hosts(&used, &literals);
+        assert!(
+            errors.is_empty() && warnings.is_empty(),
+            "{errors:?} {warnings:?}"
+        );
+        let (errors, warnings) =
+            parse("[capabilities]\nnetwork = [\"*\"]\n").compare_with_hosts(&used, &hosts(&[]));
+        assert!(errors.is_empty() && warnings.is_empty());
+    }
+
+    #[test]
+    fn without_a_wildcard_undeclared_hosts_are_still_errors() {
+        let used = effects(&["network.http"]);
+        let literals = hosts(&[("www.w3.org", "ns"), ("a.example", "get")]);
+        let (errors, warnings) =
+            parse("[capabilities]\nnetwork = [\"a.example\", \"b.example\"]\n")
+                .compare_with_hosts(&used, &literals);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("`ns` contacts `www.w3.org`"),
+            "{errors:?}"
+        );
+        assert!(warnings.iter().any(|w| w.contains("`b.example`")));
+        let (errors, warnings) = parse("[capabilities]\nnetwork = [\"a.example\"]\n")
+            .compare_with_hosts(&used, &hosts(&[]));
+        assert!(errors.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("cannot be confirmed")));
+    }
+
+    #[test]
+    fn a_wildcard_is_shown_as_any_host_and_an_approval_of_it_covers_all() {
+        let wild = parse("[capabilities]\nnetwork = [\"*\"]\n");
+        let none = parse("[capabilities]\nfiles = [\"read\"]\n");
+        assert_eq!(
+            wild.delta_beyond(&none),
+            vec!["network: +hosts [any host]".to_owned()]
+        );
+        assert!(wild.delta_beyond(&wild).is_empty());
+        let named = parse("[capabilities]\nnetwork = [\"a.example\"]\n");
+        assert!(named.delta_beyond(&wild).is_empty());
+        assert_eq!(
+            wild.delta_beyond(&named),
+            vec!["network: +hosts [any host]".to_owned()]
+        );
     }
 
     #[test]
