@@ -720,38 +720,54 @@ fn sas_patch(raw: Array[u8], which: Array[i64]) -> Array[u8]:
 # A numeric column of `width` bytes at `offset` in each row of the matrix: the doubles then, as 0 and 1, whether each
 # is a number (a SAS missing value, ordinary or special, is not). A number shorter than 8 bytes is the high bytes of a
 # double.
-fn sas_numbers(m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, le: Bool) -> Result[Array[f64], StdError]:
-    var top_at = offset
-    var next_at = offset + 1
-    if width < 8 and le:
-        set top_at = offset + width - 1
-        set next_at = offset + width - 2
-    else if le:
-        set top_at = offset + 7
-        set next_at = offset + 6
+fn sas_numbers(name: Text, first: Int, m: Bytes, rows: Int, rl: Int, offset: Int, width: Int, le: Bool) -> Result[Array[f64], StdError]:
     if width < 2:
         return Err(sas_failure("a numeric column of " + int_to_text(width) + " byte cannot hold a number"))
+    if width == 8:
+        return sas_numbers_wide(name, first, native_bytes_gather(m, offset, rl, 8, rows, not le)?, rows)
+    var top_at = offset
+    var next_at = offset + 1
+    if le:
+        set top_at = offset + width - 1
+        set next_at = offset + width - 2
     let top = array_to_i64(array_u8_from_bytes(native_bytes_gather(m, top_at, rl, 1, rows, false)?))
     let next = array_to_i64(array_u8_from_bytes(native_bytes_gather(m, next_at, rl, 1, rows, false)?))
     let missing = array_and(array_or(array_eq_scalar(top, 127), array_eq_scalar(top, 255)), array_ge_scalar(next, 240))
-    var raw = array_u8_zeros([1])
-    if width == 8:
-        set raw = array_u8_from_bytes(native_bytes_gather(m, offset, rl, 8, rows, not le)?)
-    else:
-        var parts: List[Array[u8]] = []
-        let zeros = array_u8_zeros([rows])
-        var j = 0
-        while j < 8:
-            if j < 8 - width:
-                set parts = list_push(parts, zeros)
-            else if le:
-                set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + j - (8 - width), rl, 1, rows, false)?))
-            else:
-                set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + 7 - j, rl, 1, rows, false)?))
-            set j = j + 1
-        set raw = array_flatten(array_transpose(array_stack(parts)))
+    var parts: List[Array[u8]] = []
+    let zeros = array_u8_zeros([rows])
+    var j = 0
+    while j < 8:
+        if j < 8 - width:
+            set parts = list_push(parts, zeros)
+        else if le:
+            set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + j - (8 - width), rl, 1, rows, false)?))
+        else:
+            set parts = list_push(parts, array_u8_from_bytes(native_bytes_gather(m, offset + 7 - j, rl, 1, rows, false)?))
+        set j = j + 1
+    let raw = array_flatten(array_transpose(array_stack(parts)))
+    return sas_numbers_done(name, first, array_to_bytes(raw), rows, missing)
+
+# The doubles of 8-byte numbers, `bytes` in little-endian order, one row after another.
+fn sas_numbers_wide(name: Text, first: Int, bytes: Bytes, rows: Int) -> Result[Array[f64], StdError]:
+    let ints = array_i64_from_bytes(bytes)
+    # An exponent of all ones is NaN or infinity: as integers, from 0x7FF0... up, or from 0xFFF0... (-2^52) to -1.
+    let missing = array_or(array_ge_scalar(ints, 9218868437227405312), array_and(array_ge_scalar(ints, -4503599627370496), array_lt_scalar(ints, 0)))
+    if not array_any(missing):
+        return Ok(array_concat([array_f64_from_bytes(bytes), array_f64_full([rows], 1.0)]))
+    return sas_numbers_done(name, first, bytes, rows, missing)
+
+# The doubles of `bytes` (little-endian, one row after another) and which rows hold a number, given the rows `missing`
+# (an exponent of all ones): infinity is an error, a NaN (a SAS missing value) is a missing number.
+fn sas_numbers_done(name: Text, first: Int, bytes: Bytes, rows: Int, missing: Array[bool]) -> Result[Array[f64], StdError]:
+    var raw = array_u8_from_bytes(bytes)
     if array_any(missing):
-        set raw = sas_patch(raw, array_filter(array_i64_range(0, rows, 1), missing))
+        let which = array_filter(array_i64_range(0, rows, 1), missing)
+        let ints = array_i64_from_bytes(bytes)
+        let infinite = array_or(array_eq_scalar(ints, 9218868437227405312), array_eq_scalar(ints, -4503599627370496))
+        if array_any(infinite):
+            let at = array_get(array_filter(array_i64_range(0, rows, 1), infinite), 0)
+            return Err(sas_failure("column `" + name + "` holds infinity at row " + int_to_text(first + at) + " (counting from 0), which a number column cannot hold"))
+        set raw = sas_patch(raw, which)
     let values = array_f64_from_bytes(array_to_bytes(raw))
     let present = array_where(missing, array_f64_zeros([rows]), array_f64_full([rows], 1.0))
     return Ok(array_concat([values, present]))
@@ -972,10 +988,12 @@ fn sas_frame(book: SasBook, first: Int, count: Int, o: SasReadOptions) -> Result
     let m = sas_matrix(book, first, count)?
     if len(m) != count * rl:
         return Err(sas_failure("the rows are not all in the file (the file appears to be truncated)"))
+    # Two columns of one name are renamed as pandas renames a repeated header (`a`, `a.1`, `a.2`), as the Excel reader does.
+    let names = docio_dedupe_names(book.names)
     var columns: List[Column] = []
     var j = 0
-    while j < len(book.names):
-        let name = book.names[j]
+    while j < len(names):
+        let name = names[j]
         if book.kinds[j] == "d":
             if count == 0:
                 if o.convert_dates and sas_date_format(book.formats[j]) != 0:
@@ -987,7 +1005,7 @@ fn sas_frame(book: SasBook, first: Int, count: Int, o: SasReadOptions) -> Result
                 if book.xport:
                     set both = sas_ibm_numbers(m, count, rl, book.offsets[j], book.widths[j])?
                 else:
-                    set both = sas_numbers(m, count, rl, book.offsets[j], book.widths[j], book.le)?
+                    set both = sas_numbers(name, first, m, count, rl, book.offsets[j], book.widths[j], book.le)?
                 let values = array_slice(both, 0, count)
                 let valid = array_gt_scalar(array_slice(both, count, 2 * count), 0.5)
                 let class = sas_date_format(book.formats[j])

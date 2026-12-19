@@ -37,8 +37,14 @@ ZERO = 2.0 ** -260
 
 
 def put(name, data):
-    with gzip.open(os.path.join(SAS_DIR, name + ".gz"), "wb", compresslevel=9) as f:
+    with gzip.GzipFile(os.path.join(SAS_DIR, name + ".gz"), "wb", compresslevel=9, mtime=0) as f:
         f.write(data)
+
+
+def put_copy(name, source):
+    """A real file from SRC; kept as it is when the fixture exists and SRC does not."""
+    if os.path.exists(source) or not os.path.exists(path_of(name)):
+        put(name, open(source, "rb").read())
 
 
 def path_of(name):
@@ -150,6 +156,11 @@ def synthetic():
     out["runs_rle"] = Writer(runs, [["x" * 300, "y" * 4000, 1.0], ["", "", None], ["@" * 120, "z" * 5000, 2.0]], compression="RLE", page_length=32768).build()
     out["runs_rdc"] = Writer(runs, [["x" * 300, "y" * 4000, 1.0], ["", "", None], ["@" * 120, "z" * 5000, 2.0]], compression="RDC", page_length=32768).build()
     out["zerorows"] = Writer(cols, []).build()
+    dc2 = [Column("a", "n", 8), Column("a", "s", 4), Column("b", "n", 8), Column("a", "n", 8), Column("a.1", "n", 8)]
+    ic = [Column("id", "n", 8), Column("x", "n", 8)]
+    out["infinity"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")], [3.0, float("inf")], [4.0, float("-inf")]]).build()
+    out["nan_value"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")]]).build()
+    out["dupnames"] = Writer(dc2, [[1.0, "x", 2.0, 3.0, 4.0], [5.0, "y", 6.0, 7.0, 8.0]]).build()
     out["_cols"] = cols
     return out
 
@@ -224,13 +235,13 @@ def main():
     cols = syn.pop("_cols")
     # the real files
     for name in REAL + ERRORS:
-        put(name + ".sas7bdat", real(name))
+        put_copy(name + ".sas7bdat", os.path.join(SRC, "files", name + ".sas7bdat"))
     for name in ("amd_page", "amd_page_resaved"):
-        put(name + ".sas7bdat", open(os.path.join(SRC, "run", name + ".sas7bdat"), "rb").read())
+        put_copy(name + ".sas7bdat", os.path.join(SRC, "run", name + ".sas7bdat"))
     for name, data in syn.items():
         put(name + ".sas7bdat", data)
     for name in ("paxraw_d_short", "SSHSV1_A"):
-        put(name + ".xpt", open(os.path.join(SRC, "files", name + ".xpt"), "rb").read())
+        put_copy(name + ".xpt", os.path.join(SRC, "files", name + ".xpt"))
     real_cases()
     synthetic_cases(syn)
     option_cases()
@@ -265,7 +276,7 @@ def write_tmp(name):
 
 def synthetic_cases(syn):
     for name in syn:
-        if name == "zerorows":
+        if name in ("zerorows", "dupnames", "infinity", "nan_value"):
             continue
         try:
             df = pandas_sas(path_of(name + ".sas7bdat"))
@@ -273,6 +284,22 @@ def synthetic_cases(syn):
             print("pandas rejects", name, e, "(left out)")
             continue
         C.case("written_" + name, call(name + ".sas7bdat"), df)
+    C.case_assert("duplicate_names_are_made_unique", '''    let got = unwrap(frame_read_sas("fixtures/binary/sas/dupnames.sas7bdat.gz", sas_read_options()))
+    assert(frame_names(got) == ["a", "a.1", "b", "a.2", "a.1.1"])
+    assert(column_cell_text(unwrap(frame_column(got, "a.1")), 1) == "y")
+    assert(column_cell_text(unwrap(frame_column(got, "a.2")), 0) == "3.0")
+    assert(column_cell_text(unwrap(frame_column(got, "a.1.1")), 1) == "8.0")
+    let indexed = unwrap(frame_read_sas("fixtures/binary/sas/dupnames.sas7bdat.gz", %s))
+    assert(frame_index_names(indexed) == ["a.2"])''' % options(index="a.2"))
+    C.case_assert("infinity_is_an_error_naming_column_and_row", '''    let got = frame_read_sas("fixtures/binary/sas/infinity.sas7bdat.gz", sas_read_options())
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "`x`"))
+    assert(text_contains(error(got).message, "row 2"))
+    assert(text_contains(error(got).message, "infinity"))''')
+    C.case_assert("nan_is_missing", '''    let got = unwrap(frame_read_sas("fixtures/binary/sas/nan_value.sas7bdat.gz", sas_read_options()))
+    let column = unwrap(frame_column(got, "x"))
+    assert(column_cell_text(column, 0) == "1.5")
+    assert(column_cell_text(column, 1) == "NA")''')
     names = [c.name for c in sw_cols()]
     lines = ["index="] + ["%s[%s]:" % (c.name, "f64" if c.kind == "n" else "text") for c in sw_cols()]
     lines[4] = "d[timestamp]:"

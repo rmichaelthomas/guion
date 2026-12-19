@@ -29,7 +29,7 @@ contributors): `airline`, `cars`, `datetime`, `dates_null`, `max_sas_date`, `pro
 `zero_rows`, `test1` to `test16`, `load_log`, `many_columns`, `0x40controlbyte`, the two damaged ones `corrupt` and
 `zero_variables`, `amd_page` and `amd_page_resaved`, and the transport files `paxraw_d_short.xpt` and `SSHSV1_A.xpt`. They
 were downloaded into an empty scratch directory and read only as data. Every other `.sas7bdat` here (`basic_*`, `widths_*`,
-`enc_*`, `pages_*`, `dates*`, `rounding`, `special`, `split_blocks`, `manycols*`, `runs_rdc`, `zerorows`) is written by
+`enc_*`, `pages_*`, `dates*`, `rounding`, `special`, `split_blocks`, `manycols*`, `runs_rdc`, `zerorows`, `dupnames`, `infinity`, `nan_value`) is written by
 `sasbdwriter.py`, which SAS has no tool for, and `own_*.xpt` by `expected_sas.py`; `v5_pyreadstat.xpt` and the `v8_*.xpt`
 files are written by pyreadstat 1.3.8. pandas reads each `.sas7bdat` written here before a test is written (pandas reads
 `runs_rle` wrongly, so that file is not kept).
