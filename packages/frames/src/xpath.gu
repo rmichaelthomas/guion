@@ -59,6 +59,10 @@ fn xp_error(message: Text) -> StdError:
 fn xp_limit() -> Int:
     return 20000000
 
+# The most nodes one node-set may hold (a program's list limit is a million items).
+fn xp_set_limit() -> Int:
+    return 900000
+
 fn xp_xmlns() -> Text:
     return "http://www.w3.org/2000/xmlns/"
 
@@ -1163,6 +1167,8 @@ fn xp_eval_step(env: XEnv, step: XExpr, inputs: List[Int], spent0: Int) -> Resul
         if len(inputs) == 1 and not xp_reverse_axis(step.text):
             set gathered = matched
         else:
+            if len(gathered) + len(matched) > xp_set_limit():
+                return Err(xp_error("a node-set grew beyond " + int_to_text(xp_set_limit()) + " nodes"))
             for node in matched:
                 set gathered = list_push(gathered, node)
     if len(inputs) == 1 and not xp_reverse_axis(step.text):
