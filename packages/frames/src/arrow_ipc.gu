@@ -658,24 +658,18 @@ fn ar_decoded_at_top(result: Result[ArOut, StdError], name: Text) -> Result[ArOu
 # pandas writes a NaN under every null, so this is the usual path of a float column with missing values:
 # the work is the scan, one scatter over the rows and `native_f64_blank`, not a step for each row.
 fn ar_nan_rows(name: Text, rows: Array[i64], data: Bytes, wide: Bool, valid: Array[bool], length: Int) -> Result[Array[bool], StdError]:
-    # a NaN under a null is the usual case (pandas writes one under every null): only rows in a present cell need looking at
-    var live = array_bool_full([array_size(rows)], true)
-    if array_size(valid) != 0:
-        set live = array_take(valid, rows)
-    if array_any(live):
-        var held = array_to_i64(array_i32_from_bytes(data))
-        var positive = 2139095040
-        var negative = -8388608
-        if wide:
-            set held = array_i64_from_bytes(data)
-            set positive = 9218868437227405312
-            set negative = -4503599627370496
-        let patterns = array_take(held, rows)
-        let infinite = array_and(array_or(array_eq_scalar(patterns, positive), array_eq_scalar(patterns, negative)), live)
-        if array_any(infinite):
-            return Err(ar_infinity_error(name, array_get(rows, array_argmax(array_to_i64(infinite)))))
-    let blanked = array_gt_scalar(array_sum_by(array_i64_full([array_size(rows)], 1), rows, length), 0)
-    var present = array_not(blanked)
+    # an infinity is the rare case, found by its own scan; only one in a present cell is an error (pandas writes a NaN under every null)
+    var width = 4
+    if wide:
+        set width = 8
+    let infinite = native_f64_infinite_rows(data, width)
+    if array_size(infinite) > 0:
+        var live = array_bool_full([array_size(infinite)], true)
+        if array_size(valid) != 0:
+            set live = array_take(valid, infinite)
+        if array_any(live):
+            return Err(ar_infinity_error(name, array_get(infinite, array_argmax(array_to_i64(live)))))
+    var present = native_f64_finite_flags(data, width)
     if array_size(valid) != 0:
         set present = array_and(present, valid)
     return Ok(present)
@@ -1469,7 +1463,12 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
             set variadic = array_get(batch.variadic, next.var_at)
         if variadic < 0 or variadic > array_size(batch.bufs):
             return Err(ar_fail("a view column has " + int_to_text(variadic) + " data buffers"))
-    let made = ar_leaf(batch, field, length, nulls, b, variadic)?
+    var made = ar_no_column()
+    if depth < 0 and (code == 5 or code == 20) and ar_extension_name(field) == "":
+        # a text column at the top level of a batch stays as its bytes; `ar_text_from_bytes` reads the batches' text in one call
+        set made = ar_binary_column(batch, field, length, nulls, b, code == 20, false)?
+    else:
+        set made = ar_leaf(batch, field, length, nulls, b, variadic)?
     var after_var = next.var_at
     if code == 23 or code == 24:
         set after_var = after_var + 1
@@ -1843,7 +1842,7 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                                     set epochs = list_push(epochs, epoch_value)
                                     set current = decoded.pos
                                 else if picked[index]:
-                                    let decoded = ar_decoded_at_top(ar_decode(batch, field, current, dicts, 0), field.name)?
+                                    let decoded = ar_decoded_at_top(ar_decode(batch, field, current, dicts, 0 - 1), field.name)?
                                     set columns = list_push(columns, ar_extension_fixup(field, decoded.column)?)
                                     set epochs = list_push(epochs, -1)
                                     set current = decoded.pos
@@ -1913,6 +1912,94 @@ fn ar_merge_categories(chunks: List[Column]) -> Result[Column, StdError]:
     if len(parts) > 0:
         set joined = array_concat(parts)
     return column_category_from_codes_with(column_name(chunks[0]), joined, found.uniques, column_is_ordered(chunks[0]))
+
+fn ar_no_column() -> Column:
+    return column_i64("", [])
+
+# "f64", "i64" or "bool" when every batch of a column is that kind, else "".
+fn ar_plain_kind(chunks: List[Column]) -> Text:
+    let kind = column_kind(chunks[0])
+    if kind != "f64" and kind != "i64" and kind != "bool":
+        return ""
+    for chunk in chunks:
+        if column_kind(chunk) != kind:
+            return ""
+    return kind
+
+# The batches of a float, integer or bool column as one column: the values and the masks laid end to end (`column_concat` goes through
+# `frame_concat`, which costs several times as much for the same result).
+fn ar_join_plain(chunks: List[Column], kind: Text) -> Column:
+    var masks: List[Array[bool]] = []
+    var missing = false
+    for chunk in chunks:
+        set masks = list_push(masks, column_valid(chunk))
+        if column_missing(chunk) > 0:
+            set missing = true
+    var valid = ar_no_flags()
+    if missing:
+        set valid = array_concat(masks)
+    let name = column_name(chunks[0])
+    if kind == "f64":
+        var floats: List[Array[f64]] = []
+        for chunk in chunks:
+            set floats = list_push(floats, column_floats(chunk))
+        return column_from_f64(name, array_concat(floats), valid)
+    if kind == "i64":
+        var ints: List[Array[i64]] = []
+        for chunk in chunks:
+            set ints = list_push(ints, column_ints(chunk))
+        return column_from_i64(name, array_concat(ints), valid)
+    var flags: List[Array[bool]] = []
+    for chunk in chunks:
+        set flags = list_push(flags, column_flags(chunk))
+    return column_from_bool(name, array_concat(flags), valid)
+
+fn ar_all_bytes(chunks: List[Column]) -> Bool:
+    for chunk in chunks:
+        if column_kind(chunk) != "bytes":
+            return false
+    return true
+
+# The batches of a text column, each still as bytes (offsets, data, mask), read as text: the data of the batches is joined, the offsets moved
+# along, and `native_bytes_text_column` runs once for the lot (once for each 32 MiB if the data is more), not once for each batch.
+fn ar_text_from_bytes(chunks: List[Column]) -> Result[Column, StdError]:
+    let name = column_name(chunks[0])
+    var groups: List[Column] = []
+    var at = 0
+    while at < len(chunks):
+        var datas: List[Bytes] = []
+        var offsets: List[Array[i64]] = []
+        var masks: List[Array[bool]] = []
+        var base = 0
+        var missing = false
+        var rows = 0
+        while at < len(chunks) and (len(datas) == 0 or base + len(column_data(chunks[at])) <= 33554432):
+            let chunk = chunks[at]
+            let size = column_len(chunk)
+            if size > 0:
+                set datas = list_push(datas, column_data(chunk))
+                set offsets = list_push(offsets, array_add_scalar(array_slice(column_offsets(chunk), 0, size), base))
+                set masks = list_push(masks, column_valid(chunk))
+                if column_missing(chunk) > 0:
+                    set missing = true
+                set base = base + len(column_data(chunk))
+                set rows = rows + size
+            set at = at + 1
+        if rows == 0:
+            set groups = list_push(groups, column_from_codes(name, ar_no_ints(), [], ar_no_flags())?)
+        else:
+            set offsets = list_push(offsets, array_i64_full([1], base))
+            var valid = ar_no_flags()
+            if missing:
+                set valid = array_concat(masks)
+            match native_bytes_text_column(bytes_join(datas), array_concat(offsets), "utf-8", 0):
+                Err(problem):
+                    return Err(ar_value_fail("column `" + name + "`: " + problem.message))
+                Ok(found):
+                    set groups = list_push(groups, column_from_codes(name, found.codes, found.unique, valid)?)
+    if len(groups) == 1:
+        return Ok(groups[0])
+    return ar_merge_texts(groups)
 
 fn ar_all_text(chunks: List[Column]) -> Bool:
     for chunk in chunks:
@@ -2006,12 +2093,16 @@ fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[
             set chunks = list_push(chunks, piece[slot])
         if epochs[0][slot] >= 0:
             set columns = list_push(columns, ar_coded_column(chunks, epochs, finals, in_order[slot], slot)?)
+        else if (in_order[slot].code == 5 or in_order[slot].code == 20) and ar_all_bytes(chunks):
+            set columns = list_push(columns, ar_text_from_bytes(chunks)?)
         else if len(chunks) == 1:
             set columns = list_push(columns, chunks[0])
         else if column_kind(chunks[0]) == "category":
             set columns = list_push(columns, ar_merge_categories(chunks)?)
         else if ar_all_text(chunks):
             set columns = list_push(columns, ar_merge_texts(chunks)?)
+        else if ar_plain_kind(chunks) != "":
+            set columns = list_push(columns, ar_join_plain(chunks, ar_plain_kind(chunks)))
         else:
             set columns = list_push(columns, column_concat(chunks)?)
         set slot = slot + 1
@@ -3254,7 +3345,14 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
     if estimate > docio_limit("allocation_bytes") // 3:
         return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
     let rows = frame_rows(frame)
-    let first = arw_pieces(prepared.columns, 0, rows, true)?
+    var step = rows
+    if options.chunk_rows > 0:
+        set step = options.chunk_rows
+    # the first batch's pieces give the fields and the dictionaries (the rest of a chunked frame is converted once, in its batch)
+    var first_hi = step
+    if first_hi > rows:
+        set first_hi = rows
+    let first = arw_pieces(prepared.columns, 0, first_hi, first_hi == rows)?
     var fields: List[ArField] = []
     var dictionaries: List[Column] = []
     for piece in first:
@@ -3285,9 +3383,6 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
         set dictionary_blocks = list_concat(dictionary_blocks, [position, message.meta_len, message.body_len])
         set position = position + len(message.bytes)
         set id = id + 1
-    var step = rows
-    if options.chunk_rows > 0:
-        set step = options.chunk_rows
     var lo = 0
     var wrote_one = false
     while lo < rows or not wrote_one:
@@ -3295,7 +3390,7 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
         if hi > rows:
             set hi = rows
         var pieces = first
-        if not (lo == 0 and hi == rows):
+        if not (lo == 0 and hi == first_hi):
             set pieces = arw_pieces(prepared.columns, lo, hi, false)?
         let joined = arw_join(pieces)
         let message = arw_batch_message(hi - lo, joined.nodes, joined.bufs, codec, options.level, -1)?

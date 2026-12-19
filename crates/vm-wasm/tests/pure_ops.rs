@@ -1846,7 +1846,7 @@ fn main() -> Int:
     );
 }
 
-/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack`, `native_bytes_expand` and `native_f64_blank` (codes 29 to 33) give
+/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack`, `native_bytes_expand`, `native_f64_blank`, `native_f64_infinite_rows` and `native_f64_finite_flags` (codes 29 to 35) give
 /// the browser VM the same answers as the native runtime, including the empty array for a width, a count or a size that
 /// is not valid and the `Err` of a code or an offset that is not there.
 #[test]
@@ -1902,13 +1902,19 @@ fn transcript() -> Text:
     set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 8)))))
     set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(singles, 4)))))
     set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 3)))))
+    set out = out + "|" + rows(native_f64_infinite_rows(doubles, 8))
+    set out = out + "|" + rows(native_f64_infinite_rows(singles, 4))
+    set out = out + "|" + rows(native_f64_infinite_rows(doubles, 3))
+    set out = out + "|" + flags(native_f64_finite_flags(doubles, 8))
+    set out = out + "|" + flags(native_f64_finite_flags(singles, 4))
+    set out = out + "|" + flags(native_f64_finite_flags(doubles, 3))
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|379|351|1616"],
+        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|379|351|1616|r,3,4|r|r|b10100|b101|b"],
     );
 }
 

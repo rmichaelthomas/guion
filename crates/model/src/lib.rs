@@ -7150,6 +7150,16 @@ pub enum FramesFunction {
     /// other width, or bytes that are not a whole number of values, give the bytes as they are.
     /// Pure.
     F64Blank,
+    /// `(data: Bytes, width: Int)` -> `Array[i64]` (format 115): the rows (0-based) of 4-byte
+    /// (`width` 4) or 8-byte (`width` 8) little-endian floats in `data` that hold an infinity (a NaN
+    /// is not one), in order; any other width, or bytes that are not a whole number of values, give
+    /// an empty array. Pure.
+    InfiniteRows,
+    /// `(data: Bytes, width: Int)` -> `Array[bool]` (format 115): for each 4-byte (`width` 4) or
+    /// 8-byte (`width` 8) little-endian float in `data`, whether it is finite (not a NaN, not an
+    /// infinity); any other width, or bytes that are not a whole number of values, give an empty
+    /// array. Pure.
+    FiniteFlags,
 }
 
 impl FramesFunction {
@@ -7183,12 +7193,14 @@ impl FramesFunction {
             | FramesFunction::BitsUnpack
             | FramesFunction::BitsPack
             | FramesFunction::BytesExpand
-            | FramesFunction::F64Blank => Self::IO_FIRST_FORMAT,
+            | FramesFunction::F64Blank
+            | FramesFunction::InfiniteRows
+            | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 34] = [
+    pub const ALL: [FramesFunction; 36] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7223,6 +7235,8 @@ impl FramesFunction {
         FramesFunction::BitsPack,
         FramesFunction::BytesExpand,
         FramesFunction::F64Blank,
+        FramesFunction::InfiniteRows,
+        FramesFunction::FiniteFlags,
     ];
 
     pub fn code(self) -> u8 {
@@ -7269,6 +7283,8 @@ impl FramesFunction {
             FramesFunction::BitsPack => "BitsPack",
             FramesFunction::BytesExpand => "BytesExpand",
             FramesFunction::F64Blank => "F64Blank",
+            FramesFunction::InfiniteRows => "InfiniteRows",
+            FramesFunction::FiniteFlags => "FiniteFlags",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7313,6 +7329,8 @@ impl FramesFunction {
                 | FramesFunction::BitsPack
                 | FramesFunction::BytesExpand
                 | FramesFunction::F64Blank
+                | FramesFunction::InfiniteRows
+                | FramesFunction::FiniteFlags
         )
     }
 
@@ -7388,6 +7406,8 @@ impl FramesFunction {
             ],
             FramesFunction::NonfiniteRows => vec![Type::Bytes, Type::Int],
             FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
+            FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
+            FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7502,6 +7522,8 @@ impl FramesFunction {
             FramesFunction::BitsUnpack => Type::Array(ElementType::Bool),
             FramesFunction::BitsPack => Type::Bytes,
             FramesFunction::F64Blank => Type::Bytes,
+            FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
+            FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
