@@ -966,7 +966,13 @@ fn sp_cases(reader: SpssReader) -> Result[SpRows, StdError]:
 
 # `convert_categoricals` is pandas' (value labels become categories), `user_missing` is pyreadstat's (a user-defined missing value
 # is kept as the value it is, not read as missing), `convert_dates` is the opposite of its `disable_datetime_conversion`;
-# `columns` is `usecols`; `row_offset` and `row_limit` are pyreadstat's (a limit of 0 means every row).
+# `columns` is `usecols`; `row_offset` and `row_limit` are pyreadstat's (a limit of 0 means every row). `as_category` is its
+# `formats_as_category` (false: a labelled column holds the labels as text, and the values with no label as numbers, a `json` column),
+# `ordered` its `formats_as_ordered_category` (the categories in the order of the label values; a column with a value that has no
+# label, or a missing value, is an `E_FRAME_VALUE` error, as pyreadstat raises), `pandas_dates` its `dates_as_pandas_datetime` (a date
+# is a timestamp), `metadata_only` its `metadataonly` (no rows, every column a `f64` as pyreadstat gives them), and `extra_dates`,
+# `extra_datetimes` and `extra_times` its `extra_date_formats`, `extra_datetime_formats` and `extra_time_formats` (format names such as
+# `MOYR`, without the width, read as dates, datetimes and times).
 pub record SpssReadOptions:
     convert_categoricals: Bool
     user_missing: Bool
@@ -976,33 +982,60 @@ pub record SpssReadOptions:
     row_limit: Int
     encoding: Text
     metadata: Bool
+    as_category: Bool
+    ordered: Bool
+    pandas_dates: Bool
+    metadata_only: Bool
+    extra_dates: List[Text]
+    extra_datetimes: List[Text]
+    extra_times: List[Text]
 
 pub fn spss_read_options() -> SpssReadOptions:
-    return SpssReadOptions(true, false, true, sp_no_texts(), 0, 0, "", true)
+    return SpssReadOptions(true, false, true, sp_no_texts(), 0, 0, "", true, true, false, false, false, sp_no_texts(), sp_no_texts(), sp_no_texts())
 
 pub fn spss_read_with_categoricals(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
-    return SpssReadOptions(value, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata)
+    return SpssReadOptions(value, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 pub fn spss_read_with_user_missing(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, value, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata)
+    return SpssReadOptions(options.convert_categoricals, value, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 pub fn spss_read_with_dates(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, options.user_missing, value, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata)
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, value, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 pub fn spss_read_with_columns(options: SpssReadOptions, names: List[Text]) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, names, options.row_offset, options.row_limit, options.encoding, options.metadata)
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, names, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 # The encoding the texts are read in, as pyreadstat's `encoding`: a name (`utf-8`, `latin-1`, `windows-1252`, `shift_jis`, any label of the Encoding
 # Standard); empty (the default) is the file's own.
 pub fn spss_read_with_encoding(options: SpssReadOptions, encoding: Text) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, encoding, options.metadata)
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 # Whether the frame carries the file's metadata in its notes (`frame_attrs`), as `pandas.read_spss` sets `df.attrs`; on by default.
 pub fn spss_read_with_metadata(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, value)
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, value, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
 
 pub fn spss_read_with_rows(options: SpssReadOptions, offset: Int, limit: Int) -> SpssReadOptions:
-    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, offset, limit, options.encoding, options.metadata)
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, offset, limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `formats_as_category` of pyreadstat.
+pub fn spss_read_with_as_category(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, value, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `formats_as_ordered_category` of pyreadstat.
+pub fn spss_read_with_ordered(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, value, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `dates_as_pandas_datetime` of pyreadstat: a date is a timestamp column, not a date column.
+pub fn spss_read_with_pandas_dates(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, value, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `metadataonly` of pyreadstat.
+pub fn spss_read_with_metadata_only(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, value, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `extra_date_formats`, `extra_datetime_formats` and `extra_time_formats` of pyreadstat: format names (`MOYR`, `WKYR`, ...) read as dates, datetimes and times.
+pub fn spss_read_with_extra_formats(options: SpssReadOptions, dates: List[Text], datetimes: List[Text], times: List[Text]) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, dates, datetimes, times)
 
 fn sp_date_class(format_type: Int) -> Int:
     if format_type == 20 or format_type == 23 or format_type == 24 or format_type == 38 or format_type == 39:
@@ -1012,6 +1045,44 @@ fn sp_date_class(format_type: Int) -> Int:
     if format_type == 21 or format_type == 25:
         return 3
     return 0
+
+# The class of a variable's format as the options read it: the format's own (1 date, 2 datetime, 3 time, 0 none), or the class of the
+# extra list that names it (`extra_date_formats`: `MOYR`, case as written, a width or decimals after the name are ignored).
+fn sp_class(variable: SpssVariable, options: SpssReadOptions) -> Int:
+    let own = sp_date_class(variable.format_type)
+    let kind = variable.format_type
+    let name = sp_format_name(kind)
+    # pyreadstat's order: the extra date formats first (they take over a datetime or time format too), then the formats read as dates,
+    # then the extra datetime formats and the formats read as datetimes, last the extra time formats and the times
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_dates, name):
+        return finish_class(1, options)
+    if own == 1:
+        return finish_class(1, options)
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_datetimes, name):
+        return 2
+    if own == 2:
+        return 2
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_times, name):
+        return 3
+    return own
+
+# With `pandas_dates` a date is read as a timestamp (the whole seconds of its value).
+fn finish_class(class: Int, options: SpssReadOptions) -> Int:
+    if class == 1 and options.pandas_dates:
+        return 4
+    return class
+
+fn sp_date_like_name(name: Text) -> Bool:
+    return list_contains(["DATE", "TIME", "DATETIME", "ADATE", "JDATE", "DTIME", "WKDAY", "MONTH", "MOYR", "QYR", "WKYR", "EDATE", "SDATE", "MTIME", "YMDHMS"], name)
+
+fn sp_listed(names: List[Text], name: Text) -> Bool:
+    for item in names:
+        var cut = len(item)
+        while cut > 0 and (text_slice(item, cut - 1, cut) == "." or (text_slice(item, cut - 1, cut) >= "0" and text_slice(item, cut - 1, cut) <= "9")):
+            set cut = cut - 1
+        if text_slice(item, 0, cut) == name:
+            return true
+    return false
 
 fn sp_in_range(floats: Array[f64], low: Float64, high: Float64) -> Array[bool]:
     return array_and(array_ge_scalar(floats, low), array_le_scalar(floats, high))
@@ -1125,7 +1196,16 @@ fn column_texts_of(column: Column) -> List[Text]:
 fn sp_epoch_days() -> Int:
     return 141428
 
-fn sp_date_column(variable: SpssVariable, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
+fn sp_date_column(variable: SpssVariable, found: SpNumbers, count: Int, kind: Int) -> Result[Column, StdError]:
+    # kind 4 is a date read as a timestamp (`dates_as_pandas_datetime`): the whole seconds of the value, as a datetime
+    var class = kind
+    var seen = found
+    if kind == 4:
+        set class = 2
+        set seen = SpNumbers(array_floor(found.floats), found.valid)
+    return sp_date_column_of(variable, seen, count, class)
+
+fn sp_date_column_of(variable: SpssVariable, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
     if count > 0 and array_any(array_gt_scalar(array_abs(found.floats), 9.0e12)):
         return Err(sp_fail("column `" + variable.name + "` holds a date or time too far from 1970 for a frame (more than 9e12 seconds)"))
     let whole = array_to_i64(array_floor(found.floats))
@@ -1144,17 +1224,108 @@ fn sp_date_column(variable: SpssVariable, found: SpNumbers, count: Int, class: I
 
 fn sp_number_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
     let found = sp_numbers(reader, raw, variable, start, count, options.user_missing)?
+    let class = sp_class(variable, options)
     if options.convert_categoricals and variable.label_set >= 0:
         let lset = reader.label_sets[variable.label_set]
         if not lset.is_string:
             var shown_class = 0
             if options.convert_dates:
-                set shown_class = sp_date_class(variable.format_type)
+                set shown_class = class
+            if options.ordered:
+                return sp_ordered_numbers(variable, lset, found, count, shown_class)
+            if not options.as_category:
+                if shown_class == 0:
+                    return sp_labelled_text(variable, lset, found, count)
+                return sp_date_or_stamp(variable, found, count, shown_class, options)
             return sp_labelled_numbers(variable, lset, found, count, shown_class)
-    let class = sp_date_class(variable.format_type)
     if class > 0 and options.convert_dates:
-        return sp_date_column(variable, found, count, class)
+        return sp_date_or_stamp(variable, found, count, class, options)
     return Ok(column_from_f64(variable.name, found.floats, found.valid))
+
+# A date column; with `pandas_dates` a date (not a time) is a timestamp column.
+fn sp_date_or_stamp(variable: SpssVariable, found: SpNumbers, count: Int, class: Int, options: SpssReadOptions) -> Result[Column, StdError]:
+    return sp_date_column(variable, found, count, class)
+
+# `formats_as_category=False`: the label of each value that has one, the number of each that has none (a `json` column when both
+# are there, a text column when every value has a label).
+fn sp_labelled_text(variable: SpssVariable, lset: SpssLabelSet, found: SpNumbers, count: Int) -> Result[Column, StdError]:
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(lset.numbers):
+        set places = map_set(places, sp_float_key(lset.numbers[at]), at)
+        set at = at + 1
+    var cells: List[Option[Json]] = []
+    var texts: List[Text] = []
+    var flags: List[Bool] = []
+    var bare = false
+    var row = 0
+    while row < count:
+        if not array_get(found.valid, row):
+            set cells = list_push(cells, None)
+            set texts = list_push(texts, "")
+            set flags = list_push(flags, false)
+        else:
+            let value = array_get(found.floats, row)
+            set flags = list_push(flags, true)
+            match map_get(places, sp_float_key(value)):
+                Some(place):
+                    set cells = list_push(cells, Some(json_text(lset.labels[place])))
+                    set texts = list_push(texts, lset.labels[place])
+                None:
+                    set bare = true
+                    set cells = list_push(cells, Some(json_float(value)))
+                    set texts = list_push(texts, "")
+        set row = row + 1
+    if bare:
+        return Ok(column_json_opt(variable.name, cells))
+    let uniq = column_factorize(column_text(variable.name, texts), false)?
+    return column_from_codes(variable.name, column_ints(uniq.codes), column_texts_of(uniq.uniques), array_bool(flags))
+
+# `formats_as_ordered_category=True`: the categories are the labels and the values with no label, in the order of the values; a missing
+# value is an error (as in pyreadstat), and a date or time cannot be ordered with its labels.
+fn sp_ordered_numbers(variable: SpssVariable, lset: SpssLabelSet, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
+    if class > 0:
+        return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` is a date with value labels, which cannot be made an ordered category", "", 0, 0))
+    if count > 0 and not array_all(found.valid):
+        return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` has missing values, and the categories of an ordered category cannot be null", "", 0, 0))
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(lset.numbers):
+        set places = map_set(places, sp_float_key(lset.numbers[at]), at)
+        set at = at + 1
+    let present = column_factorize(column_from_f64(variable.name, found.floats, found.valid), true)?
+    let codes = column_ints(present.codes)
+    let seen = column_floats(present.uniques)
+    let every = column_factorize(column_from_f64(variable.name, array_concat([array_f64(lset.numbers), seen]), array_bool_full([len(lset.numbers) + array_size(seen)], true)), true)?
+    let keys = column_floats(every.uniques)
+    var category_of_key: Map[Text, Int] = {}
+    var category_texts: List[Text] = []
+    var text_places: Map[Text, Int] = {}
+    var index = 0
+    while index < array_size(keys):
+        let key = array_get(keys, index)
+        var shown = column_cell_text(every.uniques, index)
+        match map_get(places, sp_float_key(key)):
+            Some(place):
+                set shown = lset.labels[place]
+            None:
+                let nothing = 0
+        match map_get(text_places, shown):
+            Some(existing):
+                set category_of_key = map_set(category_of_key, sp_float_key(key), existing)
+            None:
+                set text_places = map_set(text_places, shown, len(category_texts))
+                set category_of_key = map_set(category_of_key, sp_float_key(key), len(category_texts))
+                set category_texts = list_push(category_texts, shown)
+        set index = index + 1
+    var final_of: List[Int] = []
+    var each = 0
+    while each < array_size(seen):
+        set final_of = list_push(final_of, unwrap(map_get(category_of_key, sp_float_key(array_get(seen, each)))))
+        set each = each + 1
+    if count == 0:
+        return column_category_from_codes_with(variable.name, array_i64_full([0], -1), column_text(variable.name, category_texts), true)
+    return column_category_from_codes_with(variable.name, array_take(array_i64(final_of), codes), column_text(variable.name, category_texts), true)
 
 # The bytes of a string variable in every row: a very long string is joined from its segments (each but the last holds 255 bytes).
 fn sp_string_bytes(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int) -> Result[Bytes, StdError]:
@@ -1197,8 +1368,8 @@ fn sp_string_bytes(reader: SpssReader, raw: Bytes, variable: SpssVariable, start
 
 fn sp_string_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
     if count == 0:
-        if options.convert_categoricals and variable.label_set >= 0:
-            return column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), false)
+        if options.convert_categoricals and variable.label_set >= 0 and options.as_category:
+            return column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)
         return column_from_codes(variable.name, sp_no_ints(), sp_no_texts(), sp_no_flags())
     let cells = sp_string_bytes(reader, raw, variable, start, count)?
     var size = variable.width
@@ -1237,6 +1408,40 @@ fn sp_string_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, star
                     set named = list_push(named, lset.labels[place])
                 None:
                     set named = list_push(named, text)
+        if not options.as_category and not options.ordered:
+            let shown = column_factorize(column_text(variable.name, named), false)?
+            return column_from_codes(variable.name, array_take(column_ints(shown.codes), codes), column_texts_of(shown.uniques), valid)
+        if options.ordered:
+            if array_size(valid) > 0 and not array_all(valid):
+                return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` has missing values, and the categories of an ordered category cannot be null", "", 0, 0))
+            # the categories in the order of the values (the keys of the labels and the values with no label, as text)
+            var keys: List[Text] = []
+            for key in lset.keys:
+                set keys = list_push(keys, key)
+            for text in uniques:
+                set keys = list_push(keys, sp_trim_bytes_text(text))
+            let ordered_keys = column_texts_of(column_factorize(column_text(variable.name, keys), true)?.uniques)
+            var category_texts: List[Text] = []
+            var category_of: Map[Text, Int] = {}
+            var by_text: Map[Text, Int] = {}
+            for key in ordered_keys:
+                var shown_text = key
+                match map_get(places, key):
+                    Some(place):
+                        set shown_text = lset.labels[place]
+                    None:
+                        let nothing = 0
+                match map_get(by_text, shown_text):
+                    Some(existing):
+                        set category_of = map_set(category_of, key, existing)
+                    None:
+                        set by_text = map_set(by_text, shown_text, len(category_texts))
+                        set category_of = map_set(category_of, key, len(category_texts))
+                        set category_texts = list_push(category_texts, shown_text)
+            var of_unique: List[Int] = []
+            for text in uniques:
+                set of_unique = list_push(of_unique, unwrap(map_get(category_of, sp_trim_bytes_text(text))))
+            return column_category_from_codes_with(variable.name, array_take(array_i64(of_unique), codes), column_text(variable.name, category_texts), true)
         let sorted = column_factorize(column_text(variable.name, named), true)?
         var final_codes = array_take(column_ints(sorted.codes), codes)
         if array_size(valid) > 0:
@@ -1610,7 +1815,12 @@ pub fn spss_read_rows(reader: SpssReader, options: SpssReadOptions) -> Result[Fr
     var columns: List[Column] = []
     for variable in reader.variables:
         if len(options.columns) == 0 or map_has(wanted, variable.name) or map_has(wanted, variable.base_name):
-            if variable.width == 0:
+            if options.metadata_only:
+                if options.convert_categoricals and variable.label_set >= 0 and (options.as_category or options.ordered):
+                    set columns = list_push(columns, column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)?)
+                else:
+                    set columns = list_push(columns, column_from_f64(variable.name, array_f64_zeros([0]), array_bool_full([0], true)))
+            else if variable.width == 0:
                 set columns = list_push(columns, sp_number_column(reader, cases.raw, variable, start, count, options)?)
             else:
                 set columns = list_push(columns, sp_string_column(reader, cases.raw, variable, start, count, options)?)
