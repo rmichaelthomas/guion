@@ -56,7 +56,7 @@ FMT = {"A": 1, "AHEX": 2, "COMMA": 3, "DOLLAR": 4, "F": 5, "IB": 6, "PIBHEX": 7,
 
 
 def fmt_code(name, width, decimals):
-    return (FMT[name] << 16) | (width << 8) | decimals
+    return (FMT[name] << 16) | (min(width, 255) << 8) | decimals
 
 
 class Var:
@@ -337,9 +337,9 @@ def frame_lines(df, meta=None):
     return lines
 
 
-def lines_for(path, columns=None, categoricals=True, user_missing=False, dates=True, offset=0, limit=0):
+def lines_for(path, columns=None, categoricals=True, user_missing=False, dates=True, offset=0, limit=0, encoding=None):
     df, meta = pyreadstat.read_sav(path, apply_value_formats=categoricals, usecols=list(columns) if columns else None, user_missing=user_missing,
-                                   disable_datetime_conversion=not dates, row_offset=offset, row_limit=limit)
+                                   disable_datetime_conversion=not dates, row_offset=offset, row_limit=limit, encoding=encoding)
     return frame_lines(df, meta if len(df) == 0 else None)
 
 
@@ -358,8 +358,11 @@ def write(name, data):
     return path
 
 
-def opts_text(categoricals=True, user_missing=False, dates=True, columns=(), offset=0, limit=0):
-    return "spss_options(%s, %s, %s, %s, %d, %d)" % (str(categoricals).lower(), str(user_missing).lower(), str(dates).lower(), lst(columns), offset, limit)
+def opts_text(categoricals=True, user_missing=False, dates=True, columns=(), offset=0, limit=0, encoding=None):
+    base = "spss_options(%s, %s, %s, %s, %d, %d)" % (str(categoricals).lower(), str(user_missing).lower(), str(dates).lower(), lst(columns), offset, limit)
+    if encoding:
+        return "spss_read_with_encoding(%s, %s)" % (base, g(encoding))
+    return base
 
 
 def case_read(name, path_rel, lines, **o):
@@ -377,7 +380,7 @@ def oracle_case(name, data, fname=None, check_error=True, **o):
     r = "in/" + os.path.basename(path)
     try:
         lines = lines_for(path, columns=o.get("columns"), categoricals=o.get("categoricals", True), user_missing=o.get("user_missing", False),
-                          dates=o.get("dates", True), offset=o.get("offset", 0), limit=o.get("limit", 0))
+                          dates=o.get("dates", True), offset=o.get("offset", 0), limit=o.get("limit", 0), encoding=o.get("encoding"))
     except Exception as exc:
         print("pyreadstat fails on %s: %s" % (name, str(exc)[:80]))
         err(name, 'frame_read_spss_with("%s", %s)' % (rel(r), opts_text(**o)), "E_FRAME_PARSE")
@@ -508,6 +511,15 @@ def main_cases():
     oracle_case("encoding_1251", craft_sav([Var("T", 12, ["\u043f\u0440\u0438\u0432\u0435\u0442", "\u043c\u0438\u0440", "", "x", "y"], "", ("A", 12, 0))], 5, 0, False, encoding_code=1251, encoding_name="windows-1251"))
     oracle_case("encoding_932", craft_sav([Var("T", 12, ["\u3053\u3093\u306b\u3061\u306f", "x", "", "y", "z"], "", ("A", 12, 0))], 5, 0, False, encoding_code=932, encoding_name="CP932"))
     oracle_case("encoding_latin1_name", craft_sav([Var("T", 12, ["caf\xe9", "x", "", "y", "z"], "", ("A", 12, 0))], 5, 0, False, encoding_code=28591, encoding_name="ISO-8859-1"))
+    # the encoding the caller names
+    t1252 = craft_sav([Var("T", 12, ["caf\xe9", "na\xefve", "\u20ac", "", "x"], "l\xe9ger", ("A", 12, 0))], 5, 0, False, encoding_code=1252, encoding_name="windows-1252")
+    oracle_case("encoding_option_latin1", t1252, fname="enc_opt_1252.sav", encoding="iso-8859-1")
+    oracle_case("encoding_option_same", t1252, fname="enc_opt_1252.sav", encoding="windows-1252")
+    oracle_case("encoding_option_cp1250", t1252, fname="enc_opt_1252.sav", encoding="cp1250")
+    oracle_case("encoding_option_utf8_invalid", t1252, fname="enc_opt_1252.sav", encoding="utf-8")
+    oracle_case("encoding_option_on_utf8", craft_sav(ev, 5, 0, False), fname="enc_opt_utf8.sav", encoding="iso-8859-1")
+    oracle_case("encoding_option_nameless", craft_sav([Var("T", 12, ["caf\xe9", "x", "", "y", "z"], "", ("A", 12, 0))], 5, 0, False, encoding_code=1252, encoding_name=""), fname="enc_opt_nameless.sav", encoding="iso-8859-15")
+    err("encoding_option_unknown", 'frame_read_spss_with("%s", %s)' % (rel("in/enc_opt_1252.sav"), opts_text(encoding="no-such-encoding")), "E_FRAME_FORMAT")
     # file written by pyreadstat itself
     df = pd.DataFrame({"i": [1, 2, 3, 4], "f": [1.5, None, 3.5, 4.5], "s": ["a", "bb", "", "dddd"], "d": [dt.date(2020, 1, 1), dt.date(2021, 2, 3), None, dt.date(1999, 12, 31)],
                        "t": pd.to_datetime(["2020-01-01 10:00:00", "2021-02-03 11:12:13", None, "1999-12-31 23:59:59"])})
@@ -520,6 +532,64 @@ def main_cases():
     # an extension this reader skips, and a record of ours it must walk past
     skip = struct.pack("<iiii", 7, 99, 1, 5) + b"hello"
     oracle_case("unknown_extension", craft_sav(bv, 4, 0, False, extra_ext=[skip]))
+
+
+def meta_lines(path, columns=None, categoricals=True, user_missing=False, dates=True, offset=0, limit=0, encoding=None):
+    import json
+    df, m = pyreadstat.read_sav(path, apply_value_formats=categoricals, usecols=list(columns) if columns else None, user_missing=user_missing,
+                                disable_datetime_conversion=not dates, row_offset=offset, row_limit=limit, encoding=encoding)
+    out = []
+    for key in sorted(m.__dict__):
+        if key in ("original_variable_informats",):
+            continue
+        value = m.__dict__[key]
+        if hasattr(value, "isoformat"):
+            value = value.isoformat()
+        out.append("%s=%s" % (key, json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)))
+    return out
+
+
+def meta_case(name, path_rel, fname, **o):
+    path = fx("in/" + fname)
+    CASES.append((name, 'frame_read_spss_with("%s", %s)' % (rel("in/" + fname), opts_text(**o)), meta_lines(path, columns=o.get("columns"), categoricals=o.get("categoricals", True),
+                  user_missing=o.get("user_missing", False), dates=o.get("dates", True), offset=o.get("offset", 0), limit=o.get("limit", 0), encoding=o.get("encoding")), "meta"))
+
+
+def meta_cases():
+    for fname in ("base_c0l.sav", "base_c2b.sav", "strings_c1.sav", "long_names_b.sav", "labels_shared.sav", "missing_c0.sav", "missing_labelled.sav", "formats_c0.sav", "weight.sav", "zero_rows.sav",
+                  "encoding_1252.sav", "encoding_1252_nameless.sav", "encoding_utf8_nameless.sav", "encoding_1251.sav", "encoding_latin1_name.sav", "pyreadstat_plain.sav", "pyreadstat_zsav.zsav"):
+        if not os.path.exists(fx("in/" + fname)):
+            print("no file for the metadata case", fname)
+            continue
+        meta_case("meta_" + fname.replace(".", "_"), None, fname)
+        meta_case("meta_" + fname.replace(".", "_") + "_kept", None, fname, user_missing=True)
+    meta_case("meta_usecols", None, "base_c2b.sav", columns=["CITY", "ID", "STAMP"])
+    meta_case("meta_rows", None, "base_c1l.sav", offset=2, limit=3)
+    meta_case("meta_encoding_option", None, "enc_opt_1252.sav", encoding="cp1250")
+    meta_case("meta_encoding_option_nameless", None, "enc_opt_nameless.sav", encoding="iso-8859-15")
+    path = write("nodisplay.sav", craft_sav([Var("A", 0, [1, 2], "lab a", ("F", 4, 0)), Var("B", 600, ["x", "y"], "", ("A", 255, 0)), Var("C", 0, [1, 2], "", ("MONTH", 8, 0))], 2, 0, False, display=False, doc_lines=["a note"], file_label="a label"))
+    meta_case("meta_no_display", None, "nodisplay.sav")
+
+    # multiple-response sets
+    def ext(sub, text):
+        data = text.encode("utf-8")
+        return struct.pack("<iiii", 7, sub, 1, len(data)) + data
+    mr = [("c", [(7, "$SET1=C 5 hello A B C\n")]), ("c_empty_label", [(7, "$SET1=C 0  A B C\n")]),
+          ("d", [(7, "$SET2=D1 1 6 a lab A B\n")]), ("d_two_digits", [(7, "$SET2=D2 10 5 label A B C\n")]), ("d_text_value", [(7, "$S2=D1 Y 0  A B\n")]),
+          ("d_negative", [(7, "$S2=D2 -1 0  A B\n")]), ("two", [(7, "$S1=C 0  A B\n$S2=D1 1 0  B C\n")]), ("e_stops", [(7, "$S3=E 1 1 1 lbl A B\n$S1=C 0  A B\n")]),
+          ("e_after", [(7, "$S1=C 0  A B\n$S3=E 1 1 1 lbl A B\n")]), ("unknown_variable", [(7, "$S2=C 0  A Zz\n")]), ("lowercase", [(7, "$S2=C 0  a b\n")]),
+          ("no_dollar", [(7, "S2=C 0  A B\n")]), ("no_newline", [(7, "$S2=C 0  A B")]), ("both_records", [(7, "$S1=C 0  A B\n"), (19, "$S1=C 0  A B C\n")]),
+          ("both_other_set", [(7, "$S1=C 0  A B\n"), (19, "$S2=C 0  B C\n")]), ("empty", [(7, "")]), ("label_with_space", [(7, "$S1=C 3 a b A B\n")]),
+          ("label_too_long", [(7, "$S1=C 50 a b A B\n")]), ("crlf", [(7, "$S1=C 0  A B\r\n$S2=C 0  B C\r\n")]), ("blank_line", [(7, "$S1=C 0  A B\n\n$S2=C 0  B C\n")]),
+          ("many_spaces", [(7, "$S1=C 0  A  B\n")]), ("utf8_label", [(7, "$S1=C 3 \u00e9x A B\n")]), ("same_name", [(7, "$S1=C 0  A B\n$S1=D1 1 0  A B\n")])]
+    for name, records in mr:
+        fname = "mr_%s.sav" % name
+        write(fname, craft_sav([Var("A", 0, [1, 2], "", ("F", 4, 0)), Var("B", 0, [1, 2], "", ("F", 4, 0)), Var("C", 0, [1, 2], "", ("F", 4, 0))], 2, 0, False,
+                               extra_ext=[ext(sub, text) for sub, text in records]))
+        meta_case("meta_mr_" + name, None, fname)
+    for year in ("70", "99", "00", "20"):
+        write("year%s.sav" % year, craft_sav([Var("A", 0, [1], "", ("F", 4, 0))], 1, 0, False, creation=("05 Feb " + year, "23:59:58")))
+        meta_case("meta_year" + year, None, "year%s.sav" % year)
 
 
 def error_cases():
@@ -557,6 +627,8 @@ def emit():
         out.append("fn test_%s() -> Unit:" % name)
         if code == "count":
             out.append("    assert(%s > 0)" % call)
+        elif code == "meta":
+            out.append("    expect_meta(%s, %s, %s)" % (g(name), call, lst(lines)))
         elif code is not None:
             out.append("    expect_code(%s, %s, %s)" % (g(name), call, g(code)))
         else:
@@ -565,8 +637,26 @@ def emit():
     print(len(CASES), "cases")
 
 
+def real_cases():
+    """Files other projects wrote (fixtures/binary/spss/real/README.md): the frame and the metadata pyreadstat returns for each."""
+    base = os.path.join(FIX, "real")
+    for fname in sorted(os.listdir(base)):
+        if not fname.endswith(".sav"):
+            continue
+        path = os.path.join(base, fname)
+        label = "real_" + fname.replace(".", "_").replace("-", "_")
+        rel_path = "fixtures/binary/spss/real/" + fname
+        for user_missing in (False, True):
+            tag = "_kept" if user_missing else ""
+            o = dict(user_missing=user_missing)
+            CASES.append((label + tag, 'frame_read_spss_with("%s", %s)' % (rel_path, opts_text(**o)), lines_for(path, user_missing=user_missing), None))
+            CASES.append((label + tag + "_meta", 'frame_read_spss_with("%s", %s)' % (rel_path, opts_text(**o)), meta_lines(path, user_missing=user_missing), "meta"))
+
+
 def main():
     main_cases()
+    meta_cases()
+    real_cases()
     error_cases()
     damaged_cases()
     emit()

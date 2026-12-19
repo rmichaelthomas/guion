@@ -25,6 +25,10 @@ fn dump(frame: Frame) -> List[Text]:
 fn note(name: Text, text: Text) -> Unit:
     write_text("fixtures/binary/stata/_diff_" + name + ".txt", text)
 
+# The directory the tests write to is not in a fresh checkout (it is ignored), so each test that writes makes it first.
+fn ensure_out() -> Unit:
+    let made = fs_make_dir("fixtures/binary/stata/out")
+
 fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
     match got:
         Ok(frame):
@@ -188,6 +192,7 @@ fn write_options(version: Int, order: Text, index: Bool, dates: List[Text], strl
 
 # Writes `source` to fixtures/binary/stata/out/NAME.dta (verify_stata.py compares the file with pandas' to_stata) and returns the warnings.
 fn write_case(name: Text, source: Text, version: Int, order: Text, index: Bool, dates: List[Text], strl: List[Text], data_label: Text, var_labels: List[Text], value_labels: List[Text]) -> List[Text]:
+    ensure_out()
     let o = write_options(version, order, index, dates, strl, data_label, var_labels, value_labels)
     match frame_write_stata_with(source_frame(source), "fixtures/binary/stata/out/" + name + ".dta", o):
         Ok(written):
@@ -198,6 +203,7 @@ fn write_case(name: Text, source: Text, version: Int, order: Text, index: Bool, 
             return []
 
 fn write_error(name: Text, source: Text, version: Int, code: Text, index: Bool, dates: List[Text], strl: List[Text], var_labels: List[Text], value_labels: List[Text]) -> Unit:
+    ensure_out()
     let o = write_options(version, "little", index, dates, strl, "", var_labels, value_labels)
     match frame_write_stata_with(source_frame(source), "fixtures/binary/stata/out/err_" + name + ".dta", o):
         Ok(written):

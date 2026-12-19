@@ -930,8 +930,10 @@ fn st_categorical(name: Text, raw: StataRaw, labels: StataValueLabelSet, ordered
     while at < len(labels.values):
         set places = map_set(places, int_to_text(labels.values[at]), at)
         set at = at + 1
-    var base = column_from_i64(name, array_where(raw.valid, raw.ints, array_i64_zeros([count])), raw.valid)
-    if raw.code >= 100004:
+    var base = column_from_i64(name, array_i64_zeros([0]), raw.valid)
+    if raw.code < 100004:
+        set base = column_from_i64(name, array_where(raw.valid, raw.ints, array_i64_zeros([count])), raw.valid)
+    else:
         set base = column_from_f64(name, array_where(raw.valid, raw.floats, array_f64_zeros([count])), raw.valid)
     let found = column_factorize(base, true)?
     let codes = column_ints(found.codes)
@@ -954,7 +956,11 @@ fn st_categorical(name: Text, raw: StataRaw, labels: StataValueLabelSet, ordered
             None:
                 set all_match = false
                 set level_place = list_push(level_place, -1)
-                set level_labels = list_push(level_labels, column_cell_text(found.uniques, index))
+                var shown = column_cell_text(found.uniques, index)
+                if raw.code < 100004 and not array_all(raw.valid):
+                    # pandas holds an integer variable that has missing values as floats, so an unlabelled value reads `1.0`
+                    set shown = shown + ".0"
+                set level_labels = list_push(level_labels, shown)
         set index = index + 1
     if iterating and all_match:
         var remap: List[Int] = []

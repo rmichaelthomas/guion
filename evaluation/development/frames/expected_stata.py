@@ -531,7 +531,7 @@ def new_cases():
     unl = [V("grade", "b", [1, 4, 2, 4, None, 1], lbl="grd")]
     with open(fx("in/unlabelled.dta"), "wb") as f:
         f.write(craft_new(118, False, unl, "", {"grd": {1: "one", 2: "two"}}))
-    add("unlabelled_value", 'frame_read_stata("%s")' % rel("in/unlabelled.dta"), ["index=", "grade[category]:one|4|two|4|NA|one"])
+    add("unlabelled_value", 'frame_read_stata("%s")' % rel("in/unlabelled.dta"), ["index=", "grade[category]:one|4.0|two|4.0|NA|one"])
     # a file with no rows, and one with no variables
     empty = [V("a", "l", []), V("t", 5, [])]
     for v in empty:
@@ -788,6 +788,18 @@ def emit():
     print(len(CASES), "cases")
 
 
+def real_cases():
+    """Files other projects wrote (fixtures/binary/stata/real/README.md), read as pandas reads them."""
+    base = os.path.join(FIX, "real")
+    for fname in sorted(os.listdir(base)):
+        if not fname.endswith(".dta"):
+            continue
+        path = os.path.join(base, fname)
+        label = "real_" + fname.replace(".", "_").replace("-", "_")
+        add(label, 'frame_read_stata("%s")' % ("fixtures/binary/stata/real/" + fname), lines_for(path))
+        add(label + "_raw", 'frame_read_stata_with("%s", stata_read_with_categoricals(stata_read_options(), false))' % ("fixtures/binary/stata/real/" + fname), lines_for(path, flags=("nocats",)))
+
+
 def main():
     old_cases()
     written_cases()
@@ -797,6 +809,7 @@ def main():
     damaged_cases()
     write_cases()
     write_test_cases()
+    real_cases()
     emit()
 
 

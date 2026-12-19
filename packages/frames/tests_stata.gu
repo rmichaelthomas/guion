@@ -25,6 +25,10 @@ fn dump(frame: Frame) -> List[Text]:
 fn note(name: Text, text: Text) -> Unit:
     write_text("fixtures/binary/stata/_diff_" + name + ".txt", text)
 
+# The directory the tests write to is not in a fresh checkout (it is ignored), so each test that writes makes it first.
+fn ensure_out() -> Unit:
+    let made = fs_make_dir("fixtures/binary/stata/out")
+
 fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
     match got:
         Ok(frame):
@@ -188,6 +192,7 @@ fn write_options(version: Int, order: Text, index: Bool, dates: List[Text], strl
 
 # Writes `source` to fixtures/binary/stata/out/NAME.dta (verify_stata.py compares the file with pandas' to_stata) and returns the warnings.
 fn write_case(name: Text, source: Text, version: Int, order: Text, index: Bool, dates: List[Text], strl: List[Text], data_label: Text, var_labels: List[Text], value_labels: List[Text]) -> List[Text]:
+    ensure_out()
     let o = write_options(version, order, index, dates, strl, data_label, var_labels, value_labels)
     match frame_write_stata_with(source_frame(source), "fixtures/binary/stata/out/" + name + ".dta", o):
         Ok(written):
@@ -198,6 +203,7 @@ fn write_case(name: Text, source: Text, version: Int, order: Text, index: Bool, 
             return []
 
 fn write_error(name: Text, source: Text, version: Int, code: Text, index: Bool, dates: List[Text], strl: List[Text], var_labels: List[Text], value_labels: List[Text]) -> Unit:
+    ensure_out()
     let o = write_options(version, "little", index, dates, strl, "", var_labels, value_labels)
     match frame_write_stata_with(source_frame(source), "fixtures/binary/stata/out/err_" + name + ".dta", o):
         Ok(written):
@@ -414,7 +420,7 @@ fn test_blob_119() -> Unit:
     expect("blob_119", frame_read_stata("fixtures/binary/stata/in/blob119.dta"), ["index=", "id[i32]:1|2|3|4", "blob[bytes]:0x00ff616263|0x706c61696e|0x|0x00ff616263"])
 
 fn test_unlabelled_value() -> Unit:
-    expect("unlabelled_value", frame_read_stata("fixtures/binary/stata/in/unlabelled.dta"), ["index=", "grade[category]:one|4|two|4|NA|one"])
+    expect("unlabelled_value", frame_read_stata("fixtures/binary/stata/in/unlabelled.dta"), ["index=", "grade[category]:one|4.0|two|4.0|NA|one"])
 
 fn test_empty_114() -> Unit:
     expect("empty_114", frame_read_stata("fixtures/binary/stata/in/empty114.dta"), ["index=", "a[i32]:", "t[text]:"])
@@ -730,3 +736,27 @@ fn test_write_err_tz() -> Unit:
 
 fn test_write_err_strl_on_number() -> Unit:
     write_error("err_strl_on_number", "w_err_dates_not_timestamp.arrow", 118, "E_FRAME_VALUE", false, [], ["a"], [], [])
+
+fn test_real_haven_notes_dta() -> Unit:
+    expect("real_haven_notes_dta", frame_read_stata("fixtures/binary/stata/real/haven_notes.dta"), ["index=", "id[f32]:1.0|2.0|3.0|4.0|5.0", "female[f32]:0.0|1.0|1.0|1.0|1.0", "treatment[f32]:0.0|0.0|1.0|0.0|0.0", "outcome[f32]:2.0|2.0|4.0|2.0|1.0"])
+
+fn test_real_haven_notes_dta_raw() -> Unit:
+    expect("real_haven_notes_dta_raw", frame_read_stata_with("fixtures/binary/stata/real/haven_notes.dta", stata_read_with_categoricals(stata_read_options(), false)), ["index=", "id[f32]:1.0|2.0|3.0|4.0|5.0", "female[f32]:0.0|1.0|1.0|1.0|1.0", "treatment[f32]:0.0|0.0|1.0|0.0|0.0", "outcome[f32]:2.0|2.0|4.0|2.0|1.0"])
+
+fn test_real_haven_tagged_na_double_dta() -> Unit:
+    expect("real_haven_tagged_na_double_dta", frame_read_stata("fixtures/binary/stata/real/haven_tagged_na_double.dta"), ["index=", "x[category]:1.0|2.0|3.0|4.0|5.0|NA|NA|NA"])
+
+fn test_real_haven_tagged_na_double_dta_raw() -> Unit:
+    expect("real_haven_tagged_na_double_dta_raw", frame_read_stata_with("fixtures/binary/stata/real/haven_tagged_na_double.dta", stata_read_with_categoricals(stata_read_options(), false)), ["index=", "x[f64]:1.0|2.0|3.0|4.0|5.0|NA|NA|NA"])
+
+fn test_real_haven_types_dta() -> Unit:
+    expect("real_haven_types_dta", frame_read_stata("fixtures/binary/stata/real/haven_types.dta"), ["index=", "vfloat[f32]:3.14|7.0", "vdouble[f64]:3.14|7.0", "vlong[i32]:2|7", "vint[i16]:2|7", "vbyte[i8]:2|7", "vstr[text]:2|Hello, World!", "vdate[timestamp]:1960-01-01 00:00:00|2015-12-01 00:00:00", "vdatetime[timestamp]:2015-12-01 03:14:15|1960-01-01 00:00:00"])
+
+fn test_real_haven_types_dta_raw() -> Unit:
+    expect("real_haven_types_dta_raw", frame_read_stata_with("fixtures/binary/stata/real/haven_types.dta", stata_read_with_categoricals(stata_read_options(), false)), ["index=", "vfloat[f32]:3.14|7.0", "vdouble[f64]:3.14|7.0", "vlong[i32]:2|7", "vint[i16]:2|7", "vbyte[i8]:2|7", "vstr[text]:2|Hello, World!", "vdate[timestamp]:1960-01-01 00:00:00|2015-12-01 00:00:00", "vdatetime[timestamp]:2015-12-01 03:14:15|1960-01-01 00:00:00"])
+
+fn test_real_pyreadstat_missing_test_dta() -> Unit:
+    expect("real_pyreadstat_missing_test_dta", frame_read_stata("fixtures/binary/stata/real/pyreadstat_missing_test.dta"), ["index=", "var1[category]:NA", "var2[f32]:NA", "var3[f32]:NA", "var4[f32]:NA", "var5[f32]:NA", "var6[f32]:NA", "var7[f32]:NA", "var8[f32]:NA", "var9[f32]:1.0"])
+
+fn test_real_pyreadstat_missing_test_dta_raw() -> Unit:
+    expect("real_pyreadstat_missing_test_dta_raw", frame_read_stata_with("fixtures/binary/stata/real/pyreadstat_missing_test.dta", stata_read_with_categoricals(stata_read_options(), false)), ["index=", "var1[f32]:NA", "var2[f32]:NA", "var3[f32]:NA", "var4[f32]:NA", "var5[f32]:NA", "var6[f32]:NA", "var7[f32]:NA", "var8[f32]:NA", "var9[f32]:1.0"])

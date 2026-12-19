@@ -46,6 +46,21 @@ fn expect_code(name: Text, got: Result[Frame, StdError], code: Text) -> Unit:
                 note(name, problem.code + ": " + problem.message + "\n")
             assert(problem.code == code)
 
+# The notes of the frame (the metadata) as `key=json` lines, in key order.
+fn expect_meta(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
+    match got:
+        Ok(frame):
+            let attrs = frame_attrs(frame)
+            var lines: List[Text] = []
+            for key in attrs:
+                set lines = list_push(lines, key + "=" + unwrap(map_get(attrs, key)))
+            if lines != want:
+                note(name, "GOT\n" + text_join(lines, "\n") + "\nWANT\n" + text_join(want, "\n") + "\n")
+            assert(lines == want)
+        Err(problem):
+            note(name, problem.code + ": " + problem.message + "\n")
+            assert(false)
+
 fn none_text() -> List[Text]:
     let nothing: List[Text] = []
     return nothing
