@@ -82,7 +82,7 @@ fn csv_kinds_are_inferred_from_every_value() {
     );
     assert_eq!(
         stdout(&app),
-        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:f64:3 n:f64:0 \n1|true|x\nNA\n1.0\n1.0\n"
+        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:f64:3 n:f64:0 \n1|true|x\nNA\n1.0\n1\n"
     );
 }
 
@@ -125,7 +125,7 @@ fn csv_errors_name_the_line_and_column() {
     assert!(lines[6].starts_with("E_FRAME_KIND"), "{out}");
     assert_eq!(
         lines[7],
-        "id:text:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:bool:3 n:f64:0 "
+        "id:text:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:bool:3 n:f64:0 "
     );
 }
 
@@ -138,17 +138,14 @@ fn csv_round_trips_kinds_values_and_missing_values() {
     );
     assert_eq!(
         stdout(&app),
-        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:f64:3 n:f64:0 \ntrue\n"
+        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:f64:3 n:f64:0 \ntrue\n"
     );
     let written = std::fs::read_to_string(app.0.join("out.csv")).unwrap();
     assert_eq!(
         written.lines().next().unwrap(),
         "id,score,flag,name,big,mixed,blank,n"
     );
-    assert_eq!(
-        written.lines().nth(2).unwrap(),
-        "2,,False,bob,1.0,true,,2.5"
-    );
+    assert_eq!(written.lines().nth(2).unwrap(), "2,,False,bob,1,true,,2.5");
 }
 
 #[test]

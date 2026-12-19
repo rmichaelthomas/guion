@@ -22,6 +22,7 @@ import "options.gu"
 import "rows_text.gu"
 import "scalar.gu"
 import "source.gu"
+import "source_append.gu"
 import "timestamp.gu"
 import "timestamp_parse.gu"
 
@@ -44,11 +45,11 @@ fn hex4(code: Int) -> Text:
     return "\\u" + text_slice(digits, (code // 4096) % 16, (code // 4096) % 16 + 1) + text_slice(digits, (code // 256) % 16, (code // 256) % 16 + 1) + text_slice(digits, (code // 16) % 16, (code // 16) % 16 + 1) + text_slice(digits, code % 16, code % 16 + 1)
 
 # A text as a JSON string the way pandas writes it: `"` `\` and the control characters escaped, `/` as `\/`, and
-# with `ascii_only` every character above U+007E as `\uXXXX` (a pair of them above U+FFFF).
+# with `ascii_only` every character above U+007F as `\uXXXX` (DEL itself is written as it is, as pandas writes it) (a pair of them above U+FFFF).
 pub fn json_string_text(text: Text, ascii_only: Bool) -> Text:
     var plain = true
     for one in text_chars(text):
-        if one == "\"" or one == "\\" or one == "/" or one < " " or (ascii_only and one > "~"):
+        if one == "\"" or one == "\\" or one == "/" or one < " " or (ascii_only and one > "\u{7f}"):
             set plain = false
     if plain:
         return "\"" + text + "\""
@@ -72,7 +73,7 @@ pub fn json_string_text(text: Text, ascii_only: Bool) -> Text:
             set out = list_push(out, "\\f")
         else if one < " ":
             set out = list_push(out, hex4(code_of(one)))
-        else if ascii_only and one > "~":
+        else if ascii_only and one > "\u{7f}":
             let code = code_of(one)
             if code >= 65536:
                 let rest = code - 65536
@@ -641,7 +642,7 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         return Ok(rows)
     if o.lines:
         let text = frame_to_json_text(frame, o)?
-        let _wrote = source_write_text(path, text, o.compression, o.encoding, "strict", o.mode == "a")?
+        let _wrote = source_write_text_in_mode(path, text, o.compression, o.encoding, "strict", o.mode == "a")?
         return Ok(frame_rows(frame))
     if plain and o.orient == "records" and o.indent == 0:
         # A records array is written in pieces so a frame larger than the text limit can be written.
@@ -930,9 +931,26 @@ fn epoch_unit(column: Column, unit: Text) -> Text:
         return "ms"
     return "s"
 
+fn epoch_numbers_in_range(column: Column) -> Bool:
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if not cell.missing:
+            if column_kind(column) == "i64":
+                if cell.int <= 31536000:
+                    return false
+            else if cell.float <= 31536000.0:
+                return false
+        set row = row + 1
+    return true
+
 fn to_date_column(column: Column, o: JsonReadOptions) -> Column:
     var made = column
     if column_kind(column) == "i64" or column_kind(column) == "f64":
+        # pandas converts numbers only when every one is past the first year after the epoch (31,536,000), so that small
+        # counts called `date` stay numbers.
+        if not epoch_numbers_in_range(column):
+            return column
         let unit = epoch_unit(column, o.date_unit)
         var options = datetime_options()
         set options = datetime_with_unit(options, unit)
@@ -1067,18 +1085,27 @@ fn native_frame(data: Bytes, o: JsonReadOptions, lines: Bool, path: Text) -> Res
 fn text_from_source(path: Text, o: JsonReadOptions) -> Result[Text, StdError]:
     return source_read_text(path, o.compression, o.encoding, o.encoding_errors)
 
-fn label_column(name: Text, labels: List[Text]) -> Column:
-    var numbers: List[Int] = []
-    var all_ints = true
-    for label in labels:
-        match text_parse_int(label):
-            Ok(value):
-                set numbers = list_push(numbers, value)
-            Err(problem):
-                set all_ints = false
-    if all_ints and len(labels) > 0:
-        return column_i64(name, numbers)
-    return column_text(name, labels)
+# The index column of row labels. `keys` are the keys of an object (always text in JSON; pandas reads those that are all
+# whole numbers as integers), `numbers` JSON integers, and `text` JSON text, which stays text (`"01"` is not 1). Text that all
+# reads as dates becomes a date column, as pandas converts the axes of a document it reads.
+fn label_column(name: Text, labels: List[Text], mode: Text) -> Column:
+    if mode != "text":
+        var numbers: List[Int] = []
+        var all_ints = true
+        for label in labels:
+            match text_parse_int(label):
+                Ok(value):
+                    set numbers = list_push(numbers, value)
+                Err(problem):
+                    set all_ints = false
+        if all_ints and len(labels) > 0:
+            return column_i64(name, numbers)
+    let text = column_text(name, labels)
+    if len(labels) > 0:
+        let parsed = column_to_datetime_with(text, datetime_options())
+        if is_ok(parsed) and column_missing(unwrap(parsed)) == 0:
+            return unwrap(parsed)
+    return text
 
 # Whether labels are 0, 1, 2, ... as positions.
 fn is_positions(labels: List[Text]) -> Bool:
@@ -1089,13 +1116,13 @@ fn is_positions(labels: List[Text]) -> Bool:
         set at = at + 1
     return true
 
-fn with_labels(frame: Frame, labels: List[Text]) -> Result[Frame, StdError]:
-    if is_positions(labels):
+fn with_labels(frame: Frame, labels: List[Text], mode: Text) -> Result[Frame, StdError]:
+    if mode != "text" and is_positions(labels):
         return Ok(frame)
     var name = "index"
     while contains_text(frame_names(frame), name):
         set name = "level_" + name
-    var columns: List[Column] = [label_column(name, labels)]
+    var columns: List[Column] = [label_column(name, labels, mode)]
     for column in frame_columns(frame):
         set columns = list_push(columns, column)
     return frame_set_index(frame_new(columns)?, [name])
@@ -1115,21 +1142,63 @@ fn json_items(value: Json) -> List[Json]:
         set at = at + 1
     return out
 
+# The shape checks of the readers: a document that does not have the shape its orient needs is an error, never a fault.
+fn require_object(value: Json, path: Text, what: Text) -> Result[Int, StdError]:
+    if not json_is_object(value):
+        return Err(shape_failure_json(path, what))
+    return Ok(0)
+
+fn require_array(value: Json, path: Text, what: Text) -> Result[Int, StdError]:
+    if not json_is_array(value):
+        return Err(shape_failure_json(path, what))
+    return Ok(0)
+
+fn require_text(value: Json, path: Text, what: Text) -> Result[Text, StdError]:
+    match json_try_text(value):
+        Ok(text):
+            return Ok(text)
+        Err(problem):
+            return Err(shape_failure_json(path, what))
+
+# Every value of the object (or every item of the array) is an object.
+fn require_objects(rows: List[Json], path: Text, what: Text) -> Result[Int, StdError]:
+    var at = 0
+    for row in rows:
+        if not json_is_object(row):
+            return Err(shape_failure_json(path, what + " (item " + int_to_text(at) + " is not an object)"))
+        set at = at + 1
+    return Ok(0)
+
 fn table_frame(document: Json, o: JsonReadOptions, path: Text) -> Result[Frame, StdError]:
+    let shape = "an orient `table` document is an object with `schema` (with `fields`, each with a `name` and a `type`) and `data` (an array of objects)"
+    let _shape1 = require_object(document, path, shape)?
     if not json_has(document, "schema") or not json_has(document, "data"):
-        return Err(shape_failure_json(path, "an orient `table` document has `schema` and `data`"))
+        return Err(shape_failure_json(path, shape))
     let schema = json_get(document, "schema")
+    let _shape2 = require_object(schema, path, shape)?
+    if not json_has(schema, "fields"):
+        return Err(shape_failure_json(path, shape))
+    let _shape3 = require_array(json_get(schema, "fields"), path, shape)?
     var names: List[Text] = []
     var types: Map[Text, Text] = {}
     var primary: List[Text] = []
     for field in json_items(json_get(schema, "fields")):
-        let name = json_as_text(json_get(field, "name"))
+        let _shape4 = require_object(field, path, shape)?
+        if not json_has(field, "name") or not json_has(field, "type"):
+            return Err(shape_failure_json(path, shape))
+        let name = require_text(json_get(field, "name"), path, shape)?
         set names = list_push(names, name)
-        set types = map_set(types, name, json_as_text(json_get(field, "type")))
+        set types = map_set(types, name, require_text(json_get(field, "type"), path, shape)?)
     if json_has(schema, "primaryKey"):
+        let _shape5 = require_array(json_get(schema, "primaryKey"), path, shape)?
         for key in json_items(json_get(schema, "primaryKey")):
-            set primary = list_push(primary, json_as_text(key))
+            let key_name = require_text(key, path, shape)?
+            if not map_has(types, key_name):
+                return Err(shape_failure_json(path, "the primary key `" + key_name + "` is not a field"))
+            set primary = list_push(primary, key_name)
+    let _shape6 = require_array(json_get(document, "data"), path, shape)?
     let rows = json_items(json_get(document, "data"))
+    let _shape7 = require_objects(rows, path, shape)?
     var values: List[List[Json]] = []
     for name in names:
         var column: List[Json] = []
@@ -1149,7 +1218,7 @@ fn table_frame(document: Json, o: JsonReadOptions, path: Text) -> Result[Frame, 
         set at = at + 1
     var frame = frame_new(columns)?
     if len(primary) > 0:
-        if len(primary) == 1 and primary[0] == "index":
+        if len(primary) == 1 and primary[0] == "index" and column_kind(unwrap(frame_column(frame, "index"))) == "i64" and column_missing(unwrap(frame_column(frame, "index"))) == 0:
             var positions = true
             let index_values = column_ints(unwrap(frame_column(frame, "index")))
             var row = 0
@@ -1175,16 +1244,17 @@ fn frame_from_document(document: Json, o: JsonReadOptions, path: Text) -> Result
         set orient = "columns"
     let none: List[Text] = []
     if orient == "records":
-        if not json_is_array(document):
-            return Err(shape_failure_json(path, "orient `records` is an array of objects"))
+        let _shape8 = require_array(document, path, "orient `records` is an array of objects")?
         let rows = json_items(document)
+        let _shape9 = require_objects(rows, path, "orient `records` is an array of objects")?
         let names = names_of_records(rows, none, false)?
         let values = records_columns(rows, none, false, path)?
         return finish_json_frame(names, values, o, path)
     if orient == "values":
-        if not json_is_array(document):
-            return Err(shape_failure_json(path, "orient `values` is an array of arrays"))
+        let _shape10 = require_array(document, path, "orient `values` is an array of arrays")?
         let rows = json_items(document)
+        for row in rows:
+            let _shape11 = require_array(row, path, "orient `values` is an array of arrays")?
         var width = 0
         for row in rows:
             if json_len(row) > width:
@@ -1204,11 +1274,21 @@ fn frame_from_document(document: Json, o: JsonReadOptions, path: Text) -> Result
             set at = at + 1
         return finish_json_frame(names, values, o, path)
     if orient == "split":
+        let split_shape = "orient `split` is an object with `columns` and `data` (an array of rows, each with a value for every column) and, optionally, `index`"
+        let _shape12 = require_object(document, path, split_shape)?
+        if not json_has(document, "columns") or not json_has(document, "data"):
+            return Err(shape_failure_json(path, split_shape))
         let names_json = json_get(document, "columns")
+        let _shape13 = require_array(names_json, path, split_shape)?
         var names: List[Text] = []
         for item in json_items(names_json):
             set names = list_push(names, json_cell_text(item))
+        let _shape14 = require_array(json_get(document, "data"), path, split_shape)?
         let rows = json_items(json_get(document, "data"))
+        for row in rows:
+            let _shape15 = require_array(row, path, split_shape)?
+            if json_len(row) != len(names):
+                return Err(shape_failure_json(path, "a row of orient `split` has " + int_to_text(json_len(row)) + " values for " + int_to_text(len(names)) + " columns"))
         var values: List[List[Json]] = []
         var at = 0
         while at < len(names):
@@ -1219,28 +1299,53 @@ fn frame_from_document(document: Json, o: JsonReadOptions, path: Text) -> Result
             set at = at + 1
         let frame = finish_json_frame(names, values, o, path)?
         if json_has(document, "index"):
+            let _shape16 = require_array(json_get(document, "index"), path, split_shape)?
+            let items = json_items(json_get(document, "index"))
+            if len(items) != len(rows):
+                return Err(shape_failure_json(path, "`index` has " + int_to_text(len(items)) + " labels for " + int_to_text(len(rows)) + " rows"))
             var labels: List[Text] = []
-            for item in json_items(json_get(document, "index")):
+            var whole = true
+            for item in items:
                 set labels = list_push(labels, json_cell_text(item))
-            return with_labels(frame, labels)
+                if json_kind(item) != "i64":
+                    set whole = false
+            if whole:
+                return with_labels(frame, labels, "numbers")
+            return with_labels(frame, labels, "text")
         return Ok(frame)
     if orient == "index":
+        let _shape17 = require_object(document, path, "orient `index` is an object of objects")?
         let keys = unwrap(json_keys_ordered(document))
         var rows: List[Json] = []
         for key in keys:
             set rows = list_push(rows, json_get(document, key))
+        let _shape18 = require_objects(rows, path, "orient `index` is an object of objects")?
         let names = names_of_records(rows, none, false)?
         let values = records_columns(rows, none, false, path)?
         let frame = finish_json_frame(names, values, o, path)?
-        return with_labels(frame, keys)
+        return with_labels(frame, keys, "keys")
     if orient == "table":
         return table_frame(document, o, path)
     if orient == "columns":
+        let _shape_columns = require_object(document, path, "orient `columns` is an object of objects")?
         let names = unwrap(json_keys_ordered(document))
+        for name in names:
+            let inner = json_get(document, name)
+            if not json_is_object(inner) and not json_is_array(inner):
+                return Err(shape_failure_json(path, "orient `columns` is an object of objects or arrays (column `" + name + "` is neither)"))
         var labels: List[Text] = []
         var known: Map[Text, Int] = {}
         for name in names:
-            for label in unwrap(json_keys_ordered(json_get(document, name))):
+            let inner = json_get(document, name)
+            var found: List[Text] = []
+            if json_is_array(inner):
+                var position = 0
+                while position < json_len(inner):
+                    set found = list_push(found, int_to_text(position))
+                    set position = position + 1
+            else:
+                set found = unwrap(json_keys_ordered(inner))
+            for label in found:
                 if not map_has(known, label):
                     set known = map_set(known, label, 1)
                     set labels = list_push(labels, label)
@@ -1249,10 +1354,22 @@ fn frame_from_document(document: Json, o: JsonReadOptions, path: Text) -> Result
             let inner = json_get(document, name)
             var column: List[Json] = []
             for label in labels:
-                set column = list_push(column, field_of(inner, label))
+                if json_is_array(inner):
+                    var position = -1
+                    match text_parse_int(label):
+                        Ok(found_position):
+                            set position = found_position
+                        Err(problem):
+                            set position = -1
+                    if position >= 0 and position < json_len(inner) and int_to_text(position) == label:
+                        set column = list_push(column, json_index(inner, position))
+                    else:
+                        set column = list_push(column, json_null())
+                else:
+                    set column = list_push(column, field_of(inner, label))
             set values = list_push(values, column)
         let frame = finish_json_frame(names, values, o, path)?
-        return with_labels(frame, labels)
+        return with_labels(frame, labels, "keys")
     return Err(frame_error("E_FRAME_VALUE", "read_json: orient `" + orient + "` is not columns, records, index, split, values or table"))
 
 # The objects of a JSON lines text, each with its own text (for the key order), blank lines skipped.

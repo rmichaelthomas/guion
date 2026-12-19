@@ -610,6 +610,8 @@ struct Tokenizer {
     spans: Vec<(u32, u32)>,
     record_line: usize,
     eof: bool,
+    /// Blank lines are skipped, and so a line of nothing but spaces and tabs is too (as the C reader skips it).
+    skip_blank: bool,
 }
 
 impl Tokenizer {
@@ -655,6 +657,7 @@ impl Tokenizer {
             spans: Vec::new(),
             record_line: 1,
             eof: false,
+            skip_blank: options.skip_blank_lines && !whitespace,
         }
     }
 
@@ -674,6 +677,36 @@ impl Tokenizer {
     /// Reads from `buffer` until a record ends or the buffer does. Returns the bytes used and, when a
     /// record ended, its kind.
     fn feed(
+        &mut self,
+        buffer: &[u8],
+        arena: &mut Vec<u8>,
+        origin: usize,
+    ) -> (usize, Option<RecordKind>) {
+        let (used, kind) = self.feed_bytes(buffer, arena, origin);
+        if kind == Some(RecordKind::Data) && self.is_white_record(arena) {
+            self.spans.clear();
+            return (used, Some(RecordKind::Blank));
+        }
+        (used, kind)
+    }
+
+    /// The record in `spans` is one unquoted field of nothing but spaces and tabs: a blank line, which is skipped.
+    fn is_white_record(&self, arena: &[u8]) -> bool {
+        if !self.skip_blank || self.spans.len() != 1 {
+            return false;
+        }
+        let (start, end) = self.spans[0];
+        if start & QUOTED != 0 {
+            return false;
+        }
+        let from = (start as usize).saturating_sub(self.bias as usize);
+        let to = (end as usize).saturating_sub(self.bias as usize);
+        arena
+            .get(from..to)
+            .is_some_and(|text| text.iter().all(|&byte| byte == b' ' || byte == b'\t'))
+    }
+
+    fn feed_bytes(
         &mut self,
         buffer: &[u8],
         arena: &mut Vec<u8>,
@@ -921,8 +954,15 @@ impl Tokenizer {
                     }
                 }
             };
-            if end == at || self.spans.len() >= width {
-                // A blank line, or one with more fields than the data has columns.
+            if end == at
+                || self.spans.len() >= width
+                || (self.skip_blank
+                    && self.spans.is_empty()
+                    && bytes[from..end]
+                        .iter()
+                        .all(|&byte| byte == b' ' || byte == b'\t'))
+            {
+                // A blank line (spaces and tabs count), or one with more fields than the data has columns.
                 self.spans.clear();
                 return at;
             }
@@ -997,6 +1037,16 @@ impl Tokenizer {
             self.spans.truncate(mark);
             return None;
         }
+        if self.skip_blank
+            && self.spans.len() == mark
+            && buffer[from..end]
+                .iter()
+                .all(|&byte| byte == b' ' || byte == b'\t')
+        {
+            // A line of spaces and tabs: the state machine reads it as the blank line it is.
+            self.spans.truncate(mark);
+            return None;
+        }
         self.spans.push(((base + from) as u32, (base + end) as u32));
         if !self.in_place {
             arena.extend_from_slice(&buffer[..end]);
@@ -1032,6 +1082,10 @@ impl Tokenizer {
             State::Comment => Ok(Some(RecordKind::Data)),
             State::InField | State::InFieldEscape | State::AfterQuote => {
                 self.end_field(arena);
+                if self.is_white_record(arena) {
+                    self.spans.clear();
+                    return Ok(Some(RecordKind::Blank));
+                }
                 Ok(Some(RecordKind::Data))
             }
         }
@@ -1434,8 +1488,7 @@ fn join_column(
         Kind::Bool => column.flags.reserve(total),
         Kind::Text => column.codes.reserve(total),
     }
-    let mut seen: HashMap<&str, i64, std::hash::BuildHasherDefault<FieldHasher>> =
-        HashMap::default();
+    let mut seen: HashMap<&str, i64, FieldBuild> = HashMap::default();
     for (part, piece) in chosen.iter().zip(&parts) {
         let rows = piece.rows;
         let Some(part) = part else {
@@ -1481,16 +1534,32 @@ fn join_column(
 
 // ---- Numbers --------------------------------------------------------------------------------
 
+/// A line of spaces and tabs only, with its line end: the C reader skips it as it skips an empty line.
+fn is_white_line(line: &[u8]) -> bool {
+    let body = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .unwrap_or(line);
+    body.iter().all(|&byte| byte == b' ' || byte == b'\t')
+}
+
+/// The bytes a number may be padded with: the ASCII white space, vertical tab included, as the C reader skips them.
+/// A non-breaking space or any other Unicode space is part of the text, so the cell is text.
+#[inline]
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
 fn trim_blanks(mut bytes: &[u8]) -> &[u8] {
     while let [first, rest @ ..] = bytes {
-        if first.is_ascii_whitespace() {
+        if is_blank(*first) {
             bytes = rest;
         } else {
             break;
         }
     }
     while let [rest @ .., last] = bytes {
-        if last.is_ascii_whitespace() {
+        if is_blank(*last) {
             bytes = rest;
         } else {
             break;
@@ -1574,7 +1643,7 @@ fn parse_float_short(token: &[u8], decimal: u8) -> Option<f64> {
 
 fn parse_float(bytes: &[u8], decimal: u8, thousands: Option<u8>) -> Option<f64> {
     let token = trim_blanks(bytes);
-    if token.is_empty() || token.len() > 64 {
+    if token.is_empty() {
         return None;
     }
     if let Some(value) = parse_float_short(token, decimal) {
@@ -1590,13 +1659,34 @@ fn parse_float(bytes: &[u8], decimal: u8, thousands: Option<u8>) -> Option<f64> 
             }
             b'+' | b'-' | b'e' | b'E' => text.push(byte as char),
             _ if byte == decimal => text.push('.'),
-            _ if Some(byte) == thousands => {}
+            // A thousands mark counts between and after digits, not before the first one (`,1` is text).
+            _ if Some(byte) == thousands && digit => {}
             b'.' => return None,
             _ => return None,
         }
     }
     if !digit {
         return None;
+    }
+    // Whole numbers too long for any integer column (below i64's least or above u64's greatest) stay text, as pandas
+    // keeps them; up to u64's greatest they are read as f64, since Frames has no unsigned column.
+    if text.bytes().skip(1).all(|byte| byte.is_ascii_digit())
+        && text
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_digit() || byte == b'+' || byte == b'-')
+    {
+        let negative = text.starts_with('-');
+        let digits = text.trim_start_matches(['+', '-']);
+        let digits = digits.trim_start_matches('0');
+        let fits = if negative {
+            digits.len() < 19 || (digits.len() == 19 && digits <= "9223372036854775808")
+        } else {
+            digits.len() < 20 || (digits.len() == 20 && digits <= "18446744073709551615")
+        };
+        if !fits {
+            return None;
+        }
     }
     text.parse::<f64>().ok().filter(|value| value.is_finite())
 }
@@ -1645,24 +1735,59 @@ impl<R: BufRead> std::fmt::Debug for ColumnsReader<R> {
     }
 }
 
-/// A fast hash for the dictionary of a text column: the keys are the file's own fields, so there
-/// is no one to choose them against the hash.
-#[derive(Default)]
+/// A fast hash for the dictionary of a text column. The keys are the file's own fields, and a file can be chosen to
+/// make a fixed hash collide, so the hash starts from a seed that is different in each run (from the operating system's
+/// random source through `RandomState`) and ends with a full mix of the bits. The dictionary's order and the codes come
+/// from the order the values first appear, never from the hash, so the seed changes nothing that can be seen. Where the
+/// platform has no random source (the browser build's `RandomState` has fixed keys) the seed is fixed and the mix alone
+/// has to hold.
+#[derive(Clone, Copy)]
+struct FieldBuild(u64);
+
+impl Default for FieldBuild {
+    fn default() -> FieldBuild {
+        FieldBuild(run_seed())
+    }
+}
+
+fn run_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(0x6a09_e667_f3bc_c908);
+        hasher.finish()
+    })
+}
+
+impl std::hash::BuildHasher for FieldBuild {
+    type Hasher = FieldHasher;
+    fn build_hasher(&self) -> FieldHasher {
+        FieldHasher(self.0 ^ 0x243f_6a88_85a3_08d3)
+    }
+}
+
 struct FieldHasher(u64);
 
 impl std::hash::Hasher for FieldHasher {
     fn finish(&self) -> u64 {
-        self.0
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut hash = self.0 ^ 0xcbf2_9ce4_8422_2325;
+        let mut hash = self.0 ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for chunk in bytes.chunks(8) {
             let mut word = [0u8; 8];
             word[..chunk.len()].copy_from_slice(chunk);
-            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word))
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let word = u64::from_le_bytes(word);
+            // A multiply that keeps the high half as well, so two words that differ in one bit cannot cancel.
+            let wide =
+                u128::from(hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+            hash = (wide as u64) ^ ((wide >> 64) as u64);
         }
-        self.0 = hash ^ (hash >> 32);
+        self.0 = hash;
     }
 }
 
@@ -2415,6 +2540,10 @@ impl<R: BufRead> ColumnsReader<R> {
         };
         let comment = self.options.comment;
         let skip_blank = self.options.skip_blank_lines;
+        let separator = match self.options.sep {
+            Separator::Byte(sep) => Some(sep),
+            Separator::Whitespace => None,
+        };
         // The scan reads whole lines, from `at`, and goes on where it stopped when more is read.
         let mut at = 0usize;
         let mut in_quote = false;
@@ -2435,7 +2564,12 @@ impl<R: BufRead> ColumnsReader<R> {
                         records += 1;
                         content += 1;
                     }
-                } else if line == b"\n" || line == b"\r\n" {
+                } else if line == b"\n"
+                    || line == b"\r\n"
+                    || (skip_blank
+                        && separator.is_some_and(|sep| sep != b' ' && sep != b'\t')
+                        && is_white_line(line))
+                {
                     records += 1;
                     if !skip_blank {
                         content += 1;
@@ -2502,6 +2636,11 @@ impl<R: BufRead> ColumnsReader<R> {
                     return Ok(Some(columns));
                 }
                 Ok(None) => {}
+                // The scan took the end of the chunk inside a quoted field (a stray quote in an
+                // unquoted field, say) or the data is malformed: one thread reads the chunk and
+                // says what is wrong, after the chunks before it, as it always did. Only a
+                // budget or cancellation answer is final here.
+                Err(CsvError::Fault { .. }) => {}
                 Err(error) => {
                     self.ahead.extend_from_slice(&rest);
                     return Err(error);
@@ -2905,8 +3044,7 @@ impl<'a> Converter<'a> {
                 }
                 Kind::Text => {
                     column.codes.reserve(rows);
-                    let mut seen: HashMap<&[u8], i64, std::hash::BuildHasherDefault<FieldHasher>> =
-                        HashMap::default();
+                    let mut seen: HashMap<&[u8], i64, FieldBuild> = HashMap::default();
                     for r in 0..rows {
                         let field = self.field(r, j);
                         if missing(field) {
@@ -2933,30 +3071,51 @@ impl<'a> Converter<'a> {
     }
 }
 
-/// Header names as pandas makes them: an empty name is `Unnamed: N`, a repeated name `NAME.1`, `NAME.2`...
+/// Header names as pandas makes them: an empty name is `Unnamed: N`, and a repeated name takes the next free `NAME.1`,
+/// `NAME.2`... counting from the number of times the name has been used. Named columns are made unique before unnamed ones,
+/// and a candidate that is a name anywhere in the header, as it stands so far, is passed over (`a,a,a.1` is `a`, `a.2`, `a.1`).
 fn unique_names(header: Vec<String>) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut taken: HashSet<String> = HashSet::new();
-    let mut names = Vec::with_capacity(header.len());
+    let mut names: Vec<String> = Vec::with_capacity(header.len());
+    let mut unnamed: Vec<usize> = Vec::new();
     for (index, name) in header.into_iter().enumerate() {
-        let base = if name.is_empty() {
-            format!("Unnamed: {index}")
+        if name.is_empty() {
+            unnamed.push(index);
+            names.push(format!("Unnamed: {index}"));
         } else {
-            name
-        };
-        let mut candidate = base.clone();
-        if taken.contains(&candidate) {
-            let counter = seen.entry(base.clone()).or_insert(0);
-            loop {
-                *counter += 1;
-                candidate = format!("{base}.{counter}");
-                if !taken.contains(&candidate) {
-                    break;
-                }
+            names.push(name);
+        }
+    }
+    // How many columns hold each name now, so that "is this a name in the header" is one lookup.
+    let mut present: HashMap<String, usize> = HashMap::new();
+    for name in &names {
+        *present.entry(name.clone()).or_insert(0) += 1;
+    }
+    let order: Vec<usize> = (0..names.len())
+        .filter(|index| !unnamed.contains(index))
+        .chain(unnamed.iter().copied())
+        .collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for index in order {
+        let old = names[index].clone();
+        let mut column = old.clone();
+        let mut count = counts.get(&column).copied().unwrap_or(0);
+        while count > 0 {
+            counts.insert(old.clone(), count + 1);
+            column = format!("{old}.{count}");
+            if present.get(&column).copied().unwrap_or(0) > 0 {
+                count += 1;
+            } else {
+                count = counts.get(&column).copied().unwrap_or(0);
             }
         }
-        taken.insert(candidate.clone());
-        names.push(candidate);
+        counts.insert(column.clone(), count + 1);
+        if column != old {
+            if let Some(held) = present.get_mut(&old) {
+                *held -= 1;
+            }
+            *present.entry(column.clone()).or_insert(0) += 1;
+            names[index] = column;
+        }
     }
     names
 }
@@ -3373,6 +3532,306 @@ mod tests {
             same_chunks(multi.as_bytes(), &[], rows);
         }
         assert!(same_chunks(multi.as_bytes(), &[], 250) > 0);
+    }
+
+    /// A stray quote in an unquoted field (`6" pipe`) puts the scan for the end of a chunk inside
+    /// a quoted field, so the pieces fail where one thread reads the chunk fine: the chunk must
+    /// then be read by one thread, not refused (review H1).
+    #[test]
+    fn a_stray_quote_in_an_unquoted_field_does_not_refuse_a_chunk() {
+        if parallel_read_threads() < 2 {
+            return;
+        }
+        for (rows, stray) in [(3000usize, 1999usize), (3000, 2000), (2500, 1000)] {
+            let mut text = String::from("id,note\n");
+            for row in 0..rows {
+                if row == stray {
+                    text.push_str(&format!("{row},6\" pipe\n"));
+                } else if row == stray + 1 {
+                    text.push_str(&format!("{row},\"first line\nsecond line\"\n"));
+                } else {
+                    text.push_str(&format!("{row},plain text {row}\n"));
+                }
+            }
+            for size in [1usize, 7, 1000, 2000, 2001, 5000] {
+                same_chunks(text.as_bytes(), &[], size);
+            }
+        }
+        // Rows that cannot be read at all: the error is the one a single thread gives, after the
+        // chunks before it.
+        let mut broken = plain_table(3000, 21);
+        broken.extend_from_slice(b"1,2,\"never closed\n");
+        for size in [100usize, 1000, 2999] {
+            same_chunks(&broken, &[], size);
+        }
+    }
+
+    /// A line of spaces and tabs is a blank line and is skipped (review Low 2), as the C reader skips it; a line holding
+    /// the separator, or a quoted blank, is a row. The chunked and parallel reads agree with the one-shot read.
+    #[test]
+    fn lines_of_spaces_and_tabs_are_blank_lines() {
+        let rows = |bytes: &[u8], pairs: &[(&str, &str)]| -> usize {
+            let (columns, _) = read(bytes, pairs, None);
+            columns.expect("reads")[0].valid.len()
+        };
+        assert_eq!(rows(b"a,b\n  \n1,2\n", &[]), 1);
+        assert_eq!(rows(b"a,b\n\t\n1,2\n", &[]), 1);
+        assert_eq!(rows(b"a,b\n \r\n1,2\n", &[]), 1);
+        assert_eq!(rows(b"a,b\n1,2\n   \n3,4\n", &[]), 2);
+        assert_eq!(rows(b"a,b\n1,2\n   ", &[]), 1);
+        assert_eq!(rows(b" \na,b\n1,2\n", &[]), 1);
+        assert_eq!(rows(b"a,b\n  ,\n1,2\n", &[]), 2);
+        assert_eq!(rows(b"a,b\n\" \"\n1,2\n", &[]), 2);
+        assert_eq!(rows(b"a,b\n\xc2\xa0\n1,2\n", &[]), 2);
+        assert_eq!(rows(b"a,b\n  \n1,2\n", &[("skip_blank_lines", "false")]), 2);
+        assert_eq!(rows(b"a,b\n  \n1,2\n", &[("skipinitialspace", "true")]), 1);
+        assert_eq!(rows(b"a\tb\n\t\n1\t2\n", &[("sep", "\t")]), 2);
+        let mut text = plain_table(3000, 31);
+        text.extend_from_slice(b"  \n\t\n7,1.5,x,true,3\n   \r\n");
+        text.extend_from_slice(&plain_table(1000, 32)[24..]);
+        for size in [1usize, 7, 1000, 2999, 3000, 3001, 5000] {
+            same_chunks(&text, &[], size);
+        }
+    }
+
+    /// Header names against what pandas gives for the same header (review Low 7).
+    #[test]
+    fn repeated_header_names_are_made_unique_as_pandas_does() {
+        let cases: &[(&[&str], &[&str])] = &[
+            (
+                &["a.2", "", "c", "b.1", "a", "b"],
+                &["a.2", "Unnamed: 1", "c", "b.1", "a", "b"],
+            ),
+            (&["c", "a", "a"], &["c", "a", "a.1"]),
+            (&["", "b"], &["Unnamed: 0", "b"]),
+            (&["", "b.1", "a"], &["Unnamed: 0", "b.1", "a"]),
+            (
+                &["a.1", "a", "a.1", "", "a.2", "a"],
+                &["a.1", "a", "a.1.1", "Unnamed: 3", "a.2", "a.3"],
+            ),
+            (
+                &["a", "a", "a", "a.1.1", "a.1.1"],
+                &["a", "a.1", "a.2", "a.1.1", "a.1.1.1"],
+            ),
+            (
+                &["a", "a", "a", "a", "a.1"],
+                &["a", "a.2", "a.3", "a.4", "a.1"],
+            ),
+            (&["a", "a", "a.2"], &["a", "a.1", "a.2"]),
+            (&["a.1", "b.1", "c", "c"], &["a.1", "b.1", "c", "c.1"]),
+            (&["a", "a.1", ""], &["a", "a.1", "Unnamed: 2"]),
+            (
+                &["a", "", "", "a"],
+                &["a", "Unnamed: 1", "Unnamed: 2", "a.1"],
+            ),
+            (&["a.2", "a", ""], &["a.2", "a", "Unnamed: 2"]),
+            (
+                &["a.1.1", "a.1.1", "a", "a.1.1"],
+                &["a.1.1", "a.1.1.1", "a", "a.1.1.2"],
+            ),
+            (
+                &["", "a", "a.2", "", "a.2", "b", ""],
+                &[
+                    "Unnamed: 0",
+                    "a",
+                    "a.2",
+                    "Unnamed: 3",
+                    "a.2.1",
+                    "b",
+                    "Unnamed: 6",
+                ],
+            ),
+            (&["b", "b", "a"], &["b", "b.1", "a"]),
+            (&["a.2", "a"], &["a.2", "a"]),
+            (
+                &["", "", "a", "b.1", "", "", ""],
+                &[
+                    "Unnamed: 0",
+                    "Unnamed: 1",
+                    "a",
+                    "b.1",
+                    "Unnamed: 4",
+                    "Unnamed: 5",
+                    "Unnamed: 6",
+                ],
+            ),
+            (
+                &["a", "b", "a", "a", "a.1.1", "a.1"],
+                &["a", "b", "a.2", "a.3", "a.1.1", "a.1"],
+            ),
+            (&["a.1", "b"], &["a.1", "b"]),
+            (
+                &["b.1", "", "b.1", "a.2"],
+                &["b.1", "Unnamed: 1", "b.1.1", "a.2"],
+            ),
+            (
+                &["a", "a.1.1", "", "a.2", "a"],
+                &["a", "a.1.1", "Unnamed: 2", "a.2", "a.1"],
+            ),
+            (
+                &["a", "a.1", "", "b.1", "a.1.1"],
+                &["a", "a.1", "Unnamed: 2", "b.1", "a.1.1"],
+            ),
+            (&["a", "", "a.2", "b.1"], &["a", "Unnamed: 1", "a.2", "b.1"]),
+            (&["a.2", "c"], &["a.2", "c"]),
+            (&["a.2", "a", "a", "c"], &["a.2", "a", "a.1", "c"]),
+            (&["a.2", "b", "a"], &["a.2", "b", "a"]),
+            (
+                &["a", "a", "a.1.1", "b.1", "", "a", "a.1"],
+                &["a", "a.2", "a.1.1", "b.1", "Unnamed: 4", "a.3", "a.1"],
+            ),
+            (
+                &["a.1.1", "", "a.2", "b", "c", "", "a"],
+                &["a.1.1", "Unnamed: 1", "a.2", "b", "c", "Unnamed: 5", "a"],
+            ),
+            (&["c", "a"], &["c", "a"]),
+            (
+                &["", "a.1", "a", "a.1.1", "a"],
+                &["Unnamed: 0", "a.1", "a", "a.1.1", "a.2"],
+            ),
+            (
+                &["", "a", "a", "", "", "a", "a"],
+                &[
+                    "Unnamed: 0",
+                    "a",
+                    "a.1",
+                    "Unnamed: 3",
+                    "Unnamed: 4",
+                    "a.2",
+                    "a.3",
+                ],
+            ),
+            (
+                &["a.2", "a", "b", "a.1.1", "a"],
+                &["a.2", "a", "b", "a.1.1", "a.1"],
+            ),
+            (
+                &["b", "b", "", "b", "a.2", "a.2"],
+                &["b", "b.1", "Unnamed: 2", "b.2", "a.2", "a.2.1"],
+            ),
+            (
+                &["", "a", "a", "", "b.1"],
+                &["Unnamed: 0", "a", "a.1", "Unnamed: 3", "b.1"],
+            ),
+            (&["c", "b", ""], &["c", "b", "Unnamed: 2"]),
+            (&["a", "b", "a.2"], &["a", "b", "a.2"]),
+            (
+                &["b.1", "b.1", "", "a", "", "a.1.1"],
+                &["b.1", "b.1.1", "Unnamed: 2", "a", "Unnamed: 4", "a.1.1"],
+            ),
+            (
+                &["a", "a.2", "", "b.1", "c", "a.2", "b"],
+                &["a", "a.2", "Unnamed: 2", "b.1", "c", "a.2.1", "b"],
+            ),
+            (&["a.2", "", "c", "a"], &["a.2", "Unnamed: 1", "c", "a"]),
+            (
+                &["a", "b", "b.1", "a.2", "", "c"],
+                &["a", "b", "b.1", "a.2", "Unnamed: 4", "c"],
+            ),
+            (&["b", "a.2", "b.1", "c"], &["b", "a.2", "b.1", "c"]),
+            (
+                &["", "", "a.2", "c", "", "", ""],
+                &[
+                    "Unnamed: 0",
+                    "Unnamed: 1",
+                    "a.2",
+                    "c",
+                    "Unnamed: 4",
+                    "Unnamed: 5",
+                    "Unnamed: 6",
+                ],
+            ),
+            (&["b", "", ""], &["b", "Unnamed: 1", "Unnamed: 2"]),
+            (
+                &["a", "b.1", "a", "a.1", "", "b"],
+                &["a", "b.1", "a.2", "a.1", "Unnamed: 4", "b"],
+            ),
+            (&["a", "c", "", "a"], &["a", "c", "Unnamed: 2", "a.1"]),
+            (
+                &["a.1.1", "b.1", "c", "", "a.2", "a.1.1"],
+                &["a.1.1", "b.1", "c", "Unnamed: 3", "a.2", "a.1.1.1"],
+            ),
+            (
+                &["c", "a.2", "a", "a.1", "a", "a.1.1"],
+                &["c", "a.2", "a", "a.1", "a.3", "a.1.1"],
+            ),
+            (
+                &["a.1.1", "c", "a", "a.1", "c"],
+                &["a.1.1", "c", "a", "a.1", "c.1"],
+            ),
+            (&["c", "a", "b"], &["c", "a", "b"]),
+            (&["a", "a", "a"], &["a", "a.1", "a.2"]),
+            (&["", "a"], &["Unnamed: 0", "a"]),
+            (
+                &["a.1", "b.1", "a", "", "b"],
+                &["a.1", "b.1", "a", "Unnamed: 3", "b"],
+            ),
+            (&["", "c", "a.1.1", "a"], &["Unnamed: 0", "c", "a.1.1", "a"]),
+            (
+                &["a.1", "a.1", "", "a", "", ""],
+                &[
+                    "a.1",
+                    "a.1.1",
+                    "Unnamed: 2",
+                    "a",
+                    "Unnamed: 4",
+                    "Unnamed: 5",
+                ],
+            ),
+            (
+                &["", "a", "b.1", ""],
+                &["Unnamed: 0", "a", "b.1", "Unnamed: 3"],
+            ),
+            (&["b.1", "a.1.1"], &["b.1", "a.1.1"]),
+            (&["a", "a.2", "b.1", "b.1"], &["a", "a.2", "b.1", "b.1.1"]),
+            (
+                &["a.1.1", "a.2", "", "a"],
+                &["a.1.1", "a.2", "Unnamed: 2", "a"],
+            ),
+            (
+                &["", "a.1.1", "c", "b.1", ""],
+                &["Unnamed: 0", "a.1.1", "c", "b.1", "Unnamed: 4"],
+            ),
+            (
+                &["a", "a", "a.1.1", "", "a.1.1"],
+                &["a", "a.1", "a.1.1", "Unnamed: 3", "a.1.1.1"],
+            ),
+        ];
+        for (header, expected) in cases {
+            let made = unique_names(header.iter().map(|name| name.to_string()).collect());
+            assert_eq!(&made, expected, "header {header:?}");
+        }
+    }
+
+    /// Text fields chosen to collide under the hash this reader used before it had a seed made one dictionary build take
+    /// quadratic time (review M5). With a seed they cost what ordinary fields of the same size cost, and the dictionary
+    /// is the same whatever the seed.
+    #[test]
+    fn crafted_colliding_fields_build_a_dictionary_in_ordinary_time() {
+        let flood = include_bytes!("../tests/fixtures/colliding_fields.csv");
+        let mut ordinary = String::from("a\n");
+        let mut state = 12345u64;
+        let text = std::str::from_utf8(flood).unwrap();
+        for _ in text.lines().skip(1) {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ordinary.push_str(&format!("{:016x}\n", state));
+        }
+        let start = std::time::Instant::now();
+        let (crafted, _) = read(flood, &[], None);
+        let crafted_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let (plain, _) = read(ordinary.as_bytes(), &[], None);
+        let plain_time = start.elapsed();
+        let crafted = crafted.expect("the crafted file reads");
+        plain.expect("the ordinary file reads");
+        assert_eq!(crafted[0].codes.len(), 30000);
+        // Quadratic building takes some forty times as long as this; a small constant of noise is allowed for.
+        assert!(
+            crafted_time < plain_time * 6 + std::time::Duration::from_millis(200),
+            "crafted fields took {crafted_time:?}, ordinary fields {plain_time:?}"
+        );
     }
 
     #[test]

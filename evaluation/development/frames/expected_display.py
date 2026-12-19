@@ -234,6 +234,9 @@ html_case("float_format", NUMS, [("html_with_float_format", '"%.2f"')], float_fo
 html_case("timestamps", STAMPS)
 html_case("sparsify_off", MULTI, [("html_with_sparsify", "false")], sparsify=False)
 html_case("empty", EMPTY)
+SPACES = Spec([("a  b", "text", ["a  b", " x", "y ", "p   q r", "<i>  </i>", None]), ("n", "i64", [1, 2, 3, 4, 5, 6])], index=["a  b"])
+html_case("runs_of_spaces", SPACES)
+html_case("runs_of_spaces_unescaped", SPACES, [("html_with_escape", "false"), ("html_with_na_rep", '"n  a"')], escape=False, na_rep="n  a")
 
 latex_case("basic", SMALL)
 latex_case("escaped", Spec([("a", "f64", [1.0, 2.5]), ("b", "text", ["x_y", "50% & more"]), ("c", "text", ["{a}", "~^\\"])]), [("latex_with_index", "false"), ("latex_with_na_rep", '"-"')], index=False, na_rep="-")

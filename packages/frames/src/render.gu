@@ -107,10 +107,17 @@ pub fn html_escape_attribute(text: Text) -> Text:
 fn is_link(text: Text) -> Bool:
     return text_starts_with(text, "http://") or text_starts_with(text, "https://")
 
+# Each pair of spaces as `&nbsp;&nbsp;`, left to right, as `DataFrame.to_html` writes a run of spaces (three spaces are
+# `&nbsp;&nbsp; `). The Styler does not.
+fn spaced(text: Text) -> Text:
+    return text_replace_native(text, "  ", "&nbsp;&nbsp;")
+
 fn html_cell(text: Text, o: HtmlOptions) -> Text:
-    var shown = text
+    # The text is stripped of white space at both ends before it is written, as pandas strips what it formats.
+    let bare = text_trim_native(text)
+    var shown = spaced(bare)
     if o.escape:
-        set shown = html_escape(text)
+        set shown = spaced(html_escape(bare))
     if o.render_links and is_link(text):
         return "<a href=\"" + html_escape_attribute(text) + "\" target=\"_blank\">" + shown + "</a>"
     return shown
@@ -122,9 +129,10 @@ fn header_cell(tag: Text, text: Text, o: HtmlOptions) -> Text:
     return "      <" + tag + style + ">" + text + "</" + tag + ">"
 
 fn head_text(text: Text, o: HtmlOptions) -> Text:
+    let bare = text_trim_native(text)
     if o.escape:
-        return html_escape(text)
-    return text
+        return spaced(html_escape(bare))
+    return spaced(bare)
 
 fn label_tag(o: HtmlOptions) -> Text:
     if o.bold_rows:
@@ -647,6 +655,35 @@ pub fn frame_to_markdown(frame: Frame, format: Text) -> Result[Text, StdError]:
             set aligns = list_push(aligns, "decimal")
         else:
             set aligns = list_push(aligns, "left")
+    # A cell with line ends in it takes a line of the table for each of its lines, as tabulate writes it: the other cells of
+    # the row are blank on the lines after the first. `starts` is true for the lines that begin a row.
+    var starts: List[Bool] = []
+    var split_cols: List[List[Text]] = []
+    for cells in cols:
+        set split_cols = list_push(split_cols, [])
+    var source_row = 0
+    while source_row < frame_rows(frame):
+        var height = 1
+        for cells in cols:
+            let count = len(text_split(text_replace_native(cells[source_row], "\r\n", "\n"), "\n"))
+            if count > height:
+                set height = count
+        var line_at = 0
+        while line_at < height:
+            set starts = list_push(starts, line_at == 0)
+            var column_at = 0
+            var next_cols: List[List[Text]] = []
+            for cells in cols:
+                let lines = text_split(text_replace_native(cells[source_row], "\r\n", "\n"), "\n")
+                var piece = ""
+                if line_at < len(lines):
+                    set piece = lines[line_at]
+                set next_cols = list_push(next_cols, list_push(split_cols[column_at], piece))
+                set column_at = column_at + 1
+            set split_cols = next_cols
+            set line_at = line_at + 1
+        set source_row = source_row + 1
+    set cols = split_cols
     var shown: List[List[Text]] = []
     var widths: List[Int] = []
     var at = 0
@@ -663,7 +700,7 @@ pub fn frame_to_markdown(frame: Frame, format: Text) -> Result[Text, StdError]:
         set shown = list_push(shown, list_concat([padded(headed, width, if_left(aligns[at]))], again_aligned(again, width, aligns[at])))
         set widths = list_push(widths, width)
         set at = at + 1
-    return Ok(markdown_table(shown, widths, aligns, format, frame_rows(frame)))
+    return Ok(markdown_table(shown, widths, aligns, format, len(starts), starts))
 
 fn if_left(align: Text) -> Text:
     if align == "left":
@@ -679,7 +716,7 @@ fn again_aligned(cells: List[Text], width: Int, align: Text) -> List[Text]:
             set out = list_push(out, padded(one, width, "right"))
     return out
 
-fn markdown_table(columns: List[List[Text]], widths: List[Int], aligns: List[Text], format: Text, rows: Int) -> Text:
+fn markdown_table(columns: List[List[Text]], widths: List[Int], aligns: List[Text], format: Text, rows: Int, starts: List[Bool]) -> Text:
     var lines: List[Text] = []
     var rule: List[Text] = []
     var at = 0
@@ -709,7 +746,7 @@ fn markdown_table(columns: List[List[Text]], widths: List[Int], aligns: List[Tex
             set lines = list_push(lines, "| " + text_join_native(parts, " | ") + " |")
             if line == 0:
                 set lines = list_push(lines, grid_rule(widths, "="))
-            else:
+            else if line == rows or starts[line]:
                 set lines = list_push(lines, grid_rule(widths, "-"))
         else:
             set lines = list_push(lines, "| " + text_join_native(parts, " | ") + " |")

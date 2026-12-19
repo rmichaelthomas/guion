@@ -106,13 +106,35 @@ pub fn fixed_text(value: Float64, places: Int) -> Text:
             return sign + "0"
         return sign + "0." + zeros(places)
     let d = shortest(x)
-    let q = rounded_coefficient(d.coefficient, d.exponent, -(d.exponent + places), x)
+    let drop = -(d.exponent + places)
+    var q = 0
+    if drop > 0:
+        set q = rounded_coefficient(d.coefficient, d.exponent, drop, x)
+    else:
+        # More places are asked for than the shortest text has digits: the digits after it are those of the exact binary value
+        # (`%.20f` of 0.1 is 0.10000000000000000555, and 9.35e49 has its exact integer digits), not zeros.
+        set q = exact_scaled(x, places)
     var digits = int_to_text(q)
     if places == 0:
         return sign + digits
     while len(digits) <= places:
         set digits = "0" + digits
     return sign + text_slice(digits, 0, len(digits) - places) + "." + text_slice(digits, len(digits) - places, len(digits))
+
+# `x * 10^places` rounded half to even, from the exact binary value of `x` (not negative).
+fn exact_scaled(x: Float64, places: Int) -> Int:
+    let parts = exact_parts(x)
+    let numerator = parts[0] * pow10(places)
+    let denominator = pow2(parts[1])
+    let q = numerator // denominator
+    let twice = (numerator - q * denominator) * 2
+    if twice > denominator:
+        return q + 1
+    if twice < denominator:
+        return q
+    if q % 2 == 1:
+        return q + 1
+    return q
 
 fn negative_zero(value: Float64) -> Bool:
     return value == 0.0 and (float_to_text(value) == "-0" or float_to_text(value) == "-0.0")

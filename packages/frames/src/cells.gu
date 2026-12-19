@@ -10,6 +10,7 @@
 # takes the same rules as a map of options; this is the one for cells already in memory.
 
 import "std:text"
+import "std:regex"
 import "std:csv"
 import "column.gu"
 import "cast.gu"
@@ -120,10 +121,48 @@ fn plain_digits(chars: List[Text]) -> Bool:
     return len(chars) > 0 and not (len(chars) == 1 and (chars[0] == "+" or chars[0] == "-"))
 
 # A cell as the text a number parser reads: thousands marks removed, the decimal mark made a point, white space trimmed.
+# A number is padded with ASCII white space only (space, tab, line ends, vertical tab, form feed), as the delimited-file reader
+# skips it: a non-breaking space or another Unicode space makes the cell text.
+fn is_blank(one: Text) -> Bool:
+    return one == " " or one == "\t" or one == "\n" or one == "\r" or one == "\u{0b}" or one == "\u{0c}"
+
+fn trim_blanks(cell: Text) -> Text:
+    let chars = text_chars(cell)
+    var start = 0
+    var end = len(chars)
+    while start < end and is_blank(chars[start]):
+        set start = start + 1
+    while end > start and is_blank(chars[end - 1]):
+        set end = end - 1
+    if start == 0 and end == len(chars):
+        return cell
+    var out = ""
+    var at = start
+    while at < end:
+        set out = out + chars[at]
+        set at = at + 1
+    return out
+
+# A thousands mark before the first digit makes the cell text (`,1`); it is dropped between and after digits.
+fn without_thousands(text: Text, mark: Text) -> Text:
+    let chars = text_chars(text)
+    var out = ""
+    var digit = false
+    for one in chars:
+        if one == mark and digit:
+            set out = out
+        else if one == mark:
+            return "?"
+        else:
+            if one >= "0" and one <= "9":
+                set digit = true
+            set out = out + one
+    return out
+
 fn numeric_text(cell: Text, rules: CellRules) -> Text:
-    var text = text_trim_native(cell)
+    var text = trim_blanks(cell)
     if rules.thousands != "":
-        set text = text_replace_native(text, rules.thousands, "")
+        set text = without_thousands(text, rules.thousands)
     if rules.decimal != "." and rules.decimal != "":
         set text = text_replace_native(text, ".", "?")
         set text = text_replace_native(text, rules.decimal, ".")
@@ -133,7 +172,7 @@ fn numeric_text(cell: Text, rules: CellRules) -> Text:
 # integer (the delimited-file reader's rule; as a float it is still read).
 fn int_text(cell: Text, rules: CellRules) -> Text:
     if rules.thousands != "":
-        let chars = text_chars(text_trim_native(cell))
+        let chars = text_chars(trim_blanks(cell))
         var at = 0
         if len(chars) > 0 and (chars[0] == "+" or chars[0] == "-"):
             set at = 1
@@ -178,6 +217,24 @@ fn as_bool(text: Text, rules: CellRules) -> Option[Bool]:
 fn parse_failure(name: Text, cell: Text, kind: Text) -> StdError:
     return frame_error("E_FRAME_PARSE", "column `" + name + "`: `" + cell + "` is not a valid " + kind)
 
+# A whole number below i64's least or above u64's greatest is text when nothing fixes the kind, as pandas keeps it; up to
+# u64's greatest it is read as f64, since Frames has no unsigned column.
+fn whole_number_too_long(text: Text) -> Bool:
+    if not plain_digits(text_chars(text)):
+        return false
+    var negative = false
+    var digits = text
+    if text_starts_with(text, "-"):
+        set negative = true
+        set digits = text_slice(text, 1, len(text))
+    else if text_starts_with(text, "+"):
+        set digits = text_slice(text, 1, len(text))
+    while len(digits) > 1 and text_starts_with(digits, "0"):
+        set digits = text_slice(digits, 1, len(digits))
+    if negative:
+        return len(digits) > 19 or (len(digits) == 19 and digits > "9223372036854775808")
+    return len(digits) > 20 or (len(digits) == 20 and digits > "18446744073709551615")
+
 # The kind a column of present cells has when nothing fixes it.
 fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
     var ints = true
@@ -187,7 +244,7 @@ fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
         let text = numeric_text(cell, rules)
         if ints and not is_some(as_int(int_text(cell, rules))):
             set ints = false
-        if floats and not is_some(as_float(text)):
+        if floats and ( not is_some(as_float(text)) or whole_number_too_long(text)):
             set floats = false
         if bools and not is_some(as_bool(cell, rules)):
             set bools = false
@@ -349,13 +406,115 @@ pub fn cells_column_in_guion(name: Text, cells: List[Text], rules: CellRules) ->
     if wants_date and column_kind(built) == "text":
         var options = datetime_options()
         set options = datetime_with_format(options, rules.date_format)
-        set options = datetime_with_dayfirst(options, rules.dayfirst)
+        var order = rules.dayfirst
+        if rules.date_format == "" or rules.date_format == "ISO8601":
+            var shown: List[Text] = []
+            var at = 0
+            for cell in cells:
+                if not missing[at]:
+                    set shown = list_push(shown, cell)
+                set at = at + 1
+            match date_order(shown, rules.dayfirst):
+                Some(found):
+                    set order = found
+                None:
+                    return Ok(built)
+        set options = datetime_with_dayfirst(options, order)
         let parsed = column_to_datetime_with(built, options)
         if is_ok(parsed):
             return Ok(unwrap(parsed))
         if rules.date_format != "":
             return Err(error(parsed))
     return Ok(built)
+
+# ---- Dates: one reading for the whole column ----------------------------------------------------------------------------
+
+# The shape of a date text with its numbers blurred: runs of one or two digits are `n`, three or four `Y`, more `F`, so that
+# `2020-01-01 10:00` and `2020-01-02` differ and `1/2/2020` and `01/02/2020` do not.
+fn date_shape(text: Text) -> Text:
+    var out = ""
+    var run = 0
+    var body = text_trim_native(text)
+    match regex_replace("(Z|z|[+-]\\d{2}:?\\d{2})$", body, ""):
+        Ok(stripped):
+            set body = stripped
+        Err(problem):
+            set body = body
+    for ch in text_chars(body):
+        if ch >= "0" and ch <= "9":
+            set run = run + 1
+        else:
+            if run > 0:
+                set out = out + shape_run(run)
+                set run = 0
+            set out = out + ch
+    if run > 0:
+        set out = out + shape_run(run)
+    return out
+
+fn shape_run(run: Int) -> Text:
+    if run <= 2:
+        return "n"
+    if run <= 4:
+        return "Y"
+    return "F"
+
+# The UTC offset a date text ends with (`Z` is `+0000`), or empty.
+fn date_offset(text: Text) -> Text:
+    match regex_find("(Z|z|[+-]\\d{2}:?\\d{2})\\s*$", text):
+        Ok(found):
+            match found:
+                Some(groups):
+                    var offset = text_replace_native(groups[1], ":", "")
+                    if offset == "Z" or offset == "z":
+                        return "+0000"
+                    return offset
+                None:
+                    return ""
+        Err(problem):
+            return ""
+
+# The first two numbers of a text such as `01/02/2020`, `13.2.20` or `5-6-2021`: empty if it is not one.
+fn slash_numbers(text: Text) -> List[Int]:
+    match regex_find("^\\s*(\\d{1,2})[/.-](\\d{1,2})[/.-]\\d{2,4}", text):
+        Ok(found):
+            match found:
+                Some(groups):
+                    return [unwrap(text_parse_int(groups[1])), unwrap(text_parse_int(groups[2]))]
+                None:
+                    return []
+        Err(problem):
+            return []
+
+# The reading `parse_dates` gives a column of text cells without a format: pandas takes the layout from the first value and
+# reads every other value in it, a value that does not fit leaves the whole column as text. The same here: the values must
+# have one shape and one offset, and a day and month written with slashes are read in the order the first one shows (a first
+# number above 12 is a day, a second above 12 a month, else `dayfirst` decides) and must fit it. Returns the order, or
+# `None` when the column is not one reading.
+fn date_order(present: List[Text], dayfirst: Bool) -> Option[Bool]:
+    let nothing: Option[Bool] = None
+    if len(present) == 0:
+        return Some(dayfirst)
+    let shape = date_shape(present[0])
+    let offset = date_offset(present[0])
+    let first = slash_numbers(present[0])
+    var order = dayfirst
+    if len(first) == 2:
+        if first[0] > 12:
+            set order = true
+        else if first[1] > 12:
+            set order = false
+    for cell in present:
+        if date_shape(cell) != shape or date_offset(cell) != offset:
+            return nothing
+        let numbers = slash_numbers(cell)
+        if len(numbers) == 2:
+            var month = numbers[0]
+            if order:
+                set month = numbers[1]
+            if month > 12:
+                return nothing
+    return Some(order)
 
 # One column from cells that `convert` reads one at a time (pandas' `converters`): the column's kind
 # is the common kind of what `convert` returns. `convert` sees every cell, a missing text included.
