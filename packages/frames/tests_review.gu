@@ -246,3 +246,26 @@ fn test_review_markdown_multiline_grid() -> Unit:
 fn test_review_markdown_multiline_simple() -> Unit:
     assert(unwrap(frame_to_markdown(multiline_frame(), "simple")) == "    a      b     c\n--  ---  ---  ----\n 0  x|y    1  1.5\n 1  l1     2  2.25\n    l2\n    l3\n 2  ok     3  3")
 
+
+# ---- parse_dates reads a column in one layout (review H5) -----------------------------------------------------------------
+
+fn dated(cells: List[Text]) -> Column:
+    var rules = cell_rules()
+    set rules = cell_rules_with_parse_dates(rules, ["a"])
+    return unwrap(cells_column("a", cells, rules))
+
+fn test_review_parse_dates_takes_the_layout_from_the_first_value() -> Unit:
+    # month first from the first value, so the second does not fit: text
+    assert(column_kind(dated(["01/02/2020", "13/02/2020"])) == "text")
+    # day first from the first value (13 is a day)
+    let day_first = dated(["13/02/2020", "01/02/2020"])
+    assert(column_kind(day_first) == "timestamp")
+    assert(column_cell_text(day_first, 1) == "2020-02-01 00:00:00" or column_cell_text(day_first, 1) == "2020-02-01")
+    # one layout, two shapes
+    assert(column_kind(dated(["2020-01-01 10:00", "2020-01-02"])) == "text")
+    assert(column_kind(dated(["2020-01-01", "2020-01-02"])) == "timestamp")
+    assert(column_kind(dated(["1/2/2020", "01/02/2020"])) == "timestamp")
+    # two offsets
+    assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+02:00"])) == "text")
+    assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"])) == "timestamp")
+    assert(column_kind(dated(["2020-01-01T10:00Z", "2020-01-02T10:00+00:00"])) == "timestamp")

@@ -10,6 +10,7 @@
 # takes the same rules as a map of options; this is the one for cells already in memory.
 
 import "std:text"
+import "std:regex"
 import "std:csv"
 import "column.gu"
 import "cast.gu"
@@ -349,13 +350,115 @@ pub fn cells_column_in_guion(name: Text, cells: List[Text], rules: CellRules) ->
     if wants_date and column_kind(built) == "text":
         var options = datetime_options()
         set options = datetime_with_format(options, rules.date_format)
-        set options = datetime_with_dayfirst(options, rules.dayfirst)
+        var order = rules.dayfirst
+        if rules.date_format == "" or rules.date_format == "ISO8601":
+            var shown: List[Text] = []
+            var at = 0
+            for cell in cells:
+                if not missing[at]:
+                    set shown = list_push(shown, cell)
+                set at = at + 1
+            match date_order(shown, rules.dayfirst):
+                Some(found):
+                    set order = found
+                None:
+                    return Ok(built)
+        set options = datetime_with_dayfirst(options, order)
         let parsed = column_to_datetime_with(built, options)
         if is_ok(parsed):
             return Ok(unwrap(parsed))
         if rules.date_format != "":
             return Err(error(parsed))
     return Ok(built)
+
+# ---- Dates: one reading for the whole column ----------------------------------------------------------------------------
+
+# The shape of a date text with its numbers blurred: runs of one or two digits are `n`, three or four `Y`, more `F`, so that
+# `2020-01-01 10:00` and `2020-01-02` differ and `1/2/2020` and `01/02/2020` do not.
+fn date_shape(text: Text) -> Text:
+    var out = ""
+    var run = 0
+    var body = text_trim_native(text)
+    match regex_replace("(Z|z|[+-]\\d{2}:?\\d{2})$", body, ""):
+        Ok(stripped):
+            set body = stripped
+        Err(problem):
+            set body = body
+    for ch in text_chars(body):
+        if ch >= "0" and ch <= "9":
+            set run = run + 1
+        else:
+            if run > 0:
+                set out = out + shape_run(run)
+                set run = 0
+            set out = out + ch
+    if run > 0:
+        set out = out + shape_run(run)
+    return out
+
+fn shape_run(run: Int) -> Text:
+    if run <= 2:
+        return "n"
+    if run <= 4:
+        return "Y"
+    return "F"
+
+# The UTC offset a date text ends with (`Z` is `+0000`), or empty.
+fn date_offset(text: Text) -> Text:
+    match regex_find("(Z|z|[+-]\\d{2}:?\\d{2})\\s*$", text):
+        Ok(found):
+            match found:
+                Some(groups):
+                    var offset = text_replace_native(groups[1], ":", "")
+                    if offset == "Z" or offset == "z":
+                        return "+0000"
+                    return offset
+                None:
+                    return ""
+        Err(problem):
+            return ""
+
+# The first two numbers of a text such as `01/02/2020`, `13.2.20` or `5-6-2021`: empty if it is not one.
+fn slash_numbers(text: Text) -> List[Int]:
+    match regex_find("^\\s*(\\d{1,2})[/.-](\\d{1,2})[/.-]\\d{2,4}", text):
+        Ok(found):
+            match found:
+                Some(groups):
+                    return [unwrap(text_parse_int(groups[1])), unwrap(text_parse_int(groups[2]))]
+                None:
+                    return []
+        Err(problem):
+            return []
+
+# The reading `parse_dates` gives a column of text cells without a format: pandas takes the layout from the first value and
+# reads every other value in it, a value that does not fit leaves the whole column as text. The same here: the values must
+# have one shape and one offset, and a day and month written with slashes are read in the order the first one shows (a first
+# number above 12 is a day, a second above 12 a month, else `dayfirst` decides) and must fit it. Returns the order, or
+# `None` when the column is not one reading.
+fn date_order(present: List[Text], dayfirst: Bool) -> Option[Bool]:
+    let nothing: Option[Bool] = None
+    if len(present) == 0:
+        return Some(dayfirst)
+    let shape = date_shape(present[0])
+    let offset = date_offset(present[0])
+    let first = slash_numbers(present[0])
+    var order = dayfirst
+    if len(first) == 2:
+        if first[0] > 12:
+            set order = true
+        else if first[1] > 12:
+            set order = false
+    for cell in present:
+        if date_shape(cell) != shape or date_offset(cell) != offset:
+            return nothing
+        let numbers = slash_numbers(cell)
+        if len(numbers) == 2:
+            var month = numbers[0]
+            if order:
+                set month = numbers[1]
+            if month > 12:
+                return nothing
+    return Some(order)
 
 # One column from cells that `convert` reads one at a time (pandas' `converters`): the column's kind
 # is the common kind of what `convert` returns. `convert` sees every cell, a missing text included.
