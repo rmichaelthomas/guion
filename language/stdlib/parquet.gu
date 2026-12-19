@@ -39,7 +39,17 @@ pub import "std:http_types"
 #   a NaN or an infinity ........................... E_PARQUET_VALUE (a Guion Float64 is finite)
 #   TIMESTAMP (millis, micros, nanos), INT96 and DATE .... timestamp, in microseconds since the
 #                                                     epoch: nanoseconds are floored to a
-#                                                     microsecond, a DATE is midnight UTC
+#                                                     microsecond, a DATE is midnight UTC. The
+#                                                     unit of the file rides beside the values: a
+#                                                     timestamp column's `offsets` hold [1] for
+#                                                     milliseconds and [3] for nanoseconds (INT96
+#                                                     is nanoseconds; empty for microseconds), and
+#                                                     for nanoseconds `codes` hold the nanoseconds
+#                                                     below the microsecond of each row. A write
+#                                                     reads the same: `offsets` [1] writes
+#                                                     TIMESTAMP(MILLIS) (whole milliseconds of
+#                                                     `ints`), [3] writes TIMESTAMP(NANOS) of
+#                                                     `ints` * 1000 + `codes`
 #   TIME ........................................... i64 microseconds since midnight
 #
 # Time zones. A timestamp column's `dictionary` holds its zone name when it has one, as one entry. On a read,

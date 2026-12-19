@@ -365,6 +365,21 @@ pub(super) enum Conv {
 }
 
 impl Conv {
+    /// The unit a timestamp column is stored in, as the code a column carries in `offsets`: 1 for milliseconds, 3 for
+    /// nanoseconds (an INT96 value holds nanoseconds), 0 for microseconds and everything that is not a timestamp. The
+    /// column's `ints` stay in microseconds (rounded down), and `codes` hold the nanoseconds below the microsecond.
+    pub(super) fn unit_code(self) -> i64 {
+        match self {
+            Conv::Timestamp(TimeUnit::Millis) => 1,
+            Conv::Timestamp(TimeUnit::Nanos) | Conv::Int96 => 3,
+            // A time of day is an `i64` column whose `offsets` say so: 12 for microseconds (milliseconds are scaled to them),
+            // 13 for nanoseconds, which `codes` complete as for a timestamp.
+            Conv::Time(TimeUnit::Nanos) => 13,
+            Conv::Time(_) => 12,
+            _ => 0,
+        }
+    }
+
     pub(super) fn kind(self) -> Kind {
         match self {
             Conv::Bool => Kind::Bool,
@@ -585,6 +600,8 @@ fn check_row_counts(meta: &FileMetaData) -> Result<(), Failure> {
 /// A page's (or dictionary's) values after conversion to the column's kind.
 pub(super) enum Out {
     Ints(Vec<i64>),
+    /// A timestamp in nanoseconds: whole microseconds (rounded down) and the nanoseconds left over (0 to 999).
+    Micros(Vec<i64>, Vec<i64>),
     Floats(Vec<f64>),
     Flags(Vec<bool>),
     /// Codes into the column's dictionary.
@@ -598,6 +615,7 @@ pub(super) enum Out {
 /// the first time a page refers to them, so codes follow first appearance in the rows.
 enum DictOut {
     Ints(Vec<i64>),
+    Micros(Vec<i64>, Vec<i64>),
     Floats(Vec<f64>),
     Flags(Vec<bool>),
     Texts {
@@ -616,6 +634,10 @@ pub(super) struct Builder {
     offsets: Vec<i64>,
     data: Vec<u8>,
     ints: Vec<i64>,
+    /// For a timestamp in nanoseconds: the nanoseconds below the microsecond of each row.
+    rems: Vec<i64>,
+    /// The unit code of a timestamp column (see `Conv::unit_code`).
+    pub(super) unit: i64,
     floats: Vec<f64>,
     flags: Vec<bool>,
     codes: Vec<i64>,
@@ -638,6 +660,8 @@ impl Builder {
             offsets: Vec::new(),
             data: Vec::new(),
             ints: Vec::new(),
+            rems: Vec::new(),
+            unit: 0,
             floats: Vec::new(),
             flags: Vec::new(),
             codes: Vec::new(),
@@ -692,6 +716,10 @@ impl Builder {
         }
         match out {
             Out::Ints(values) => scatter!(self.ints, values, 0),
+            Out::Micros(values, rems) => {
+                scatter!(self.ints, values, 0);
+                scatter!(self.rems, rems, 0)
+            }
             Out::Floats(values) => scatter!(self.floats, values, 0.0),
             Out::Flags(values) => scatter!(self.flags, values, false),
             Out::Codes(values) => scatter!(self.codes, values, 0),
@@ -810,10 +838,18 @@ impl Builder {
             ints: self.ints,
             floats: self.floats,
             flags: self.flags,
-            codes: self.codes,
+            codes: if self.rems.is_empty() {
+                self.codes
+            } else {
+                self.rems
+            },
             dictionary: self.dictionary.values,
             valid: self.valid,
-            offsets: self.offsets,
+            offsets: if (self.kind == Kind::Timestamp || self.kind == Kind::I64) && self.unit != 0 {
+                vec![self.unit]
+            } else {
+                self.offsets
+            },
             data: self.data,
             children: Vec::new(),
         }
@@ -956,6 +992,10 @@ impl Converter<'_> {
                         TimeUnit::Nanos => value.div_euclid(1000),
                     });
                 }
+                if unit == TimeUnit::Nanos {
+                    let rems = values.iter().map(|value| value.rem_euclid(1000)).collect();
+                    return Ok(Out::Micros(out, rems));
+                }
                 Out::Ints(out)
             }
             (Conv::Time(unit), Values::I32(values)) => {
@@ -979,10 +1019,15 @@ impl Converter<'_> {
                         TimeUnit::Nanos => value.div_euclid(1000),
                     });
                 }
+                if unit == TimeUnit::Nanos {
+                    let rems = values.iter().map(|value| value.rem_euclid(1000)).collect();
+                    return Ok(Out::Micros(out, rems));
+                }
                 Out::Ints(out)
             }
             (Conv::Int96, Values::Bytes(values)) => {
                 let mut out = Vec::with_capacity(values.len());
+                let mut rems = Vec::with_capacity(values.len());
                 for index in 0..values.len() {
                     let bytes = values.get(index);
                     if bytes.len() != 12 {
@@ -1000,8 +1045,9 @@ impl Converter<'_> {
                         .and_then(|days| days.checked_add((nanos / 1000) as i64))
                         .ok_or_else(|| self.overflow("an INT96 timestamp"))?;
                     out.push(micros);
+                    rems.push((nanos % 1000) as i64);
                 }
-                Out::Ints(out)
+                Out::Micros(out, rems)
             }
             (Conv::Decimal { scale }, Values::I32(values)) => Out::Floats(
                 values
@@ -1384,6 +1430,7 @@ impl ChunkReader<'_> {
         } else {
             match converter.scalars(&values)? {
                 Out::Ints(values) => DictOut::Ints(values),
+                Out::Micros(values, rems) => DictOut::Micros(values, rems),
                 Out::Floats(values) => DictOut::Floats(values),
                 Out::Flags(values) => DictOut::Flags(values),
                 Out::Codes(_) | Out::Blobs(_) => unreachable!("scalars never give codes"),
@@ -1428,6 +1475,10 @@ impl ChunkReader<'_> {
             }
             return Ok(match dictionary {
                 DictOut::Ints(values) => Out::Ints(gather(values, &indices).ok_or_else(outside)?),
+                DictOut::Micros(values, rems) => Out::Micros(
+                    gather(values, &indices).ok_or_else(outside)?,
+                    gather(rems, &indices).ok_or_else(outside)?,
+                ),
                 DictOut::Floats(values) => {
                     Out::Floats(gather(values, &indices).ok_or_else(outside)?)
                 }
@@ -2233,11 +2284,9 @@ fn read_columns_in(
         let kind = conv.kind();
         let bytes = total_rows.saturating_mul(Builder::bytes_per_row(kind) + VALID_BYTES);
         meter.take(bytes)?;
-        builders.push(Some(Builder::new(
-            &layout.tops[index].name,
-            kind,
-            total_rows,
-        )));
+        let mut builder = Builder::new(&layout.tops[index].name, kind, total_rows);
+        builder.unit = conv.unit_code();
+        builders.push(Some(builder));
     }
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
@@ -2404,7 +2453,9 @@ fn scaled(unit: TimeUnit, value: i64) -> Option<i64> {
     }
 }
 
-fn decode_stat(conv: Conv, physical: i32, bytes: &[u8]) -> Option<Stat> {
+/// `upper` is true for a maximum: a nanosecond timestamp's bound is rounded up to the microsecond, so a row group that
+/// holds 12:00:00.0000005 is never cut by a filter at 12:00:00.000000 (both bounds are in microseconds).
+fn decode_stat(conv: Conv, physical: i32, bytes: &[u8], upper: bool) -> Option<Stat> {
     let le_i64 = || Some(i64::from_le_bytes(bytes.try_into().ok()?));
     let le_i32 = || Some(i32::from_le_bytes(bytes.try_into().ok()?));
     match conv {
@@ -2431,6 +2482,9 @@ fn decode_stat(conv: Conv, physical: i32, bytes: &[u8]) -> Option<Stat> {
         }
         Conv::Date => le_i32()
             .and_then(|days| i64::from(days).checked_mul(MICROS_PER_DAY))
+            .map(Stat::Timestamp),
+        Conv::Timestamp(TimeUnit::Nanos) if upper => le_i64()
+            .and_then(|v| v.checked_add(999).map(|up| up.div_euclid(1000)))
             .map(Stat::Timestamp),
         Conv::Timestamp(unit) => le_i64().and_then(|v| scaled(unit, v)).map(Stat::Timestamp),
         Conv::Time(unit) => {
@@ -2488,8 +2542,8 @@ pub fn row_groups(
                         // Both bounds or neither: one alone cannot rule a group in or out.
                         if let (Some(low), Some(high)) = (&found.min_value, &found.max_value) {
                             if let (Some(low), Some(high)) = (
-                                decode_stat(conv, leaf.physical, low),
-                                decode_stat(conv, leaf.physical, high),
+                                decode_stat(conv, leaf.physical, low, false),
+                                decode_stat(conv, leaf.physical, high, true),
                             ) {
                                 // A float range that is not ordered (a writer that let a NaN into the
                                 // comparisons) rules nothing out.

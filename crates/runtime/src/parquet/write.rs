@@ -336,7 +336,26 @@ fn leaf_element(view: &Column<'_>, name: &str, repetition: i32) -> SchemaElement
         ..SchemaElement::default()
     };
     match view.kind {
-        Kind::I64 => element.physical = Some(md::INT64),
+        Kind::I64 => {
+            element.physical = Some(md::INT64);
+            // `offsets` 12 or 13 make the column a time of day (microseconds or nanoseconds), as the reader gives it.
+            match view.offsets.first() {
+                Some(12) => {
+                    element.converted = Some(md::CONVERTED_TIME_MICROS);
+                    element.logical = Some(LogicalType::Time {
+                        utc: false,
+                        unit: TimeUnit::Micros,
+                    });
+                }
+                Some(13) => {
+                    element.logical = Some(LogicalType::Time {
+                        utc: false,
+                        unit: TimeUnit::Nanos,
+                    });
+                }
+                _ => {}
+            }
+        }
         Kind::F64 => element.physical = Some(md::DOUBLE),
         Kind::Bool => element.physical = Some(md::BOOLEAN),
         Kind::Text => {
@@ -345,13 +364,24 @@ fn leaf_element(view: &Column<'_>, name: &str, repetition: i32) -> SchemaElement
             element.logical = Some(LogicalType::String);
         }
         Kind::Timestamp => {
+            // `offsets` of a timestamp column hold its unit: 1 milliseconds, 3 nanoseconds (microseconds when empty).
+            let unit = match view.offsets.first() {
+                Some(1) => TimeUnit::Millis,
+                Some(3) => TimeUnit::Nanos,
+                _ => TimeUnit::Micros,
+            };
             element.physical = Some(md::INT64);
-            element.converted = Some(md::CONVERTED_TIMESTAMP_MICROS);
+            element.converted = match unit {
+                TimeUnit::Millis => Some(md::CONVERTED_TIMESTAMP_MILLIS),
+                TimeUnit::Micros => Some(md::CONVERTED_TIMESTAMP_MICROS),
+                // The older converted types stop at microseconds: a nanosecond column has the logical type alone.
+                TimeUnit::Nanos => None,
+            };
             // A column with a zone (its name is the one dictionary entry) is an instant, adjusted to
             // UTC; one without is a wall-clock reading, as pandas writes a naive column.
             element.logical = Some(LogicalType::Timestamp {
                 utc: !view.dictionary.is_empty(),
-                unit: TimeUnit::Micros,
+                unit,
             });
         }
         // Bytes that need not be UTF-8: a BYTE_ARRAY with no annotation.
@@ -572,6 +602,19 @@ fn gather(source: &Column<'_>, shred: &Shred) -> Owned {
                     }
                 })
                 .collect();
+            if matches!(source.kind, Kind::Timestamp | Kind::I64) && !source.codes.is_empty() {
+                owned.codes = shred
+                    .pick
+                    .iter()
+                    .map(|pick| {
+                        if *pick == NO_ROW {
+                            0
+                        } else {
+                            source.codes[at(*pick)]
+                        }
+                    })
+                    .collect();
+            }
         }
         Kind::F64 => {
             owned.floats = shred
@@ -1321,6 +1364,50 @@ pub fn write_columns(
     for (index, shred) in shreds.iter().enumerate() {
         owned.push(nested_leaf[index].then(|| gather(sources[index], shred)));
     }
+    // A timestamp in milliseconds or nanoseconds is written in that unit: its values come as whole microseconds and,
+    // for nanoseconds, the nanoseconds below them in `codes`.
+    let mut converted: Vec<Option<Vec<i64>>> = Vec::with_capacity(leaves.len());
+    for index in 0..leaves.len() {
+        let source = sources[index];
+        let (ints, codes, valid): (&[i64], &[i64], &[bool]) = match &owned[index] {
+            None => (source.ints, source.codes, source.valid),
+            Some(values) => (&values.ints, &values.codes, &values.valid),
+        };
+        let unit = source.offsets.first().copied().unwrap_or(0);
+        // 1 and 3 are a timestamp in milliseconds and nanoseconds, 13 a time of day in nanoseconds.
+        let wanted = match source.kind {
+            Kind::Timestamp => unit == 1 || unit == 3,
+            Kind::I64 => unit == 13,
+            _ => false,
+        };
+        if !wanted {
+            converted.push(None);
+            continue;
+        }
+        let mut out = Vec::with_capacity(ints.len());
+        for (at, value) in ints.iter().enumerate() {
+            if !valid.get(at).copied().unwrap_or(true) {
+                out.push(0);
+            } else if unit == 1 && source.kind == Kind::Timestamp {
+                out.push(value.div_euclid(1000));
+            } else {
+                let rem = codes.get(at).copied().unwrap_or(0);
+                match value
+                    .checked_mul(1000)
+                    .and_then(|nanos| nanos.checked_add(rem))
+                {
+                    Some(nanos) if (0..1000).contains(&rem) => out.push(nanos),
+                    _ => {
+                        return Err(Failure::value(format!(
+                        "column `{}`: a timestamp is outside the range of nanoseconds in 64 bits",
+                        source.name
+                    )))
+                    }
+                }
+            }
+        }
+        converted.push(Some(out));
+    }
     let mut specs: Vec<LeafSpec<'_>> = Vec::with_capacity(leaves.len());
     for (index, info) in leaves.iter().enumerate() {
         match &owned[index] {
@@ -1328,7 +1415,7 @@ pub fn write_columns(
                 view: Column {
                     name: sources[index].name,
                     kind: sources[index].kind,
-                    ints: sources[index].ints,
+                    ints: converted[index].as_deref().unwrap_or(sources[index].ints),
                     floats: sources[index].floats,
                     flags: sources[index].flags,
                     codes: sources[index].codes,
@@ -1349,7 +1436,7 @@ pub fn write_columns(
                 view: Column {
                     name: sources[index].name,
                     kind: sources[index].kind,
-                    ints: &values.ints,
+                    ints: converted[index].as_deref().unwrap_or(&values.ints),
                     floats: &values.floats,
                     flags: &values.flags,
                     codes: &values.codes,
