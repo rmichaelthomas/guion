@@ -1,0 +1,111 @@
+
+fn cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump(frame: Frame) -> Text:
+    var lines: List[Text] = ["index=" + text_join(frame_index_names(frame), ",")]
+    for column in frame_columns(frame):
+        set lines = list_push(lines, column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells_of(column), "|"))
+    return text_join(lines, "\n")
+
+# What Guion reads from the page, in the form the expected texts have: the tables joined by "--" lines, or the error code.
+fn render(page: Text) -> Text:
+    match frames_read_html_text(page, html_read_options()):
+        Ok(tables):
+            var parts: List[Text] = []
+            for table in tables:
+                set parts = list_push(parts, dump(table))
+            return text_join(parts, "\n--\n")
+        Err(problem):
+            return problem.code
+
+# The pages from `from` up to `to` that Guion reads differently from pandas, each with both answers (empty when none).
+fn check_pages(from: Int, to: Int) -> Text:
+    let all = pages()
+    let expected = wants()
+    var report = ""
+    var at = from
+    while at < to:
+        let got = render(all[at])
+        if got != expected[at]:
+            set report = report + "PAGE " + int_to_text(at) + ": " + all[at] + "\nGOT\n" + got + "\nWANT\n" + expected[at] + "\n\n"
+        set at = at + 1
+    if report != "":
+        write_text("fixtures/docio/_diff_html_random_" + int_to_text(from) + ".txt", report)
+    return report
+
+# The same pieces the pages are made from, for pages Guion builds itself.
+fn pieces() -> List[Text]:
+    return ["<table>", "</table>", "<tr>", "</tr>", "<td>", "</td>", "<th>", "</th>", "<thead>", "</thead>", "<tbody>", "</tbody>", "<tfoot>", "<caption>", "</caption>", "<colgroup>", "<col>", "<p>", "</p>", "<div>", "</div>", "<ul>", "<li>", "</li>", "<dl>", "<dt>", "<dd>", "<select>", "<option>", "<optgroup>", "<br>", "<br/>", "<img src=a.png alt='x y'>", "<a href=\"u?a=1&amp;b=2\">", "</a>", "<b>", "</b>", "<span style=\"display: none\">", "</span>", "<!-- c -->", "<!-- open", "<![CDATA[x<y]]>", "<?xml v?>", "<!DOCTYPE html>", "<script>if (a < b) { x = '</p>'; }</script>", "<style>td{}</style>", "<script>never closed", "text", " ", "\n", "a &amp; b", "&lt;&#65;&#x42;&#0;&bogus;&", "&nbsp;x", "é日本", "a < b", "<", "<>", "<1>", "x<", "<TD COLSPAN=2 colspan=3>", "<td class=\"a\" id=b disabled>", "<td =x>", "<td a='unclosed>", "<td a=b/>", "</", "</td", "</nope>", "<html>", "<head>", "<body>", "</html>"]
+
+# The pieces that make rows and cells, drawn more often than the rest so that many of the pages hold tables.
+fn structure() -> List[Text]:
+    return ["<tr>", "<td>", "<td>", "</td>", "<th>", "<thead>", "<tbody>", "<tfoot>", "text", "1", "2.5", "<td colspan=2>", "<td rowspan=2>", "</tr>", "<br>", "<a href=x>", "&amp;", "<caption>"]
+
+fn lcg(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+# No page, however broken, makes the reader fault: every result is a table list or an error, never a runtime error. A page
+# is also read cut at every length of a few hundred bytes' prefix.
+fn test_no_random_page_faults() -> Unit:
+    let pool = pieces()
+    let rows = structure()
+    var seed = 4242
+    var round = 0
+    var tables = 0
+    while round < 3000:
+        set seed = lcg(seed)
+        let count = 1 + seed % 30
+        var page = ""
+        if round % 2 == 0:
+            set page = "<table>"
+        var at = 0
+        while at < count:
+            set seed = lcg(seed)
+            if seed % 3 == 0:
+                set page = page + pool[(seed // 3) % len(pool)]
+            else:
+                set page = page + rows[(seed // 3) % len(rows)]
+            set at = at + 1
+        match frames_read_html_text(page, html_read_options()):
+            Ok(found):
+                set tables = tables + len(found)
+            Err(problem):
+                assert(text_starts_with(problem.code, "E_"))
+        set round = round + 1
+    assert(tables > 150)
+
+fn test_every_prefix_of_a_page_is_read_or_refused() -> Unit:
+    let page = "<html><body><table id=a><caption>c</caption><tr><th>x<th colspan=2>y<tr><td>1<td>2&amp;3<td><a href=u>z</a><tr><td rowspan=2>4<td>5<td>6<tr><td>7<td>8</table><!-- c --><table><tr><td>q</table>"
+    let data = bytes_from_text(page)
+    var cut = 0
+    while cut <= len(data):
+        match frames_read_html_text(text_from_bytes_lossy(bytes_slice(data, 0, cut)), html_read_options()):
+            Ok(found):
+                assert(len(found) >= 0)
+            Err(problem):
+                assert(text_starts_with(problem.code, "E_"))
+        set cut = cut + 1
+
+fn test_nesting_over_512_is_an_error() -> Unit:
+    var deep = "<table><tr><td>x"
+    var at = 0
+    while at < 600:
+        set deep = deep + "<div>"
+        set at = at + 1
+    match frames_read_html_text(deep, html_read_options()):
+        Ok(found):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+    var shallow = "<table><tr><td>x"
+    set at = 0
+    while at < 400:
+        set shallow = shallow + "<div>"
+        set at = at + 1
+    assert(is_ok(frames_read_html_text(shallow, html_read_options())))

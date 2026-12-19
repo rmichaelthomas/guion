@@ -42,7 +42,7 @@ fn test_html_names_and_numbers_are_the_standards() -> Unit:
     assert(one_cell("a&nbsp5") == "a\u{a0}5")
     assert(one_cell("&notit; &amp;amp; &bogus; &") == "\u{ac}it; &amp; &bogus; &")
     assert(one_cell("&Aacute;&NotEqualTilde;&fjlig;") == "\u{c1}\u{2242}\u{338}fj")
-    assert(one_cell("&#0;&#xD800;&#x110000;") == "&#0;&#xD800;&#x110000;")
+    assert(one_cell("&#0;&#xD800;&#x110000;&#99999999999999;&#x81;&#xFFFE;") == "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{81}\u{fffe}")
 
 fn test_a_page_with_too_many_nodes_is_an_error_not_a_fault() -> Unit:
     # Two million `<br>` are two million nodes: past the collection limit.
@@ -98,11 +98,15 @@ fn test_undeclared_invalid_utf_8_is_an_error() -> Unit:
     assert(is_ok(tables) == false)
     assert(error(tables).code == "E_FRAME_PARSE")
 
-fn test_rows_inside_a_form_are_the_tables_rows() -> Unit:
+# pandas' lxml parser takes the rows that are children of the table or sit in a tbody, thead or tfoot; a row wrapped in
+# a form (or a div, or an option) is not one.
+fn test_rows_inside_a_form_are_not_the_tables_rows_as_in_pandas_lxml() -> Unit:
     let page = "<table><form><tr><th>k</th></tr><tr><td>7</td></tr></form></table>"
     let frames = unwrap(frames_read_html_text(page, html_read_options()))
-    assert(frame_rows(frames[0]) == 1)
-    assert(column_cell_text(unwrap(frame_column(frames[0], "k")), 0) == "7")
+    assert(len(frames) == 0)
+    let sectioned = "<table><tbody><form><tr><th>k</th></tr><tr><td>7</td></tr></form></tbody></table>"
+    let kept = unwrap(frames_read_html_text(sectioned, html_read_options()))
+    assert(frame_rows(kept[0]) == 1)
     # A row of a table inside a cell belongs to the inner table only.
     let nested = "<table><tr><th>k</th></tr><tr><td><table><tr><td>9</td></tr></table></td></tr></table>"
     let tables = unwrap(frames_read_html_text(nested, html_read_options()))

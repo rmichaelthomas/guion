@@ -3,12 +3,15 @@
 # `frames_read_html` finds every `<table>` in a page whose text matches `match` (a regular expression;
 # any text node of the table that holds a match, as pandas' lxml reader tests; the default `.+` keeps
 # every table with text) and whose attributes equal `attrs`, and gives one frame for each. The page is
-# read by a lenient HTML tokenizer and tree builder written for this reader: tags and names in any case,
-# attributes with or without quotes, void elements, comments, doctypes and CDATA skipped, `<script>` and
-# `<style>` read as raw text and left out of cell text, character references (the numeric ones and the
-# named ones of the HTML Standard), the optional end tags of `p`, `li`, `td`, `th`, `tr`, `thead`,
-# `tbody`, `tfoot` and `option`, and an end tag with no matching start tag ignored. A table's rows are
-# the `tr` of its `thead`, `tbody` and `tfoot` and its own direct `tr`; with no `thead`, the rows at
+# read the way pandas' lxml parser reads it (libxml2's HTML parser, the one `read_html` tries first): tags and
+# names in any case, attributes with or without quotes, void elements, comments, doctypes, CDATA sections and
+# `<?...>` skipped, `<script>` and `<style>` read as raw text (a script's text is part of the cell's text, a
+# style's is left out with `displayed_only`), character references (the numeric ones and the named ones of the HTML
+# Standard), the end tags libxml2 implies (a `td` ends an open `td`, `span` or `p`, a `tr` ends a `td`, a `p` ends at
+# a block, and so on) and an end tag with no matching start tag ignored; a `html`, `head` or `body` tag that is not
+# the document's own is ignored. No row is implied: a `td` straight in a `table` is no row, as in lxml. A table's
+# rows are the `tr` that are children of its `thead` (and a `thead` that holds cells itself is a row), the `tr`
+# anywhere under a `tbody` or `tfoot` and its own direct `tr`; with no `thead`, the rows at
 # the top made only of `th` are the header. `colspan` repeats a cell to the right and `rowspan` down the
 # next rows, as pandas does, a spanned cell carrying over from the header into the body and from the
 # body into the footer. A cell's text is the text of everything in it with runs of white space
@@ -38,7 +41,7 @@ import "docio.gu"
 # A parsed page as parallel lists indexed by node number (node 0 is the document). `tag` is the lower
 # case element name, `#text` for text; `first`, `last`, `next` and `parent` link the children of a node
 # (-1 for none); a node's attributes are `attr_name[start .. start + count]`.
-pub record HtmlTree:
+record HtmlTree:
     tag: List[Text]
     text: List[Text]
     parent: List[Int]
@@ -63,7 +66,7 @@ fn html_max_cells() -> Int:
 
 # Parses a page natively (`native_html_parse` is a tokenizer and tree builder in one pass). A page with more nodes
 # than the collection limit, or that needs more memory than the allocation limit allows, is an `Err`.
-pub fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
+fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
     match native_html_parse(data):
         Ok(nodes):
             return Ok(HtmlTree(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.last, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value))
@@ -115,13 +118,14 @@ fn py_space(c: Text) -> Bool:
     return c == "\u{1680}" or c == "\u{2028}" or c == "\u{2029}" or c == "\u{202f}" or c == "\u{205f}" or c == "\u{3000}"
 
 # pandas' `_remove_whitespace`: strip, then `[\r\n]+|\s{2,}` becomes one space.
-pub fn remove_whitespace(raw: Text) -> Text:
+fn remove_whitespace(raw: Text) -> Text:
     if len(raw) == 0:
         return raw
-    # Most cell texts are one run of words with single spaces, which this leaves as it is.
-    match regex_is_match("^[^ \\t\\r\\n\\x0b\\x0c\\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[^\\t\\r\\n\\x0b\\x0c\\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000 ]| (?! ))*$", raw):
-        Ok(plain):
-            if plain:
+    # Most cell texts are one run of words with single spaces, which this leaves as it is: a text has no space at either
+    # end, no two spaces together and no other white space. (A search without lookahead, which the regex engine does faster.)
+    match regex_is_match("^ | $|  |[\\t\\r\\n\\x0b\\x0c\\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]", raw):
+        Ok(unusual):
+            if not unusual:
                 return raw
         Err(problem):
             let nothing = 0
@@ -150,25 +154,25 @@ pub fn remove_whitespace(raw: Text) -> Text:
     return text_join_native(out, "")
 
 # A cell: its text and the first link inside it (`has_link` false when there is none).
-pub record HCell:
+record HCell:
     text: Text
     link: Text
     has_link: Bool
     colspan: Int
     rowspan: Int
 
-pub record HtmlRow:
+record HtmlRow:
     cells: List[HCell]
     all_th: Bool
 
 # What a table gives before spans are expanded.
-pub record RawRows:
+record RawRows:
     head: List[HtmlRow]
     body: List[HtmlRow]
     foot: List[HtmlRow]
 
 # The text under `node` and the first `href` of an `a` under it, leaving out hidden parts.
-pub fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
+fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
     # The common cell holds one text node.
     let only = tree.first[node]
     if only >= 0 and tree.next[only] < 0 and tree.tag[only] == "#text":
@@ -209,25 +213,33 @@ pub fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
     return HCell(remove_whitespace(text_join_native(parts, "")), link, has_link, span_of(tree, node, "colspan"), span_of(tree, node, "rowspan"))
 
 # Every text node under `node` (for the `match` test).
-pub fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
+# Whether `pattern` is found in one text (`.` does not match a newline, so the usual pattern `.+` needs a character that is not one).
+fn text_matches(shown: Text, pattern: Text) -> Result[Bool, StdError]:
+    var test = pattern
+    if pattern == ".+":
+        if shown == "\n":
+            return Ok(false)
+        set test = "[^\n]"
+    match regex_is_match(test, shown):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(StdError("E_FRAME_VALUE", "match is not a regular expression: " + problem.message, "", 0, 0))
+
+fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
     var at = tree.first[node]
     var below = 0
+    # The text of an element is the blank text between its tags that the tree does not keep as nodes (`.` does not
+    # match a newline, so the usual pattern `.+` needs a character that is not one).
+    if text_matches(tree.text[node], pattern)? and len(tree.text[node]) > 0:
+        return Ok(true)
     while at >= 0:
-        var hidden = false
         let t = tree.tag[at]
+        var hidden = false
         if t != "#text" and displayed_only and (t == "style" or (tree.attr_count[at] > 0 and style_hides(tree, at))):
             set hidden = true
-        if t == "#text":
-            if pattern == ".+":
-                if len(tree.text[at]) > 0:
-                    return Ok(true)
-            else:
-                match regex_is_match(pattern, tree.text[at]):
-                    Ok(found):
-                        if found:
-                            return Ok(true)
-                    Err(problem):
-                        return Err(StdError("E_FRAME_VALUE", "match is not a regular expression: " + problem.message, "", 0, 0))
+        if len(tree.text[at]) > 0 and text_matches(tree.text[at], pattern)?:
+            return Ok(true)
         if not hidden and tree.first[at] >= 0:
             set at = tree.first[at]
             set below = below + 1
@@ -241,7 +253,7 @@ pub fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only
                 set at = tree.next[at]
     return Ok(false)
 
-pub fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
+fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
     var cells: List[HCell] = []
     var all_th = true
     var child = tree.first[tr]
@@ -271,16 +283,23 @@ fn span_of(tree: HtmlTree, node: Int, name: Text) -> Int:
                 Err(problem):
                     return 1
 
+fn has_direct_cells(tree: HtmlTree, node: Int) -> Bool:
+    var child = tree.first[node]
+    while child >= 0:
+        if tree.tag[child] == "td" or tree.tag[child] == "th":
+            return true
+        set child = tree.next[child]
+    return false
+
 # The rows of one table in the three sections.
-pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
+fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
     var head_ids: List[Int] = []
+    var theads: List[Int] = []
     var body_ids: List[Int] = []
     var root_ids: List[Int] = []
     var foot_ids: List[Int] = []
-    var in_head = 0
     var in_body = 0
     var in_foot = 0
-    var in_nested = 0
     var at = tree.first[table]
     var below = 0
     while at >= 0:
@@ -288,26 +307,22 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
         var hidden = false
         if t != "#text" and displayed_only and (t == "style" or (tree.attr_count[at] > 0 and style_hides(tree, at))):
             set hidden = true
+        if t == "thead" and not hidden:
+            set theads = list_push(theads, at)
         if t == "tr" and not hidden:
-            if in_head > 0:
-                set head_ids = list_push(head_ids, at)
             if in_body > 0:
                 set body_ids = list_push(body_ids, at)
             if in_foot > 0:
                 set foot_ids = list_push(foot_ids, at)
-            # A row of this table that no section holds, however many other elements (a `form`) wrap it.
-            if in_nested == 0 and in_head + in_body + in_foot == 0:
+            # A row that is a child of the table itself (lxml's `./tr`; a row wrapped in another element is not one).
+            if tree.parent[at] == table:
                 set root_ids = list_push(root_ids, at)
         var descend = not hidden and tree.first[at] >= 0
         if descend:
-            if t == "thead":
-                set in_head = in_head + 1
             if t == "tbody":
                 set in_body = in_body + 1
             if t == "tfoot":
                 set in_foot = in_foot + 1
-            if t == "table":
-                set in_nested = in_nested + 1
             set at = tree.first[at]
             set below = below + 1
         else:
@@ -323,14 +338,20 @@ pub fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
                     set at = tree.parent[at]
                     set below = below - 1
                     let up = tree.tag[at]
-                    if up == "thead":
-                        set in_head = in_head - 1
                     if up == "tbody":
                         set in_body = in_body - 1
                     if up == "tfoot":
                         set in_foot = in_foot - 1
-                    if up == "table":
-                        set in_nested = in_nested - 1
+    # The header is, for every thead in page order, its own rows and then (lxml leaves `<thead><th>a<th>b</thead>`
+    # without a row) the thead itself when cells sit directly in it.
+    for thead in theads:
+        var child = tree.first[thead]
+        while child >= 0:
+            if tree.tag[child] == "tr":
+                set head_ids = list_push(head_ids, child)
+            set child = tree.next[child]
+        if has_direct_cells(tree, thead):
+            set head_ids = list_push(head_ids, thead)
     var head: List[HtmlRow] = []
     for id in head_ids:
         set head = list_push(head, row_of(tree, id, displayed_only))
@@ -435,7 +456,7 @@ record ExpandedTable:
     body: List[List[HCell]]
     foot: List[List[HCell]]
 
-pub fn expand_table(raw: RawRows) -> Result[ExpandedTable, StdError]:
+fn expand_table(raw: RawRows) -> Result[ExpandedTable, StdError]:
     let head = expand_rows(raw.head, Carry([], [], []), true, 0)?
     let body = expand_rows(raw.body, head.carry, len(raw.foot) > 0, head.count)?
     let foot = expand_rows(raw.foot, body.carry, false, body.count)?
@@ -531,7 +552,7 @@ fn unnamed_name(at: Int, level: Int, levels: Int) -> Text:
         return "Unnamed: " + int_to_text(at) + "_level_" + int_to_text(level)
     return "Unnamed: " + int_to_text(at)
 
-pub fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
+fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
     var rows: List[List[HCell]] = []
     var header = options.header
     var head_rows = len(table.head)
@@ -569,6 +590,16 @@ pub fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Opt
             set width = len(row)
     if width == 0:
         return Ok(None)
+    if width == 1:
+        # pandas' text parser drops a line with one blank field, so a one-column table loses its blank rows before the
+        # header is picked (and a table of nothing else is no table).
+        var present: List[List[HCell]] = []
+        for row in rows:
+            if len(row) > 0 and row[0].text != "":
+                set present = list_push(present, row)
+        if len(present) == 0:
+            return Ok(None)
+        set rows = present
     var names: List[Text] = []
     var header_links: Map[Text, Text] = {}
     var first_data = 0
@@ -677,7 +708,7 @@ fn tables_of(tree: HtmlTree, options: HtmlReadOptions) -> Result[List[Frame], St
                     None:
                         set keep = false
             if keep:
-                if any_text_matches(tree, node, options.match_text, options.displayed_only)?:
+                if any_text_matches(tree, node, options.match_text, false)?:
                     set found_any = true
                     let raw = table_rows(tree, node, options.displayed_only)
                     let expanded = expand_table(raw)?

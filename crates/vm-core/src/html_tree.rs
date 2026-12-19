@@ -1,6 +1,8 @@
-//! The tolerant HTML tree reader behind the frames package's `read_html` (artifact format 115): the
-//! tokenizer and tree builder the package had in Guion, with the same results, as one pass over
-//! the bytes. It keeps a tree of parallel lists indexed by node number (node 0 is the document).
+//! The tolerant HTML tree reader behind the frames package's `read_html` (artifact format 115): a tokenizer and
+//! tree builder in one pass over the bytes that make the tree pandas' lxml parser (libxml2's HTML parser) makes
+//! for a table: HTML5 tokenizing of tags, comments and character references, libxml2's table of start tags that
+//! end open elements and of end-tag priorities, its ignoring of misplaced `html`, `head` and `body` tags, and no
+//! implied rows. It keeps a tree of parallel lists indexed by node number (node 0 is the document).
 
 /// The most nodes a page may have, whatever the collection limit.
 pub const MAX_NODES: usize = 20_000_000;
@@ -41,42 +43,171 @@ fn is_void(tag: &str) -> bool {
     )
 }
 
-fn is_block(tag: &str) -> bool {
-    matches!(
-        tag,
-        "p" | "div"
-            | "ul"
-            | "ol"
-            | "table"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "pre"
-            | "form"
-            | "blockquote"
-            | "dl"
-            | "hr"
-            | "address"
-            | "fieldset"
-            | "section"
-            | "article"
-            | "header"
-            | "footer"
-            | "nav"
-            | "aside"
-            | "main"
-    )
+/// Where the tag whose name ends at `at` ends: after its attributes (a quote in a value hides a `>`). `None` when
+/// the page ends first.
+fn tag_end(data: &[u8], mut at: usize) -> Option<usize> {
+    let size = data.len();
+    loop {
+        while at < size && (is_white(data[at]) || data[at] == 47) {
+            at += 1;
+        }
+        if at >= size {
+            return None;
+        }
+        if data[at] == 62 {
+            return Some(at + 1);
+        }
+        // An attribute name (a `=` first is part of it).
+        at += 1;
+        while at < size
+            && !(is_white(data[at]) || data[at] == 61 || data[at] == 62 || data[at] == 47)
+        {
+            at += 1;
+        }
+        while at < size && is_white(data[at]) {
+            at += 1;
+        }
+        if at < size && data[at] == 61 {
+            at += 1;
+            while at < size && is_white(data[at]) {
+                at += 1;
+            }
+            if at < size && (data[at] == 34 || data[at] == 39) {
+                let quote = data[at];
+                at += 1;
+                while at < size && data[at] != quote {
+                    at += 1;
+                }
+                if at >= size {
+                    return None;
+                }
+                at += 1;
+            } else {
+                while at < size && !(is_white(data[at]) || data[at] == 62) {
+                    at += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Whether the start tag `new` ends the open element `old` that is on top of the stack: libxml2's table of
+/// start tags that close open elements (a `td` ends an open `span`, `td` or `p`, a `tr` ends a `td`, and so on),
+/// read off lxml for every pair of the HTML 4 and HTML 5 element names.
+fn closes(old: &str, new: &str) -> bool {
+    match new {
+        "a" => matches!(old, "a"),
+        "address" => matches!(old, "p" | "ul"),
+        "blockquote" => matches!(old, "p"),
+        "caption" => matches!(old, "p"),
+        "center" => matches!(old, "b" | "font" | "i" | "p"),
+        "col" => matches!(old, "caption" | "p"),
+        "colgroup" => matches!(old, "caption" | "colgroup" | "p"),
+        "dd" => matches!(old, "address" | "dir" | "dt" | "menu" | "p" | "pre"),
+        "dir" => matches!(old, "p"),
+        "div" => matches!(old, "p"),
+        "dl" => matches!(old, "address" | "dir" | "dt" | "menu" | "p" | "pre"),
+        "dt" => matches!(old, "address" | "dd" | "dir" | "menu" | "p" | "pre"),
+        "fieldset" => matches!(
+            old,
+            "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "legend" | "p" | "pre"
+        ),
+        "form" => matches!(
+            old,
+            "address"
+                | "dir"
+                | "dl"
+                | "form"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "menu"
+                | "ol"
+                | "p"
+                | "pre"
+                | "ul"
+        ),
+        "frameset" => matches!(old, "p"),
+        "h1" => matches!(old, "p"),
+        "h2" => matches!(old, "p"),
+        "h3" => matches!(old, "p"),
+        "h4" => matches!(old, "p"),
+        "h5" => matches!(old, "p"),
+        "h6" => matches!(old, "p"),
+        "hr" => matches!(old, "p"),
+        "li" => matches!(
+            old,
+            "address" | "dl" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "p" | "pre"
+        ),
+        "menu" => matches!(old, "p" | "ul"),
+        "ol" => matches!(old, "p"),
+        "optgroup" => matches!(old, "option"),
+        "option" => matches!(old, "option"),
+        "p" => matches!(
+            old,
+            "b" | "big"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "i"
+                | "p"
+                | "s"
+                | "small"
+                | "strike"
+                | "tt"
+                | "u"
+        ),
+        "pre" => matches!(old, "p" | "ul"),
+        "table" => matches!(
+            old,
+            "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "pre"
+        ),
+        "tbody" => matches!(
+            old,
+            "caption" | "colgroup" | "p" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
+        ),
+        "td" => matches!(
+            old,
+            "a" | "b" | "font" | "i" | "p" | "span" | "td" | "th" | "u"
+        ),
+        "tfoot" => matches!(
+            old,
+            "caption" | "colgroup" | "p" | "tbody" | "td" | "th" | "thead" | "tr"
+        ),
+        "th" => matches!(
+            old,
+            "a" | "b" | "font" | "i" | "p" | "span" | "td" | "th" | "u"
+        ),
+        "thead" => matches!(old, "caption" | "colgroup"),
+        "title" => matches!(old, "p"),
+        "tr" => matches!(old, "caption" | "colgroup" | "p" | "td" | "th" | "tr"),
+        "ul" => matches!(old, "address" | "dir" | "menu" | "p" | "pre"),
+        _ => false,
+    }
+}
+
+/// How hard an end tag is to ignore: an end tag does not close past an open element of a higher priority.
+fn end_priority(tag: &str) -> u32 {
+    match tag {
+        "div" => 150,
+        "td" | "th" => 160,
+        "tr" => 170,
+        "thead" | "tbody" | "tfoot" => 180,
+        "table" => 190,
+        "head" | "body" => 200,
+        "html" => 220,
+        _ => 100,
+    }
 }
 
 fn is_section(tag: &str) -> bool {
     matches!(tag, "thead" | "tbody" | "tfoot")
-}
-
-fn is_cell(tag: &str) -> bool {
-    matches!(tag, "td" | "th")
 }
 
 fn is_white(byte: u8) -> bool {
@@ -96,9 +227,10 @@ fn numeric_reference(code: u32) -> Option<char> {
         0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178,
     ];
     match code {
-        0 => None,
+        // The replacement character stands for zero, a surrogate and a number past the last code point.
+        0 => Some('\u{fffd}'),
         128..=159 => char::from_u32(CP1252[(code - 128) as usize]),
-        _ => char::from_u32(code),
+        _ => Some(char::from_u32(code).unwrap_or('\u{fffd}')),
     }
 }
 
@@ -134,10 +266,11 @@ pub fn decode(text: &str) -> String {
                 _ => (10, start + 1),
             };
             let mut end = digits_at;
-            while end < bytes.len() && end - digits_at < 8 && (bytes[end] as char).is_digit(radix) {
+            while end < bytes.len() && (bytes[end] as char).is_digit(radix) {
                 end += 1;
             }
             if end > digits_at {
+                // A number too long for 32 bits is past the last code point.
                 let code = u32::from_str_radix(&text[digits_at..end], radix).unwrap_or(u32::MAX);
                 if let Some(c) = numeric_reference(code) {
                     out.push(c);
@@ -236,14 +369,16 @@ impl Tree {
         self.last[parent] = id as i64;
         id
     }
+}
 
+impl Tree {
     /// Adds `chunk` as text under `top`, joining a text node that is already the last child.
-    fn add_text(&mut self, top: usize, chunk: String) {
+    fn push_text(&mut self, top: usize, chunk: &str) {
         let last = self.last[top];
         if last >= 0 && self.tag[last as usize] == "#text" {
-            self.text[last as usize].push_str(&chunk);
+            self.text[last as usize].push_str(chunk);
         } else {
-            self.push_node("#text", chunk, top, None);
+            self.push_node("#text", chunk.to_string(), top, None);
         }
     }
 }
@@ -271,6 +406,13 @@ pub fn parse(
     tree.attr_start.push(0);
     tree.attr_count.push(0);
     let mut open: Vec<usize> = vec![0];
+    // The `html`, `head` and `body` start tags that count as the document's own (libxml2 opens them itself and
+    // takes a later one as misplaced: it is ignored, and the end tag that matches it is ignored too).
+    let mut html_seen = false;
+    let mut head_seen = false;
+    let mut body_seen = false;
+    let mut content_seen = false;
+    let mut misplaced = 0usize;
     let size = data.len();
     let mut at = 0usize;
     let mut charged_to = 0usize;
@@ -287,12 +429,28 @@ pub fn parse(
             let chunk = decode(&slice(data, at, stop));
             let top = *open.last().expect("the document is open");
             let top_tag = tree.tag[top].as_str();
+            // Blank text between the tags of a table (outside every cell) is not kept as a node.
             let skip = chunk.trim().is_empty()
                 && (matches!(
                     top_tag,
                     "table" | "tr" | "html" | "head" | "#document" | "colgroup"
-                ) || is_section(top_tag));
-            if !skip {
+                ) || is_section(top_tag))
+                && !open
+                    .iter()
+                    .any(|&node| matches!(tree.tag[node].as_str(), "td" | "th"));
+            if !chunk.trim().is_empty() && !body_seen {
+                content_seen = true;
+            }
+            if skip {
+                // Blank text between the tags of a table is not a node, but the element remembers the first of it:
+                // the `match` of a table looks at it as it does at any text.
+                if tree.text[top].is_empty()
+                    || (tree.text[top].bytes().all(|byte| byte == b'\n')
+                        && chunk.bytes().any(|byte| byte != b'\n'))
+                {
+                    tree.text[top] = chunk;
+                }
+            } else {
                 let last = tree.last[top];
                 if last >= 0 && tree.tag[last as usize] == "#text" {
                     tree.text[last as usize].push_str(&chunk);
@@ -311,30 +469,59 @@ pub fn parse(
         let c = if at + 1 < size { data[at + 1] } else { 0 };
         if c == 33 {
             if at + 3 < size && data[at + 2] == 45 && data[at + 3] == 45 {
-                at = find(data, b"-->", at + 4).map_or(size, |close| close + 3);
-            } else if at + 8 < size && &data[at + 2..at + 9] == b"[CDATA[" {
-                let (inner, next) = match find(data, b"]]>", at + 9) {
-                    None => (slice(data, at + 9, size), size),
-                    Some(close) => (slice(data, at + 9, close), close + 3),
-                };
-                at = next;
-                if !inner.is_empty() {
-                    let top = *open.last().expect("the document is open");
-                    tree.add_text(top, inner);
+                // `<!-->` and `<!--->` are whole (empty) comments.
+                if at + 4 < size && data[at + 4] == 62 {
+                    at += 5;
+                } else if at + 5 < size && data[at + 4] == 45 && data[at + 5] == 62 {
+                    at += 6;
+                } else {
+                    at = find(data, b"-->", at + 4).map_or(size, |close| close + 3);
                 }
             } else {
+                // A doctype, a CDATA section outside foreign content and any other `<!` run to the first `>`.
                 at = find(data, b">", at + 2).map_or(size, |close| close + 1);
             }
         } else if c == 63 {
             at = find(data, b">", at + 2).map_or(size, |close| close + 1);
         } else if c == 47 {
-            let mut j = at + 2;
-            while j < size && is_name_byte(data[j]) {
-                j += 1;
-            }
-            let name = slice(data, at + 2, j).to_lowercase();
-            at = find(data, b">", j).map_or(size, |close| close + 1);
-            if !name.is_empty() {
+            let after = if at + 2 < size { data[at + 2] } else { 0 };
+            if at + 2 >= size {
+                // `</` at the end of the page is text.
+                let top = *open.last().expect("the document is open");
+                if tree.tag.len() >= max_nodes {
+                    return Err(format!("more than {max_nodes} nodes"));
+                }
+                tree.push_text(top, "</");
+                at = size;
+            } else if after == 62 {
+                at += 3;
+            } else if !after.is_ascii_alphabetic() {
+                // `</` and something that is not a name is a bogus comment up to the next `>`.
+                at = find(data, b">", at + 2).map_or(size, |close| close + 1);
+            } else {
+                let mut j = at + 2;
+                while j < size && is_name_byte(data[j]) {
+                    j += 1;
+                }
+                let name = slice(data, at + 2, j).to_lowercase();
+                match tag_end(data, j) {
+                    // An end tag cut off by the end of the page is dropped.
+                    None => at = size,
+                    Some(close) => at = close,
+                }
+                // The end tag of a misplaced `html`, `head` or `body` is ignored; the document's own `html` and
+                // `body` end tags close everything that is open.
+                if name == "html" || name == "head" || name == "body" {
+                    if misplaced > 0 {
+                        misplaced -= 1;
+                    } else if name != "head" {
+                        open.truncate(1);
+                    }
+                    continue;
+                }
+                // libxml2 closes up to the nearest open element of that name, unless an element of a higher end
+                // priority sits in between.
+                let priority = end_priority(&name);
                 let mut k = open.len() as i64 - 1;
                 let mut found_at: i64 = -1;
                 while k >= 1 {
@@ -343,16 +530,7 @@ pub fn parse(
                         found_at = k;
                         break;
                     }
-                    // A table, or a cell or caption this end tag is not about, bounds the search.
-                    let bounded = (t == "table" && name != "table")
-                        || ((t == "td" || t == "th" || t == "caption")
-                            && !(is_cell(&name)
-                                || name == "tr"
-                                || is_section(&name)
-                                || name == "caption"
-                                || name == "table"
-                                || name == "colgroup"));
-                    if bounded {
+                    if end_priority(t) > priority {
                         break;
                     }
                     k -= 1;
@@ -370,11 +548,13 @@ pub fn parse(
             let mut names: Vec<String> = Vec::new();
             let mut values: Vec<String> = Vec::new();
             let mut self_closed = false;
+            let mut cut_off = false;
             loop {
                 while j < size && is_white(data[j]) {
                     j += 1;
                 }
                 if j >= size {
+                    cut_off = true;
                     break;
                 }
                 if data[j] == 62 {
@@ -432,64 +612,43 @@ pub fn parse(
                 }
             }
             at = j;
-            // Implied end tags before this start tag.
-            loop {
-                let top = *open.last().expect("the document is open");
-                let top_tag = tree.tag[top].as_str();
-                let mut closing = false;
-                if open.len() > 1 {
-                    closing = (top_tag == "p" && is_block(&name))
-                        || (top_tag == "li" && name == "li")
-                        || ((top_tag == "dt" || top_tag == "dd") && (name == "dt" || name == "dd"))
-                        || (top_tag == "option" && (name == "option" || name == "optgroup"))
-                        || (top_tag == "caption"
-                            && (is_section(&name)
-                                || name == "tr"
-                                || is_cell(&name)
-                                || name == "caption"))
-                        || (top_tag == "colgroup" && name != "col");
-                    if closing {
-                        open.pop();
-                    }
-                }
-                if !closing {
-                    break;
-                }
+            if cut_off {
+                // A start tag cut off by the end of the page is dropped.
+                continue;
             }
-            if is_cell(&name) || name == "tr" || is_section(&name) {
-                let mut k = open.len() as i64 - 1;
-                let mut cut: i64 = -1;
-                while k >= 1 {
-                    let t = tree.tag[open[k as usize]].as_str();
-                    if t == "table" {
-                        break;
-                    } else if is_cell(t) {
-                        if is_cell(&name) || name == "tr" || is_section(&name) {
-                            cut = k;
-                        }
-                    } else if t == "tr" {
-                        if name == "tr" || is_section(&name) {
-                            cut = k;
-                        }
-                    } else if is_section(t) && is_section(&name) {
-                        cut = k;
-                    }
-                    k -= 1;
+            if matches!(name.as_str(), "html" | "head" | "body") {
+                // Here these are not nodes at all; one that is not the document's own is counted.
+                let own = match name.as_str() {
+                    "html" => !html_seen && !content_seen && !head_seen && !body_seen,
+                    "head" => !content_seen && !head_seen && !body_seen,
+                    _ => !content_seen && !body_seen,
+                };
+                match name.as_str() {
+                    "html" => html_seen = true,
+                    "head" => head_seen = true,
+                    _ => body_seen = true,
                 }
-                if cut >= 1 {
-                    open.truncate(cut as usize);
+                if !own {
+                    misplaced += 1;
                 }
-                if is_cell(&name) {
-                    let top = *open.last().expect("the document is open");
-                    let top_tag = tree.tag[top].as_str();
-                    if top_tag == "table" || is_section(top_tag) {
-                        if tree.tag.len() >= max_nodes {
-                            return Err(format!("more than {max_nodes} nodes"));
-                        }
-                        let id = tree.push_node("tr", String::new(), top, None);
-                        open.push(id);
-                    }
-                }
+                continue;
+            }
+            if !(body_seen
+                || matches!(
+                    name.as_str(),
+                    "title" | "meta" | "link" | "base" | "script" | "style"
+                ))
+            {
+                content_seen = true;
+            }
+            // Open elements this start tag ends.
+            while open.len() > 1
+                && closes(
+                    tree.tag[*open.last().expect("the document is open")].as_str(),
+                    &name,
+                )
+            {
+                open.pop();
             }
             if tree.tag.len() >= max_nodes {
                 return Err(format!("more than {max_nodes} nodes"));
@@ -502,8 +661,10 @@ pub fn parse(
                 }
                 open.push(id);
                 if name == "script" || name == "style" {
-                    // Raw text up to the matching end tag; it is read and dropped.
+                    // Raw text up to the matching end tag, kept as the text of the element (lxml's `text_content`
+                    // holds a script's text; a style is left out later when hidden parts are).
                     let mut scan_from = at;
+                    let text_from = at;
                     loop {
                         match find(data, b"</", scan_from) {
                             None => {
@@ -521,6 +682,12 @@ pub fn parse(
                                 scan_from = probe + 2;
                             }
                         }
+                    }
+                    if at > text_from {
+                        if tree.tag.len() >= max_nodes {
+                            return Err(format!("more than {max_nodes} nodes"));
+                        }
+                        tree.push_node("#text", slice(data, text_from, at), id, None);
                     }
                     open.pop();
                     at = find(data, b">", at).map_or(size, |close| close + 1);

@@ -18,7 +18,7 @@ import "std:math"
 import "column.gu"
 import "numfmt.gu"
 
-pub record XPathNamespaces:
+record XPathNamespaces:
     uris: Map[Text, Text]
 
 record XTok:

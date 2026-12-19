@@ -1718,7 +1718,9 @@ fn transcript() -> Text:
     for text in page.text:
         if text != "":
             set texts = list_push(texts, text)
-    return out + "|" + text_join(texts, ",")
+    # libxml2's tree: no row implied for a td, a tr ends a td, a script's text is kept, CDATA is a comment, `</` at the end is text.
+    let lxml = unwrap(native_html_parse(bytes_from_text("<table><td>a<tr><td>b</table><script>s<t</script><![CDATA[c>d]]>e</")))
+    return out + "|" + text_join(texts, ",") + "|" + text_join(lxml.tag, ",") + "|" + text_join(lxml.text, ",")
 
 fn main() -> Int:
     return 0
@@ -1728,6 +1730,7 @@ fn main() -> Int:
             "-1|positive|",
             "\u{2665} \u{2013} & \u{ac}it; \u{1f600}",
             "<5",
+            "#document,table,td,#text,tr,td,#text,script,#text,#text|,,,a,,,b,,s<t,d]]>e</",
         ],
     );
 }

@@ -209,7 +209,8 @@ fn test_html_entities_and_raw_text() -> Unit:
     let doc = "<table><tr><th>k</th></tr><tr><td>a &amp; b &#65;&#x42; &lt;x&gt; &nbsp;z</td></tr><tr><td><script>var t = '<td>no</td>';</script>ok</td></tr></table>"
     let frame = unwrap(frames_read_html_text(doc, html_read_options()))[0]
     assert(column_cell_text(unwrap(frame_column(frame, "k")), 0) == "a & b AB <x> z")
-    assert(column_cell_text(unwrap(frame_column(frame, "k")), 1) == "ok")
+    # A script's text is part of the cell's text, as lxml's text_content has it (pandas' default parser).
+    assert(column_cell_text(unwrap(frame_column(frame, "k")), 1) == "var t = '<td>no</td>';ok")
 
 # ---- Excel ---------------------------------------------------------------------------------------------
 
