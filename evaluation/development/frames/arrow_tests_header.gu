@@ -23,6 +23,10 @@ fn dump(frame: Frame) -> List[Text]:
     return lines
 
 # On a mismatch the frame and the expected lines are written to fixtures/binary/arrow/_diff_NAME.txt for a look.
+# The directory the tests write to is not in a fresh checkout (it is ignored), so each test that writes makes it first.
+fn ensure_out() -> Unit:
+    let made = fs_make_dir("fixtures/binary/arrow/out")
+
 fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
     match got:
         Ok(frame):
@@ -105,6 +109,7 @@ fn damage_flips(path: Text, rounds: Int, seed: Int) -> Int:
 # A fixture is read, written (as a Feather file with the codec, an IPC file, or a stream), read again, and the two frames must
 # hold the same values. The files stay in fixtures/binary/arrow/out for verify_arrow.py to open with pandas, pyarrow and polars.
 fn roundtrip(name: Text, source: Text, how: Text) -> Unit:
+    ensure_out()
     let first = unwrap(frame_read_arrow_bytes(read_bytes_or_empty("fixtures/binary/arrow/" + source)))
     let target = "fixtures/binary/arrow/out/" + name
     var again = frame_read_arrow_bytes(bytes_from_ints([]))

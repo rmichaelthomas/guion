@@ -233,6 +233,15 @@ fn ar_field(fb: ArFb, table: Int, depth: Int, budget: Int) -> Result[ArField, St
         set a = arfb_int(fb, type_table, 0, 4, true, 0)
     else if code == 14:
         set a = arfb_int(fb, type_table, 0, 2, true, 0)
+        # the type ids of the children (`tz` of a union holds them as `3,5,9`; empty means 0, 1, 2, ...)
+        let id_vector = arfb_ref(fb, type_table, 1)
+        let id_count = arfb_len(fb, id_vector, 4)
+        var id_at = 0
+        var id_list: List[Text] = []
+        while id_at < id_count:
+            set id_list = list_push(id_list, int_to_text(arfb_sint(fb, id_vector + 4 + 4 * id_at, 4)))
+            set id_at = id_at + 1
+        set tz = text_join(id_list, ",")
     else if code == 17:
         set a = arfb_int(fb, type_table, 0, 1, false, 0)
     var dict_id = -1
@@ -342,29 +351,13 @@ fn ar_no_ints() -> Array[i64]:
 fn ar_bits(packed: Bytes, count: Int) -> Array[bool]:
     if count == 0:
         return ar_no_flags()
-    var shifted = array_to_i64(array_u8_from_bytes(packed))
-    var planes: List[Array[i64]] = []
-    var k = 0
-    while k < 8:
-        let next = array_div_scalar(shifted, 2)
-        set planes = list_push(planes, array_sub(shifted, array_mul_scalar(next, 2)))
-        set shifted = next
-        set k = k + 1
-    let grid = array_transpose(array_stack(planes))
-    return array_ne_scalar(array_slice(array_flatten(grid), 0, count), 0)
+    return native_bits_unpack(packed, count)
 
 # Flags packed into bytes, least significant bit first, padded with zero bits to a whole number of bytes.
 fn ar_pack(flags: Array[bool]) -> Bytes:
-    let count = array_size(flags)
-    if count == 0:
+    if array_size(flags) == 0:
         return bytes_from_ints([])
-    let groups = (count + 7) // 8
-    var values = array_to_i64(flags)
-    if groups * 8 > count:
-        set values = array_concat([values, array_i64_zeros([groups * 8 - count])])
-    let grid = array_reshape(values, [groups, 8])
-    let packed = array_sum_axis(array_mul(grid, array_i64([1, 2, 4, 8, 16, 32, 64, 128])), 1)
-    return array_to_bytes(array_to_u8(packed))
+    return native_bits_pack(flags)
 
 # ---------------------------------------------------------------------------------------------------------------
 # A record batch
@@ -380,6 +373,8 @@ record ArBatch:
     variadic: Array[i64]
     codec: Int
     empty: Bool
+    swaps: Array[i64]
+    legacy: Bool
 
 # Where the next array's node, buffer and variadic count are.
 record ArPos:
@@ -392,7 +387,7 @@ record ArOut:
     pos: ArPos
 
 fn ar_empty_batch() -> ArBatch:
-    return ArBatch(bytes_from_ints([]), ar_no_ints(), ar_no_ints(), ar_no_ints(), -1, true)
+    return ArBatch(bytes_from_ints([]), ar_no_ints(), ar_no_ints(), ar_no_ints(), -1, true, ar_no_ints(), false)
 
 fn ar_node_length(batch: ArBatch, pos: ArPos) -> Result[Int, StdError]:
     if batch.empty:
@@ -411,8 +406,25 @@ fn ar_node_nulls(batch: ArBatch, pos: ArPos) -> Int:
         return 0
     return array_get(batch.nodes, 2 * pos.node + 1)
 
-# The bytes of buffer `index` (decompressed when the batch is).
+# The bytes of buffer `index` (decompressed when the batch is, and with each value turned to little-endian order when the file is
+# big-endian).
 fn ar_buffer(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
+    let raw = ar_buffer_plain(batch, index)?
+    if index >= array_size(batch.swaps) or len(raw) == 0:
+        return Ok(raw)
+    let width = array_get(batch.swaps, index)
+    if width < 2:
+        return Ok(raw)
+    let count = len(raw) // width
+    match native_bytes_gather(raw, 0, width, width, count, true):
+        Ok(swapped):
+            if count * width < len(raw):
+                return Ok(bytes_join([swapped, bytes_slice(raw, count * width, len(raw))]))
+            return Ok(swapped)
+        Err(problem):
+            return Err(ar_fail(problem.message))
+
+fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
     if batch.empty:
         return Ok(bytes_from_ints([]))
     if 2 * index + 1 >= array_size(batch.bufs):
@@ -476,6 +488,11 @@ fn ar_offsets(batch: ArBatch, index: Int, length: Int, wide: Bool) -> Result[Arr
     var width = 4
     if wide:
         set width = 8
+    if length == 0:
+        # an array with no rows may have no offsets buffer at all
+        let held = ar_buffer(batch, index)?
+        if len(held) < width:
+            return Ok(array_i64_zeros([1]))
     let data = ar_data(batch, index, (length + 1) * width)?
     if len(data) == 0:
         return Ok(array_i64_zeros([length + 1]))
@@ -491,33 +508,47 @@ fn ar_offsets(batch: ArBatch, index: Int, length: Int, wide: Bool) -> Result[Arr
 fn ar_kind_name(field: ArField) -> Text:
     return field.name
 
-fn ar_nonfinite_error(name: Text, row: Int) -> StdError:
-    return ar_value_fail("column `" + name + "` row " + int_to_text(row) + " holds a NaN or an infinity, which a float column cannot hold")
+fn ar_infinity_error(name: Text, row: Int) -> StdError:
+    return ar_value_fail("column `" + name + "` row " + int_to_text(row) + " holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
 
-# The 64-bit patterns of a double column with the rows that are missing set to 0; a present NaN or infinity is an error.
-fn ar_clean_doubles(name: Text, bits: Array[i64], valid: Array[bool]) -> Result[Array[i64], StdError]:
-    if array_size(bits) == 0:
-        return Ok(bits)
-    var bad = array_or(array_ge_scalar(bits, 9218868437227405312), array_and(array_ge_scalar(bits, -4503599627370496), array_lt_scalar(bits, 0)))
+# The rows of a float column that hold a NaN or an infinity, from `native_f64_nonfinite_rows`. A NaN is a missing value (as in pandas);
+# an infinity in a present row is an error naming the column and the first row. Returns the rows to blank (NaN rows) as flags that are
+# true for rows still present, or an empty array when no row is blanked; `bits` are the patterns as integers.
+fn ar_nan_rows(name: Text, rows: Array[i64], bits: Array[i64], valid: Array[bool], length: Int, positive_infinity: Int, negative_infinity: Int) -> Result[Array[bool], StdError]:
+    let held = array_take(bits, rows)
+    var infinite = array_or(array_eq_scalar(held, positive_infinity), array_eq_scalar(held, negative_infinity))
     if array_size(valid) != 0:
-        set bad = array_and(bad, valid)
-    if array_any(bad):
-        return Err(ar_nonfinite_error(name, array_argmax(array_to_i64(bad))))
+        set infinite = array_and(infinite, array_take(valid, rows))
+    if array_any(infinite):
+        return Err(ar_infinity_error(name, array_get(rows, array_argmax(array_to_i64(infinite)))))
+    var present = array_bool_full([length], true)
     if array_size(valid) != 0:
-        return Ok(array_where(valid, bits, array_i64_zeros([array_size(bits)])))
-    return Ok(bits)
+        set present = valid
+    var at = 0
+    let count = array_size(rows)
+    while at < count:
+        set present = array_set(present, array_get(rows, at), false)
+        set at = at + 1
+    return Ok(present)
 
-fn ar_clean_singles(name: Text, bits: Array[i64], valid: Array[bool]) -> Result[Array[i64], StdError]:
-    if array_size(bits) == 0:
-        return Ok(bits)
-    var bad = array_or(array_ge_scalar(bits, 2139095040), array_and(array_ge_scalar(bits, -8388608), array_lt_scalar(bits, 0)))
-    if array_size(valid) != 0:
-        set bad = array_and(bad, valid)
-    if array_any(bad):
-        return Err(ar_nonfinite_error(name, array_argmax(array_to_i64(bad))))
-    if array_size(valid) != 0:
-        return Ok(array_where(valid, bits, array_i64_zeros([array_size(bits)])))
-    return Ok(bits)
+# A `float64` column: the values with every NaN read as missing.
+fn ar_double_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
+    let rows = native_f64_nonfinite_rows(data, 8)
+    if array_size(rows) == 0:
+        return Ok(column_from_f64(name, array_f64_from_bytes(data), valid))
+    let bits = array_i64_from_bytes(data)
+    let present = ar_nan_rows(name, rows, bits, valid, length, 9218868437227405312, -4503599627370496)?
+    let cleaned = array_where(present, bits, array_i64_zeros([length]))
+    return Ok(column_from_f64(name, array_f64_from_bytes(array_to_bytes(cleaned)), present))
+
+fn ar_single_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
+    let rows = native_f64_nonfinite_rows(data, 4)
+    if array_size(rows) == 0:
+        return Ok(column_assemble(name, "f32", valid, ar_no_ints(), data, [], ""))
+    let bits = array_to_i64(array_i32_from_bytes(data))
+    let present = ar_nan_rows(name, rows, bits, valid, length, 2139095040, -8388608)?
+    let cleaned = array_where(present, bits, array_i64_zeros([length]))
+    return Ok(column_assemble(name, "f32", present, ar_no_ints(), array_to_bytes(array_to_i32(cleaned)), [], ""))
 
 fn ar_zero_missing(values: Array[i64], valid: Array[bool]) -> Array[i64]:
     if array_size(valid) == 0 or array_size(values) == 0:
@@ -731,7 +762,8 @@ fn ar_date_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: In
     set millis = ar_zero_missing(millis, valid)
     let days = array_div_scalar(millis, 86400000)
     if length > 0 and array_any(array_ne_scalar(array_sub(millis, array_mul_scalar(days, 86400000)), 0)):
-        return Err(ar_value_fail("column `" + field.name + "` holds a date64 that is not a whole number of days"))
+        # not a date the way a day is: the milliseconds are kept as they are, as a timestamp
+        return Ok(column_from_timestamp(field.name, array_mul_scalar(millis, 1000), valid))
     return Ok(column_from_days(field.name, days, valid))
 
 # The fields of an interval value read from rows of `stride` bytes.
@@ -787,27 +819,36 @@ fn ar_leaf(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, vari
             let data = ar_data(batch, b + 1, length * 8)?
             if length == 0:
                 return Ok(column_from_f64(name, array_f64_zeros([0]), valid))
-            let bits = ar_clean_doubles(name, array_i64_from_bytes(data), valid)?
-            return Ok(column_from_f64(name, array_f64_from_bytes(array_to_bytes(bits)), valid))
+            return ar_double_column(name, data, valid, length)
         if field.a == 1:
             let data = ar_data(batch, b + 1, length * 4)?
             if length == 0:
                 return Ok(column_assemble(name, "f32", valid, ar_no_ints(), data, [], ""))
-            let bits = ar_clean_singles(name, array_to_i64(array_i32_from_bytes(data)), valid)?
-            return Ok(column_assemble(name, "f32", valid, ar_no_ints(), array_to_bytes(array_to_i32(bits)), [], ""))
+            return ar_single_column(name, data, valid, length)
         if field.a == 0:
             let data = ar_data(batch, b + 1, length * 2)?
             var values: List[Float64] = []
+            var present = array_bool_full([length], true)
+            if array_size(valid) != 0:
+                set present = valid
+            var blanked = false
             var row = 0
             let shorts = array_to_i64(array_u16_from_bytes(data))
             while row < length:
                 let pattern = array_get(shorts, row)
-                if (pattern // 1024) % 32 == 31 and (array_size(valid) == 0 or array_get(valid, row)):
-                    return Err(ar_nonfinite_error(name, row))
-                set values = list_push(values, ar_half(pattern))
+                if (pattern // 1024) % 32 == 31 and array_get(present, row):
+                    if pattern % 1024 == 0:
+                        return Err(ar_infinity_error(name, row))
+                    set present = array_set(present, row, false)
+                    set blanked = true
+                    set values = list_push(values, 0.0)
+                else:
+                    set values = list_push(values, ar_half(pattern))
                 set row = row + 1
             if length == 0:
                 return Ok(column_from_f32(name, array_f64_zeros([0]), valid))
+            if blanked:
+                return Ok(column_from_f32(name, array_f64(values), present))
             return Ok(column_from_f32(name, array_f64(values), valid))
         return Err(ar_unsupported("a float of precision " + int_to_text(field.a)))
     if code == 6:
@@ -855,6 +896,80 @@ fn ar_leaf(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, vari
     return Err(ar_unsupported("the type " + int_to_text(code)))
 
 # How many buffers a leaf type has (before any variadic data buffers).
+# The width in bytes of one value in each buffer of a field, in the order its buffers come (1: nothing to turn). A big-endian file
+# keeps every number in the other order.
+fn ar_widths_of(field: ArField) -> List[Int]:
+    let code = field.code
+    var out: List[Int] = []
+    if field.dict_id >= 0:
+        return [1, field.index_bits // 8]
+    if code == 1:
+        return out
+    if code == 2:
+        set out = [1, field.a // 8]
+    else if code == 3:
+        var width = 8
+        if field.a == 0:
+            set width = 2
+        else if field.a == 1:
+            set width = 4
+        set out = [1, width]
+    else if code == 4 or code == 5:
+        set out = [1, 4, 1]
+    else if code == 19 or code == 20:
+        set out = [1, 8, 1]
+    else if code == 6 or code == 15:
+        set out = [1, 1]
+    else if code == 7:
+        set out = [1, field.c // 8]
+    else if code == 8:
+        if field.a == 0:
+            set out = [1, 4]
+        else:
+            set out = [1, 8]
+    else if code == 9:
+        set out = [1, field.b // 8]
+    else if code == 10 or code == 18:
+        set out = [1, 8]
+    else if code == 11:
+        if field.a == 0:
+            set out = [1, 4]
+        else:
+            set out = [1, 4]
+    else if code == 12 or code == 17:
+        set out = [1, 4]
+    else if code == 21:
+        set out = [1, 8]
+    else if code == 25:
+        set out = [1, 4, 4]
+    else if code == 26:
+        set out = [1, 8, 8]
+    else if code == 13 or code == 16:
+        set out = [1]
+    else if code == 14:
+        set out = [1]
+        if field.a == 1:
+            set out = [1, 4]
+    for child in field.children:
+        set out = list_concat(out, ar_widths_of(child))
+    return out
+
+fn ar_swaps_of(fields: List[ArField]) -> Array[i64]:
+    var all: List[Int] = []
+    for field in fields:
+        set all = list_concat(all, ar_widths_of(field))
+    return array_i64(all)
+
+# Types whose bytes a big-endian file arranges in a way the swap by value width does not turn.
+fn ar_check_big_endian(fields: List[ArField]) -> Result[Int, StdError]:
+    for field in fields:
+        if field.code == 23 or field.code == 24:
+            return Err(ar_unsupported("column `" + field.name + "`, a view type in a big-endian file,"))
+        if field.code == 11 and field.a == 2:
+            return Err(ar_unsupported("column `" + field.name + "`, a month-day-nano interval in a big-endian file,"))
+        let inner = ar_check_big_endian(field.children)?
+    return Ok(0)
+
 fn ar_leaf_buffers(field: ArField) -> Int:
     let code = field.code
     if code == 4 or code == 5 or code == 19 or code == 20:
@@ -937,6 +1052,8 @@ fn ar_skip(batch: ArBatch, field: ArField, pos: ArPos) -> ArPos:
         set buf = buf + 1
         if field.a == 1:
             set buf = buf + 1
+        if batch.legacy:
+            set buf = buf + 1
     else if code == 22:
         set buf = buf
     else if code == 23 or code == 24:
@@ -951,6 +1068,117 @@ fn ar_skip(batch: ArBatch, field: ArField, pos: ArPos) -> ArPos:
     for child in field.children:
         set current = ar_skip(batch, child, current)
     return current
+
+# A category column from the indices and the dictionary of an Arrow array. Arrow lets a dictionary hold a null entry (a row that
+# names it is missing) and the same value twice (the rows that name either have the value); a column of categories holds neither,
+# so the null entries are left out and a repeated value is kept once, at its first place.
+fn ar_category_column(name: Text, codes: Array[i64], values: Column, ordered: Bool, length: Int) -> Result[Column, StdError]:
+    var cats = values
+    var coded = codes
+    let total = column_len(values)
+    let value_kind = column_kind(values)
+    if value_kind == "list" or value_kind == "struct" or value_kind == "map" or value_kind == "json":
+        # dictionary values that are not scalars cannot be categories: every row holds its value
+        return Ok(column_rename(column_take_or_missing(values, array_where(array_ge_scalar(codes, 0), codes, array_i64_full([length], -1))), name))
+    if column_missing(values) > 0:
+        let flags = column_valid(values)
+        let ones = array_i64_full([total], 1)
+        let rank = array_sub(array_cumsum(array_where(flags, ones, array_i64_zeros([total]))), ones)
+        let kept = array_filter(ar_range(0, total), flags)
+        let renumbered = array_where(flags, rank, array_i64_full([total], -1))
+        if length > 0:
+            set coded = array_where(array_ge_scalar(codes, 0), array_take(renumbered, array_clip(codes, 0, total - 1)), array_i64_full([length], -1))
+        set cats = column_take(values, kept)
+    match column_category_from_codes_with(name, coded, cats, ordered):
+        Ok(made):
+            return Ok(made)
+        Err(problem):
+            match text_index_of(problem.message, "must be unique"):
+                None:
+                    return Err(problem)
+                Some(found):
+                    var first: Map[Text, Int] = {}
+                    var picks: List[Int] = []
+                    var remap: List[Int] = []
+                    var at = 0
+                    while at < column_len(cats):
+                        let key = column_cell_text(cats, at)
+                        match map_get(first, key):
+                            Some(place):
+                                set remap = list_push(remap, place)
+                            None:
+                                set first = map_set(first, key, len(picks))
+                                set remap = list_push(remap, len(picks))
+                                set picks = list_push(picks, at)
+                        set at = at + 1
+                    let count = column_len(cats)
+                    var shown = coded
+                    if length > 0 and count > 0:
+                        set shown = array_where(array_ge_scalar(coded, 0), array_take(array_i64(remap), array_clip(coded, 0, count - 1)), array_i64_full([length], -1))
+                    return column_category_from_codes_with(name, shown, column_take(cats, array_i64(picks)), ordered)
+
+# A union: a `json` column, every row the JSON of the value of the child the row's type id names (a null child is a missing
+# row). A dense union has the offsets of the rows in their children; a sparse one has every child as long as the union.
+fn ar_decode_union(batch: ArBatch, field: ArField, next: ArPos, dicts: Map[Text, Column], depth: Int, length: Int) -> Result[ArOut, StdError]:
+    let name = field.name
+    var b = next.buf
+    if batch.legacy:
+        set b = b + 1
+    let dense = field.a == 1
+    let count = len(field.children)
+    if count == 0 or count > 127:
+        return Err(ar_fail("column `" + name + "` is a union of " + int_to_text(count) + " children"))
+    var ids: List[Int] = []
+    if field.tz == "":
+        var at = 0
+        while at < count:
+            set ids = list_push(ids, at)
+            set at = at + 1
+    else:
+        for part in text_split(field.tz, ","):
+            match text_parse_integer(part):
+                Ok(id):
+                    set ids = list_push(ids, id)
+                Err(problem):
+                    return Err(ar_fail("column `" + name + "` has type ids that are not numbers"))
+        if len(ids) != count:
+            return Err(ar_fail("column `" + name + "` has " + int_to_text(len(ids)) + " type ids for " + int_to_text(count) + " children"))
+    let types = ar_data(batch, b, length)?
+    var offsets = ar_no_ints()
+    var first = b + 1
+    if dense:
+        let wide = ar_data(batch, b + 1, length * 4)?
+        if length > 0:
+            set offsets = array_to_i64(array_i32_from_bytes(wide))
+        set first = b + 2
+    var current = ArPos(next.node, first, next.var_at)
+    var children: List[Column] = []
+    for child in field.children:
+        let inner = ar_decode(batch, child, current, dicts, depth + 1)?
+        set children = list_push(children, column_to_json(inner.column))
+        set current = inner.pos
+    var items: List[Option[Json]] = []
+    var row = 0
+    while row < length:
+        var id = types[row]
+        if id >= 128:
+            set id = id - 256
+        var slot = -1
+        var at = 0
+        while at < count:
+            if ids[at] == id:
+                set slot = at
+            set at = at + 1
+        if slot < 0:
+            return Err(ar_fail("column `" + name + "` has a row of type id " + int_to_text(id) + ", which no child has"))
+        var place = row
+        if dense:
+            set place = array_get(offsets, row)
+        if place < 0 or place >= column_len(children[slot]):
+            return Err(ar_fail("column `" + name + "` has a row that points outside its child"))
+        set items = list_push(items, column_get_json(children[slot], place))
+        set row = row + 1
+    return Ok(ArOut(column_json_opt(name, items), current))
 
 fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column], depth: Int) -> Result[ArOut, StdError]:
     if depth > 64:
@@ -969,7 +1197,7 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
             return Err(ar_fail("column `" + name + "` has an index outside its dictionary of " + int_to_text(column_len(values)) + " values"))
         if length > 0 and array_min(codes) < -1:
             return Err(ar_fail("column `" + name + "` has a negative dictionary index"))
-        let made = column_category_from_codes_with(name, codes, values, field.ordered)?
+        let made = ar_category_column(name, codes, values, field.ordered, length)?
         return Ok(ArOut(made, ArPos(next.node, b + 2, next.var_at)))
     if code == 1:
         return Ok(ArOut(ar_all_missing(name, length), next))
@@ -1030,19 +1258,28 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
         let made = column_from_list(name, offsets, inner.column, valid)?
         return Ok(ArOut(made, inner.pos))
     if code == 13:
-        if len(field.children) == 0:
-            return Err(ar_unsupported("column `" + name + "`, a struct with no field,"))
         let valid = ar_validity(batch, b, length, nulls)?
+        if len(field.children) == 0:
+            # a struct with no field: every present row is `{}` (a `json` column, as pandas holds an empty dict)
+            var empties: List[Option[Json]] = []
+            var row = 0
+            while row < length:
+                if array_size(valid) == 0 or array_get(valid, row):
+                    set empties = list_push(empties, Some(json_object()))
+                else:
+                    set empties = list_push(empties, None)
+                set row = row + 1
+            return Ok(ArOut(column_json_opt(name, empties), ArPos(next.node, b + 1, next.var_at)))
         var parts: List[Column] = []
         var current = ArPos(next.node, b + 1, next.var_at)
         for child in field.children:
             let inner = ar_decode(batch, child, current, dicts, depth + 1)?
             set parts = list_push(parts, inner.column)
             set current = inner.pos
-        let made = column_from_struct(name, parts, valid)?
+        let made = column_from_struct(name, ar_unique_names(parts), valid)?
         return Ok(ArOut(made, current))
     if code == 14:
-        return Err(ar_unsupported("column `" + name + "`, a union,"))
+        return ar_decode_union(batch, field, next, dicts, depth, length)
     if code == 22:
         if len(field.children) != 2:
             return Err(ar_fail("column `" + name + "` is run-end encoded without a run-ends child and a values child"))
@@ -1095,7 +1332,7 @@ fn ar_offsets_plain(batch: ArBatch, index: Int, length: Int, wide: Bool) -> Resu
 # Streams and files
 # ---------------------------------------------------------------------------------------------------------------
 
-fn ar_batch_of(data: Bytes, message: ArMessage, table: Int) -> Result[ArBatch, StdError]:
+fn ar_batch_of(data: Bytes, message: ArMessage, table: Int, swaps: Array[i64]) -> Result[ArBatch, StdError]:
     let fb = message.fb
     let nodes_at = arfb_ref(fb, table, 1)
     let node_count = arfb_len(fb, nodes_at, 16)
@@ -1121,7 +1358,9 @@ fn ar_batch_of(data: Bytes, message: ArMessage, table: Int) -> Result[ArBatch, S
         if arfb_int(fb, compression, 1, 1, true, 0) != 0:
             return Err(ar_unsupported("a body compressed by a method other than buffer"))
     let body = bytes_slice(data, message.body_start, message.body_start + message.body_len)
-    return Ok(ArBatch(body, nodes, bufs, variadic, codec, false))
+    # metadata before version 5 (4 is the number 3) has a validity bitmap in front of the buffers of a union
+    let legacy = arfb_int(fb, arfb_uint(fb, 0, 4), 0, 2, true, 4) < 4
+    return Ok(ArBatch(body, nodes, bufs, variadic, codec, false, swaps, legacy))
 
 # The value field of each dictionary id the schema uses (a dictionary may be of a nested field).
 fn ar_dictionary_fields(fields: List[ArField], found: Map[Text, ArField]) -> Map[Text, ArField]:
@@ -1265,7 +1504,7 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                         None:
                             let parsed = ar_schema(message.fb, message.header)?
                             if parsed.big_endian:
-                                return Err(ar_unsupported("big-endian data"))
+                                let checked = ar_check_big_endian(parsed.fields)?
                             if use_pandas:
                                 set pandas = ar_pandas_metadata(parsed)
                             set picks = ar_selection(parsed, wanted, pandas.index_columns)?
@@ -1283,7 +1522,10 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                                 None:
                                     return Err(ar_fail("a dictionary batch for id " + int_to_text(id) + ", which no field uses"))
                                 Some(value_field):
-                                    let batch = ar_batch_of(data, message, table)?
+                                    var dictionary_swaps = ar_no_ints()
+                                    if known.big_endian:
+                                        set dictionary_swaps = ar_swaps_of([value_field])
+                                    let batch = ar_batch_of(data, message, table, dictionary_swaps)?
                                     let decoded = ar_decode(batch, value_field, ArPos(0, 0, 0), dicts, 0)?
                                     var values = column_rename(decoded.column, "categories")
                                     if delta:
@@ -1298,7 +1540,10 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                         None:
                             return Err(ar_fail("a record batch before the schema"))
                         Some(known):
-                            let batch = ar_batch_of(data, message, message.header)?
+                            var record_swaps = ar_no_ints()
+                            if known.big_endian:
+                                set record_swaps = ar_swaps_of(known.fields)
+                            let batch = ar_batch_of(data, message, message.header, record_swaps)?
                             if not batch.empty and array_size(batch.nodes) > 2 * len(data):
                                 return Err(ar_fail("a record batch with more nodes than the file has bytes"))
                             var current = ArPos(0, 0, 0)
@@ -1382,11 +1627,7 @@ fn ar_assemble(pieces: List[List[Column]], schema: ArSchema, picks: List[Int], w
         else:
             set columns = list_push(columns, column_concat(chunks)?)
         set slot = slot + 1
-    var seen: Map[Text, Int] = {}
-    for column in columns:
-        if map_has(seen, column_name(column)):
-            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + column_name(column) + "`"))
-        set seen = map_set(seen, column_name(column), 1)
+    set columns = ar_unique_names(columns)
     var frame = frame_new(columns)?
     if len(wanted) > 0:
         var order: List[Text] = []
@@ -1403,6 +1644,23 @@ fn ar_assemble(pieces: List[List[Column]], schema: ArSchema, picks: List[Int], w
     if len(index) > 0:
         set frame = frame_with_index(frame, index)?
     return Ok(frame)
+
+# A name that is repeated gets pandas' suffix (`a`, `a.1`, `a.2`), as the other readers give them: a frame's columns are
+# named once.
+fn ar_unique_names(columns: List[Column]) -> List[Column]:
+    var names: List[Text] = []
+    for column in columns:
+        set names = list_push(names, column_name(column))
+    let fixed = docio_dedupe_names(names)
+    var out: List[Column] = []
+    var at = 0
+    while at < len(columns):
+        if fixed[at] == names[at]:
+            set out = list_push(out, columns[at])
+        else:
+            set out = list_push(out, column_rename(columns[at], fixed[at]))
+        set at = at + 1
+    return out
 
 # Feather version 1: the file ends with the metadata (columns, each a primitive array placed at an offset), its length and
 # `FEA1`. An array is its validity bits when it has missing values (padded to 8 bytes), the offsets of a string or binary
@@ -1521,7 +1779,7 @@ fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: 
                 return Err(ar_fail("a Feather array is shorter than its parts"))
         set fixed = list_concat(fixed, [locations[at], span])
         set at = at + 2
-    let batch = ArBatch(body, ar_no_ints(), array_i64(fixed), ar_no_ints(), -1, false)
+    let batch = ArBatch(body, ar_no_ints(), array_i64(fixed), ar_no_ints(), -1, false, ar_no_ints(), false)
     return ar_leaf(batch, field, length, nulls, 0, 0)
 
 fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
@@ -1573,11 +1831,7 @@ fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
                 set present = true
         if not present:
             return Err(frame_error("E_FRAME_COLUMN", "Feather: no column `" + name + "`"))
-    var seen: Map[Text, Int] = {}
-    for column in columns:
-        if map_has(seen, column_name(column)):
-            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + column_name(column) + "`"))
-        set seen = map_set(seen, column_name(column), 1)
+    set columns = ar_unique_names(columns)
     if len(wanted) > 0:
         var ordered: List[Column] = []
         for name in wanted:
@@ -1973,11 +2227,12 @@ fn arw_text_parts(column: Column) -> List[Bytes]:
             set present = array_filter(codes, valid)
     else:
         set present = ar_no_ints()
-    var out: List[Bytes] = []
-    for code in array_to_list(present):
-        set out = list_push(out, pieces[code])
     let offsets = array_concat([array_i64_zeros([1]), array_cumsum(row_lengths)])
-    return [array_to_bytes(offsets), bytes_join(out)]
+    var expanded = arw_empty()
+    if array_size(present) > 0:
+        let entry_offsets = array_concat([array_i64_zeros([1]), array_cumsum(array_i64(lengths))])
+        set expanded = unwrap(native_bytes_expand(bytes_join(pieces), entry_offsets, present))
+    return [array_to_bytes(offsets), expanded]
 
 fn arw_text(column: Column) -> Result[ArPiece, StdError]:
     let parts = arw_text_parts(column)

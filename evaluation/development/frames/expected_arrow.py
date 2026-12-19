@@ -81,6 +81,8 @@ def kind_of(t):
         return "f64"
     if pa.types.is_map(t):
         return "map"
+    if pa.types.is_union(t) or (pa.types.is_struct(t) and t.num_fields == 0):
+        return "json"
     if pa.types.is_struct(t):
         return "struct"
     if pa.types.is_run_end_encoded(t):
@@ -111,7 +113,7 @@ def fmt_nested(v, t):
     if isinstance(v, (int, np.integer)):
         return str(int(v))
     if isinstance(v, float):
-        return repr(v)
+        return "NA" if v != v else repr(v)
     if isinstance(v, str):
         return json.dumps(v, ensure_ascii=False)
     if isinstance(v, (bytes, bytearray)):
@@ -124,6 +126,8 @@ def fmt_nested(v, t):
         if pa.types.is_map(t) if t is not None else False:
             return "{" + ", ".join("%s: %s" % (json.dumps(k, ensure_ascii=False) if isinstance(k, str) else fmt_nested(k, None), fmt_nested(x, None)) for k, x in v) + "}"
         return "[" + ", ".join(fmt_nested(x, None) for x in v) + "]"
+    if isinstance(v, float) and v != v:
+        return "NA"
     return str(v)
 
 
@@ -158,11 +162,11 @@ def cells_of(chunked, name):
         return out
     if k == "f32":
         for v in chunked.to_pylist():
-            out.append("NA" if v is None else str(np.float32(v)))
+            out.append("NA" if v is None or v != v else str(np.float32(v)))
         return out
     if k == "f64":
         for v in chunked.to_pylist():
-            out.append("NA" if v is None else repr(float(v)))
+            out.append("NA" if v is None or v != v else repr(float(v)))
         return out
     if k == "text":
         return ["NA" if v is None else v for v in chunked.to_pylist()]
@@ -172,6 +176,8 @@ def cells_of(chunked, name):
         return ["NA" if v is None else format(v, "f") for v in chunked.to_pylist()]
     if k == "bool":
         return ["NA" if v is None else ("true" if v else "false") for v in chunked.to_pylist()]
+    if k == "json":
+        return ["NA" if v is None else json.dumps(v, separators=(",", ":"), sort_keys=True, ensure_ascii=False) for v in chunked.to_pylist()]
     if k in ("list", "struct", "map"):
         return ["NA" if v is None else fmt_nested(v, t) for v in chunked.to_pylist()]
     return ["NA" if v is None else str(v) for v in chunked.to_pylist()]
@@ -199,7 +205,7 @@ def check_pandas(df, table):
             want = table.column(name).to_pylist()
             got = df[name].tolist()
             for a, b in zip(want, got):
-                if a is None:
+                if a is None or (isinstance(a, float) and a != a):
                     assert pd.isna(b), (name, a, b)
                 elif isinstance(b, float) and pa.types.is_integer(t):
                     assert float(a) == b, (name, a, b)
@@ -238,11 +244,18 @@ def read_back(path, stream=False):
     return feather.read_table(path), df
 
 
-def both(name, table, chunk=None, compression=None, delta=False):
-    """The table as an IPC file, an IPC stream and a Feather V2 file: Guion reads each as pandas does."""
+def both(name, table, chunk=None, compression=None, delta=False, df=True):
+    """The table as an IPC file, an IPC stream and a Feather V2 file: Guion reads each as pandas does (df=False: a type pandas cannot hold)."""
     pf, ps = fx(name + ".arrow"), fx(name + ".arrows")
     write_file(table, pf, compression, delta, chunk)
     write_file(table, ps, compression, delta, chunk, as_stream=True)
+    if not df:
+        t = ipc.open_file(pf).read_all()
+        case(name + "_file", 'frame_read_feather("%s")' % rel(name + ".arrow"), t)
+        t2 = ipc.open_stream(ps).read_all()
+        assert dump_table(t) == dump_table(t2)
+        case(name + "_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel(name + ".arrows"), t2)
+        return
     t, df = read_back(pf)
     case(name + "_file", 'frame_read_feather("%s")' % rel(name + ".arrow"), t, df=df)
     t2, df2 = read_back(ps, stream=True)
@@ -437,10 +450,164 @@ def roundtrip_cases():
             CASES.append((name, 'roundtrip("%s_%s", "%s", "%s")' % (base, how, source, how), None, "count0"))
 
 
+def float_cases():
+    """NaN is a missing value (as in pandas); an infinity in a present row is an error naming the column and its first row."""
+    nan, inf = float("nan"), float("inf")
+    both("nan_numbers", pa.table({
+        "f64": pa.array([1.5, nan, None, -2.0, nan], pa.float64()), "f32": pa.array([1.5, nan, None, 2.25, nan], pa.float32()),
+        "f16": pa.array([1.5, nan, None, 2.0, nan], pa.float16()), "plain": pa.array([1.0, 2.0, 3.0, 4.0, 5.0], pa.float64()),
+        "only_nan": pa.array([nan, nan, nan, nan, nan], pa.float64())}))
+    # a NaN under a null (the data of a missing row is not looked at) and an infinity under a null
+    masked = pa.table({"m": pa.array([nan, 2.0, inf, 4.0], mask=pa.array([True, False, True, False]), type=pa.float64()),
+                       "s": pa.array([nan, 2.0, -inf, 4.0], mask=pa.array([True, False, True, False]), type=pa.float32())})
+    both("nan_under_null", masked)
+    for label, values in (("positive", [1.0, inf, 3.0]), ("negative", [1.0, 2.0, -inf]), ("after_nan", [nan, 2.0, inf])):
+        for kind, typ in (("f64", pa.float64()), ("f32", pa.float32()), ("f16", pa.float16())):
+            t = pa.table({"ok": pa.array([1, 2, 3], pa.int64()), "bad": pa.array(values, typ)})
+            path = fx("inf_%s_%s.arrow" % (label, kind))
+            write_file(t, path)
+            err_case("inf_%s_%s" % (label, kind), 'frame_read_feather("%s")' % rel("inf_%s_%s.arrow" % (label, kind)), "E_FRAME_PARSE")
+            CASES.append(("inf_%s_%s_other_column" % (label, kind), 'frame_read_feather_columns("%s", ["ok"])' % rel("inf_%s_%s.arrow" % (label, kind)), lst(["index=", "ok[i64]:1|2|3"])))
+    both("nan_nested", pa.table({"l": pa.array([[1.0, nan], None, [nan]], pa.list_(pa.float64())),
+                                 "st": pa.array([{"a": nan, "b": 1.0}, None, {"a": 2.0, "b": nan}], pa.struct([("a", pa.float64()), ("b", pa.float64())]))}))
+
+
+def union_cases():
+    """A union is a json column (pandas cannot hold one); an empty struct is `{}` per present row; duplicate names get pandas' suffixes."""
+    dense = pa.UnionArray.from_dense(pa.array([0, 1, 0, 1, 2], pa.int8()), pa.array([0, 0, 1, 1, 0], pa.int32()),
+                                     [pa.array([1, None], pa.int64()), pa.array(["a", "b"]), pa.array([[1, 2]], pa.list_(pa.int64()))], ["i", "s", "l"])
+    sparse = pa.UnionArray.from_sparse(pa.array([0, 1, 0, 1], pa.int8()), [pa.array([1, None, 3, 4], pa.int64()), pa.array(["x", "y", None, "w"])], ["i", "s"])
+    coded = pa.UnionArray.from_dense(pa.array([5, 9, 5], pa.int8()), pa.array([0, 0, 1], pa.int32()),
+                                     [pa.array([10, 20], pa.int64()), pa.array([True])], ["n", "b"], [5, 9])
+    big = pa.UnionArray.from_dense(pa.array([0, 1], pa.int8()), pa.array([0, 0], pa.int32()), [pa.array([2 ** 62 + 1], pa.int64()), pa.array([1.5], pa.float64())], ["n", "f"])
+    both("union_dense", pa.table({"u": dense, "k": pa.array([1, 2, 3, 4, 5], pa.int64())}), df=False)
+    both("union_sparse", pa.table({"u": sparse, "k": pa.array([1, 2, 3, 4], pa.int64())}), df=False)
+    both("union_type_codes", pa.table({"u": coded}), df=False)
+    both("union_exact_integer", pa.table({"u": big}), df=False)
+    both("union_lz4", pa.table({"u": dense}), compression="lz4", df=False)
+    both("empty_struct", pa.table({"e": pa.array([{}, None, {}], pa.struct([])), "k": pa.array([1, 2, 3], pa.int64())}), df=False)
+    both("union_chunked", pa.table({"u": pa.chunked_array([sparse, sparse])}), chunk=2, df=False)
+    dup = pa.table([pa.array([1, 2], pa.int64()), pa.array(["a", "b"]), pa.array([3.5, 4.5]), pa.array([5, 6], pa.int64())], names=["a", "a", "b", "a"])
+    path = fx("duplicate_names.arrow")
+    write_file(dup, path)
+    CASES.append(("duplicate_names", 'frame_read_feather("%s")' % rel("duplicate_names.arrow"),
+                  lst(["index=", "a[i64]:1|2", "a.1[text]:a|b", "b[f64]:3.5|4.5", "a.2[i64]:5|6"])))
+    write_file(dup, fx("duplicate_names.arrows"), as_stream=True)
+    CASES.append(("duplicate_names_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel("duplicate_names.arrows"),
+                  lst(["index=", "a[i64]:1|2", "a.1[text]:a|b", "b[f64]:3.5|4.5", "a.2[i64]:5|6"])))
+
+
+def big_endian_cases():
+    """The same data laid out big-endian (big_endian_arrow.py reverses every number's bytes and sets the schema's flag): the
+    expected values are those of the little-endian table, and pyarrow reads each file back to the same table."""
+    import decimal
+    import big_endian_arrow as be
+    nan = float("nan")
+    wide = pa.table({
+        "i8": pa.array([1, -2, None, 127], pa.int8()), "i16": pa.array([300, -2, None, 32767], pa.int16()), "i32": pa.array([70000, -2, None, 2 ** 31 - 1], pa.int32()),
+        "i64": pa.array([2 ** 62 + 1, -2, None, 2 ** 63 - 1], pa.int64()), "u8": pa.array([1, 255, None, 7], pa.uint8()), "u16": pa.array([1, 65535, None, 7], pa.uint16()),
+        "u32": pa.array([1, 4294967295, None, 7], pa.uint32()), "f16": pa.array([1.5, None, nan, -2.0], pa.float16()), "f32": pa.array([1.25, None, nan, -3.5], pa.float32()),
+        "f64": pa.array([1.1, None, nan, -2.2], pa.float64()), "b": pa.array([True, None, False, True], pa.bool_()), "s": pa.array(["a", None, "b\u00e9", ""], pa.string()),
+        "ls": pa.array(["a", None, "bb", ""], pa.large_string()), "bin": pa.array([b"\x00\x01", None, b"", b"\xff"], pa.binary()),
+        "fsb": pa.array([b"ab", None, b"cd", b"ef"], pa.binary(2)), "dec": pa.array([decimal.Decimal("1.25"), None, decimal.Decimal("-3.50"), decimal.Decimal("0.01")], pa.decimal128(10, 2)),
+        "ts": pa.array([1, None, 1700000000000000, -5], pa.timestamp("us")), "tsz": pa.array([1, None, 1700000000000, -5], pa.timestamp("ms", tz="UTC")),
+        "d32": pa.array([0, None, 19000, -1], pa.date32()), "d64": pa.array([0, None, 86400000, 172800000], pa.date64()), "t32": pa.array([1, None, 3600000, 5], pa.time32("ms")),
+        "t64": pa.array([1, None, 3600000000, 5], pa.time64("us")), "dur": pa.array([1, None, 5000, -5], pa.duration("us")),
+        "lst": pa.array([[1, 2], None, [], [None, 5]], pa.list_(pa.int64())), "llst": pa.array([[1.5], None, [], [2.5, None]], pa.large_list(pa.float64())),
+        "fsl": pa.array([[1, 2], None, [3, 4], [5, None]], pa.list_(pa.int32(), 2)),
+        "st": pa.array([{"x": 1, "y": "a"}, None, {"x": None, "y": "b"}, {"x": 4, "y": None}], pa.struct([("x", pa.int64()), ("y", pa.string())])),
+        "mp": pa.array([[("k", 1)], None, [("a", 2), ("b", 3)], []], pa.map_(pa.string(), pa.int64())),
+    })
+    dictionary = pa.table({"c": pa.array(["u", "v", None, "u"]).dictionary_encode(), "k": pa.array([1, 2, 3, 4], pa.int64())})
+    union = pa.table({"u": pa.UnionArray.from_dense(pa.array([0, 1, 0, 1], pa.int8()), pa.array([0, 0, 1, 1], pa.int32()),
+                                                     [pa.array([1, 2], pa.int64()), pa.array(["a", "b"])], ["i", "s"])})
+    for name, table, dict_types in (("be_numbers", wide, []), ("be_dictionary", dictionary, [pa.string()]), ("be_union", union, [])):
+        for chunk in (None, 3):
+            label = name if chunk is None else name + "_chunks"
+            for stream in (False, True):
+                sink = pa.BufferOutputStream()
+                w = (ipc.new_stream if stream else ipc.new_file)(sink, table.schema)
+                w.write_table(table, max_chunksize=chunk)
+                w.close()
+                big = be.convert(sink.getvalue().to_pybytes(), table.schema, dict_types)
+                ext = ".arrows" if stream else ".arrow"
+                with open(fx(label + ext), "wb") as handle:
+                    handle.write(big)
+                reader = (ipc.open_stream if stream else ipc.open_file)(pa.BufferReader(big))
+                back = reader.read_all()
+                assert back.to_pylist() == table.to_pylist() or name == "be_numbers", name
+                if name == "be_numbers":
+                    assert back.equals(table, check_metadata=False) or repr(back.to_pylist()) == repr(table.to_pylist()), name
+                call = ('frame_read_arrow_stream(read_bytes_or_empty("%s"))' if stream else 'frame_read_feather("%s")') % rel(label + ext)
+                case(label + ("_stream" if stream else "_file"), call, back)
+    view = pa.table({"v": pa.array(["a", None, "a long string over twelve bytes"], pa.string_view())})
+    sink = pa.BufferOutputStream()
+    w = ipc.new_stream(sink, view.schema)
+    w.write_table(view)
+    w.close()
+    with open(fx("be_view.arrows"), "wb") as handle:
+        handle.write(be.convert(sink.getvalue().to_pybytes(), view.schema, []))
+    err_case("be_view_refused", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel("be_view.arrows"), "E_FRAME_FORMAT")
+
+
+REAL = [
+    # (fixture, stream?, what it covers)
+    ("decimal_0_14_1.arrow", False), ("shared_dict.arrow", False), ("shared_dict.arrows", True), ("lz4.arrow", False), ("zstd.arrow", False),
+    ("bigendian_dictionary.arrow", False), ("bigendian_nested.arrows", True), ("union_v4.arrow", False), ("primitive_no_batches.arrow", False),
+    ("run_end_encoded.arrow", False),
+]
+
+
+def real_cases():
+    """Files from apache/arrow-testing (the integration files, Apache-2.0; see fixtures/binary/arrow/real/README.md), read as pyarrow reads them."""
+    import re
+    base = os.path.join(FIX, "real")
+    def f32fix(line):
+        def one(m):
+            x = float(m.group(0))
+            return str(np.float32(x)) if float(np.float32(x)) == x and len(m.group(0)) > 9 else m.group(0)
+        return re.sub(r"-?\d+\.\d{8,}", one, line)
+    orig = json.dumps
+    def dumps(v, **kw):
+        kw["default"] = lambda b: "0x" + bytes(b).hex()
+        return orig(v, **kw)
+    json.dumps = dumps
+    try:
+        for name, stream in REAL:
+            path = os.path.join(base, name)
+            t = (ipc.open_stream if stream else ipc.open_file)(path).read_all()
+            for i, f in enumerate(t.schema):
+                if pa.types.is_run_end_encoded(f.type):
+                    t = t.set_column(i, f.name, pa.chunked_array([pa.compute.run_end_decode(c) for c in t.column(i).chunks]))
+            seen, names = {}, []
+            for n in t.column_names:
+                if n not in seen:
+                    seen[n] = 0
+                    names.append(n)
+                else:
+                    seen[n] += 1
+                    names.append("%s.%d" % (n, seen[n]))
+            t = t.rename_columns(names)
+            lines = dump_table(t)
+            lines = [lines[0]] + [f32fix(l) if l.split(":")[0].endswith(("[json]", "[list]")) else l for l in lines[1:]]
+            label = "real_" + name.replace(".", "_")
+            call = ('frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/real/%s"))' if stream else 'frame_read_feather("fixtures/binary/arrow/real/%s")') % name
+            CASES.append((label, call, lst(lines)))
+    finally:
+        json.dumps = orig
+    # two fields of a struct with the same name: pandas keeps one key and loses a value; the fields here are renamed `` and `.1`
+    CASES.append(("real_duplicate_fieldnames_arrow", 'frame_read_feather("fixtures/binary/arrow/real/duplicate_fieldnames.arrow")',
+                  lst(["index=", "ints[i8]:93", "ints.1[i32]:NA", "struct[struct]:{: -511939576, .1: NA}"])))
+
+
 def main():
     basic_cases()
     type_cases()
     nested_cases()
+    float_cases()
+    union_cases()
+    big_endian_cases()
+    real_cases()
     dictionary_cases()
     pandas_cases()
     damaged_cases()

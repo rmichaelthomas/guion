@@ -23,6 +23,10 @@ fn dump(frame: Frame) -> List[Text]:
     return lines
 
 # On a mismatch the frame and the expected lines are written to fixtures/binary/arrow/_diff_NAME.txt for a look.
+# The directory the tests write to is not in a fresh checkout (it is ignored), so each test that writes makes it first.
+fn ensure_out() -> Unit:
+    let made = fs_make_dir("fixtures/binary/arrow/out")
+
 fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
     match got:
         Ok(frame):
@@ -105,6 +109,7 @@ fn damage_flips(path: Text, rounds: Int, seed: Int) -> Int:
 # A fixture is read, written (as a Feather file with the codec, an IPC file, or a stream), read again, and the two frames must
 # hold the same values. The files stay in fixtures/binary/arrow/out for verify_arrow.py to open with pandas, pyarrow and polars.
 fn roundtrip(name: Text, source: Text, how: Text) -> Unit:
+    ensure_out()
     let first = unwrap(frame_read_arrow_bytes(read_bytes_or_empty("fixtures/binary/arrow/" + source)))
     let target = "fixtures/binary/arrow/out/" + name
     var again = frame_read_arrow_bytes(bytes_from_ints([]))
@@ -235,6 +240,198 @@ fn test_nested_zstd_file() -> Unit:
 
 fn test_nested_zstd_stream() -> Unit:
     expect("nested_zstd_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/nested_zstd.arrows")), ["index=", "lst[list]:[1, 2]|NA|[]|[NA, 5]", "llst[list]:[1.5]|NA|[]|[2.5, NA]", "fsl[list]:[1, 2]|NA|[3, 4]|[5, NA]", "lv[list]:[1]|[2, 3]|NA|[]", "st[struct]:{x: 1, y: \"a\"}|NA|{x: NA, y: \"b\"}|{x: 4, y: NA}", "mp[map]:{\"k\": 1}|NA|{\"a\": 2, \"b\": 3}|{}", "ls[list]:[\"a\", \"b\"]|NA|[]|[\"c\"]", "lst2[list]:[[1], [2, 3]]|NA|[]|[[]]", "los[list]:[{p: 1}]|NA|[]|[{p: NA}, {p: 3}]", "sol[struct]:{q: [1, 2]}|NA|{q: []}|{q: NA}"])
+
+fn test_nan_numbers_file() -> Unit:
+    expect("nan_numbers_file", frame_read_feather("fixtures/binary/arrow/nan_numbers.arrow"), ["index=", "f64[f64]:1.5|NA|NA|-2.0|NA", "f32[f32]:1.5|NA|NA|2.25|NA", "f16[f32]:1.5|NA|NA|2.0|NA", "plain[f64]:1.0|2.0|3.0|4.0|5.0", "only_nan[f64]:NA|NA|NA|NA|NA"])
+
+fn test_nan_numbers_stream() -> Unit:
+    expect("nan_numbers_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/nan_numbers.arrows")), ["index=", "f64[f64]:1.5|NA|NA|-2.0|NA", "f32[f32]:1.5|NA|NA|2.25|NA", "f16[f32]:1.5|NA|NA|2.0|NA", "plain[f64]:1.0|2.0|3.0|4.0|5.0", "only_nan[f64]:NA|NA|NA|NA|NA"])
+
+fn test_nan_under_null_file() -> Unit:
+    expect("nan_under_null_file", frame_read_feather("fixtures/binary/arrow/nan_under_null.arrow"), ["index=", "m[f64]:NA|2.0|NA|4.0", "s[f32]:NA|2.0|NA|4.0"])
+
+fn test_nan_under_null_stream() -> Unit:
+    expect("nan_under_null_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/nan_under_null.arrows")), ["index=", "m[f64]:NA|2.0|NA|4.0", "s[f32]:NA|2.0|NA|4.0"])
+
+fn test_inf_positive_f64() -> Unit:
+    expect_code("inf_positive_f64", frame_read_feather("fixtures/binary/arrow/inf_positive_f64.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_positive_f64_other_column() -> Unit:
+    expect("inf_positive_f64_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_positive_f64.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_positive_f32() -> Unit:
+    expect_code("inf_positive_f32", frame_read_feather("fixtures/binary/arrow/inf_positive_f32.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_positive_f32_other_column() -> Unit:
+    expect("inf_positive_f32_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_positive_f32.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_positive_f16() -> Unit:
+    expect_code("inf_positive_f16", frame_read_feather("fixtures/binary/arrow/inf_positive_f16.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_positive_f16_other_column() -> Unit:
+    expect("inf_positive_f16_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_positive_f16.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_negative_f64() -> Unit:
+    expect_code("inf_negative_f64", frame_read_feather("fixtures/binary/arrow/inf_negative_f64.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_negative_f64_other_column() -> Unit:
+    expect("inf_negative_f64_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_negative_f64.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_negative_f32() -> Unit:
+    expect_code("inf_negative_f32", frame_read_feather("fixtures/binary/arrow/inf_negative_f32.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_negative_f32_other_column() -> Unit:
+    expect("inf_negative_f32_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_negative_f32.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_negative_f16() -> Unit:
+    expect_code("inf_negative_f16", frame_read_feather("fixtures/binary/arrow/inf_negative_f16.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_negative_f16_other_column() -> Unit:
+    expect("inf_negative_f16_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_negative_f16.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_after_nan_f64() -> Unit:
+    expect_code("inf_after_nan_f64", frame_read_feather("fixtures/binary/arrow/inf_after_nan_f64.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_after_nan_f64_other_column() -> Unit:
+    expect("inf_after_nan_f64_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_after_nan_f64.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_after_nan_f32() -> Unit:
+    expect_code("inf_after_nan_f32", frame_read_feather("fixtures/binary/arrow/inf_after_nan_f32.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_after_nan_f32_other_column() -> Unit:
+    expect("inf_after_nan_f32_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_after_nan_f32.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_inf_after_nan_f16() -> Unit:
+    expect_code("inf_after_nan_f16", frame_read_feather("fixtures/binary/arrow/inf_after_nan_f16.arrow"), "E_FRAME_PARSE")
+
+fn test_inf_after_nan_f16_other_column() -> Unit:
+    expect("inf_after_nan_f16_other_column", frame_read_feather_columns("fixtures/binary/arrow/inf_after_nan_f16.arrow", ["ok"]), ["index=", "ok[i64]:1|2|3"])
+
+fn test_nan_nested_file() -> Unit:
+    expect("nan_nested_file", frame_read_feather("fixtures/binary/arrow/nan_nested.arrow"), ["index=", "l[list]:[1.0, NA]|NA|[NA]", "st[struct]:{a: NA, b: 1.0}|NA|{a: 2.0, b: NA}"])
+
+fn test_nan_nested_stream() -> Unit:
+    expect("nan_nested_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/nan_nested.arrows")), ["index=", "l[list]:[1.0, NA]|NA|[NA]", "st[struct]:{a: NA, b: 1.0}|NA|{a: 2.0, b: NA}"])
+
+fn test_union_dense_file() -> Unit:
+    expect("union_dense_file", frame_read_feather("fixtures/binary/arrow/union_dense.arrow"), ["index=", "u[json]:1|\"a\"|NA|\"b\"|[1,2]", "k[i64]:1|2|3|4|5"])
+
+fn test_union_dense_stream() -> Unit:
+    expect("union_dense_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_dense.arrows")), ["index=", "u[json]:1|\"a\"|NA|\"b\"|[1,2]", "k[i64]:1|2|3|4|5"])
+
+fn test_union_sparse_file() -> Unit:
+    expect("union_sparse_file", frame_read_feather("fixtures/binary/arrow/union_sparse.arrow"), ["index=", "u[json]:1|\"y\"|3|\"w\"", "k[i64]:1|2|3|4"])
+
+fn test_union_sparse_stream() -> Unit:
+    expect("union_sparse_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_sparse.arrows")), ["index=", "u[json]:1|\"y\"|3|\"w\"", "k[i64]:1|2|3|4"])
+
+fn test_union_type_codes_file() -> Unit:
+    expect("union_type_codes_file", frame_read_feather("fixtures/binary/arrow/union_type_codes.arrow"), ["index=", "u[json]:10|true|20"])
+
+fn test_union_type_codes_stream() -> Unit:
+    expect("union_type_codes_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_type_codes.arrows")), ["index=", "u[json]:10|true|20"])
+
+fn test_union_exact_integer_file() -> Unit:
+    expect("union_exact_integer_file", frame_read_feather("fixtures/binary/arrow/union_exact_integer.arrow"), ["index=", "u[json]:4611686018427387905|1.5"])
+
+fn test_union_exact_integer_stream() -> Unit:
+    expect("union_exact_integer_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_exact_integer.arrows")), ["index=", "u[json]:4611686018427387905|1.5"])
+
+fn test_union_lz4_file() -> Unit:
+    expect("union_lz4_file", frame_read_feather("fixtures/binary/arrow/union_lz4.arrow"), ["index=", "u[json]:1|\"a\"|NA|\"b\"|[1,2]"])
+
+fn test_union_lz4_stream() -> Unit:
+    expect("union_lz4_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_lz4.arrows")), ["index=", "u[json]:1|\"a\"|NA|\"b\"|[1,2]"])
+
+fn test_empty_struct_file() -> Unit:
+    expect("empty_struct_file", frame_read_feather("fixtures/binary/arrow/empty_struct.arrow"), ["index=", "e[json]:{}|NA|{}", "k[i64]:1|2|3"])
+
+fn test_empty_struct_stream() -> Unit:
+    expect("empty_struct_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/empty_struct.arrows")), ["index=", "e[json]:{}|NA|{}", "k[i64]:1|2|3"])
+
+fn test_union_chunked_file() -> Unit:
+    expect("union_chunked_file", frame_read_feather("fixtures/binary/arrow/union_chunked.arrow"), ["index=", "u[json]:1|\"y\"|3|\"w\"|1|\"y\"|3|\"w\""])
+
+fn test_union_chunked_stream() -> Unit:
+    expect("union_chunked_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/union_chunked.arrows")), ["index=", "u[json]:1|\"y\"|3|\"w\"|1|\"y\"|3|\"w\""])
+
+fn test_duplicate_names() -> Unit:
+    expect("duplicate_names", frame_read_feather("fixtures/binary/arrow/duplicate_names.arrow"), ["index=", "a[i64]:1|2", "a.1[text]:a|b", "b[f64]:3.5|4.5", "a.2[i64]:5|6"])
+
+fn test_duplicate_names_stream() -> Unit:
+    expect("duplicate_names_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/duplicate_names.arrows")), ["index=", "a[i64]:1|2", "a.1[text]:a|b", "b[f64]:3.5|4.5", "a.2[i64]:5|6"])
+
+fn test_be_numbers_file() -> Unit:
+    expect("be_numbers_file", frame_read_feather("fixtures/binary/arrow/be_numbers.arrow"), ["index=", "i8[i8]:1|-2|NA|127", "i16[i16]:300|-2|NA|32767", "i32[i32]:70000|-2|NA|2147483647", "i64[i64]:4611686018427387905|-2|NA|9223372036854775807", "u8[u8]:1|255|NA|7", "u16[u16]:1|65535|NA|7", "u32[u32]:1|4294967295|NA|7", "f16[f32]:1.5|NA|NA|-2.0", "f32[f32]:1.25|NA|NA|-3.5", "f64[f64]:1.1|NA|NA|-2.2", "b[bool]:true|NA|false|true", "s[text]:a|NA|bé|", "ls[text]:a|NA|bb|", "bin[bytes]:0x0001|NA|0x|0xff", "fsb[bytes]:0x6162|NA|0x6364|0x6566", "dec[decimal]:1.25|NA|-3.50|0.01", "ts[timestamp]:1970-01-01 00:00:00.000001|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.999995", "tsz[timestamp]:1970-01-01 00:00:00.001000|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.995000", "d32[date]:1970-01-01|NA|2022-01-08|1969-12-31", "d64[date]:1970-01-01|NA|1970-01-02|1970-01-03", "t32[time]:00:00:00.001000|NA|01:00:00|00:00:00.005000", "t64[time]:00:00:00.000001|NA|01:00:00|00:00:00.000005", "dur[duration]:0 days 00:00:00.000001|NA|0 days 00:00:00.005000|-1 days +23:59:59.999995", "lst[list]:[1, 2]|NA|[]|[NA, 5]", "llst[list]:[1.5]|NA|[]|[2.5, NA]", "fsl[list]:[1, 2]|NA|[3, 4]|[5, NA]", "st[struct]:{x: 1, y: \"a\"}|NA|{x: NA, y: \"b\"}|{x: 4, y: NA}", "mp[map]:{\"k\": 1}|NA|{\"a\": 2, \"b\": 3}|{}"])
+
+fn test_be_numbers_stream() -> Unit:
+    expect("be_numbers_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_numbers.arrows")), ["index=", "i8[i8]:1|-2|NA|127", "i16[i16]:300|-2|NA|32767", "i32[i32]:70000|-2|NA|2147483647", "i64[i64]:4611686018427387905|-2|NA|9223372036854775807", "u8[u8]:1|255|NA|7", "u16[u16]:1|65535|NA|7", "u32[u32]:1|4294967295|NA|7", "f16[f32]:1.5|NA|NA|-2.0", "f32[f32]:1.25|NA|NA|-3.5", "f64[f64]:1.1|NA|NA|-2.2", "b[bool]:true|NA|false|true", "s[text]:a|NA|bé|", "ls[text]:a|NA|bb|", "bin[bytes]:0x0001|NA|0x|0xff", "fsb[bytes]:0x6162|NA|0x6364|0x6566", "dec[decimal]:1.25|NA|-3.50|0.01", "ts[timestamp]:1970-01-01 00:00:00.000001|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.999995", "tsz[timestamp]:1970-01-01 00:00:00.001000|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.995000", "d32[date]:1970-01-01|NA|2022-01-08|1969-12-31", "d64[date]:1970-01-01|NA|1970-01-02|1970-01-03", "t32[time]:00:00:00.001000|NA|01:00:00|00:00:00.005000", "t64[time]:00:00:00.000001|NA|01:00:00|00:00:00.000005", "dur[duration]:0 days 00:00:00.000001|NA|0 days 00:00:00.005000|-1 days +23:59:59.999995", "lst[list]:[1, 2]|NA|[]|[NA, 5]", "llst[list]:[1.5]|NA|[]|[2.5, NA]", "fsl[list]:[1, 2]|NA|[3, 4]|[5, NA]", "st[struct]:{x: 1, y: \"a\"}|NA|{x: NA, y: \"b\"}|{x: 4, y: NA}", "mp[map]:{\"k\": 1}|NA|{\"a\": 2, \"b\": 3}|{}"])
+
+fn test_be_numbers_chunks_file() -> Unit:
+    expect("be_numbers_chunks_file", frame_read_feather("fixtures/binary/arrow/be_numbers_chunks.arrow"), ["index=", "i8[i8]:1|-2|NA|127", "i16[i16]:300|-2|NA|32767", "i32[i32]:70000|-2|NA|2147483647", "i64[i64]:4611686018427387905|-2|NA|9223372036854775807", "u8[u8]:1|255|NA|7", "u16[u16]:1|65535|NA|7", "u32[u32]:1|4294967295|NA|7", "f16[f32]:1.5|NA|NA|-2.0", "f32[f32]:1.25|NA|NA|-3.5", "f64[f64]:1.1|NA|NA|-2.2", "b[bool]:true|NA|false|true", "s[text]:a|NA|bé|", "ls[text]:a|NA|bb|", "bin[bytes]:0x0001|NA|0x|0xff", "fsb[bytes]:0x6162|NA|0x6364|0x6566", "dec[decimal]:1.25|NA|-3.50|0.01", "ts[timestamp]:1970-01-01 00:00:00.000001|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.999995", "tsz[timestamp]:1970-01-01 00:00:00.001000|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.995000", "d32[date]:1970-01-01|NA|2022-01-08|1969-12-31", "d64[date]:1970-01-01|NA|1970-01-02|1970-01-03", "t32[time]:00:00:00.001000|NA|01:00:00|00:00:00.005000", "t64[time]:00:00:00.000001|NA|01:00:00|00:00:00.000005", "dur[duration]:0 days 00:00:00.000001|NA|0 days 00:00:00.005000|-1 days +23:59:59.999995", "lst[list]:[1, 2]|NA|[]|[NA, 5]", "llst[list]:[1.5]|NA|[]|[2.5, NA]", "fsl[list]:[1, 2]|NA|[3, 4]|[5, NA]", "st[struct]:{x: 1, y: \"a\"}|NA|{x: NA, y: \"b\"}|{x: 4, y: NA}", "mp[map]:{\"k\": 1}|NA|{\"a\": 2, \"b\": 3}|{}"])
+
+fn test_be_numbers_chunks_stream() -> Unit:
+    expect("be_numbers_chunks_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_numbers_chunks.arrows")), ["index=", "i8[i8]:1|-2|NA|127", "i16[i16]:300|-2|NA|32767", "i32[i32]:70000|-2|NA|2147483647", "i64[i64]:4611686018427387905|-2|NA|9223372036854775807", "u8[u8]:1|255|NA|7", "u16[u16]:1|65535|NA|7", "u32[u32]:1|4294967295|NA|7", "f16[f32]:1.5|NA|NA|-2.0", "f32[f32]:1.25|NA|NA|-3.5", "f64[f64]:1.1|NA|NA|-2.2", "b[bool]:true|NA|false|true", "s[text]:a|NA|bé|", "ls[text]:a|NA|bb|", "bin[bytes]:0x0001|NA|0x|0xff", "fsb[bytes]:0x6162|NA|0x6364|0x6566", "dec[decimal]:1.25|NA|-3.50|0.01", "ts[timestamp]:1970-01-01 00:00:00.000001|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.999995", "tsz[timestamp]:1970-01-01 00:00:00.001000|NA|2023-11-14 22:13:20|1969-12-31 23:59:59.995000", "d32[date]:1970-01-01|NA|2022-01-08|1969-12-31", "d64[date]:1970-01-01|NA|1970-01-02|1970-01-03", "t32[time]:00:00:00.001000|NA|01:00:00|00:00:00.005000", "t64[time]:00:00:00.000001|NA|01:00:00|00:00:00.000005", "dur[duration]:0 days 00:00:00.000001|NA|0 days 00:00:00.005000|-1 days +23:59:59.999995", "lst[list]:[1, 2]|NA|[]|[NA, 5]", "llst[list]:[1.5]|NA|[]|[2.5, NA]", "fsl[list]:[1, 2]|NA|[3, 4]|[5, NA]", "st[struct]:{x: 1, y: \"a\"}|NA|{x: NA, y: \"b\"}|{x: 4, y: NA}", "mp[map]:{\"k\": 1}|NA|{\"a\": 2, \"b\": 3}|{}"])
+
+fn test_be_dictionary_file() -> Unit:
+    expect("be_dictionary_file", frame_read_feather("fixtures/binary/arrow/be_dictionary.arrow"), ["index=", "c[category]:u|v|NA|u", "k[i64]:1|2|3|4"])
+
+fn test_be_dictionary_stream() -> Unit:
+    expect("be_dictionary_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_dictionary.arrows")), ["index=", "c[category]:u|v|NA|u", "k[i64]:1|2|3|4"])
+
+fn test_be_dictionary_chunks_file() -> Unit:
+    expect("be_dictionary_chunks_file", frame_read_feather("fixtures/binary/arrow/be_dictionary_chunks.arrow"), ["index=", "c[category]:u|v|NA|u", "k[i64]:1|2|3|4"])
+
+fn test_be_dictionary_chunks_stream() -> Unit:
+    expect("be_dictionary_chunks_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_dictionary_chunks.arrows")), ["index=", "c[category]:u|v|NA|u", "k[i64]:1|2|3|4"])
+
+fn test_be_union_file() -> Unit:
+    expect("be_union_file", frame_read_feather("fixtures/binary/arrow/be_union.arrow"), ["index=", "u[json]:1|\"a\"|2|\"b\""])
+
+fn test_be_union_stream() -> Unit:
+    expect("be_union_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_union.arrows")), ["index=", "u[json]:1|\"a\"|2|\"b\""])
+
+fn test_be_union_chunks_file() -> Unit:
+    expect("be_union_chunks_file", frame_read_feather("fixtures/binary/arrow/be_union_chunks.arrow"), ["index=", "u[json]:1|\"a\"|2|\"b\""])
+
+fn test_be_union_chunks_stream() -> Unit:
+    expect("be_union_chunks_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_union_chunks.arrows")), ["index=", "u[json]:1|\"a\"|2|\"b\""])
+
+fn test_be_view_refused() -> Unit:
+    expect_code("be_view_refused", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/be_view.arrows")), "E_FRAME_FORMAT")
+
+fn test_real_decimal_0_14_1_arrow() -> Unit:
+    expect("real_decimal_0_14_1_arrow", frame_read_feather("fixtures/binary/arrow/real/decimal_0_14_1.arrow"), ["index=", "f0[decimal]:-116.97|NA|275.21|-182.29|NA|133.59|NA"])
+
+fn test_real_shared_dict_arrow() -> Unit:
+    expect("real_shared_dict_arrow", frame_read_feather("fixtures/binary/arrow/real/shared_dict.arrow"), ["index=", "col1[category]:foo|bar", "col2[category]:bar|baz"])
+
+fn test_real_shared_dict_arrows() -> Unit:
+    expect("real_shared_dict_arrows", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/real/shared_dict.arrows")), ["index=", "col1[category]:foo|bar", "col2[category]:bar|baz"])
+
+fn test_real_lz4_arrow() -> Unit:
+    expect("real_lz4_arrow", frame_read_feather("fixtures/binary/arrow/real/lz4.arrow"), ["index=", "ints[i64]:42|43|44|45|46|47|48|49|50|51|52|53|54|55|56|57|58|59|60|61|62|63|64|65|66|67|68|69|70|71|4200|4201|4202|4203|4204|4205|4206|4207|4208|4209|4210|4211|4212|4213|4214|4215|4216|4217|4218|4219|4220|4221|4222|4223|4224|4225|4226|4227|4228|4229", "strs[text]:foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar"])
+
+fn test_real_zstd_arrow() -> Unit:
+    expect("real_zstd_arrow", frame_read_feather("fixtures/binary/arrow/real/zstd.arrow"), ["index=", "ints[i64]:42|43|44|45|46|47|48|49|50|51|52|53|54|55|56|57|58|59|60|61|62|63|64|65|66|67|68|69|70|71|4200|4201|4202|4203|4204|4205|4206|4207|4208|4209|4210|4211|4212|4213|4214|4215|4216|4217|4218|4219|4220|4221|4222|4223|4224|4225|4226|4227|4228|4229", "strs[text]:foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar|quux|NA|foo|bar"])
+
+fn test_real_bigendian_dictionary_arrow() -> Unit:
+    expect("real_bigendian_dictionary_arrow", frame_read_feather("fixtures/binary/arrow/real/bigendian_dictionary.arrow"), ["index=", "dict0[category]:nwg€6d€|NA|NA|NA|NA|NA|NA|NA|NA|e£a5µ矢a|NA|NA|rpc£µ£3|NA|NA|NA|NA", "dict1[category]:NA|NA|be£jdbi|be£jdbi|NA|NA|f6µfmµi|NA|be£jdbi|NA|NA|iµfcfoe|f6µfmµi|iµfcfoe|NA|NA|NA", "dict2[category]:NA|NA|1711398588|1687739681|1283931063|NA|NA|NA|1687739681|898000600|NA|NA|-1055755556|NA|NA|NA|NA"])
+
+fn test_real_bigendian_nested_arrows() -> Unit:
+    expect("real_bigendian_nested_arrows", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/real/bigendian_nested.arrows")), ["index=", "list_nullable[list]:[NA, 2147483647]|[-1528438461, 439820504, 1129500876, NA]|[NA, 1674469546, NA]|[141432268, NA]|NA|[314209551, -992809342, -146487350, NA]|NA|[-2147483648]|[2147483647]|NA|[-248764147, 1585153469, 1487949842, 516750554]|[-473443516, -1966001387]|[NA, NA, NA, NA]|NA|[]|NA|[-539910337, -663267143, 1267174913]", "fixedsizelist_nullable[list]:[-2147483648, 2147483647, 1575414304, NA]|NA|[NA, NA, 833647749, NA]|[NA, 1763633501, 316769248, NA]|NA|[-2137323401, NA, 1893242977, NA]|NA|NA|[NA, NA, 1064284518, NA]|NA|[NA, NA, -1536330336, -2100259378]|[1051473577, 560640138, -2017941956, 1015608367]|NA|[NA, -1341734378, 1395212097, 520814693]|[NA, 1098060119, -571270178, NA]|[408646185, -2136619868, 1408505677, NA]|[1342550165, NA, NA, -88122966]", "struct_nullable[struct]:{f1: NA, f2: \"Âkµnrde\"}|{f1: NA, f2: \"i°oÂrme\"}|NA|{f1: -320634108, f2: \"ln5d矢g2\"}|NA|NA|NA|{f1: NA, f2: \"h°4µk41\"}|{f1: NA, f2: \"°cow4µ€\"}|{f1: 1829823061, f2: \"Âbd61Â4\"}|{f1: -743911887, f2: \"1aôµ3rc\"}|{f1: NA, f2: NA}|{f1: -274520102, f2: \"k矢n5cr€\"}|{f1: NA, f2: NA}|NA|NA|NA"])
+
+fn test_real_union_v4_arrow() -> Unit:
+    expect("real_union_v4_arrow", frame_read_feather("fixtures/binary/arrow/real/union_v4.arrow"), ["index=", "sparse[json]:-212567136|\"£k5cg£€\"|NA|\"ôlc6矢ei\"|\"eh€ie£r\"|NA|NA|\"µÂr6b€3\"|\"baa€mra\"|1119705947|875048514", "dense[json]:\"0x6f\"|25063|NA|-6058|-16596|25533|NA|NA|NA|-20175|\"0xd88da6\"", "sparse.1[json]:-324.397|true|true|NA|50.475|false|3212.67|true|187.874|1581.025|352.187", "dense.1[json]:NA|216|NA|235|37223|50855|NA|122|NA|43763|201"])
+
+fn test_real_primitive_no_batches_arrow() -> Unit:
+    expect("real_primitive_no_batches_arrow", frame_read_feather("fixtures/binary/arrow/real/primitive_no_batches.arrow"), ["index=", "bool_nullable[bool]:", "bool_nonnullable[bool]:", "int8_nullable[i8]:", "int8_nonnullable[i8]:", "int16_nullable[i16]:", "int16_nonnullable[i16]:", "int32_nullable[i32]:", "int32_nonnullable[i32]:", "int64_nullable[i64]:", "int64_nonnullable[i64]:", "uint8_nullable[u8]:", "uint8_nonnullable[u8]:", "uint16_nullable[u16]:", "uint16_nonnullable[u16]:", "uint32_nullable[u32]:", "uint32_nonnullable[u32]:", "uint64_nullable[u64]:", "uint64_nonnullable[u64]:", "float32_nullable[f32]:", "float32_nonnullable[f32]:", "float64_nullable[f64]:", "float64_nonnullable[f64]:", "binary_nullable[bytes]:", "binary_nonnullable[bytes]:", "utf8_nullable[text]:", "utf8_nonnullable[text]:", "fixedsizebinary_19_nullable[bytes]:", "fixedsizebinary_19_nonnullable[bytes]:", "fixedsizebinary_120_nullable[bytes]:", "fixedsizebinary_120_nonnullable[bytes]:"])
+
+fn test_real_run_end_encoded_arrow() -> Unit:
+    expect("real_run_end_encoded_arrow", frame_read_feather("fixtures/binary/arrow/real/run_end_encoded.arrow"), ["index=", "ree16_int32[i32]:NA|2147483647|NA|508899456|508899456|508899456|-1406995286|-2147483648|-2147483648|-2147483648|-2147483648|-2147483648|-2147483648|-2147483648|NA|NA|NA|NA|NA|NA|NA|NA|NA|1014549102|1014549102|1014549102|569694446", "ree32_utf8[text]:NA|NA|NA|NA|NA|NA|NA|NA|afôjkbe|afôjkbe|NA|g2j£r2d|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|pa€wlio|pa€wlio", "ree64_float32[f32]:129.264|129.264|129.264|129.264|129.264|129.264|129.264|-2282.297|-2282.297|-2282.297|-2282.297|-2282.297|-2282.297|NA|NA|NA|NA|777.372|777.372|NA|NA|NA|NA|NA|NA|NA|NA", "ree16_bool[bool]:true|true|true|true|true|true|false|NA|NA|NA|NA|NA|NA|NA|NA|true|true|true|true|true|true|true|true|true|true|true|true", "bool[bool]:NA|true|NA|NA|false|NA|true|false|true|false|NA|NA|false|true|false|false|true|NA|NA|NA|NA|true|NA|true|NA|NA|NA"])
+
+fn test_real_duplicate_fieldnames_arrow() -> Unit:
+    expect("real_duplicate_fieldnames_arrow", frame_read_feather("fixtures/binary/arrow/real/duplicate_fieldnames.arrow"), ["index=", "ints[i8]:93", "ints.1[i32]:NA", "struct[struct]:{: -511939576, .1: NA}"])
 
 fn test_dictionaries_file() -> Unit:
     expect("dictionaries_file", frame_read_feather("fixtures/binary/arrow/dictionaries.arrow"), ["index=", "u[category]:a|b|a|NA|c", "i8[category]:a|b|a|NA|c", "i16[category]:a|b|a|NA|c", "u8[category]:a|b|a|NA|c", "num[category]:10|20|10|NA|30", "ordered[category]:lo|mid|mid|hi|lo", "unused[category]:x|x|y|NA|y", "dt[category]:2020-01-01|2021-01-01|2020-01-01|NA|2021-01-01"])
