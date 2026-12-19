@@ -814,6 +814,12 @@ fn finish(cells: Cells, text: &str, rows: usize) -> Result<JsonColumn, CsvError>
         column.floats = values;
         return Ok((column, false));
     }
+    if rows > 0 && counts[NULL as usize] == rows {
+        // Every cell is `null` or `NaN`: a column of missing numbers, which pandas reads as `float64`.
+        let mut column = empty(Kind::F64);
+        column.floats = vec![0.0; rows];
+        return Ok((column, false));
+    }
     let mut column = empty(Kind::I64);
     let mut values = Vec::with_capacity(rows);
     let mut wide = false;

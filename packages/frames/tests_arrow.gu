@@ -163,6 +163,9 @@ fn test_basic_missing_column() -> Unit:
 fn test_feather_v1() -> Unit:
     expect("feather_v1", frame_read_feather("fixtures/binary/arrow/v1.feather"), ["index=", "a[i64]:1|2|3", "b[text]:x|yy|NA", "c[f64]:1.5|NA|2.5", "d[bool]:true|false|true", "g[category]:u|v|u", "e[timestamp]:2020-01-01 00:00:00|2021-02-03 00:00:00|2022-01-01 00:00:00", "f[i8]:1|2|3"])
 
+fn test_feather_v1_date_time() -> Unit:
+    expect("feather_v1_date_time", frame_read_feather("fixtures/binary/arrow/v1_date.feather"), ["index=", "d[date]:2020-01-01|NA|1969-12-31", "t[time]:00:00:01|00:00:02|NA", "n[i32]:1|NA|3"])
+
 fn test_numbers_file() -> Unit:
     expect("numbers_file", frame_read_feather("fixtures/binary/arrow/numbers.arrow"), ["index=", "i8[i8]:1|-2|NA|127", "i16[i16]:1|-32768|NA|5", "i32[i32]:1|-2147483648|NA|5", "i64[i64]:9007199254740993|-2|NA|9223372036854775807", "u8[u8]:1|255|NA|0", "u16[u16]:1|65535|NA|0", "u32[u32]:1|4294967295|NA|0", "u64[u64]:1|18446744073709551615|NA|9223372036854775808", "f32[f32]:1.5|NA|2.25|0.1", "f16[f32]:1.5|2.0|0.25|NA", "f64[f64]:0.1|NA|-1e+300|5e-324"])
 
@@ -432,6 +435,93 @@ fn test_real_run_end_encoded_arrow() -> Unit:
 
 fn test_real_duplicate_fieldnames_arrow() -> Unit:
     expect("real_duplicate_fieldnames_arrow", frame_read_feather("fixtures/binary/arrow/real/duplicate_fieldnames.arrow"), ["index=", "ints[i8]:93", "ints.1[i32]:NA", "struct[struct]:{: -511939576, .1: NA}"])
+
+fn test_polars_new_none_feather() -> Unit:
+    expect("polars_new_none_feather", frame_read_feather("fixtures/binary/arrow/polars_new_none.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_new_none_stream() -> Unit:
+    expect("polars_new_none_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/polars_new_none.arrows")), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_old_none_feather() -> Unit:
+    expect("polars_old_none_feather", frame_read_feather("fixtures/binary/arrow/polars_old_none.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_new_lz4_feather() -> Unit:
+    expect("polars_new_lz4_feather", frame_read_feather("fixtures/binary/arrow/polars_new_lz4.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_new_lz4_stream() -> Unit:
+    expect("polars_new_lz4_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/polars_new_lz4.arrows")), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_old_lz4_feather() -> Unit:
+    expect("polars_old_lz4_feather", frame_read_feather("fixtures/binary/arrow/polars_old_lz4.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_new_zstd_feather() -> Unit:
+    expect("polars_new_zstd_feather", frame_read_feather("fixtures/binary/arrow/polars_new_zstd.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_new_zstd_stream() -> Unit:
+    expect("polars_new_zstd_stream", frame_read_arrow_stream(read_bytes_or_empty("fixtures/binary/arrow/polars_new_zstd.arrows")), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_old_zstd_feather() -> Unit:
+    expect("polars_old_zstd_feather", frame_read_feather("fixtures/binary/arrow/polars_old_zstd.feather"), ["index=", "i[i64]:1|NA|-3|4", "u[u16]:1|NA|65535|7", "f[f64]:1.5|NA|NA|-2.0", "s[text]:a|NA|é|", "b[bool]:true|NA|false|true", "cat[category]:x|y|NA|x", "d[date]:2020-01-01|NA|1900-01-01|0001-01-01", "t[timestamp]:2020-01-01 01:02:03.000004|NA|1970-01-01 00:00:00|2262-01-01 00:00:00", "l[list]:[1, 2]|NA|[]|[3]"])
+
+fn test_polars_minimal() -> Unit:
+    expect("polars_minimal", frame_read_feather("fixtures/binary/arrow/polars_minimal.feather"), ["index=", "a[i64]:1|2|3"])
+
+fn test_polars_empty() -> Unit:
+    expect("polars_empty", frame_read_feather("fixtures/binary/arrow/polars_empty.feather"), ["index=", "a[i64]:"])
+
+fn test_polars_chunks() -> Unit:
+    expect("polars_chunks", frame_read_feather("fixtures/binary/arrow/polars_chunks.feather"), ["index=", "a[i64]:1|2|3"])
+
+fn test_review_8_index_range() -> Unit:
+    expect("review_8_index_range", frame_read_feather("fixtures/binary/arrow/review_index_range.feather"), ["index=__index_level_0__", "x[i64]:1|2|3", "__index_level_0__[i64]:5|7|9"])
+
+fn test_review_8_parquet_index_range() -> Unit:
+    expect("review_8_parquet_index_range", frame_read_parquet_options("fixtures/binary/arrow/review_index_range.parquet", parquet_read_with_pandas_metadata(parquet_read_options(), true)), ["index=__index_level_0__", "x[i64]:1|2|3", "__index_level_0__[i64]:5|7|9"])
+
+fn test_review_8_index_named() -> Unit:
+    expect("review_8_index_named", frame_read_feather("fixtures/binary/arrow/review_index_named.feather"), ["index=k", "x[i64]:1|2|3", "k[i64]:10|20|30"])
+
+fn test_review_8_parquet_index_named() -> Unit:
+    expect("review_8_parquet_index_named", frame_read_parquet_options("fixtures/binary/arrow/review_index_named.parquet", parquet_read_with_pandas_metadata(parquet_read_options(), true)), ["index=k", "x[i64]:1|2|3", "k[i64]:10|20|30"])
+
+fn test_review_8_index_down() -> Unit:
+    expect("review_8_index_down", frame_read_feather("fixtures/binary/arrow/review_index_down.feather"), ["index=__index_level_0__", "x[i64]:1|2|3", "__index_level_0__[i64]:9|6|3"])
+
+fn test_review_8_parquet_index_down() -> Unit:
+    expect("review_8_parquet_index_down", frame_read_parquet_options("fixtures/binary/arrow/review_index_down.parquet", parquet_read_with_pandas_metadata(parquet_read_options(), true)), ["index=__index_level_0__", "x[i64]:1|2|3", "__index_level_0__[i64]:9|6|3"])
+
+fn test_review_8_index_namedzero() -> Unit:
+    expect("review_8_index_namedzero", frame_read_feather("fixtures/binary/arrow/review_index_namedzero.feather"), ["index=id", "x[i64]:1|2|3", "id[i64]:0|1|2"])
+
+fn test_review_8_parquet_index_namedzero() -> Unit:
+    expect("review_8_parquet_index_namedzero", frame_read_parquet_options("fixtures/binary/arrow/review_index_namedzero.parquet", parquet_read_with_pandas_metadata(parquet_read_options(), true)), ["index=id", "x[i64]:1|2|3", "id[i64]:0|1|2"])
+
+fn test_review_3_date64_big() -> Unit:
+    expect_code("review_3_date64_big", frame_read_feather("fixtures/binary/arrow/review_date64_big.feather"), "E_FRAME_PARSE")
+
+fn test_review_3_date64_min() -> Unit:
+    expect_code("review_3_date64_min", frame_read_feather("fixtures/binary/arrow/review_date64_min.feather"), "E_FRAME_PARSE")
+
+fn test_review_3_date64_max() -> Unit:
+    expect_code("review_3_date64_max", frame_read_feather("fixtures/binary/arrow/review_date64_max.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_dictionary_of_timestamps() -> Unit:
+    expect_code("review_4_dictionary_of_timestamps", frame_read_feather("fixtures/binary/arrow/review_dict_ts_ms.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_timestamp_ms_pos() -> Unit:
+    expect_code("review_4_timestamp_ms_pos", frame_read_feather("fixtures/binary/arrow/review_ts_ms_pos.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_timestamp_s_pos() -> Unit:
+    expect_code("review_4_timestamp_s_pos", frame_read_feather("fixtures/binary/arrow/review_ts_s_pos.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_timestamp_ms_neg() -> Unit:
+    expect_code("review_4_timestamp_ms_neg", frame_read_feather("fixtures/binary/arrow/review_ts_ms_neg.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_duration_s() -> Unit:
+    expect_code("review_4_duration_s", frame_read_feather("fixtures/binary/arrow/review_duration_s.feather"), "E_FRAME_PARSE")
+
+fn test_review_4_timestamps_in_range() -> Unit:
+    expect("review_4_timestamps_in_range", frame_read_feather("fixtures/binary/arrow/review_ts_in_range.feather"), ["index=", "t[timestamp]:4147-08-20 07:32:16|1935-12-23 10:22:56", "u[category]:2527-06-23 06:20:44.416000|2527-06-23 06:20:44.416000"])
 
 fn test_dictionaries_file() -> Unit:
     expect("dictionaries_file", frame_read_feather("fixtures/binary/arrow/dictionaries.arrow"), ["index=", "u[category]:a|b|a|NA|c", "i8[category]:a|b|a|NA|c", "i16[category]:a|b|a|NA|c", "u8[category]:a|b|a|NA|c", "num[category]:10|20|10|NA|30", "ordered[category]:lo|mid|mid|hi|lo", "unused[category]:x|x|y|NA|y", "dt[category]:2020-01-01|2021-01-01|2020-01-01|NA|2021-01-01"])
@@ -711,3 +801,121 @@ fn test_write_basic_none_lz4() -> Unit:
 
 fn test_write_basic_none_zstd() -> Unit:
     roundtrip("basic_none_zstd", "basic_none.feather", "zstd")
+
+# ---- Hand-written tests for the review of stage 5a (appended by expected_arrow.py) -----------------------------------------
+# Finding 2: a stream of thousands of batches that each add one dictionary entry reads in time and memory linear in its size
+# (it took 26 seconds and 1.7 GB for 4,000 batches when each batch rebuilt the whole dictionary).
+fn test_review_2_many_dictionary_delta_batches_are_linear() -> Unit:
+    let head = read_bytes_or_empty("fixtures/binary/arrow/delta_head.bin")
+    let unit = read_bytes_or_empty("fixtures/binary/arrow/delta_unit.bin")
+    var parts: List[Bytes] = [head]
+    var at = 0
+    while at < 4000:
+        set parts = list_push(parts, unit)
+        set at = at + 1
+    set parts = list_push(parts, bytes_from_ints([255, 255, 255, 255, 0, 0, 0, 0]))
+    match frame_read_arrow_stream(bytes_join(parts)):
+        Ok(frame):
+            assert(frame_rows(frame) == 1 + 2 * 4000)
+            let column = unwrap(frame_column(frame, "c"))
+            assert(column_kind(column) == "category")
+            assert(column_len(unwrap(column_categories(column))) == 2)
+        Err(problem):
+            assert(false)
+
+# Finding 9: a column asked for twice is read twice under the names `docio_dedupe_names` gives (it trapped `R_INDEX_BOUNDS`).
+fn test_review_9_a_column_asked_for_twice_is_deduplicated() -> Unit:
+    for path in ["fixtures/binary/arrow/numbers.arrow", "fixtures/binary/arrow/numbers.arrows"]:
+        match frame_read_feather_columns(path, ["i8", "i16", "i8"]):
+            Ok(frame):
+                var names: List[Text] = []
+                for column in frame_columns(frame):
+                    set names = list_push(names, column_name(column))
+                assert(names == ["i8", "i16", "i8.1"])
+                let first = cells_of(unwrap(frame_column(frame, "i8")))
+                assert(first == cells_of(unwrap(frame_column(frame, "i8.1"))))
+            Err(problem):
+                assert(false)
+
+fn test_review_9_parquet_column_asked_for_twice_is_deduplicated() -> Unit:
+    match frame_read_parquet_columns("fixtures/parquet_nan/nan_plain.parquet", ["k", "d", "k"]):
+        Ok(frame):
+            var names: List[Text] = []
+            for column in frame_columns(frame):
+                set names = list_push(names, column_name(column))
+            assert(names == ["k", "d", "k.1"])
+        Err(problem):
+            assert(false)
+
+# Finding 11: an infinity inside a nested column names the top-level column and the row of the table, not the child and a flat position.
+fn infinity_message(path: Text) -> Text:
+    match frame_read_feather(path):
+        Ok(frame):
+            return "read"
+        Err(problem):
+            return problem.code + " " + problem.message
+
+fn test_review_11_infinity_in_nested_columns_names_the_column_and_row() -> Unit:
+    assert(infinity_message("fixtures/binary/arrow/review_inf_l.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_ll.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_fx.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_st.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_re.feather") == "E_FRAME_PARSE Arrow: column `v` row 1 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_ls.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+
+# Finding 16: a table with no columns and 3 rows keeps its rows through a read and a write (it read as 0 rows).
+fn test_review_16_zero_columns_keep_the_row_count() -> Unit:
+    let frame = unwrap(frame_read_feather("fixtures/binary/arrow/review_zero_columns.feather"))
+    assert(frame_rows(frame) == 3)
+    assert(len(frame_columns(frame)) == 0)
+    let file = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_options()))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(file))) == 3)
+    let stream = unwrap(frame_write_arrow_stream(frame))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(stream))) == 3)
+    let compressed = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_with_compression(arrow_write_options(), "zstd")))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(compressed))) == 3)
+
+# Hand-made flatbuffers: every 4-byte word of the metadata set, in turn, to an offset that points at itself (0), a few bytes forward (4), far
+# backwards (0xfffffffc, so the target is before the word) and far forwards (0x7fffffff). Offsets that loop or overlap must give an `Err` (or
+# a frame), never an endless walk, a stack overflow or a stopped program; a nested field that points back at its parent stops at 64 levels.
+fn put_word(ints: List[Int], at: Int, value: Int) -> Bytes:
+    var changed = ints
+    set changed = list_set(changed, at, value % 256)
+    set changed = list_set(changed, at + 1, (value // 256) % 256)
+    set changed = list_set(changed, at + 2, (value // 65536) % 256)
+    set changed = list_set(changed, at + 3, (value // 16777216) % 256)
+    return bytes_from_ints(changed)
+
+fn arrow_outcome(data: Bytes) -> Int:
+    match frame_read_arrow_stream(data):
+        Ok(frame):
+            return frame_rows(frame)
+        Err(problem):
+            return -1
+
+fn loop_mutants(path: Text, first: Int, last: Int) -> Int:
+    let ints = bytes_to_ints(read_bytes_or_empty(path))
+    var stop = last
+    if stop > len(ints) - 4:
+        set stop = len(ints) - 4
+    var tried = 0
+    var at = first
+    while at <= stop:
+        for value in [0, 4, 4294967292, 2147483647]:
+            let ignored = arrow_outcome(put_word(ints, at, value))
+            set tried = tried + 1
+        set at = at + 4
+    return tried
+
+fn test_review_flatbuffer_loops_nested_stream() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/nested.arrows", 0, 1400) > 300)
+
+fn test_review_flatbuffer_loops_nested_file() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/nested.arrow", 0, 4626) > 300)
+
+fn test_review_flatbuffer_loops_dictionaries_file() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/dictionaries.arrow", 0, 4018) > 300)
+
+fn test_review_flatbuffer_loops_numbers_stream() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/numbers.arrows", 0, 1504) > 300)
+

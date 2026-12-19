@@ -623,6 +623,10 @@ pub(super) struct Builder {
     valid: Vec<bool>,
     /// What the dictionary has been charged so far.
     dictionary_charged: usize,
+    /// A leaf of a nested column does not stop at an infinity: it notes the position (among its present values) of the first
+    /// one, and the caller that knows the column's levels names the column and the row.
+    pub(super) defer_infinity: bool,
+    pub(super) first_infinity: Option<usize>,
 }
 
 impl Builder {
@@ -640,6 +644,8 @@ impl Builder {
             dictionary: Dictionary::new(),
             valid: Vec::with_capacity(rows),
             dictionary_charged: 0,
+            defer_infinity: false,
+            first_infinity: None,
         };
         match kind {
             Kind::I64 | Kind::Timestamp => builder.ints.reserve_exact(rows),
@@ -744,6 +750,12 @@ impl Builder {
             if !self.valid.get(row).copied().unwrap_or(true) {
                 self.floats[at] = 0.0;
             } else if value.is_nan() {
+                self.floats[at] = 0.0;
+                self.valid[row] = false;
+            } else if self.defer_infinity {
+                if self.first_infinity.is_none() {
+                    self.first_infinity = Some(row);
+                }
                 self.floats[at] = 0.0;
                 self.valid[row] = false;
             } else {

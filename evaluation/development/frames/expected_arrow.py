@@ -22,6 +22,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.feather as feather
 import pyarrow.ipc as ipc
+import polars as pl
 
 warnings.filterwarnings("ignore")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -291,6 +292,12 @@ def basic_cases():
         "index=", "a[i64]:1|2|3", "b[text]:x|yy|NA", "c[f64]:1.5|NA|2.5", "d[bool]:true|false|true", "g[category]:u|v|u",
         "e[timestamp]:2020-01-01 00:00:00|2021-02-03 00:00:00|2022-01-01 00:00:00", "f[i8]:1|2|3"])))
     assert back["a"].tolist() == [1, 2, 3] and back["b"].tolist()[:2] == ["x", "yy"]
+    import datetime
+    v1d = pa.table({"d": pa.array([datetime.date(2020, 1, 1), None, datetime.date(1969, 12, 31)], pa.date32()),
+                    "t": pa.array([1, 2, None], pa.time32("s")), "n": pa.array([1, None, 3], pa.int32())})
+    feather.write_feather(v1d, fx("v1_date.feather"), version=1)
+    t, back = read_back(fx("v1_date.feather"))
+    case("feather_v1_date_time", 'frame_read_feather("%s")' % rel("v1_date.feather"), t, df=back)
 
 
 def type_cases():
@@ -600,6 +607,142 @@ def real_cases():
                   lst(["index=", "ints[i8]:93", "ints.1[i32]:NA", "struct[struct]:{: -511939576, .1: NA}"])))
 
 
+def polars_cases():
+    """Files polars writes (its own writer puts the first message of a file with no length in front of it, and writes the
+    batches in blocks the footer locates): every codec, both compatibility levels. pyarrow gives the expected values and
+    polars reads each file back to the same ones (a second oracle)."""
+    frame = pl.DataFrame({
+        "i": pl.Series([1, None, -3, 4], dtype=pl.Int64), "u": pl.Series([1, None, 65535, 7], dtype=pl.UInt16),
+        "f": [1.5, None, float("nan"), -2.0], "s": ["a", None, "\u00e9", ""], "b": [True, None, False, True],
+        "cat": pl.Series(["x", "y", None, "x"], dtype=pl.Categorical), "d": [dt.date(2020, 1, 1), None, dt.date(1900, 1, 1), dt.date(1, 1, 1)],
+        "t": pl.Series([dt.datetime(2020, 1, 1, 1, 2, 3, 4), None, dt.datetime(1970, 1, 1), dt.datetime(2262, 1, 1)], dtype=pl.Datetime("us")),
+        "l": [[1, 2], None, [], [3]],
+    })
+
+    def same(got, table):
+        a = got.to_dicts()
+        b = table.to_pylist()
+        assert len(a) == len(b)
+        for x, y in zip(a, b):
+            for k in x:
+                u, v = x[k], y[k]
+                if isinstance(u, float) and u != u:
+                    assert v is None or (isinstance(v, float) and v != v), (k, u, v)
+                else:
+                    assert u == v or str(u) == str(v), (k, u, v)
+
+    for comp, label in (("uncompressed", "none"), ("lz4", "lz4"), ("zstd", "zstd")):
+        for level, tag in ((pl.CompatLevel.newest(), "new"), (pl.CompatLevel.oldest(), "old")):
+            name = "polars_%s_%s" % (tag, label)
+            frame.write_ipc(fx(name + ".feather"), compression=comp, compat_level=level)
+            t = ipc.open_file(fx(name + ".feather")).read_all()
+            same(pl.read_ipc(fx(name + ".feather")), t)
+            case(name + "_feather", 'frame_read_feather("%s")' % rel(name + ".feather"), t)
+            if tag == "new":
+                frame.write_ipc_stream(fx(name + ".arrows"), compression=comp, compat_level=level)
+                t2 = ipc.open_stream(fx(name + ".arrows")).read_all()
+                same(pl.read_ipc_stream(fx(name + ".arrows")), t2)
+                case(name + "_stream", 'frame_read_arrow_stream(read_bytes_or_empty("%s"))' % rel(name + ".arrows"), t2)
+    pl.DataFrame({"a": [1, 2, 3]}).write_ipc(fx("polars_minimal.feather"))
+    case("polars_minimal", 'frame_read_feather("%s")' % rel("polars_minimal.feather"), ipc.open_file(fx("polars_minimal.feather")).read_all())
+    pl.DataFrame({"a": pl.Series([], dtype=pl.Int64)}).write_ipc(fx("polars_empty.feather"))
+    case("polars_empty", 'frame_read_feather("%s")' % rel("polars_empty.feather"), ipc.open_file(fx("polars_empty.feather")).read_all())
+    pl.concat([pl.DataFrame({"a": [1, 2]}), pl.DataFrame({"a": [3]})], rechunk=False).write_ipc(fx("polars_chunks.feather"))
+    case("polars_chunks", 'frame_read_feather("%s")' % rel("polars_chunks.feather"), ipc.open_file(fx("polars_chunks.feather")).read_all())
+
+
+def delta_stream_parts():
+    """The two pieces of a stream with many dictionary-delta batches (fixtures/binary/arrow/delta_head.bin and delta_unit.bin): the
+    schema, the first dictionary and the first batch; and one delta with its batch, which the test repeats thousands of times."""
+    import struct
+    t = pa.table({"c": pa.array(["a", "b"]).dictionary_encode()})
+    schema = pa.schema([pa.field("c", pa.dictionary(pa.int32(), pa.string()))])
+    sink = pa.BufferOutputStream()
+    w = ipc.new_stream(sink, schema, options=ipc.IpcWriteOptions(emit_dictionary_deltas=True))
+    w.write_batch(pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([0], pa.int32()), pa.array(["a"]))], schema=schema))
+    w.write_batch(pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([0, 1], pa.int32()), pa.array(["a", "b"]))], schema=schema))
+    w.write_batch(pa.record_batch([pa.DictionaryArray.from_arrays(pa.array([0, 2], pa.int32()), pa.array(["a", "b", "c"]))], schema=schema))
+    w.close()
+    data = sink.getvalue().to_pybytes()
+    msgs, at = [], 0
+    while at + 8 <= len(data):
+        n = struct.unpack("<I", data[at + 4:at + 8])[0]
+        if n == 0:
+            break
+        # the body length is in the metadata: the message ends at the next continuation marker
+        nxt = data.find(b"\xff\xff\xff\xff", at + 8 + n)
+        nxt = len(data) if nxt < 0 else nxt
+        msgs.append(data[at:nxt])
+        at = nxt
+    return msgs
+
+
+def delta_cases():
+    msgs = delta_stream_parts()
+    # messages: schema, dict(a), batch0, dict-delta(b), batch1, dict-delta(c), batch2 (and the end marker)
+    assert len(msgs) >= 7, len(msgs)
+    head = b"".join(msgs[:3])
+    unit = msgs[3] + msgs[4]
+    open(fx("delta_head.bin"), "wb").write(head)
+    open(fx("delta_unit.bin"), "wb").write(unit)
+
+
+def review_cases():
+    """Files from the independent review of stage 5a (findings are numbered as in docs/superpowers/plans/2026-12-19-batch-4-review-5a-a.md)."""
+    # 8: a pandas range index that is not 0, 1, 2, ... (start, step or name) is the index column of the frame
+    for label, index in (("range", pd.RangeIndex(5, 11, 2)), ("named", pd.RangeIndex(10, 40, 10, name="k")), ("down", pd.RangeIndex(9, 0, -3)),
+                         ("namedzero", pd.RangeIndex(0, 3, 1, name="id"))):
+        df = pd.DataFrame({"x": [1, 2, 3]}, index=index)
+        feather.write_feather(df, fx("review_index_%s.feather" % label))
+        back = pd.read_feather(fx("review_index_%s.feather" % label))
+        name = index.name if index.name else "__index_level_0__"
+        CASES.append(("review_8_index_%s" % label, 'frame_read_feather("%s")' % rel("review_index_%s.feather" % label),
+                      lst(["index=" + name, "x[i64]:1|2|3", name + "[i64]:" + "|".join(str(v) for v in index)])))
+        assert list(back.index) == list(index), (back.index, index)
+        import pyarrow.parquet as papq
+        papq.write_table(pa.Table.from_pandas(df), fx("review_index_%s.parquet" % label))
+        back = pd.read_parquet(fx("review_index_%s.parquet" % label))
+        assert list(back.index) == list(index), (back.index, index)
+        CASES.append(("review_8_parquet_index_%s" % label, 'frame_read_parquet_options("%s", parquet_read_with_pandas_metadata(parquet_read_options(), true))' % rel("review_index_%s.parquet" % label),
+                      lst(["index=" + name, "x[i64]:1|2|3", name + "[i64]:" + "|".join(str(v) for v in index)])))
+    # 11: an infinity inside a list, fixed-size list, run-end, list view or struct names the top-level column and its row
+    inf = float("inf")
+    nested = {
+        "l": pa.array([[1.0, 2.0, 3.0], [4.0], [inf]], pa.list_(pa.float64())),
+        "ll": pa.array([[1.0], [2.0, 3.0], [4.0, -inf]], pa.large_list(pa.float64())),
+        "fx": pa.array([[1.0, 2.0], [3.0, 4.0], [5.0, inf]], pa.list_(pa.float64(), 2)),
+        "st": pa.array([{"x": 1.0}, {"x": 2.0}, {"x": inf}], pa.struct([("x", pa.float64())])),
+        "re": pa.RunEndEncodedArray.from_arrays(pa.array([1, 3], pa.int32()), pa.array([1.0, inf], pa.float64())),
+        "ls": pa.array([[1.0], [2.0, 3.0], [inf]], pa.list_(pa.float32())),
+    }
+    for key, array in nested.items():
+        feather.write_feather(pa.table({"v": array}), fx("review_inf_%s.feather" % key))
+    # 16: a table with no columns and 3 rows
+    zero = pa.Table.from_batches([pa.RecordBatch.from_struct_array(pa.array([{}, {}, {}], pa.struct([])))])
+    feather.write_feather(zero, fx("review_zero_columns.feather"))
+    # 3: a date64 value of large magnitude is an Err (it stopped the program with an array overflow)
+    for label, vals in (("big", [1, 2, 2 ** 62 + 1]), ("min", [-2 ** 63]), ("max", [2 ** 63 - 1])):
+        t = pa.table({"d": pa.array(vals, pa.int64()).view(pa.date64())})
+        feather.write_feather(t, fx("review_date64_%s.feather" % label))
+        err_case("review_3_date64_%s" % label, 'frame_read_feather("%s")' % rel("review_date64_%s.feather" % label), "E_FRAME_PARSE")
+    # 4: a dictionary of timestamps with an instant outside the range, and the plain columns of the same values
+    t = pa.table({"t": pa.array([2 ** 62], pa.int64()).view(pa.timestamp("ms")).dictionary_encode()})
+    feather.write_feather(t, fx("review_dict_ts_ms.feather"))
+    err_case("review_4_dictionary_of_timestamps", 'frame_read_feather("%s")' % rel("review_dict_ts_ms.feather"), "E_FRAME_PARSE")
+    for unit, v in (("ms", 2 ** 62), ("s", 2 ** 50), ("ms", -2 ** 63)):
+        t = pa.table({"t": pa.array([v], pa.int64()).view(pa.timestamp(unit))})
+        label = "%s_%s" % (unit, "neg" if v < 0 else "pos")
+        feather.write_feather(t, fx("review_ts_%s.feather" % label))
+        err_case("review_4_timestamp_%s" % label, 'frame_read_feather("%s")' % rel("review_ts_%s.feather" % label), "E_FRAME_PARSE")
+    t = pa.table({"t": pa.array([2 ** 50], pa.int64()).view(pa.duration("s"))})
+    feather.write_feather(t, fx("review_duration_s.feather"))
+    err_case("review_4_duration_s", 'frame_read_feather("%s")' % rel("review_duration_s.feather"), "E_FRAME_PARSE")
+    # in range: still read (a timestamp in seconds that fits, a dictionary of millisecond timestamps that fit)
+    t = pa.table({"t": pa.array([2 ** 36, -2 ** 30], pa.int64()).view(pa.timestamp("s")), "u": pa.array([2 ** 44], pa.int64()).view(pa.timestamp("ms")).dictionary_encode().take([0, 0])})
+    feather.write_feather(t, fx("review_ts_in_range.feather"))
+    case("review_4_timestamps_in_range", 'frame_read_feather("%s")' % rel("review_ts_in_range.feather"), ipc.open_file(fx("review_ts_in_range.feather")).read_all())
+
+
 def main():
     basic_cases()
     type_cases()
@@ -608,6 +751,9 @@ def main():
     union_cases()
     big_endian_cases()
     real_cases()
+    polars_cases()
+    delta_cases()
+    review_cases()
     dictionary_cases()
     pandas_cases()
     damaged_cases()
@@ -624,6 +770,7 @@ def main():
             out += ["", "fn test_%s() -> Unit:" % name, "    expect_error(%s, %s)" % (g(name), call) if False else "    expect_code(%s, %s, %s)" % (g(name), call, g(entry[3]))]
         else:
             out += ["", "fn test_%s() -> Unit:" % name, "    expect(%s, %s, %s)" % (g(name), call, entry[2])]
+    out += open(os.path.join(HERE, "arrow_tests_extra.gu")).read().split("\n")
     open(os.path.join(PKG, "tests_arrow.gu"), "w").write("\n".join(out) + "\n")
     print(len(CASES), "cases")
 

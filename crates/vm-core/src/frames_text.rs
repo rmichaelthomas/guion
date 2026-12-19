@@ -780,6 +780,46 @@ pub(crate) fn nonfinite_rows(operands: &[Value], span: Span) -> Result<Value, Ru
     Ok(i64_array(rows))
 }
 
+/// `native_f64_blank`: the bytes with every NaN and infinity of 4- or 8-byte little-endian floats set to
+/// zero (any other width, or bytes that are not a whole number of values, give the bytes as they are).
+pub(crate) fn f64_blank(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    let Value::Int(width) = &operands[1] else {
+        return Err(invalid("expected Int", span));
+    };
+    let width = match width.to_i64() {
+        Some(width @ (4 | 8)) if data.len() % width as usize == 0 => width as usize,
+        _ => return Ok(Value::Bytes(data.clone())),
+    };
+    if !budget.allocate(data.len()) {
+        return Err(invalid(
+            "the bytes need more memory than the allocation limit allows",
+            span,
+        ));
+    }
+    let mut out = data.to_vec();
+    if width == 8 {
+        for cell in out.chunks_exact_mut(8) {
+            if cell[7] & 0x7f == 0x7f && cell[6] & 0xf0 == 0xf0 {
+                cell.fill(0);
+            }
+        }
+    } else {
+        for cell in out.chunks_exact_mut(4) {
+            if cell[3] & 0x7f == 0x7f && cell[2] & 0x80 == 0x80 {
+                cell.fill(0);
+            }
+        }
+    }
+    Ok(Value::Bytes(out.into()))
+}
+
 /// `native_bytes_gather`: the `width` bytes at `start + i * stride` of each of `rows` rows, one after
 /// another, each value's bytes reversed when `reverse` is set. Every number is checked against the
 /// bytes that are there before anything is allocated; a refusal is an `Err` value.

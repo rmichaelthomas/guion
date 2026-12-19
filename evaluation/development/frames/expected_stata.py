@@ -681,8 +681,10 @@ def write_cases():
         add_write("strl_%d" % version, longs, version, "little", index=False)
         add_write("strl_big_%d" % version, longs, version, "big", index=False)
     forced = pd.DataFrame({"a": ["one", "two", "one", None], "b": ["caf\u00e9", "\u4e2d", "", "caf\u00e9"], "n": [1, 2, 3, 4]})
+    # a 117 file holds latin-1 text only (its strL payloads too): the forced-strL frame for 117 keeps to latin-1; the 中 case is an Err (tests_review_5a.gu)
+    forced_latin1 = forced.assign(b=["caf\u00e9", "\u00e9", "", "caf\u00e9"])
     for version in (117, 118, 119):
-        add_write("strl_forced_%d" % version, forced, version, "little", index=False, strl=["a", "b"])
+        add_write("strl_forced_%d" % version, forced_latin1 if version == 117 else forced, version, "little", index=False, strl=["a", "b"])
     labels = pd.DataFrame({"grade": np.array([1, 2, 3, 2], dtype=np.int8), "code": np.array([10, 20, 10, 30], dtype=np.int32), "x": [1.5, 2.5, 3.5, np.nan]})
     for version in (114, 117, 118):
         add_write("labels_%d" % version, labels, version, "little", index=False, data_label="a data label", var_labels={"grade": "the grade", "x": "an x"},

@@ -768,7 +768,10 @@ fn json_values_column(name: Text, values: List[Json], nested: Bool) -> Result[Co
     if arrays > 0 or objects > 0:
         set kind = "text"
     if kind == "":
+        # nothing but `null` and `NaN`: missing numbers, which pandas reads as `float64` (a column of no rows stays `i64`)
         set kind = "i64"
+        if len(values) > 0:
+            set kind = "f64"
     var ints: List[Int] = []
     var floats: List[Float64] = []
     var flags: List[Bool] = []
@@ -1541,21 +1544,25 @@ pub fn frame_read_json_with(path: Text, o: JsonReadOptions) -> Result[Frame, Std
         let data = source_read_bytes(path, o.compression)?
         return native_frame(data, o, false, path)
     let text = text_from_source(path, o)?
-    return frame_read_json_text_with(text, o)
+    return frame_read_json_named(text, o, path)
 
 # `read_json(io.StringIO(text), orient=orient)`.
 pub fn frame_read_json_text(text: Text, orient: Text) -> Result[Frame, StdError]:
     return frame_read_json_text_with(text, json_read_with_orient(json_read_options(), orient))
 
 pub fn frame_read_json_text_with(text: Text, o: JsonReadOptions) -> Result[Frame, StdError]:
+    return frame_read_json_named(text, o, "<text>")
+
+# The text of a document, with `label` (the path of the file it came from, or `<text>`) in the errors.
+fn frame_read_json_named(text: Text, o: JsonReadOptions, label: Text) -> Result[Frame, StdError]:
     if o.lines:
-        return native_frame(bytes_from_text(text), o, true, "<text>")
+        return native_frame(bytes_from_text(text), o, true, label)
     if o.orient == "records":
-        return native_frame(bytes_from_text(text), o, false, "<text>")
-    let parsed = parse_document_words(text, "<text>")?
-    let frame = frame_from_document(parsed.value, o, "<text>")?
+        return native_frame(bytes_from_text(text), o, false, label)
+    let parsed = parse_document_words(text, label)?
+    let frame = frame_from_document(parsed.value, o, label)?
     if parsed.marked:
-        return json_check_infinity(frame, "<text>")
+        return json_check_infinity(frame, label)
     return Ok(frame)
 
 # Reads a JSON lines file: one JSON object per line. The columns are the keys of all the objects, in the order they are

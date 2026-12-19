@@ -211,6 +211,9 @@ pub fn source_read_bytes(path: Text, compression: Text) -> Result[Bytes, StdErro
             let limit = native_runtime_limit("file_bytes")
             if size > limit:
                 return Err(format_failure("the file is " + int_to_text(size) + " bytes, more than a run may read (the file_bytes limit is " + int_to_text(limit) + "; raise max_file_bytes in guion.toml [runtime])", path))
+            let memory = native_runtime_limit("allocation_bytes")
+            if size > memory:
+                return Err(format_failure("the file is " + int_to_text(size) + " bytes, more than the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])", path))
         Err(problem):
             return Err(source_failure(problem, path))
     let read = read_bytes(path)

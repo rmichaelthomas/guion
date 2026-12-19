@@ -131,3 +131,17 @@ fn damage_flips(path: Text, rounds: Int, seed: Int) -> Int:
         let ignored = damage_read(bytes_from_ints(changed))
         set tried = tried + 1
     return tried
+
+# A bundle of files (a 4-byte count, then a 4-byte length and the bytes of each): every one must come back, as a frame or an error.
+fn damage_bundle(path: Text) -> Int:
+    let data = read_bytes_or_empty(path)
+    let ints = bytes_to_ints(data)
+    var at = 4
+    var count = 0
+    while at + 4 <= len(ints):
+        let size = ints[at] + 256 * ints[at + 1] + 65536 * ints[at + 2] + 16777216 * ints[at + 3]
+        let member = bytes_slice(data, at + 4, at + 4 + size)
+        let ignored = damage_read(member)
+        set count = count + 1
+        set at = at + 4 + size
+    return count

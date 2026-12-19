@@ -79,10 +79,30 @@ pub fn frame_read_parquet_columns(path: Text, columns: List[Text]) -> Result[Fra
     return frame_read_parquet_columns_with(path, columns, parquet_keys_none())
 
 pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: ParquetKeys) -> Result[Frame, StdError]:
-    let read = parquet_read_columns_with(path, columns, keys)
+    # A name asked for twice is read once and the frame repeats it under the names `docio_dedupe_names` gives.
+    var once: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    for name in columns:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
+            set once = list_push(once, name)
+    let read = parquet_read_columns_with(path, once, keys)
     if not is_ok(read):
         return Err(parquet_failure(error(read), path))
-    return parquet_frame(unwrap(read), path)
+    let frame = parquet_frame(unwrap(read), path)?
+    if len(once) == len(columns):
+        return Ok(frame)
+    let fixed = docio_dedupe_names(columns)
+    var shown: List[Column] = []
+    var at = 0
+    while at < len(columns):
+        let column = frame_column(frame, columns[at])?
+        if fixed[at] != columns[at]:
+            set shown = list_push(shown, column_rename(column, fixed[at]))
+        else:
+            set shown = list_push(shown, column)
+        set at = at + 1
+    return frame_new(shown)
 
 fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
     var parts: List[ParquetColumn] = []
@@ -732,9 +752,10 @@ record PqPandas:
     categorical: List[Text]
     ordered: List[Bool]
     present: Bool
+    range: PandasRange
 
 fn pq_no_pandas() -> PqPandas:
-    return PqPandas([], [], [], false)
+    return PqPandas([], [], [], false, pandas_no_range())
 
 fn pq_parse_pandas(text: Text) -> PqPandas:
     match json_parse(text):
@@ -782,7 +803,7 @@ fn pq_parse_pandas(text: Text) -> PqPandas:
                             Err(problem):
                                 let skip = 0
                     set at = at + 1
-            return PqPandas(index_columns, categorical, ordered, true)
+            return PqPandas(index_columns, categorical, ordered, true, pandas_range_of(root))
 
 # The pandas description of the columns written: (pandas type, numpy type, metadata JSON) for one column.
 fn pq_pandas_entry(column: Column) -> Text:
@@ -956,9 +977,17 @@ fn pq_restore(frame: Frame, pandas: PqPandas, guion_categories: Text) -> Result[
             None:
                 let skip = 0
         set columns = list_push(columns, made)
+    var index_names = pandas.index_columns
+    match pandas_range_column(pandas.range, frame_rows(frame)):
+        Some(made):
+            if not frame_has(frame, column_name(made)) and (len(columns) > 0 or frame_rows(frame) > 0):
+                set columns = list_push(columns, made)
+                set index_names = list_push(index_names, column_name(made))
+        None:
+            let skip = 0
     var restored = frame_new(columns)?
     var index: List[Text] = []
-    for name in pandas.index_columns:
+    for name in index_names:
         if is_ok(frame_column(restored, name)):
             set index = list_push(index, name)
     if len(index) > 0:

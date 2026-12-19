@@ -1846,7 +1846,7 @@ fn main() -> Int:
     );
 }
 
-/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack` and `native_bytes_expand` (codes 29 to 32) give
+/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack`, `native_bytes_expand` and `native_f64_blank` (codes 29 to 33) give
 /// the browser VM the same answers as the native runtime, including the empty array for a width, a count or a size that
 /// is not valid and the `Err` of a code or an offset that is not there.
 #[test]
@@ -1899,13 +1899,16 @@ fn transcript() -> Text:
     set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([0 - 1])))
     set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 6]), array_i64([0])))
     set out = out + "|" + shown(native_bytes_expand(data, array_i64([3, 2]), array_i64([0])))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 8)))))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(singles, 4)))))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 3)))))
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE"],
+        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|379|351|1616"],
     );
 }
 

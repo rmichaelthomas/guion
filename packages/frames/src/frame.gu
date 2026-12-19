@@ -46,6 +46,12 @@ pub fn frame_new(columns: List[Column]) -> Result[Frame, StdError]:
 pub fn frame_empty() -> Frame:
     return Frame(no_columns(), 0, no_names(), no_attrs())
 
+# A frame with no columns that still has `rows` rows (as a pandas frame with an index and no columns does); a frame with columns is returned as it is.
+pub fn frame_with_empty_rows(frame: Frame, rows: Int) -> Frame:
+    if len(frame.columns) > 0 or rows < 0:
+        return frame
+    return Frame(frame.columns, rows, frame.index, frame.attrs)
+
 pub fn frame_rows(frame: Frame) -> Int:
     return frame.rows
 

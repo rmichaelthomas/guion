@@ -646,11 +646,11 @@ fn test_write_strl_forced_117() -> Unit:
     expect_warnings("strl_forced_117", write_case("strl_forced_117", "w_strl_forced_117.arrow", 117, "little", false, [], ["a", "b"], "", [], []), none_text())
 
 fn test_write_strl_forced_118() -> Unit:
-    expect_warnings("strl_forced_118", write_case("strl_forced_118", "w_strl_forced_117.arrow", 118, "little", false, [], ["a", "b"], "", [], []), none_text())
+    expect_warnings("strl_forced_118", write_case("strl_forced_118", "w_strl_forced_118.arrow", 118, "little", false, [], ["a", "b"], "", [], []), none_text())
     read_back("strl_forced_118", ["index=", "a[text]:one|two|one|", "b[text]:café|中||café", "n[i32]:1|2|3|4"])
 
 fn test_write_strl_forced_119() -> Unit:
-    expect_warnings("strl_forced_119", write_case("strl_forced_119", "w_strl_forced_117.arrow", 119, "little", false, [], ["a", "b"], "", [], []), none_text())
+    expect_warnings("strl_forced_119", write_case("strl_forced_119", "w_strl_forced_118.arrow", 119, "little", false, [], ["a", "b"], "", [], []), none_text())
 
 fn test_write_labels_114() -> Unit:
     expect_warnings("labels_114", write_case("labels_114", "w_labels_114.arrow", 114, "little", false, [], [], "a data label", ["grade=the grade", "x=an x"], ["grade|1=low|2=mid|3=high", "code|10=ten|20=twenty|30=thirty"]), none_text())

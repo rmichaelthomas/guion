@@ -174,7 +174,8 @@ pub fn frame_describe(frame: Frame) -> Result[Frame, StdError]:
                     var above = below + 1
                     if above > count - 1:
                         set above = count - 1
-                    set ranks = list_push(list_push(ranks, below), above)
+                    set ranks = list_push(ranks, below)
+                    set ranks = list_push(ranks, above)
                     set fractions = list_push(fractions, position - int_to_float(below))
                 let picked = array_select(values, array_i64(ranks))
                 set stats = list_push(stats, Some(array_get(picked, 0)))

@@ -825,6 +825,29 @@ fn prepare(data: LeafData) -> Levels<'static> {
     }
 }
 
+/// The row of the top-level column that holds the `position`-th present value of a leaf: the rows start at the entries whose
+/// repetition level is 0, and the present values are the entries at the leaf's maximum definition level.
+fn top_row_of_value(leaf: &LeafData, position: usize) -> usize {
+    if leaf.def.is_empty() && leaf.rep.is_empty() {
+        return position;
+    }
+    let entries = leaf.def.len().max(leaf.rep.len());
+    let mut present = 0usize;
+    let mut row = 0usize;
+    for entry in 0..entries {
+        if leaf.rep.get(entry).copied().unwrap_or(0) == 0 && entry > 0 {
+            row += 1;
+        }
+        if leaf.def.get(entry).copied().unwrap_or(leaf.max_def) == leaf.max_def {
+            if present == position {
+                return row;
+            }
+            present += 1;
+        }
+    }
+    row
+}
+
 fn slots(levels: &Levels<'_>, r: u32, dr: u32) -> Vec<usize> {
     levels
         .rep
@@ -1034,7 +1057,11 @@ pub fn read_top(
         data[*leaf_index - base] = Some(LeafData {
             rep: Vec::new(),
             def: Vec::new(),
-            builder: Builder::new(&name, conv.kind(), 0),
+            builder: {
+                let mut builder = Builder::new(&name, conv.kind(), 0);
+                builder.defer_infinity = true;
+                builder
+            },
             max_def: layout.leaves[*leaf_index].max_def,
             conv: *conv,
         });
@@ -1103,6 +1130,17 @@ pub fn read_top(
     }
     let mut prepared: Vec<Option<Levels<'static>>> = Vec::new();
     for slot in data {
+        if let Some(leaf) = &slot {
+            if let Some(position) = leaf.builder.first_infinity {
+                return Err(value_error(
+                    &top.name,
+                    format!(
+                        "row {} of the file (counting from 0) holds an infinity, which a float column cannot hold (read the other columns by naming them)",
+                        top_row_of_value(leaf, position)
+                    ),
+                ));
+            }
+        }
         prepared.push(slot.map(prepare));
     }
     let column = assemble(&node, &prepared, base);

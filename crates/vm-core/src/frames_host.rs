@@ -351,6 +351,7 @@ pub fn run_frames(
         FramesFunction::BitsUnpack => crate::frames_text::bits_unpack(&operands, budget, span)?,
         FramesFunction::BitsPack => crate::frames_text::bits_pack(&operands, budget, span)?,
         FramesFunction::NonfiniteRows => crate::frames_text::nonfinite_rows(&operands, span)?,
+        FramesFunction::F64Blank => crate::frames_text::f64_blank(&operands, budget, span)?,
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

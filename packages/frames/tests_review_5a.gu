@@ -1,0 +1,128 @@
+# Hand-written tests for the independent review of the Arrow, Stata, SPSS, JSON and Parquet readers and writers (stage 5a). Each test
+# names the finding it covers (the numbers of docs/superpowers/plans/2026-12-19-batch-4-review-5a-a.md).
+
+import "src/lib.gu"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn long_text(piece: Text, count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + piece
+        set at = at + 1
+    return out
+
+fn stata_bytes(frame: Frame, version: Int) -> Result[StataBuilt, StdError]:
+    return stata_write_bytes(frame, stata_write_with_index(stata_write_with_version(stata_write_options(), version), false))
+
+fn failure(result: Result[StataBuilt, StdError]) -> Text:
+    match result:
+        Ok(built):
+            return "written"
+        Err(problem):
+            return problem.message
+
+# Finding 13: version 117 wrote fixed text as latin-1 and a strL as UTF-8, so a strL read back as mojibake (`é` as `Ã©`); both are latin-1 now.
+fn test_review_13_stata_117_strl_is_latin_1_like_fixed_text() -> Unit:
+    let wide = long_text("é", 3000)
+    let frame = unwrap(frame_new([column_text("t", [wide, "é"])]))
+    let built = unwrap(stata_bytes(frame, 117))
+    let back = unwrap(frame_read_stata_bytes(built.data))
+    let column = unwrap(frame_column(back, "t"))
+    assert(column_cell_text(column, 0) == wide)
+    assert(column_cell_text(column, 1) == "é")
+
+fn test_review_13_stata_117_strl_text_that_does_not_fit_is_an_err_naming_column_and_row() -> Unit:
+    let wide = long_text("a", 3000) + "€"
+    let frame = unwrap(frame_new([column_text("t", ["x", wide])]))
+    let message = failure(stata_bytes(frame, 117))
+    assert(text_contains(message, "`t`"))
+    assert(text_contains(message, "row 1"))
+    assert(text_contains(message, "latin-1"))
+
+fn test_review_13_stata_118_strl_is_utf_8() -> Unit:
+    let wide = long_text("é€", 2000)
+    let frame = unwrap(frame_new([column_text("t", [wide])]))
+    let back = unwrap(frame_read_stata_bytes(unwrap(stata_bytes(frame, 118)).data))
+    assert(column_cell_text(unwrap(frame_column(back, "t")), 0) == wide)
+
+# Finding 14: a NUL ends a fixed-width Stata text, so it was cut short without a word. Before version 117 it is an Err naming the column
+# and the row; from 117 the text goes to a strL, which holds it whole.
+fn test_review_14_stata_nul_in_fixed_text_is_an_err() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["ok", "a\u{0}b"])]))
+    for version in [114]:
+        let message = failure(stata_bytes(frame, version))
+        assert(text_contains(message, "`t`"))
+        assert(text_contains(message, "row 1"))
+        assert(text_contains(message, "NUL"))
+
+fn test_review_14_stata_nul_from_117_is_kept_in_a_strl() -> Unit:
+    let nul = "a\u{0}b"
+    let frame = unwrap(frame_new([column_text("t", ["ok", nul])]))
+    for version in [117, 118, 119]:
+        let back = unwrap(frame_read_stata_bytes(unwrap(stata_bytes(frame, version)).data))
+        let column = unwrap(frame_column(back, "t"))
+        assert(column_cell_text(column, 0) == "ok")
+        assert(column_cell_text(column, 1) == nul)
+
+# Finding 15: `%tc` counts milliseconds; a finer time is dropped as in pandas, and the write now says so in its warnings.
+fn test_review_15_stata_tc_sub_millisecond_is_a_warning() -> Unit:
+    let nanos = unwrap(column_as_unit(column_from_timestamp("when", array_i64([1, 2000000]), array_bool([true, true])), "ns"))
+    let frame = unwrap(frame_new([nanos]))
+    for version in [114, 117, 118, 119]:
+        let built = unwrap(stata_bytes(frame, version))
+        assert(len(built.warnings) == 1)
+        assert(text_contains(built.warnings[0], "when"))
+        assert(text_contains(built.warnings[0], "millisecond"))
+
+fn test_review_15_whole_milliseconds_write_without_a_warning() -> Unit:
+    let nanos = unwrap(column_as_unit(column_from_timestamp("when", array_i64([1000000, 2000000]), array_bool([true, true])), "ns"))
+    let frame = unwrap(frame_new([nanos]))
+    assert(len(unwrap(stata_bytes(frame, 118)).warnings) == 0)
+    let micros = column_from_timestamp("when", array_i64([1000, 7]), array_bool([true, true]))
+    assert(len(unwrap(stata_bytes(unwrap(frame_new([micros])), 118)).warnings) == 1)
+
+# Finding 17: showing a timestamp outside the years a calendar prints stopped the program (R_TIME_RANGE), and a negative or five-digit year
+# came out garbled; the text now has the year, month, day and clock in the right places.
+fn test_review_17_extreme_timestamps_have_text() -> Unit:
+    let micros = column_from_timestamp("t", array_i64([9223372036854775807, -9223372036854775807 - 1, 0]), array_bool([true, true, true]))
+    let texts = column_timestamp_texts(micros, " ")
+    assert(texts[0] == "294247-01-10 04:00:54.775807")
+    assert(texts[1] == "-290308-12-21 19:59:05.224192")
+    assert(texts[2] == "1970-01-01 00:00:00.000000")
+    let millis = unwrap(column_as_unit(column_from_timestamp("t", array_i64([4611686018427387904]), array_bool([true])), "ms"))
+    assert(len(column_cell_text(millis, 0)) > 0)
+
+fn wide_frame(count: Int) -> Frame:
+    var columns: List[Column] = []
+    var at = 0
+    while at < count:
+        if at % 2 == 0:
+            set columns = list_push(columns, column_i64("c" + int_to_text(at), [at, at + 1]))
+        else:
+            set columns = list_push(columns, column_text("c" + int_to_text(at), ["t" + int_to_text(at), "x"]))
+        set at = at + 1
+    return unwrap(frame_new(columns))
+
+# Finding 6: the Arrow writer stopped (a collection limit in the flatbuffer builder) at about 8,000 columns, and both writers took time that grew with the
+# square of the columns; 10,000 columns write and read back in a moment.
+fn test_review_6_arrow_writes_a_frame_of_10000_columns() -> Unit:
+    let frame = wide_frame(10000)
+    for compression in ["uncompressed", "lz4", "zstd"]:
+        let bytes = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_with_compression(arrow_write_options(), compression)))
+        let back = unwrap(frame_read_arrow_stream(bytes))
+        assert(len(frame_columns(back)) == 10000)
+        assert(column_cell_text(unwrap(frame_column(back, "c9998")), 1) == "9999")
+        assert(column_cell_text(unwrap(frame_column(back, "c9999")), 0) == "t9999")
+
+fn test_review_6_stata_writes_a_frame_of_10000_columns() -> Unit:
+    let frame = wide_frame(10000)
+    for version in [118, 119]:
+        let built = unwrap(stata_bytes(frame, version))
+        let back = unwrap(frame_read_stata_bytes(built.data))
+        assert(len(frame_columns(back)) == 10000)
+        assert(column_cell_text(unwrap(frame_column(back, "c9998")), 1) == "9999")
+        assert(column_cell_text(unwrap(frame_column(back, "c9999")), 0) == "t9999")

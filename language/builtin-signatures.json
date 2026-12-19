@@ -6009,6 +6009,15 @@
       "operation": "NonfiniteRows"
     },
     {
+      "name": "native_f64_blank",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Bytes",
+      "operation": "F64Blank"
+    },
+    {
       "name": "native_bits_unpack",
       "parameters": [
         "Bytes",

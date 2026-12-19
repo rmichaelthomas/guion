@@ -106,7 +106,16 @@ fn test_nested_nan() -> Unit:
     expect(frame_read_parquet_columns("fixtures/parquet_nan/nested.parquet", ["l", "st"]), ["index=", "l[list]:[1.0, NA]|NA|[NA]|[2.0, 3.0, NA, 4.0]", "st[struct]:{a: NA, b: 1.0}|NA|{a: 2.0, b: NA}|{a: 3.0, b: 4.0}"])
 
 fn test_nested_inf() -> Unit:
-    expect_error(frame_read_parquet("fixtures/parquet_nan/nested_inf.parquet"), "E_PARQUET_VALUE", ["`element`", "infinity"])
+    expect_error(frame_read_parquet("fixtures/parquet_nan/nested_inf.parquet"), "E_PARQUET_VALUE", ["`l`", "row 3", "infinity"])
+
+fn test_nested_inf_groups() -> Unit:
+    expect_error(frame_read_parquet("fixtures/parquet_nan/nested_inf_groups.parquet"), "E_PARQUET_VALUE", ["`l`", "row 3", "infinity"])
+
+fn test_struct_inf() -> Unit:
+    expect_error(frame_read_parquet("fixtures/parquet_nan/struct_inf.parquet"), "E_PARQUET_VALUE", ["`s`", "row 3", "infinity"])
+
+fn test_map_inf() -> Unit:
+    expect_error(frame_read_parquet("fixtures/parquet_nan/map_inf.parquet"), "E_PARQUET_VALUE", ["`m`", "row 2", "infinity"])
 
 fn test_dataset_nan() -> Unit:
     expect(frame_read_parquet_dataset("fixtures/parquet_nan/ds", parquet_read_options()), ["index=", "d[f64]:1.0|NA|NA|4.0", "part[category]:a|a|b|b"])

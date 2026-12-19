@@ -55,7 +55,7 @@ fn test_columns_nan() -> Unit:
     expect(frame_read_json_text_with("{\"a\":{\"0\":1.5,\"1\":NaN}}", json_read_with_orient(json_read_options(), "columns")), ["a[f64]:1.5|NA"])
 
 fn test_index_nan() -> Unit:
-    expect(frame_read_json_text_with("{\"0\":{\"a\":1.5,\"b\":NaN}}", json_read_with_orient(json_read_options(), "index")), ["a[f64]:1.5", "b[i64]:NA"])
+    expect(frame_read_json_text_with("{\"0\":{\"a\":1.5,\"b\":NaN}}", json_read_with_orient(json_read_options(), "index")), ["a[f64]:1.5", "b[f64]:NA"])
 
 fn test_split_nan() -> Unit:
     expect(frame_read_json_text_with("{\"columns\":[\"a\"],\"index\":[0,1],\"data\":[[1.5],[NaN]]}", json_read_with_orient(json_read_options(), "split")), ["a[f64]:1.5|NA"])
@@ -167,3 +167,24 @@ fn test_a_misspelt_infinity_is_a_syntax_error() -> Unit:
 
 fn test_exponent_overflow_is_an_error() -> Unit:
     expect_error(frame_read_json_text_with("[{\"a\":1e999}]", json_read_with_orient(json_read_options(), "records")))
+
+# Review finding 16: a column of nothing but NaN or null is `f64` (pandas reads `float64`), whatever the orient.
+fn test_review_16_all_nan_column_is_f64() -> Unit:
+    expect(frame_read_json_text_with("[{\"a\":NaN},{\"a\":NaN}]", json_read_with_orient(json_read_options(), "records")), ["a[f64]:NA|NA"])
+    expect(frame_read_json_text_with("[{\"a\":NaN},{\"a\":null}]", json_read_with_orient(json_read_options(), "records")), ["a[f64]:NA|NA"])
+    expect(frame_read_json_text_with("{\"a\":NaN}\n{\"a\":NaN}\n", json_read_with_lines(json_read_with_orient(json_read_options(), "records"), true)), ["a[f64]:NA|NA"])
+    expect(frame_read_json_text_with("{\"a\":{\"0\":NaN,\"1\":NaN}}", json_read_with_orient(json_read_options(), "columns")), ["a[f64]:NA|NA"])
+    expect(frame_read_json_text_with("{\"columns\":[\"a\"],\"index\":[0,1],\"data\":[[NaN],[NaN]]}", json_read_with_orient(json_read_options(), "split")), ["a[f64]:NA|NA"])
+    expect(frame_read_json_text_with("[[NaN],[NaN]]", json_read_with_orient(json_read_options(), "values")), ["0[f64]:NA|NA"])
+    expect(frame_read_json_text_with("[{\"a\":NaN,\"b\":1},{\"a\":NaN,\"b\":2}]", json_read_with_orient(json_read_options(), "records")), ["a[f64]:NA|NA", "b[i64]:1|2"])
+
+# Review finding 12: an infinity in a file read with orient `columns`, `index` or `split` names the file, not `<text>`.
+fn test_review_12_file_orients_name_the_path() -> Unit:
+    for orient in ["columns", "index", "split"]:
+        match frame_read_json_with("fixtures/json_nan/infinity_" + orient + ".json", json_read_with_orient(json_read_options(), orient)):
+            Ok(frame):
+                assert(false)
+            Err(problem):
+                assert(text_contains(problem.message, "fixtures/json_nan/infinity_" + orient + ".json"))
+                assert(not text_contains(problem.message, "<text>"))
+                assert(text_contains(problem.message, "holds an infinity"))

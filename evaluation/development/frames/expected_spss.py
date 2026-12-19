@@ -620,6 +620,61 @@ def damaged_cases():
         CASES.append(("damaged_flipped_" + label, 'damage_flips("%s", %d, 20261219)' % (rel(name), flips), None, "count"))
 
 
+def extension_damage_cases():
+    """Hand-built extension records (type 7) with counts and lengths that do not agree, sizes at the edges of the integers, and
+    contents that are not what their subtype says. Each file must come back (a frame or an error), never stop the program."""
+    big = 2 ** 31 - 1
+    junk = bytes(range(256))
+    shapes = []
+    for size, count, data in ((0, 0, b""), (0, 5, b""), (0, big, b""), (1, 0, b""), (1, big, b"x" * 16), (4, -1, b""), (-1, 4, b"x" * 16), (-1, -1, b""),
+                              (big, 2, b"x" * 16), (big, big, b"x" * 16), (8, big, b"x" * 64), (2 ** 30, 4, b"x" * 8), (3, 3, b"x" * 9), (1, 8, b"x" * 3),
+                              (4, 8, junk[:32]), (8, 3, junk[:24]), (4, 8, b"\xff" * 32), (8, 2, b"\xff" * 16), (8, 2, b"\x7f\xf0" + b"\0" * 14), (8, 3, b"\x7f\xf8" + b"\0" * 22),
+                              (1, 100, b"a" * 100), (1, 100, b"a" * 10), (1, 4, b"\xff\xfe\xfd\xfc")):
+        shapes.append((size, count, data))
+    members = []
+    base_vars_list = [Var("A", 0, [1, 2], "", ("F", 4, 0)), Var("B", 0, [1, 2], "", ("F", 4, 0)), Var("S", 12, ["x", "y"], "", ("A", 12, 0))]
+    for sub in (3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 99, 2 ** 31 - 1, -1):
+        for size, count, data in shapes:
+            record = struct.pack("<iiii", 7, sub, size, count) + data
+            members.append(craft_sav(base_vars_list, 2, 0, False, extra_ext=[record]))
+    # contents of the subtypes this reader understands, with the counts right and the values wrong
+    texts = {13: ["A=", "=B", "A=B=C", "\t", "A=" + "x" * 100, "A=B\tA=C", "ZZ=Q", "A=\0", "S=" + "y" * 70000],
+             14: ["S=0\0\t", "S=99999999999\0\t", "S=-5\0\t", "S=300\0\t", "S=abc\0\t", "S=65535\0\tA=32767\0\t", "\0\t", "S=256"],
+             7: ["$S1=C 99999999999 label A B\n", "$S1=D1 99999999999 0 label A\n", "$S1=E 1 1 1 lbl\n", "$=C 0  A\n", "$S1=C 0\n", "$S1=C\n", "$S1=D2 1 99999999999999999999 x A\n"],
+             20: ["", "UTF-8", "x" * 5000, "1252", "windows-1252\0", "\xff\xfe"],
+             21: ["", "\0" * 40, "A" * 40],
+             22: ["", "\0" * 40]}
+    for sub, items in texts.items():
+        for item in items:
+            data = item.encode("utf-8", "surrogateescape") if isinstance(item, str) else item
+            members.append(craft_sav(base_vars_list, 2, 0, False, extra_ext=[struct.pack("<iiii", 7, sub, 1, len(data)) + data]))
+    # integer, float and display records of the right shape with extreme numbers
+    for sub, size, vals in ((3, 4, [-1, 0, 0, 0, 0, 0, 0, 0]), (3, 4, [big] * 8), (3, 4, [-big - 1] * 8), (4, 8, None), (11, 4, [0] * 3), (11, 4, [big] * 9), (11, 4, [-1] * 9),
+                            (16, 8, [-1, -1]), (16, 8, [2 ** 62, 2 ** 62])):
+        if vals is None:
+            data = struct.pack("<ddd", float("nan"), float("inf"), -float("inf"))
+            record = struct.pack("<iiii", 7, sub, size, 3) + data
+        elif size == 8:
+            data = struct.pack("<%dq" % len(vals), *vals)
+            record = struct.pack("<iiii", 7, sub, size, len(vals)) + data
+        else:
+            data = struct.pack("<%di" % len(vals), *vals)
+            record = struct.pack("<iiii", 7, sub, size, len(vals)) + data
+        members.append(craft_sav(base_vars_list, 2, 0, False, extra_ext=[record]))
+    # a bias in the header that is not a number (bytecode values are the code less the bias), and the other floats of the header
+    for value in (float("nan"), float("inf"), -float("inf"), 1e308, -1e308, 5e-324, 100.0, 0.5):
+        for compression in (1, 0):
+            for big_order in (False, True):
+                member = bytearray(craft_sav(base_vars_list, 2, compression, big_order))
+                struct.pack_into((">" if big_order else "<") + "d", member, 84, value)
+                members.append(bytes(member))
+    # a long-name table that names variables that do not exist, and two records of one subtype
+    members.append(craft_sav(base_vars_list, 2, 0, False, extra_ext=[struct.pack("<iiii", 7, 13, 1, 9) + b"ZZZ=Longer", struct.pack("<iiii", 7, 13, 1, 9) + b"ZZZ=Longer"]))
+    bundle = struct.pack("<i", len(members)) + b"".join(struct.pack("<i", len(m)) + m for m in members)
+    write("ext_damage.bundle", bundle)
+    CASES.append(("damaged_extension_records", 'damage_bundle("%s")' % rel("in/ext_damage.bundle"), None, "count"))
+
+
 def emit():
     header = open(os.path.join(HERE, "spss_tests_header.gu")).read().split("\n")
     out = list(header)
@@ -677,6 +732,7 @@ def main():
     nonfinite_cases()
     error_cases()
     damaged_cases()
+    extension_damage_cases()
     emit()
 
 

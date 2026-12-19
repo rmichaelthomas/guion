@@ -6,11 +6,17 @@ import "column.gu"
 import "cells.gu"
 import "frame.gu"
 import "std:regex"
+import "std:json"
 
 # One of the run's limits (`collection_items`, `file_bytes`, `text_bytes` or `allocation_bytes`), so that a reader can
 # refuse input too big for it with an `Err` where the runtime would fault.
 pub fn docio_limit(name: Text) -> Int:
     return native_runtime_limit(name)
+
+# The most bytes a file a writer builds in memory may have: the run's `file_bytes` limit, and never more than the 64 MiB the runtime allows
+# one joined `Bytes` value (a file over either is an `Err` that names the limit, not a stopped program).
+pub fn docio_output_limit() -> Int:
+    return docio_min(native_runtime_limit("file_bytes"), 67108864)
 
 pub fn docio_min(a: Int, b: Int) -> Int:
     if a < b:
@@ -193,3 +199,88 @@ pub fn docio_iso_instant(text: Text) -> List[Float64]:
                     return [0.0, 0.0]
         Err(problem):
             return [0.0, 0.0]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# pandas "range" index
+# ---------------------------------------------------------------------------------------------------------------
+
+# A pandas range index as the `pandas` metadata of an Arrow or Parquet file describes it (`{"kind": "range", "name":
+# ..., "start": ..., "stop": ..., "step": ...}`): it has no column in the file.
+pub record PandasRange:
+    present: Bool
+    name: Text
+    start: Int
+    stop: Int
+    step: Int
+
+pub fn pandas_no_range() -> PandasRange:
+    return PandasRange(false, "", 0, 0, 1)
+
+# The range entry of the `index_columns` of the metadata (`root`), when it has one.
+pub fn pandas_range_of(root: Json) -> PandasRange:
+    if not json_has(root, "index_columns"):
+        return pandas_no_range()
+    let list = json_get(root, "index_columns")
+    var at = 0
+    while at < json_len(list):
+        let item = json_index(list, at)
+        if is_ok(json_try_text(item)):
+            set at = at + 1
+        else if json_has(item, "kind") and json_has(item, "start") and json_has(item, "stop") and json_has(item, "step"):
+            var is_range = false
+            match json_try_text(json_get(item, "kind")):
+                Ok(kind):
+                    set is_range = kind == "range"
+                Err(problem):
+                    let skip = 0
+            var name = ""
+            if json_has(item, "name"):
+                match json_try_text(json_get(item, "name")):
+                    Ok(given):
+                        set name = given
+                    Err(problem):
+                        let skip = 0
+            if is_range:
+                match json_try_int(json_get(item, "start")):
+                    Ok(start):
+                        match json_try_int(json_get(item, "stop")):
+                            Ok(stop):
+                                match json_try_int(json_get(item, "step")):
+                                    Ok(step):
+                                        return PandasRange(true, name, start, stop, step)
+                                    Err(problem):
+                                        let skip = 0
+                            Err(problem):
+                                let skip = 0
+                    Err(problem):
+                        let skip = 0
+            set at = at + 1
+        else:
+            set at = at + 1
+    return pandas_no_range()
+
+# The column a range stands for when it is not the plain `0, 1, 2, ...` of a frame with no index: its values `start`, `start + step`,
+# ... when there are as many as the table has rows (pandas and pyarrow drop a range of another length, "possibly the result of
+# munged metadata"), named as the metadata names it (`__index_level_0__` when it has no name).
+pub fn pandas_range_column(range: PandasRange, rows: Int) -> Option[Column]:
+    if not range.present or range.step == 0:
+        return None
+    let limit = 4000000000000000000
+    if range.start > limit or range.start < 0 - limit or range.stop > limit or range.stop < 0 - limit or range.step > limit or range.step < 0 - limit:
+        return None
+    if range.name == "" and range.start == 0 and range.step == 1:
+        return None
+    var count = 0
+    if range.step > 0 and range.stop > range.start:
+        set count = (range.stop - range.start + range.step - 1) // range.step
+    else if range.step < 0 and range.stop < range.start:
+        set count = (range.start - range.stop - range.step - 1) // (0 - range.step)
+    if count != rows:
+        return None
+    var name = range.name
+    if name == "":
+        set name = "__index_level_0__"
+    if rows == 0:
+        return Some(column_from_i64(name, array_i64_zeros([0]), array_bool_zeros([0])))
+    return Some(column_from_i64(name, array_i64_range(range.start, range.start + rows * range.step, range.step), array_bool_zeros([0])))

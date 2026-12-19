@@ -1478,7 +1478,16 @@ fn stw_dates(name: Text, column: Column, kind: Text) -> Result[StwNum, StdError]
         set ms = array_div_scalar(raw, 1000000)
     let delta = array_add_scalar(ms, 315619200000)
     if kind == "tc":
-        return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_where(valid, delta, array_i64_zeros([count]))), miss, none))
+        # Stata's %tc counts milliseconds: finer times are dropped (as pandas drops them), and the write says so.
+        var warnings = none
+        var finer = false
+        if unit == "us" or unit == "":
+            set finer = array_any(array_ne(array_mul_scalar(ms, 1000), raw))
+        else if unit == "ns":
+            set finer = array_any(array_ne(array_mul_scalar(ms, 1000000), raw))
+        if finer:
+            set warnings = ["\nColumn " + name + " holds times finer than a millisecond; Stata's %tc keeps milliseconds, so the rest was dropped.\n"]
+        return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_where(valid, delta, array_i64_zeros([count]))), miss, warnings))
     if kind == "td":
         return Ok(StwNum(100005, st_no_ints(), array_to_f64(array_where(valid, array_div_scalar(delta, 86400000), array_i64_zeros([count]))), miss, none))
     var values: List[Int] = []
@@ -1652,6 +1661,24 @@ fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -
         if len(entry) > widest:
             set widest = len(entry)
     var too_long = widest > limit
+    # A NUL ends a fixed-width text, so a text that holds one would be cut short without a word: a strL holds it whole (from version 117).
+    var has_nul = false
+    for entry in compact.dictionary:
+        if array_any(array_eq_scalar(array_u8_from_bytes(bytes_from_text(entry)), 0)):
+            set has_nul = true
+    if has_nul and version < 117:
+        var first_row = 0
+        var found = false
+        var scan = 0
+        let scan_valid = column_valid(compact)
+        while scan < count and not found:
+            if array_get(scan_valid, scan) and array_any(array_eq_scalar(array_u8_from_bytes(bytes_from_text(compact.dictionary[array_get(compact.codes, scan)])), 0)):
+                set found = true
+                set first_row = scan
+            set scan = scan + 1
+        return Err(st_value_fail("column `" + name + "` row " + int_to_text(first_row) + " holds a NUL character, which fixed-width Stata text cannot hold (use version 117 or later, which stores it as a strL)"))
+    if has_nul:
+        set too_long = true
     if too_long and version < 117:
         return Err(st_value_fail("Fixed width strings in Stata .dta files are limited to 244 (or fewer) characters. Column '" + name + "' does not satisfy this restriction. Use the 'version=117' parameter to write the newer (Stata 13 and later) format."))
     var encoded: List[Bytes] = []
@@ -1865,7 +1892,7 @@ fn stw_strl_cell(version: Int, big: Bool, v: Int, o: Int) -> Int:
         return o + st_pow256(o_size) * v
     return v + st_pow256(8 - o_size) * o
 
-fn stw_strls(columns: List[StwColumn], rows: Int, version: Int, big: Bool) -> StwStrls:
+fn stw_strls(columns: List[StwColumn], rows: Int, version: Int, big: Bool) -> Result[StwStrls, StdError]:
     var picks: List[Int] = []
     var at = 0
     while at < len(columns):
@@ -1894,7 +1921,14 @@ fn stw_strls(columns: List[StwColumn], rows: Int, version: Int, big: Bool) -> St
                     None:
                         set key = stw_strl_cell(version, big, picks[slot] + 1, row + 1)
                         set seen = map_set(seen, text, key)
-                        let payload = bytes_from_text(text)
+                        # The same encoding as the fixed-width text of the file: UTF-8 from version 118, latin-1 before.
+                        var payload = bytes_from_text(text)
+                        if version < 118:
+                            match stw_encode(text, false, column.name):
+                                Ok(encoded):
+                                    set payload = encoded
+                                Err(problem):
+                                    return Err(st_value_fail("column `" + column.name + "` row " + int_to_text(row) + " has text that cannot be encoded as latin-1"))
                         var o_width = 4
                         if version > 117:
                             set o_width = 8
@@ -1905,7 +1939,7 @@ fn stw_strls(columns: List[StwColumn], rows: Int, version: Int, big: Bool) -> St
     var arrays: List[Array[i64]] = []
     for list in keys:
         set arrays = list_push(arrays, array_i64(list))
-    return StwStrls(arrays, bytes_join(blob))
+    return Ok(StwStrls(arrays, bytes_join(blob)))
 
 fn st_endian(order: Text) -> Result[Bool, StdError]:
     if order == "big" or order == ">":
@@ -1994,6 +2028,9 @@ fn stw_prepare(frame: Frame, options: StataWriteOptions) -> Result[StwPrepared, 
             if not st_date_format_ok(date_kind):
                 return Err(StdError("E_FRAME_VALUE", "Stata: Format " + format + " not implemented", "", 0, 0))
             let num = stw_dates(name, column, date_kind)?
+            for warning in num.warnings:
+                if not list_contains(precision, warning):
+                    set precision = list_push(precision, warning)
             set made = stw_number_column(name, num, format)
         else if st_numeric_kind(kind):
             let num = stw_number(column)?
@@ -2111,7 +2148,16 @@ pub fn stata_write_bytes(frame: Frame, options: StataWriteOptions) -> Result[Sta
     for format in formats:
         set format_parts = list_push(format_parts, st_padded(stw_encode(format, utf8, "a format")?, format_width))
     let format_block = bytes_join(format_parts)
-    let strls = stw_strls(columns, rows, version, big)
+    # A file over the run's limits is an `Err`, not a stopped program: the size is known from the widths before anything is laid out.
+    var row_bytes = 0
+    for column in columns:
+        set row_bytes = row_bytes + column.width
+    let guess = rows * row_bytes + len(columns) * 700 + 4096
+    if guess > docio_output_limit():
+        return Err(st_fail("the file would be about " + int_to_text(guess) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is at most 64 MiB; raise it in guion.toml [runtime])"))
+    if guess > docio_limit("allocation_bytes") // 3:
+        return Err(st_fail("the file would be about " + int_to_text(guess) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+    let strls = stw_strls(columns, rows, version, big)?
     let data = stw_rows(columns, rows, big, strls.keys)?
     var table_parts: List[Bytes] = []
     for table in prepared.tables:

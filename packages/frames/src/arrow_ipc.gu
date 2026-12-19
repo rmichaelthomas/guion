@@ -337,6 +337,83 @@ fn ar_message(data: Bytes, at: Int) -> Result[Option[ArMessage], StdError]:
         return Err(ar_fail("a message has no header"))
     return Ok(Some(ArMessage(kind, fb, header, body_start, body_len, body_start + body_len)))
 
+# One message of an IPC file, found by the footer's block: where it starts, how long its metadata (with any length prefix)
+# is and how long its body is. A message may begin with the continuation marker and a length, with a length alone, or (as
+# polars writes it) with the flatbuffer itself; the block's metadata length says which.
+fn ar_message_block(data: Bytes, offset: Int, meta_total: Int, body_total: Int, limit: Int) -> Result[ArMessage, StdError]:
+    if offset < 8 or meta_total < 8 or body_total < 0 or offset > limit or meta_total > limit - offset or body_total > limit - offset - meta_total:
+        return Err(ar_fail("a block of the footer lies outside the file"))
+    var meta_start = offset
+    var meta_len = meta_total
+    let first = ar_u32(data, offset)
+    if first == 4294967295:
+        set meta_start = offset + 8
+        set meta_len = meta_total - 8
+        if ar_u32(data, offset + 4) > meta_len:
+            return Err(ar_fail("a message's metadata is cut short"))
+    else if first == meta_total - 4:
+        set meta_start = offset + 4
+        set meta_len = meta_total - 4
+    if meta_len < 8:
+        return Err(ar_fail("a message's metadata is too short"))
+    let raw = bytes_slice(data, meta_start, meta_start + meta_len)
+    let fb = ArFb(array_to_i64(array_u8_from_bytes(raw)), raw)
+    let root = arfb_uint(fb, 0, 4)
+    if root < 4 or root >= meta_len:
+        return Err(ar_fail("a message's metadata has a root outside it"))
+    let kind = arfb_int(fb, root, 1, 1, false, 0)
+    let header = arfb_ref(fb, root, 2)
+    let body_len = arfb_int(fb, root, 3, 8, true, 0)
+    let body_start = offset + meta_total
+    if body_len < 0 or body_len > body_total:
+        return Err(ar_fail("a message's body is longer than its block"))
+    if header < 0 and kind != 0:
+        return Err(ar_fail("a message has no header"))
+    return Ok(ArMessage(kind, fb, header, body_start, body_len, body_start + body_len))
+
+# The blocks of the footer: the dictionary blocks, then the record-batch blocks, each [offset, metadata length, body length].
+record ArFooter:
+    fb: ArFb
+    schema: Int
+    blocks: List[List[Int]]
+    start: Int
+
+fn ar_footer(data: Bytes) -> Result[ArFooter, StdError]:
+    let size = len(data)
+    let footer_len = ar_u32(data, size - 10)
+    if footer_len < 8 or footer_len > size - 10 - 8:
+        return Err(ar_fail("the footer of an IPC file is outside the file"))
+    let start = size - 10 - footer_len
+    let raw = bytes_slice(data, start, start + footer_len)
+    let fb = ArFb(array_to_i64(array_u8_from_bytes(raw)), raw)
+    let root = arfb_uint(fb, 0, 4)
+    if root < 4 or root >= footer_len:
+        return Err(ar_fail("the footer has a root outside it"))
+    let schema = arfb_ref(fb, root, 1)
+    if schema < 0:
+        return Err(ar_fail("an IPC file with no schema"))
+    var dictionaries: List[List[Int]] = []
+    var batches: List[List[Int]] = []
+    var which = 0
+    while which < 2:
+        let vector = arfb_ref(fb, root, 2 + which)
+        let count = arfb_len(fb, vector, 24)
+        var at = 0
+        while at < count:
+            let place = vector + 4 + 24 * at
+            let entry = [arfb_sint(fb, place, 8), arfb_sint(fb, place + 8, 4), arfb_sint(fb, place + 16, 8)]
+            if which == 0:
+                set dictionaries = list_push(dictionaries, entry)
+            else:
+                set batches = list_push(batches, entry)
+            set at = at + 1
+        set which = which + 1
+    # the dictionaries come first, as pyarrow reads a file: polars writes them after the batches that use them
+    var merged = dictionaries
+    for entry in batches:
+        set merged = list_push(merged, entry)
+    return Ok(ArFooter(fb, schema, merged, start))
+
 # ---------------------------------------------------------------------------------------------------------------
 # Bits and buffers
 # ---------------------------------------------------------------------------------------------------------------
@@ -457,6 +534,27 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
                 return Err(ar_fail("a compressed buffer unpacks to " + int_to_text(len(data)) + " bytes, not the " + int_to_text(prefix) + " it says"))
             return Ok(data)
 
+# The bytes a record batch holds once its buffers are unpacked: the lengths of the plain buffers and the sizes the packed ones say.
+fn ar_inflated_size(batch: ArBatch) -> Int:
+    var total = 0
+    var index = 0
+    let count = array_size(batch.bufs) // 2
+    let body = len(batch.body)
+    while index < count:
+        let offset = array_get(batch.bufs, 2 * index)
+        let length = array_get(batch.bufs, 2 * index + 1)
+        if offset >= 0 and length >= 0 and offset <= body and length <= body - offset:
+            if batch.codec >= 0 and length >= 8:
+                let prefix = array_get(array_i64_from_bytes(bytes_slice(batch.body, offset, offset + 8)), 0)
+                if prefix > 0:
+                    set total = total + prefix
+                else:
+                    set total = total + length
+            else:
+                set total = total + length
+        set index = index + 1
+    return total
+
 # The first `need` bytes of buffer `index`; a shorter buffer is damaged.
 fn ar_data(batch: ArBatch, index: Int, need: Int) -> Result[Bytes, StdError]:
     let data = ar_buffer(batch, index)?
@@ -508,27 +606,78 @@ fn ar_offsets(batch: ArBatch, index: Int, length: Int, wide: Bool) -> Result[Arr
 fn ar_kind_name(field: ArField) -> Text:
     return field.name
 
+# An infinity found in an array. The error carries its position in that array (`line`) and the marker `ar-infinity` in `file`, so the
+# list, run-end and top-level decoders above it can turn the position into a row of their own and name the whole column.
 fn ar_infinity_error(name: Text, row: Int) -> StdError:
-    return ar_value_fail("column `" + name + "` row " + int_to_text(row) + " holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    return StdError("E_FRAME_PARSE", "Arrow: " + ar_infinity_text(name, row), "ar-infinity", row, 0)
+
+fn ar_infinity_text(name: Text, row: Int) -> Text:
+    return "column `" + name + "` row " + int_to_text(row) + " holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)"
+
+# The same error with its position in the parent array: `rows` are the starts of the parent's rows in the child (offsets), so the
+# parent row is the one whose span holds the position.
+fn ar_infinity_in_rows(problem: StdError, offsets: Array[i64]) -> StdError:
+    if problem.path != "ar-infinity":
+        return problem
+    var row = 0
+    while row + 1 < array_size(offsets) and array_get(offsets, row + 1) <= problem.line:
+        set row = row + 1
+    return StdError(problem.code, problem.message, problem.path, row, 0)
+
+# The top-level column's own error: its name and the row.
+fn ar_infinity_top(name: Text, problem: StdError) -> StdError:
+    if problem.path != "ar-infinity":
+        return problem
+    return StdError(problem.code, "Arrow: " + ar_infinity_text(name, problem.line), "", 0, 0)
+
+fn ar_decoded_in_rows(result: Result[ArOut, StdError], offsets: Array[i64]) -> Result[ArOut, StdError]:
+    match result:
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(ar_infinity_in_rows(problem, offsets))
+
+fn ar_decoded_by_width(result: Result[ArOut, StdError], width: Int) -> Result[ArOut, StdError]:
+    match result:
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            if problem.path == "ar-infinity" and width > 0:
+                return Err(StdError(problem.code, problem.message, problem.path, problem.line // width, 0))
+            return Err(problem)
+
+fn ar_decoded_at_top(result: Result[ArOut, StdError], name: Text) -> Result[ArOut, StdError]:
+    match result:
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(ar_infinity_top(name, problem))
 
 # The rows of a float column that hold a NaN or an infinity, from `native_f64_nonfinite_rows`. A NaN is a missing value (as in pandas);
-# an infinity in a present row is an error naming the column and the first row. Returns the rows to blank (NaN rows) as flags that are
-# true for rows still present, or an empty array when no row is blanked; `bits` are the patterns as integers.
-fn ar_nan_rows(name: Text, rows: Array[i64], bits: Array[i64], valid: Array[bool], length: Int, positive_infinity: Int, negative_infinity: Int) -> Result[Array[bool], StdError]:
-    let held = array_take(bits, rows)
-    var infinite = array_or(array_eq_scalar(held, positive_infinity), array_eq_scalar(held, negative_infinity))
+# an infinity in a present row is an error naming the column and the first row. Returns the flags of the rows that stay present.
+# pandas writes a NaN under every null, so this is the usual path of a float column with missing values:
+# the work is the scan, one scatter over the rows and `native_f64_blank`, not a step for each row.
+fn ar_nan_rows(name: Text, rows: Array[i64], data: Bytes, wide: Bool, valid: Array[bool], length: Int) -> Result[Array[bool], StdError]:
+    # a NaN under a null is the usual case (pandas writes one under every null): only rows in a present cell need looking at
+    var live = array_bool_full([array_size(rows)], true)
     if array_size(valid) != 0:
-        set infinite = array_and(infinite, array_take(valid, rows))
-    if array_any(infinite):
-        return Err(ar_infinity_error(name, array_get(rows, array_argmax(array_to_i64(infinite)))))
-    var present = array_bool_full([length], true)
+        set live = array_take(valid, rows)
+    if array_any(live):
+        var held = array_to_i64(array_i32_from_bytes(data))
+        var positive = 2139095040
+        var negative = -8388608
+        if wide:
+            set held = array_i64_from_bytes(data)
+            set positive = 9218868437227405312
+            set negative = -4503599627370496
+        let patterns = array_take(held, rows)
+        let infinite = array_and(array_or(array_eq_scalar(patterns, positive), array_eq_scalar(patterns, negative)), live)
+        if array_any(infinite):
+            return Err(ar_infinity_error(name, array_get(rows, array_argmax(array_to_i64(infinite)))))
+    let blanked = array_gt_scalar(array_sum_by(array_i64_full([array_size(rows)], 1), rows, length), 0)
+    var present = array_not(blanked)
     if array_size(valid) != 0:
-        set present = valid
-    var at = 0
-    let count = array_size(rows)
-    while at < count:
-        set present = array_set(present, array_get(rows, at), false)
-        set at = at + 1
+        set present = array_and(present, valid)
     return Ok(present)
 
 # A `float64` column: the values with every NaN read as missing.
@@ -536,19 +685,15 @@ fn ar_double_column(name: Text, data: Bytes, valid: Array[bool], length: Int) ->
     let rows = native_f64_nonfinite_rows(data, 8)
     if array_size(rows) == 0:
         return Ok(column_from_f64(name, array_f64_from_bytes(data), valid))
-    let bits = array_i64_from_bytes(data)
-    let present = ar_nan_rows(name, rows, bits, valid, length, 9218868437227405312, -4503599627370496)?
-    let cleaned = array_where(present, bits, array_i64_zeros([length]))
-    return Ok(column_from_f64(name, array_f64_from_bytes(array_to_bytes(cleaned)), present))
+    let present = ar_nan_rows(name, rows, data, true, valid, length)?
+    return Ok(column_from_f64(name, array_f64_from_bytes(native_f64_blank(data, 8)), present))
 
 fn ar_single_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
     let rows = native_f64_nonfinite_rows(data, 4)
     if array_size(rows) == 0:
         return Ok(column_assemble(name, "f32", valid, ar_no_ints(), data, [], ""))
-    let bits = array_to_i64(array_i32_from_bytes(data))
-    let present = ar_nan_rows(name, rows, bits, valid, length, 2139095040, -8388608)?
-    let cleaned = array_where(present, bits, array_i64_zeros([length]))
-    return Ok(column_assemble(name, "f32", present, ar_no_ints(), array_to_bytes(array_to_i32(cleaned)), [], ""))
+    let present = ar_nan_rows(name, rows, data, false, valid, length)?
+    return Ok(column_assemble(name, "f32", present, ar_no_ints(), native_f64_blank(data, 4), [], ""))
 
 fn ar_zero_missing(values: Array[i64], valid: Array[bool]) -> Array[i64]:
     if array_size(valid) == 0 or array_size(values) == 0:
@@ -760,6 +905,8 @@ fn ar_date_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: In
     if length > 0:
         set millis = array_i64_from_bytes(data)
     set millis = ar_zero_missing(millis, valid)
+    if length > 0 and (array_max(millis) > 9223372036854775 or array_min(millis) < -9223372036854775):
+        return Err(ar_value_fail("column `" + field.name + "` holds a date that a column cannot hold (more than 292,000 years from 1970)"))
     let days = array_div_scalar(millis, 86400000)
     if length > 0 and array_any(array_ne_scalar(array_sub(millis, array_mul_scalar(days, 86400000)), 0)):
         # not a date the way a day is: the milliseconds are kept as they are, as a timestamp
@@ -883,6 +1030,14 @@ fn ar_leaf(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, vari
         var ints = array_i64_zeros([0])
         if length > 0:
             set ints = array_i64_from_bytes(data)
+        set ints = ar_zero_missing(ints, valid)
+        if length > 0 and field.a < 2:
+            # seconds and milliseconds are counted in microseconds when they are shown or compared: a value that does not fit is an Err
+            var limit = 9223372036854
+            if field.a == 1:
+                set limit = 9223372036854775
+            if array_max(ints) > limit or array_min(ints) < 0 - limit:
+                return Err(ar_value_fail("column `" + name + "` holds a " + ar_unit_text(field.a) + " value that a column of microseconds cannot hold"))
         if code == 18:
             return column_duration_units(name, ints, valid, ar_unit_text(field.a))
         var made = column_from_timestamp(name, ints, valid)
@@ -1206,7 +1361,7 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
             return Err(ar_fail("column `" + name + "` is a list that does not have one child"))
         let valid = ar_validity(batch, b, length, nulls)?
         let offsets = ar_offsets(batch, b + 1, length, code == 21)?
-        let inner = ar_decode(batch, field.children[0], ArPos(next.node, b + 2, next.var_at), dicts, depth + 1)?
+        let inner = ar_decoded_in_rows(ar_decode(batch, field.children[0], ArPos(next.node, b + 2, next.var_at), dicts, depth + 1), offsets)?
         let cut = ar_slice_of(offsets, column_len(inner.column))?
         let child = ar_rows(inner.column, cut.lo, cut.hi)
         if code == 17:
@@ -1223,10 +1378,10 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
         let valid = ar_validity(batch, b, length, nulls)?
         let starts = ar_offsets_plain(batch, b + 1, length, code == 26)?
         let sizes = ar_offsets_plain(batch, b + 2, length, code == 26)?
-        let inner = ar_decode(batch, field.children[0], ArPos(next.node, b + 3, next.var_at), dicts, depth + 1)?
+        let inner = ar_decoded_in_rows(ar_decode(batch, field.children[0], ArPos(next.node, b + 3, next.var_at), dicts, depth + 1), array_concat([array_i64_zeros([1]), array_cumsum(sizes)]))?
         let child_len = column_len(inner.column)
         if length > 0:
-            if array_min(starts) < 0 or array_min(sizes) < 0 or array_max(array_add(starts, sizes)) > child_len:
+            if array_min(starts) < 0 or array_min(sizes) < 0 or array_max(starts) > child_len or array_max(sizes) > child_len or array_max(array_add(starts, sizes)) > child_len:
                 return Err(ar_fail("a list view reaches outside its child array"))
         var steps: List[Array[i64]] = []
         var row = 0
@@ -1249,7 +1404,7 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
         if len(field.children) != 1 or field.a < 0:
             return Err(ar_fail("column `" + name + "` is a fixed-size list that does not have one child"))
         let valid = ar_validity(batch, b, length, nulls)?
-        let inner = ar_decode(batch, field.children[0], ArPos(next.node, b + 1, next.var_at), dicts, depth + 1)?
+        let inner = ar_decoded_by_width(ar_decode(batch, field.children[0], ArPos(next.node, b + 1, next.var_at), dicts, depth + 1), field.a)?
         if column_len(inner.column) != length * field.a:
             return Err(ar_fail("a fixed-size list of " + int_to_text(length) + " rows of " + int_to_text(field.a) + " has a child of " + int_to_text(column_len(inner.column)) + " rows"))
         var offsets = array_i64_zeros([length + 1])
@@ -1284,7 +1439,10 @@ fn ar_decode(batch: ArBatch, field: ArField, pos: ArPos, dicts: Map[Text, Column
         if len(field.children) != 2:
             return Err(ar_fail("column `" + name + "` is run-end encoded without a run-ends child and a values child"))
         let ends = ar_decode(batch, field.children[0], next, dicts, depth + 1)?
-        let values = ar_decode(batch, field.children[1], ends.pos, dicts, depth + 1)?
+        var run_rows = array_i64_zeros([1])
+        if column_len(ends.column) > 0 and column_missing(ends.column) == 0 and (column_kind(ends.column) == "i16" or column_kind(ends.column) == "i32" or column_kind(ends.column) == "i64"):
+            set run_rows = array_concat([array_i64_zeros([1]), ar_as_ints(ends.column)])
+        let values = ar_decoded_in_rows(ar_decode(batch, field.children[1], ends.pos, dicts, depth + 1), run_rows)?
         let kind = column_kind(ends.column)
         if kind != "i16" and kind != "i32" and kind != "i64":
             return Err(ar_fail("column `" + name + "` has run ends that are not 16, 32 or 64 bit integers"))
@@ -1376,6 +1534,7 @@ fn ar_dictionary_fields(fields: List[ArField], found: Map[Text, ArField]) -> Map
 record ArPandas:
     index_columns: List[Text]
     present: Bool
+    range: PandasRange
 
 fn ar_pandas_metadata(schema: ArSchema) -> ArPandas:
     var at = 0
@@ -1383,7 +1542,7 @@ fn ar_pandas_metadata(schema: ArSchema) -> ArPandas:
         if schema.meta_keys[at] == "pandas":
             match json_parse(schema.meta_values[at]):
                 Err(problem):
-                    return ArPandas([], false)
+                    return ArPandas([], false, pandas_no_range())
                 Ok(root):
                     var names: List[Text] = []
                     if json_has(root, "index_columns"):
@@ -1396,9 +1555,9 @@ fn ar_pandas_metadata(schema: ArSchema) -> ArPandas:
                                 Err(problem):
                                     let skip = 0
                             set index = index + 1
-                    return ArPandas(names, true)
+                    return ArPandas(names, true, pandas_range_of(root))
         set at = at + 1
-    return ArPandas([], false)
+    return ArPandas([], false, pandas_no_range())
 
 fn ar_extension_fixup(field: ArField, column: Column) -> Result[Column, StdError]:
     let extension = ar_extension_name(field)
@@ -1440,7 +1599,19 @@ fn ar_extension_fixup(field: ArField, column: Column) -> Result[Column, StdError
 fn ar_has_magic(data: Bytes, at: Int) -> Bool:
     return at >= 0 and at + 6 <= len(data) and data[at] == 65 and data[at + 1] == 82 and data[at + 2] == 82 and data[at + 3] == 79 and data[at + 4] == 87 and data[at + 5] == 49
 
-# Which fields (by position) are read, from the names asked for (all when there are none) and the index columns.
+# Which of `count` fields are in `picks`, found once so that a frame of thousands of columns is not searched for each of them.
+fn ar_pick_flags(picks: List[Int], count: Int) -> List[Bool]:
+    var flags: List[Bool] = []
+    var at = 0
+    while at < count:
+        set flags = list_push(flags, false)
+        set at = at + 1
+    for pick in picks:
+        set flags = list_set(flags, pick, true)
+    return flags
+
+# The fields a read decodes, in the order of the file: the wanted columns (a name asked for twice is read once and the frame
+# repeats it under the names `docio_dedupe_names` gives), then the pandas index columns.
 fn ar_selection(schema: ArSchema, wanted: List[Text], index_names: List[Text]) -> Result[List[Int], StdError]:
     var picks: List[Int] = []
     if len(wanted) == 0:
@@ -1449,27 +1620,61 @@ fn ar_selection(schema: ArSchema, wanted: List[Text], index_names: List[Text]) -
             set picks = list_push(picks, all)
             set all = all + 1
         return Ok(picks)
-    var names = wanted
-    for name in index_names:
-        if not list_contains(names, name):
+    var first: Map[Text, Int] = {}
+    var at = 0
+    while at < len(schema.fields):
+        if not map_has(first, schema.fields[at].name):
+            set first = map_set(first, schema.fields[at].name, at)
+        set at = at + 1
+    var seen: Map[Text, Int] = {}
+    var names: List[Text] = []
+    for name in wanted:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
             set names = list_push(names, name)
+    for name in index_names:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
+            set names = list_push(names, name)
+    var wanted_names: Map[Text, Int] = {}
+    for name in wanted:
+        set wanted_names = map_set(wanted_names, name, 1)
+    var index_set: Map[Text, Int] = {}
+    for name in index_names:
+        set index_set = map_set(index_set, name, 1)
+    var chosen: Map[Text, Int] = {}
     for name in names:
-        var found = -1
-        var at = 0
-        while at < len(schema.fields):
-            if schema.fields[at].name == name and found < 0:
-                set found = at
-            set at = at + 1
-        if found < 0:
-            if list_contains(index_names, name) and not list_contains(wanted, name):
-                let skip = 0
-            else:
-                return Err(frame_error("E_FRAME_COLUMN", "Arrow: no column `" + name + "`"))
-        else:
-            set picks = list_push(picks, found)
+        match map_get(first, name):
+            Some(found):
+                if not map_has(chosen, int_to_text(found)):
+                    set chosen = map_set(chosen, int_to_text(found), 1)
+                    set picks = list_push(picks, found)
+            None:
+                if map_has(index_set, name) and not map_has(wanted_names, name):
+                    let skip = 0
+                else:
+                    return Err(frame_error("E_FRAME_COLUMN", "Arrow: no column `" + name + "`"))
     return Ok(picks)
 
 # Reads the bytes of an Arrow IPC file, stream or Feather V1 file as a frame.
+# Whether a field below the top level is dictionary-encoded (then the dictionaries are kept whole, as before).
+fn ar_nested_dictionary(fields: List[ArField]) -> Bool:
+    for field in fields:
+        for child in field.children:
+            if child.dict_id >= 0 or ar_nested_dictionary([child]):
+                return true
+    return false
+
+# The codes of a dictionary-encoded field of a batch (-1 for a missing row), and the position after it.
+fn ar_decode_codes(batch: ArBatch, field: ArField, pos: ArPos) -> Result[ArOut, StdError]:
+    let length = ar_node_length(batch, pos)?
+    let nulls = ar_node_nulls(batch, pos)
+    let next = ArPos(pos.node + 1, pos.buf, pos.var_at)
+    let b = next.buf
+    let valid = ar_validity(batch, b, length, nulls)?
+    let codes = ar_indices(batch, field, b + 1, length, valid)?
+    return Ok(ArOut(column_from_i64(field.name, codes, array_ge_scalar(codes, -1)), ArPos(next.node, b + 2, next.var_at)))
+
 fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, StdError]:
     if len(data) >= 4 and data[0] == 70 and data[1] == 69 and data[2] == 65 and data[3] == 49:
         return ar_feather1(data, wanted)
@@ -1482,14 +1687,41 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
             return Err(ar_fail("an IPC file without its closing magic: it is cut short or damaged"))
     var schema: Option[ArSchema] = None
     var picks: List[Int] = []
-    var pandas = ArPandas([], false)
+    var picked: List[Bool] = []
+    var pandas = ArPandas([], false, pandas_no_range())
     var dict_fields: Map[Text, ArField] = {}
     var dicts: Map[Text, Column] = {}
     var batches: List[List[Column]] = []
+    # Dictionaries that are only used by whole columns are kept as the pieces the messages brought (a delta adds a piece),
+    # in epochs (a replacement starts a new one), and each batch keeps only its codes: a file of many small batches with
+    # growing dictionaries is read in time linear in its size. `lazy` is false when a nested field is dictionary-encoded.
+    var lazy = false
+    var epoch_parts: Map[Text, List[Column]] = {}
+    var epoch_keys: List[Text] = []
+    var epoch_now: Map[Text, Int] = {}
+    var dict_len: Map[Text, Int] = {}
+    var batch_epochs: List[List[Int]] = []
+    var inflated = 0
+    var zero_rows = 0
+    let memory = docio_limit("allocation_bytes")
     var seen_end = false
     var count = 0
+    var footer = ArFooter(ArFb(ar_no_ints(), bytes_from_ints([])), -1, [], 0)
+    var block = -1
+    if is_file:
+        set footer = ar_footer(data)?
+    let file_limit = footer.start
     while true:
-        let found = ar_message(data, at)?
+        var found: Option[ArMessage] = None
+        if is_file:
+            if block < 0:
+                set found = Some(ArMessage(1, footer.fb, footer.schema, 0, 0, 0))
+            else if block < len(footer.blocks):
+                let place = footer.blocks[block]
+                set found = Some(ar_message_block(data, place[0], place[1], place[2], file_limit)?)
+            set block = block + 1
+        else:
+            set found = ar_message(data, at)?
         match found:
             None:
                 set seen_end = true
@@ -1508,7 +1740,9 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                             if use_pandas:
                                 set pandas = ar_pandas_metadata(parsed)
                             set picks = ar_selection(parsed, wanted, pandas.index_columns)?
+                            set picked = ar_pick_flags(picks, len(parsed.fields))
                             set dict_fields = ar_dictionary_fields(parsed.fields, {})
+                            set lazy = not ar_nested_dictionary(parsed.fields)
                             set schema = Some(parsed)
                 else if message.kind == 2:
                     match schema:
@@ -1526,15 +1760,43 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                                     if known.big_endian:
                                         set dictionary_swaps = ar_swaps_of([value_field])
                                     let batch = ar_batch_of(data, message, table, dictionary_swaps)?
-                                    let decoded = ar_decode(batch, value_field, ArPos(0, 0, 0), dicts, 0)?
+                                    set inflated = inflated + ar_inflated_size(batch)
+                                    if inflated > memory // 2:
+                                        return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+                                    let decoded = ar_decoded_at_top(ar_decode(batch, value_field, ArPos(0, 0, 0), dicts, 0), value_field.name)?
                                     var values = column_rename(decoded.column, "categories")
-                                    if delta:
-                                        match map_get(dicts, int_to_text(id)):
-                                            Some(old):
-                                                set values = column_concat([old, values])?
+                                    let key = int_to_text(id)
+                                    if lazy:
+                                        var epoch = 0
+                                        match map_get(epoch_now, key):
+                                            Some(found_epoch):
+                                                set epoch = found_epoch
                                             None:
-                                                let skip = 0
-                                    set dicts = map_set(dicts, int_to_text(id), values)
+                                                set epoch_now = map_set(epoch_now, key, 0)
+                                        let slot_key = key + ":" + int_to_text(epoch)
+                                        match map_get(epoch_parts, slot_key):
+                                            Some(old_parts):
+                                                if delta:
+                                                    set epoch_parts = map_set(epoch_parts, slot_key, list_push(old_parts, values))
+                                                    set dict_len = map_set(dict_len, key, unwrap(map_get(dict_len, key)) + column_len(values))
+                                                else:
+                                                    set epoch = epoch + 1
+                                                    set epoch_now = map_set(epoch_now, key, epoch)
+                                                    set epoch_parts = map_set(epoch_parts, key + ":" + int_to_text(epoch), [values])
+                                                    set epoch_keys = list_push(epoch_keys, key + ":" + int_to_text(epoch))
+                                                    set dict_len = map_set(dict_len, key, column_len(values))
+                                            None:
+                                                set epoch_keys = list_push(epoch_keys, slot_key)
+                                                set epoch_parts = map_set(epoch_parts, slot_key, [values])
+                                                set dict_len = map_set(dict_len, key, column_len(values))
+                                    else:
+                                        if delta:
+                                            match map_get(dicts, key):
+                                                Some(old):
+                                                    set values = column_concat([old, values])?
+                                                None:
+                                                    let skip = 0
+                                        set dicts = map_set(dicts, key, values)
                 else if message.kind == 3:
                     match schema:
                         None:
@@ -1544,21 +1806,52 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                             if known.big_endian:
                                 set record_swaps = ar_swaps_of(known.fields)
                             let batch = ar_batch_of(data, message, message.header, record_swaps)?
+                            set zero_rows = zero_rows + arfb_int(message.fb, message.header, 0, 8, true, 0)
+                            set inflated = inflated + ar_inflated_size(batch)
+                            if inflated > memory // 2:
+                                return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
                             if not batch.empty and array_size(batch.nodes) > 2 * len(data):
                                 return Err(ar_fail("a record batch with more nodes than the file has bytes"))
                             var current = ArPos(0, 0, 0)
                             var columns: List[Column] = []
+                            var epochs: List[Int] = []
                             var index = 0
                             while index < len(known.fields):
                                 let field = known.fields[index]
-                                if list_contains(picks, index):
-                                    let decoded = ar_decode(batch, field, current, dicts, 0)?
+                                if picked[index] and lazy and field.dict_id >= 0:
+                                    let decoded = ar_decode_codes(batch, field, current)?
+                                    let key = int_to_text(field.dict_id)
+                                    var size = 0
+                                    match map_get(dict_len, key):
+                                        Some(found_size):
+                                            set size = found_size
+                                        None:
+                                            if not batch.empty:
+                                                return Err(ar_fail("column `" + field.name + "` uses dictionary " + int_to_text(field.dict_id) + ", which the stream does not send before it"))
+                                    let codes = column_ints(decoded.column)
+                                    if array_size(codes) > 0 and array_max(codes) >= size:
+                                        return Err(ar_fail("column `" + field.name + "` has an index outside its dictionary of " + int_to_text(size) + " values"))
+                                    if array_size(codes) > 0 and array_min(codes) < -1:
+                                        return Err(ar_fail("column `" + field.name + "` has a negative dictionary index"))
+                                    set columns = list_push(columns, decoded.column)
+                                    var epoch_value = 0
+                                    match map_get(epoch_now, key):
+                                        Some(found_epoch):
+                                            set epoch_value = found_epoch
+                                        None:
+                                            let skip = 0
+                                    set epochs = list_push(epochs, epoch_value)
+                                    set current = decoded.pos
+                                else if picked[index]:
+                                    let decoded = ar_decoded_at_top(ar_decode(batch, field, current, dicts, 0), field.name)?
                                     set columns = list_push(columns, ar_extension_fixup(field, decoded.column)?)
+                                    set epochs = list_push(epochs, -1)
                                     set current = decoded.pos
                                 else:
                                     set current = ar_skip(batch, field, current)
                                 set index = index + 1
                             set batches = list_push(batches, columns)
+                            set batch_epochs = list_push(batch_epochs, epochs)
                 else if message.kind == 0 or message.kind > 5:
                     return Err(ar_fail("a message of unknown kind " + int_to_text(message.kind)))
     if is_file and count == 0:
@@ -1574,7 +1867,7 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                 var index = 0
                 let empty = ar_empty_batch()
                 while index < len(known.fields):
-                    if list_contains(picks, index):
+                    if picked[index]:
                         let decoded = ar_decode(empty, known.fields[index], current, dicts, 0)?
                         set columns = list_push(columns, ar_extension_fixup(known.fields[index], decoded.column)?)
                         set current = decoded.pos
@@ -1582,7 +1875,15 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                         set current = ar_skip(empty, known.fields[index], current)
                     set index = index + 1
                 set pieces = [columns]
-            return ar_assemble(pieces, known, picks, wanted, pandas)
+                set batch_epochs = [ar_all_epochs(len(columns))]
+            var finals: Map[Text, Column] = {}
+            for key in epoch_keys:
+                set finals = map_set(finals, key, column_concat(unwrap(map_get(epoch_parts, key)))?)
+            let assembled = ar_assemble(pieces, batch_epochs, finals, known, picks, wanted, pandas)?
+            if len(known.fields) == 0:
+                # a table with no columns keeps its row count (the batches say it)
+                return Ok(frame_with_empty_rows(assembled, zero_rows))
+            return Ok(assembled)
 
 # Batches of one dictionary-encoded column: the dictionaries are unified in the order values first appear, as pyarrow does,
 # and each batch's codes are moved to the unified positions.
@@ -1613,14 +1914,60 @@ fn ar_merge_categories(chunks: List[Column]) -> Result[Column, StdError]:
         set joined = array_concat(parts)
     return column_category_from_codes_with(column_name(chunks[0]), joined, found.uniques, column_is_ordered(chunks[0]))
 
-fn ar_assemble(pieces: List[List[Column]], schema: ArSchema, picks: List[Int], wanted: List[Text], pandas: ArPandas) -> Result[Frame, StdError]:
+fn ar_all_epochs(count: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, -1)
+        set at = at + 1
+    return out
+
+# The batches of a dictionary-encoded column from their codes: one category column for each run of batches that share a
+# dictionary (a replacement ends a run), joined as pyarrow joins them.
+fn ar_coded_column(chunks: List[Column], epochs: List[List[Int]], finals: Map[Text, Column], field: ArField, slot: Int) -> Result[Column, StdError]:
+    var groups: List[Column] = []
+    var run: List[Array[i64]] = []
+    var run_epoch = -1
+    var at = 0
+    while at <= len(chunks):
+        var cut = at == len(chunks)
+        if not cut and len(run) > 0 and epochs[at][slot] != run_epoch:
+            set cut = true
+        if cut and len(run) > 0:
+            let joined = array_concat(run)
+            var values = column_text("categories", [])
+            match map_get(finals, int_to_text(field.dict_id) + ":" + int_to_text(run_epoch)):
+                Some(found):
+                    set values = found
+                None:
+                    let skip = 0
+            set groups = list_push(groups, ar_category_column(field.name, joined, values, field.ordered, array_size(joined))?)
+            set run = []
+        if at < len(chunks):
+            set run = list_push(run, column_ints(chunks[at]))
+            set run_epoch = epochs[at][slot]
+        set at = at + 1
+    if len(groups) == 1:
+        return Ok(groups[0])
+    return ar_merge_categories(groups)
+
+fn ar_assemble(pieces: List[List[Column]], epochs: List[List[Int]], finals: Map[Text, Column], schema: ArSchema, picks: List[Int], wanted: List[Text], pandas: ArPandas) -> Result[Frame, StdError]:
+    let picked = ar_pick_flags(picks, len(schema.fields))
     var columns: List[Column] = []
+    var in_order: List[ArField] = []
+    var field_at = 0
+    while field_at < len(schema.fields):
+        if picked[field_at]:
+            set in_order = list_push(in_order, schema.fields[field_at])
+        set field_at = field_at + 1
     var slot = 0
     while slot < len(picks):
         var chunks: List[Column] = []
         for piece in pieces:
             set chunks = list_push(chunks, piece[slot])
-        if len(chunks) == 1:
+        if epochs[0][slot] >= 0:
+            set columns = list_push(columns, ar_coded_column(chunks, epochs, finals, in_order[slot], slot)?)
+        else if len(chunks) == 1:
             set columns = list_push(columns, chunks[0])
         else if column_kind(chunks[0]) == "category":
             set columns = list_push(columns, ar_merge_categories(chunks)?)
@@ -1628,17 +1975,50 @@ fn ar_assemble(pieces: List[List[Column]], schema: ArSchema, picks: List[Int], w
             set columns = list_push(columns, column_concat(chunks)?)
         set slot = slot + 1
     set columns = ar_unique_names(columns)
+    var index_names = pandas.index_columns
+    var rows = 0
+    if len(columns) > 0:
+        set rows = column_len(columns[0])
+    match pandas_range_column(pandas.range, rows):
+        Some(made):
+            var taken = false
+            for column in columns:
+                if column_name(column) == column_name(made):
+                    set taken = true
+            if not taken and (len(columns) > 0 or rows > 0):
+                set columns = list_push(columns, made)
+                set index_names = list_push(index_names, column_name(made))
+        None:
+            let skip = 0
     var frame = frame_new(columns)?
     if len(wanted) > 0:
         var order: List[Text] = []
+        var ordered: Map[Text, Int] = {}
         for name in wanted:
             set order = list_push(order, name)
-        for name in pandas.index_columns:
-            if frame_has(frame, name) and not list_contains(order, name):
+            set ordered = map_set(ordered, name, 1)
+        for name in index_names:
+            if frame_has(frame, name) and not map_has(ordered, name):
                 set order = list_push(order, name)
-        set frame = frame_select(frame, order)?
+                set ordered = map_set(ordered, name, 1)
+        let fixed = docio_dedupe_names(order)
+        var repeated = false
+        var shown: List[Column] = []
+        var at = 0
+        while at < len(order):
+            let column = frame_column(frame, order[at])?
+            if fixed[at] != order[at]:
+                set repeated = true
+                set shown = list_push(shown, column_rename(column, fixed[at]))
+            else:
+                set shown = list_push(shown, column)
+            set at = at + 1
+        if repeated:
+            set frame = frame_new(shown)?
+        else:
+            set frame = frame_select(frame, order)?
     var index: List[Text] = []
-    for name in pandas.index_columns:
+    for name in index_names:
         if frame_has(frame, name):
             set index = list_push(index, name)
     if len(index) > 0:
@@ -1734,9 +2114,9 @@ fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: 
             set width = 8
         set locations = list_concat(locations, [position, length * width])
         if type_id == 16:
-            var unit = 2
+            var unit = 0
             if meta >= 0:
-                set unit = arfb_int(fb, meta, 0, 1, true, 2)
+                set unit = arfb_int(fb, meta, 0, 1, true, 0)
             var bits = 64
             if unit < 2:
                 set bits = 32
@@ -1744,12 +2124,20 @@ fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: 
                 set locations = [locations[0], locations[1], position, length * 4]
             set field = arw_field(name, 9, unit, bits, 0, false)
         if kind == 2:
-            var unit = 2
+            var unit = 0
             var zone = ""
             if meta >= 0:
-                set unit = arfb_int(fb, meta, 0, 1, true, 2)
+                set unit = arfb_int(fb, meta, 0, 1, true, 0)
                 set zone = arfb_text_field(fb, meta, 1)
             set field = ArField(name, true, 10, unit, 0, 0, false, zone, -1, 32, true, false, [], [], [])
+        else if kind == 3 and type_id == 3:
+            # pyarrow writes a date32 as the days in an int32 array and says so in the column's metadata
+            set field = arw_field(name, 8, 0, 0, 0, false)
+        else if kind == 4 and (type_id == 3 or type_id == 4):
+            var unit = 0
+            if meta >= 0:
+                set unit = arfb_int(fb, meta, 0, 1, true, 0)
+            set field = arw_field(name, 9, unit, 32 * (type_id - 2), 0, false)
     else if type_id == 11 or type_id == 12 or type_id == 17 or type_id == 18:
         var width = 4
         if type_id >= 17:
@@ -1780,7 +2168,14 @@ fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: 
         set fixed = list_concat(fixed, [locations[at], span])
         set at = at + 2
     let batch = ArBatch(body, ar_no_ints(), array_i64(fixed), ar_no_ints(), -1, false, ar_no_ints(), false)
-    return ar_leaf(batch, field, length, nulls, 0, 0)
+    return ar_decoded_leaf(ar_leaf(batch, field, length, nulls, 0, 0), name)
+
+fn ar_decoded_leaf(result: Result[Column, StdError], name: Text) -> Result[Column, StdError]:
+    match result:
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(ar_infinity_top(name, problem))
 
 fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
     let size = len(data)
@@ -1879,7 +2274,7 @@ pub fn frame_read_feather(path: Text) -> Result[Frame, StdError]:
 # An object of a Flatbuffers file under construction: its bytes, the alignment it needs, where the table (or the first
 # element of a vector) is inside it, and the 4-byte offsets in it that point at other objects (by creation number).
 record ArFbObj:
-    bytes: List[Int]
+    bytes: Bytes
     align: Int
     root_at: Int
     anchor: Int
@@ -1976,77 +2371,116 @@ fn fbw_table(slots: List[ArFbSlot], slot_count: Int) -> ArFbObj:
             while offset < slot.size:
                 set table = list_set(table, where + offset, bytes[offset])
                 set offset = offset + 1
-    return ArFbObj(list_concat(list_concat(fbw_zeros(lead), vtable), table), 8, table_start, table_start, patch_at, patch_to)
+    return ArFbObj(bytes_from_ints(list_concat(list_concat(fbw_zeros(lead), vtable), table)), 8, table_start, table_start, patch_at, patch_to)
 
 fn fbw_string(text: Text) -> ArFbObj:
-    let raw = bytes_to_ints(bytes_from_text(text))
-    var body: List[Int] = list_concat(fbw_u32(len(raw)), raw)
-    set body = list_push(body, 0)
-    while len(body) % 4 != 0:
-        set body = list_push(body, 0)
-    return ArFbObj(body, 4, 0, 0, [], [])
+    let raw = bytes_from_text(text)
+    let used = 4 + len(raw) + 1
+    let pad = (4 - used % 4) % 4
+    return ArFbObj(bytes_join([bytes_from_ints(fbw_u32(len(raw))), raw, bytes_from_ints(fbw_zeros(1 + pad))]), 4, 0, 0, [], [])
 
 # A vector of offsets to the objects with these numbers.
 fn fbw_vector(targets: List[Int]) -> ArFbObj:
-    var body: List[Int] = fbw_u32(len(targets))
     var patch_at: List[Int] = []
     var at = 0
     while at < len(targets):
         set patch_at = list_push(patch_at, 4 + at * 4)
-        set body = list_concat(body, [0, 0, 0, 0])
         set at = at + 1
-    return ArFbObj(body, 4, 0, 0, patch_at, targets)
+    return ArFbObj(bytes_join([bytes_from_ints(fbw_u32(len(targets))), fbw_zero_bytes(4 * len(targets))]), 4, 0, 0, patch_at, targets)
+
+fn fbw_zero_bytes(count: Int) -> Bytes:
+    if count <= 0:
+        return bytes_from_ints([])
+    return array_to_bytes(array_u8_zeros([count]))
 
 # A vector of structs of 8-byte alignment, given as the bytes of all of them, `count` of them.
 fn fbw_structs(count: Int, packed: Bytes) -> ArFbObj:
-    return ArFbObj(list_concat(fbw_u32(count), bytes_to_ints(packed)), 8, 0, 4, [], [])
+    return ArFbObj(bytes_join([bytes_from_ints(fbw_u32(count)), packed]), 8, 0, 4, [], [])
 
 fn fbw_string_add(state: ArFbState, text: Text) -> ArFbAdd:
     return fbw_add(state, fbw_string(text))
 
-# The objects laid out so that every offset points forward: the object made last (the root) first.
+# The objects laid out so that every offset points forward: the object made last (the root) first. Built from pieces of bytes
+# (one join), so the time is linear in the number of objects.
 fn fbw_assemble(state: ArFbState) -> Bytes:
     let count = len(state.objs)
-    var positions: List[Int] = fbw_zeros(count)
+    # the positions, found from the root (the last object) down: `placed[step]` is the position of object `count - 1 - step`
+    var placed: List[Int] = []
+    var gaps: List[Int] = []
     var cursor = 8
     var step = 0
     while step < count:
-        let id = count - 1 - step
-        let object = state.objs[id]
+        let object = state.objs[count - 1 - step]
         let rem = (cursor + object.anchor) % object.align
+        var gap = 0
         if rem != 0:
-            set cursor = cursor + (object.align - rem)
-        set positions = list_set(positions, id, cursor)
+            set gap = object.align - rem
+        set gaps = list_push(gaps, gap)
+        set cursor = cursor + gap
+        set placed = list_push(placed, cursor)
         set cursor = cursor + len(object.bytes)
         set step = step + 1
-    var out: List[Int] = fbw_zeros(cursor)
-    var id = 0
-    while id < count:
+    var pieces: List[Bytes] = [fbw_zero_bytes(8)]
+    var index = 0
+    while index < count:
+        let id = count - 1 - index
         let object = state.objs[id]
-        var index = 0
-        while index < len(object.bytes):
-            set out = list_set(out, positions[id] + index, object.bytes[index])
-            set index = index + 1
-        var patch = 0
-        while patch < len(object.patch_at):
-            let from_at = positions[id] + object.patch_at[patch]
-            let target = object.patch_to[patch]
-            let to_at = positions[target] + state.objs[target].root_at
-            let relative = fbw_u32(to_at - from_at)
-            var byte = 0
-            while byte < 4:
-                set out = list_set(out, from_at + byte, relative[byte])
-                set byte = byte + 1
-            set patch = patch + 1
-        set id = id + 1
-    let root = fbw_u32(positions[count - 1] + state.objs[count - 1].root_at)
-    var byte = 0
-    while byte < 4:
-        set out = list_set(out, byte, root[byte])
-        set byte = byte + 1
-    while len(out) % 8 != 0:
-        set out = list_push(out, 0)
-    return bytes_from_ints(out)
+        if gaps[index] > 0:
+            set pieces = list_push(pieces, fbw_zero_bytes(gaps[index]))
+        if len(object.patch_at) == 0:
+            set pieces = list_push(pieces, object.bytes)
+        else if len(object.patch_at) <= 8:
+            var raw = bytes_to_ints(object.bytes)
+            var patch = 0
+            while patch < len(object.patch_at):
+                let from_at = placed[index] + object.patch_at[patch]
+                let target = object.patch_to[patch]
+                let to_at = placed[count - 1 - target] + state.objs[target].root_at
+                let relative = fbw_u32(to_at - from_at)
+                var byte = 0
+                while byte < 4:
+                    set raw = list_set(raw, object.patch_at[patch] + byte, relative[byte])
+                    set byte = byte + 1
+                set patch = patch + 1
+            set pieces = list_push(pieces, bytes_from_ints(raw))
+        else:
+            # a long vector: its offsets are in rising order, so the bytes between them are kept whole
+            var from_byte = 0
+            var patch = 0
+            var offsets: List[Int] = []
+            while patch < len(object.patch_at):
+                let at = object.patch_at[patch]
+                let target = object.patch_to[patch]
+                let to_at = placed[count - 1 - target] + state.objs[target].root_at
+                let relative = to_at - (placed[index] + at)
+                set offsets = list_push(offsets, relative % 256)
+                set offsets = list_push(offsets, (relative // 256) % 256)
+                set offsets = list_push(offsets, (relative // 65536) % 256)
+                set offsets = list_push(offsets, (relative // 16777216) % 256)
+                set patch = patch + 1
+            if len(object.patch_at) > 0 and object.patch_at[len(object.patch_at) - 1] - object.patch_at[0] == 4 * (len(object.patch_at) - 1):
+                let first = object.patch_at[0]
+                let last = object.patch_at[len(object.patch_at) - 1] + 4
+                set pieces = list_push(pieces, bytes_slice(object.bytes, 0, first))
+                set pieces = list_push(pieces, bytes_from_ints(offsets))
+                set pieces = list_push(pieces, bytes_slice(object.bytes, last, len(object.bytes)))
+            else:
+                var raw = bytes_to_ints(object.bytes)
+                var k = 0
+                while k < len(object.patch_at):
+                    set raw = list_set(raw, object.patch_at[k], offsets[4 * k])
+                    set raw = list_set(raw, object.patch_at[k] + 1, offsets[4 * k + 1])
+                    set raw = list_set(raw, object.patch_at[k] + 2, offsets[4 * k + 2])
+                    set raw = list_set(raw, object.patch_at[k] + 3, offsets[4 * k + 3])
+                    set k = k + 1
+                set pieces = list_push(pieces, bytes_from_ints(raw))
+        set index = index + 1
+    let root = placed[0] + state.objs[count - 1].root_at
+    set pieces = list_set(pieces, 0, bytes_join([bytes_from_ints(fbw_u32(root)), fbw_zero_bytes(4)]))
+    let tail = (8 - cursor % 8) % 8
+    if tail > 0:
+        set pieces = list_push(pieces, fbw_zero_bytes(tail))
+    return bytes_join(pieces)
 
 # The table of the type of a field and its number in the `Type` union (the code), added to the state.
 fn fbw_type(state: ArFbState, field: ArField) -> ArFbAdd:
@@ -2119,15 +2553,20 @@ fn fbw_field(state: ArFbState, field: ArField) -> ArFbAdd:
     return fbw_add(current, fbw_table(slots, 7))
 
 fn fbw_schema(state: ArFbState, fields: List[ArField], keys: List[Text], values: List[Text]) -> ArFbAdd:
-    var current = state
+    var objs = state.objs
     var ids: List[Int] = []
     for field in fields:
-        let made = fbw_field(current, field)
-        set current = made.state
-        set ids = list_push(ids, made.id)
-    let vector = fbw_add(current, fbw_vector(ids))
+        let made = fbw_field(ArFbState([]), field)
+        let base = len(objs)
+        set ids = list_push(ids, made.id + base)
+        for object in made.state.objs:
+            var targets: List[Int] = []
+            for target in object.patch_to:
+                set targets = list_push(targets, target + base)
+            set objs = list_push(objs, ArFbObj(object.bytes, object.align, object.root_at, object.anchor, object.patch_at, targets))
+    let vector = fbw_add(ArFbState(objs), fbw_vector(ids))
     var slots: List[ArFbSlot] = [ArFbSlot(1, 4, 0, vector.id)]
-    set current = vector.state
+    var current = vector.state
     if len(keys) > 0:
         let meta = fbw_key_values(current, keys, values)
         set current = meta.state
@@ -2205,12 +2644,12 @@ fn arw_offset_bytes(offsets: Array[i64]) -> Result[Bytes, StdError]:
     return Ok(array_to_bytes(array_to_i32(offsets)))
 
 # The offsets and bytes of the text of every row of a text column (a missing row is empty).
-fn arw_text_parts(column: Column) -> List[Bytes]:
+fn arw_text_parts(column: Column) -> Result[List[Bytes], StdError]:
     let dictionary = column_dictionary(column)
     let codes = column_codes(column)
     let rows = array_size(codes)
     if rows == 0:
-        return [array_to_bytes(array_to_i64(array_i64_zeros([1]))), arw_empty()]
+        return Ok([array_to_bytes(array_to_i64(array_i64_zeros([1]))), arw_empty()])
     var pieces: List[Bytes] = []
     var lengths: List[Int] = []
     for entry in dictionary:
@@ -2230,16 +2669,26 @@ fn arw_text_parts(column: Column) -> List[Bytes]:
     let offsets = array_concat([array_i64_zeros([1]), array_cumsum(row_lengths)])
     var expanded = arw_empty()
     if array_size(present) > 0:
+        # the text of every row is laid end to end, next to the dictionary's bytes and the file's own copy
+        let total = array_get(offsets, array_size(offsets) - 1)
+        if total > docio_limit("allocation_bytes") // 4:
+            return Err(ar_fail("column `" + column_name(column) + "` holds " + int_to_text(total) + " bytes of text, too much to write under the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
         let entry_offsets = array_concat([array_i64_zeros([1]), array_cumsum(array_i64(lengths))])
-        set expanded = unwrap(native_bytes_expand(bytes_join(pieces), entry_offsets, present))
-    return [array_to_bytes(offsets), expanded]
+        match native_bytes_expand(bytes_join(pieces), entry_offsets, present):
+            Ok(laid):
+                set expanded = laid
+            Err(problem):
+                return Err(ar_fail("column `" + column_name(column) + "`: " + problem.message))
+    return Ok([array_to_bytes(offsets), expanded])
 
 fn arw_text(column: Column) -> Result[ArPiece, StdError]:
-    let parts = arw_text_parts(column)
+    let parts = arw_text_parts(column)?
     let offsets = array_i64_from_bytes(parts[0])
-    let narrow = arw_offset_bytes(offsets)
-    if is_ok(narrow):
-        return Ok(ArPiece(arw_field(column_name(column), 5, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), unwrap(narrow), parts[1]], []))
+    match arw_offset_bytes(offsets):
+        Ok(narrow):
+            return Ok(ArPiece(arw_field(column_name(column), 5, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), narrow, parts[1]], []))
+        Err(problem):
+            let skip = 0
     return Ok(ArPiece(arw_field(column_name(column), 20, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), parts[0], parts[1]], []))
 
 fn arw_with_children(piece: ArPiece, field: ArField) -> ArField:
@@ -2268,9 +2717,12 @@ fn arw_join(pieces: List[ArPiece]) -> ArJoined:
     var dicts: List[Column] = []
     for piece in pieces:
         set fields = list_push(fields, piece.field)
-        set nodes = list_concat(nodes, piece.nodes)
-        set bufs = list_concat(bufs, piece.bufs)
-        set dicts = list_concat(dicts, piece.dicts)
+        for node in piece.nodes:
+            set nodes = list_push(nodes, node)
+        for buffer in piece.bufs:
+            set bufs = list_push(bufs, buffer)
+        for dictionary in piece.dicts:
+            set dicts = list_push(dicts, dictionary)
     return ArJoined(fields, nodes, bufs, dicts)
 
 fn arw_kind_label(kind: Text) -> Text:
@@ -2617,13 +3069,14 @@ fn arw_body(bufs: List[Bytes], codec: Int, level: Int) -> Result[ArBody, StdErro
                 set stored = bytes_join([array_to_bytes(array_i64([len(buffer)])), packed])
             else:
                 set stored = bytes_join([array_to_bytes(array_i64([-1])), buffer])
-        set locations = list_concat(locations, [position, len(stored)])
+        set locations = list_push(locations, position)
+        set locations = list_push(locations, len(stored))
         set pieces = list_push(pieces, stored)
         let pad = (8 - len(stored) % 8) % 8
         if pad > 0:
-            set pieces = list_push(pieces, bytes_from_ints(fbw_zeros(pad)))
+            set pieces = list_push(pieces, fbw_zero_bytes(pad))
         set position = position + len(stored) + pad
-    return Ok(ArBody(bytes_join(pieces), locations))
+    return Ok(ArBody(ar_checked_join(pieces, "a record batch")?, locations))
 
 # The record batch table in a state: its length, nodes and buffers and, when compressed, the codec.
 fn arw_batch_table(state: ArFbState, rows: Int, nodes: List[Int], locations: List[Int], codec: Int) -> ArFbAdd:
@@ -2655,7 +3108,35 @@ fn arw_batch_message(rows: Int, nodes: List[Int], bufs: List[Bytes], codec: Int,
         set header = wrapped.id
         set kind = 2
     let message = fbw_wrap(current, kind, header, len(body.body))
-    return Ok(ArWritten(bytes_join([message, body.body]), len(message), len(body.body)))
+    return Ok(ArWritten(ar_checked_join([message, body.body], "a record batch")?, len(message), len(body.body)))
+
+# `bytes_join`, unless the result would be more than a run may hold (a byte value over `max_file_bytes` or most of the allocation
+# limit stops the program): then an `Err` that names the limit.
+fn ar_checked_join(parts: List[Bytes], what: Text) -> Result[Bytes, StdError]:
+    var total = 0
+    for part in parts:
+        set total = total + len(part)
+    let file_limit = docio_output_limit()
+    let memory = docio_limit("allocation_bytes")
+    if total > file_limit:
+        return Err(ar_fail(what + " would be " + int_to_text(total) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(file_limit) + "; raise it in guion.toml [runtime])"))
+    if total > memory // 3:
+        return Err(ar_fail(what + " would be " + int_to_text(total) + " bytes, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+    return Ok(bytes_join(parts))
+
+# About how many bytes a column takes in a file (its values, not its text): enough to refuse a frame that cannot be written.
+fn arw_estimate(column: Column) -> Int:
+    let kind = column_kind(column)
+    var width = 8
+    if kind == "i8" or kind == "u8" or kind == "bool":
+        set width = 1
+    else if kind == "i16" or kind == "u16":
+        set width = 2
+    else if kind == "i32" or kind == "u32" or kind == "f32" or kind == "date" or kind == "text" or kind == "category":
+        set width = 4
+    else if kind == "decimal":
+        set width = 16
+    return width * column_len(column)
 
 fn arw_schema_message(fields: List[ArField], keys: List[Text], values: List[Text]) -> Bytes:
     let schema = fbw_schema(ArFbState([]), fields, keys, values)
@@ -2724,13 +3205,21 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
     if options.chunk_rows < 0:
         return Err(frame_error("E_FRAME_VALUE", "chunk_rows is 0 (one batch) or the rows of a batch"))
     let prepared = arw_prepare(frame, options, feather)?
+    var estimate = 0
+    for column in prepared.columns:
+        set estimate = estimate + arw_estimate(column)
+    if estimate > docio_output_limit():
+        return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is at most 64 MiB; raise it in guion.toml [runtime] or write it in parts)"))
+    if estimate > docio_limit("allocation_bytes") // 3:
+        return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
     let rows = frame_rows(frame)
     let first = arw_pieces(prepared.columns, 0, rows, true)?
     var fields: List[ArField] = []
     var dictionaries: List[Column] = []
     for piece in first:
         set fields = list_push(fields, piece.field)
-        set dictionaries = list_concat(dictionaries, piece.dicts)
+        for dictionary in piece.dicts:
+            set dictionaries = list_push(dictionaries, dictionary)
     set fields = arw_number_dictionaries(fields)
     var keys: List[Text] = []
     var values: List[Text] = []
@@ -2786,7 +3275,7 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
         set out = list_push(out, footer_bytes)
         set out = list_push(out, array_to_bytes(array_to_i32(array_i64([len(footer_bytes)]))))
         set out = list_push(out, bytes_from_ints([65, 82, 82, 79, 87, 49]))
-    return Ok(bytes_join(out))
+    return ar_checked_join(out, "the file")
 
 # ---------------------------------------------------------------------------------------------------------------
 # Public writers

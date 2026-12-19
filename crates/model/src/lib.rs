@@ -7145,6 +7145,11 @@ pub enum FramesFunction {
     /// `0..len(offsets) - 1`, offsets that decrease or lie outside `data`, or a result over the
     /// allocation limit is an `Err`. Pure.
     BytesExpand,
+    /// `(data: Bytes, width: Int)` -> `Bytes` (format 115): the bytes with every NaN and every
+    /// infinity of 4-byte (`width` 4) or 8-byte (`width` 8) little-endian floats set to zero; any
+    /// other width, or bytes that are not a whole number of values, give the bytes as they are.
+    /// Pure.
+    F64Blank,
 }
 
 impl FramesFunction {
@@ -7177,12 +7182,13 @@ impl FramesFunction {
             | FramesFunction::NonfiniteRows
             | FramesFunction::BitsUnpack
             | FramesFunction::BitsPack
-            | FramesFunction::BytesExpand => Self::IO_FIRST_FORMAT,
+            | FramesFunction::BytesExpand
+            | FramesFunction::F64Blank => Self::IO_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 33] = [
+    pub const ALL: [FramesFunction; 34] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7216,6 +7222,7 @@ impl FramesFunction {
         FramesFunction::BitsUnpack,
         FramesFunction::BitsPack,
         FramesFunction::BytesExpand,
+        FramesFunction::F64Blank,
     ];
 
     pub fn code(self) -> u8 {
@@ -7261,6 +7268,7 @@ impl FramesFunction {
             FramesFunction::BitsUnpack => "BitsUnpack",
             FramesFunction::BitsPack => "BitsPack",
             FramesFunction::BytesExpand => "BytesExpand",
+            FramesFunction::F64Blank => "F64Blank",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7304,6 +7312,7 @@ impl FramesFunction {
                 | FramesFunction::BitsUnpack
                 | FramesFunction::BitsPack
                 | FramesFunction::BytesExpand
+                | FramesFunction::F64Blank
         )
     }
 
@@ -7378,6 +7387,7 @@ impl FramesFunction {
                 Type::Bool,
             ],
             FramesFunction::NonfiniteRows => vec![Type::Bytes, Type::Int],
+            FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7491,6 +7501,7 @@ impl FramesFunction {
             FramesFunction::NonfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::BitsUnpack => Type::Array(ElementType::Bool),
             FramesFunction::BitsPack => Type::Bytes,
+            FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),

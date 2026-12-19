@@ -544,23 +544,22 @@ fn timestamp_style(micros: Array[i64]) -> Int:
 # One timestamp as text in `style` (see `timestamp_style`), the date and time joined by `joiner`.
 fn timestamp_text(micros: Int, style: Int, joiner: Text) -> Text:
     let full = format_utc(Instant(micros))
-    # a year of more than four digits moves everything after it
-    var shift = 0
-    if len(full) > 20 and text_slice(full, 0, 1) != "-":
-        match text_index_of(full, "-"):
-            Some(dash):
-                set shift = dash - 4
-            None:
-                set shift = 0
-    let date = text_slice(full, 0, 10 + shift)
+    # the date ends at the `T` (a year of more than four digits, or a negative one, moves everything after it)
+    var cut = 10
+    match text_index_of(full, "T"):
+        Some(found):
+            set cut = found
+        None:
+            set cut = 10
+    let date = text_slice(full, 0, cut)
     if style == 0:
         return date
-    let clock = date + joiner + text_slice(full, 11 + shift, 19 + shift)
+    let clock = date + joiner + text_slice(full, cut + 1, cut + 9)
     if style == 1:
         return clock
     var digits = ""
-    if len(full) > 21 + shift:
-        set digits = text_slice(full, 20 + shift, len(full) - 1)
+    if len(full) > cut + 11:
+        set digits = text_slice(full, cut + 10, len(full) - 1)
     let fraction = text_slice(digits + "000000", 0, 6)
     if style == 2:
         return clock + "." + text_slice(fraction, 0, 3)

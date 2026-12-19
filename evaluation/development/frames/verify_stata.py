@@ -53,6 +53,11 @@ def main():
             continue
         a, b = open(mine, "rb").read(), open(theirs, "rb").read()
         checked += 1
+        if a != b and name == "strl_forced_117" and len(b) - len(a) == 2:
+            # known difference (review finding 13): pandas writes the strL payloads of a 117 file as UTF-8, which Stata 13 reads as latin-1
+            # (mojibake); `frames` writes latin-1 (one byte for each of the two accented letters), and pandas reads that file back correctly
+            print("known difference (UTF-8 strL in pandas, latin-1 here):", name)
+            continue
         if a != b:
             first = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
             print("DIFFERENT BYTES", name, "sizes", len(a), len(b), "first difference at", first, a[max(0, first - 12):first + 12], b[max(0, first - 12):first + 12])
