@@ -1971,6 +1971,7 @@ E_JSON_DEPTH
 E_JSON_DUPLICATE
 E_JSON_ENCODING
 E_JSON_INDEX
+E_JSON_INFINITY
 E_JSON_MISSING
 E_JSON_SHAPE
 E_JSON_SYNTAX
@@ -2620,4 +2621,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:f7ddb3b8607de84de8e0a84eada8ab231e541c227bb48b972dfcee9a0c4e9758. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:ce20dc170a60390dbd3b6fd41d603f0a5732aa99a2ff720c3b51ecd7b57b0cff. Validated by `cargo xtask agent-reference --check`. -->
