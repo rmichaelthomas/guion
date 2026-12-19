@@ -1283,13 +1283,13 @@ Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 
 
 | Lane | Guion | pandas | pandas time / Guion time |
 | --- | --- | --- | --- |
-| `.xls` read | 431 ms | 490 ms | 1.1 |
-| `.xlsb` read | 440 ms | 951 ms | 2.2 |
-| `.sas7bdat` raw | 50 ms | 21 ms | 0.42 |
-| `.sas7bdat` RLE | 62 ms | 59 ms | 0.96 |
-| `.sas7bdat` RDC | 67 ms | 81 ms | 1.20 |
+| `.xls` read | 381 ms | 486 ms | 1.3 |
+| `.xlsb` read | 393 ms | 963 ms | 2.5 |
+| `.sas7bdat` raw | 39 ms | 22 ms | 0.56 |
+| `.sas7bdat` RLE | 52 ms | 60 ms | 1.15 |
+| `.sas7bdat` RDC | 56 ms | 83 ms | 1.48 |
 
-Only `.xlsb` is above 2 times. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
+Only `.xlsb` is above 2 times; the uncompressed SAS read is 1.8 times pandas' time. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
 
 ### Speed of the document readers and writers (release build, median of three, milliseconds)
 
