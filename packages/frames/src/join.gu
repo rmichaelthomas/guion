@@ -81,20 +81,51 @@ pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Res
         set left_index = array_slice(pairs, 0, count)
         set right_index = array_slice(pairs, count, 2 * count)
         if how == "outer":
-            let reverse = array_join_index(right_codes, left_codes, true)
-            let half = array_size(reverse) // 2
-            let only_right = array_filter(array_slice(reverse, 0, half), array_lt_scalar(array_slice(reverse, half, 2 * half), 0))
+            # The right rows no left row matches: a missing key, or a key code the left rows never have.
+            let on_left = array_filter(left_codes, array_ge_scalar(left_codes, 0))
+            let seen_count = array_count_by(on_left, array_max_or(matched, 0) + 1)
+            let usable = array_ge_scalar(right_codes, 0)
+            let safe = array_where(usable, right_codes, array_i64_zeros([right_rows]))
+            let matched_right = array_and(usable, array_gt_scalar(array_take(seen_count, safe), 0))
+            let only_right = array_filter(array_i64_range(0, right_rows, 1), array_not(matched_right))
             set left_index = array_concat([left_index, array_i64_full([array_size(only_right)], -1)])
             set right_index = array_concat([right_index, only_right])
     let widen = how == "right" or how == "outer"
+    var joined_keys: Map[Text, Column] = {}
+    if how == "outer":
+        # The rows come out ordered by the keys (ties in pair order): order the row pairs, not the joined rows. A key
+        # column holds the left value, or the right one for a row only the right frame has.
+        var key_columns: List[Column] = []
+        var key_at = 0
+        let source = array_where(array_ge_scalar(left_index, 0), left_index, array_add_scalar(right_index, left_rows))
+        for key in keys:
+            let both = column_frame_concat(frame_key_column(left, key)?, frame_key_column(right, key)?)?
+            let taken_key = column_take(both, source)
+            set joined_keys = map_set(joined_keys, key, taken_key)
+            set key_columns = list_push(key_columns, column_rename(taken_key, "k" + int_to_text(key_at)))
+            set key_at = key_at + 1
+        if array_size(left_index) > 1:
+            var order = array_i64_zeros([0])
+            if len(keys) == 1:
+                set order = column_sort_order(key_columns[0], true, false)?
+            else:
+                let keyed = frame_new(key_columns)?
+                set order = frame_order(keyed, frame_names(keyed), all_true_flags(len(keys)), false)?
+            set left_index = array_take(left_index, order)
+            set right_index = array_take(right_index, order)
+            for key in keys:
+                set joined_keys = map_set(joined_keys, key, column_take(unwrap(map_get(joined_keys, key)), order))
     var columns: List[Column] = []
     var taken: Map[Text, Int] = {}
     for column in frame_columns(left):
         var next = column_take_or_missing(column, left_index)
         if widen and map_has(is_key, column_name(column)):
-            let both = column_frame_concat(column, unwrap(frame_column(right, column_name(column))))?
-            let source = array_where(array_ge_scalar(left_index, 0), left_index, array_add_scalar(right_index, left_rows))
-            set next = column_take(both, source)
+            if how == "outer":
+                set next = column_rename(unwrap(map_get(joined_keys, column_name(column))), column_name(column))
+            else:
+                let both = column_frame_concat(column, unwrap(frame_column(right, column_name(column))))?
+                let source = array_where(array_ge_scalar(left_index, 0), left_index, array_add_scalar(right_index, left_rows))
+                set next = column_take(both, source)
         set taken = map_set(taken, column_name(column), 1)
         set columns = list_push(columns, next)
     for column in frame_columns(right):
@@ -109,13 +140,12 @@ pub fn frame_join(left: Frame, right: Frame, keys: List[Text], how: Text) -> Res
                     set attempt = attempt + 1
             set taken = map_set(taken, name, 1)
             set columns = list_push(columns, column_rename(column_take_or_missing(column, right_index), name))
-    let joined = frame_new(columns)?
-    if how == "outer":
-        var ascending: List[Bool] = []
-        for key in keys:
-            set ascending = list_push(ascending, true)
-        return frame_sort(joined, keys, ascending)
-    return Ok(joined)
+    return frame_new(columns)
+
+fn array_max_or(values: Array[i64], empty: Int) -> Int:
+    if array_size(values) == 0:
+        return empty
+    return array_max(values)
 
 # One column holding `a`'s rows then `b`'s, with text matched by value.
 fn column_frame_concat(a: Column, b: Column) -> Result[Column, StdError]:

@@ -1,0 +1,23 @@
+import "pkg:frames/src/lib.gu"
+
+fn stamp(label: Text, start: Int) -> Unit:
+    print(label + " " + int_to_text(unix_time_ms() - start))
+
+fn main() -> Unit:
+    let rows = unwrap(frame_read_csv("data/rows.csv"))
+    let lookup = unwrap(frame_read_csv("data/lookup.csv"))
+    let key = unwrap(frame_column(rows, "group"))
+    var t = unix_time_ms()
+    let order = unwrap(column_sort_order(key, true, false))
+    stamp("sort_order", t)
+    set t = unix_time_ms()
+    let taken = column_take(key, order)
+    stamp("take_col", t)
+    set t = unix_time_ms()
+    let f = unwrap(frame_new([key]))
+    let o2 = unwrap(frame_order(f, ["group"], [true], false))
+    stamp("frame_order", t)
+    set t = unix_time_ms()
+    let c = unwrap(frame_join(rows, lookup, ["group"], "outer"))
+    stamp("outer", t)
+    print(array_size(order) + array_size(o2) + column_len(taken) + frame_rows(c))
