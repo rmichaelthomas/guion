@@ -8,14 +8,15 @@
 # archive read as one file must hold exactly one file (as pandas); a decompressed size over
 # `source_max_output()` (the runtime's own `decompress_limit_bytes` ceiling, 1 GiB) is `E_FRAME_FORMAT`.
 #
-# Reading an address needs the `net` grant (`http_get`): the body is text, so a compressed body is
-# read only when the server sends it with a `Content-Encoding` the client decodes; an address read
-# with a compression named explicitly is `E_FRAME_FORMAT`. Errors are `Err`, never a fault.
+# Reading an address needs the `net` grant: `source_read_bytes` keeps the body's bytes (`http_request_bytes`), so a binary file and a
+# compressed body are read from an address as from a path; `source_read_text` takes a body that arrives as text as it is. A status
+# outside 200 to 299 and every error are `E_FRAME_FORMAT`, never a fault.
 
 import "std:bytes"
 import "std:compress"
 import "std:encoding"
 import "std:fs"
+import "std:http"
 import "std:tar"
 import "std:text"
 import "std:zip"
@@ -199,13 +200,13 @@ fn unpack(data: Bytes, kind: Text, path: Text) -> Result[Bytes, StdError]:
 pub fn source_read_bytes(path: Text, compression: Text) -> Result[Bytes, StdError]:
     let kind = source_compression(path, compression)?
     if source_is_url(path):
-        if kind != "none" and text_lower(compression) != "infer":
-            return Err(format_failure("an address is read as text, so a compressed body cannot be read; fetch it to a file first", path))
-        match http_get(path):
+        match http_request_bytes("GET", path, {}, bytes_from_ints([]), 60000):
             Err(problem):
                 return Err(StdError("E_FRAME_FORMAT", path + ": " + http_error_code(problem) + ": " + http_error_message(problem), path, 0, 0))
-            Ok(body):
-                return Ok(bytes_from_text(body))
+            Ok(response):
+                if response.status < 200 or response.status > 299:
+                    return Err(StdError("E_FRAME_FORMAT", path + ": the server answered " + int_to_text(response.status), path, 0, 0))
+                return unpack(response.body, kind, path)
     match fs_size(path):
         Ok(size):
             let limit = native_runtime_limit("file_bytes")

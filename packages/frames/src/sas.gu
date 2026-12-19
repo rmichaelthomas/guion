@@ -56,7 +56,9 @@ fn sf64(d: Bytes, at: Int, le: Bool) -> Float64:
     var piece = bytes_slice(d, at, at + 8)
     if not le:
         set piece = bytes_from_ints(list_reverse(bytes_to_ints(piece)))
-    if su(piece, 0, 8, true) % 9223372036854775808 >= 9218868437227405312 and false:
+    # An exponent of all ones is a NaN or an infinity, which a Float64 here cannot hold: the field reads as 0.0.
+    let top = bytes_to_ints(piece)
+    if top[7] % 128 == 127 and top[6] >= 240:
         return 0.0
     return array_get(array_f64_from_bytes(piece), 0)
 
@@ -226,25 +228,25 @@ fn sas_codec(name: Text) -> Result[SasCodec, StdError]:
     if n == "latin9" or n == "iso-8859-15" or n == "iso8859-15":
         return Ok(SasCodec("iso-8859-15", 0, name))
     if n == "cp874" or n == "windows-874":
-        return Ok(SasCodec("windows-874", 0, name))
+        return Ok(SasCodec("", 874, name))
     if n == "cp1250" or n == "windows-1250":
-        return Ok(SasCodec("windows-1250", 0, name))
+        return Ok(SasCodec("", 1250, name))
     if n == "cp1251" or n == "windows-1251":
-        return Ok(SasCodec("windows-1251", 0, name))
+        return Ok(SasCodec("", 1251, name))
     if n == "cp1252" or n == "windows-1252":
-        return Ok(SasCodec("windows-1252", 0, name))
+        return Ok(SasCodec("", 1252, name))
     if n == "cp1253" or n == "windows-1253":
-        return Ok(SasCodec("windows-1253", 0, name))
+        return Ok(SasCodec("", 1253, name))
     if n == "cp1254" or n == "windows-1254":
-        return Ok(SasCodec("windows-1254", 0, name))
+        return Ok(SasCodec("", 1254, name))
     if n == "cp1255" or n == "windows-1255":
-        return Ok(SasCodec("windows-1255", 0, name))
+        return Ok(SasCodec("", 1255, name))
     if n == "cp1256" or n == "windows-1256":
-        return Ok(SasCodec("windows-1256", 0, name))
+        return Ok(SasCodec("", 1256, name))
     if n == "cp1257" or n == "windows-1257":
-        return Ok(SasCodec("windows-1257", 0, name))
+        return Ok(SasCodec("", 1257, name))
     if n == "cp1258" or n == "windows-1258":
-        return Ok(SasCodec("windows-1258", 0, name))
+        return Ok(SasCodec("", 1258, name))
     if n == "cp437" or n == "ibm437" or n == "437":
         return Ok(SasCodec("", 437, name))
     if n == "cp720":
@@ -803,6 +805,8 @@ fn sas_remap(found: TextMapping, page: Int) -> Result[TextMapping, StdError]:
     if len(upper) != 128:
         return Err(sas_failure("the code page " + int_to_text(page) + " is not one this reader knows"))
     var table: Map[Text, Text] = {}
+    var undefined: Map[Text, Int] = {}
+    let replacement = encoding_utf8_decode_lossy(bytes_from_ints([239, 191, 189]))
     let identity = native_bytes_text_column(bytes_from_ints(sas_iota(256)), array_i64_range(0, 257, 1), "latin-1", 0)?
     var at = 0
     for key in identity.unique:
@@ -814,11 +818,19 @@ fn sas_remap(found: TextMapping, page: Int) -> Result[TextMapping, StdError]:
                     set table = map_set(table, key, "?")
         else:
             set table = map_set(table, key, upper[at - 128])
+            if upper[at - 128] == replacement:
+                set undefined = map_set(undefined, key, at)
         set at = at + 1
     var out: List[Text] = []
     for piece in found.unique:
         var parts: List[Text] = []
         for c in text_chars(piece):
+            # A byte the code page does not define: pandas' decoder raises, and so does this.
+            match map_get(undefined, c):
+                Some(code):
+                    return Err(sas_failure("a text holds the byte " + int_to_text(code) + ", which the code page " + int_to_text(page) + " does not define"))
+                None:
+                    let fine = 0
             match map_get(table, c):
                 Some(mapped):
                     set parts = list_push(parts, mapped)

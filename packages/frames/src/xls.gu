@@ -166,6 +166,74 @@ fn xls_utf16(d: Bytes, at: Int, chars: Int) -> Result[Text, StdError]:
         Err(problem):
             return Err(xls_failure("a text is not UTF-16: " + problem.message))
 
+# U+FFFD, which the tables of the code pages hold for a byte that the page does not define.
+fn xls_replacement() -> Text:
+    return encoding_utf8_decode_lossy(bytes_from_ints([239, 191, 189]))
+
+fn text_hex_byte(code: Int) -> Text:
+    let digits = text_chars("0123456789abcdef")
+    return digits[code // 16] + digits[code % 16]
+
+# Python's cp950 (the code page 950 of Windows, which xlrd uses) for the two lead bytes where the decoder behind the label "big5" (Big5-HKSCS)
+# gives other characters: C6 and C7 followed by a trail byte 40 to 7E or A1 to FE, in the order of the trail bytes.
+fn xls_cp950_leads(lead: Int) -> List[Text]:
+    if lead == 198:
+        return text_chars("讖艷贛釀鑪靂靈靄韆顰驟鬢魘鱟鷹鷺鹼鹽鼇齷齲廳欖灣籬籮蠻觀躡釁鑲鑰顱饞髖鬣黌灤矚讚鑷韉驢驥纜讜躪釅鑽鑾鑼鱷鱸黷豔鑿鸚爨驪鬱鸛鸞籲ヾゝゞ々ぁあぃいぅうぇえぉおかがきぎくぐけげこごさざしじすずせぜそぞただちぢっつづてでとどなにぬねのはばぱひびぴふぶぷへべぺほぼぽまみむめもゃやゅゆょよらりるれろゎわゐゑをんァアィイゥウェ")
+    return text_chars("エォオカガキギクグケゲコゴサザシジスズセゼソゾタダチヂッツヅテデトドナニヌネノハバパヒビピフブプヘベペホボポマミムメモャヤュユョヨラリルレロヮワヰヱヲンヴヵヶДЕЁЖЗИЙКЛМУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя①②③④⑤⑥⑦⑧⑨⑩⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽��")
+
+# Code page 950: the text through the decoder, except for the pairs that start with C6 or C7.
+fn xls_decode_950(piece: Bytes) -> Result[Text, StdError]:
+    let ints = bytes_to_ints(piece)
+    var special = false
+    for b in ints:
+        if b == 198 or b == 199:
+            set special = true
+    if not special:
+        match encoding_decode(piece, "big5"):
+            Ok(text):
+                return Ok(text)
+            Err(problem):
+                return Err(xls_failure("a text cannot be decoded: " + problem.message))
+    var parts: List[Text] = []
+    var run_from = 0
+    var at = 0
+    let n = len(ints)
+    while at < n:
+        let b = ints[at]
+        if b < 128:
+            set at = at + 1
+        else if b >= 129 and b <= 254 and at + 1 < n:
+            let t = ints[at + 1]
+            let valid = (t >= 64 and t <= 126) or (t >= 161 and t <= 254)
+            if (b == 198 or b == 199) and valid:
+                if at > run_from:
+                    match encoding_decode(bytes_slice(piece, run_from, at), "big5"):
+                        Ok(text):
+                            set parts = list_push(parts, text)
+                        Err(problem):
+                            return Err(xls_failure("a text cannot be decoded: " + problem.message))
+                var slot = t - 64
+                if t >= 161:
+                    set slot = t - 161 + 63
+                let character = xls_cp950_leads(b)[slot]
+                if character == xls_replacement():
+                    return Err(xls_failure("a text holds the bytes " + int_to_text(b) + " " + int_to_text(t) + ", which the code page 950 does not define"))
+                set parts = list_push(parts, character)
+                set run_from = at + 2
+            if valid:
+                set at = at + 2
+            else:
+                set at = at + 1
+        else:
+            set at = at + 1
+    if run_from < n:
+        match encoding_decode(bytes_slice(piece, run_from, n), "big5"):
+            Ok(text):
+                set parts = list_push(parts, text)
+            Err(problem):
+                return Err(xls_failure("a text cannot be decoded: " + problem.message))
+    return Ok(text_join(parts, ""))
+
 fn xls_decode(codec: XlsCodec, d: Bytes, at: Int, count: Int) -> Result[Text, StdError]:
     if count <= 0:
         return Ok("")
@@ -176,9 +244,16 @@ fn xls_decode(codec: XlsCodec, d: Bytes, at: Int, count: Int) -> Result[Text, St
         if array_max(array_u8_from_bytes(piece)) < 128:
             return Ok(xls_latin1(d, at, count))
         var parts: List[Text] = []
+        let missing = xls_replacement()
         for code in bytes_to_ints(piece):
-            set parts = list_push(parts, codec.table[code])
+            let character = codec.table[code]
+            # A byte the code page does not define: xlrd's decoder raises, and so does this.
+            if character == missing:
+                return Err(xls_failure("a text holds the byte " + int_to_text(code) + " (0x" + text_hex_byte(code) + "), which the code page " + int_to_text(codec.page) + " does not define"))
+            set parts = list_push(parts, character)
         return Ok(text_join(parts, ""))
+    if codec.kind == 2 and codec.page == 950:
+        return xls_decode_950(xslice(d, at, count))
     if codec.kind == 2:
         match encoding_decode(xslice(d, at, count), codec.label):
             Ok(text):
@@ -377,7 +452,13 @@ fn ole_open(data: Bytes) -> Result[OleFile, StdError]:
         set rights = list_push(rights, xi32(dir_bytes, pos + 72))
         set childs = list_push(childs, xi32(dir_bytes, pos + 76))
         set starts = list_push(starts, xi32(dir_bytes, pos + 116))
-        set sizes = list_push(sizes, xu32(dir_bytes, pos + 120))
+        # The size is 64 bits in a file of 4096-byte sectors; a file of 512-byte sectors keeps the high half at zero.
+        var stream_size = xu32(dir_bytes, pos + 120)
+        if xb(dir_bytes, pos + 66) != 0 and xu32(dir_bytes, pos + 124) != 0:
+            if sec_size == 512:
+                return Err(xls_failure("a stream of the compound file has a size that is out of range"))
+            set stream_size = xu32(dir_bytes, pos + 124) * 4294967296 + stream_size
+        set sizes = list_push(sizes, stream_size)
         set pos = pos + 128
     if len(names) == 0 or types[0] != 5:
         return Err(xls_failure("the compound file has no root entry"))
@@ -680,7 +761,7 @@ fn xls_shared_strings(d: Bytes, starts: List[Int], ends: List[Int]) -> Result[Li
     var total = 0
     for at in list_range(0, len(starts)):
         set total = total + (ends[at] - starts[at])
-    let wanted = xi32(d, starts[0] + 4)
+    let wanted = xu32(d, starts[0] + 4)
     if wanted < 0 or wanted * 3 > total:
         return Err(xls_failure("the shared string table claims " + int_to_text(wanted) + " strings"))
     if wanted > docio_limit("collection_items"):
@@ -945,10 +1026,11 @@ record XlsPass:
     strings: List[Text]
     date1904: Bool
 
-# The cells a sheet's used range may hold: the grid and the frame built from it take about 64 bytes a cell, a quarter of the
-# allocation limit at most (the same as for `.xlsx`).
+# The cells a sheet's used range may hold: the scan's array (16 bytes a cell), the grid cut from it (9) and the frame built from
+# the grid (about 10) peak at under 40 bytes a cell, so 48 bytes a cell of the allocation limit are budgeted (a 65,535 row by 25
+# column sheet, 12 MB as a file, opens at the default limit).
 fn xls_max_cells() -> Int:
-    return docio_min(20000000, docio_limit("allocation_bytes") // 256)
+    return docio_min(20000000, docio_limit("allocation_bytes") // 48)
 
 # Rows an `.xls` sheet may have, by version.
 fn xls_max_rows(version: Int) -> Int:
@@ -1055,6 +1137,12 @@ fn xls_rk_finite_i(a: Array[i64], at: Int) -> Bool:
     if ib(a, at) % 4 >= 2:
         return true
     return not (ib(a, at + 3) % 128 == 127 and ib(a, at + 2) >= 240)
+
+# Whether the RK number at `at` is an infinity (its high 30 bits are those of one).
+fn xls_rk_inf_i(a: Array[i64], at: Int) -> Bool:
+    if ib(a, at) % 4 >= 2:
+        return false
+    return ib(a, at + 3) % 128 == 127 and ib(a, at + 2) == 240 and ib(a, at + 1) == 0 and ib(a, at) - ib(a, at) % 4 == 0
 
 # xlrd's RK number.
 fn xls_rk_i(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
@@ -1242,6 +1330,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
             set col = iu16(sa, body + 2)
             set has = true
             set kind = 1
+            if fill and xls_rk_inf_i(sa, body + 6):
+                return Err(xls_inf_error())
             if fill and not xls_rk_finite_i(sa, body + 6):
                 set kind = 0
             else if fill:
@@ -1272,6 +1362,8 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
                 while at <= last - first:
                     let off = body + 4 + at * 6
                     var number = 0.0
+                    if xls_rk_inf_i(sa, off + 2):
+                        return Err(xls_inf_error())
                     if xls_rk_finite_i(sa, off + 2):
                         set number = xls_rk_i(sa, powers, off + 2)
                     let xf_number = iu16(sa, off)

@@ -160,6 +160,7 @@ def synthetic():
     ic = [Column("id", "n", 8), Column("x", "n", 8)]
     out["infinity"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")], [3.0, float("inf")], [4.0, float("-inf")]]).build()
     out["nan_value"] = Writer(ic, [[1.0, 1.5], [2.0, float("nan")]]).build()
+    out["undefined_byte"] = Writer([Column("t", "s", 8), Column("n", "n", 8)], [["a\x81b", 1.0]], encoding_code=62, text_encoding="latin-1").build()
     out["dupnames"] = Writer(dc2, [[1.0, "x", 2.0, 3.0, 4.0], [5.0, "y", 6.0, 7.0, 8.0]]).build()
     out["_cols"] = cols
     return out
@@ -276,7 +277,7 @@ def write_tmp(name):
 
 def synthetic_cases(syn):
     for name in syn:
-        if name in ("zerorows", "dupnames", "infinity", "nan_value"):
+        if name in ("zerorows", "dupnames", "infinity", "nan_value", "undefined_byte"):
             continue
         try:
             df = pandas_sas(path_of(name + ".sas7bdat"))
@@ -296,6 +297,10 @@ def synthetic_cases(syn):
     assert(text_contains(error(got).message, "`x`"))
     assert(text_contains(error(got).message, "row 2"))
     assert(text_contains(error(got).message, "infinity"))''')
+    C.case_assert("undefined_code_page_byte_is_err", '''    let got = frame_read_sas("fixtures/binary/sas/undefined_byte.sas7bdat.gz", sas_read_options())
+    assert(not is_ok(got))
+    assert(text_contains(error(got).message, "byte 129"))
+    assert(text_contains(error(got).message, "1252"))''')
     C.case_assert("nan_is_missing", '''    let got = unwrap(frame_read_sas("fixtures/binary/sas/nan_value.sas7bdat.gz", sas_read_options()))
     let column = unwrap(frame_column(got, "x"))
     assert(column_cell_text(column, 0) == "1.5")
@@ -460,6 +465,24 @@ def damaged_cases(syn):
             let got = frame_read_sas_bytes(bytes_from_ints(list_set(ints, at, value)), sas_read_options())
             if is_ok(got):
                 assert(frame_rows(unwrap(got)) >= 0)''')
+    # every word of the header set to all ones (a NaN as a double) or to 0x7FF0... (an infinity): the date fields of the header are only stored
+    for name in ("basic_32leraw", "basic_64beRDC"):
+        C.case_assert("header_words_nonfinite_" + name, '''    let data = unwrap(source_read_bytes("fixtures/binary/sas/%s.sas7bdat.gz", "infer"))
+    let ints = bytes_to_ints(data)
+    var at = 0
+    var seen = 0
+    while at < 1100:
+        for fill in [[255, 255, 255, 255, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 240, 127], [127, 240, 0, 0, 0, 0, 0, 0]]:
+            var changed = ints
+            var k = 0
+            while k < 8:
+                set changed = list_set(changed, at + k, fill[k])
+                set k = k + 1
+            let got = frame_read_sas_bytes(bytes_from_ints(changed), sas_read_options())
+            if is_ok(got):
+                set seen = seen + 1
+        set at = at + 4
+    assert(seen >= 0)''' % name)
     C.case_assert("not_a_sas_file", '''    assert(not is_ok(frame_read_sas_bytes(bytes_from_text("hello"), sas_read_options())))
     assert(not is_ok(frame_read_sas_bytes(bytes_from_ints([]), sas_read_options())))
     assert(not is_ok(frame_read_sas_bytes(bytes_from_text("a,b\\n1,2\\n"), sas_read_options())))''')

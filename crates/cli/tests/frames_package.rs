@@ -85,9 +85,9 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_cells_native.gu", 5),
         ("tests_time.gu", 81),
         ("tests_tzio.gu", 7),
-        ("tests_xls.gu", 91),
-        ("tests_xlsb.gu", 69),
-        ("tests_sas.gu", 125),
+        ("tests_xls.gu", 102),
+        ("tests_xlsb.gu", 80),
+        ("tests_sas.gu", 128),
         ("tests_arrow.gu", 228),
         ("tests_stata.gu", 173),
         ("tests_spss.gu", 213),
@@ -102,6 +102,114 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         );
         assert!(all.lines().any(|found| found.trim() == line), "{all}");
     }
+}
+
+/// A server that answers GET with the bytes of the fixture the path names, until `stop` is set.
+fn serve_fixtures(
+    root: std::path::PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let line = String::from_utf8_lossy(&request);
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            match std::fs::read(root.join(path.trim_start_matches('/'))) {
+                Ok(body) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+                Err(_) => {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        }
+    });
+    (port, handle)
+}
+
+#[test]
+fn every_binary_reader_reads_an_address() {
+    let readers = [
+        ("frame_read_excel", "binary/xls_basic.xls"),
+        ("frame_read_excel", "binary/xlsb_basic.xlsb"),
+        ("frame_read_stata", "binary/stata/real/haven_types.dta"),
+        ("frame_read_spss", "binary/spss/in/base_c0b.sav"),
+        ("frame_read_feather", "binary/arrow/basic_none.feather"),
+        ("frame_read_parquet", "parquet/binary.parquet"),
+    ];
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (port, server) = serve_fixtures(package().join("fixtures"), stop.clone());
+    let dir = std::env::temp_dir().join(format!("guion-frames-url-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n",
+    )
+    .unwrap();
+    let mut source = String::from("import \"pkg:frames/src/lib.gu\"\nimport \"std:text\"\n\nfn show(label: Text, got: Result[Frame, StdError]) -> Unit:\n    match got:\n        Ok(frame):\n            print(label + \" rows \" + int_to_text(frame_rows(frame)))\n        Err(problem):\n            print(label + \" \" + problem.code + \" \" + problem.message)\n\nfn main() -> Unit:\n");
+    for (call, file) in readers {
+        source.push_str(&format!(
+            "    show(\"{file}\", {call}(\"http://127.0.0.1:{port}/{file}\"))\n"
+        ));
+    }
+    source.push_str(&format!(
+        "    show(\"sas.gz\", frame_read_sas(\"http://127.0.0.1:{port}/binary/sas/basic_32leraw.sas7bdat.gz\", sas_read_options()))\n    show(\"gone\", frame_read_excel(\"http://127.0.0.1:{port}/nope.xls\"))\n    show(\"gone2\", frame_read_excel(\"http://127.0.0.1:{port}/nope.xlsb\"))\n"
+    ));
+    std::fs::write(dir.join("src/main.gu"), source).unwrap();
+    let added = guion(
+        &dir,
+        &[
+            "add",
+            "frames",
+            "--path",
+            package().to_str().unwrap(),
+            "--approve-capabilities",
+        ],
+    );
+    assert!(added.status.success(), "{}", text(&added));
+    let ran = guion(
+        &dir,
+        &["run", "--allow-http-host", "127.0.0.1", "src/main.gu"],
+    );
+    let shown = text(&ran);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{shown}");
+    for (_, file) in readers {
+        assert!(
+            shown.contains(&format!("{file} rows ")),
+            "{file} not read:\n{shown}"
+        );
+    }
+    assert!(shown.contains("sas.gz rows 5"), "{shown}");
+    assert!(shown.contains("gone E_FRAME_FORMAT"), "{shown}");
+    assert!(shown.contains("the server answered 404"), "{shown}");
 }
 
 #[test]

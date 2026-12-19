@@ -153,12 +153,39 @@ def build_biff8_edges():
     open("/tmp/_xls_big_stream.xls", "wb").write(plain)
     with gzip.GzipFile(fx("xls_big_stream.xls.gz"), "wb", compresslevel=9, mtime=0) as z:
         z.write(plain)
+    # a sheet of 42,000 rows by 25 columns (1,050,000 cells, more than 2**20): an ordinary large workbook, read in about the same time a cell as
+    # a small one (a copy of the whole result array by every write made it a hundred times slower). One value to a column, so it gzips well.
+    body = b"".join(mulrk(r, 0, [((c + 1) << 2) | 2 for c in range(25)]) for r in range(42000))
+    with gzip.GzipFile(fx("xls_many_cells.xls.gz"), "wb", compresslevel=9, mtime=0) as z:
+        z.write(ole_file({"Workbook": workbook8([("S1", body)])}))
+    # a comment character ends the row of the cell that holds it (what follows it in the row is not read)
+    wb = xlwt.Workbook(); ws = wb.add_sheet("S")
+    for c, v in enumerate(["a", "b", "c", "d", "e"]):
+        ws.write(0, c, v)
+    for r, row in enumerate([[1, "x #c", 3, 4, 5], [2, "y", 3, "# note", 9], [3, "z", 5, "w", 7]], start=1):
+        for c, v in enumerate(row):
+            ws.write(r, c, v)
+    wb.save(fx("xls_comment.xls"))
+    # messages: a stream size past 32 bits in a file of 512-byte sectors, and a shared string table that claims 0xFFFFFFFF strings
+    plain = bytearray(ole_file({"Workbook": workbook8([("S1", number(0, 0, 1.0))])}))
+    name_at = bytes(plain).index("Workbook".encode("utf-16-le"))
+    plain[name_at + 124:name_at + 128] = struct.pack("<I", 1)
+    open(fx("xls_stream_size_64.xls"), "wb").write(bytes(plain))
+    sst_claim = rec(0xFC, struct.pack("<II", 0xFFFFFFFF, 0xFFFFFFFF) + b"\0" * 8)
+    open(fx("xls_sst_claim.xls"), "wb").write(ole_file({"Workbook": workbook8([("S1", number(0, 0, 1.0))], extra_globals=sst_claim)}))
     # a number that is not finite is a missing cell
     nan = struct.pack("<d", float("nan")); inf = struct.pack("<d", float("inf"))
     body = number(0, 0, 1.0) + rec(0x203, struct.pack("<HHH", 1, 0, 0) + nan) + rec(0x203, struct.pack("<HHH", 2, 0, 0) + inf) + number(3, 0, 4.0)
     open(fx("xls_nonfinite.xls"), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
     body = number(0, 0, 1.0) + rec(0x203, struct.pack("<HHH", 1, 0, 0) + nan) + number(2, 0, 4.0)
     open(fx("xls_nan.xls"), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
+    # the same in RK cells and formula results (an RK holds the high 30 bits of a double) and in the first row
+    for tag, bits in (("nan", 0x7FF80000), ("inf", 0x7FF00000), ("ninf", 0xFFF00000)):
+        body = number(0, 0, 1.0) + rec(0x27E, struct.pack("<HHHI", 1, 0, 0, bits)) + number(2, 0, 4.0)
+        open(fx("xls_rk_%s.xls" % tag), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
+    for tag, value in (("nan", float("nan")), ("inf", float("inf"))):
+        body = number(0, 0, 1.0) + formula_num(1, 0, value) + number(2, 0, 4.0)
+        open(fx("xls_fmla_%s.xls" % tag), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
     body = formula_num(0, 0, 3.5) + formula_special(1, 0, 1, 1) + formula_special(2, 0, 1, 0) + formula_special(3, 0, 2, 0x2A) + formula_special(4, 0, 3)
     body += formula_special(5, 0, 0) + string_rec("from formula") + formula_num(6, 0, 7.0)
     body += formula_special(7, 0, 0) + rec(0x04BC, b"\0" * 10) + string_rec("after shared")
@@ -213,6 +240,13 @@ def build_old():
     for page, enc, text, sheet_name in pages:
         body = label3(0, 0, "h", enc) + label3(1, 0, text, enc) + label3(2, 0, "abc")
         open(fx("xls_biff5_cp%s.xls" % page), "wb").write(ole_file({"Book": workbook5([(sheet_name, body)], codepage=int(page), enc=enc)}))
+    # code page 950: the pairs with lead bytes C6 and C7 are Windows' own (the decoder behind "big5" has other characters there)
+    cp950_text = "ab".encode() + bytes([0xC6, 0xA1]) + b"cd" + bytes([0xA4, 0x40, 0xC7, 0xB3, 0xC6, 0xD3]) + b"e"
+    body = label3(0, 0, "h") + rec(0x204, struct.pack("<HHHH", 1, 0, 0, len(cp950_text)) + cp950_text)
+    open(fx("xls_biff5_cp950_leads.xls"), "wb").write(ole_file({"Book": workbook5([("S", body)], codepage=950, enc="cp950")}))
+    # a byte the code page does not define: xlrd's decoder raises, so the read is an Err naming the byte and the page
+    bad = label3(0, 0, "h") + rec(0x204, struct.pack("<HHHH", 1, 0, 0, 3) + b"a\x81b")
+    open(fx("xls_biff5_undefined_byte.xls"), "wb").write(ole_file({"Book": workbook5([("S", bad)], codepage=1252, enc="cp1252")}))
 
 
 def build_libre():
@@ -271,6 +305,10 @@ def main():
     # pandas reads infinity; a Float64 cannot hold it, so Guion refuses the file and says so. NaN is a missing cell in both.
     C.case_assert("infinity_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "infinity"))' % rel("xls_nonfinite.xls"))
     c("nan_is_missing", 'frame_read_excel("%s")' % rel("xls_nan.xls"), read("xls_nan.xls"))
+    c("rk_nan_is_missing", 'frame_read_excel("%s")' % rel("xls_rk_nan.xls"), read("xls_rk_nan.xls"))
+    c("fmla_nan_is_missing", 'frame_read_excel("%s")' % rel("xls_fmla_nan.xls"), read("xls_fmla_nan.xls"))
+    for tag in ("rk_inf", "rk_ninf", "fmla_inf"):
+        C.case_assert(tag + "_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "infinity"))' % rel("xls_%s.xls" % tag))
     nohead = "excel_read_with_header(excel_read_options(), [])"
     c("formula_results", call("xls_formulas.xls", nohead), read("xls_formulas.xls", header=None))
     c("last_record_wins", call("xls_last_wins.xls", nohead), read("xls_last_wins.xls", header=None))
@@ -309,6 +347,17 @@ def main():
     C.case_assert("missing_sheet_is_err", '    assert(not is_ok(frame_read_excel_sheet("%s", "nope")))' % rel("xls_basic.xls"))
     C.case("big_stream_in_windows", 'frame_read_excel_bytes(unwrap(source_read_bytes("%s", "infer")), excel_read_options())' % rel("xls_big_stream.xls.gz"),
            na_ints(pd.read_excel("/tmp/_xls_big_stream.xls", header=0)))
+    C.case_assert("many_cells_read_at_default_limits", '''    let frame = unwrap(frame_read_excel_bytes(unwrap(source_read_bytes("%s", "infer")), excel_read_with_header(excel_read_options(), [])))
+    assert(frame_rows(frame) == 42000)
+    assert(len(frame_names(frame)) == 25)
+    assert(column_sum(unwrap(frame_column(frame, "0"))) == 42000.0)
+    assert(column_sum(unwrap(frame_column(frame, "24"))) == 42000.0 * 25.0)
+''' % rel("xls_many_cells.xls.gz"))
+    c("comment_ends_the_row", call("xls_comment.xls", 'excel_read_with_comment(excel_read_options(), "#")'), read("xls_comment.xls", comment="#"))
+    c("cp950_c6_c7_leads", 'frame_read_excel("%s")' % rel("xls_biff5_cp950_leads.xls"), read("xls_biff5_cp950_leads.xls"))
+    C.case_assert("undefined_code_page_byte_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "byte 129"))\n    assert(text_contains(error(got).message, "1252"))' % rel("xls_biff5_undefined_byte.xls"))
+    C.case_assert("stream_size_out_of_range_message", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "out of range"))' % rel("xls_stream_size_64.xls"))
+    C.case_assert("sst_claim_message_is_unsigned", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "4294967295"))' % rel("xls_sst_claim.xls"))
     # damaged files: every cut and a fixed set of changed bytes must come back (Ok or Err) at once
     import random
     random.seed(20261219)

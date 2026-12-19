@@ -1600,6 +1600,23 @@ impl NativeListArena {
                 _ => {}
             }
         }
+        // The arrays that were held by nothing outside the function stay so: they are stored
+        // again below as new views, which would otherwise read as possibly held by a caller, and
+        // the next `array_set` on one would copy the whole array (once for every write, when the
+        // array is as big as the charge that makes a reclamation due).
+        let owned_arrays: Vec<bool> = roots
+            .iter()
+            .zip(&carried)
+            .map(|(root, carry)| {
+                *carry
+                    && root[1] == 4
+                    && root[2] < NATIVE_BORROWED_HANDLE_BASE
+                    && usize::try_from(root[2])
+                        .ok()
+                        .and_then(|address| self.array_views.find_address(address))
+                        .is_some_and(|view| view.owned && matches!(view.value, Value::Array(_)))
+            })
+            .collect();
         let mut live = Vec::with_capacity(roots.len());
         let mut capacities = Vec::with_capacity(roots.len());
         // A list of records of scalars keeps its records as one block, copied here before the
@@ -1730,13 +1747,14 @@ impl NativeListArena {
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        for (((((root, value), capacity), block), snapshot), shared) in roots
+        for ((((((root, value), capacity), block), snapshot), shared), was_owned) in roots
             .iter_mut()
             .zip(live)
             .zip(capacities.iter().copied())
             .zip(blocks)
             .zip(row_snapshots)
             .zip(shared)
+            .zip(owned_arrays)
         {
             if let Some(snapshot) = snapshot {
                 match self.restore_rows(snapshot) {
@@ -1841,6 +1859,9 @@ impl NativeListArena {
                     root[2] = handle;
                     if shared {
                         self.mark_copy_on_write(handle);
+                    }
+                    if was_owned {
+                        self.mark_array_owned(handle);
                     }
                 }
                 None => {

@@ -86,7 +86,11 @@ pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: Pa
         if not map_has(seen, name):
             set seen = map_set(seen, name, 1)
             set once = list_push(once, name)
-    let read = parquet_read_columns_with(path, once, keys)
+    var read = parquet_read_columns_with(path, once, keys)
+    if source_is_url(path):
+        # An address: the body's bytes are read as a file's are.
+        let body = source_read_bytes(path, "none")?
+        set read = parquet_read_columns_bytes_with(body, once, keys)
     if not is_ok(read):
         return Err(parquet_failure(error(read), path))
     let frame = parquet_frame(unwrap(read), path)?

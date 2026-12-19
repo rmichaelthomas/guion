@@ -347,7 +347,7 @@ fn xlsb_rk_state(a: Array[i64], at: Int) -> Int:
     if array_get(a, at) % 4 >= 2:
         return 0
     if array_get(a, at + 3) % 128 == 127 and array_get(a, at + 2) >= 240:
-        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0 and array_get(a, at + 3) == 127:
+        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0:
             return 2
         return 1
     return 0
@@ -470,11 +470,16 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                             let style = array_get(a, at + 4) + array_get(a, at + 5) * 256 + array_get(a, at + 6) * 65536
                             var kind = 0
                             var value = 0.0
+                            # An error cell or a NaN is missing but it is a cell: it extends the used range (pandas keeps a trailing row
+                            # of them, an empty text or a blank it drops).
+                            var extends = id == 3 or id == 11
                             if id == 2:
                                 let state = xlsb_rk_state(a, at + 8)
                                 if state == 2:
                                     set status = 4
                                     set running = false
+                                else if state == 1:
+                                    set extends = true
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
@@ -486,6 +491,8 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                                 if state == 2:
                                     set status = 4
                                     set running = false
+                                else if state == 1:
+                                    set extends = true
                                 else if state == 0:
                                     set kind = 1
                                     if fill:
@@ -515,7 +522,7 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                                     set kind = 4
                                 else if class == 2:
                                     set kind = 5
-                            if running and kind != 0:
+                            if running and (kind != 0 or extends):
                                 if row < 0 or row >= 1048576 or col >= 16384:
                                     set status = 3
                                     set running = false
@@ -610,13 +617,25 @@ fn xlsb_scan_error(status: Int) -> StdError:
         return xlsb_failure("a cell holds infinity, which a number column cannot hold")
     return xlsb_failure("the sheet holds more cells than a run may hold (the allocation_bytes limit)")
 
-# The cells a sheet's used range may hold: the grid and the frame built from it take about 64 bytes a cell, a quarter of the
-# allocation limit at most (the same as for `.xlsx`).
+# The cells a sheet's used range may hold: the scan's array, the grid cut from it and the frame built from the grid peak at under
+# 40 bytes a cell, so 48 bytes a cell of the allocation limit are budgeted (as for `.xls`).
 fn xlsb_max_cells() -> Int:
-    var cap = docio_limit("allocation_bytes") // 256
+    var cap = docio_limit("allocation_bytes") // 48
     if cap > 20000000:
         set cap = 20000000
     return cap
+
+# Whether a serial number is a date a frame can hold (the rule of `.xls`).
+fn xlsb_serial_ok(value: Float64, date1904: Bool) -> Bool:
+    if value > 1.0e8 or value < -1.0e8:
+        return false
+    let day = float_to_int(math_floor(value))
+    var since = day - 25569
+    if date1904:
+        set since = day - 24107
+    else if value < 60.0:
+        set since = since + 1
+    return since >= -719162 and since <= 2932896
 
 # The cells of sheet `position`. `classes` holds, for each cell style, 0 (a number), 1 (a date or time) or 2 (a duration).
 pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[XlGrid, StdError]:
@@ -711,4 +730,17 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
                 set values = array_set(values, slot, int_to_float(len(strings)))
                 set strings = list_push(strings, text[0])
             set made = made + 1
+    # A serial number past the last date a frame holds (a 1904 system's 9999-12-31 is 2957003, a 1900 system's 2958465) stays a number, as the
+    # other Excel readers have it.
+    let dated = array_eq_scalar(kinds, 4)
+    if array_any(dated):
+        let far = array_and(dated, array_or(array_ge_scalar(values, 2957004.0), array_lt_scalar(values, -693000.0)))
+        if array_any(far):
+            let slots = array_filter(array_i64_range(0, rows * cols, 1), far)
+            var far_at = 0
+            while far_at < array_size(slots):
+                let slot = array_get(slots, far_at)
+                if not xlsb_serial_ok(array_get(values, slot), book.date1904):
+                    set kinds = array_set(kinds, slot, 1)
+                set far_at = far_at + 1
     return Ok(XlGrid(rows, cols, kinds, values, strings, book.date1904))
