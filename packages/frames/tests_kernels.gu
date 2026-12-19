@@ -676,3 +676,38 @@ fn test_outer_join_matches_the_loop_on_random_keys() -> Unit:
             assert(k + "|" + l + "|" + r == expected[row])
             set row = row + 1
         set seed = seed + 1
+
+fn many_words(count: Int) -> Column:
+    var words: List[Text] = []
+    var at = 0
+    while at < count:
+        set words = list_push(words, "w" + int_to_text(at))
+        set at = at + 1
+    return column_text("t", words)
+
+fn test_take_and_filter_give_back_a_dictionary_the_rows_do_not_use() -> Unit:
+    let column = many_words(1000)
+    let few = column_take(column, array_i64([5, 700, 5]))
+    assert(len(few.dictionary) == 2)
+    assert(column_cell_text(few, 0) == "w5" and column_cell_text(few, 1) == "w700" and column_cell_text(few, 2) == "w5")
+    let mask = array_ge_scalar(array_i64_range(0, 1000, 1), 998)
+    let tail = column_filter(column, mask)
+    assert(len(tail.dictionary) == 2)
+    assert(column_cell_text(tail, 0) == "w998" and column_cell_text(tail, 1) == "w999")
+    # A take that keeps most of the dictionary keeps it whole.
+    let most = column_take(column, array_i64_range(0, 600, 1))
+    assert(len(most.dictionary) == 1000)
+
+fn test_column_compact_drops_unused_entries_and_keeps_missing_rows() -> Unit:
+    let column = column_text_opt("t", [Some("a"), None, Some("c"), Some("a")])
+    let narrow = column_compact(column_take(column, array_i64([2, 1])))
+    assert(len(narrow.dictionary) == 1)
+    assert(column_cell_text(narrow, 0) == "c")
+    assert(column_get(narrow, 1).missing)
+    assert(column_missing(narrow) == 1)
+    let same = column_compact(column)
+    assert(len(same.dictionary) == len(column.dictionary))
+    let numbers = column_i64("n", [1, 2, 3])
+    assert(column_compact(numbers) == numbers)
+    let empty = column_compact(column_take(many_words(100), array_i64_zeros([0])))
+    assert(column_len(empty) == 0)

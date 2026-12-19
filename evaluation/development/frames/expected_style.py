@@ -205,6 +205,16 @@ case("html_doctype_bold", SMALL, lambda s: s.set_caption("C").highlight_max(), l
 case("html_exclude_styles", SMALL, lambda s: s.highlight_max(), lambda e: unwrapped("style_highlight_max", "%s, [], 0, \"yellow\"" % e), pandas_kwargs={"exclude_styles": True}, guion_out="unwrap(style_to_html_with(%s, style_html_with_exclude_styles(style_html_options(), true)))")
 case("concat", NAMED, lambda s: s.concat(pd.DataFrame({"a": [3.5], "b": [60]}, index=["sum"]).style), lambda e: "style_concat(%s, style_with_uuid(frame_style(unwrap(frame_with_index(unwrap(frame_new([column_text(\"nm\", [\"sum\"]), column_f64(\"a\", [3.5]), column_i64(\"b\", [60])])), [\"nm\"]))), \"u\"))" % e)
 
+SPECS_F = ["{:.0f}", "{:10.3f}", "{:<10.2f}", "{:^10.2f}", "{:*^12.1f}", "{:+.3f}", "{: .2f}", "{:,.2f}", "{:_.2f}", "{:.3e}", "{:E}", "{:g}", "{:.3g}", "{:G}", "{:%}", "{:.0%}", "{:010.3f}", "{:-.1f}", "{:#.0f}", "{:=+10.2f}", "{}", "{:f}", "{:n}", "{:.10g}", "{:,}", "x={:.2f}!", "{{{:.1f}}}", "{0:.2f}", "{0:>8}"]
+for at, spec in enumerate(SPECS_F):
+    case("fmt_float_%d" % at, NUM2, lambda s, spec=spec: s.format(spec, subset=["a", "b"]), lambda e, spec=spec: unwrapped("style_format", e + ", [\"a\", \"b\"], " + q(spec)))
+SPECS_I = ["{:d}", "{:5d}", "{:<5d}", "{:^7d}", "{:05d}", "{:+d}", "{:,d}", "{:x}", "{:X}", "{:o}", "{:b}", "{:#x}", "{:#b}", "{:#o}", "{:c}", "{:.2f}", "{:e}", "{:%}", "{}", "{:_d}", "{:>+6,d}"]
+for at, spec in enumerate(SPECS_I):
+    case("fmt_int_%d" % at, NUM2, lambda s, spec=spec: s.format(spec, subset=["c"]), lambda e, spec=spec: unwrapped("style_format", e + ", [\"c\"], " + q(spec)))
+SPECS_T = ["{:>6}", "{:<6}", "{:^6}", "{:-^9}", "{:.1}", "{:s}", "{:6.2}", "<{}>", "{!r}", "{!s:>5}"]
+for at, spec in enumerate(SPECS_T):
+    case("fmt_text_%d" % at, NUM, lambda s, spec=spec: s.format(spec, subset=["t"]), lambda e, spec=spec: unwrapped("style_format", e + ", [\"t\"], " + q(spec)))
+
 for cmap in ["viridis", "plasma", "RdYlGn", "Blues", "magma", "coolwarm", "cividis", "inferno", "Greys", "PuBu"]:
     case("gradient_" + cmap, NUM2, lambda s, cmap=cmap: s.background_gradient(cmap=cmap), lambda e, cmap=cmap: unwrapped("style_background_gradient", "%s, [], gradient_with_cmap(gradient_options(), \"%s\")" % (e, cmap)))
 case("gradient_reversed", NUM2, lambda s: s.background_gradient(cmap="viridis_r"), lambda e: unwrapped("style_background_gradient", "%s, [], gradient_with_cmap(gradient_options(), \"viridis_r\")" % e))

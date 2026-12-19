@@ -61,7 +61,9 @@ pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]:
 # A value that cannot be read as a column's fixed kind is E_CSV_VALUE, with the line and column.
 # csv_next_columns(reader, rows) reads the next `rows` data rows (1 or more) as columns, or None at
 # the end; a chunk's columns are inferred from that chunk's rows, a text column's dictionary holds
-# that chunk's values, and every chunk has the same column names. The reader is closed by
+# that chunk's values, and every chunk has the same column names. A chunk of a plain file (no quote, escape,
+# comment or carriage-return byte and no blank line in it, a one-byte separator, no nrows) is read on several
+# threads and gives the columns a single thread gives. The reader is closed by
 # fs_close_reader, or at the end of the program. The errors: E_CSV_OPTION (an option that is not
 # listed or a value it cannot take), R_CSV_MALFORMED (a quote left open or a line with more fields
 # than the header), R_FILE_UTF8 (bytes that are not in the encoding, strict), E_CSV_VALUE (a value

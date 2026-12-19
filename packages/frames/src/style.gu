@@ -210,6 +210,7 @@ record Spec:
     grouping: Text
     precision: Int
     kind: Text
+    alternate: Bool
 
 fn spec_error(message: Text) -> StdError:
     return frame_error("E_FRAME_VALUE", message)
@@ -234,7 +235,9 @@ fn parse_spec(text: Text) -> Result[Spec, StdError]:
     if at < len(chars) and (chars[at] == "+" or chars[at] == "-" or chars[at] == " "):
         set sign = chars[at]
         set at = at + 1
+    var alternate = false
     if at < len(chars) and chars[at] == "#":
+        set alternate = true
         set at = at + 1
     var zero = false
     if at < len(chars) and chars[at] == "0":
@@ -265,9 +268,9 @@ fn parse_spec(text: Text) -> Result[Spec, StdError]:
         set at = at + 1
     if at < len(chars):
         return Err(spec_error("invalid format specifier `" + text + "`"))
-    if kind != "" and kind != "f" and kind != "F" and kind != "e" and kind != "E" and kind != "g" and kind != "G" and kind != "%" and kind != "d" and kind != "s" and kind != "n":
+    if kind != "" and kind != "f" and kind != "F" and kind != "e" and kind != "E" and kind != "g" and kind != "G" and kind != "%" and kind != "d" and kind != "s" and kind != "n" and kind != "x" and kind != "X" and kind != "o" and kind != "b" and kind != "c":
         return Err(spec_error("unknown format code `" + kind + "`"))
-    return Ok(Spec(fill, align, sign, zero, width, grouping, precision, kind))
+    return Ok(Spec(fill, align, sign, zero, width, grouping, precision, kind, alternate))
 
 fn padded_to(body: Text, spec: Spec, default_align: Text, sign_len: Int) -> Text:
     var fill = spec.fill
@@ -310,7 +313,88 @@ fn format_nan(spec: Spec) -> Result[Text, StdError]:
         set shown = "NAN"
     if spec.kind == "%":
         set shown = "nan%"
-    return Ok(padded_to(signed_body(false, shown, spec.sign), spec, ">", 0))
+    var sign_len = 0
+    if spec.sign == "+" or spec.sign == " ":
+        set sign_len = 1
+    return Ok(padded_to(signed_body(false, shown, spec.sign), spec, ">", sign_len))
+
+fn base_digits(value: Int, base: Int, upper: Bool) -> Text:
+    if value == 0:
+        return "0"
+    var out = ""
+    var rest = value
+    let alphabet = "0123456789abcdef"
+    while rest > 0:
+        let digit = text_slice(alphabet, rest % base, rest % base + 1)
+        set out = digit + out
+        set rest = rest // base
+    if upper:
+        return text_upper(out)
+    return out
+
+fn group_by_four(digits: Text) -> Text:
+    var out = ""
+    var count = 0
+    var at = len(digits)
+    while at > 0:
+        if count == 4:
+            set out = "_" + out
+            set count = 0
+        set out = text_slice(digits, at - 1, at) + out
+        set count = count + 1
+        set at = at - 1
+    return out
+
+# `{:x}`, `{:X}`, `{:o}`, `{:b}` and `{:c}` of an integer.
+fn format_radix(spec: Spec, value: Int) -> Result[Text, StdError]:
+    if spec.kind == "c":
+        if value < 0 or value > 1114111 or (value >= 55296 and value <= 57343):
+            return Err(spec_error("`%c` arg not in range(0x110000)"))
+        return Ok(padded_to(codepoint_text(value), spec, "<", 0))
+    var base = 16
+    var prefix = "0x"
+    if spec.kind == "o":
+        set base = 8
+        set prefix = "0o"
+    if spec.kind == "b":
+        set base = 2
+        set prefix = "0b"
+    var absolute = value
+    if value < 0:
+        set absolute = -value
+    var digits = base_digits(absolute, base, spec.kind == "X")
+    if spec.grouping == "_":
+        set digits = group_by_four(digits)
+    else if spec.grouping == ",":
+        return Err(spec_error("Cannot specify ',' with '" + spec.kind + "'."))
+    if spec.alternate:
+        set prefix = prefix
+        if spec.kind == "X":
+            set prefix = "0X"
+    else:
+        set prefix = ""
+    let body = signed_body(value < 0, prefix + digits, spec.sign)
+    var sign_len = len(prefix)
+    if len(body) > len(prefix + digits):
+        set sign_len = sign_len + 1
+    return Ok(padded_to(body, spec, ">", sign_len))
+
+# The text of one code point, from its UTF-8 bytes.
+fn codepoint_text(value: Int) -> Text:
+    var bytes: List[Int] = []
+    if value < 128:
+        set bytes = [value]
+    else if value < 2048:
+        set bytes = [192 + value // 64, 128 + value % 64]
+    else if value < 65536:
+        set bytes = [224 + value // 4096, 128 + value // 64 % 64, 128 + value % 64]
+    else:
+        set bytes = [240 + value // 262144, 128 + value // 4096 % 64, 128 + value // 64 % 64, 128 + value % 64]
+    match text_from_bytes(array_to_bytes(array_u8(bytes))):
+        Some(text):
+            return text
+        None:
+            return ""
 
 fn format_number(spec: Spec, value: Float64, whole: Bool, whole_value: Int) -> Result[Text, StdError]:
     var negative = value < 0.0 or (whole and whole_value < 0)
@@ -336,16 +420,31 @@ fn format_number(spec: Spec, value: Float64, whole: Bool, whole_value: Int) -> R
             set digits = general_text(magnitude, spec.precision)
         else:
             set digits = float_cell(magnitude)
-    else if kind == "f" or kind == "F" or kind == "n":
+    else if kind == "f" or kind == "F":
         var places = spec.precision
         if places < 0:
             set places = 6
         set digits = fixed_text(magnitude, places)
+        if spec.alternate and places == 0:
+            set digits = digits + "."
+    else if kind == "n":
+        if whole:
+            var absolute = whole_value
+            if whole_value < 0:
+                set absolute = -whole_value
+            set digits = int_to_text(absolute)
+        else:
+            var places = spec.precision
+            if places < 0:
+                set places = 6
+            set digits = general_text(magnitude, places)
     else if kind == "e" or kind == "E":
         var places = spec.precision
         if places < 0:
             set places = 6
         set digits = exp_text(magnitude, places)
+        if spec.alternate and places == 0:
+            set digits = text_replace_native(digits, "e", ".e")
         if kind == "E":
             set digits = text_upper(digits)
     else if kind == "g" or kind == "G":
@@ -359,7 +458,10 @@ fn format_number(spec: Spec, value: Float64, whole: Bool, whole_value: Int) -> R
         var places = spec.precision
         if places < 0:
             set places = 6
-        set digits = fixed_text(magnitude * 100.0, places) + "%"
+        var dot = ""
+        if spec.alternate and places == 0:
+            set dot = "."
+        set digits = fixed_text(magnitude * 100.0, places) + dot + "%"
     else:
         return Err(spec_error("unknown format code `" + kind + "` for a number"))
     if spec.grouping != "" and kind != "e" and kind != "E" and kind != "g" and kind != "G":
@@ -406,13 +508,23 @@ pub fn format_python(pattern: Text, value: Scalar) -> Result[Text, StdError]:
             if colon >= 0:
                 set spec_text = text_slice(field, colon + 1, len(field))
                 set field = text_slice(field, 0, colon)
+            var conversion = ""
+            let bang = text_find(field, "!", 0)
+            if bang >= 0:
+                set conversion = text_slice(field, bang + 1, len(field))
+                set field = text_slice(field, 0, bang)
+                if conversion != "r" and conversion != "s" and conversion != "a":
+                    return Err(spec_error("unknown conversion specifier `" + conversion + "`"))
             if field != "" and field != "0":
                 return Err(spec_error("a format string names a field `" + field + "`; use `{}` or `{:spec}`"))
             if used:
                 return Err(spec_error("a format string has more than one replacement field"))
             set used = true
             let spec = parse_spec(spec_text)?
-            set out = out + format_one(spec, value)?
+            var shown = value
+            if conversion != "":
+                set shown = Scalar("text", 0, 0.0, false, converted_text(value, conversion), bytes_from_text(""), json_null(), false)
+            set out = out + format_one(spec, shown)?
             set at = close + 1
             continue
         if ch == "}":
@@ -424,6 +536,30 @@ pub fn format_python(pattern: Text, value: Scalar) -> Result[Text, StdError]:
         set out = out + ch
         set at = at + 1
     return Ok(out)
+
+# `str(value)`, `repr(value)` or `ascii(value)` of a cell.
+fn converted_text(value: Scalar, conversion: Text) -> Text:
+    let plain = scalar_plain(value)
+    if conversion == "s" or value.kind != "text":
+        return plain
+    var quote = "'"
+    if text_contains(plain, "'") and not text_contains(plain, "\""):
+        set quote = "\""
+    var out = quote
+    for ch in text_chars(plain):
+        if ch == "\\":
+            set out = out + "\\\\"
+        else if ch == quote:
+            set out = out + "\\" + ch
+        else if ch == "\n":
+            set out = out + "\\n"
+        else if ch == "\r":
+            set out = out + "\\r"
+        else if ch == "\t":
+            set out = out + "\\t"
+        else:
+            set out = out + ch
+    return out + quote
 
 fn scalar_plain(value: Scalar) -> Text:
     if value.kind == "i64":
@@ -442,12 +578,14 @@ fn format_one(spec: Spec, value: Scalar) -> Result[Text, StdError]:
     if value.kind == "i64":
         if spec.kind == "s":
             return Err(spec_error("unknown format code `s` for an integer"))
-        if spec.kind == "f" or spec.kind == "F" or spec.kind == "e" or spec.kind == "E" or spec.kind == "g" or spec.kind == "G" or spec.kind == "%" or spec.kind == "n":
+        if spec.kind == "x" or spec.kind == "X" or spec.kind == "o" or spec.kind == "b" or spec.kind == "c":
+            return format_radix(spec, value.int)
+        if spec.kind == "f" or spec.kind == "F" or spec.kind == "e" or spec.kind == "E" or spec.kind == "g" or spec.kind == "G" or spec.kind == "%":
             return format_number(spec, int_to_float(value.int), false, 0)
         return format_number(spec, int_to_float(value.int), true, value.int)
     if value.kind == "f64":
-        if spec.kind == "s":
-            return Err(spec_error("unknown format code `s` for a float"))
+        if spec.kind == "s" or spec.kind == "x" or spec.kind == "X" or spec.kind == "o" or spec.kind == "b" or spec.kind == "c" or spec.kind == "d":
+            return Err(spec_error("unknown format code `" + spec.kind + "` for a float"))
         return format_number(spec, value.float, false, 0)
     var text = scalar_plain(value)
     if spec.kind != "" and spec.kind != "s":

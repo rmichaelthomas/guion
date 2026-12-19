@@ -59,8 +59,11 @@ exports = [
     "src/csv_io.gu",
     "src/json_io.gu",
     "src/rows_text.gu",
+    "src/render.gu",
+    "src/style.gu",
+    "src/colormaps.gu",
 ]
-sha256 = "88eb6efcb5abb93cfdf4314e99b432d306e3af3f00a41df86586b425c976341f"
+sha256 = "b09b17555a12e8477ad22a293b034b8d5f6d06edf99758c9756dedf711ccfd30"
 source = "../../../../packages/frames"
 source_kind = "path"
 version = "0.4.0"
