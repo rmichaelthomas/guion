@@ -1275,13 +1275,13 @@ Differences from pandas, on purpose:
 
 Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 rows by 10 columns for the workbooks, 150,000 rows by 9 columns for SAS; pandas 3.1.1 with xlrd 2.0.2, pyxlsb 1.0.10 and its own SAS reader; `evaluation/development/frames/bench_binary.py`):
 
-| Lane | Guion | pandas | pandas / Guion |
+| Lane | Guion | pandas | pandas time / Guion time |
 | --- | --- | --- | --- |
-| `.xls` read | 346 ms | 496 ms | 1.4 |
-| `.xlsb` read | 363 ms | 968 ms | 2.7 |
-| `.sas7bdat` raw | 63 ms | 22 ms | 0.34 |
-| `.sas7bdat` RLE | 75 ms | 62 ms | 0.83 |
-| `.sas7bdat` RDC | 79 ms | 81 ms | 1.03 |
+| `.xls` read | 343 ms | 486 ms | 1.4 |
+| `.xlsb` read | 357 ms | 946 ms | 2.7 |
+| `.sas7bdat` raw | 61 ms | 21 ms | 0.34 |
+| `.sas7bdat` RLE | 74 ms | 60 ms | 0.81 |
+| `.sas7bdat` RDC | 78 ms | 82 ms | 1.05 |
 
 Only `.xlsb` is above 2 times. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
 
