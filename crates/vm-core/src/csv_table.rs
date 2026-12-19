@@ -1434,8 +1434,7 @@ fn join_column(
         Kind::Bool => column.flags.reserve(total),
         Kind::Text => column.codes.reserve(total),
     }
-    let mut seen: HashMap<&str, i64, std::hash::BuildHasherDefault<FieldHasher>> =
-        HashMap::default();
+    let mut seen: HashMap<&str, i64, FieldBuild> = HashMap::default();
     for (part, piece) in chosen.iter().zip(&parts) {
         let rows = piece.rows;
         let Some(part) = part else {
@@ -1645,24 +1644,59 @@ impl<R: BufRead> std::fmt::Debug for ColumnsReader<R> {
     }
 }
 
-/// A fast hash for the dictionary of a text column: the keys are the file's own fields, so there
-/// is no one to choose them against the hash.
-#[derive(Default)]
+/// A fast hash for the dictionary of a text column. The keys are the file's own fields, and a file can be chosen to
+/// make a fixed hash collide, so the hash starts from a seed that is different in each run (from the operating system's
+/// random source through `RandomState`) and ends with a full mix of the bits. The dictionary's order and the codes come
+/// from the order the values first appear, never from the hash, so the seed changes nothing that can be seen. Where the
+/// platform has no random source (the browser build's `RandomState` has fixed keys) the seed is fixed and the mix alone
+/// has to hold.
+#[derive(Clone, Copy)]
+struct FieldBuild(u64);
+
+impl Default for FieldBuild {
+    fn default() -> FieldBuild {
+        FieldBuild(run_seed())
+    }
+}
+
+fn run_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(0x6a09_e667_f3bc_c908);
+        hasher.finish()
+    })
+}
+
+impl std::hash::BuildHasher for FieldBuild {
+    type Hasher = FieldHasher;
+    fn build_hasher(&self) -> FieldHasher {
+        FieldHasher(self.0 ^ 0x243f_6a88_85a3_08d3)
+    }
+}
+
 struct FieldHasher(u64);
 
 impl std::hash::Hasher for FieldHasher {
     fn finish(&self) -> u64 {
-        self.0
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut hash = self.0 ^ 0xcbf2_9ce4_8422_2325;
+        let mut hash = self.0 ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         for chunk in bytes.chunks(8) {
             let mut word = [0u8; 8];
             word[..chunk.len()].copy_from_slice(chunk);
-            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word))
-                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let word = u64::from_le_bytes(word);
+            // A multiply that keeps the high half as well, so two words that differ in one bit cannot cancel.
+            let wide =
+                u128::from(hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+            hash = (wide as u64) ^ ((wide >> 64) as u64);
         }
-        self.0 = hash ^ (hash >> 32);
+        self.0 = hash;
     }
 }
 
@@ -2910,8 +2944,7 @@ impl<'a> Converter<'a> {
                 }
                 Kind::Text => {
                     column.codes.reserve(rows);
-                    let mut seen: HashMap<&[u8], i64, std::hash::BuildHasherDefault<FieldHasher>> =
-                        HashMap::default();
+                    let mut seen: HashMap<&[u8], i64, FieldBuild> = HashMap::default();
                     for r in 0..rows {
                         let field = self.field(r, j);
                         if missing(field) {
@@ -3410,6 +3443,37 @@ mod tests {
         for size in [100usize, 1000, 2999] {
             same_chunks(&broken, &[], size);
         }
+    }
+
+    /// Text fields chosen to collide under the hash this reader used before it had a seed made one dictionary build take
+    /// quadratic time (review M5). With a seed they cost what ordinary fields of the same size cost, and the dictionary
+    /// is the same whatever the seed.
+    #[test]
+    fn crafted_colliding_fields_build_a_dictionary_in_ordinary_time() {
+        let flood = include_bytes!("../tests/fixtures/colliding_fields.csv");
+        let mut ordinary = String::from("a\n");
+        let mut state = 12345u64;
+        let text = std::str::from_utf8(flood).unwrap();
+        for _ in text.lines().skip(1) {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ordinary.push_str(&format!("{:016x}\n", state));
+        }
+        let start = std::time::Instant::now();
+        let (crafted, _) = read(flood, &[], None);
+        let crafted_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let (plain, _) = read(ordinary.as_bytes(), &[], None);
+        let plain_time = start.elapsed();
+        let crafted = crafted.expect("the crafted file reads");
+        plain.expect("the ordinary file reads");
+        assert_eq!(crafted[0].codes.len(), 30000);
+        // Quadratic building takes some forty times as long as this; a small constant of noise is allowed for.
+        assert!(
+            crafted_time < plain_time * 6 + std::time::Duration::from_millis(200),
+            "crafted fields took {crafted_time:?}, ordinary fields {plain_time:?}"
+        );
     }
 
     #[test]
