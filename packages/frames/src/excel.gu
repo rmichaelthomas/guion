@@ -1,0 +1,1009 @@
+# Reading Excel workbooks (`.xlsx`) as frames (`read_excel`).
+#
+# A workbook is a zip of XML parts (read with std:zip and std:xml's stream reader). `excel_sheet_names`
+# lists the sheets in workbook order, `frame_read_excel` reads one by name, `frame_read_excel_with` takes
+# options (header rows, names, index, columns, skipped rows, row count, footer, comment, dtype, true and
+# false values, NA strings, dates), `frame_read_excel_sheets` reads several in workbook order. Cells are
+# read as pandas reads them with openpyxl: the grid starts at A1 (leading empty rows and columns are
+# rows and columns of missing values), trailing empty rows and columns are dropped, a number with no
+# fraction is an integer (a column of them with no missing cell is `i64`, otherwise `f64`), a cell
+# whose number format is a date or time format is a date and time, a shared, inline or formula-result
+# string is text, an error cell (`#DIV/0!`, ...) is missing, a formula cell is its last calculated value,
+# a merged range holds its value in the top-left cell only, and the 1900 and 1904 date systems (the
+# workbook's `date1904` flag) and the 1900 leap-year error are honored. A column of only strings goes
+# through the same reading of texts as a CSV column (numbers in text cells become numbers, as `read_excel`
+# does); a column that mixes numbers and text keeps each cell as it is, in a `json` column. A date and time
+# format is read as a `timestamp` column (a column of only times of day is a `time` column, one of
+# `[h]:mm:ss` durations a `duration` column). Number formats 27 to 36 and 50 to 58 (the East Asian
+# date formats) are dates here; openpyxl reads them as numbers.
+#
+# Untrusted workbooks. Parts are read with a ceiling of 1 GiB each and at most 50,000 parts; a zip
+# whose parts claim more is `E_FRAME_FORMAT`. A cell outside rows 1 to 1,048,576 or columns A to XFD, a
+# sheet whose used range holds more than 20,000,000 cells, a shared-string index out of range, a style
+# index out of range (read as no style), a damaged zip and XML that is not well formed are all `Err`:
+# `E_FRAME_FORMAT` for a package that is not a workbook or is too big, `E_FRAME_PARSE` for XML that
+# does not parse. The `dimension` element is ignored, so a lying dimension cannot allocate anything.
+# DTDs, entity declarations and external entities are refused by std:xml, so none is ever read.
+
+import "std:text"
+import "std:time"
+import "std:xml"
+import "std:zip"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "cells.gu"
+import "source.gu"
+import "scalar.gu"
+import "kinds_date.gu"
+import "kinds_duration.gu"
+import "docio.gu"
+import "std:json"
+
+fn xl_format_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "xlsx: " + message, "", 0, 0)
+
+fn xl_xml_failure(problem: StdError, part: Text) -> StdError:
+    if text_starts_with(problem.code, "E_XML_"):
+        var code = "E_FRAME_PARSE"
+        if problem.code == "E_XML_LIMIT" or problem.code == "E_XML_DOCTYPE" or problem.code == "E_XML_ENCODING":
+            set code = "E_FRAME_FORMAT"
+        return StdError(code, "xlsx: " + part + ": " + problem.code + ": " + problem.message, part, problem.line, problem.column)
+    return problem
+
+fn xl_zip_failure(problem: StdError) -> StdError:
+    return StdError("E_FRAME_FORMAT", "xlsx: " + problem.code + ": " + problem.message, "", 0, 0)
+
+fn xl_part_limit() -> Int:
+    return 1073741824
+
+fn xl_max_rows() -> Int:
+    return 1048576
+
+fn xl_max_cols() -> Int:
+    return 16384
+
+fn xl_max_cells() -> Int:
+    return 20000000
+
+fn xl_ns() -> Text:
+    return "http://www.w3.org/2000/xmlns/"
+
+# ---------------------------------------------------------------------------------------------
+# Number formats: which cells are dates
+# ---------------------------------------------------------------------------------------------
+
+# openpyxl's `is_date_format`: the first section of the format, without quoted text and bracketed
+# codes other than `[h]`, `[m]`, `[s]`, has a `d m h y s` that is not escaped.
+fn xl_format_is_date(format: Text) -> Bool:
+    var first = format
+    match text_index_of(format, ";"):
+        Some(cut):
+            set first = text_slice(format, 0, cut)
+        None:
+            let nothing = 0
+    let chars = text_chars(first)
+    var at = 0
+    var previous = ""
+    while at < len(chars):
+        let c = chars[at]
+        if c == "\"":
+            var stop = at + 1
+            while stop < len(chars) and chars[stop] != "\"":
+                set stop = stop + 1
+            set at = stop + 1
+            set previous = ""
+        else if c == "[":
+            var stop = at + 1
+            while stop < len(chars) and chars[stop] != "]":
+                set stop = stop + 1
+            let inner = text_join(list_slice(chars, at + 1, stop), "")
+            if inner == "h" or inner == "hh" or inner == "m" or inner == "mm" or inner == "s" or inner == "ss":
+                if previous != "_" and previous != "\\":
+                    return true
+            set at = stop + 1
+            set previous = ""
+        else:
+            if (c == "d" or c == "m" or c == "h" or c == "y" or c == "s" or c == "D" or c == "M" or c == "H" or c == "Y" or c == "S") and previous != "_" and previous != "\\":
+                return true
+            set previous = c
+            set at = at + 1
+    return false
+
+# `[h]:mm:ss`, `[mm]:ss` and `[s]` formats (durations).
+fn xl_format_is_duration(format: Text) -> Bool:
+    var first = format
+    match text_index_of(format, ";"):
+        Some(cut):
+            set first = text_slice(format, 0, cut)
+        None:
+            let nothing = 0
+    let lower = text_lower(first)
+    return text_contains(lower, "[h]") or text_contains(lower, "[hh]") or text_contains(lower, "[m]") or text_contains(lower, "[mm]") or text_contains(lower, "[s]") or text_contains(lower, "[ss]")
+
+# 0: a number, 1: a date or time, 2: a duration.
+fn xl_builtin_class(id: Int) -> Int:
+    if id >= 14 and id <= 22:
+        return 1
+    if id >= 27 and id <= 36:
+        return 1
+    if id >= 50 and id <= 58:
+        return 1
+    if id == 45 or id == 47:
+        return 1
+    if id == 46:
+        return 2
+    return 0
+
+# ---------------------------------------------------------------------------------------------
+# The package
+# ---------------------------------------------------------------------------------------------
+
+record XlsxBook:
+    data: Bytes
+    names: List[Text]
+    parts: List[Text]
+    date1904: Bool
+    classes: List[Int]
+    shared: List[Text]
+
+fn xl_entry_names(data: Bytes) -> Result[List[Text], StdError]:
+    let entries = zip_list_bytes(data)
+    if not is_ok(entries):
+        return Err(xl_zip_failure(error(entries)))
+    var names: List[Text] = []
+    var total = 0
+    for entry in unwrap(entries):
+        if len(names) >= 50000:
+            return Err(xl_format_failure("more than 50000 parts"))
+        set total = total + entry.size
+        if total > 8 * xl_part_limit():
+            return Err(xl_format_failure("the parts hold more than 8 GiB when unpacked"))
+        set names = list_push(names, entry.name)
+    return Ok(names)
+
+fn xl_read_part(data: Bytes, name: Text) -> Result[Bytes, StdError]:
+    let read = zip_read_entry_bytes(data, name, xl_part_limit())
+    if not is_ok(read):
+        return Err(xl_zip_failure(error(read)))
+    return Ok(unwrap(read))
+
+fn xl_parse_part(data: Bytes, name: Text) -> Result[XmlDocument, StdError]:
+    let raw = xl_read_part(data, name)?
+    match xml_parse(raw):
+        Ok(doc):
+            return Ok(doc)
+        Err(problem):
+            return Err(xl_xml_failure(problem, name))
+
+fn xl_attr(doc: XmlDocument, node: XmlNode, local: Text) -> Text:
+    match xml_attribute(doc, node, "", local):
+        Some(value):
+            return value
+        None:
+            return ""
+
+fn xl_child_elements(doc: XmlDocument, node: XmlNode) -> List[XmlNode]:
+    var out: List[XmlNode] = []
+    for child in xml_children(doc, node):
+        if xml_kind(doc, child) == "element":
+            set out = list_push(out, child)
+    return out
+
+fn xl_first_named(doc: XmlDocument, node: XmlNode, local: Text) -> Option[XmlNode]:
+    for child in xl_child_elements(doc, node):
+        if xml_name(doc, child).local == local:
+            return Some(child)
+    return None
+
+# `xl/` joined with a relationship target (an absolute target starts at the package root).
+fn xl_resolve(target: Text) -> Text:
+    if text_starts_with(target, "/"):
+        return text_slice(target, 1, len(target))
+    var parts: List[Text] = ["xl"]
+    for piece in text_split(target, "/"):
+        if piece == "..":
+            if len(parts) > 0:
+                set parts = list_slice(parts, 0, len(parts) - 1)
+        else if piece != "." and piece != "":
+            set parts = list_push(parts, piece)
+    return text_join(parts, "/")
+
+fn xl_find_workbook(names: List[Text]) -> Text:
+    if list_contains(names, "xl/workbook.xml"):
+        return "xl/workbook.xml"
+    for name in names:
+        if text_ends_with(name, "/workbook.xml") or name == "workbook.xml":
+            return name
+    return ""
+
+# The text of the strings in `xl/sharedStrings.xml`, in order.
+fn xl_shared_strings(data: Bytes, names: List[Text], part: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    if not list_contains(names, part):
+        return Ok(out)
+    let raw = xl_read_part(data, part)?
+    var limits = xml_limits_default()
+    match xml_reader(raw, limits):
+        Err(problem):
+            return Err(xl_xml_failure(problem, part))
+        Ok(reader):
+            var current = ""
+            var inside = false
+            var in_text = false
+            var phonetic = 0
+            var more = true
+            while more:
+                match xml_next(reader):
+                    Err(problem):
+                        return Err(xl_xml_failure(problem, part))
+                    Ok(event):
+                        if event.kind == "eof":
+                            set more = false
+                        else if event.kind == "start":
+                            let local = event.name.local
+                            if local == "si":
+                                set inside = true
+                                set current = ""
+                            else if local == "rPh":
+                                set phonetic = phonetic + 1
+                            else if local == "t" and inside and phonetic == 0:
+                                set in_text = true
+                        else if event.kind == "end":
+                            let local = event.name.local
+                            if local == "si":
+                                set out = list_push(out, current)
+                                set inside = false
+                            else if local == "rPh":
+                                set phonetic = phonetic - 1
+                            else if local == "t":
+                                set in_text = false
+                        else if (event.kind == "text" or event.kind == "cdata") and in_text:
+                            set current = current + event.text
+    return Ok(out)
+
+# The class (number, date, duration) of each cell style (`cellXfs` entry).
+fn xl_style_classes(data: Bytes, names: List[Text]) -> Result[List[Int], StdError]:
+    var classes: List[Int] = []
+    if not list_contains(names, "xl/styles.xml"):
+        return Ok(classes)
+    let doc = xl_parse_part(data, "xl/styles.xml")?
+    let root = xml_root(doc)
+    var custom: Map[Text, Int] = {}
+    match xl_first_named(doc, root, "numFmts"):
+        Some(formats):
+            for format in xl_child_elements(doc, formats):
+                let id = xl_attr(doc, format, "numFmtId")
+                let code = xl_attr(doc, format, "formatCode")
+                var class = 0
+                if xl_format_is_date(code):
+                    set class = 1
+                if xl_format_is_duration(code):
+                    set class = 2
+                set custom = map_set(custom, id, class)
+        None:
+            let nothing = 0
+    match xl_first_named(doc, root, "cellXfs"):
+        Some(xfs):
+            for xf in xl_child_elements(doc, xfs):
+                let id = xl_attr(doc, xf, "numFmtId")
+                match map_get(custom, id):
+                    Some(class):
+                        set classes = list_push(classes, class)
+                    None:
+                        match text_parse_int(id):
+                            Ok(number):
+                                set classes = list_push(classes, xl_builtin_class(number))
+                            Err(problem):
+                                set classes = list_push(classes, 0)
+        None:
+            let nothing = 0
+    return Ok(classes)
+
+fn xl_open(data: Bytes) -> Result[XlsxBook, StdError]:
+    let names = xl_entry_names(data)?
+    let workbook_part = xl_find_workbook(names)
+    if workbook_part == "":
+        return Err(xl_format_failure("not a workbook: there is no xl/workbook.xml"))
+    let workbook = xl_parse_part(data, workbook_part)?
+    let root = xml_root(workbook)
+    var date1904 = false
+    match xl_first_named(workbook, root, "workbookPr"):
+        Some(properties):
+            let flag = xl_attr(workbook, properties, "date1904")
+            set date1904 = flag == "1" or flag == "true"
+        None:
+            let nothing = 0
+    # Relationship ids to part names.
+    var targets: Map[Text, Text] = {}
+    var shared_part = "xl/sharedStrings.xml"
+    let rels_part = "xl/_rels/workbook.xml.rels"
+    if list_contains(names, rels_part):
+        let rels = xl_parse_part(data, rels_part)?
+        for rel in xl_child_elements(rels, xml_root(rels)):
+            let target = xl_resolve(xl_attr(rels, rel, "Target"))
+            set targets = map_set(targets, xl_attr(rels, rel, "Id"), target)
+            if text_ends_with(xl_attr(rels, rel, "Type"), "/sharedStrings"):
+                set shared_part = target
+    var sheet_names: List[Text] = []
+    var sheet_parts: List[Text] = []
+    match xl_first_named(workbook, root, "sheets"):
+        Some(sheets):
+            for sheet in xl_child_elements(workbook, sheets):
+                var rid = ""
+                for attribute in xml_attributes(workbook, sheet):
+                    if attribute.name.local == "id" and attribute.name.namespace != "":
+                        set rid = attribute.value
+                var part = ""
+                match map_get(targets, rid):
+                    Some(found):
+                        set part = found
+                    None:
+                        let nothing = 0
+                set sheet_names = list_push(sheet_names, xl_attr(workbook, sheet, "name"))
+                set sheet_parts = list_push(sheet_parts, part)
+        None:
+            return Err(xl_format_failure("the workbook has no sheets element"))
+    let classes = xl_style_classes(data, names)?
+    let shared = xl_shared_strings(data, names, shared_part)?
+    return Ok(XlsxBook(data, sheet_names, sheet_parts, date1904, classes, shared))
+
+# ---------------------------------------------------------------------------------------------
+# A sheet's cells
+# ---------------------------------------------------------------------------------------------
+
+# kind: 0 blank, 1 number, 2 string (index into `strings`), 3 Boolean, 4 date or time (serial number),
+# 5 duration (days).
+record SheetCells:
+    rows: Int
+    cols: Int
+    kinds: Array[u8]
+    values: Array[f64]
+    strings: List[Text]
+
+fn xl_column_number(letters: Text) -> Int:
+    var number = 0
+    for c in text_chars(letters):
+        if c >= "A" and c <= "Z":
+            set number = number * 26 + (text_find("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c, 0) + 1)
+        else if c >= "a" and c <= "z":
+            set number = number * 26 + (text_find("abcdefghijklmnopqrstuvwxyz", c, 0) + 1)
+        else:
+            return -1
+        if number > 100000:
+            return -1
+    return number
+
+# "B12" gives column 2 and row 12 (0 when a part is missing).
+fn xl_parse_ref(ref: Text) -> List[Int]:
+    let chars = text_chars(ref)
+    var split = 0
+    while split < len(chars) and ((chars[split] >= "A" and chars[split] <= "Z") or (chars[split] >= "a" and chars[split] <= "z")):
+        set split = split + 1
+    let column = xl_column_number(text_join(list_slice(chars, 0, split), ""))
+    var row = 0
+    match text_parse_int(text_join(list_slice(chars, split, len(chars)), "")):
+        Ok(found):
+            set row = found
+        Err(problem):
+            set row = 0
+    return [column, row]
+
+fn xl_read_sheet(book: XlsxBook, part: Text) -> Result[SheetCells, StdError]:
+    if part == "":
+        return Err(xl_format_failure("a sheet has no part in the package"))
+    let raw = xl_read_part(book.data, part)?
+    match xml_reader(raw, xml_limits_default()):
+        Err(problem):
+            return Err(xl_xml_failure(problem, part))
+        Ok(reader):
+            return xl_sheet_events(book, reader, part)
+
+fn xl_sheet_events(book: XlsxBook, reader: XmlReader, part: Text) -> Result[SheetCells, StdError]:
+    var cell_row: List[Int] = []
+    var cell_col: List[Int] = []
+    var cell_kind: List[Int] = []
+    var cell_value: List[Float64] = []
+    var strings: List[Text] = book.shared
+    var row_no = 0
+    var col_no = 0
+    var t = ""
+    var s = 0
+    var v = ""
+    var inline = ""
+    var in_v = false
+    var in_t = false
+    var in_is = false
+    var phonetic = 0
+    var in_cell = false
+    var max_row = 0
+    var max_col = 0
+    var more = true
+    while more:
+        match xml_next(reader):
+            Err(problem):
+                return Err(xl_xml_failure(problem, part))
+            Ok(event):
+                if event.kind == "eof":
+                    set more = false
+                else if event.kind == "start":
+                    let local = event.name.local
+                    if local == "row":
+                        set row_no = row_no + 1
+                        set col_no = 0
+                        for attribute in event.attributes:
+                            if attribute.name.local == "r":
+                                match text_parse_int(attribute.value):
+                                    Ok(found):
+                                        set row_no = found
+                                    Err(problem):
+                                        return Err(xl_format_failure("a row number is not a number"))
+                        if row_no < 1 or row_no > xl_max_rows():
+                            return Err(xl_format_failure("a row number is outside 1 to 1048576"))
+                    else if local == "c":
+                        set in_cell = true
+                        set col_no = col_no + 1
+                        set t = ""
+                        set s = 0
+                        set v = ""
+                        set inline = ""
+                        for attribute in event.attributes:
+                            if attribute.name.local == "r":
+                                let parts = xl_parse_ref(attribute.value)
+                                if parts[0] < 1 or parts[0] > xl_max_cols():
+                                    return Err(xl_format_failure("a cell reference is outside columns A to XFD"))
+                                set col_no = parts[0]
+                                if parts[1] >= 1:
+                                    if parts[1] > xl_max_rows():
+                                        return Err(xl_format_failure("a cell reference is outside rows 1 to 1048576"))
+                                    set row_no = parts[1]
+                            else if attribute.name.local == "t":
+                                set t = attribute.value
+                            else if attribute.name.local == "s":
+                                match text_parse_int(attribute.value):
+                                    Ok(found):
+                                        set s = found
+                                    Err(problem):
+                                        set s = 0
+                        if col_no > xl_max_cols():
+                            return Err(xl_format_failure("a cell is beyond column XFD"))
+                    else if local == "v" and in_cell:
+                        set in_v = true
+                    else if local == "is" and in_cell:
+                        set in_is = true
+                    else if local == "rPh":
+                        set phonetic = phonetic + 1
+                    else if local == "t" and in_is and phonetic == 0:
+                        set in_t = true
+                else if event.kind == "end":
+                    let local = event.name.local
+                    if local == "c" and in_cell:
+                        set in_cell = false
+                        var kind = 0
+                        var value = 0.0
+                        if t == "s":
+                            match text_parse_int(text_trim(v)):
+                                Ok(index):
+                                    if index < 0 or index >= len(book.shared):
+                                        return Err(xl_format_failure("a shared string index is outside the string table"))
+                                    set kind = 2
+                                    set value = int_to_float(index)
+                                Err(problem):
+                                    return Err(xl_format_failure("a shared string index is not a number"))
+                        else if t == "inlineStr" or t == "str":
+                            var shown = inline
+                            if t == "str":
+                                set shown = v
+                            set kind = 2
+                            set value = int_to_float(len(strings))
+                            set strings = list_push(strings, shown)
+                        else if t == "b":
+                            set kind = 3
+                            if text_trim(v) == "1" or text_trim(v) == "true":
+                                set value = 1.0
+                        else if t == "e":
+                            set kind = 0
+                        else if len(text_trim(v)) > 0:
+                            match text_parse_float(text_trim(v)):
+                                Ok(number):
+                                    set kind = 1
+                                    set value = number
+                                    var class = 0
+                                    if s >= 0 and s < len(book.classes):
+                                        set class = book.classes[s]
+                                    if class == 1:
+                                        set kind = 4
+                                    else if class == 2:
+                                        set kind = 5
+                                Err(problem):
+                                    return Err(xl_format_failure("a cell holds a number that is not a number"))
+                        if kind != 0:
+                            if len(cell_row) >= xl_max_cells():
+                                return Err(xl_format_failure("a sheet holds more than 20000000 cells"))
+                            if kind == 2 and len(strings) > 0:
+                                let idx = float_to_int(value)
+                                if idx < len(strings) and len(strings[idx]) == 0:
+                                    set kind = 0
+                        if kind != 0:
+                            set cell_row = list_push(cell_row, row_no)
+                            set cell_col = list_push(cell_col, col_no)
+                            set cell_kind = list_push(cell_kind, kind)
+                            set cell_value = list_push(cell_value, value)
+                            if row_no > max_row:
+                                set max_row = row_no
+                            if col_no > max_col:
+                                set max_col = col_no
+                    else if local == "v":
+                        set in_v = false
+                    else if local == "is":
+                        set in_is = false
+                    else if local == "rPh":
+                        set phonetic = phonetic - 1
+                    else if local == "t":
+                        set in_t = false
+                else if event.kind == "text" or event.kind == "cdata":
+                    if in_v:
+                        set v = v + event.text
+                    else if in_t:
+                        set inline = inline + event.text
+    if max_row * max_col > xl_max_cells():
+        return Err(xl_format_failure("the used range of the sheet holds more than 20000000 cells"))
+    var kinds = array_u8_zeros([max_row * max_col])
+    var values = array_f64_zeros([max_row * max_col])
+    var at = 0
+    while at < len(cell_row):
+        let slot = (cell_col[at] - 1) * max_row + (cell_row[at] - 1)
+        set kinds = array_set(kinds, slot, cell_kind[at])
+        set values = array_set(values, slot, cell_value[at])
+        set at = at + 1
+    return Ok(SheetCells(max_row, max_col, kinds, values, strings))
+
+# ---------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------
+
+# sheet: the sheet's name, or "" for the one at `sheet_index` (0 is the first); header: the rows (after
+# the skipped ones) that name the columns, empty for none; names: names for the columns in place of
+# the header; index_col: columns that become the index; usecols: a column range such as `A:C,E`
+# and usecols_names: names of the columns to keep; skiprows and skip_rows: how many rows to skip at
+# the top and which others by number; nrows: how many data rows (-1 for all); skipfooter: rows to
+# drop at the end; comment: a character that starts a comment in a text cell; rules: how the cells
+# become kinds (`dtype`, NA strings, booleans, dates).
+pub record ExcelReadOptions:
+    sheet: Text
+    sheet_index: Int
+    header: List[Int]
+    names: List[Text]
+    index_col: List[Text]
+    usecols: Text
+    usecols_names: List[Text]
+    skiprows: Int
+    skip_rows: List[Int]
+    nrows: Int
+    skipfooter: Int
+    comment: Text
+    rules: CellRules
+
+pub fn excel_read_options() -> ExcelReadOptions:
+    let none_int: List[Int] = []
+    let none_text: List[Text] = []
+    return ExcelReadOptions("", 0, [0], none_text, none_text, "", none_text, 0, none_int, -1, 0, "", cell_rules())
+
+pub fn excel_read_with_sheet(options: ExcelReadOptions, name: Text, index: Int) -> ExcelReadOptions:
+    return ExcelReadOptions(name, index, options.header, options.names, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_header(options: ExcelReadOptions, value: List[Int]) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, value, options.names, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_names(options: ExcelReadOptions, value: List[Text]) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, value, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_index_col(options: ExcelReadOptions, value: List[Text]) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, value, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_usecols(options: ExcelReadOptions, range: Text, names: List[Text]) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, options.index_col, range, names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_skiprows(options: ExcelReadOptions, first: Int, rows: List[Int]) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, options.index_col, options.usecols, options.usecols_names, first, rows, options.nrows, options.skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_nrows(options: ExcelReadOptions, nrows: Int, skipfooter: Int) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, nrows, skipfooter, options.comment, options.rules)
+
+pub fn excel_read_with_comment(options: ExcelReadOptions, value: Text) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, value, options.rules)
+
+pub fn excel_read_with_rules(options: ExcelReadOptions, value: CellRules) -> ExcelReadOptions:
+    return ExcelReadOptions(options.sheet, options.sheet_index, options.header, options.names, options.index_col, options.usecols, options.usecols_names, options.skiprows, options.skip_rows, options.nrows, options.skipfooter, options.comment, value)
+
+# ---------------------------------------------------------------------------------------------
+# Cells to columns
+# ---------------------------------------------------------------------------------------------
+
+# Microseconds since 1970 for a serial date, as openpyxl's `from_excel` (millisecond rounding, the
+# 1900 leap-year error), and whether the value is a time of day alone.
+fn xl_serial_micros(serial: Float64, date1904: Bool) -> List[Int]:
+    let whole = math_floor(serial)
+    let fraction = serial - whole
+    let millis = float_to_int(math_round(fraction * 86400000.0))
+    var day = float_to_int(whole)
+    var time_only = 0
+    if serial >= 0.0 and serial < 1.0 and millis < 86400000:
+        set time_only = 1
+    if not date1904 and serial > 0.0 and serial < 60.0:
+        set day = day + 1
+    var offset = 25569
+    if date1904:
+        set offset = 24107
+    return [(day - offset) * 86400000000 + millis * 1000, time_only, millis * 1000]
+
+fn xl_cell_text(kind: Int, value: Float64, strings: List[Text], date1904: Bool) -> Text:
+    if kind == 2:
+        return strings[float_to_int(value)]
+    if kind == 3:
+        if value > 0.5:
+            return "True"
+        return "False"
+    if kind == 4:
+        let parts = xl_serial_micros(value, date1904)
+        return timestamp_text_micros(parts[0])
+    return docio_number_text(value)
+
+fn timestamp_text_micros(micros: Int) -> Text:
+    let column = column_from_timestamp("t", array_i64([micros]), array_bool_zeros([0]))
+    return column_cell_text(column, 0)
+
+fn xl_comment_cut(text: Text, comment: Text) -> Text:
+    if comment == "":
+        return text
+    match text_index_of(text, comment):
+        Some(at):
+            return text_slice(text, 0, at)
+        None:
+            return text
+
+# One column from the cells of one grid column.
+fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings: List[Text], date1904: Bool, comment: Text, rules: CellRules) -> Result[Column, StdError]:
+    var blanks = 0
+    var numbers = 0
+    var texts = 0
+    var flags = 0
+    var dates = 0
+    var durations = 0
+    for kind in kinds:
+        if kind == 0:
+            set blanks = blanks + 1
+        else if kind == 1:
+            set numbers = numbers + 1
+        else if kind == 2:
+            set texts = texts + 1
+        else if kind == 3:
+            set flags = flags + 1
+        else if kind == 4:
+            set dates = dates + 1
+        else:
+            set durations = durations + 1
+    let rows = len(kinds)
+    var forced = rules.default_kind
+    match map_get(rules.kinds, name):
+        Some(chosen):
+            set forced = chosen
+        None:
+            let nothing = 0
+    # A kind named by the caller: read the texts of the cells as a text column is read.
+    if forced == "" and texts == 0 and blanks < rows:
+        if numbers == rows - blanks:
+            var integral = true
+            var ints: List[Int] = []
+            var floats: List[Float64] = []
+            var valid: List[Bool] = []
+            var at = 0
+            while at < rows:
+                if kinds[at] == 1:
+                    let v = values[at]
+                    if v != math_floor(v) or v > 9.0e18 or v < -9.0e18:
+                        set integral = false
+                    set floats = list_push(floats, v)
+                    set valid = list_push(valid, true)
+                else:
+                    set floats = list_push(floats, 0.0)
+                    set valid = list_push(valid, false)
+                set at = at + 1
+            if integral and blanks == 0:
+                for v in floats:
+                    set ints = list_push(ints, float_to_int(v))
+                return Ok(column_from_i64(name, array_i64(ints), array_bool_zeros([0])))
+            return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
+        if flags == rows - blanks:
+            var items: List[Bool] = []
+            var valid: List[Bool] = []
+            var at = 0
+            while at < rows:
+                set items = list_push(items, kinds[at] == 3 and values[at] > 0.5)
+                set valid = list_push(valid, kinds[at] == 3)
+                set at = at + 1
+            return Ok(column_from_bool(name, array_bool(items), array_bool(valid)))
+        if dates == rows - blanks:
+            var micros: List[Int] = []
+            var valid: List[Bool] = []
+            var all_time = true
+            var at = 0
+            while at < rows:
+                if kinds[at] == 4:
+                    let parts = xl_serial_micros(values[at], date1904)
+                    if parts[1] == 0:
+                        set all_time = false
+                    set micros = list_push(micros, parts[0])
+                    set valid = list_push(valid, true)
+                else:
+                    set micros = list_push(micros, 0)
+                    set valid = list_push(valid, false)
+                set at = at + 1
+            if all_time:
+                var day_micros: List[Int] = []
+                var index = 0
+                while index < rows:
+                    if kinds[index] == 4:
+                        set day_micros = list_push(day_micros, xl_serial_micros(values[index], date1904)[2])
+                    else:
+                        set day_micros = list_push(day_micros, 0)
+                    set index = index + 1
+                return column_from_micros_of_day(name, array_i64(day_micros), array_bool(valid))
+            return Ok(column_from_timestamp(name, array_i64(micros), array_bool(valid)))
+        if durations == rows - blanks:
+            var micros: List[Int] = []
+            var valid: List[Bool] = []
+            var at = 0
+            while at < rows:
+                if kinds[at] == 5:
+                    set micros = list_push(micros, float_to_int(math_round(values[at] * 86400000.0)) * 1000)
+                    set valid = list_push(valid, true)
+                else:
+                    set micros = list_push(micros, 0)
+                    set valid = list_push(valid, false)
+                set at = at + 1
+            return Ok(column_from_ints_kind(name, "duration", array_i64(micros), array_bool(valid)))
+    if blanks == rows:
+        var none_values: List[Float64] = []
+        var none_valid: List[Bool] = []
+        for kind in kinds:
+            set none_values = list_push(none_values, 0.0)
+            set none_valid = list_push(none_valid, false)
+        if forced != "":
+            var empties: List[Text] = []
+            for kind in kinds:
+                set empties = list_push(empties, "")
+            return cells_column(name, empties, rules)
+        return Ok(column_from_f64(name, array_f64(none_values), array_bool(none_valid)))
+    # Text cells (or a kind named by the caller): the texts as `read_csv` reads them.
+    var cells: List[Text] = []
+    var at = 0
+    while at < rows:
+        if kinds[at] == 0:
+            set cells = list_push(cells, "")
+        else:
+            var shown = xl_cell_text(kinds[at], values[at], strings, date1904)
+            if kinds[at] == 2:
+                set shown = xl_comment_cut(shown, comment)
+            set cells = list_push(cells, shown)
+        set at = at + 1
+    let inferred = cells_column(name, cells, rules)?
+    if forced != "" or texts == rows - blanks:
+        return Ok(inferred)
+    let kind = column_kind(inferred)
+    if kind == "i64" or kind == "f64" or kind == "bool":
+        return Ok(inferred)
+    # A column that mixes numbers and text keeps every cell as it is.
+    var items: List[Option[Json]] = []
+    var index = 0
+    while index < rows:
+        let k = kinds[index]
+        if k == 0:
+            set items = list_push(items, None)
+        else if k == 1:
+            if values[index] == math_floor(values[index]) and values[index] > -9.0e15 and values[index] < 9.0e15:
+                set items = list_push(items, Some(json_int(float_to_int(values[index]))))
+            else:
+                set items = list_push(items, Some(json_float(values[index])))
+        else if k == 3:
+            set items = list_push(items, Some(json_bool(values[index] > 0.5)))
+        else:
+            let shown = cells[index]
+            if k == 2 and docio_is_na(shown, name, rules):
+                set items = list_push(items, None)
+            else:
+                set items = list_push(items, Some(json_text(shown)))
+        set index = index + 1
+    return Ok(column_json_opt(name, items))
+
+# The columns `usecols` names: a range such as `A:C,E` (letters) and header names.
+fn xl_selected_columns(options: ExcelReadOptions, names: List[Text], width: Int) -> Result[List[Int], StdError]:
+    var wanted: List[Int] = []
+    if options.usecols != "":
+        for part in text_split(options.usecols, ","):
+            let piece = text_trim(part)
+            match text_index_of(piece, ":"):
+                Some(colon):
+                    let low = xl_column_number(text_trim(text_slice(piece, 0, colon)))
+                    let high = xl_column_number(text_trim(text_slice(piece, colon + 1, len(piece))))
+                    if low < 1 or high < low:
+                        return Err(frame_error("E_FRAME_VALUE", "usecols range `" + piece + "` is not a column range"))
+                    var column = low
+                    while column <= high and column <= width:
+                        set wanted = list_push(wanted, column - 1)
+                        set column = column + 1
+                None:
+                    let single = xl_column_number(piece)
+                    if single < 1:
+                        return Err(frame_error("E_FRAME_VALUE", "usecols `" + piece + "` is not a column letter"))
+                    if single <= width:
+                        set wanted = list_push(wanted, single - 1)
+    for name in options.usecols_names:
+        match list_index_of(names, name):
+            Some(at):
+                set wanted = list_push(wanted, at)
+            None:
+                return Err(frame_error("E_FRAME_COLUMN", "usecols names `" + name + "`, which is not a column"))
+    return Ok(wanted)
+
+fn xl_frame_of(book: XlsxBook, grid: SheetCells, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let rows = grid.rows
+    let width = grid.cols
+    # The rows that stay after the skipped ones.
+    var keep: List[Int] = []
+    var at = 0
+    while at < rows:
+        if at >= options.skiprows and not list_contains(options.skip_rows, at):
+            set keep = list_push(keep, at)
+        set at = at + 1
+    # Header names.
+    var names: List[Text] = []
+    var first_data = 0
+    if len(options.header) > 0:
+        var last_header = 0
+        for h in options.header:
+            if h < 0:
+                return Err(frame_error("E_FRAME_VALUE", "header row numbers cannot be negative"))
+            if h > last_header:
+                set last_header = h
+        set first_data = last_header + 1
+        var column = 0
+        while column < width:
+            var parts: List[Text] = []
+            var level = 0
+            for h in options.header:
+                var shown = ""
+                if h < len(keep):
+                    let slot = column * rows + keep[h]
+                    let kind = array_get(grid.kinds, slot)
+                    if kind != 0:
+                        set shown = xl_cell_text(kind, array_get(grid.values, slot), grid.strings, book.date1904)
+                if shown == "":
+                    if len(options.header) > 1:
+                        set shown = "Unnamed: " + int_to_text(column) + "_level_" + int_to_text(level)
+                    else:
+                        set shown = "Unnamed: " + int_to_text(column)
+                set parts = list_push(parts, shown)
+                set level = level + 1
+            set names = list_push(names, text_join(parts, "_"))
+            set column = column + 1
+    else:
+        var column = 0
+        while column < width:
+            set names = list_push(names, int_to_text(column))
+            set column = column + 1
+    if len(options.names) > 0:
+        if len(options.names) != width and len(options.usecols) == 0 and len(options.usecols_names) == 0:
+            if len(options.names) > width:
+                return Err(frame_error("E_FRAME_SHAPE", "names has more entries than the sheet has columns"))
+        var renamed: List[Text] = []
+        var column = 0
+        while column < width:
+            if column < len(options.names):
+                set renamed = list_push(renamed, options.names[column])
+            else:
+                set renamed = list_push(renamed, names[column])
+            set column = column + 1
+        set names = renamed
+    set names = docio_dedupe_names(names)
+    var data_rows = list_slice(keep, min_of(first_data, len(keep)), len(keep))
+    if options.nrows >= 0 and options.nrows < len(data_rows):
+        set data_rows = list_slice(data_rows, 0, options.nrows)
+    if options.skipfooter > 0:
+        if options.skipfooter >= len(data_rows):
+            set data_rows = []
+        else:
+            set data_rows = list_slice(data_rows, 0, len(data_rows) - options.skipfooter)
+    var wanted = list_range(0, width)
+    if options.usecols != "" or len(options.usecols_names) > 0:
+        set wanted = xl_selected_columns(options, names, width)?
+    var columns: List[Column] = []
+    for column in wanted:
+        var kinds: List[Int] = []
+        var values: List[Float64] = []
+        for row in data_rows:
+            let slot = column * rows + row
+            set kinds = list_push(kinds, array_get(grid.kinds, slot))
+            set values = list_push(values, array_get(grid.values, slot))
+        set columns = list_push(columns, xl_build_column(names[column], kinds, values, grid.strings, book.date1904, options.comment, options.rules)?)
+    var frame = frame_new(columns)?
+    if len(options.index_col) > 0:
+        set frame = frame_with_index(frame, options.index_col)?
+    return Ok(frame)
+
+fn min_of(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+# ---------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------
+
+fn xl_sheet_position(book: XlsxBook, options: ExcelReadOptions) -> Result[Int, StdError]:
+    if options.sheet != "":
+        match list_index_of(book.names, options.sheet):
+            Some(at):
+                return Ok(at)
+            None:
+                return Err(frame_error("E_FRAME_COLUMN", "no sheet named `" + options.sheet + "` in the workbook"))
+    if options.sheet_index < 0 or options.sheet_index >= len(book.names):
+        return Err(frame_error("E_FRAME_COLUMN", "the workbook has no sheet number " + int_to_text(options.sheet_index)))
+    return Ok(options.sheet_index)
+
+fn xl_read_frame(book: XlsxBook, position: Int, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let grid = xl_read_sheet(book, book.parts[position])?
+    return xl_frame_of(book, grid, options)
+
+fn xl_load(path: Text) -> Result[XlsxBook, StdError]:
+    let data = source_read_bytes(path, "none")?
+    return xl_open(data)
+
+# The sheet names of the workbook at `path`, in workbook order.
+pub fn excel_sheet_names(path: Text) -> Result[List[Text], StdError]:
+    let book = xl_load(path)?
+    return Ok(book.names)
+
+pub fn excel_sheet_names_bytes(data: Bytes) -> Result[List[Text], StdError]:
+    let book = xl_open(data)?
+    return Ok(book.names)
+
+# Reads the first sheet of the workbook at `path`.
+pub fn frame_read_excel(path: Text) -> Result[Frame, StdError]:
+    return frame_read_excel_with(path, excel_read_options())
+
+# Reads the sheet called `sheet`.
+pub fn frame_read_excel_sheet(path: Text, sheet: Text) -> Result[Frame, StdError]:
+    return frame_read_excel_with(path, excel_read_with_sheet(excel_read_options(), sheet, 0))
+
+pub fn frame_read_excel_with(path: Text, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let book = xl_load(path)?
+    let position = xl_sheet_position(book, options)?
+    return xl_read_frame(book, position, options)
+
+# The same for a workbook held in memory.
+pub fn frame_read_excel_bytes(data: Bytes, options: ExcelReadOptions) -> Result[Frame, StdError]:
+    let book = xl_open(data)?
+    let position = xl_sheet_position(book, options)?
+    return xl_read_frame(book, position, options)
+
+# Every sheet, in workbook order, read with the same options (`sheet_name=None` of `read_excel`).
+pub fn frame_read_excel_sheets(path: Text, options: ExcelReadOptions) -> Result[List[Frame], StdError]:
+    let book = xl_load(path)?
+    var frames: List[Frame] = []
+    var at = 0
+    while at < len(book.names):
+        set frames = list_push(frames, xl_read_frame(book, at, options)?)
+        set at = at + 1
+    return Ok(frames)
+
+# Every sheet by name (`read_excel(sheet_name=None)`); the map's keys are in sorted order, so use
+# `excel_sheet_names` and `frame_read_excel_sheets` for the workbook order.
+pub fn frame_read_excel_all(path: Text) -> Result[Map[Text, Frame], StdError]:
+    let book = xl_load(path)?
+    var out: Map[Text, Frame] = {}
+    var at = 0
+    while at < len(book.names):
+        set out = map_set(out, book.names[at], xl_read_frame(book, at, excel_read_options())?)
+        set at = at + 1
+    return Ok(out)

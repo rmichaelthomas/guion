@@ -1471,7 +1471,7 @@ fn xp_compile(source: Text) -> Result[XParse, StdError]:
 fn xp_run(doc: XmlDocument, source: Text, namespaces: Map[Text, Text]) -> Result[XOut, StdError]:
     let compiled = xp_compile(source)?
     let env = XEnv(doc, compiled.exprs, namespaces)
-    return xp_eval(env, compiled.pos, 0, 1, 1, 0)
+    return xp_eval(env, compiled.pos, xk_of(xml_root(doc).id), 1, 1, 0)
 
 # Checks that `expression` is XPath 1.0 this evaluator reads, without a document.
 pub fn xpath_check(expression: Text) -> Result[Unit, StdError]:
@@ -1483,7 +1483,8 @@ fn xp_unit() -> Unit:
 
 # The elements `expression` selects, in document order. Anything else it selects (an attribute, text,
 # the document node) is `E_FRAME_EXPR`, as is a value that is not a node-set. `namespaces` maps the
-# prefixes used in the expression to their URIs.
+# prefixes used in the expression to their URIs. A relative path starts at the root element, as
+# `read_xml(xpath="./*")` has it.
 pub fn xpath_elements(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[List[XmlNode], StdError]:
     let made = xp_run(doc, expression, namespaces)?
     if made.val.kind != "nodes":

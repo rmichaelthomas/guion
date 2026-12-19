@@ -1,0 +1,47 @@
+# Helpers the document readers share (Excel, ODS, HTML, XML, SQL).
+
+import "std:text"
+import "std:math"
+import "column.gu"
+import "cells.gu"
+
+# Makes names unique the way pandas does (`a`, `a.1`, `a.2`).
+pub fn docio_dedupe_names(names: List[Text]) -> List[Text]:
+    var seen: Map[Text, Int] = {}
+    var out: List[Text] = []
+    for name in names:
+        match map_get(seen, name):
+            None:
+                set seen = map_set(seen, name, 0)
+                set out = list_push(out, name)
+            Some(count):
+                var candidate = name + "." + int_to_text(count + 1)
+                var bump = count + 1
+                while map_has(seen, candidate):
+                    set bump = bump + 1
+                    set candidate = name + "." + int_to_text(bump)
+                set seen = map_set(seen, name, bump)
+                set seen = map_set(seen, candidate, 0)
+                set out = list_push(out, candidate)
+    return out
+
+
+# The text of a number as Python's `str` shows a float that holds a whole number as an `int` would.
+pub fn docio_number_text(value: Float64) -> Text:
+    if value == math_floor(value) and value > -1.0e15 and value < 1.0e15:
+        return int_to_text(float_to_int(value))
+    return float_cell(value)
+
+# Whether a text is one of the missing-value strings under the rules.
+pub fn docio_is_na(text: Text, name: Text, rules: CellRules) -> Bool:
+    if not rules.na_filter:
+        return false
+    if rules.keep_default_na and list_contains(cells_default_na(), text):
+        return true
+    if list_contains(rules.na_values, text):
+        return true
+    match map_get(rules.column_na_values, name):
+        Some(extra):
+            return list_contains(extra, text)
+        None:
+            return false

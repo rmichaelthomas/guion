@@ -1,0 +1,1189 @@
+# Reading HTML tables as frames (`read_html`).
+#
+# `frames_read_html` finds every `<table>` in a page whose text matches `match` (a regular expression;
+# any text node of the table that holds a match, as pandas' lxml reader tests; the default `.+` keeps
+# every table with text) and whose attributes equal `attrs`, and gives one frame for each. The page is
+# read by a lenient HTML tokenizer and tree builder written for this reader: tags and names in any case,
+# attributes with or without quotes, void elements, comments, doctypes and CDATA skipped, `<script>` and
+# `<style>` read as raw text and left out of cell text, character references (the numeric ones and the
+# named ones in `html_entity_table`), the optional end tags of `p`, `li`, `td`, `th`, `tr`, `thead`,
+# `tbody`, `tfoot` and `option`, and an end tag with no matching start tag ignored. A table's rows are
+# the `tr` of its `thead`, `tbody` and `tfoot` and its own direct `tr`; with no `thead`, the rows at
+# the top made only of `th` are the header. `colspan` repeats a cell to the right and `rowspan` down the
+# next rows, as pandas does, a spanned cell carrying over from the header into the body and from the
+# body into the footer. A cell's text is the text of everything in it with runs of white space
+# (and every line break) made one space and the ends cut off. With `displayed_only` (the default)
+# `<style>` elements and anything whose `style` holds `display:none` are left out. The cells are then read
+# into columns with the rules of `CellRules` (pandas' NA strings, numbers with `thousands` and `decimal`,
+# booleans, `dtype`, dates), `header` names the header row or rows, `skiprows` skips rows and `index_col`
+# makes columns the index. Unnamed header cells are `Unnamed: i`, a name used twice gets `.1`, `.2`, and the
+# names of a header of several rows are joined with `_`, as the flattened columns of pandas' MultiIndex.
+#
+# Untrusted pages. Nesting deeper than 512 elements, more than 20,000,000 nodes, a colspan or rowspan
+# over 1,000 (HTML's own ceiling is the same for colspan; a larger value is clamped to 1,000) and a table
+# that would expand to more than 20,000,000 cells are all `E_FRAME_FORMAT`; no input makes the reader
+# loop. A page with no matching table is `E_FRAME_PARSE`, as pandas' `ValueError`.
+
+import "std:text"
+import "std:regex"
+import "column.gu"
+import "frame.gu"
+import "cells.gu"
+import "source.gu"
+import "scalar.gu"
+import "docio.gu"
+
+# A parsed page as parallel lists indexed by node number (node 0 is the document). `tag` is the lower
+# case element name, `#text` for text; `first`, `last`, `next` and `parent` link the children of a node
+# (-1 for none); a node's attributes are `attr_name[start .. start + count]`.
+record HtmlTree:
+    tag: List[Text]
+    text: List[Text]
+    parent: List[Int]
+    first: List[Int]
+    last: List[Int]
+    next: List[Int]
+    attr_start: List[Int]
+    attr_count: List[Int]
+    attr_name: List[Text]
+    attr_value: List[Text]
+
+fn html_format_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "html: " + message, "", 0, 0)
+
+fn html_max_nodes() -> Int:
+    return 20000000
+
+fn html_max_depth() -> Int:
+    return 512
+
+fn html_max_span() -> Int:
+    return 1000
+
+fn html_max_cells() -> Int:
+    return 20000000
+
+fn is_void_tag(tag: Text) -> Bool:
+    return tag == "br" or tag == "img" or tag == "hr" or tag == "input" or tag == "meta" or tag == "link" or tag == "area" or tag == "base" or tag == "col" or tag == "embed" or tag == "param" or tag == "source" or tag == "track" or tag == "wbr"
+
+fn is_block_tag(tag: Text) -> Bool:
+    return tag == "p" or tag == "div" or tag == "ul" or tag == "ol" or tag == "table" or tag == "h1" or tag == "h2" or tag == "h3" or tag == "h4" or tag == "h5" or tag == "h6" or tag == "pre" or tag == "form" or tag == "blockquote" or tag == "dl" or tag == "hr" or tag == "address" or tag == "fieldset" or tag == "section" or tag == "article" or tag == "header" or tag == "footer" or tag == "nav" or tag == "aside" or tag == "main"
+
+fn is_section_tag(tag: Text) -> Bool:
+    return tag == "thead" or tag == "tbody" or tag == "tfoot"
+
+fn is_cell_tag(tag: Text) -> Bool:
+    return tag == "td" or tag == "th"
+
+fn is_white_byte(b: Int) -> Bool:
+    return b == 32 or b == 9 or b == 10 or b == 13 or b == 12
+
+fn is_name_byte(b: Int) -> Bool:
+    return not (is_white_byte(b) or b == 47 or b == 62 or b == 61)
+
+fn blank_text(text: Text) -> Bool:
+    return len(text_trim(text)) == 0
+
+# The character references this reader knows by name (the HTML 4 set and a few more).
+fn html_entity(name: Text) -> Option[Text]:
+    if name == "amp":
+        return Some("&")
+    if name == "lt":
+        return Some("<")
+    if name == "gt":
+        return Some(">")
+    if name == "quot":
+        return Some("\"")
+    if name == "apos":
+        return Some("'")
+    if name == "nbsp":
+        return Some("\u{a0}")
+    if name == "copy":
+        return Some("\u{a9}")
+    if name == "reg":
+        return Some("\u{ae}")
+    if name == "trade":
+        return Some("\u{2122}")
+    if name == "hellip":
+        return Some("\u{2026}")
+    if name == "mdash":
+        return Some("\u{2014}")
+    if name == "ndash":
+        return Some("\u{2013}")
+    if name == "lsquo":
+        return Some("\u{2018}")
+    if name == "rsquo":
+        return Some("\u{2019}")
+    if name == "ldquo":
+        return Some("\u{201c}")
+    if name == "rdquo":
+        return Some("\u{201d}")
+    if name == "bull":
+        return Some("\u{2022}")
+    if name == "middot":
+        return Some("\u{b7}")
+    if name == "euro":
+        return Some("\u{20ac}")
+    if name == "pound":
+        return Some("\u{a3}")
+    if name == "yen":
+        return Some("\u{a5}")
+    if name == "cent":
+        return Some("\u{a2}")
+    if name == "sect":
+        return Some("\u{a7}")
+    if name == "deg":
+        return Some("\u{b0}")
+    if name == "plusmn":
+        return Some("\u{b1}")
+    if name == "times":
+        return Some("\u{d7}")
+    if name == "divide":
+        return Some("\u{f7}")
+    if name == "laquo":
+        return Some("\u{ab}")
+    if name == "raquo":
+        return Some("\u{bb}")
+    if name == "para":
+        return Some("\u{b6}")
+    if name == "frac12":
+        return Some("\u{bd}")
+    if name == "frac14":
+        return Some("\u{bc}")
+    if name == "frac34":
+        return Some("\u{be}")
+    if name == "sup2":
+        return Some("\u{b2}")
+    if name == "sup3":
+        return Some("\u{b3}")
+    if name == "micro":
+        return Some("\u{b5}")
+    if name == "larr":
+        return Some("\u{2190}")
+    if name == "rarr":
+        return Some("\u{2192}")
+    if name == "uarr":
+        return Some("\u{2191}")
+    if name == "darr":
+        return Some("\u{2193}")
+    if name == "ensp":
+        return Some("\u{2002}")
+    if name == "emsp":
+        return Some("\u{2003}")
+    if name == "thinsp":
+        return Some("\u{2009}")
+    if name == "zwj":
+        return Some("\u{200d}")
+    if name == "zwnj":
+        return Some("\u{200c}")
+    if name == "shy":
+        return Some("\u{ad}")
+    if name == "iexcl":
+        return Some("\u{a1}")
+    if name == "iquest":
+        return Some("\u{bf}")
+    if name == "eacute":
+        return Some("\u{e9}")
+    if name == "egrave":
+        return Some("\u{e8}")
+    if name == "agrave":
+        return Some("\u{e0}")
+    if name == "aacute":
+        return Some("\u{e1}")
+    if name == "ntilde":
+        return Some("\u{f1}")
+    if name == "uuml":
+        return Some("\u{fc}")
+    if name == "ouml":
+        return Some("\u{f6}")
+    if name == "auml":
+        return Some("\u{e4}")
+    if name == "szlig":
+        return Some("\u{df}")
+    if name == "ccedil":
+        return Some("\u{e7}")
+    if name == "minus":
+        return Some("\u{2212}")
+    if name == "infin":
+        return Some("\u{221e}")
+    if name == "ne":
+        return Some("\u{2260}")
+    if name == "le":
+        return Some("\u{2264}")
+    if name == "ge":
+        return Some("\u{2265}")
+    return None
+
+# The text with its character references replaced. An unknown or unfinished reference stays as written.
+pub fn html_decode(text: Text) -> Text:
+    if text_find(text, "&", 0) < 0:
+        return text
+    var out = ""
+    var at = 0
+    let size = len(text)
+    while at < size:
+        let amp = text_find(text, "&", at)
+        if amp < 0:
+            set out = out + text_slice(text, at, size)
+            set at = size
+        else:
+            set out = out + text_slice(text, at, amp)
+            let semi = text_find(text, ";", amp)
+            if semi < 0 or semi - amp > 32:
+                set out = out + "&"
+                set at = amp + 1
+            else:
+                let body = text_slice(text, amp + 1, semi)
+                var replaced: Option[Text] = None
+                if text_starts_with(body, "#"):
+                    var code = -1
+                    if text_starts_with(body, "#x") or text_starts_with(body, "#X"):
+                        match text_parse_int_radix(text_slice(body, 2, len(body)), 16):
+                            Ok(found):
+                                set code = found
+                            Err(problem):
+                                set code = -1
+                    else:
+                        match text_parse_int(text_slice(body, 1, len(body))):
+                            Ok(found):
+                                set code = found
+                            Err(problem):
+                                set code = -1
+                    if code > 0 and code <= 1114111 and not (code >= 55296 and code <= 57343):
+                        set replaced = Some(codepoint_text(code))
+                else:
+                    set replaced = html_entity(body)
+                match replaced:
+                    Some(found):
+                        set out = out + found
+                        set at = semi + 1
+                    None:
+                        set out = out + "&"
+                        set at = amp + 1
+    return out
+
+fn codepoint_text(code: Int) -> Text:
+    if code < 128:
+        return text_from_bytes_lossy(bytes_from_ints([code]))
+    if code < 2048:
+        return text_from_bytes_lossy(bytes_from_ints([192 + code // 64, 128 + code % 64]))
+    if code < 65536:
+        return text_from_bytes_lossy(bytes_from_ints([224 + code // 4096, 128 + (code // 64) % 64, 128 + code % 64]))
+    return text_from_bytes_lossy(bytes_from_ints([240 + code // 262144, 128 + (code // 4096) % 64, 128 + (code // 64) % 64, 128 + code % 64]))
+
+fn slice_text(data: Bytes, start: Int, stop: Int) -> Text:
+    return text_from_bytes_lossy(bytes_slice(data, start, stop))
+
+# Parses a page. Everything that changes the tree is inside this one function so that its lists are
+# extended in place.
+fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
+    var tag: List[Text] = ["#document"]
+    var text: List[Text] = [""]
+    var parent: List[Int] = [-1]
+    var first: List[Int] = [-1]
+    var last: List[Int] = [-1]
+    var next: List[Int] = [-1]
+    var attr_start: List[Int] = [0]
+    var attr_count: List[Int] = [0]
+    var attr_name: List[Text] = []
+    var attr_value: List[Text] = []
+    var open: List[Int] = [0]
+    let size = len(data)
+    let lt = bytes_from_text("<")
+    var at = 0
+    while at < size:
+        let found = bytes_find(data, lt, at)
+        var stop = found
+        if found < 0:
+            set stop = size
+        # Text before the next tag.
+        if stop > at:
+            var chunk = html_decode(slice_text(data, at, stop))
+            let top = open[len(open) - 1]
+            let top_tag = tag[top]
+            var skip = false
+            if blank_text(chunk) and (top_tag == "table" or top_tag == "tr" or is_section_tag(top_tag) or top_tag == "html" or top_tag == "head" or top_tag == "#document" or top_tag == "colgroup"):
+                set skip = true
+            if not skip:
+                if last[top] >= 0 and tag[last[top]] == "#text":
+                    set text = list_set(text, last[top], text[last[top]] + chunk)
+                else:
+                    if len(tag) >= html_max_nodes():
+                        return Err(html_format_failure("more than 20000000 nodes"))
+                    let id = len(tag)
+                    set tag = list_push(tag, "#text")
+                    set text = list_push(text, chunk)
+                    set parent = list_push(parent, top)
+                    set first = list_push(first, -1)
+                    set last = list_push(last, -1)
+                    set next = list_push(next, -1)
+                    set attr_start = list_push(attr_start, len(attr_name))
+                    set attr_count = list_push(attr_count, 0)
+                    if last[top] >= 0:
+                        set next = list_set(next, last[top], id)
+                    else:
+                        set first = list_set(first, top, id)
+                    set last = list_set(last, top, id)
+        if found < 0:
+            set at = size
+        else:
+            set at = found
+            var c = 0
+            if at + 1 < size:
+                set c = data[at + 1]
+            if c == 33:
+                # `<!--` comment, `<![CDATA[` section or `<!DOCTYPE`.
+                if at + 3 < size and data[at + 2] == 45 and data[at + 3] == 45:
+                    let close = bytes_find(data, bytes_from_text("-->"), at + 4)
+                    if close < 0:
+                        set at = size
+                    else:
+                        set at = close + 3
+                else if at + 8 < size and slice_text(data, at + 2, at + 9) == "[CDATA[":
+                    let close = bytes_find(data, bytes_from_text("]]>"), at + 9)
+                    var inner = ""
+                    if close < 0:
+                        set inner = slice_text(data, at + 9, size)
+                        set at = size
+                    else:
+                        set inner = slice_text(data, at + 9, close)
+                        set at = close + 3
+                    if len(inner) > 0:
+                        let top = open[len(open) - 1]
+                        if last[top] >= 0 and tag[last[top]] == "#text":
+                            set text = list_set(text, last[top], text[last[top]] + inner)
+                        else:
+                            let id = len(tag)
+                            set tag = list_push(tag, "#text")
+                            set text = list_push(text, inner)
+                            set parent = list_push(parent, top)
+                            set first = list_push(first, -1)
+                            set last = list_push(last, -1)
+                            set next = list_push(next, -1)
+                            set attr_start = list_push(attr_start, len(attr_name))
+                            set attr_count = list_push(attr_count, 0)
+                            if last[top] >= 0:
+                                set next = list_set(next, last[top], id)
+                            else:
+                                set first = list_set(first, top, id)
+                            set last = list_set(last, top, id)
+                else:
+                    let close = bytes_find(data, bytes_from_text(">"), at + 2)
+                    if close < 0:
+                        set at = size
+                    else:
+                        set at = close + 1
+            else if c == 63:
+                let close = bytes_find(data, bytes_from_text(">"), at + 2)
+                if close < 0:
+                    set at = size
+                else:
+                    set at = close + 1
+            else if c == 47:
+                # An end tag.
+                var j = at + 2
+                while j < size and is_name_byte(data[j]):
+                    set j = j + 1
+                let name = text_lower(slice_text(data, at + 2, j))
+                let close = bytes_find(data, bytes_from_text(">"), j)
+                if close < 0:
+                    set at = size
+                else:
+                    set at = close + 1
+                if len(name) > 0:
+                    # The nearest open element of that name, not past the scope's boundary.
+                    var k = len(open) - 1
+                    var found_at = -1
+                    var scan = true
+                    while scan and k >= 1:
+                        let t = tag[open[k]]
+                        if t == name:
+                            set found_at = k
+                            set scan = false
+                        else if t == "table" and name != "table":
+                            set scan = false
+                        else if (t == "td" or t == "th" or t == "caption") and not (is_cell_tag(name) or name == "tr" or is_section_tag(name) or name == "caption" or name == "table" or name == "colgroup"):
+                            set scan = false
+                        else:
+                            set k = k - 1
+                    if found_at >= 1:
+                        set open = list_slice(open, 0, found_at)
+            else if (c >= 65 and c <= 90) or (c >= 97 and c <= 122):
+                var j = at + 1
+                while j < size and is_name_byte(data[j]):
+                    set j = j + 1
+                let name = text_lower(slice_text(data, at + 1, j))
+                # The attributes.
+                var names: List[Text] = []
+                var values: List[Text] = []
+                var self_closed = false
+                var done = false
+                while not done:
+                    while j < size and is_white_byte(data[j]):
+                        set j = j + 1
+                    if j >= size:
+                        set done = true
+                    else if data[j] == 62:
+                        set j = j + 1
+                        set done = true
+                    else if data[j] == 47:
+                        set self_closed = true
+                        set j = j + 1
+                    else:
+                        set self_closed = false
+                        let name_start = j
+                        while j < size and not (is_white_byte(data[j]) or data[j] == 61 or data[j] == 62 or data[j] == 47):
+                            set j = j + 1
+                        if j == name_start:
+                            set j = j + 1
+                        else:
+                            let attribute = text_lower(slice_text(data, name_start, j))
+                            while j < size and is_white_byte(data[j]):
+                                set j = j + 1
+                            var value = ""
+                            if j < size and data[j] == 61:
+                                set j = j + 1
+                                while j < size and is_white_byte(data[j]):
+                                    set j = j + 1
+                                if j < size and (data[j] == 34 or data[j] == 39):
+                                    let quote = data[j]
+                                    let value_start = j + 1
+                                    set j = value_start
+                                    while j < size and data[j] != quote:
+                                        set j = j + 1
+                                    set value = html_decode(slice_text(data, value_start, j))
+                                    if j < size:
+                                        set j = j + 1
+                                else:
+                                    let value_start = j
+                                    while j < size and not (is_white_byte(data[j]) or data[j] == 62):
+                                        set j = j + 1
+                                    set value = html_decode(slice_text(data, value_start, j))
+                            if len(names) < 256 and not list_contains(names, attribute):
+                                set names = list_push(names, attribute)
+                                set values = list_push(values, value)
+                set at = j
+                # Implied end tags before this start tag.
+                var closing = true
+                while closing:
+                    let top = open[len(open) - 1]
+                    let top_tag = tag[top]
+                    set closing = false
+                    if len(open) > 1:
+                        if top_tag == "p" and is_block_tag(name):
+                            set closing = true
+                        else if top_tag == "li" and name == "li":
+                            set closing = true
+                        else if (top_tag == "dt" or top_tag == "dd") and (name == "dt" or name == "dd"):
+                            set closing = true
+                        else if top_tag == "option" and (name == "option" or name == "optgroup"):
+                            set closing = true
+                        else if top_tag == "caption" and (is_section_tag(name) or name == "tr" or is_cell_tag(name) or name == "caption"):
+                            set closing = true
+                        else if top_tag == "colgroup" and name != "col":
+                            set closing = true
+                        if closing:
+                            set open = list_slice(open, 0, len(open) - 1)
+                if is_cell_tag(name) or name == "tr" or is_section_tag(name):
+                    # Close the open cell, row and section this tag ends, up to the table.
+                    var k = len(open) - 1
+                    var cut = -1
+                    var scan = true
+                    while scan and k >= 1:
+                        let t = tag[open[k]]
+                        if t == "table":
+                            set scan = false
+                        else if is_cell_tag(t):
+                            if is_cell_tag(name) or name == "tr" or is_section_tag(name):
+                                set cut = k
+                        else if t == "tr":
+                            if name == "tr" or is_section_tag(name):
+                                set cut = k
+                        else if is_section_tag(t):
+                            if is_section_tag(name):
+                                set cut = k
+                        set k = k - 1
+                    if cut >= 1:
+                        set open = list_slice(open, 0, cut)
+                    # A cell with no row, or a row with no section, gets the row an HTML5 parser makes.
+                    if is_cell_tag(name):
+                        let top_tag = tag[open[len(open) - 1]]
+                        if top_tag == "table" or is_section_tag(top_tag):
+                            if len(tag) >= html_max_nodes():
+                                return Err(html_format_failure("more than 20000000 nodes"))
+                            let top = open[len(open) - 1]
+                            let id = len(tag)
+                            set tag = list_push(tag, "tr")
+                            set text = list_push(text, "")
+                            set parent = list_push(parent, top)
+                            set first = list_push(first, -1)
+                            set last = list_push(last, -1)
+                            set next = list_push(next, -1)
+                            set attr_start = list_push(attr_start, len(attr_name))
+                            set attr_count = list_push(attr_count, 0)
+                            if last[top] >= 0:
+                                set next = list_set(next, last[top], id)
+                            else:
+                                set first = list_set(first, top, id)
+                            set last = list_set(last, top, id)
+                            set open = list_push(open, id)
+                # The element itself.
+                if len(tag) >= html_max_nodes():
+                    return Err(html_format_failure("more than 20000000 nodes"))
+                let top = open[len(open) - 1]
+                let id = len(tag)
+                set tag = list_push(tag, name)
+                set text = list_push(text, "")
+                set parent = list_push(parent, top)
+                set first = list_push(first, -1)
+                set last = list_push(last, -1)
+                set next = list_push(next, -1)
+                set attr_start = list_push(attr_start, len(attr_name))
+                set attr_count = list_push(attr_count, len(names))
+                for attribute in names:
+                    set attr_name = list_push(attr_name, attribute)
+                for value in values:
+                    set attr_value = list_push(attr_value, value)
+                if last[top] >= 0:
+                    set next = list_set(next, last[top], id)
+                else:
+                    set first = list_set(first, top, id)
+                set last = list_set(last, top, id)
+                if not (is_void_tag(name) or self_closed):
+                    if len(open) >= html_max_depth():
+                        return Err(html_format_failure("elements nested deeper than 512"))
+                    set open = list_push(open, id)
+                    if name == "script" or name == "style":
+                        # Raw text up to the matching end tag; it is read and dropped.
+                        var scan_from = at
+                        var ended = false
+                        let end_mark = bytes_from_text("</")
+                        while not ended:
+                            let probe = bytes_find(data, end_mark, scan_from)
+                            if probe < 0:
+                                set at = size
+                                set ended = true
+                            else:
+                                let probe_name = text_lower(slice_text(data, probe + 2, min_int(probe + 2 + len(name), size)))
+                                if probe_name == name:
+                                    set at = probe
+                                    set ended = true
+                                else:
+                                    set scan_from = probe + 2
+                        set open = list_slice(open, 0, len(open) - 1)
+                        let close = bytes_find(data, bytes_from_text(">"), at)
+                        if close < 0:
+                            set at = size
+                        else:
+                            set at = close + 1
+            else:
+                # A `<` that starts nothing is text.
+                let top = open[len(open) - 1]
+                if last[top] >= 0 and tag[last[top]] == "#text":
+                    set text = list_set(text, last[top], text[last[top]] + "<")
+                set at = at + 1
+    return Ok(HtmlTree(tag, text, parent, first, last, next, attr_start, attr_count, attr_name, attr_value))
+
+fn min_int(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+# ---------------------------------------------------------------------------------------------
+# Reading tables from the tree
+# ---------------------------------------------------------------------------------------------
+
+fn attr_of(tree: HtmlTree, node: Int, name: Text) -> Option[Text]:
+    let start = tree.attr_start[node]
+    let count = tree.attr_count[node]
+    var at = 0
+    while at < count:
+        if tree.attr_name[start + at] == name:
+            return Some(tree.attr_value[start + at])
+        set at = at + 1
+    return None
+
+fn style_hides(tree: HtmlTree, node: Int) -> Bool:
+    match attr_of(tree, node, "style"):
+        Some(style):
+            return text_contains(text_replace_native(style, " ", ""), "display:none")
+        None:
+            return false
+
+# Python's `str.isspace` set, which is also what `\s` and `strip()` mean for text.
+fn py_space(c: Text) -> Bool:
+    if c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{c}" or c == "\u{b}" or c == "\u{a0}" or c == "\u{85}":
+        return true
+    if c >= "\u{1c}" and c <= "\u{1f}":
+        return true
+    if c >= "\u{2000}" and c <= "\u{200a}":
+        return true
+    return c == "\u{1680}" or c == "\u{2028}" or c == "\u{2029}" or c == "\u{202f}" or c == "\u{205f}" or c == "\u{3000}"
+
+# pandas' `_remove_whitespace`: strip, then `[\r\n]+|\s{2,}` becomes one space.
+fn remove_whitespace(raw: Text) -> Text:
+    if len(raw) == 0:
+        return raw
+    let chars = text_chars(raw)
+    var start = 0
+    var stop = len(chars)
+    while start < stop and py_space(chars[start]):
+        set start = start + 1
+    while stop > start and py_space(chars[stop - 1]):
+        set stop = stop - 1
+    var out: List[Text] = []
+    var at = start
+    while at < stop:
+        let c = chars[at]
+        if c == "\r" or c == "\n":
+            while at < stop and (chars[at] == "\r" or chars[at] == "\n"):
+                set at = at + 1
+            set out = list_push(out, " ")
+        else if py_space(c) and at + 1 < stop and py_space(chars[at + 1]):
+            while at < stop and py_space(chars[at]):
+                set at = at + 1
+            set out = list_push(out, " ")
+        else:
+            set out = list_push(out, c)
+            set at = at + 1
+    return text_join_native(out, "")
+
+# A cell: its text and the first link inside it (`has_link` false when there is none).
+record HCell:
+    text: Text
+    link: Text
+    has_link: Bool
+    colspan: Int
+    rowspan: Int
+
+record HtmlRow:
+    cells: List[HCell]
+    all_th: Bool
+
+# What a table gives before spans are expanded.
+record RawRows:
+    head: List[HtmlRow]
+    body: List[HtmlRow]
+    foot: List[HtmlRow]
+
+# The text under `node` and the first `href` of an `a` under it, leaving out hidden parts.
+fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
+    var parts: List[Text] = []
+    var link = ""
+    var has_link = false
+    var at = tree.first[node]
+    var below = 0
+    while at >= 0:
+        var hidden = false
+        let t = tree.tag[at]
+        if t != "#text" and displayed_only and (t == "style" or style_hides(tree, at)):
+            set hidden = true
+        if t == "#text":
+            set parts = list_push(parts, tree.text[at])
+        else if t == "a" and not has_link and not hidden:
+            match attr_of(tree, at, "href"):
+                Some(href):
+                    set link = href
+                    set has_link = true
+                None:
+                    let nothing = 0
+        if not hidden and tree.first[at] >= 0:
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            while at >= 0 and tree.next[at] < 0 and below > 0:
+                set at = tree.parent[at]
+                set below = below - 1
+            if below == 0 and at >= 0 and tree.next[at] < 0:
+                set at = -1
+            else if at >= 0:
+                set at = tree.next[at]
+    return HCell(remove_whitespace(text_join_native(parts, "")), link, has_link, span_of(tree, node, "colspan"), span_of(tree, node, "rowspan"))
+
+# Every text node under `node` (for the `match` test).
+fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
+    var at = tree.first[node]
+    var below = 0
+    while at >= 0:
+        var hidden = false
+        let t = tree.tag[at]
+        if t != "#text" and displayed_only and (t == "style" or style_hides(tree, at)):
+            set hidden = true
+        if t == "#text":
+            if pattern == ".+":
+                if len(tree.text[at]) > 0:
+                    return Ok(true)
+            else:
+                match regex_is_match(pattern, tree.text[at]):
+                    Ok(found):
+                        if found:
+                            return Ok(true)
+                    Err(problem):
+                        return Err(StdError("E_FRAME_VALUE", "match is not a regular expression: " + problem.message, "", 0, 0))
+        if not hidden and tree.first[at] >= 0:
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            while at >= 0 and tree.next[at] < 0 and below > 0:
+                set at = tree.parent[at]
+                set below = below - 1
+            if below == 0 and at >= 0 and tree.next[at] < 0:
+                set at = -1
+            else if at >= 0:
+                set at = tree.next[at]
+    return Ok(false)
+
+fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
+    var cells: List[HCell] = []
+    var all_th = true
+    var child = tree.first[tr]
+    while child >= 0:
+        let t = tree.tag[child]
+        if (t == "td" or t == "th") and not (displayed_only and style_hides(tree, child)):
+            set cells = list_push(cells, cell_content(tree, child, displayed_only))
+            if t != "th":
+                set all_th = false
+        set child = tree.next[child]
+    return HtmlRow(cells, all_th)
+
+fn span_of(tree: HtmlTree, node: Int, name: Text) -> Int:
+    match attr_of(tree, node, name):
+        None:
+            return 1
+        Some(shown):
+            match text_parse_int(text_trim(shown)):
+                Ok(value):
+                    if value < 0:
+                        return 1
+                    if value > html_max_span():
+                        return html_max_span()
+                    return value
+                Err(problem):
+                    return 1
+
+# The rows of one table in the three sections.
+fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
+    var head_ids: List[Int] = []
+    var body_ids: List[Int] = []
+    var root_ids: List[Int] = []
+    var foot_ids: List[Int] = []
+    var in_head = 0
+    var in_body = 0
+    var in_foot = 0
+    var at = tree.first[table]
+    var below = 0
+    while at >= 0:
+        let t = tree.tag[at]
+        var hidden = false
+        if t != "#text" and displayed_only and (t == "style" or style_hides(tree, at)):
+            set hidden = true
+        if t == "tr" and not hidden:
+            if in_head > 0:
+                set head_ids = list_push(head_ids, at)
+            if in_body > 0:
+                set body_ids = list_push(body_ids, at)
+            if in_foot > 0:
+                set foot_ids = list_push(foot_ids, at)
+            if tree.parent[at] == table:
+                set root_ids = list_push(root_ids, at)
+        var descend = not hidden and tree.first[at] >= 0
+        if descend:
+            if t == "thead":
+                set in_head = in_head + 1
+            if t == "tbody":
+                set in_body = in_body + 1
+            if t == "tfoot":
+                set in_foot = in_foot + 1
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            var climbing = true
+            while climbing:
+                if tree.next[at] >= 0:
+                    set at = tree.next[at]
+                    set climbing = false
+                else if below == 0:
+                    set at = -1
+                    set climbing = false
+                else:
+                    set at = tree.parent[at]
+                    set below = below - 1
+                    let up = tree.tag[at]
+                    if up == "thead":
+                        set in_head = in_head - 1
+                    if up == "tbody":
+                        set in_body = in_body - 1
+                    if up == "tfoot":
+                        set in_foot = in_foot - 1
+    var head: List[HtmlRow] = []
+    for id in head_ids:
+        set head = list_push(head, row_of(tree, id, displayed_only))
+    var body: List[HtmlRow] = []
+    for id in body_ids:
+        set body = list_push(body, row_of(tree, id, displayed_only))
+    for id in root_ids:
+        set body = list_push(body, row_of(tree, id, displayed_only))
+    var foot: List[HtmlRow] = []
+    for id in foot_ids:
+        set foot = list_push(foot, row_of(tree, id, displayed_only))
+    # With no `thead`, the rows at the top made only of `th` are the header.
+    if len(head) == 0:
+        var moved = 0
+        while moved < len(body) and body[moved].all_th:
+            set head = list_push(head, body[moved])
+            set moved = moved + 1
+        set body = list_slice(body, moved, len(body))
+    return RawRows(head, body, foot)
+
+# The rowspan cells that carry down: where they sit, what they hold, how many more rows they cover.
+record Carry:
+    index: List[Int]
+    cell: List[HCell]
+    left: List[Int]
+
+# Rows of cells with the spans copied out, and what is still carried past the last row.
+record Expanded:
+    rows: List[List[HCell]]
+    carry: Carry
+    count: Int
+
+fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int) -> Result[Expanded, StdError]:
+    var rows: List[List[HCell]] = []
+    var carry = carry0
+    var count = count0
+    for row in source:
+        var texts: List[HCell] = []
+        var next_index: List[Int] = []
+        var next_cell: List[HCell] = []
+        var next_left: List[Int] = []
+        var index = 0
+        var rp = 0
+        for cell in row.cells:
+            while rp < len(carry.index) and carry.index[rp] <= index:
+                set texts = list_push(texts, carry.cell[rp])
+                if carry.left[rp] > 1:
+                    set next_index = list_push(next_index, carry.index[rp])
+                    set next_cell = list_push(next_cell, carry.cell[rp])
+                    set next_left = list_push(next_left, carry.left[rp] - 1)
+                set index = index + 1
+                set rp = rp + 1
+            var copy = 0
+            while copy < cell.colspan:
+                set texts = list_push(texts, cell)
+                if cell.rowspan > 1:
+                    set next_index = list_push(next_index, index)
+                    set next_cell = list_push(next_cell, cell)
+                    set next_left = list_push(next_left, cell.rowspan - 1)
+                set index = index + 1
+                set copy = copy + 1
+            set count = count + cell.colspan
+            if count > html_max_cells():
+                return Err(html_format_failure("a table expands to more than 20000000 cells"))
+        while rp < len(carry.index):
+            set texts = list_push(texts, carry.cell[rp])
+            if carry.left[rp] > 1:
+                set next_index = list_push(next_index, carry.index[rp])
+                set next_cell = list_push(next_cell, carry.cell[rp])
+                set next_left = list_push(next_left, carry.left[rp] - 1)
+            set rp = rp + 1
+        set count = count + len(texts)
+        if count > html_max_cells():
+            return Err(html_format_failure("a table expands to more than 20000000 cells"))
+        set rows = list_push(rows, texts)
+        set carry = Carry(next_index, next_cell, next_left)
+    if not overflow:
+        while len(carry.index) > 0:
+            var texts: List[HCell] = []
+            var next_index: List[Int] = []
+            var next_cell: List[HCell] = []
+            var next_left: List[Int] = []
+            var at = 0
+            while at < len(carry.index):
+                set texts = list_push(texts, carry.cell[at])
+                if carry.left[at] > 1:
+                    set next_index = list_push(next_index, carry.index[at])
+                    set next_cell = list_push(next_cell, carry.cell[at])
+                    set next_left = list_push(next_left, carry.left[at] - 1)
+                set at = at + 1
+            set count = count + len(texts)
+            if count > html_max_cells():
+                return Err(html_format_failure("a table expands to more than 20000000 cells"))
+            set rows = list_push(rows, texts)
+            set carry = Carry(next_index, next_cell, next_left)
+        set carry = Carry([], [], [])
+    return Ok(Expanded(rows, carry, count))
+
+record ExpandedTable:
+    head: List[List[HCell]]
+    body: List[List[HCell]]
+    foot: List[List[HCell]]
+
+fn expand_table(raw: RawRows) -> Result[ExpandedTable, StdError]:
+    let head = expand_rows(raw.head, Carry([], [], []), true, 0)?
+    let body = expand_rows(raw.body, head.carry, len(raw.foot) > 0, head.count)?
+    let foot = expand_rows(raw.foot, body.carry, false, body.count)?
+    return Ok(ExpandedTable(head.rows, body.rows, foot.rows))
+
+# ---------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------
+
+# match: a regular expression a text of the table must match; header: the header rows (none: infer
+# from `thead` and leading `th` rows); index_col: columns made the index; skiprows: how many rows at
+# the top to skip and which further rows by number; attrs: attributes the table must have;
+# rules: how the cell texts become kinds (`thousands` is "," by default, as in `read_html`);
+# encoding: how the file is decoded; displayed_only: leave out hidden parts; extract_links: `none`,
+# `header`, `footer`, `body` or `all`.
+pub record HtmlReadOptions:
+    match_text: Text
+    header: List[Int]
+    index_col: List[Text]
+    skiprows: Int
+    skip_rows: List[Int]
+    attrs: Map[Text, Text]
+    rules: CellRules
+    encoding: Text
+    encoding_errors: Text
+    compression: Text
+    displayed_only: Bool
+    extract_links: Text
+
+pub fn html_read_options() -> HtmlReadOptions:
+    let none_int: List[Int] = []
+    let none_text: List[Text] = []
+    let none_attrs: Map[Text, Text] = {}
+    return HtmlReadOptions(".+", none_int, none_text, 0, none_int, none_attrs, cell_rules_with_thousands(cell_rules(), ","), "utf-8", "strict", "infer", true, "none")
+
+# match: the pattern a table's text must match (`match`).
+pub fn html_read_with_match(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(value, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# header: the row numbers that name the columns (`header`); empty infers them.
+pub fn html_read_with_header(options: HtmlReadOptions, value: List[Int]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, value, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# index_col: the columns that become the index (`index_col`).
+pub fn html_read_with_index_col(options: HtmlReadOptions, value: List[Text]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, value, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# skiprows: how many rows to skip at the top, and rows to skip by number (`skiprows`).
+pub fn html_read_with_skiprows(options: HtmlReadOptions, first: Int, rows: List[Int]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, first, rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# attrs: attribute values the `table` must have, such as `{"id": "data"}` (`attrs`).
+pub fn html_read_with_attrs(options: HtmlReadOptions, value: Map[Text, Text]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, value, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# rules: how texts become kinds (`parse_dates`, `thousands`, `decimal`, `na_values`, `dtype`, ...); see `cell_rules`.
+pub fn html_read_with_rules(options: HtmlReadOptions, value: CellRules) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, value, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# encoding: the encoding of the page (`encoding`).
+pub fn html_read_with_encoding(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, value, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# displayed_only: leave out `<style>` and elements hidden with `display:none` (`displayed_only`).
+pub fn html_read_with_displayed_only(options: HtmlReadOptions, value: Bool) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, value, options.extract_links)
+
+# extract_links: `none`, `header`, `footer`, `body` or `all` (`extract_links`). In `body`, `footer` and
+# `all` every data cell is a `struct` with the fields `text` and `href` (the first link in the cell, missing
+# when there is none); in `header` and `all` the link of a header cell is kept in the frame's attrs as
+# `header_link:` and the column name.
+pub fn html_read_with_extract_links(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, value)
+
+# ---------------------------------------------------------------------------------------------
+# Frames
+# ---------------------------------------------------------------------------------------------
+
+fn any_text(row: List[HCell]) -> Bool:
+    for cell in row:
+        if len(cell.text) > 0:
+            return true
+    return false
+
+fn padded(row: List[HCell], width: Int) -> List[HCell]:
+    var out = row
+    while len(out) < width:
+        set out = list_push(out, HCell("", "", false, 1, 1))
+    return out
+
+fn unnamed_name(at: Int, level: Int, levels: Int) -> Text:
+    if levels > 1:
+        return "Unnamed: " + int_to_text(at) + "_level_" + int_to_text(level)
+    return "Unnamed: " + int_to_text(at)
+
+fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
+    var rows: List[List[HCell]] = []
+    var header = options.header
+    var head_rows = len(table.head)
+    if head_rows > 0:
+        set rows = list_concat(table.head, table.body)
+        if len(header) == 0:
+            if head_rows == 1:
+                set header = [0]
+            else:
+                var found: List[Int] = []
+                var at = 0
+                for row in table.head:
+                    if any_text(row):
+                        set found = list_push(found, at)
+                    set at = at + 1
+                set header = found
+    else:
+        set rows = table.body
+    if len(table.foot) > 0:
+        set rows = list_concat(rows, table.foot)
+    # skiprows
+    if options.skiprows > 0 or len(options.skip_rows) > 0:
+        var kept: List[List[HCell]] = []
+        var at = 0
+        for row in rows:
+            if at >= options.skiprows and not list_contains(options.skip_rows, at):
+                set kept = list_push(kept, row)
+            set at = at + 1
+        set rows = kept
+    if len(rows) == 0:
+        return Ok(None)
+    var width = 0
+    for row in rows:
+        if len(row) > width:
+            set width = len(row)
+    if width == 0:
+        return Ok(None)
+    var names: List[Text] = []
+    var header_links: Map[Text, Text] = {}
+    var first_data = 0
+    if len(header) == 0:
+        var at = 0
+        while at < width:
+            set names = list_push(names, int_to_text(at))
+            set at = at + 1
+    else:
+        var last_header = 0
+        for h in header:
+            if h < 0 or h >= len(rows):
+                return Err(StdError("E_FRAME_VALUE", "header row " + int_to_text(h) + " is not in the table", "", 0, 0))
+            if h > last_header:
+                set last_header = h
+        set first_data = last_header + 1
+        var column = 0
+        while column < width:
+            var parts: List[Text] = []
+            var level = 0
+            for h in header:
+                let row = padded(rows[h], width)
+                var shown = row[column].text
+                if len(shown) == 0:
+                    set shown = unnamed_name(column, level, len(header))
+                set parts = list_push(parts, shown)
+                if (options.extract_links == "header" or options.extract_links == "all") and row[column].has_link and len(header) == 1:
+                    set header_links = map_set(header_links, "header_link:" + shown, row[column].link)
+                set level = level + 1
+            set names = list_push(names, text_join_native(parts, "_"))
+            set column = column + 1
+        set names = docio_dedupe_names(names)
+    var texts: List[List[Text]] = []
+    var links: List[List[Text]] = []
+    var has_links: List[List[Bool]] = []
+    var column = 0
+    while column < width:
+        set texts = list_push(texts, [])
+        set links = list_push(links, [])
+        set has_links = list_push(has_links, [])
+        set column = column + 1
+    var row_at = first_data
+    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
+    while row_at < len(rows):
+        let row = padded(rows[row_at], width)
+        var c = 0
+        while c < width:
+            set texts = list_set(texts, c, list_push(texts[c], row[c].text))
+            if want_links:
+                set links = list_set(links, c, list_push(links[c], row[c].link))
+                set has_links = list_set(has_links, c, list_push(has_links[c], row[c].has_link))
+            set c = c + 1
+        set row_at = row_at + 1
+    if first_data >= len(rows) and len(header) > 0:
+        # A header and no data: the frame has the columns and no rows.
+        var empty: List[Column] = []
+        for name in names:
+            set empty = list_push(empty, column_text(name, []))
+        return Ok(Some(frame_new(empty)?))
+    var built: List[Column] = []
+    var at = 0
+    for name in names:
+        if want_links:
+            let text_column = column_text(name, texts[at])
+            var hrefs: List[Option[Text]] = []
+            var item = 0
+            for flag in has_links[at]:
+                if flag:
+                    set hrefs = list_push(hrefs, Some(links[at][item]))
+                else:
+                    set hrefs = list_push(hrefs, None)
+                set item = item + 1
+            let packed = column_from_struct(name, [column_rename(text_column, "text"), column_text_opt("href", hrefs)], array_bool_zeros([0]))?
+            set built = list_push(built, packed)
+        else:
+            set built = list_push(built, cells_column(name, texts[at], options.rules)?)
+        set at = at + 1
+    var frame = frame_new(built)?
+    for key in header_links:
+        set frame = frame_with_attr(frame, key, unwrap(map_get(header_links, key)))
+    if len(options.index_col) > 0:
+        set frame = frame_with_index(frame, options.index_col)?
+    return Ok(Some(frame))
+
+fn tables_of(tree: HtmlTree, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    var frames: List[Frame] = []
+    var found_any = false
+    var node = 1
+    while node < len(tree.tag):
+        if tree.tag[node] == "table":
+            var keep = true
+            if options.displayed_only and style_hides(tree, node):
+                set keep = false
+            for key in options.attrs:
+                match attr_of(tree, node, key):
+                    Some(value):
+                        if value != unwrap(map_get(options.attrs, key)):
+                            set keep = false
+                    None:
+                        set keep = false
+            if keep:
+                if any_text_matches(tree, node, options.match_text, options.displayed_only)?:
+                    set found_any = true
+                    let raw = table_rows(tree, node, options.displayed_only)
+                    let expanded = expand_table(raw)?
+                    match table_frame(expanded, options)?:
+                        Some(frame):
+                            set frames = list_push(frames, frame)
+                        None:
+                            let nothing = 0
+        set node = node + 1
+    if not found_any:
+        return Err(StdError("E_FRAME_PARSE", "No tables found matching pattern " + options.match_text, "", 0, 0))
+    return Ok(frames)
+
+fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[List[Frame], StdError]:
+    var source = data
+    if text_lower(options.encoding) != "utf-8" and text_lower(options.encoding) != "utf8" and options.encoding != "":
+        set source = bytes_from_text(source_decode(data, options.encoding, options.encoding_errors, path)?)
+    else if len(source) >= 3 and source[0] == 239 and source[1] == 187 and source[2] == 191:
+        set source = bytes_slice(source, 3, len(source))
+    let tree = html_parse(source)?
+    return tables_of(tree, options)
+
+# The tables of the HTML file (or `http(s)://` address) at `path`, one frame each, in page order.
+pub fn frames_read_html(path: Text) -> Result[List[Frame], StdError]:
+    return frames_read_html_with(path, html_read_options())
+
+pub fn frames_read_html_with(path: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    let data = source_read_bytes(path, options.compression)?
+    return html_from_bytes(data, options, path)
+
+# The tables of HTML held in memory.
+pub fn frames_read_html_text(text: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    return html_from_bytes(bytes_from_text(text), options, "<text>")

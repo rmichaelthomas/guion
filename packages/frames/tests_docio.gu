@@ -1,5 +1,6 @@
 import "src/lib.gu"
 import "src/xpath.gu"
+import "src/xml_io.gu"
 import "std:xml"
 import "std:text"
 
@@ -66,5 +67,26 @@ fn test_xpath_errors() -> Unit:
     assert(picks("nosuch()") == "E_FRAME_EXPR")
     assert(picks("//q:book") == "")
 
+
 fn main() -> Int:
     return 0
+
+fn cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump(frame: Frame) -> Text:
+    var out = ""
+    for column in frame_columns(frame):
+        set out = out + column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells(column), "|") + "\n"
+    return out
+
+fn test_xml_read_default() -> Unit:
+    let text = "<data><row id=\"1\" k=\"a\"><a>1</a><b>x</b><c/></row><row id=\"2\"><a>2.5</a><b> </b><d>NA</d></row></data>"
+    let frame = unwrap(frame_read_xml_text(text, xml_read_options()))
+    print(dump(frame))
+    assert(false)
