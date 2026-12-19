@@ -367,6 +367,7 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
     var rows: List[List[HCell]] = []
     var carry = carry0
     var count = count0
+    let most = html_max_cells()
     for row in source:
         var texts: List[HCell] = []
         var next_index: List[Int] = []
@@ -393,8 +394,8 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set index = index + 1
                 set copy = copy + 1
             # `count` is the cells made by spans so far in earlier rows; the cells of this row come on top.
-            if count + len(texts) > html_max_cells():
-                return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
+            if count + len(texts) > most:
+                return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
         while rp < len(carry.index):
             set texts = list_push(texts, carry.cell[rp])
             if carry.left[rp] > 1:
@@ -403,8 +404,8 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                 set next_left = list_push(next_left, carry.left[rp] - 1)
             set rp = rp + 1
         set count = count + len(texts) - len(row.cells)
-        if count > html_max_cells():
-            return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
+        if count > most:
+            return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
         set rows = list_push(rows, texts)
         set carry = Carry(next_index, next_cell, next_left)
     if not overflow:
@@ -422,8 +423,8 @@ fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int
                     set next_left = list_push(next_left, carry.left[at] - 1)
                 set at = at + 1
             set count = count + len(texts)
-            if count > html_max_cells():
-                return Err(html_format_failure("a table expands to more than " + int_to_text(html_max_cells()) + " cells by its spans"))
+            if count > most:
+                return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
             set rows = list_push(rows, texts)
             set carry = Carry(next_index, next_cell, next_left)
         set carry = Carry([], [], [])
@@ -727,7 +728,17 @@ fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[
             set label = declared
         else:
             set label = "utf-8"
-    let source = bytes_from_text(source_decode(data, label, options.encoding_errors, path)?)
+    var source = data
+    var plain = false
+    if label == "utf-8":
+        # Valid UTF-8 is parsed as it is, with no copy through text.
+        match text_from_bytes(data):
+            Some(valid):
+                set plain = true
+            None:
+                let nothing = 0
+    if not plain:
+        set source = bytes_from_text(source_decode(data, label, options.encoding_errors, path)?)
     let tree = html_parse(source)?
     return tables_of(tree, options)
 
