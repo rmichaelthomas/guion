@@ -2205,9 +2205,14 @@ fn read_columns_in(
     }
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
+    let pandas = pandas_info(&meta);
     let categorical: Vec<bool> = selected
         .iter()
-        .map(|&index| pandas_categorical(&meta, &layout.tops[index].name))
+        .map(|&index| {
+            pandas
+                .categorical
+                .contains(layout.tops[index].name.as_str())
+        })
         .collect();
     for group in &meta.row_groups {
         let rows = group.num_rows as usize;
@@ -2239,7 +2244,8 @@ fn read_columns_in(
             Some(builder) => {
                 let mut column = builder.finish();
                 if column.kind == Kind::Timestamp {
-                    if let Some(zone) = timestamp_zone(&meta, &layout, &layout.tops[index]) {
+                    if let Some(zone) = timestamp_zone(&meta, &pandas, &layout, &layout.tops[index])
+                    {
                         column.dictionary = vec![zone];
                     }
                 }
@@ -2258,8 +2264,16 @@ fn read_columns_in(
     Ok(columns)
 }
 
-/// Whether the file's `pandas` metadata calls the column categorical.
-fn pandas_categorical(meta: &FileMetaData, name: &str) -> bool {
+/// What the file's `pandas` metadata says about its columns, read once for the whole file (a wide file asks about
+/// every column, so a parse for each would be quadratic).
+#[derive(Default)]
+struct PandasInfo {
+    categorical: std::collections::HashSet<String>,
+    zones: std::collections::HashMap<String, String>,
+}
+
+fn pandas_info(meta: &FileMetaData) -> PandasInfo {
+    let mut info = PandasInfo::default();
     for (key, value) in &meta.key_value {
         if key != "pandas" {
             continue;
@@ -2269,21 +2283,34 @@ fn pandas_categorical(meta: &FileMetaData, name: &str) -> bool {
         };
         if let Some(entries) = document["columns"].as_array() {
             for entry in entries {
-                if entry["name"].as_str() == Some(name)
-                    && entry["pandas_type"].as_str() == Some("categorical")
-                {
-                    return true;
+                let Some(name) = entry["name"].as_str() else {
+                    continue;
+                };
+                if entry["pandas_type"].as_str() == Some("categorical") {
+                    info.categorical.insert(name.to_owned());
+                }
+                if let Some(zone) = entry["metadata"]["timezone"].as_str() {
+                    if !zone.is_empty() {
+                        info.zones
+                            .entry(name.to_owned())
+                            .or_insert_with(|| zone.to_owned());
+                    }
                 }
             }
         }
     }
-    false
+    info
 }
 
 /// The time zone a flat timestamp column reads in: the zone the `pandas` metadata gives it, or UTC
 /// when the file says the values are adjusted to UTC (the file's own statement about an instant);
 /// `None` for a wall-clock reading (no zone), an INT96 or a date.
-fn timestamp_zone(meta: &FileMetaData, layout: &Layout, top: &Top) -> Option<String> {
+fn timestamp_zone(
+    meta: &FileMetaData,
+    pandas: &PandasInfo,
+    layout: &Layout,
+    top: &Top,
+) -> Option<String> {
     let leaf = &layout.leaves[top.leaves.start];
     let element = &meta.schema[leaf.element];
     let adjusted = match (&element.logical, element.converted) {
@@ -2294,24 +2321,8 @@ fn timestamp_zone(meta: &FileMetaData, layout: &Layout, top: &Top) -> Option<Str
     if !adjusted {
         return None;
     }
-    for (key, value) in &meta.key_value {
-        if key != "pandas" {
-            continue;
-        }
-        let Ok(document) = guion_json::from_str::<guion_json::Value>(value) else {
-            continue;
-        };
-        if let Some(entries) = document["columns"].as_array() {
-            for entry in entries {
-                if entry["name"].as_str() == Some(top.name.as_str()) {
-                    if let Some(zone) = entry["metadata"]["timezone"].as_str() {
-                        if !zone.is_empty() {
-                            return Some(zone.to_owned());
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(zone) = pandas.zones.get(top.name.as_str()) {
+        return Some(zone.clone());
     }
     Some("UTC".to_owned())
 }

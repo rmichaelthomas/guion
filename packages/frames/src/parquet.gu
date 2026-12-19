@@ -202,6 +202,9 @@ fn pq_skip(data: Bytes, at: Int, kind: Int, limit: Int, depth: Int) -> Int:
                 return -1
             set size = pq_varint(data, position, limit)
             set position = end
+        # Every element takes at least a byte, so a size past the bytes left is a lie (and would be a long loop).
+        if size < 0 or size > limit - position:
+            return -1
         var seen = 0
         while seen < size:
             if element == 1 or element == 2:
@@ -225,13 +228,23 @@ fn pq_skip(data: Bytes, at: Int, kind: Int, limit: Int, depth: Int) -> Int:
             return -1
         let types = data[end]
         var position = end + 1
+        # A key and a value take at least a byte each.
+        if size > (limit - position) // 2:
+            return -1
         var seen = 0
         while seen < size:
-            set position = pq_skip(data, position, types // 16, limit, depth + 1)
+            # A boolean in a map takes a byte, as in a list.
+            if types // 16 == 1 or types // 16 == 2:
+                set position = position + 1
+            else:
+                set position = pq_skip(data, position, types // 16, limit, depth + 1)
             if position < 0:
                 return -1
-            set position = pq_skip(data, position, types % 16, limit, depth + 1)
-            if position < 0:
+            if types % 16 == 1 or types % 16 == 2:
+                set position = position + 1
+            else:
+                set position = pq_skip(data, position, types % 16, limit, depth + 1)
+            if position < 0 or position > limit:
                 return -1
             set seen = seen + 1
         return position
@@ -1151,16 +1164,21 @@ fn pq_encode_component(text: Text) -> Text:
             for byte in bytes_to_ints(bytes_from_text(c)):
                 set out = out + "%" + pq_hex(byte)
         set first = false
-    if out == "":
-        return "%00"
     return out
+
+# A partition value as a folder name: empty text is empty (`k=`), as pandas writes it, and the text that stands for a
+# missing value is written so that it is not that folder.
+fn pq_encode_value(text: Text) -> Text:
+    if text == pq_default_partition():
+        return "%5F" + text_slice(pq_encode_component(text), 1, len(pq_encode_component(text)))
+    return pq_encode_component(text)
 
 fn pq_hex_value(c: Text) -> Int:
     return text_find("0123456789ABCDEF", text_upper(c), 0)
 
-fn pq_decode_component(text: Text) -> Text:
+fn pq_decode_component(text: Text) -> Result[Text, StdError]:
     if not text_contains(text, "%"):
-        return text
+        return Ok(text)
     var bytes: List[Int] = []
     var chars = text_chars(text)
     var at = 0
@@ -1179,7 +1197,15 @@ fn pq_decode_component(text: Text) -> Text:
             for byte in bytes_to_ints(bytes_from_text(chars[at])):
                 set bytes = list_push(bytes, byte)
             set at = at + 1
-    return pq_text(bytes_from_ints(bytes))
+    match text_from_bytes(bytes_from_ints(bytes)):
+        Some(decoded):
+            return Ok(decoded)
+        None:
+            return Err(StdError("E_FRAME_FORMAT", "the folder name `" + text + "` is not valid UTF-8 once its %XX escapes are decoded", text, 0, 0))
+
+# What the reader holds for a folder that stands for a missing value: not text a folder name can decode to.
+fn pq_missing_marker() -> Text:
+    return "\u{1f}missing"
 
 fn pq_default_partition() -> Text:
     return "__HIVE_DEFAULT_PARTITION__"
@@ -1223,7 +1249,7 @@ fn list_sort_text(values: List[Text]) -> List[Text]:
     return out
 
 # The `k=v` folders of a relative path as names and (decoded) values.
-fn pq_partitions_of(relative: Text) -> List[List[Text]]:
+fn pq_partitions_of(relative: Text) -> Result[List[List[Text]], StdError]:
     var names: List[Text] = []
     var values: List[Text] = []
     let parts = text_split(relative, "/")
@@ -1231,12 +1257,16 @@ fn pq_partitions_of(relative: Text) -> List[List[Text]]:
     while at < len(parts) - 1:
         match text_index_of(parts[at], "="):
             Some(equals):
-                set names = list_push(names, pq_decode_component(text_slice(parts[at], 0, equals)))
-                set values = list_push(values, pq_decode_component(text_slice(parts[at], equals + 1, len(parts[at]))))
+                set names = list_push(names, pq_decode_component(text_slice(parts[at], 0, equals))?)
+                let raw = text_slice(parts[at], equals + 1, len(parts[at]))
+                if raw == pq_default_partition():
+                    set values = list_push(values, pq_missing_marker())
+                else:
+                    set values = list_push(values, pq_decode_component(raw)?)
             None:
                 let skip = 0
         set at = at + 1
-    return [names, values]
+    return Ok([names, values])
 
 fn pq_is_integer_text(text: Text) -> Bool:
     if len(text) == 0 or len(text) > 18:
@@ -1253,7 +1283,7 @@ fn pq_partition_column(name: Text, values: List[Text], all_values: List[Text]) -
     var integers = true
     var distinct: List[Text] = []
     for value in all_values:
-        if value != pq_default_partition():
+        if value != pq_missing_marker():
             if not pq_is_integer_text(value):
                 set integers = false
             if not list_contains(distinct, value):
@@ -1321,19 +1351,19 @@ pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) 
     var partition_names: List[Text] = []
     var partition_values: List[List[Text]] = []
     for file in files:
-        let parts = pq_partitions_of(file)
+        let parts = pq_partitions_of(file)?
         for name in parts[0]:
             if not list_contains(partition_names, name):
                 set partition_names = list_push(partition_names, name)
     for file in files:
-        let parts = pq_partitions_of(file)
+        let parts = pq_partitions_of(file)?
         var row: List[Text] = []
         for name in partition_names:
             match list_index_of(parts[0], name):
                 Some(at):
                     set row = list_push(row, parts[1][at])
                 None:
-                    set row = list_push(row, pq_default_partition())
+                    set row = list_push(row, pq_missing_marker())
         set partition_values = list_push(partition_values, row)
     # A filter on a partition column is decided here; the rest go to each file.
     var frames: List[Frame] = []
@@ -1341,12 +1371,19 @@ pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) 
     var counts: List[Int] = []
     var at = 0
     var file_options = options
+    # When only partition columns are asked for, the files are still read (for their row counts) but none of their
+    # own columns are kept.
+    var wants_file_columns = true
     if len(options.columns) > 0:
         var only_file: List[Text] = []
         for name in options.columns:
             if not list_contains(partition_names, name):
                 set only_file = list_push(only_file, name)
-        set file_options = parquet_read_with_columns(options, only_file)
+        if len(only_file) > 0:
+            set file_options = parquet_read_with_columns(options, only_file)
+        else:
+            set wants_file_columns = false
+            set file_options = parquet_read_with_columns(options, [])
     while at < len(files):
         var reduced: List[List[ParquetFilter]] = []
         var all_rows = len(options.filters) == 0
@@ -1372,12 +1409,15 @@ pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) 
             else:
                 set per_file = parquet_read_with_filters(file_options, reduced)
             let frame = frame_read_parquet_options(directory + "/" + files[at], per_file)?
-            set frames = list_push(frames, frame)
+            if wants_file_columns:
+                set frames = list_push(frames, frame)
             set kept_values = list_push(kept_values, partition_values[at])
             set counts = list_push(counts, frame_rows(frame))
         set at = at + 1
     var combined: Frame = frame_new([])?
-    if len(frames) == 0:
+    if not wants_file_columns:
+        set combined = frame_new([])?
+    else if len(frames) == 0:
         let first = frame_read_parquet_options(directory + "/" + files[0], parquet_read_with_filters(file_options, []))?
         set combined = frame_slice(first, 0, 0)
     else:
@@ -1405,7 +1445,7 @@ pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) 
     return Ok(out)
 
 fn pq_partition_passes(filter: ParquetFilter, value: Text) -> Bool:
-    if value == pq_default_partition():
+    if value == pq_missing_marker():
         return false
     var holds = false
     if filter.kind == "text":
@@ -1437,53 +1477,58 @@ pub fn frame_write_parquet_dataset(frame: Frame, directory: Text, partition_by: 
     if len(partition_by) == 0:
         return Err(frame_error("E_FRAME_VALUE", "a partitioned dataset needs at least one partition column"))
     var partition_columns: List[Column] = []
+    if len(frame_columns(frame)) == len(partition_by) and len(frame_index_names(frame)) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "partition_by names every column, so no column is left to hold the rows"))
     for name in partition_by:
+        if name == "" or text_starts_with(name, "_"):
+            return Err(frame_error("E_FRAME_VALUE", "a partition column named `" + name + "` would write a folder the reader skips (a name starts with a letter or digit)"))
         let column = frame_column(frame, name)?
         let kind = column_kind(column)
         if kind == "list" or kind == "struct" or kind == "map" or kind == "bytes" or kind == "json":
             return Err(frame_error("E_FRAME_KIND", "column `" + name + "` of kind " + kind + " cannot partition a dataset"))
         set partition_columns = list_push(partition_columns, column)
+    let rows = frame_rows(frame)
+    # Rows are grouped by the folder they go to, never by a joined text of their values; two folders that differ only in
+    # case are one folder on some disks, so a call that would write both is refused before it writes anything.
+    var group_keys: List[Text] = []
+    var group_rows: Map[Text, List[Int]] = {}
+    var lowered: Map[Text, Text] = {}
+    var row = 0
+    while row < rows:
+        var path = ""
+        var at = 0
+        while at < len(partition_columns):
+            let column = partition_columns[at]
+            if sql_like_missing(column, row):
+                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_default_partition()
+            else:
+                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_encode_value(column_cell_text(column, row))
+            set at = at + 1
+        match map_get(group_rows, path):
+            Some(existing):
+                set group_rows = map_set(group_rows, path, list_push(existing, row))
+            None:
+                match map_get(lowered, text_lower(path)):
+                    Some(other):
+                        return Err(frame_error("E_FRAME_VALUE", "the partitions `" + other + "` and `" + path + "` differ only in case and would be one folder on a case-insensitive disk"))
+                    None:
+                        set lowered = map_set(lowered, text_lower(path), path)
+                set group_keys = list_push(group_keys, path)
+                set group_rows = map_set(group_rows, path, [row])
+        set row = row + 1
+    let rest = frame_drop(frame, partition_by)?
     let made = fs_make_dir(directory)
     if not is_ok(made):
         let exists = fs_exists(directory)
         if not is_ok(exists) or not unwrap(exists):
             return Err(StdError("E_FRAME_FORMAT", "cannot create `" + directory + "`", directory, 0, 0))
-    let rows = frame_rows(frame)
-    var group_keys: List[Text] = []
-    var group_rows: Map[Text, List[Int]] = {}
-    var group_paths: Map[Text, Text] = {}
-    var row = 0
-    while row < rows:
-        var key = ""
-        var path = ""
-        var at = 0
-        while at < len(partition_columns):
-            let column = partition_columns[at]
-            var value = pq_default_partition()
-            if not sql_like_missing(column, row):
-                set value = column_cell_text(column, row)
-            set key = key + "\u{1f}" + value
-            if value == pq_default_partition():
-                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_default_partition()
-            else:
-                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_encode_component(value)
-            set at = at + 1
-        match map_get(group_rows, key):
-            Some(existing):
-                set group_rows = map_set(group_rows, key, list_push(existing, row))
-            None:
-                set group_keys = list_push(group_keys, key)
-                set group_rows = map_set(group_rows, key, [row])
-                set group_paths = map_set(group_paths, key, path)
-        set row = row + 1
-    let rest = frame_drop(frame, partition_by)?
     var total = 0
     for key in group_keys:
         let indexes = unwrap(map_get(group_rows, key))
         let sub = frame_take(rest, array_i64(indexes))
         var folder = directory
         var level_path = ""
-        for piece in text_split(text_slice(unwrap(map_get(group_paths, key)), 1, len(unwrap(map_get(group_paths, key)))), "/"):
+        for piece in text_split(text_slice(key, 1, len(key)), "/"):
             set folder = folder + "/" + piece
             let made_level = fs_make_dir(folder)
             if not is_ok(made_level):
