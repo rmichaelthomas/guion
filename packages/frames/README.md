@@ -1268,13 +1268,13 @@ A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benc
 
 | Lane | Guion | pandas | Guion / pandas |
 |---|---|---|---|
-| xlsx read | 9,765 | 3,930 | 2.5 |
-| xlsx write | 1,529 | 5,950 | 0.26 |
-| SQL read, 1,000,000 rows | 226 | 826 | 0.27 |
-| SQL write, 1,000,000 rows | 392 | 887 | 0.44 |
-| XML read (`read_xml`) | 3,784 | 1,907 | 2.0 |
-| HTML read (`read_html`) | 4,124 | 3,345 | 1.2 |
-| Parquet read with a filter | 36 | 14.7 | 2.4 |
+| xlsx read | 9,970 | 3,820 | 2.6 |
+| xlsx write | 1,509 | 5,910 | 0.26 |
+| SQL read, 1,000,000 rows | 219 | 823 | 0.27 |
+| SQL write, 1,000,000 rows | 377 | 879 | 0.43 |
+| XML read (`read_xml`) | 3,662 | 1,930 | 1.9 |
+| HTML read (`read_html`) | 4,943 | 3,194 | 1.5 |
+| Parquet read with a filter | 39 | 15.0 | 2.6 |
 
 Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); Reading an xlsx sheet takes 9.7 s of which most is the event reader of the sheet's XML (about 2 million cells); it does not use the text-cell rule set for numbers.
 

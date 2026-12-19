@@ -167,7 +167,7 @@ fn element_rows(doc: XmlDocument, elements: List[XmlNode], options: XmlReadOptio
                     set lead = lead + native_xml_text(doc, kid)
                 else:
                     break
-            if len(text_trim(lead)) > 0 and (not mode_elems or names_given):
+            if len(text_trim(lead)) > 0 and ( not mode_elems or names_given):
                 var own_value = Some(text_trim(lead))
                 if mode_elems:
                     set own_value = Some(lead)

@@ -118,7 +118,7 @@ fn clip_split(line: Text, sep: Text, whitespace: Bool) -> List[Text]:
             set quoted = true
             set started = true
             set pending = true
-        else if (whitespace and (c == " " or c == "\t")) or (not whitespace and c == sep):
+        else if (whitespace and (c == " " or c == "\t")) or ( not whitespace and c == sep):
             if whitespace:
                 if started or pending:
                     set fields = list_push(fields, current)

@@ -3,45 +3,45 @@
   "runs": 3,
   "lanes": {
     "xlsx_read": {
-      "guion_ms": 9765.0,
-      "pandas_ms": 3929.824874998303,
-      "guion_over_pandas": 2.484843551712776,
+      "guion_ms": 9970.0,
+      "pandas_ms": 3819.681292050518,
+      "guion_over_pandas": 2.61016541373477,
       "checksum": 50090494887.999
     },
     "xlsx_write": {
-      "guion_ms": 1529.0,
-      "pandas_ms": 5949.820707988692,
-      "guion_over_pandas": 0.2569825335992134,
+      "guion_ms": 1509.0,
+      "pandas_ms": 5909.744874981698,
+      "guion_over_pandas": 0.25534097189003835,
       "checksum": 100000.0
     },
     "sql_read": {
-      "guion_ms": 226.0,
-      "pandas_ms": 825.8857089967933,
-      "guion_over_pandas": 0.27364561166038714,
+      "guion_ms": 219.0,
+      "pandas_ms": 822.7992500178516,
+      "guion_over_pandas": 0.2661645595754354,
       "checksum": 1494764.345556
     },
     "sql_write": {
-      "guion_ms": 392.0,
-      "pandas_ms": 886.5919999952894,
-      "guion_over_pandas": 0.44214249621255636,
+      "guion_ms": 377.0,
+      "pandas_ms": 878.5694999969564,
+      "guion_over_pandas": 0.4291066329997866,
       "checksum": 1000000.0
     },
     "xml_read": {
-      "guion_ms": 3784.0,
-      "pandas_ms": 1907.049208006356,
-      "guion_over_pandas": 1.9842172840184984,
+      "guion_ms": 3662.0,
+      "pandas_ms": 1930.4092079983093,
+      "guion_over_pandas": 1.8970071137389681,
       "checksum": 50090494887.999
     },
     "html_read": {
-      "guion_ms": 4124.0,
-      "pandas_ms": 3344.661958020879,
-      "guion_over_pandas": 1.2330095094095175,
+      "guion_ms": 4943.0,
+      "pandas_ms": 3194.4211249938235,
+      "guion_over_pandas": 1.5473852089584956,
       "checksum": 50090494887.999
     },
     "parquet_filtered": {
-      "guion_ms": 36.0,
-      "pandas_ms": 14.727542002219707,
-      "guion_over_pandas": 2.44439975079169,
+      "guion_ms": 39.0,
+      "pandas_ms": 14.986708003561944,
+      "guion_over_pandas": 2.602305989462845,
       "checksum": 150778.024578
     }
   }
