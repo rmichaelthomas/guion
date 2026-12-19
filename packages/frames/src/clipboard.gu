@@ -139,16 +139,42 @@ fn clip_split(line: Text, sep: Text, whitespace: Bool) -> List[Text]:
         set fields = list_push(fields, current)
     return fields
 
-fn clip_lines(text: Text) -> List[Text]:
+# The lines of the text. A newline inside a quoted field (a quote opens where a field starts and closes at the next quote that
+# is not doubled) belongs to the field, so Guion's own output reads back; blank lines outside quotes are dropped.
+fn clip_lines(text: Text, sep: Text) -> List[Text]:
     var out: List[Text] = []
-    for raw in text_split(text_replace(text, "\r\n", "\n"), "\n"):
-        if raw != "":
-            set out = list_push(out, raw)
+    let chars = text_chars(text_replace(text, "\r\n", "\n"))
+    var current: List[Text] = []
+    var quoted = false
+    var previous = "\n"
+    var at = 0
+    while at < len(chars):
+        let c = chars[at]
+        if quoted:
+            set current = list_push(current, c)
+            if c == "\"":
+                if at + 1 < len(chars) and chars[at + 1] == "\"":
+                    set current = list_push(current, "\"")
+                    set at = at + 1
+                else:
+                    set quoted = false
+        else if c == "\n":
+            if len(current) > 0:
+                set out = list_push(out, text_join(current, ""))
+            set current = []
+        else:
+            if c == "\"" and (previous == "\n" or previous == "\t" or previous == " " or (sep != "" and previous == sep)):
+                set quoted = true
+            set current = list_push(current, c)
+        set previous = c
+        set at = at + 1
+    if len(current) > 0:
+        set out = list_push(out, text_join(current, ""))
     return out
 
 # The frame the text describes (see the module comment).
 pub fn frame_from_clipboard_text(text: Text, options: ClipboardOptions) -> Result[Frame, StdError]:
-    let lines = clip_lines(text)
+    let lines = clip_lines(text, options.sep)
     if len(lines) == 0:
         return Err(clip_failure("the clipboard holds no text"))
     var sep = options.sep
