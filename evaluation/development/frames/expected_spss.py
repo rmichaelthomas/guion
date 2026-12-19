@@ -12,6 +12,7 @@ are what `pandas.read_spss` holds for each file, as `name[kind]:cell|cell`.
 import datetime as dt
 import io
 import os
+import math
 import struct
 import warnings
 import zlib
@@ -192,7 +193,7 @@ def craft_sav(variables, nrows, compression=0, big=False, encoding_code=65001, e
                 cmds.append((254, None))
             elif not is_text and struct.unpack(e + "d", raw)[0] == SYSMIS:
                 cmds.append((255, None))
-            elif not is_text and struct.unpack(e + "d", raw)[0] == int(struct.unpack(e + "d", raw)[0]) and -100 <= struct.unpack(e + "d", raw)[0] <= 150:
+            elif not is_text and math.isfinite(struct.unpack(e + "d", raw)[0]) and struct.unpack(e + "d", raw)[0] == int(struct.unpack(e + "d", raw)[0]) and -100 <= struct.unpack(e + "d", raw)[0] <= 150:
                 cmds.append((int(struct.unpack(e + "d", raw)[0]) + 100, None))
             else:
                 cmds.append((253, raw))
@@ -653,10 +654,27 @@ def real_cases():
             CASES.append((label + tag + "_meta", 'frame_read_spss_with("%s", %s)' % (rel_path, opts_text(**o)), meta_lines(path, user_missing=user_missing), "meta"))
 
 
+def nonfinite_cases():
+    """pandas gives NaN and infinity as they are; here a NaN is a missing value and an infinity is an error (a frame holds none)."""
+    nan = float("nan")
+    inf = float("inf")
+    for comp in (0, 1):
+        tag = "c%d" % comp
+        okay = [Var("OK", 0, [1.0, 2.0, 3.0, 4.0], "ok", ("F", 8, 2)), Var("D", 0, [1.5, nan, 2.5, -nan if False else nan], "d", ("F", 8, 2))]
+        oracle_case("nonfinite_nan_" + tag, craft_sav(okay, 4, comp, False))
+        for word, value in (("inf", inf), ("ninf", -inf)):
+            both = [Var("OK", 0, [1.0, 2.0, 3.0, 4.0], "ok", ("F", 8, 2)), Var("D", 0, [1.5, nan, value, 2.5], "d", ("F", 8, 2))]
+            data = craft_sav(both, 4, comp, False)
+            write("nonfinite_%s_%s.sav" % (word, tag), data)
+            err("nonfinite_%s_%s" % (word, tag), 'frame_read_spss("%s")' % rel("in/nonfinite_%s_%s.sav" % (word, tag)), "E_FRAME_PARSE")
+            oracle_case("nonfinite_%s_%s_other_column" % (word, tag), data, fname="nonfinite_%s_%s.sav" % (word, tag), columns=["OK"])
+
+
 def main():
     main_cases()
     meta_cases()
     real_cases()
+    nonfinite_cases()
     error_cases()
     damaged_cases()
     emit()

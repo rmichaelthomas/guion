@@ -760,3 +760,12 @@ fn test_real_pyreadstat_missing_test_dta() -> Unit:
 
 fn test_real_pyreadstat_missing_test_dta_raw() -> Unit:
     expect("real_pyreadstat_missing_test_dta_raw", frame_read_stata_with("fixtures/binary/stata/real/pyreadstat_missing_test.dta", stata_read_with_categoricals(stata_read_options(), false)), ["index=", "var1[f32]:NA", "var2[f32]:NA", "var3[f32]:NA", "var4[f32]:NA", "var5[f32]:NA", "var6[f32]:NA", "var7[f32]:NA", "var8[f32]:NA", "var9[f32]:1.0"])
+
+fn test_nonfinite_118() -> Unit:
+    expect("nonfinite_118", frame_read_stata("fixtures/binary/stata/in/nonfinite_118.dta"), ["index=", "id[i32]:1|2|3|4|5", "d[f64]:1.5|NA|NA|NA|2.5", "f[f32]:1.5|NA|NA|NA|2.5"])
+
+fn test_nonfinite_117() -> Unit:
+    expect("nonfinite_117", frame_read_stata("fixtures/binary/stata/in/nonfinite_117.dta"), ["index=", "id[i32]:1|2|3|4|5", "d[f64]:1.5|NA|NA|NA|2.5", "f[f32]:1.5|NA|NA|NA|2.5"])
+
+fn test_nonfinite_114() -> Unit:
+    expect("nonfinite_114", frame_read_stata("fixtures/binary/stata/in/nonfinite_114.dta"), ["index=", "id[i32]:1|2|3|4|5", "d[f64]:1.5|NA|NA|NA|2.5", "f[f32]:1.5|NA|NA|NA|2.5"])

@@ -800,6 +800,21 @@ def real_cases():
         add(label + "_raw", 'frame_read_stata_with("%s", stata_read_with_categoricals(stata_read_options(), false))' % ("fixtures/binary/stata/real/" + fname), lines_for(path, flags=("nocats",)))
 
 
+def nonfinite_cases():
+    """In a .dta file every float or double above the largest ordinary value is one of Stata's missing codes (. and .a to .z), so
+    NaN and both infinities are missing values; pandas reads them as NaN, and so does this reader (no error, unlike Arrow)."""
+    inf = float("inf")
+    nan = float("nan")
+    vs = [V("id", "l", [1, 2, 3, 4, 5]), V("d", "d", [1.5, inf, -inf, nan, 2.5]), V("f", "f", [1.5, inf, -inf, nan, 2.5])]
+    for v in vs:
+        v.label = ""
+    for version, builder in ((118, craft_new), (117, craft_new), (114, craft_old)):
+        name = "in/nonfinite_%d.dta" % version
+        with open(fx(name), "wb") as f:
+            f.write(builder(version, False, vs))
+        add("nonfinite_%d" % version, 'frame_read_stata("%s")' % rel(name), lines_for(fx(name)))
+
+
 def main():
     old_cases()
     written_cases()
@@ -810,6 +825,7 @@ def main():
     write_cases()
     write_test_cases()
     real_cases()
+    nonfinite_cases()
     emit()
 
 

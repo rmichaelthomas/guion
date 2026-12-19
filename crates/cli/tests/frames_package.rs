@@ -85,8 +85,8 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_time.gu", 81),
         ("tests_tzio.gu", 7),
         ("tests_arrow.gu", 189),
-        ("tests_stata.gu", 170),
-        ("tests_spss.gu", 202),
+        ("tests_stata.gu", 173),
+        ("tests_spss.gu", 212),
     ] {
         named = guion(&package(), &["test", file]);
         assert!(named.status.success(), "{file}: {}", text(&named));
