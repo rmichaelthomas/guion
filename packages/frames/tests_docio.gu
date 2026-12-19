@@ -1,0 +1,70 @@
+import "src/lib.gu"
+import "src/xpath.gu"
+import "std:xml"
+import "std:text"
+
+fn sample_doc() -> XmlDocument:
+    let text = "<?xml version=\"1.0\"?><shelf xmlns:p=\"urn:p\"><book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price></book><book id=\"2\"><title>B</title><price>20</price></book><p:book id=\"3\"><title>C</title></p:book><!--c--></shelf>"
+    return unwrap(xml_parse(bytes_from_text(text)))
+
+fn nsmap() -> Map[Text, Text]:
+    return {"p": "urn:p"}
+
+fn picks(expr: Text) -> Text:
+    match xpath_elements(sample_doc(), expr, nsmap()):
+        Ok(nodes):
+            var ids: List[Text] = []
+            for node in nodes:
+                match xml_attribute(sample_doc(), node, "", "id"):
+                    Some(value):
+                        set ids = list_push(ids, value)
+                    None:
+                        set ids = list_push(ids, "-")
+            return text_join(ids, ",")
+        Err(problem):
+            return problem.code
+
+fn num(expr: Text) -> Text:
+    return unwrap(xpath_number_text(sample_doc(), expr, nsmap()))
+
+fn test_xpath_paths() -> Unit:
+    assert(picks("/shelf/book") == "1,2")
+    assert(picks("//book") == "1,2")
+    assert(picks("//p:book") == "3")
+    assert(picks("//*[@id]") == "1,2,3")
+    assert(picks("//book[2]") == "2")
+    assert(picks("//book[last()]") == "2")
+    assert(picks("//book[price > 15]") == "2")
+    assert(picks("//book[@lang='en']/following-sibling::*") == "2,3")
+    assert(picks("//title[.='B']/..") == "2")
+    assert(picks("//book[1] | //book[2]") == "1,2")
+    assert(picks("//book[title='A']/preceding-sibling::*") == "")
+    assert(picks("/shelf/*[position() >= 2]") == "2,3")
+    assert(picks("//price/ancestor::shelf/book[1]") == "1")
+
+fn test_xpath_values() -> Unit:
+    assert(num("count(//book)") == "2")
+    assert(num("sum(//price)") == "30.5")
+    assert(num("1 div 0") == "Infinity")
+    assert(num("0 div 0") == "NaN")
+    assert(num("-1 div 0") == "-Infinity")
+    assert(num("7 mod 3") == "1")
+    assert(num("-7 mod 3") == "-1")
+    assert(num("string-length('héllo')") == "5")
+    assert(num("round(2.5)") == "3")
+    assert(num("number('x')") == "NaN")
+    assert(unwrap(xpath_text(sample_doc(), "concat(//title[1], '-', substring('12345', 2, 3))", nsmap())) == "A-234")
+    assert(unwrap(xpath_text(sample_doc(), "translate('abc', 'abc', 'AB')", nsmap())) == "AB")
+    assert(unwrap(xpath_text(sample_doc(), "normalize-space('  a   b ')", nsmap())) == "a b")
+    assert(unwrap(xpath_boolean(sample_doc(), "//book/@id = 2", nsmap())))
+    assert(unwrap(xpath_boolean(sample_doc(), "not(//book/@id = 9)", nsmap())))
+
+fn test_xpath_errors() -> Unit:
+    assert(picks("//book[") == "E_FRAME_EXPR")
+    assert(picks("//book/@id") == "E_FRAME_EXPR")
+    assert(picks("$x") == "E_FRAME_EXPR")
+    assert(picks("nosuch()") == "E_FRAME_EXPR")
+    assert(picks("//q:book") == "")
+
+fn main() -> Int:
+    return 0
