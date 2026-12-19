@@ -630,7 +630,7 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
     let manifest = decl + "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.2\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/><manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>"
     let styles = decl + "<office:document-styles " + ods_namespaces() + " office:version=\"1.2\"></office:document-styles>"
     let entries = [ZipInput("mimetype", bytes_from_text("application/vnd.oasis.opendocument.spreadsheet"), 0, 0, ""), ZipInput("META-INF/manifest.xml", bytes_from_text(manifest), 0, 0, ""), ZipInput("content.xml", bytes_from_text(content), 0, 0, ""), ZipInput("styles.xml", bytes_from_text(styles), 0, 0, "")]
-    match zip_pack_method(entries, "deflate", 6, ""):
+    match zip_pack_stored(entries, ["mimetype"], "deflate", 6, ""):
         Ok(bytes):
             return Ok(bytes)
         Err(problem):

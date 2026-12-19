@@ -7073,6 +7073,18 @@ pub enum FramesFunction {
     /// multi-row statements `prefix (?, ...), (?, ...)` of at most `per_statement` rows each, every
     /// value bound as a parameter, and gives the number of rows. Native only.
     SqliteInsertColumns,
+    /// `(name: Text, cells: List[Text], options: Map[Text, Text])` ->
+    /// `Result[List[Record[CsvColumn]], FileError]` (format 115): one column from text cells that
+    /// are already in memory, read with the delimited-file reader's own rules (`na_values`,
+    /// `keep_default_na`, `na_filter`, `true_values`, `false_values`, `thousands`, `decimal`; the
+    /// kind is the first of `i64`, `f64`, `bool` and `text` that holds every present cell; a
+    /// column with no present cell is `f64`). Pure.
+    TextParseColumn,
+    /// `(page: Bytes)` -> `Result[Record[HtmlNodes], Record[StdError]]` (format 115): a tolerant
+    /// HTML page as a tree of parallel lists (the tag, text, parent, first, last and next node of
+    /// each node, and the attributes of each); the `Err` is a limit (more than 20,000,000 nodes, or
+    /// elements nested deeper than 512). Pure.
+    HtmlParse,
 }
 
 impl FramesFunction {
@@ -7090,14 +7102,18 @@ impl FramesFunction {
             | FramesFunction::TextEntryMask
             | FramesFunction::TextDictionary
             | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
-            FramesFunction::SqliteQueryColumns | FramesFunction::SqliteInsertColumns => {
-                Self::SQL_FIRST_FORMAT
-            }
+            FramesFunction::SqliteQueryColumns
+            | FramesFunction::SqliteInsertColumns
+            | FramesFunction::TextParseColumn
+            | FramesFunction::HtmlParse => Self::SQL_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    const ALL: [FramesFunction; 20] = [
+    /// The functions in code order, from code 0. Codes 18 and 19 are not used here: the
+    /// `JsonReadColumns` and `RenderRows` functions of the same format have them, and `EXTRA`
+    /// carries this branch's functions at their own codes.
+    const ALL: [FramesFunction; 18] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7116,11 +7132,20 @@ impl FramesFunction {
         FramesFunction::TextEntryMask,
         FramesFunction::TextDictionary,
         FramesFunction::FormatInstants,
-        FramesFunction::SqliteQueryColumns,
-        FramesFunction::SqliteInsertColumns,
+    ];
+
+    /// Functions whose codes are not their place in `ALL`.
+    const EXTRA: [(u8, FramesFunction); 4] = [
+        (20, FramesFunction::SqliteQueryColumns),
+        (21, FramesFunction::SqliteInsertColumns),
+        (22, FramesFunction::TextParseColumn),
+        (23, FramesFunction::HtmlParse),
     ];
 
     pub fn code(self) -> u8 {
+        if let Some((code, _)) = Self::EXTRA.iter().find(|(_, function)| *function == self) {
+            return *code;
+        }
         Self::ALL
             .iter()
             .position(|candidate| *candidate == self)
@@ -7128,6 +7153,9 @@ impl FramesFunction {
     }
 
     pub fn from_code(code: u8) -> Option<Self> {
+        if let Some((_, function)) = Self::EXTRA.iter().find(|(extra, _)| *extra == code) {
+            return Some(*function);
+        }
         Self::ALL.get(code as usize).copied()
     }
 
@@ -7153,6 +7181,8 @@ impl FramesFunction {
             FramesFunction::FormatInstants => "FormatInstants",
             FramesFunction::SqliteQueryColumns => "SqliteQueryColumns",
             FramesFunction::SqliteInsertColumns => "SqliteInsertColumns",
+            FramesFunction::TextParseColumn => "TextParseColumn",
+            FramesFunction::HtmlParse => "HtmlParse",
         }
     }
 
@@ -7160,6 +7190,7 @@ impl FramesFunction {
         Self::ALL
             .iter()
             .copied()
+            .chain(Self::EXTRA.iter().map(|(_, function)| *function))
             .find(|candidate| candidate.op_name() == name)
     }
 
@@ -7180,6 +7211,8 @@ impl FramesFunction {
                 | FramesFunction::TextEntryMask
                 | FramesFunction::TextDictionary
                 | FramesFunction::FormatInstants
+                | FramesFunction::TextParseColumn
+                | FramesFunction::HtmlParse
         )
     }
 
@@ -7228,6 +7261,10 @@ impl FramesFunction {
             FramesFunction::FileWriteBytes => {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
             }
+            FramesFunction::TextParseColumn => {
+                vec![Type::Text, Type::List(Box::new(Type::Text)), options]
+            }
+            FramesFunction::HtmlParse => vec![Type::Bytes],
             FramesFunction::SqliteQueryColumns => vec![
                 Type::NativeResource("Transaction".into()),
                 Type::Text,
@@ -7278,9 +7315,9 @@ impl FramesFunction {
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
-            FramesFunction::CsvReadColumnsWith | FramesFunction::CsvReadColumnsBytes => {
-                file(columns())
-            }
+            FramesFunction::CsvReadColumnsWith
+            | FramesFunction::CsvReadColumnsBytes
+            | FramesFunction::TextParseColumn => file(columns()),
             FramesFunction::CsvOpenColumns => file(Type::NativeResource("FileReader".into())),
             FramesFunction::CsvNextColumns => file(Type::Option(Box::new(columns()))),
             FramesFunction::ParquetRowGroups => {
@@ -7296,6 +7333,10 @@ impl FramesFunction {
             ),
             FramesFunction::SqliteInsertColumns => Type::Result(
                 Box::new(Type::Int),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::HtmlParse => Type::Result(
+                Box::new(Type::Record("HtmlNodes".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
         }

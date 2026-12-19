@@ -1221,7 +1221,7 @@ A page's nodes and a table's cells are held in lists, each at most `[runtime] ma
 
 - `ParquetReadOptions` from `parquet_read_options()`: `parquet_read_with_columns(options, names)`, `_filters(options, filters)`, `_row_groups(options, groups)`, `_keys(options, keys)` and `_pandas_metadata(options, value)`; `frame_read_parquet_options(path, options)` reads with them and `frame_read_parquet_filtered(path, filters)` is the short form for filters alone.
 - Filters are in disjunctive normal form like pyarrow's: a list (OR) of lists (AND) of `ParquetFilter` values made by `parquet_filter_int(column, op, value)`, `_float`, `_text`, `_bool`, `_timestamp(column, op, micros)` and, for `in` and `not in`, `_ints`, `_floats` and `_texts`. The operators are `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` and `not in`; a missing value matches none of them. Row groups whose statistics cannot hold a match are not read, then the rows are tested exactly, so the result is the same with or without statistics. An unknown column is `E_FRAME_COLUMN`, a value of the wrong kind `E_FRAME_KIND`, an unknown operator or an empty group `E_FRAME_VALUE`.
-- pandas metadata, read: the index columns the `pandas` entry of the file names become the frame's index, `category` columns come back as categories (the order and the `ordered` flag kept, from the entry `guion:categories` written here or from pandas' schema), and a time zone as the column's `tz`. `parquet_read_with_pandas_metadata(options, false)` ignores them. A pandas-written categorical keeps its unused categories in the file; the reader here gives the categories that occur, in order of first appearance (the one difference from pandas).
+- pandas metadata, read: the index columns the `pandas` entry of the file names become the frame's index, `category` columns come back as categories (the order and the `ordered` flag kept, from the entry `guion:categories` written here or from pandas' schema), and a time zone as the column's `tz`. `parquet_read_with_pandas_metadata(options, false)` ignores them. A pandas-written categorical keeps all its categories in the file's dictionary page, the unused ones too, in order; the reader gives that dictionary as the categories (pandas 3.1.1 gives the same for string categories and `ordered` from the `pandas` entry; a categorical of integers is a plain integer column in pandas, and here).
 - pandas metadata, written: `ParquetWriteOptions` from `parquet_write_options()`: `parquet_write_with_codec(options, name)`, `_index(options, "auto" | "true" | "false")` (`auto` writes a named index only), `_keys(options, keys)` and `_pandas_metadata(options, value)`; `frame_write_parquet_options(frame, path, options)` writes the file with a `pandas` entry (index columns, each column's type and `metadata`), `guion:categories` and, when a column is a category, an `ARROW:schema` entry, so pandas and pyarrow read the categories, their order and `ordered` back.
 - Compression and row groups, written: `parquet_write_with_compression_level(options, level)` (gzip 0 to 9, zstd 1 to 19, brotli 0 to 11) and `parquet_write_with_row_group_size(options, rows)` (1 or more rows to a row group); a level the codec does not take or a size under 1 is `E_PARQUET_ARGUMENT` when the file is written. `frame_write_parquet_with(frame, path, "zstd;level=9;row_group_rows=100000")` takes the same two settings in the codec text. The files are read by pyarrow and pandas.
 - `parquet_key_values(path)` returns the file's key/value metadata as a map; `parquet_set_key_values(path, keys, values)` replaces it by rewriting the footer only (the data pages are not touched). A file with an encrypted footer is `E_PARQUET_UNSUPPORTED`.
@@ -1233,18 +1233,17 @@ A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benc
 
 | Lane | Guion | pandas | Guion / pandas |
 |---|---|---|---|
-| xlsx read | 9,978 | 3,938 | 2.5 |
-| xlsx write | 1,552 | 6,077 | 0.26 |
-| SQL read, 1,000,000 rows | 230 | 833 | 0.28 |
-| SQL write, 1,000,000 rows | 393 | 884 | 0.44 |
-| XML read (`read_xml`) | 9,116 | 1,895 | 4.8 |
-| HTML read (`read_html`) | 15,194 | 3,339 | 4.6 |
-| Parquet read with a filter | 37 | 15.3 | 2.4 |
+| xlsx read | 9,765 | 3,930 | 2.5 |
+| xlsx write | 1,529 | 5,950 | 0.26 |
+| SQL read, 1,000,000 rows | 226 | 826 | 0.27 |
+| SQL write, 1,000,000 rows | 392 | 887 | 0.44 |
+| XML read (`read_xml`) | 3,784 | 1,907 | 2.0 |
+| HTML read (`read_html`) | 4,124 | 3,345 | 1.2 |
+| Parquet read with a filter | 36 | 14.7 | 2.4 |
 
-XML and HTML are slower than pandas, whose parsers (lxml, and html5lib or lxml for HTML) are C code. Measured on the 100,000-row files: reading XML takes 0.2 s to parse, 0.4 s for the XPath, 4.9 s to turn the nodes into rows of text and 4.2 s to turn the text into typed columns (`cells_column`, about 4 microseconds a cell, shared with the CSV and clipboard readers); reading HTML takes about 7 s in the tolerant tokenizer (written in Guion, one pass over 7.5 MB), 1 s for the rows and 3.6 s for the typed columns. Neither is quadratic: 4,000 rows take half the time of 8,000.
+Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); `tests_html_native.gu` compares it with the Guion one over random pages. Reading an xlsx sheet takes 9.7 s of which most is the event reader of the sheet's XML (about 2 million cells); it does not use the text-cell rule set for numbers.
 
 ### Differences from pandas
 
-- One workbook writer, not a choice of engine; strings are written inline and the date formats registered as custom number formats. An `.ods` file's `mimetype` entry is stored deflated (LibreOffice, odfpy and pandas read it). `frame_read_sql` and the other readers give `f64` for an integer column that holds a gap, as pandas does.
-- Categories read from a file pandas wrote come back in order of first appearance, and unused categories are not kept (Parquet, above).
+- One workbook writer, not a choice of engine; strings are written inline and the date formats registered as custom number formats. An `.ods` file's `mimetype` is its first entry, stored, with no extra field (`zip_pack_stored` in `std:zip`), as the OpenDocument package format requires. `frame_read_sql` and the other readers give `f64` for an integer column that holds a gap, as pandas does.
 - Text that starts with `=` is written to a workbook as a string, not as a formula, unless `strings_to_formulas` is set; pandas' `to_excel` with openpyxl writes it as a formula.

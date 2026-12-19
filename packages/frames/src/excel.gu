@@ -70,7 +70,7 @@ fn xl_max_cells() -> Int:
     return 20000000
 
 fn xl_ns() -> Text:
-    return "http:" + "//www.w3.org/2000/xmlns/"
+    return "http://www.w3.org/2000/xmlns/"
 
 # ---------------------------------------------------------------------------------------------
 # Number formats: which cells are dates
@@ -1222,19 +1222,17 @@ pub record ExcelWriter:
 fn xl_write_failure(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "xlsx: " + message, "", 0, 0)
 
-# The namespace names below are identifiers, not addresses the package contacts; they are written in two parts so
-# `guion check` does not read them as network hosts.
 fn xl_main_ns() -> Text:
-    return "http:" + "//schemas.openxmlformats.org/spreadsheetml/2006/main"
+    return "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 fn xl_rel_ns() -> Text:
-    return "http:" + "//schemas.openxmlformats.org/officeDocument/2006/relationships"
+    return "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 fn xl_pkg_rel_ns() -> Text:
-    return "http:" + "//schemas.openxmlformats.org/package/2006/relationships"
+    return "http://schemas.openxmlformats.org/package/2006/relationships"
 
 fn xl_ct_ns() -> Text:
-    return "http:" + "//schemas.openxmlformats.org/package/2006/content-types"
+    return "http://schemas.openxmlformats.org/package/2006/content-types"
 
 fn xl_decl() -> Text:
     return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
@@ -1356,7 +1354,7 @@ fn xl_copy_into(target: XmlDocument, parent: XmlNode, source: XmlDocument, node:
         return Err(xl_xml_failure(error(made), "xml"))
     let fresh = unwrap(made)
     for attribute in xml_attributes(source, node):
-        if attribute.name.namespace != "http:" + "//www.w3.org/2000/xmlns/":
+        if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
             let checked_1 = xl_xml_ok(xml_set_attribute(target, fresh, attribute.name, attribute.value), "xml")?
     for child in xml_children(source, node):
         let checked_2 = xl_copy_into(target, fresh, source, child)?

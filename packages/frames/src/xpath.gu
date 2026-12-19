@@ -64,7 +64,7 @@ fn xp_set_limit() -> Int:
     return 400000
 
 fn xp_xmlns() -> Text:
-    return "http:" + "//www.w3.org/2000/xmlns/"
+    return "http://www.w3.org/2000/xmlns/"
 
 # ---------------------------------------------------------------------------------------------
 # Lexer
@@ -1325,7 +1325,7 @@ fn xp_lang_matches(env: XEnv, node: Int, wanted: Text) -> Bool:
     let chain = list_concat([node], xk_ancestors(env, node))
     for key in chain:
         if xk_kind(env, key) == "element":
-            match xml_attribute(env.doc, XmlNode(xk_id(key)), "http:" + "//www.w3.org/XML/1998/namespace", "lang"):
+            match xml_attribute(env.doc, XmlNode(xk_id(key)), "http://www.w3.org/XML/1998/namespace", "lang"):
                 Some(found):
                     let have = text_lower(found)
                     let want = text_lower(wanted)

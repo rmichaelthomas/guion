@@ -59,6 +59,7 @@ pub mod data;
 pub mod deflate;
 pub mod frames_host;
 mod frames_text;
+mod html_tree;
 pub mod lz4;
 pub mod lz4_frame;
 #[allow(

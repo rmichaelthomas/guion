@@ -26,6 +26,7 @@
 
 import "std:text"
 import "std:regex"
+import "std:types"
 import "column.gu"
 import "frame.gu"
 import "cells.gu"
@@ -277,6 +278,14 @@ fn slice_text(data: Bytes, start: Int, stop: Int) -> Text:
 # Parses a page. Everything that changes the tree is inside this one function so that its lists are
 # extended in place.
 pub fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
+    match native_html_parse(data):
+        Ok(nodes):
+            return Ok(HtmlTree(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.last, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value))
+        Err(problem):
+            return Err(html_format_failure(problem.message))
+
+# The same reading in Guion, which the native one is tested against.
+pub fn html_parse_in_guion(data: Bytes) -> Result[HtmlTree, StdError]:
     var tag: List[Text] = ["#document"]
     var text: List[Text] = [""]
     var parent: List[Int] = [-1]

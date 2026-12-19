@@ -2800,6 +2800,54 @@ pub fn read_bytes(
     reader.read_all(meter)
 }
 
+/// One column from text cells held in memory, read with the delimited-file reader's own rules:
+/// the same missing values, number forms and bool texts, and the same order of kinds. The cells
+/// are the field texts as they are (nothing is unquoted). `options` is read as for a file; the
+/// separator, quote and header options do not apply.
+pub fn text_column(name: &str, cells: &[&str], options: &Options) -> Result<ColumnData, CsvError> {
+    let total: usize = cells.iter().map(|cell| cell.len()).sum();
+    if total >= QUOTED as usize - 1 {
+        return Err(option_error("the cells hold more than 2 GiB of text"));
+    }
+    let mut input = Vec::with_capacity(total);
+    let mut spans = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let start = input.len() as u32;
+        input.extend_from_slice(cell.as_bytes());
+        spans.push((start, input.len() as u32));
+    }
+    let store = Store {
+        input: &input,
+        arena: Vec::new(),
+        spans,
+        lines: (1..=cells.len() as u32).collect(),
+        rows: cells.len(),
+    };
+    let mut values = if options.na_filter {
+        options.na_global.clone()
+    } else {
+        Vec::new()
+    };
+    if options.na_filter {
+        if let Some(extra) = options.na_by_column.get(name) {
+            values.extend(extra.iter().cloned());
+        }
+    }
+    let na_sets = [NaSet::new(values)];
+    let used = [0usize];
+    let fixed = [None];
+    let names = [name.to_owned()];
+    let converter = Converter {
+        store: &store,
+        options,
+        used: &used,
+        na_sets: &na_sets,
+        fixed: &fixed,
+        names: &names,
+    };
+    converter.convert_column(0, 0)
+}
+
 /// The columns as the program sees them: a list of `CsvColumn` records.
 pub fn columns_value(columns: Vec<ColumnData>) -> guion_model::Value {
     use guion_model::{ArrayData, ArrayValue, Shared, Value};

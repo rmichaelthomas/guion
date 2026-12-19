@@ -1,0 +1,98 @@
+import "src/lib.gu"
+import "std:text"
+
+# The native reading of text cells (`native_text_parse_column`, the delimited-file reader's rules) against the
+# reading in Guion, over random columns of the texts that tell the rules apart.
+
+fn tokens() -> List[Text]:
+    return ["0", "1", "-1", "+7", "007", "-0", "42", "123456789012", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "1.5", "-2.25", ".5", "5.", "+.5", "1e5", "1E-3", "2.5e+2", "1,000", "1,234,567", "1,5", "1.000,5", " 5", "5 ", " 5 ", "1.5.2", "--1", "1-2", "e", "+", "-", ".", "", "NA", "NaN", "nan", "null", "NULL", "None", "n/a", "#N/A", "<NA>", "True", "TRUE", "true", "False", "false", "yes", "no", "abc", "x y", "inf", "-inf", "Infinity", "0x10", "1_000", "00.50", "99999999999999999999", "1e400", "0e0", "é", "日本"]
+
+fn next(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+fn column_text_of(column: Column) -> Text:
+    var out = column_kind(column) + ":"
+    var at = 0
+    var valid = array_to_list(column_valid(column))
+    if len(valid) == 0:
+        var filler: List[Bool] = []
+        while len(filler) < column_len(column):
+            set filler = list_push(filler, true)
+        set valid = filler
+    while at < column_len(column):
+        if valid[at]:
+            set out = out + column_cell_text(column, at) + "|"
+        else:
+            set out = out + "<missing>|"
+        set at = at + 1
+    return out
+
+fn rules_set(which: Int) -> CellRules:
+    let base = cell_rules()
+    if which == 0:
+        return base
+    if which == 1:
+        return cell_rules_with_thousands(base, ",")
+    if which == 2:
+        return cell_rules_with_decimal(base, ",")
+    if which == 3:
+        return cell_rules_with_na_filter(base, false)
+    if which == 4:
+        return cell_rules_with_na_values(base, ["abc", "yes", "5"])
+    if which == 5:
+        return cell_rules_with_keep_default_na(base, false)
+    if which == 6:
+        return cell_rules_with_column_na_values(base, {"c": ["no", "1.5"]})
+    return cell_rules_with_decimal(cell_rules_with_thousands(base, "."), ",")
+
+fn test_native_cells_match_the_guion_reading() -> Unit:
+    let pool = tokens()
+    var seed = 12345
+    var checked = 0
+    var round = 0
+    while round < 800:
+        set seed = next(seed)
+        let length = 1 + seed % 9
+        # Most columns draw from a few tokens, so columns of one kind occur as well as mixed ones.
+        set seed = next(seed)
+        let width = 1 + seed % 6
+        set seed = next(seed)
+        let first = seed % len(pool)
+        var cells: List[Text] = []
+        var at = 0
+        while at < length:
+            set seed = next(seed)
+            set cells = list_push(cells, pool[(first + seed % width * 7) % len(pool)])
+            set at = at + 1
+        let rules = rules_set(round % 8)
+        let native = unwrap(cells_column("c", cells, rules))
+        let plain = unwrap(cells_column_in_guion("c", cells, rules))
+        let left = column_text_of(native)
+        let right = column_text_of(plain)
+        if left != right:
+            print("cells " + text_join(cells, "|") + " rules " + int_to_text(round % 8))
+            print("native " + left)
+            print("guion  " + right)
+        assert(left == right)
+        set checked = checked + 1
+        set round = round + 1
+    assert(checked == 800)
+
+fn test_native_cells_cover_every_token_alone() -> Unit:
+    for token in tokens():
+        for which in [0, 1, 2, 3, 7]:
+            let rules = rules_set(which)
+            let native = unwrap(cells_column("c", [token], rules))
+            let plain = unwrap(cells_column_in_guion("c", [token], rules))
+            if column_text_of(native) != column_text_of(plain):
+                print("token `" + token + "` rules " + int_to_text(which) + ": " + column_text_of(native) + " vs " + column_text_of(plain))
+            assert(column_text_of(native) == column_text_of(plain))
+
+fn test_cells_frame_rows_pads_and_refuses_long_rows() -> Unit:
+    let frame = unwrap(cells_frame_rows(["a", "b"], [["1", "x"], ["2"], ["3", "z"]], cell_rules()))
+    assert(frame_rows(frame) == 3)
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
+    assert(is_ok(cells_frame_rows(["a"], [["1", "2"]], cell_rules())) == false)
+
+fn main() -> Int:
+    return 0

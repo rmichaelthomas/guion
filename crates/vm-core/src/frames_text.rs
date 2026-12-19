@@ -14,7 +14,7 @@ fn invalid(what: &str, span: Span) -> RuntimeError {
     RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span)
 }
 
-fn entries_of(value: &Value, span: Span) -> Result<Vec<&str>, RuntimeError> {
+pub(crate) fn entries_of(value: &Value, span: Span) -> Result<Vec<&str>, RuntimeError> {
     let Value::List(items) = value else {
         return Err(invalid("expected List[Text]", span));
     };

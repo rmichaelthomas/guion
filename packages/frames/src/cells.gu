@@ -10,6 +10,7 @@
 # takes the same rules as a map of options; this is the one for cells already in memory.
 
 import "std:text"
+import "std:csv"
 import "column.gu"
 import "cast.gu"
 import "frame.gu"
@@ -128,6 +129,18 @@ fn numeric_text(cell: Text, rules: CellRules) -> Text:
         set text = text_replace_native(text, rules.decimal, ".")
     return text
 
+# The text an integer is read from: as `numeric_text`, except that a thousands mark before the first digit is no
+# integer (the delimited-file reader's rule; as a float it is still read).
+fn int_text(cell: Text, rules: CellRules) -> Text:
+    if rules.thousands != "":
+        let chars = text_chars(text_trim_native(cell))
+        var at = 0
+        if len(chars) > 0 and (chars[0] == "+" or chars[0] == "-"):
+            set at = 1
+        if at < len(chars) and chars[at] == rules.thousands:
+            return "?"
+    return numeric_text(cell, rules)
+
 fn as_int(text: Text) -> Option[Int]:
     if not plain_digits(text_chars(text)):
         return None
@@ -172,7 +185,7 @@ fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
     var bools = true
     for cell in present:
         let text = numeric_text(cell, rules)
-        if ints and not is_some(as_int(text)):
+        if ints and not is_some(as_int(int_text(cell, rules))):
             set ints = false
         if floats and not is_some(as_float(text)):
             set floats = false
@@ -201,9 +214,63 @@ fn text_column_of(name: Text, cells: List[Text], missing: List[Bool]) -> Column:
         set at = at + 1
     return column_text_opt(name, options)
 
+# The native reading of a column of cells under the rules, as the delimited-file reader reads one: its missing
+# texts, its number forms, bool texts and order of kinds. None when the rules ask for more than it does (a fixed
+# kind, extra bool texts, dates) or the cells hold nothing, and the reading below is used.
+fn cells_native_column(name: Text, cells: List[Text], rules: CellRules) -> Option[Column]:
+    let nothing: Option[Column] = None
+    if len(cells) == 0 or rules.default_kind != "" or map_has(rules.kinds, name) or len(rules.true_values) > 0 or len(rules.false_values) > 0 or contains(rules.parse_dates, name):
+        return nothing
+    var na: List[Text] = rules.na_values
+    match map_get(rules.column_na_values, name):
+        Some(more):
+            set na = list_concat(na, more)
+        None:
+            set na = na
+    var decimal = rules.decimal
+    if decimal == "":
+        set decimal = "."
+    var options: Map[Text, Text] = {}
+    set options = map_set(options, "na_values", text_join_native(na, "\u{1f}"))
+    set options = map_set(options, "keep_default_na", bool_option(rules.keep_default_na))
+    set options = map_set(options, "na_filter", bool_option(rules.na_filter))
+    set options = map_set(options, "thousands", rules.thousands)
+    set options = map_set(options, "decimal", decimal)
+    let read = native_text_parse_column(name, cells, options)
+    if not is_ok(read):
+        return nothing
+    let parts = unwrap(read)
+    if len(parts) != 1:
+        return nothing
+    let part = parts[0]
+    if part.kind == "i64":
+        return Some(column_from_i64(part.name, part.ints, part.valid))
+    if part.kind == "f64":
+        return Some(column_from_f64(part.name, part.floats, part.valid))
+    if part.kind == "bool":
+        return Some(column_from_bool(part.name, part.flags, part.valid))
+    let made = column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    if is_ok(made):
+        return Some(unwrap(made))
+    return nothing
+
+fn bool_option(value: Bool) -> Text:
+    if value:
+        return "true"
+    return "false"
+
 # One column from its text cells under the rules (`name` picks the column's own `dtype`, missing
 # texts and date reading). A cell that does not fit a fixed kind is `E_FRAME_PARSE`.
 pub fn cells_column(name: Text, cells: List[Text], rules: CellRules) -> Result[Column, StdError]:
+    match cells_native_column(name, cells, rules):
+        Some(column):
+            return Ok(column)
+        None:
+            let nothing = 0
+    return cells_column_in_guion(name, cells, rules)
+
+# The same reading in Guion, for every rule the native one does not take. Tests compare the two.
+pub fn cells_column_in_guion(name: Text, cells: List[Text], rules: CellRules) -> Result[Column, StdError]:
     let known = na_set(rules, name)
     var missing: List[Bool] = []
     var present: List[Text] = []
@@ -229,7 +296,7 @@ pub fn cells_column(name: Text, cells: List[Text], rules: CellRules) -> Result[C
         var row = 0
         for cell in cells:
             if not missing[row]:
-                match as_int(numeric_text(cell, rules)):
+                match as_int(int_text(cell, rules)):
                     Some(value):
                         set ints = list_set(ints, row, value)
                     None:
@@ -316,17 +383,19 @@ pub fn cells_frame(names: List[Text], columns: List[List[Text]], rules: CellRule
 # The same from rows of cells (every row as long as `names`; a short row is padded with missing,
 # a long one is `E_FRAME_SHAPE`).
 pub fn cells_frame_rows(names: List[Text], rows: List[List[Text]], rules: CellRules) -> Result[Frame, StdError]:
-    var columns: List[List[Text]] = []
-    for name in names:
-        set columns = list_push(columns, [])
     for row in rows:
         if len(row) > len(names):
             return Err(frame_error("E_FRAME_SHAPE", "a row has more cells than there are column names"))
-        var at = 0
-        while at < len(names):
+    # One pass for each column, so each column's list is built in place.
+    var columns: List[List[Text]] = []
+    var at = 0
+    while at < len(names):
+        var cells: List[Text] = []
+        for row in rows:
             if at < len(row):
-                set columns = list_set(columns, at, list_push(columns[at], row[at]))
+                set cells = list_push(cells, row[at])
             else:
-                set columns = list_set(columns, at, list_push(columns[at], ""))
-            set at = at + 1
+                set cells = list_push(cells, "")
+        set columns = list_push(columns, cells)
+        set at = at + 1
     return cells_frame(names, columns, rules)

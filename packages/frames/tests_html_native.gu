@@ -1,0 +1,50 @@
+import "src/lib.gu"
+import "src/html.gu"
+import "std:text"
+
+# The native HTML reader (`native_html_parse`) against the one in Guion, over random pages made of the pieces that
+# tell tolerant parsers apart: missing end tags, implied rows, comments, CDATA, raw text elements, attributes with
+# and without quotes, character references, stray `<` and text with no tag.
+
+fn pieces() -> List[Text]:
+    return ["<table>", "</table>", "<tr>", "</tr>", "<td>", "</td>", "<th>", "</th>", "<thead>", "</thead>", "<tbody>", "</tbody>", "<tfoot>", "<caption>", "</caption>", "<colgroup>", "<col>", "<p>", "</p>", "<div>", "</div>", "<ul>", "<li>", "</li>", "<dl>", "<dt>", "<dd>", "<select>", "<option>", "<optgroup>", "<br>", "<br/>", "<img src=a.png alt='x y'>", "<a href=\"u?a=1&amp;b=2\">", "</a>", "<b>", "</b>", "<span style=\"display: none\">", "</span>", "<!-- c -->", "<!-- open", "<![CDATA[x<y]]>", "<?xml v?>", "<!DOCTYPE html>", "<script>if (a < b) { x = '</p>'; }</script>", "<style>td{}</style>", "<script>never closed", "text", " ", "\n", "a &amp; b", "&lt;&#65;&#x42;&#0;&bogus;&", "&nbsp;x", "é日本", "a < b", "<", "<>", "<1>", "x<", "<TD COLSPAN=2 colspan=3>", "<td class=\"a\" id=b disabled>", "<td =x>", "<td a='unclosed>", "<td a=b/>", "</", "</td", "</nope>", "<html>", "<head>", "<body>", "</html>"]
+
+fn lcg(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+fn same(left: HtmlTree, right: HtmlTree) -> Bool:
+    return left.tag == right.tag and left.text == right.text and left.parent == right.parent and left.first == right.first and left.last == right.last and left.next == right.next and left.attr_start == right.attr_start and left.attr_count == right.attr_count and left.attr_name == right.attr_name and left.attr_value == right.attr_value
+
+fn test_native_html_matches_the_guion_reader() -> Unit:
+    let pool = pieces()
+    var seed = 777
+    var round = 0
+    while round < 600:
+        set seed = lcg(seed)
+        let count = 1 + seed % 14
+        var page = ""
+        var at = 0
+        while at < count:
+            set seed = lcg(seed)
+            set page = page + pool[seed % len(pool)]
+            set at = at + 1
+        let data = bytes_from_text(page)
+        let native = unwrap(html_parse(data))
+        let plain = unwrap(html_parse_in_guion(data))
+        if not same(native, plain):
+            print("page: " + page)
+        assert(same(native, plain))
+        set round = round + 1
+
+fn test_native_html_limits_are_errors() -> Unit:
+    var deep = ""
+    var at = 0
+    while at < 600:
+        set deep = deep + "<div>"
+        set at = at + 1
+    assert(is_ok(html_parse(bytes_from_text(deep))) == false)
+    assert(is_ok(html_parse_in_guion(bytes_from_text(deep))) == false)
+    assert(is_ok(html_parse(bytes_from_text(""))))
+
+fn main() -> Int:
+    return 0

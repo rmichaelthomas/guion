@@ -1290,6 +1290,16 @@ impl ChunkReader<'_> {
         }
     }
 
+    /// Puts every text entry of the dictionary page into the column's dictionary, in page order,
+    /// so the unused ones are kept and the codes follow the file's own order.
+    fn preload_categories(&mut self, builder: &mut Builder) {
+        if let Some(DictOut::Texts { strings, remap }) = self.dictionary.as_mut() {
+            for (index, text) in strings.iter().enumerate() {
+                remap[index] = builder.dictionary.code(text) as i64;
+            }
+        }
+    }
+
     pub(super) fn read_dictionary(
         &mut self,
         data: &[u8],
@@ -1450,6 +1460,9 @@ struct Chunk<'a> {
     conv: Conv,
     meta: &'a md::ColumnMetaData,
     rows: usize,
+    /// A column the file's `pandas` metadata calls categorical: its dictionary page is the
+    /// categories, in order, the unused ones too, so they all go into the column's dictionary.
+    categories: bool,
 }
 
 /// Reads every page of one column chunk into `builder`.
@@ -1822,6 +1835,9 @@ fn read_chunk_pages(
                         None => unpack_page(reader.codec, &body, uncompressed, meter, &column)?,
                     };
                     reader.read_dictionary(&data, page)?;
+                    if chunk.categories {
+                        reader.preload_categories(builder);
+                    }
                     builder.settle(meter)?;
                     Ok(0)
                 }
@@ -2189,6 +2205,10 @@ fn read_columns_in(
     }
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
+    let categorical: Vec<bool> = selected
+        .iter()
+        .map(|&index| pandas_categorical(&meta, &layout.tops[index].name))
+        .collect();
     for group in &meta.row_groups {
         let rows = group.num_rows as usize;
         for (position, &index) in selected.iter().enumerate() {
@@ -2207,6 +2227,7 @@ fn read_columns_in(
                 conv,
                 meta: chunk_meta,
                 rows,
+                categories: categorical[position],
             };
             read_chunk(source, &chunk, builder, meter, &mut pool)?;
         }
@@ -2235,6 +2256,28 @@ fn read_columns_in(
         }
     }
     Ok(columns)
+}
+
+/// Whether the file's `pandas` metadata calls the column categorical.
+fn pandas_categorical(meta: &FileMetaData, name: &str) -> bool {
+    for (key, value) in &meta.key_value {
+        if key != "pandas" {
+            continue;
+        }
+        let Ok(document) = guion_json::from_str::<guion_json::Value>(value) else {
+            continue;
+        };
+        if let Some(entries) = document["columns"].as_array() {
+            for entry in entries {
+                if entry["name"].as_str() == Some(name)
+                    && entry["pandas_type"].as_str() == Some("categorical")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The time zone a flat timestamp column reads in: the zone the `pandas` metadata gives it, or UTC

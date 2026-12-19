@@ -460,6 +460,48 @@ fn test_sql_insert_columns_binds_values_and_checks_shapes() -> Unit:
 
 # ---- Parquet -------------------------------------------------------------------------------------------
 
+fn test_pandas_categories_keep_their_order_and_unused_entries() -> Unit:
+    # pandas 3.1.1 reads this file back as: ord = category ['c', 'b', 'a', 'z'] ordered, unord = category
+    # ['x', 'y', 'w'] unordered, plain = str, ints = int64 (a pyarrow file keeps the categories in its dictionary
+    # page, the unused ones too).
+    let frame = unwrap(frame_read_parquet_options("fixtures/docio/pandas_categories.parquet", parquet_read_options()))
+    let ordered = unwrap(frame_column(frame, "ord"))
+    assert(column_kind(ordered) == "category")
+    assert(column_dictionary(ordered) == ["c", "b", "a", "z"])
+    assert(column_is_ordered(ordered))
+    assert(column_cell_text(ordered, 0) == "b" and column_cell_text(ordered, 3) == "c")
+    let unordered = unwrap(frame_column(frame, "unord"))
+    assert(column_dictionary(unordered) == ["x", "y", "w"])
+    assert(column_is_ordered(unordered) == false)
+    assert(array_to_list(column_valid(unordered)) == [true, true, true, false])
+    assert(column_kind(unwrap(frame_column(frame, "plain"))) == "text")
+    assert(column_kind(unwrap(frame_column(frame, "ints"))) == "i64")
+
+fn test_ods_mimetype_is_the_first_entry_and_stored() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3])]))
+    let bytes = unwrap(frames_ods_bytes(["S"], [frame], excel_write_options()))
+    let entries = unwrap(zip_list_bytes(bytes))
+    assert(entries[0].name == "mimetype")
+    assert(entries[0].method == "stored")
+    assert(entries[1].method != "stored")
+    # The raw bytes: a local header (signature, method 0 at offset 8), the name at 30, and the media type itself right after it.
+    let media = "application/vnd.oasis.opendocument.spreadsheet"
+    assert(bytes[0] == 80 and bytes[1] == 75 and bytes[2] == 3 and bytes[3] == 4)
+    assert(bytes[8] == 0 and bytes[9] == 0)
+    assert(bytes[28] == 0 and bytes[29] == 0)
+    assert(bytes_slice(bytes, 30, 38) == bytes_from_text("mimetype"))
+    assert(bytes_slice(bytes, 38, 38 + len(media)) == bytes_from_text(media))
+    assert(unwrap(zip_read_entry_bytes(bytes, "mimetype", 1000)) == bytes_from_text(media))
+
+fn test_zip_pack_stored_stores_the_named_entries_only() -> Unit:
+    let entries = [ZipInput("a.txt", bytes_from_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0, 0, ""), ZipInput("b.txt", bytes_from_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), 0, 0, "")]
+    let packed = unwrap(zip_pack_stored(entries, ["b.txt"], "deflate", 6, ""))
+    let listed = unwrap(zip_list_bytes(packed))
+    assert(listed[0].method == "deflate" and listed[1].method == "stored")
+    assert(listed[1].size == listed[1].compressed_size)
+    assert(unwrap(zip_read_entry_bytes(packed, "b.txt", 1000)) == bytes_from_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    assert(is_ok(zip_pack_stored(entries, ["missing"], "deflate", 6, "")) == false)
+
 fn test_parquet_options_roundtrip_with_categories_and_index() -> Unit:
     let categories = unwrap(column_category(column_text("c", ["b", "a", "b"]), ["b", "a", "unused"], true))
     let frame = unwrap(frame_with_index(unwrap(frame_new([column_i64("id", [10, 20, 30]), categories, column_text("s", ["x", "y", "z"])])), ["id"]))

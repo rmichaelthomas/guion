@@ -1645,6 +1645,60 @@ fn main() -> Int:
     );
 }
 
+/// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
+/// the browser VM answers as native does.
+#[test]
+fn browser_text_parse_column_and_html_parse_match_native() {
+    agree(
+        "frames-text-parse-html",
+        r##"import "std:csv"
+import "std:types"
+
+fn describe(parts: List[CsvColumn]) -> Text:
+    let part = parts[0]
+    var out = part.name + ":" + part.kind
+    if part.kind == "i64":
+        set out = out + ":" + int_to_text(array_get(part.ints, 0)) + int_to_text(array_get(part.ints, 2))
+    if part.kind == "f64":
+        set out = out + ":" + float_to_text(array_get(part.floats, 0))
+    if part.kind == "text":
+        set out = out + ":" + part.dictionary[0]
+    set out = out + ":" + int_to_text(array_size(part.valid))
+    return out
+
+fn transcript() -> Text:
+    let none: Map[Text, Text] = {}
+    var out = describe(unwrap(native_text_parse_column("a", ["1", "NA", "3"], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("b", ["1.5", "2", ""], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("c", ["x", "y", "x"], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("d", ["1,5", "2,5"], {"decimal": ","})))
+    match native_text_parse_column("e", ["1"], {"nope": "1"}):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    let page = unwrap(native_html_parse(bytes_from_text("<table><tr><td>a&amp;b<td class=x>2</table>")))
+    set out = out + "|" + page.tag[0] + "," + page.tag[2] + "," + page.tag[4] + "," + page.text[5] + "," + int_to_text(len(page.tag)) + "," + page.attr_name[0] + page.attr_value[0]
+    var deep = ""
+    var at = 0
+    while at < 600:
+        set deep = deep + "<div>"
+        set at = at + 1
+    match native_html_parse(bytes_from_text(deep)):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["a:i64:13:3|b:f64:1.5:3|c:text:x:3|d:f64:1.5:2|E_CSV_OPTION|"],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

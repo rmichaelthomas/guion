@@ -523,6 +523,7 @@ native_gzip_compress(Bytes) -> Bytes
 native_gzip_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_hex_decode(Text) -> Option[Bytes]
 native_hex_encode(Bytes) -> Text
+native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
 native_log_append(Text, Text) -> Result[Unit, FileError]
 native_log_default_level() -> Text
 native_lz4_compress(Bytes) -> Bytes
@@ -629,6 +630,7 @@ native_text_entry_ints(List[Text], Int) -> Array[i64]
 native_text_entry_map(List[Text], Int, Text, Text, List[Int]) -> Record[TextMapping]
 native_text_entry_mask(List[Text], Text, Int) -> Result[Array[bool], Text]
 native_text_normalize(Text, Text) -> Result[Text, Record[StdError]]
+native_text_parse_column(Text, List[Text], Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
 native_time_local_datetime(Record[Instant], Text) -> Result[Record[LocalDateTime], Record[TimeError]]
 native_time_parse_timestamp_with(Text, Text) -> Result[Record[Instant], Record[TimeError]]
 native_time_parse_timestamps(List[Text], Text) -> Result[Record[TimestampBatch], Record[TimeError]]
@@ -1581,6 +1583,7 @@ std:zip — pub fn zip_extract_password(archive: Text, destination: Text, passwo
 std:zip — pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]
 std:zip — pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_write_method(directory: Text, archive: Text, method: Text, level: Int, comment: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_pack_stored(entries: List[ZipInput], stored: List[Text], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack_method(entries: List[ZipInput], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]
@@ -1910,6 +1913,7 @@ E_HEX_INVALID
 E_HLC
 E_HLC_COUNTER
 E_HLC_DRIFT
+E_HTML_LIMIT
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
 E_HTTP_HEADER_INVALID
@@ -2592,4 +2596,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:e87fcde0abb6934a18eb89d229f25558955d50b75f1e3740d817085279ba00d9. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:de61040014729054e1ad9a4b45cf4d50b488a9d4f0924abde1f9b88a9851bd88. Validated by `cargo xtask agent-reference --check`. -->

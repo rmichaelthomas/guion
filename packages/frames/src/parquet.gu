@@ -937,11 +937,9 @@ fn pq_restore(frame: Frame, pandas: PqPandas, guion_categories: Text) -> Result[
                         Some(names):
                             set made = column_category(column, names, pandas.ordered[at])?
                         None:
-                            let categorical = column_as_category(column)?
-                            if pandas.ordered[at]:
-                                set made = column_category(column, column_dictionary(categorical), true)?
-                            else:
-                                set made = categorical
+                            # A pandas file's dictionary page holds the categories in their order, the unused ones too;
+                            # the reader gives that dictionary for a column the `pandas` metadata calls categorical.
+                            set made = column_category(column, column_dictionary(column), pandas.ordered[at])?
             None:
                 let skip = 0
         set columns = list_push(columns, made)

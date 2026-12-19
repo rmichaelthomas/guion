@@ -205,7 +205,9 @@ pub fn run_archive(
                 if directory {
                     entry_name.push('/');
                 }
-                let mode = match mode.to_i64().unwrap_or(0) {
+                // Bit 16 of the mode asks for this entry to be stored, not compressed.
+                let stored_entry = mode.to_i64().unwrap_or(0) & STORED_FLAG != 0;
+                let mode = match mode.to_i64().unwrap_or(0) & !STORED_FLAG {
                     0 => {
                         if directory {
                             0o755
@@ -219,21 +221,29 @@ pub fn run_archive(
                     0 => 315_532_800,
                     other => other,
                 };
-                writer
-                    .add(
-                        &entry_name,
-                        if directory {
-                            Kind::Directory
-                        } else {
-                            Kind::File
-                        },
-                        mode,
-                        modified,
-                        data.len() as u64,
-                        &mut data.as_slice(),
-                        level,
-                    )
-                    .map_err(engine_failure)?;
+                let (entry_method, entry_level) = if stored_entry {
+                    (super::Method::Deflate, 0)
+                } else {
+                    (method, level)
+                };
+                let archive_method = writer.method;
+                writer.method = entry_method;
+                writer.plain_next = stored_entry;
+                let added = writer.add(
+                    &entry_name,
+                    if directory {
+                        Kind::Directory
+                    } else {
+                        Kind::File
+                    },
+                    mode,
+                    modified,
+                    data.len() as u64,
+                    &mut data.as_slice(),
+                    entry_level,
+                );
+                writer.method = archive_method;
+                added.map_err(engine_failure)?;
             }
             let bytes = writer.finish().map_err(engine_failure)?.into_inner();
             Ok(Value::Bytes(Shared::new(bytes)))
@@ -247,6 +257,9 @@ pub fn run_archive(
         }
     }
 }
+
+/// The bit of an entry's mode that `zip_pack_stored` sets to store the entry uncompressed.
+const STORED_FLAG: i64 = 1 << 16;
 
 pub fn engine_failure(error: ZipError) -> CompressFailure {
     match error {

@@ -293,6 +293,69 @@ pub fn run_frames(
         | FramesFunction::FormatInstants => {
             crate::frames_text::run_text(function, &operands, budget, span)?
         }
+        FramesFunction::HtmlParse => {
+            let Value::Bytes(data) = &operands[0] else {
+                return Err(RuntimeError::new(
+                    "R_TYPE_INVALID",
+                    "html_parse requires Bytes",
+                    span,
+                ));
+            };
+            // The tree is about four times the page: charge it before it is built.
+            charge_allocation(budget, data.len().saturating_mul(6), span)?;
+            match crate::html_tree::parse(data) {
+                Ok(tree) => {
+                    let ints = |items: Vec<i64>| {
+                        Value::from_list_items(items.into_iter().map(int_value).collect())
+                    };
+                    let texts = |items: Vec<String>| {
+                        Value::from_list_items(
+                            items.into_iter().map(|t| Value::Text(t.into())).collect(),
+                        )
+                    };
+                    Value::ResultOk(Box::new(Value::Record(
+                        "HtmlNodes".into(),
+                        Shared::new(vec![
+                            texts(tree.tag),
+                            texts(tree.text),
+                            ints(tree.parent),
+                            ints(tree.first),
+                            ints(tree.last),
+                            ints(tree.next),
+                            ints(tree.attr_start),
+                            ints(tree.attr_count),
+                            texts(tree.attr_name),
+                            texts(tree.attr_value),
+                        ]),
+                    )))
+                }
+                Err(message) => {
+                    Value::ResultErr(Box::new(entropy_error_value("E_HTML_LIMIT", message)))
+                }
+            }
+        }
+        FramesFunction::TextParseColumn => {
+            let name = text_of(&operands[0], span)?;
+            let views = crate::frames_text::entries_of(&operands[1], span)?;
+            let options = match csv_options(&operands[2], span)? {
+                Ok(options) => options,
+                Err(error) => return csv_error_value(error, budget, span),
+            };
+            // The cells are copied once and the column built once.
+            charge_allocation(
+                budget,
+                views.iter().map(|v| v.len() + 24).sum::<usize>(),
+                span,
+            )?;
+            match csv_table::text_column(&name, &views, &options) {
+                Ok(column) => {
+                    let value = csv_table::columns_value(vec![column]);
+                    charge_allocation(budget, columns_overhead(&value), span)?;
+                    Value::ResultOk(Box::new(value))
+                }
+                Err(error) => return csv_error_value(error, budget, span),
+            }
+        }
         FramesFunction::TimeParseTimestampWith => {
             let text = text_of(&operands[0], span)?;
             let format = text_of(&operands[1], span)?;
