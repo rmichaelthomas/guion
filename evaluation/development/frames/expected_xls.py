@@ -145,6 +145,14 @@ def build_biff8_edges():
     body += number(7, 0, 1e300) + number(8, 0, -1e-300) + number(9, 0, 2.0 ** 53) + number(10, 0, 12345678901234567.0) + number(11, 0, 0.1)
     body += number(12, 0, 9007199254740993.0) + number(13, 0, -0.0) + number(14, 0, 1e-320)
     open(fx("xls_rk_mulrk.xls"), "wb").write(ole_file({"Workbook": workbook8([("S1", body)])}))
+    # a stream of 2.7 MB (30 rows of 5,000 repeats of one cell and one more cell), which the scan reads in windows; gzipped, as it repeats
+    import gzip
+    body = b"".join(number(r, 0, r + 0.25) * 5000 + number(r, 1, r * 2 + 0.5) for r in range(30))
+    plain = ole_file({"Workbook": workbook8([("S1", body)])})
+    assert len(plain) > 2 * 1024 * 1024
+    open("/tmp/_xls_big_stream.xls", "wb").write(plain)
+    with gzip.GzipFile(fx("xls_big_stream.xls.gz"), "wb", compresslevel=9, mtime=0) as z:
+        z.write(plain)
     # a number that is not finite is a missing cell
     nan = struct.pack("<d", float("nan")); inf = struct.pack("<d", float("inf"))
     body = number(0, 0, 1.0) + rec(0x203, struct.pack("<HHH", 1, 0, 0) + nan) + rec(0x203, struct.pack("<HHH", 2, 0, 0) + inf) + number(3, 0, 4.0)
@@ -299,6 +307,8 @@ def main():
     C.case_assert("sector_4096_reads", '    let got = frame_read_excel("%s")\n    assert(is_ok(got))\n    assert(frame_rows(unwrap(got)) == 1)' % rel("xls_ole_sector4096.xls"))
     C.case_assert("used_range_over_the_limit_is_err", '    let got = frame_read_excel("%s")\n    assert(not is_ok(got))\n    assert(text_contains(error(got).message, "allocation"))' % rel("xls_sparse_huge.xls"))
     C.case_assert("missing_sheet_is_err", '    assert(not is_ok(frame_read_excel_sheet("%s", "nope")))' % rel("xls_basic.xls"))
+    C.case("big_stream_in_windows", 'frame_read_excel_bytes(unwrap(source_read_bytes("%s", "infer")), excel_read_options())' % rel("xls_big_stream.xls.gz"),
+           na_ints(pd.read_excel("/tmp/_xls_big_stream.xls", header=0)))
     # damaged files: every cut and a fixed set of changed bytes must come back (Ok or Err) at once
     import random
     random.seed(20261219)

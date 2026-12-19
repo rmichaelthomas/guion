@@ -375,32 +375,46 @@ fn xlsb_rk(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
 # Walks the records from `start` (after BrtBeginSheetData). With `fill` false it only measures; with it true it puts the
 # cells into `kinds` and `values` (`rows` high, `cols` wide, column by column) and the slot, body offset and end of the
 # cells that hold text in `special` (three numbers each).
-fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], shared_count: Int, shared_empty: Array[i64], guessed: Bool, max_cells: Int) -> Array[f64]:
+fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], shared_count: Int, shared_empty: Array[i64], guessed: Bool, max_cells: Int, base: Int, is_last: Bool, carry: Array[f64]) -> Array[f64]:
     let n = array_size(a)
     var cell_count = 1
     if fill:
         set cell_count = rows * cols + 1
     let kind_base = cell_count
     let stats_base = cell_count * 2
-    var out = array_f64_zeros([stats_base + 5])
-    var pos = start
+    var out = array_f64_zeros([stats_base + 8])
+    var pos = start - base
     var row = -1
     var max_row = -1
     var max_col = -1
     var cells = 0
     var texts = 0
+    # A scan of a later window carries on from the one before: its array, where the next record starts and what it had counted.
+    if array_size(carry) > 1:
+        set out = carry
+        set pos = float_to_int(array_get(out, stats_base + 5)) - base
+        set row = float_to_int(array_get(out, stats_base + 6))
+        set max_row = float_to_int(array_get(out, stats_base + 1)) - 1
+        set max_col = float_to_int(array_get(out, stats_base + 2)) - 1
+        set cells = float_to_int(array_get(out, stats_base + 3))
+        set texts = float_to_int(array_get(out, stats_base + 4))
+    var short = 1
+    if not is_last:
+        set short = 7
+    var rec_start = pos
     var status = 0
     var running = true
     while running:
+        set rec_start = pos
         if pos >= n:
-            set status = 1
+            set status = short
             set running = false
         else:
             var id = array_get(a, pos)
             var at = pos + 1
             if id >= 128:
                 if at >= n:
-                    set status = 1
+                    set status = short
                     set running = false
                 else:
                     set id = (id % 128) + array_get(a, at) * 128
@@ -412,7 +426,9 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                 var more = true
                 while more:
                     if at >= n or taken >= 4:
-                        set status = 1
+                        set status = short
+                        if taken >= 4:
+                            set status = 1
                         set running = false
                         set more = false
                     else:
@@ -425,7 +441,7 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                             set more = false
             if running:
                 if at + size > n:
-                    set status = 1
+                    set status = short
                     set running = false
                 else:
                     set pos = at + size
@@ -519,7 +535,7 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
                                         let slot = col * rows + row
                                         var stored_value = value
                                         if kind == 10:
-                                            set stored_value = int_to_float(at + 8)
+                                            set stored_value = int_to_float(base + at + 8)
                                         set out = array_set(out, slot, stored_value)
                                         set out = array_set(out, kind_base + slot, int_to_float(kind))
                                     if kind == 10:
@@ -529,7 +545,42 @@ fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: In
     set out = array_set(out, stats_base + 2, int_to_float(max_col + 1))
     set out = array_set(out, stats_base + 3, int_to_float(cells))
     set out = array_set(out, stats_base + 4, int_to_float(texts))
+    set out = array_set(out, stats_base + 5, int_to_float(base + rec_start))
+    set out = array_set(out, stats_base + 6, int_to_float(row))
     return out
+
+# Reads the part in windows (the scan holds a window as eight bytes for each byte), each ending where a record does, and
+# hands the array of one window's scan to the next.
+fn xlsb_run(raw: Bytes, powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], shared_count: Int, shared_empty: Array[i64], guessed: Bool) -> Array[f64]:
+    var window = 1048576
+    var from = start
+    var carry = array_f64_zeros([1])
+    var finished = false
+    var last_status = 0
+    while not finished:
+        var to = from + window
+        var is_last = false
+        if to >= len(raw):
+            set to = len(raw)
+            set is_last = true
+        let a = array_to_i64(array_u8_from_bytes(bytes_slice(raw, from, to)))
+        let out = xlsb_scan(a, powers, from, fill, rows, cols, classes, shared_count, shared_empty, guessed, xlsb_max_cells(), from, is_last, carry)
+        var nc = 1
+        if fill:
+            set nc = rows * cols + 1
+        let stats_base = nc * 2
+        set last_status = float_to_int(array_get(out, stats_base))
+        set carry = out
+        if last_status == 7:
+            let resume = float_to_int(array_get(out, stats_base + 5))
+            if resume == from:
+                # not even one record fits: a wider window
+                set window = window * 2
+            else:
+                set from = resume
+        else:
+            set finished = true
+    return carry
 
 # The rows and columns the dimension record of the sheet claims (before the cells), or [0, 0].
 fn xlsb_dimension(raw: Bytes, start: Int) -> List[Int]:
@@ -608,11 +659,9 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
         if len(book.shared[at]) == 0:
             set empty = array_set(empty, at, 1)
         set at = at + 1
-    # The scan reads the part as an array of integers, eight bytes for each byte of the part.
-    if len(raw) * 16 > docio_limit("allocation_bytes") // 2:
-        return Err(xlsb_failure("the sheet is " + int_to_text(len(raw)) + " bytes, more than a run's allocation_bytes limit lets this reader scan"))
-    let raw_array = array_to_i64(array_u8_from_bytes(raw))
     let powers = xlsb_powers()
+    let class_array = array_to_i64(class_bytes)
+    let empty_array = array_to_i64(empty)
     # The dimension record says how large the sheet is; when the cells keep to it and fill it, one pass reads them.
     let guess = xlsb_dimension(raw, start)
     var rows = guess[0]
@@ -622,14 +671,14 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
     var texts = 0
     var settled = false
     if rows >= 1 and cols >= 1 and rows * cols <= xlsb_max_cells():
-        set filled = xlsb_scan(raw_array, powers, start, true, rows, cols, array_to_i64(class_bytes), len(book.shared), array_to_i64(empty), true, xlsb_max_cells())
+        set filled = xlsb_run(raw, powers, start, true, rows, cols, class_array, len(book.shared), empty_array, true)
         set stats_base = (rows * cols + 1) * 2
         if float_to_int(array_get(filled, stats_base)) == 0 and float_to_int(array_get(filled, stats_base + 1)) == rows and float_to_int(array_get(filled, stats_base + 2)) == cols:
             set settled = true
         else if float_to_int(array_get(filled, stats_base)) != 0 and float_to_int(array_get(filled, stats_base)) != 6:
             return Err(xlsb_scan_error(float_to_int(array_get(filled, stats_base))))
     if not settled:
-        let measured = xlsb_scan(raw_array, powers, start, false, 0, 0, array_to_i64(class_bytes), len(book.shared), array_to_i64(empty), false, xlsb_max_cells())
+        let measured = xlsb_run(raw, powers, start, false, 0, 0, class_array, len(book.shared), empty_array, false)
         let measured_status = float_to_int(array_get(measured, 2))
         if measured_status != 0:
             return Err(xlsb_scan_error(measured_status))
@@ -637,7 +686,7 @@ pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[Xl
         set cols = float_to_int(array_get(measured, 4))
         if rows * cols > xlsb_max_cells():
             return Err(xlsb_failure("the sheet's used range is " + int_to_text(rows) + " rows by " + int_to_text(cols) + " columns, more cells than a run may hold (the allocation_bytes limit)"))
-        set filled = xlsb_scan(raw_array, powers, start, true, rows, cols, array_to_i64(class_bytes), len(book.shared), array_to_i64(empty), false, xlsb_max_cells())
+        set filled = xlsb_run(raw, powers, start, true, rows, cols, class_array, len(book.shared), empty_array, false)
         set stats_base = (rows * cols + 1) * 2
         let filled_status = float_to_int(array_get(filled, stats_base))
         if filled_status != 0:

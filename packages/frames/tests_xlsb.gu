@@ -53,6 +53,9 @@ fn replace_part(data: Bytes, part: Text, new: Bytes) -> Bytes:
     return unwrap(zip_pack(entries, 0))
 
 
+fn test_big_sheet() -> Unit:
+    expect("big_sheet", frame_read_excel_with("fixtures/binary/xlsb_big_sheet.xlsb", excel_read_with_header(excel_read_options(), [])), ["index=", "0[f64]:0.25|1.25|2.25|3.25|4.25|5.25|6.25|7.25|8.25|9.25|10.25|11.25|12.25|13.25|14.25|15.25|16.25|17.25|18.25|19.25|20.25|21.25|22.25|23.25|24.25|25.25|26.25|27.25|28.25|29.25", "1[f64]:0.5|2.5|4.5|6.5|8.5|10.5|12.5|14.5|16.5|18.5|20.5|22.5|24.5|26.5|28.5|30.5|32.5|34.5|36.5|38.5|40.5|42.5|44.5|46.5|48.5|50.5|52.5|54.5|56.5|58.5"])
+
 fn test_basic() -> Unit:
     expect("basic", frame_read_excel("fixtures/binary/xlsb_basic.xlsb"), ["index=", "i[i64]:1|2|-3|40000000", "f[f64]:1.5|NA|3.25|0.12339996337890625", "s[text]:a|b c|inline ü|dé 日本", "b[bool]:true|false|true|true", "m[json]:1|\"x y\"|2.5|NA", "formula[json]:2|\"two\"|true|0.5"])
 

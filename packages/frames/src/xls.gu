@@ -1509,27 +1509,38 @@ fn xls_pass(book: XlsBook, start: Int, version: Int, fill: Bool, rows: Int, cols
 # is cut short, a number it cannot hold, a cell outside the sheet. The caller then reads the sheet with `xls_pass`, which says what is wrong.
 # It is written to become machine code (an array of numbers comes back, which a record holding an array does not): with `nc` cells (1 when
 # only measuring) it is `nc` values, `nc` kinds, then the status, the rows and the columns.
-fn xls_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], class_count: Int, shared_count: Int, shared_empty: Array[i64], date1904: Bool, max_rows: Int) -> Array[f64]:
+fn xls_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], class_count: Int, shared_count: Int, shared_empty: Array[i64], date1904: Bool, max_rows: Int, base: Int, is_last: Bool, carry: Array[f64]) -> Array[f64]:
     let n = array_size(a)
     var nc = 1
     if fill:
         set nc = rows * cols + 1
-    var out = array_f64_zeros([nc * 2 + 3])
-    var pos = start
+    var out = array_f64_zeros([nc * 2 + 4])
+    var pos = start - base
     var max_row = -1
     var max_col = -1
+    # A scan of a later window carries on from the one before: its array, where the next record starts and the largest row and column so far.
+    if array_size(carry) > 1:
+        set out = carry
+        set pos = float_to_int(array_get(out, nc * 2 + 3)) - base
+        set max_row = float_to_int(array_get(out, nc * 2 + 1)) - 1
+        set max_col = float_to_int(array_get(out, nc * 2 + 2)) - 1
+    var short = 1
+    if not is_last:
+        set short = 7
+    var rec_start = pos
     var status = 0
     var running = true
     while running:
+        set rec_start = pos
         if pos + 4 > n:
-            set status = 1
+            set status = short
             set running = false
         else:
             let code = array_get(a, pos) + array_get(a, pos + 1) * 256
             let size = array_get(a, pos + 2) + array_get(a, pos + 3) * 256
             let body = pos + 4
             if body + size > n:
-                set status = 1
+                set status = short
                 set running = false
             else:
                 set pos = body + size
@@ -1671,7 +1682,37 @@ fn xls_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int
     set out = array_set(out, nc * 2, int_to_float(status))
     set out = array_set(out, nc * 2 + 1, int_to_float(max_row + 1))
     set out = array_set(out, nc * 2 + 2, int_to_float(max_col + 1))
+    set out = array_set(out, nc * 2 + 3, int_to_float(base + rec_start))
     return out
+
+# Reads the stream in windows (the scan holds a window as eight bytes for each byte), each ending where a record does, and hands the
+# array of one window's scan to the next.
+fn xls_run(stream: Bytes, powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], class_count: Int, shared_count: Int, shared_empty: Array[i64], date1904: Bool, max_rows: Int) -> Array[f64]:
+    var window = 1048576
+    var from = start
+    var carry = array_f64_zeros([1])
+    var finished = false
+    var nc = 1
+    if fill:
+        set nc = rows * cols + 1
+    while not finished:
+        var to = from + window
+        var is_last = false
+        if to >= len(stream):
+            set to = len(stream)
+            set is_last = true
+        let a = array_to_i64(array_u8_from_bytes(bytes_slice(stream, from, to)))
+        let out = xls_scan(a, powers, start, fill, rows, cols, classes, class_count, shared_count, shared_empty, date1904, max_rows, from, is_last, carry)
+        set carry = out
+        if float_to_int(array_get(out, nc * 2)) == 7:
+            let resume = float_to_int(array_get(out, nc * 2 + 3))
+            if resume == from:
+                set window = window * 2
+            else:
+                set from = resume
+        else:
+            set finished = true
+    return carry
 
 fn xls_u32(a: Array[i64], at: Int) -> Int:
     return array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
@@ -1698,10 +1739,6 @@ fn xls_rk_value(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
 fn xls_fast_grid(book: XlsBook, start: Int, sheet_version: Int) -> Result[Option[XlGrid], StdError]:
     if sheet_version < 50:
         return Ok(None)
-    # The scan reads the stream as an array of integers (eight bytes for each); a stream too large for that is read by `xls_pass`.
-    if len(book.stream) * 16 > docio_limit("allocation_bytes") // 2:
-        return Ok(None)
-    let a = array_to_i64(array_u8_from_bytes(book.stream))
     let powers = xls_powers()
     let standard = len(book.keys) > 0 and sheet_version >= 50
     let class_list = xls_classes(book.formats, book.keys, standard, true)
@@ -1717,14 +1754,14 @@ fn xls_fast_grid(book: XlsBook, start: Int, sheet_version: Int) -> Result[Option
             set empty = array_set(empty, at, 1)
         set at = at + 1
     let max_rows = xls_max_rows(sheet_version)
-    let measured = xls_scan(a, powers, start, false, 0, 0, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
+    let measured = xls_run(book.stream, powers, start, false, 0, 0, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
     if float_to_int(array_get(measured, 2)) != 0:
         return Ok(None)
     let rows = float_to_int(array_get(measured, 3))
     let cols = float_to_int(array_get(measured, 4))
     if rows * cols > xls_max_cells():
         return Err(StdError("E_FRAME_FORMAT", "xls: the sheet's used range holds more than " + int_to_text(xls_max_cells()) + " cells (the run's allocation limit)", "", 0, 0))
-    let filled = xls_scan(a, powers, start, true, rows, cols, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
+    let filled = xls_run(book.stream, powers, start, true, rows, cols, class_array, len(class_list), len(book.shared), empty, book.date1904, max_rows)
     let base = (rows * cols + 1) * 2
     if float_to_int(array_get(filled, base)) != 0 or float_to_int(array_get(filled, base + 1)) != rows or float_to_int(array_get(filled, base + 2)) != cols:
         return Ok(None)

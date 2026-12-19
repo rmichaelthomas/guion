@@ -116,6 +116,12 @@ def build():
     # a sheet that is too wide for a sheet
     put("xlsb_wide_cell.xlsb", package(["E"], [sheet([(0, [xb.cell(5, 20000, 0, struct.pack("<d", 1.0))])], 1)], shared=[], style_bytes=styles()))
     # a used range larger than a run may hold: two cells far apart
+    # A sheet part over 10 MiB (30 rows of 20,000 cells each in one column, the last cell of a row in another), which the reader scans in
+    # windows; the row's repeats compress, so the file is small.
+    big_rows = []
+    for r in range(30):
+        big_rows.append((r, [real(0, r + 0.25) for _ in range(20000)] + [real(1, r * 2 + 0.5)]))
+    put("xlsb_big_sheet.xlsb", package(["Big"], [sheet(big_rows, 2)], shared=[], style_bytes=styles()))
     put("xlsb_sparse_huge.xlsb", package(["E"], [sheet([(0, [rk(0, 1)]), (1048575, [rk(15, 2)])], 16)], shared=[], style_bytes=styles()))
     # the same cell twice: the last wins
     put("xlsb_last_wins.xlsb", package(["E"], [sheet([(0, [isst(0, 0)]), (1, [rk(0, 1), rk(0, 2)])], 1)], shared=["h"], style_bytes=styles()))
@@ -124,6 +130,11 @@ def build():
 def main():
     build()
     c = C.case
+    path = fx("xlsb_big_sheet.xlsb")
+    assert os.path.getsize(path) < 200000
+    import zipfile
+    assert len(zipfile.ZipFile(path).read("xl/worksheets/sheet1.bin")) > 10 * 1024 * 1024
+    c("big_sheet", call("xlsb_big_sheet.xlsb", "excel_read_with_header(excel_read_options(), [])"), read(path, header=None))
     for name in ("xlsb_basic",):
         path = fx(name + ".xlsb")
         c("basic", 'frame_read_excel("%s")' % rel(name + ".xlsb"), read(path))
