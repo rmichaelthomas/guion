@@ -223,6 +223,10 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
             if not map_has(seen, key):
                 set seen = map_set(seen, key, len(order))
                 set order = list_push(order, key)
+    # The table is rows by columns; one that would not fit in memory is an error, not a fault.
+    let cap = docio_min(20000000, docio_limit("allocation_bytes") // 256)
+    if len(order) > 0 and len(rows) > cap // len(order):
+        return Err(frame_error("E_FRAME_PARSE", "the document gives " + int_to_text(len(rows)) + " rows of " + int_to_text(len(order)) + " different names, more cells than a table can hold (" + int_to_text(cap) + ")"))
     # One list of cell texts for each row, in the order of the columns; the columns are cut from them one at a time
     # so every column's list is built in place.
     var filled_rows: List[List[Text]] = []
@@ -647,7 +651,42 @@ pub fn frame_to_xml_text(frame: Frame, options: XmlWriteOptions) -> Result[Text,
 pub fn frame_write_xml(frame: Frame, path: Text) -> Result[Int, StdError]:
     return frame_write_xml_with(frame, path, xml_write_options())
 
+# A character the encoding cannot hold is written as a numeric reference (`&#8364;`), as lxml does for pandas.
+fn xml_with_char_refs(text: Text, limit: Int) -> Text:
+    var plain = true
+    for byte in bytes_to_ints(bytes_from_text(text)):
+        if byte >= 128:
+            set plain = false
+    if plain:
+        return text
+    var parts: List[Text] = []
+    var run: List[Text] = []
+    for one in text_chars(text):
+        let size = len(bytes_from_text(one))
+        if size == 1:
+            set run = list_push(run, one)
+            continue
+        let data = bytes_to_ints(bytes_from_text(one))
+        var point = data[0] % 32
+        if size == 2:
+            set point = (data[0] % 32) * 64 + data[1] % 64
+        else if size == 3:
+            set point = (data[0] % 16) * 4096 + (data[1] % 64) * 64 + data[2] % 64
+        else:
+            set point = (data[0] % 8) * 262144 + (data[1] % 64) * 4096 + (data[2] % 64) * 64 + data[3] % 64
+        if point < limit:
+            set run = list_push(run, one)
+        else:
+            set run = list_push(run, "&#" + int_to_text(point) + ";")
+    set parts = list_push(parts, text_join(run, ""))
+    return text_join(parts, "")
+
 pub fn frame_write_xml_with(frame: Frame, path: Text, options: XmlWriteOptions) -> Result[Int, StdError]:
-    let text = frame_to_xml_text(frame, options)?
+    var text = frame_to_xml_text(frame, options)?
+    let encoding = text_lower(options.encoding)
+    if encoding == "ascii" or encoding == "us-ascii":
+        set text = xml_with_char_refs(text, 128)
+    else if encoding == "latin-1" or encoding == "latin1" or encoding == "iso-8859-1" or encoding == "iso8859-1" or encoding == "l1":
+        set text = xml_with_char_refs(text, 256)
     let written = source_write_text(path, text, options.compression, options.encoding, "strict", false)?
     return Ok(frame_rows(frame))

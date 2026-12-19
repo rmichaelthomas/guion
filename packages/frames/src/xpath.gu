@@ -16,6 +16,7 @@ import "std:text"
 import "std:xml"
 import "std:math"
 import "column.gu"
+import "numfmt.gu"
 
 pub record XPathNamespaces:
     uris: Map[Text, Text]
@@ -584,6 +585,8 @@ fn xn_div(a: XVal, b: XVal) -> XVal:
     if b.num == 0.0:
         if a.num == 0.0:
             return xv_nan()
+        if xn_is_negative_zero(b):
+            return xn_inf(0 - xn_sign(a))
         return xn_inf(xn_sign(a))
     if math_abs(b.num) < 1.0 and math_abs(a.num) > 1.7e308 * math_abs(b.num):
         return xn_inf(xn_sign(a) * xn_sign(b))
@@ -641,7 +644,13 @@ fn xn_ceiling(val: XVal) -> XVal:
 fn xn_round(val: XVal) -> XVal:
     if val.special != 0:
         return val
+    # XPath's round keeps the sign of a result of zero: round(-0.5) is negative zero.
+    if val.num < 0.0 and val.num >= -0.5:
+        return xv_num(0.0 * -1.0)
     return xv_num(math_floor(val.num + 0.5))
+
+fn xn_is_negative_zero(val: XVal) -> Bool:
+    return val.special == 0 and val.num == 0.0 and float_to_text(val.num) == "-0"
 
 fn xn_text(val: XVal) -> Text:
     if val.special == 1:
@@ -654,11 +663,36 @@ fn xn_text(val: XVal) -> Text:
         return "0"
     if math_abs(val.num) < 1.0e15 and val.num == math_floor(val.num):
         return int_to_text(float_to_int(val.num))
-    let shown = float_to_text(val.num)
-    if not text_contains(shown, "e"):
-        return shown
-    # A decimal exponent is not XPath's form: spell the digits out.
-    return xn_expand(shown)
+    # libxml2 (and so lxml) writes a number with 15 significant digits: 1 div 3 is 0.333333333333333.
+    let rounded = float_formatted("%.14e", val.num)
+    match rounded:
+        Err(problem):
+            return xn_expand(float_to_text(val.num))
+        Ok(shown):
+            return xn_expand(xn_trim_exponent(shown))
+
+# `3.33333333333333e-01` as `3.33333333333333e-1`, with the zeros after the point dropped.
+fn xn_trim_exponent(shown: Text) -> Text:
+    match text_index_of(shown, "e"):
+        None:
+            return shown
+        Some(at):
+            var mantissa = text_slice(shown, 0, at)
+            if text_contains(mantissa, "."):
+                while text_ends_with(mantissa, "0"):
+                    set mantissa = text_slice(mantissa, 0, len(mantissa) - 1)
+                if text_ends_with(mantissa, "."):
+                    set mantissa = text_slice(mantissa, 0, len(mantissa) - 1)
+            var exponent = text_slice(shown, at + 1, len(shown))
+            if text_starts_with(exponent, "+"):
+                set exponent = text_slice(exponent, 1, len(exponent))
+            var sign = ""
+            if text_starts_with(exponent, "-"):
+                set sign = "-"
+                set exponent = text_slice(exponent, 1, len(exponent))
+            while len(exponent) > 1 and text_starts_with(exponent, "0"):
+                set exponent = text_slice(exponent, 1, len(exponent))
+            return mantissa + "e" + sign + exponent
 
 fn xn_expand(shown: Text) -> Text:
     match text_index_of(shown, "e"):
@@ -1020,6 +1054,9 @@ fn xp_positional(env: XEnv, id: Int) -> Bool:
         return true
     if expr.op == "call":
         if expr.text == "position" or expr.text == "last":
+            return true
+        # A call that gives a number makes the predicate positional (`[count(*)]` is `[position() = count(*)]`).
+        if expr.text == "count" or expr.text == "sum" or expr.text == "number" or expr.text == "string-length" or expr.text == "floor" or expr.text == "ceiling" or expr.text == "round":
             return true
         for kid in expr.kids:
             if xp_positional(env, kid):
