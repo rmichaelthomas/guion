@@ -1763,6 +1763,11 @@ struct ListFlow<'a> {
     alias_stores: Vec<bool>,
 }
 
+thread_local! {
+    /// The functions whose `ListFlow` is being built on this thread (see `ListFlow::new`).
+    static BUILDING_FLOWS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl<'a> ListFlow<'a> {
     fn new(function: &'a Function, functions: &'a [Function]) -> Option<Self> {
         let depths = stack_depths(function)?;
@@ -1779,7 +1784,27 @@ impl<'a> ListFlow<'a> {
             jump_targets,
             alias_stores: vec![false; function.code.len()],
         };
-        flow.alias_stores = flow.list_alias_stores();
+        // Finding the harmless copies asks whether callees only read a list, and that builds the
+        // callee's flow, which asks the same of its callees: round a cycle of calls (a function
+        // that calls itself, or two that call each other) the question comes back to a flow that
+        // is still being built. Such a flow trusts no copy (`alias_stores` stays false), which
+        // only ever makes the answer more cautious.
+        let key = function as *const Function as usize;
+        let building = BUILDING_FLOWS.with(|active| {
+            let mut active = active.borrow_mut();
+            if active.contains(&key) {
+                false
+            } else {
+                active.push(key);
+                true
+            }
+        });
+        if building {
+            flow.alias_stores = flow.list_alias_stores();
+            BUILDING_FLOWS.with(|active| {
+                active.borrow_mut().retain(|other| *other != key);
+            });
+        }
         Some(flow)
     }
 

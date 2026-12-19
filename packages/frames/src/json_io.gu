@@ -1456,26 +1456,19 @@ record JsonPair:
     name: Text
     value: Json
 
-# Flattens one JSON object: the pairs of key and value, in the order the object has them. Each pair is a two-item JSON
-# array (the name, then the value), so the recursion holds no list of records.
-fn flatten_items(object: Json, prefix: Text, sep: Text, max_level: Int, level: Int) -> List[Json]:
-    var out: List[Json] = []
+# Flattens one JSON object: the pairs of key and value, in the order the object has them.
+fn flatten_pairs(object: Json, prefix: Text, sep: Text, max_level: Int, level: Int) -> List[JsonPair]:
+    var out: List[JsonPair] = []
     for key in unwrap(json_keys_ordered(object)):
         let value = json_get(object, key)
         var name = key
         if prefix != "":
             set name = prefix + sep + key
         if json_is_object(value) and (max_level < 0 or level < max_level):
-            for inner in flatten_items(value, name, sep, max_level, level + 1):
+            for inner in flatten_pairs(value, name, sep, max_level, level + 1):
                 set out = list_push(out, inner)
         else:
-            set out = list_push(out, json_push(json_push(json_array(), json_text(name)), value))
-    return out
-
-fn flatten_pairs(object: Json, prefix: Text, sep: Text, max_level: Int, level: Int) -> List[JsonPair]:
-    var out: List[JsonPair] = []
-    for item in flatten_items(object, prefix, sep, max_level, level):
-        set out = list_push(out, JsonPair(json_as_text(json_index(item, 0)), json_index(item, 1)))
+            set out = list_push(out, JsonPair(name, value))
     return out
 
 fn path_value(record: Json, path: Text, sep: Text) -> Option[Json]:
