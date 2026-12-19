@@ -210,7 +210,7 @@ fn test_ods_reading_is_linear_in_rows() -> Unit:
     var items: List[Int] = []
     var texts: List[Text] = []
     var at = 0
-    while at < 15000:
+    while at < 30000:
         set items = list_push(items, at)
         set texts = list_push(texts, "s" + int_to_text(at))
         set at = at + 1
@@ -218,7 +218,7 @@ fn test_ods_reading_is_linear_in_rows() -> Unit:
     let path = "temp:review_many.ods"
     let written = unwrap(frame_write_ods(frame, path, "S"))
     let back = unwrap(frame_read_ods(path))
-    assert(frame_rows(back) == 15000)
+    assert(frame_rows(back) == 30000)
 
 fn main() -> Int:
     return 0
