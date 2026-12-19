@@ -1159,7 +1159,8 @@ pub fn frame_read_excel_all(path: Text) -> Result[Map[Text, Frame], StdError]:
 # format) from an `ExcelStyle`; the styles are kept once each in `xl/styles.xml`.
 
 # A cell style. Colors are `RRGGBB` hexadecimal; border is `thin`, `medium`, `thick`, `dashed`, `dotted`,
-# `double` or `hair` on all four sides; alignment names are Excel's (`left`, `center`, `right`,
+# `double`, `hair`, `dashDot`, `dashDotDot`, `mediumDashed`, `mediumDashDot`, `mediumDashDotDot` or `slantDashDot` on all four sides,
+# and `top`, `right`, `bottom` and `left` (with their `_color`) give one side its own border; alignment names are Excel's (`left`, `center`, `right`,
 # `top`, `bottom`, ...); num_fmt is a number format code (`0.00`, `yyyy-mm-dd`, ...). An empty text or a
 # zero is "not set".
 pub record ExcelStyle:
@@ -1177,24 +1178,46 @@ pub record ExcelStyle:
     valign: Text
     wrap: Bool
     num_fmt: Text
+    top: Text
+    right: Text
+    bottom: Text
+    left: Text
+    top_color: Text
+    right_color: Text
+    bottom_color: Text
+    left_color: Text
 
 pub fn excel_style() -> ExcelStyle:
-    return ExcelStyle("", 0.0, false, false, false, false, "", "", "", "", "", "", false, "")
+    return ExcelStyle("", 0.0, false, false, false, false, "", "", "", "", "", "", false, "", "", "", "", "", "", "", "", "")
 
 pub fn excel_style_with_font(style: ExcelStyle, name: Text, size: Float64, bold: Bool, italic: Bool, underline: Bool, strike: Bool, color: Text) -> ExcelStyle:
-    return ExcelStyle(name, size, bold, italic, underline, strike, color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt)
+    return ExcelStyle(name, size, bold, italic, underline, strike, color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, style.right, style.bottom, style.left, style.top_color, style.right_color, style.bottom_color, style.left_color)
 
 pub fn excel_style_with_fill(style: ExcelStyle, color: Text) -> ExcelStyle:
-    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt)
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, style.right, style.bottom, style.left, style.top_color, style.right_color, style.bottom_color, style.left_color)
 
 pub fn excel_style_with_border(style: ExcelStyle, kind: Text, color: Text) -> ExcelStyle:
-    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, kind, color, style.halign, style.valign, style.wrap, style.num_fmt)
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, kind, color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, style.right, style.bottom, style.left, style.top_color, style.right_color, style.bottom_color, style.left_color)
+
+# One side of the border (`top`, `right`, `bottom` or `left`) with its own kind and color; a side set here replaces the
+# all-sides border for that side.
+pub fn excel_style_with_side(style: ExcelStyle, side: Text, kind: Text, color: Text) -> ExcelStyle:
+    var made = style
+    if side == "top":
+        set made = ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, kind, style.right, style.bottom, style.left, color, style.right_color, style.bottom_color, style.left_color)
+    else if side == "right":
+        set made = ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, kind, style.bottom, style.left, style.top_color, color, style.bottom_color, style.left_color)
+    else if side == "bottom":
+        set made = ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, style.right, kind, style.left, style.top_color, style.right_color, color, style.left_color)
+    else if side == "left":
+        set made = ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, style.num_fmt, style.top, style.right, style.bottom, kind, style.top_color, style.right_color, style.bottom_color, color)
+    return made
 
 pub fn excel_style_with_alignment(style: ExcelStyle, horizontal: Text, vertical: Text, wrap: Bool) -> ExcelStyle:
-    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, horizontal, vertical, wrap, style.num_fmt)
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, horizontal, vertical, wrap, style.num_fmt, style.top, style.right, style.bottom, style.left, style.top_color, style.right_color, style.bottom_color, style.left_color)
 
 pub fn excel_style_with_number_format(style: ExcelStyle, code: Text) -> ExcelStyle:
-    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, code)
+    return ExcelStyle(style.font_name, style.font_size, style.bold, style.italic, style.underline, style.strike, style.font_color, style.fill_color, style.border, style.border_color, style.halign, style.valign, style.wrap, code, style.top, style.right, style.bottom, style.left, style.top_color, style.right_color, style.bottom_color, style.left_color)
 
 # Styles for the cells of a sheet written from a frame: `styles[i]` for the cells whose entry in
 # `cells` is `i + 1` (0 is no style); `cells` holds one entry for each data cell, column by column
@@ -1839,6 +1862,8 @@ fn xl_valid_color(hex: Text) -> Bool:
             return false
 
 fn xl_border_side(tag: Text, kind: Text, color: Text) -> Text:
+    if kind == "":
+        return "<" + tag + "/>"
     if color == "":
         return "<" + tag + " style=\"" + kind + "\"/>"
     return "<" + tag + " style=\"" + kind + "\"><color rgb=\"" + xl_color(color) + "\"/></" + tag + ">"
@@ -1846,8 +1871,13 @@ fn xl_border_side(tag: Text, kind: Text, color: Text) -> Text:
 fn xl_style_valid(style: ExcelStyle) -> Result[Unit, StdError]:
     if not xl_valid_color(style.font_color) or not xl_valid_color(style.fill_color) or not xl_valid_color(style.border_color):
         return Err(xl_write_failure("a style color must be RRGGBB or AARRGGBB hexadecimal"))
-    if style.border != "" and not list_contains(["thin", "medium", "thick", "dashed", "dotted", "double", "hair"], style.border):
-        return Err(xl_write_failure("border `" + style.border + "` is not an Excel border style"))
+    let kinds = ["thin", "medium", "thick", "dashed", "dotted", "double", "hair", "dashDot", "dashDotDot", "mediumDashed", "mediumDashDot", "mediumDashDotDot", "slantDashDot"]
+    for kind in [style.border, style.top, style.right, style.bottom, style.left]:
+        if kind != "" and not list_contains(kinds, kind):
+            return Err(xl_write_failure("border `" + kind + "` is not an Excel border style"))
+    for color in [style.top_color, style.right_color, style.bottom_color, style.left_color]:
+        if not xl_valid_color(color):
+            return Err(xl_write_failure("a style color must be RRGGBB or AARRGGBB hexadecimal"))
     if style.halign != "" and not list_contains(["left", "center", "right", "fill", "justify", "centerContinuous", "distributed", "general"], style.halign):
         return Err(xl_write_failure("horizontal alignment `" + style.halign + "` is not an Excel alignment"))
     if style.valign != "" and not list_contains(["top", "center", "bottom", "justify", "distributed"], style.valign):
@@ -1999,10 +2029,30 @@ fn xl_styled_writer(writer: ExcelWriter, formats: List[Text], styles: List[Excel
             set fill_id = fills + new_fills
             set new_fills = new_fills + 1
             set fill_xml = fill_xml + "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"" + xl_color(style.fill_color) + "\"/><bgColor indexed=\"64\"/></patternFill></fill>"
-        if style.border != "":
+        if style.border != "" or style.top != "" or style.right != "" or style.bottom != "" or style.left != "":
+            var top = style.top
+            var top_color = style.top_color
+            var right = style.right
+            var right_color = style.right_color
+            var bottom = style.bottom
+            var bottom_color = style.bottom_color
+            var left = style.left
+            var left_color = style.left_color
+            if top == "":
+                set top = style.border
+                set top_color = style.border_color
+            if right == "":
+                set right = style.border
+                set right_color = style.border_color
+            if bottom == "":
+                set bottom = style.border
+                set bottom_color = style.border_color
+            if left == "":
+                set left = style.border
+                set left_color = style.border_color
             set border_id = borders + new_borders
             set new_borders = new_borders + 1
-            set border_xml = border_xml + "<border>" + xl_border_side("left", style.border, style.border_color) + xl_border_side("right", style.border, style.border_color) + xl_border_side("top", style.border, style.border_color) + xl_border_side("bottom", style.border, style.border_color) + "<diagonal/></border>"
+            set border_xml = border_xml + "<border>" + xl_border_side("left", left, left_color) + xl_border_side("right", right, right_color) + xl_border_side("top", top, top_color) + xl_border_side("bottom", bottom, bottom_color) + "<diagonal/></border>"
         var xf = "<xf numFmtId=\"" + int_to_text(ids[number]) + "\" fontId=\"" + int_to_text(font_id) + "\" fillId=\"" + int_to_text(fill_id) + "\" borderId=\"" + int_to_text(border_id) + "\" xfId=\"0\""
         if style.num_fmt != "":
             set xf = xf + " applyNumberFormat=\"1\""

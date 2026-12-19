@@ -1,0 +1,593 @@
+# A Styler written to an Excel sheet (pandas `Styler.to_excel`): the data of the frame goes in as values (numbers as
+# numbers, dates as dates, never as the text a format made of them) and the CSS of each cell becomes the cell's style.
+#
+# What carries over is what pandas carries over: `font-family` (the first name), `font-size`, `font-weight`,
+# `font-style`, `text-decoration` (`underline`, `line-through`), `color`, `background-color` (as a solid fill),
+# `text-align`, `vertical-align`, `white-space` (wrap), the `border` shorthands and the four sides' `-style`, `-width`
+# and `-color`, and `number-format` (an Excel number format code, with `§` standing for `;`). Colors are `#rgb`,
+# `#rrggbb` or one of the 148 CSS color names. Lengths in `px`, `pt`, `em`, `rem`, `in`, `cm`, `mm`, `pc`, `q` and the keywords
+# of `font-size` and border widths are read as pandas reads them. Any other property (a `background` shorthand, a bar or
+# gradient made of one, `width`, `margin`) is left out, as in pandas.
+#
+# Like pandas, the export writes every row and column (a hidden one too), writes no style on the index and header cells
+# (a Styler has none for them here), and uses the caption of nothing: a caption, table styles and formats are HTML's.
+# Differences from pandas, deliberate: a color name that is not a CSS color gives no fill rather than a black one;
+# `text-shadow` and the font family number (`serif`, `sans-serif`) are not written; the first font name is written even
+# when it is a generic family.
+
+import "std:math"
+import "std:text"
+import "column.gu"
+import "excel.gu"
+import "frame.gu"
+import "numfmt.gu"
+import "style.gu"
+
+# One CSS declaration after shorthands are expanded.
+record CssPair:
+    name: Text
+    value: Text
+
+fn css_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "style_to_excel: " + message, "", 0, 0)
+
+fn css_color_table() -> Text:
+    return "aliceblue=F0F8FF;antiquewhite=FAEBD7;aqua=00FFFF;aquamarine=7FFFD4;azure=F0FFFF;beige=F5F5DC;bisque=FFE4C4;black=000000;blanchedalmond=FFEBCD;blue=0000FF;blueviolet=8A2BE2;brown=A52A2A;burlywood=DEB887;cadetblue=5F9EA0;chartreuse=7FFF00;chocolate=D2691E;coral=FF7F50;cornflowerblue=6495ED;cornsilk=FFF8DC;crimson=DC143C;cyan=00FFFF;darkblue=00008B;darkcyan=008B8B;darkgoldenrod=B8860B;darkgray=A9A9A9;darkgreen=006400;darkgrey=A9A9A9;darkkhaki=BDB76B;darkmagenta=8B008B;darkolivegreen=556B2F;darkorange=FF8C00;darkorchid=9932CC;darkred=8B0000;darksalmon=E9967A;darkseagreen=8FBC8F;darkslateblue=483D8B;darkslategray=2F4F4F;darkslategrey=2F4F4F;darkturquoise=00CED1;darkviolet=9400D3;deeppink=FF1493;deepskyblue=00BFFF;dimgray=696969;dimgrey=696969;dodgerblue=1E90FF;firebrick=B22222;floralwhite=FFFAF0;forestgreen=228B22;fuchsia=FF00FF;gainsboro=DCDCDC;ghostwhite=F8F8FF;gold=FFD700;goldenrod=DAA520;gray=808080;green=008000;greenyellow=ADFF2F;grey=808080;honeydew=F0FFF0;hotpink=FF69B4;indianred=CD5C5C;indigo=4B0082;ivory=FFFFF0;khaki=F0E68C;lavender=E6E6FA;lavenderblush=FFF0F5;lawngreen=7CFC00;lemonchiffon=FFFACD;lightblue=ADD8E6;lightcoral=F08080;lightcyan=E0FFFF;lightgoldenrodyellow=FAFAD2;lightgray=D3D3D3;lightgreen=90EE90;lightgrey=D3D3D3;lightpink=FFB6C1;lightsalmon=FFA07A;lightseagreen=20B2AA;lightskyblue=87CEFA;lightslategray=778899;lightslategrey=778899;lightsteelblue=B0C4DE;lightyellow=FFFFE0;lime=00FF00;limegreen=32CD32;linen=FAF0E6;magenta=FF00FF;maroon=800000;mediumaquamarine=66CDAA;mediumblue=0000CD;mediumorchid=BA55D3;mediumpurple=9370DB;mediumseagreen=3CB371;mediumslateblue=7B68EE;mediumspringgreen=00FA9A;mediumturquoise=48D1CC;mediumvioletred=C71585;midnightblue=191970;mintcream=F5FFFA;mistyrose=FFE4E1;moccasin=FFE4B5;navajowhite=FFDEAD;navy=000080;oldlace=FDF5E6;olive=808000;olivedrab=6B8E23;orange=FFA500;orangered=FF4500;orchid=DA70D6;palegoldenrod=EEE8AA;palegreen=98FB98;paleturquoise=AFEEEE;palevioletred=DB7093;papayawhip=FFEFD5;peachpuff=FFDAB9;peru=CD853F;pink=FFC0CB;plum=DDA0DD;powderblue=B0E0E6;purple=800080;rebeccapurple=663399;red=FF0000;rosybrown=BC8F8F;royalblue=4169E1;saddlebrown=8B4513;salmon=FA8072;sandybrown=F4A460;seagreen=2E8B57;seashell=FFF5EE;sienna=A0522D;silver=C0C0C0;skyblue=87CEEB;slateblue=6A5ACD;slategray=708090;slategrey=708090;snow=FFFAFA;springgreen=00FF7F;steelblue=4682B4;tan=D2B48C;teal=008080;thistle=D8BFD8;tomato=FF6347;turquoise=40E0D0;violet=EE82EE;wheat=F5DEB3;white=FFFFFF;whitesmoke=F5F5F5;yellow=FFFF00;yellowgreen=9ACD32"
+
+# The CSS4 color names as pandas has them, name to RRGGBB.
+fn css_named_colors() -> Map[Text, Text]:
+    var out: Map[Text, Text] = {}
+    for entry in text_split(css_color_table(), ";"):
+        match text_index_of(entry, "="):
+            Some(at):
+                set out = map_set(out, text_slice(entry, 0, at), text_slice(entry, at + 1, len(entry)))
+            None:
+                let skip = 0
+    return out
+
+# `value` lowercased except for what is inside quotes (an Excel number format keeps its text).
+fn css_lower_outside_quotes(value: Text) -> Text:
+    var out: List[Text] = []
+    var quote = ""
+    for c in text_chars(value):
+        if quote != "":
+            set out = list_push(out, c)
+            if c == quote:
+                set quote = ""
+        else if c == "\"" or c == "'":
+            set quote = c
+            set out = list_push(out, c)
+        else:
+            set out = list_push(out, text_lower(c))
+    return text_join(out, "")
+
+fn css_words(value: Text) -> List[Text]:
+    var out: List[Text] = []
+    for part in text_split(text_replace(text_replace(value, "\t", " "), "\n", " "), " "):
+        if part != "":
+            set out = list_push(out, part)
+    return out
+
+fn css_border_styles() -> List[Text]:
+    return ["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "mediumdashdot", "dashdotdot", "hair", "mediumdashdotdot", "dashdot", "slantdashdot", "mediumdashed"]
+
+# The words a border width may contain (pandas looks for them as parts of the word, so `pink` counts as a width).
+fn css_width_words() -> List[Text]:
+    return ["pt", "em", "rem", "ex", "px", "pc", "in", "cm", "mm", "q", "!!default", "none", "thick", "medium", "thin"]
+
+fn css_side_names() -> List[Text]:
+    return ["top", "right", "bottom", "left"]
+
+fn css_set(pairs: List[CssPair], name: Text, value: Text) -> List[CssPair]:
+    var out: List[CssPair] = []
+    var found = false
+    for pair in pairs:
+        if pair.name == name:
+            set out = list_push(out, CssPair(name, value))
+            set found = true
+        else:
+            set out = list_push(out, pair)
+    if not found:
+        set out = list_push(out, CssPair(name, value))
+    return out
+
+fn css_get(pairs: List[CssPair], name: Text) -> Option[Text]:
+    var found: Option[Text] = None
+    for pair in pairs:
+        if pair.name == name:
+            set found = Some(pair.value)
+    return found
+
+# `border-color: a b` and the like: one value per side by the CSS rule for one to four values (any other count is dropped).
+fn css_expand_sides(property: Text, value: Text) -> List[CssPair]:
+    let tokens = css_words(value)
+    var picks: List[Int] = []
+    if len(tokens) == 1:
+        set picks = [0, 0, 0, 0]
+    else if len(tokens) == 2:
+        set picks = [0, 1, 0, 1]
+    else if len(tokens) == 3:
+        set picks = [0, 1, 2, 1]
+    else if len(tokens) == 4:
+        set picks = [0, 1, 2, 3]
+    else:
+        return []
+    var out: List[CssPair] = []
+    var at = 0
+    for side in css_side_names():
+        set out = list_push(out, CssPair("border-" + side + "-" + text_slice(property, 7, len(property)), tokens[picks[at]]))
+        set at = at + 1
+    return out
+
+# `border: 1px solid red` (or one side's): its color, style and width, with the rest reset to black, none and medium.
+fn css_expand_border(property: Text, value: Text) -> List[CssPair]:
+    var side = ""
+    if property != "border":
+        set side = text_slice(property, 7, len(property))
+    let tokens = css_words(value)
+    var color = "black"
+    var style = "none"
+    var width = "medium"
+    for token in tokens:
+        let lowered = text_lower(token)
+        var is_width = false
+        for word in css_width_words():
+            if text_contains(lowered, word):
+                set is_width = true
+        if list_contains(css_border_styles(), lowered):
+            set style = token
+        else if is_width:
+            set width = token
+        else:
+            set color = token
+    var made: List[CssPair] = []
+    if side == "":
+        set made = list_concat(css_expand_sides("border-color", color), list_concat(css_expand_sides("border-style", style), css_expand_sides("border-width", width)))
+    else:
+        set made = [CssPair("border-" + side + "-color", color), CssPair("border-" + side + "-style", style), CssPair("border-" + side + "-width", width)]
+    return made
+
+# The declarations as atomic properties, each property once (a later one replaces an earlier one).
+fn css_atomize(cells: List[StyleCell]) -> List[CssPair]:
+    var pairs: List[CssPair] = []
+    for cell in cells:
+        let property = text_lower(text_trim(cell.property))
+        let value = css_lower_outside_quotes(text_trim(cell.value))
+        if property == "border" or property == "border-top" or property == "border-right" or property == "border-bottom" or property == "border-left":
+            for pair in css_expand_border(property, value):
+                set pairs = css_set(pairs, pair.name, pair.value)
+        else if property == "border-color" or property == "border-style" or property == "border-width":
+            for pair in css_expand_sides(property, value):
+                set pairs = css_set(pairs, pair.name, pair.value)
+        else:
+            set pairs = css_set(pairs, property, value)
+    return pairs
+
+fn css_unit_ratio(table: Text, unit: Text) -> Option[List[Text]]:
+    # A conversion is [next unit, factor] for the units of pandas' tables; `table` is `font` or `border`.
+    var found: Option[List[Text]] = None
+    if unit == "pt":
+        set found = Some(["pt", "1"])
+    else if unit == "em":
+        set found = Some(["em", "1"])
+    else if unit == "rem":
+        set found = Some(["pt", "12"])
+    else if unit == "ex":
+        set found = Some(["em", "0.5"])
+    else if unit == "px":
+        set found = Some(["pt", "0.75"])
+    else if unit == "pc":
+        set found = Some(["pt", "12"])
+    else if unit == "in":
+        set found = Some(["pt", "72"])
+    else if unit == "cm":
+        set found = Some(["in", "0.39370078740157477"])
+    else if unit == "mm":
+        set found = Some(["in", "0.03937007874015748"])
+    else if unit == "q":
+        set found = Some(["mm", "0.25"])
+    else if unit == "!!default":
+        if table == "font":
+            set found = Some(["em", "1"])
+        else:
+            set found = Some(["em", "0"])
+    else if table == "font" and unit == "%":
+        set found = Some(["em", "0.01"])
+    else if table == "font" and unit == "xx-small":
+        set found = Some(["rem", "0.5"])
+    else if table == "font" and unit == "x-small":
+        set found = Some(["rem", "0.625"])
+    else if table == "font" and unit == "small":
+        set found = Some(["rem", "0.8"])
+    else if table == "font" and unit == "medium":
+        set found = Some(["rem", "1"])
+    else if table == "font" and unit == "large":
+        set found = Some(["rem", "1.125"])
+    else if table == "font" and unit == "x-large":
+        set found = Some(["rem", "1.5"])
+    else if table == "font" and unit == "xx-large":
+        set found = Some(["rem", "2"])
+    else if table == "font" and unit == "smaller":
+        set found = Some(["em", "0.8333333333333334"])
+    else if table == "font" and unit == "larger":
+        set found = Some(["em", "1.2"])
+    else if table == "border" and unit == "none":
+        set found = Some(["pt", "0"])
+    else if table == "border" and unit == "thick":
+        set found = Some(["px", "4"])
+    else if table == "border" and unit == "medium":
+        set found = Some(["px", "2"])
+    else if table == "border" and unit == "thin":
+        set found = Some(["px", "1"])
+    return found
+
+fn css_float(text: Text) -> Option[Float64]:
+    match text_parse_float(text):
+        Ok(number):
+            return Some(number)
+        Err(problem):
+            return None
+
+# `1.5em`, `12px`, `large` as points: `12pt`, `9pt`, `18pt` (`em_pt` is the size an `em` is, or -1 when there is none).
+fn css_size_to_pt(input: Text, em_pt: Float64, table: Text) -> Text:
+    var number = ""
+    var unit = ""
+    var split = false
+    var at = 0
+    let chars = text_chars(input)
+    # The first part up to the first letter, `%` or `!`, and the rest as the unit (the pattern `^(\S*?)([a-zA-Z%!].*)`).
+    for c in chars:
+        let letter = (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "%" or c == "!"
+        if not split and letter:
+            set split = true
+        if split:
+            set unit = unit + c
+        else:
+            set number = number + c
+    if not split or text_contains(input, " "):
+        return css_size_to_pt("1!!default", em_pt, table)
+    var value = 1.0
+    if number != "":
+        match css_float(number):
+            Some(found):
+                set value = found
+            None:
+                return css_size_to_pt("1!!default", em_pt, table)
+    var guard = 0
+    while unit != "pt" and guard < 10:
+        set guard = guard + 1
+        if unit == "em":
+            if em_pt < 0.0:
+                set unit = "rem"
+            else:
+                set value = value * em_pt
+                set unit = "pt"
+            continue
+        match css_unit_ratio(table, unit):
+            Some(step):
+                set unit = step[0]
+                match css_float(step[1]):
+                    Some(factor):
+                        set value = value * factor
+                    None:
+                        let skip = 0
+            None:
+                return css_size_to_pt("1!!default", em_pt, table)
+    let rounded = math_round(value * 100000.0) / 100000.0
+    if rounded == math_floor(rounded):
+        return int_to_text(float_to_int(rounded)) + "pt"
+    return unwrap(float_formatted("%f", rounded)) + "pt"
+
+fn css_pt_value(text: Text) -> Float64:
+    var digits = text
+    while text_ends_with(digits, "p") or text_ends_with(digits, "t"):
+        set digits = text_slice(digits, 0, len(digits) - 1)
+    match css_float(digits):
+        Some(number):
+            return number
+        None:
+            return 0.0
+
+# The atomic properties of one cell: shorthands expanded, `inherit` and `initial` dropped, sizes in points.
+fn css_resolve(cells: List[StyleCell]) -> List[CssPair]:
+    var props: List[CssPair] = []
+    for pair in css_atomize(cells):
+        if pair.value != "initial" and pair.value != "inherit":
+            set props = list_push(props, pair)
+    var font_size = -1.0
+    var resolved: List[CssPair] = []
+    for pair in props:
+        if pair.name == "font-size" and pair.value != "":
+            let size = css_size_to_pt(pair.value, -1.0, "font")
+            set font_size = css_pt_value(size)
+            set resolved = list_push(resolved, CssPair(pair.name, size))
+        else:
+            set resolved = list_push(resolved, pair)
+    var out: List[CssPair] = []
+    for pair in resolved:
+        var changed = false
+        for side in css_side_names():
+            if pair.name == "border-" + side + "-width":
+                set changed = true
+        if changed:
+            set out = list_push(out, CssPair(pair.name, css_size_to_pt(pair.value, font_size, "border")))
+        else:
+            set out = list_push(out, pair)
+    return out
+
+# ---- from CSS to an Excel style -----------------------------------------------------------------------------------------
+
+# A color as RRGGBB, or "" when there is none (an unknown name is no color here).
+fn css_color(value: Text, names: Map[Text, Text]) -> Result[Text, StdError]:
+    if text_starts_with(value, "#"):
+        var code = value
+        while text_starts_with(code, "#"):
+            set code = text_slice(code, 1, len(code))
+        if len(code) == 3:
+            let c = text_chars(code)
+            return Ok(text_upper(c[0] + c[0] + c[1] + c[1] + c[2] + c[2]))
+        if len(code) == 6:
+            return Ok(text_upper(code))
+        return Err(css_failure("unexpected color " + value))
+    match map_get(names, value):
+        Some(hex):
+            return Ok(hex)
+        None:
+            return Ok("")
+
+fn css_border_kind(style: Option[Text], width: Option[Text], color: Text) -> Text:
+    var width_given = false
+    var style_given = false
+    var style_text = ""
+    var width_text = "2pt"
+    match style:
+        Some(found):
+            set style_given = true
+            set style_text = found
+        None:
+            let skip = 0
+    match width:
+        Some(found):
+            set width_given = true
+            set width_text = found
+        None:
+            let skip = 0
+    if not width_given and not style_given:
+        return ""
+    if style_text == "none" or style_text == "hidden":
+        return ""
+    let points = css_pt_value(width_text)
+    var named = ""
+    if points < 0.00001:
+        return ""
+    else if points < 1.3:
+        set named = "thin"
+    else if points < 2.8:
+        set named = "medium"
+    else:
+        set named = "thick"
+    if not style_given or style_text == "groove" or style_text == "ridge" or style_text == "inset" or style_text == "outset" or style_text == "solid":
+        return named
+    if style_text == "double":
+        return "double"
+    if style_text == "dotted":
+        if named == "hair" or named == "thin":
+            return "dotted"
+        return "mediumDashDotDot"
+    if style_text == "dashed":
+        if named == "hair" or named == "thin":
+            return "dashed"
+        return "mediumDashed"
+    if style_text == "mediumdashdot":
+        return "mediumDashDot"
+    if style_text == "dashdotdot":
+        return "dashDotDot"
+    if style_text == "hair":
+        return "hair"
+    if style_text == "mediumdashdotdot":
+        return "mediumDashDotDot"
+    if style_text == "dashdot":
+        return "dashDot"
+    if style_text == "slantdashdot":
+        return "slantDashDot"
+    if style_text == "mediumdashed":
+        return "mediumDashed"
+    return ""
+
+fn css_font_name(value: Text) -> Text:
+    # The first name of a `font-family` list: a quoted name without its quotes, an unquoted one trimmed.
+    let text = text_trim(value)
+    if text == "":
+        return ""
+    let first = text_slice(text, 0, 1)
+    if first == "\"" or first == "'":
+        var out: List[Text] = []
+        var at = 1
+        let chars = text_chars(text)
+        while at < len(chars):
+            if chars[at] == first and (at == 0 or chars[at - 1] != "\\"):
+                break
+            set out = list_push(out, chars[at])
+            set at = at + 1
+        return text_replace(text_join(out, ""), "\\" + first, first)
+    match text_index_of(text, ","):
+        Some(at):
+            return text_trim(text_slice(text, 0, at))
+        None:
+            return text_trim(text)
+
+fn css_is_bold(weight: Text) -> Option[Bool]:
+    if weight == "bold" or weight == "bolder" or weight == "600" or weight == "700" or weight == "800" or weight == "900":
+        return Some(true)
+    if weight == "normal" or weight == "lighter" or weight == "100" or weight == "200" or weight == "300" or weight == "400" or weight == "500":
+        return Some(false)
+    return None
+
+# The Excel style of the atomic properties `props`.
+fn css_to_excel(props: List[CssPair], names: Map[Text, Text]) -> Result[ExcelStyle, StdError]:
+    var made = excel_style()
+    var font_name = ""
+    var font_size = 0.0
+    var bold = false
+    var italic = false
+    var underline = false
+    var strike = false
+    var font_color = ""
+    match css_get(props, "font-family"):
+        Some(value):
+            set font_name = css_font_name(value)
+        None:
+            let skip = 0
+    match css_get(props, "font-size"):
+        Some(value):
+            set font_size = css_pt_value(value)
+        None:
+            let skip = 0
+    match css_get(props, "font-weight"):
+        Some(value):
+            match css_is_bold(value):
+                Some(flag):
+                    set bold = flag
+                None:
+                    let skip = 0
+        None:
+            let skip = 0
+    match css_get(props, "font-style"):
+        Some(value):
+            if value == "italic" or value == "oblique":
+                set italic = true
+        None:
+            let skip = 0
+    match css_get(props, "text-decoration"):
+        Some(value):
+            let words = css_words(value)
+            set underline = list_contains(words, "underline")
+            set strike = list_contains(words, "line-through")
+        None:
+            let skip = 0
+    match css_get(props, "color"):
+        Some(value):
+            set font_color = css_color(value, names)?
+        None:
+            let skip = 0
+    set made = excel_style_with_font(made, font_name, font_size, bold, italic, underline, strike, font_color)
+    match css_get(props, "background-color"):
+        Some(value):
+            if value != "transparent" and value != "none":
+                set made = excel_style_with_fill(made, css_color(value, names)?)
+        None:
+            let skip = 0
+    for side in css_side_names():
+        var color = ""
+        match css_get(props, "border-" + side + "-color"):
+            Some(value):
+                set color = css_color(value, names)?
+            None:
+                let skip = 0
+        let kind = css_border_kind(css_get(props, "border-" + side + "-style"), css_get(props, "border-" + side + "-width"), color)
+        if kind != "":
+            set made = excel_style_with_side(made, side, kind, color)
+    var horizontal = ""
+    var vertical = ""
+    var wrap = false
+    match css_get(props, "text-align"):
+        Some(value):
+            set horizontal = value
+        None:
+            let skip = 0
+    match css_get(props, "vertical-align"):
+        Some(value):
+            if value == "top" or value == "text-top":
+                set vertical = "top"
+            else if value == "middle":
+                set vertical = "center"
+            else if value == "baseline" or value == "bottom" or value == "text-bottom":
+                set vertical = "bottom"
+        None:
+            let skip = 0
+    match css_get(props, "white-space"):
+        Some(value):
+            set wrap = value != "nowrap" and value != "pre" and value != "pre-line"
+        None:
+            let skip = 0
+    set made = excel_style_with_alignment(made, horizontal, vertical, wrap)
+    match css_get(props, "number-format"):
+        Some(value):
+            set made = excel_style_with_number_format(made, text_replace(value, "§", ";"))
+        None:
+            let skip = 0
+    return Ok(made)
+
+# ---- the export -------------------------------------------------------------------------------------------------------------
+
+fn css_cells_of(style: Style, name: Text, row: Int) -> List[StyleCell]:
+    var out: List[StyleCell] = []
+    for cell in style_cells(style):
+        if cell.row == row and cell.column == name:
+            set out = list_push(out, cell)
+    return out
+
+# The options with the Styler's cell styles in them: the styles of the cells of the columns the sheet writes (the
+# `columns` option, or every column that is not an index), one entry for each cell, equal styles sharing one.
+pub fn style_excel_options(style: Style, options: ExcelWriteOptions) -> Result[ExcelWriteOptions, StdError]:
+    let frame = style.frame
+    var wanted: List[Text] = options.columns
+    if len(wanted) == 0:
+        for column in frame_columns(frame):
+            if not list_contains(frame_index_names(frame), column_name(column)):
+                set wanted = list_push(wanted, column_name(column))
+    let rows = frame_rows(frame)
+    # Group the cell declarations by the cell they belong to once.
+    var by_cell: Map[Text, List[StyleCell]] = {}
+    for cell in style_cells(style):
+        let key = cell.column + "\u{1f}" + int_to_text(cell.row)
+        match map_get(by_cell, key):
+            Some(list):
+                set by_cell = map_set(by_cell, key, list_push(list, cell))
+            None:
+                set by_cell = map_set(by_cell, key, [cell])
+    let names = css_named_colors()
+    var styles: List[ExcelStyle] = []
+    var seen: Map[Text, Int] = {}
+    var entries: List[Int] = []
+    for name in wanted:
+        var row = 0
+        while row < rows:
+            var entry = 0
+            match map_get(by_cell, name + "\u{1f}" + int_to_text(row)):
+                Some(list):
+                    var signature: List[Text] = []
+                    for pair in css_resolve(list):
+                        set signature = list_push(signature, pair.name + ":" + pair.value)
+                    let key = text_join(signature, ";")
+                    match map_get(seen, key):
+                        Some(found):
+                            set entry = found
+                        None:
+                            let converted = css_to_excel(css_resolve(list), names)?
+                            set styles = list_push(styles, converted)
+                            set entry = len(styles)
+                            set seen = map_set(seen, key, entry)
+                None:
+                    let skip = 0
+            set entries = list_push(entries, entry)
+            set row = row + 1
+    return Ok(excel_write_with_styles(options, ExcelCellStyles(styles, array_i64(entries), 0, 0)))
+
+# The options a Styler is written with when none are given: pandas' (the index is written, a multi-level index's repeated
+# labels are merged).
+pub fn style_excel_write_options() -> ExcelWriteOptions:
+    return excel_write_with_merges(excel_write_options(), true, [])
+
+# Writes the Styler to `sheet` of a new workbook at `path` and returns the number of bytes written.
+pub fn style_to_excel(style: Style, path: Text, sheet: Text) -> Result[Int, StdError]:
+    return style_to_excel_with(style, path, sheet, style_excel_write_options())
+
+pub fn style_to_excel_with(style: Style, path: Text, sheet: Text, options: ExcelWriteOptions) -> Result[Int, StdError]:
+    let prepared = style_excel_options(style, options)?
+    return frame_write_excel_with(style.frame, path, sheet, prepared)
+
+# The workbook of one sheet as bytes, for a file the caller stores itself.
+pub fn style_to_excel_bytes(style: Style, sheet: Text, options: ExcelWriteOptions) -> Result[Bytes, StdError]:
+    let prepared = style_excel_options(style, options)?
+    return frame_write_excel_bytes(style.frame, sheet, prepared)
