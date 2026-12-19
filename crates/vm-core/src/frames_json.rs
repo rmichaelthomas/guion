@@ -17,7 +17,7 @@ use crate::csv_table::{ColumnData, CsvError, Kind, Meter};
 
 /// A column and whether it is kind `json` (its dictionary holds each value's JSON text).
 pub type JsonColumn = (ColumnData, bool);
-use crate::{charge_allocation, Budget};
+use crate::{cancelled_error, charge_allocation, Budget};
 
 /// Containers nest this deep at most; a document that goes deeper is an error, not a stack
 /// overflow.
@@ -320,11 +320,56 @@ pub fn read_columns(
             0,
         )
     })?;
+    let mut account = Account::default();
+    let out = read_rows(bytes, text, lines, nrows, meter, &mut account);
+    // What was charged is given back whether the read worked or not (the columns are dropped
+    // here, or were handed on; either way the caller charges what it keeps).
+    (meter.release)(account.charged);
+    out
+}
+
+/// What a read has charged to the budget and not yet given back, and the cost of what it holds
+/// that is not charged yet.
+#[derive(Default)]
+struct Account {
+    charged: usize,
+    pending: usize,
+}
+
+/// Bytes of memory counted for one cell of a column (its tag, its span and the slack of a
+/// growing vector).
+const CELL_COST: usize = 32;
+/// Cost is charged when this much has built up, and always before a new column is made.
+const CHARGE_STEP: usize = 1 << 16;
+
+impl Account {
+    /// Counts `bytes` more held memory, charging the budget when enough has built up.
+    fn spend(&mut self, meter: &mut Meter<'_>, bytes: usize) -> Result<(), CsvError> {
+        self.pending = self.pending.saturating_add(bytes);
+        if self.pending >= CHARGE_STEP {
+            let more = self.pending;
+            if !(meter.charge)(more) {
+                return Err(CsvError::Allocation(more));
+            }
+            self.charged = self.charged.saturating_add(more);
+            self.pending = 0;
+        }
+        Ok(())
+    }
+}
+
+fn read_rows(
+    bytes: &[u8],
+    text: &str,
+    lines: bool,
+    nrows: Option<usize>,
+    meter: &mut Meter<'_>,
+    account: &mut Account,
+) -> Result<Vec<JsonColumn>, CsvError> {
     let mut scanner = Scanner { bytes, at: 0 };
     let mut columns: Vec<Cells> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut rows = 0usize;
-    let mut charged = 0usize;
     let limit = nrows.unwrap_or(usize::MAX);
 
     if !lines {
@@ -342,9 +387,17 @@ pub fn read_columns(
                 if rows >= limit {
                     break;
                 }
-                read_row(&mut scanner, text, &mut columns, &mut index, rows, true)?;
+                read_row(
+                    &mut scanner,
+                    text,
+                    &mut columns,
+                    &mut index,
+                    rows,
+                    true,
+                    (meter, account),
+                )?;
                 rows += 1;
-                checkpoint(meter, &columns, rows, &mut charged)?;
+                checkpoint(meter, rows)?;
                 scanner.skip_space();
                 match scanner.peek() {
                     Some(b',') => scanner.at += 1,
@@ -366,38 +419,28 @@ pub fn read_columns(
             if scanner.at >= bytes.len() || rows >= limit {
                 break;
             }
-            read_row(&mut scanner, text, &mut columns, &mut index, rows, false)?;
+            read_row(
+                &mut scanner,
+                text,
+                &mut columns,
+                &mut index,
+                rows,
+                false,
+                (meter, account),
+            )?;
             rows += 1;
-            checkpoint(meter, &columns, rows, &mut charged)?;
+            checkpoint(meter, rows)?;
         }
     }
-    let out = columns
+    columns
         .into_iter()
         .map(|cells| finish(cells, text, rows))
-        .collect::<Result<Vec<_>, _>>();
-    (meter.release)(charged);
-    out
+        .collect::<Result<Vec<_>, _>>()
 }
 
-fn checkpoint(
-    meter: &mut Meter<'_>,
-    columns: &[Cells],
-    rows: usize,
-    charged: &mut usize,
-) -> Result<(), CsvError> {
-    if !rows.is_multiple_of(4096) {
-        return Ok(());
-    }
-    if (meter.cancelled)() {
+fn checkpoint(meter: &mut Meter<'_>, rows: usize) -> Result<(), CsvError> {
+    if rows.is_multiple_of(4096) && (meter.cancelled)() {
         return Err(CsvError::Cancelled);
-    }
-    let wanted = rows.saturating_mul(columns.len()).saturating_mul(32);
-    if wanted > *charged {
-        let more = wanted - *charged;
-        if !(meter.charge)(more) {
-            return Err(CsvError::Allocation(more));
-        }
-        *charged = wanted;
     }
     Ok(())
 }
@@ -410,6 +453,7 @@ fn read_row(
     index: &mut HashMap<String, usize>,
     row: usize,
     in_array: bool,
+    (meter, account): (&mut Meter<'_>, &mut Account),
 ) -> Result<(), CsvError> {
     if scanner.peek() != Some(b'{') {
         let what = if in_array {
@@ -440,6 +484,10 @@ fn read_row(
                 Ok(column) => column,
                 Err(name) => {
                     let column = columns.len();
+                    // A new column holds a missing value for every row before this one: counted
+                    // before they are made, so one new key on every line (a triangle of cells)
+                    // stops at the limit, not after it.
+                    account.spend(meter, row.saturating_mul(CELL_COST).saturating_add(256))?;
                     columns.push(Cells {
                         name: name.clone(),
                         tags: vec![NULL; row],
@@ -514,6 +562,8 @@ fn read_row(
             }
         }
     }
+    // Every column gets a cell for this row, a missing value where the row has no such key.
+    account.spend(meter, columns.len().saturating_mul(CELL_COST))?;
     for cells in columns.iter_mut() {
         if cells.tags.len() == row {
             cells.tags.push(NULL);
@@ -997,13 +1047,40 @@ fn run_render(operands: &[Value], budget: &Budget, span: Span) -> Result<Value, 
     let (open, close, separator, row_end, missing) =
         (texts[0], texts[1], texts[2], texts[3], texts[4]);
     let rows = to - from;
-    let estimate = rows.saturating_mul(
-        open.len() + close.len() + row_end.len() + n.saturating_mul(12 + separator.len()),
-    );
+    // What the text will take, counted before any of it is made: the fixed parts of every row
+    // (at least one byte, so that a row of nothing still counts), up to 24 characters for a
+    // number, and the text of the entries (exactly for a column of ready text, at most the
+    // longest entry for each row of a dictionary or flag column).
+    let mut entry_bytes = 0usize;
+    for source in &sources {
+        entry_bytes = entry_bytes.saturating_add(match source.mode {
+            0 => source.entries[..rows]
+                .iter()
+                .fold(0usize, |sum, text| sum.saturating_add(text.len())),
+            1 | 5 => rows.saturating_mul(source.entries.iter().map(|t| t.len()).max().unwrap_or(0)),
+            _ => 0,
+        });
+    }
+    let estimate = rows
+        .saturating_mul(
+            1 + open.len()
+                + close.len()
+                + row_end.len()
+                + n.saturating_mul(24 + separator.len())
+                + sources
+                    .iter()
+                    .map(|source| source.prefix.len())
+                    .sum::<usize>(),
+        )
+        .saturating_add(entry_bytes);
     charge_allocation(budget, estimate.saturating_mul(2), span)?;
     let mut out = String::with_capacity(estimate);
     let mut buffer = itoa_buffer();
     for row in from..to {
+        if (row - from) % 4096 == 0 && budget.is_cancelled() {
+            budget.refund_allocation(estimate.saturating_mul(2));
+            return Err(cancelled_error(budget, true, span));
+        }
         out.push_str(open);
         for (at, source) in sources.iter().enumerate() {
             if at > 0 {
@@ -1308,6 +1385,89 @@ mod tests {
             })
         ));
         assert!(read("\u{feff}[{\"a\":1}]", false).is_ok());
+    }
+
+    /// Reads with a budget of `limit` bytes; returns the answer and how many bytes were charged
+    /// and not given back.
+    fn read_limited(
+        text: &[u8],
+        lines: bool,
+        limit: usize,
+    ) -> (Result<Vec<JsonColumn>, CsvError>, usize, usize) {
+        let held = std::cell::Cell::new(0usize);
+        let peak = std::cell::Cell::new(0usize);
+        let mut charge = |bytes: usize| {
+            if held.get() + bytes > limit {
+                return false;
+            }
+            held.set(held.get() + bytes);
+            peak.set(peak.get().max(held.get()));
+            true
+        };
+        let mut release = |bytes: usize| held.set(held.get() - bytes);
+        let cancelled = || false;
+        let mut meter = Meter {
+            charge: &mut charge,
+            release: &mut release,
+            cancelled: &cancelled,
+        };
+        let out = read_columns(text, lines, None, &mut meter);
+        (out, held.get(), peak.get())
+    }
+
+    /// One line with many keys and then many `{}` lines: every column grows by a missing value
+    /// on every line, so the memory is lines times keys, from a small file (review H4).
+    #[test]
+    fn many_keys_then_empty_lines_stop_at_the_memory_limit() {
+        let mut text = String::from("{");
+        for key in 0..40_000 {
+            if key > 0 {
+                text.push(',');
+            }
+            text.push_str(&format!("\"k{key}\":1"));
+        }
+        text.push_str("}\n");
+        for _ in 0..4000 {
+            text.push_str("{}\n");
+        }
+        let (out, held, peak) = read_limited(text.as_bytes(), true, 64 << 20);
+        assert!(matches!(out, Err(CsvError::Allocation(_))));
+        assert_eq!(held, 0, "what a failed read charged is given back");
+        assert!(peak <= 64 << 20);
+    }
+
+    /// One new key on every line makes the file's columns a triangle of missing values.
+    #[test]
+    fn a_new_key_on_every_line_stops_at_the_memory_limit() {
+        let mut text = String::new();
+        for key in 0..30_000 {
+            text.push_str(&format!("{{\"k{key}\":1}}\n"));
+        }
+        let (out, held, _) = read_limited(text.as_bytes(), true, 64 << 20);
+        assert!(matches!(out, Err(CsvError::Allocation(_))));
+        assert_eq!(held, 0);
+        // The same lines with room to spare read.
+        let small: String = text
+            .lines()
+            .take(300)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let (out, held, _) = read_limited(small.as_bytes(), true, 64 << 20);
+        assert!(out.is_ok());
+        assert_eq!(held, 0);
+    }
+
+    #[test]
+    fn a_read_that_fails_part_way_gives_back_what_it_charged() {
+        let mut text = String::from("[");
+        for row in 0..9000 {
+            text.push_str(&format!("{{\"a\":{row},\"b\":\"x\"}},"));
+        }
+        text.push_str("{\"a\":");
+        let (out, held, peak) = read_limited(text.as_bytes(), false, 64 << 20);
+        assert!(out.is_err());
+        assert!(peak > 0);
+        assert_eq!(held, 0);
     }
 
     #[test]
