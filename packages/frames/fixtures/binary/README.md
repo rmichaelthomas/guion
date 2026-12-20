@@ -62,4 +62,4 @@ old calendar, one with LZO blocks, one with LZ4, one with Zstandard), `decimal*.
 `orc_split_elim*.orc`, `over1k_bloom.orc`, `bad_bloom_filter_*.orc`, `orc_index_int_string.orc`, `complextypes_iceberg.orc`
 (written by Iceberg), `orc_no_format.orc` (a postscript with no magic or version), `demo-12-zlib.orc` and the damaged files under
 `corrupt/` and the encrypted sample under `encrypted/` (read as an `Err` that names the encryption). They were downloaded into an empty
-scratch directory and read only as data, and chosen for being small.
+scratch directory and read only as data, and chosen for being small. The licence is `apache/LICENSE-apache-2.0.txt`.

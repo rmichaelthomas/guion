@@ -1,7 +1,7 @@
 import sys, os, subprocess, resource, time, shutil, struct, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import h5_patch as h, h5py, numpy as np
-G = "/Users/rmichaelthomas/guion/target/batch-5b-a/release/guion"
+G = os.environ.get("GUION_BINARY", os.path.abspath("../../../target/release/guion"))
 PKG = os.path.abspath("../../../packages/frames")
 TMP = PKG + "/fixtures/binary/hdf5/_written/fz.h5"
 
