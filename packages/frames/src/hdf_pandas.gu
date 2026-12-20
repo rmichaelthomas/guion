@@ -1548,7 +1548,23 @@ pub fn frame_read_hdf_where(path: Text, key: Text, expr: Text) -> Result[Frame, 
     return frame_read_hdf_with(path, key, HdfReadOptions(options.columns, options.start, options.stop, expr, options.encoding))
 
 # The frames of a table in pieces of `size` rows, as pandas' `iterator` and `chunksize` give them.
-pub fn frame_read_hdf_chunks(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+# A table opened to be read a chunk at a time (`read_hdf(..., chunksize=)`): the rows each chunk holds are read when it is asked for,
+# so a table larger than memory can be walked. `chunks` is how many there are, `rows` how many rows in all.
+pub record HdfChunkReader:
+    file: H5File
+    node: HpNode
+    table: HpTable
+    kind: Text
+    options: HdfReadOptions
+    first: Int
+    last: Int
+    picked: Array[i64]
+    use_where: Bool
+    size: Int
+    rows: Int
+    chunks: Int
+
+pub fn hdf_chunk_reader(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[HdfChunkReader, StdError]:
     let options = hp_options(given)
     if size < 1:
         return Err(hp_value("chunksize must be 1 or more, not " + int_to_text(size)))
@@ -1560,35 +1576,37 @@ pub fn frame_read_hdf_chunks(path: Text, key: Text, given: HdfReadOptions, size:
         return Err(hp_value("chunks can only be read from a `table` format store (`" + hkey + "`)"))
     let table = hp_open_table(f, node)?
     let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
-    let total = h5_rows(ds)
-    let r = hp_range(options.start, options.stop, total)
-    let first = r.first
-    let last = r.last
+    let r = hp_range(options.start, options.stop, h5_rows(ds))
     var picked = hp_no_ints_rows()
-    var use_where = options.where != ""
+    let use_where = options.where != ""
+    var rows = r.last - r.first
     if use_where:
-        set picked = hp_where_rows(f, node, table, options.where, first, last)?
+        set picked = hp_where_rows(f, node, table, options.where, r.first, r.last)?
+        set rows = array_size(picked)
+    return Ok(HdfChunkReader(f, node, table, kind, options, r.first, r.last, picked, use_where, size, rows, (rows + size - 1) // size))
+
+# Chunk `number` (counted from 0) of the reader: the next `size` rows, the last one the rest.
+pub fn hdf_chunk_read(reader: HdfChunkReader, number: Int) -> Result[Frame, StdError]:
+    if number < 0 or number >= reader.chunks:
+        return Err(hp_value("chunk " + int_to_text(number) + " is outside the " + int_to_text(reader.chunks) + " chunks of the table"))
+    let at = number * reader.size
+    let upto = h5_min(reader.rows, at + reader.size)
+    var piece = frame_empty()
+    if reader.use_where:
+        set piece = hp_read_table(reader.file, reader.node, reader.table, reader.first, reader.last, reader.options.columns, array_slice(reader.picked, at, upto), true)?
+    else:
+        set piece = hp_read_table(reader.file, reader.node, reader.table, reader.first + at, reader.first + upto, reader.options.columns, hp_no_ints_rows(), false)?
+    if reader.kind == "series_table":
+        set piece = hp_rename_single(piece, "values", "0")
+    return Ok(piece)
+
+pub fn frame_read_hdf_chunks(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+    let reader = hdf_chunk_reader(path, key, given, size)?
     var out: List[Frame] = []
-    if use_where:
-        # the matching rows, `size` at a time
-        var at = 0
-        let n = array_size(picked)
-        while at < n:
-            let upto = h5_min(n, at + size)
-            var piece = hp_read_table(f, node, table, first, last, options.columns, array_slice(picked, at, upto), true)?
-            if kind == "series_table":
-                set piece = hp_rename_single(piece, "values", "0")
-            set out = list_push(out, piece)
-            set at = upto
-        return Ok(out)
-    var at = first
-    while at < last:
-        let upto = h5_min(last, at + size)
-        var piece = hp_read_table(f, node, table, at, upto, options.columns, hp_no_ints_rows(), false)?
-        if kind == "series_table":
-            set piece = hp_rename_single(piece, "values", "0")
-        set out = list_push(out, piece)
-        set at = upto
+    var number = 0
+    while number < reader.chunks:
+        set out = list_push(out, hdf_chunk_read(reader, number)?)
+        set number = number + 1
     return Ok(out)
 
 # ---------------------------------------------------------------------------------------------------------------

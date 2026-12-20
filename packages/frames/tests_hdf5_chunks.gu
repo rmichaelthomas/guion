@@ -1,0 +1,78 @@
+# The chunk reader: a table is opened once and read one chunk at a time (`read_hdf(..., chunksize=)` as an object), and every chunk is
+# the one `frame_read_hdf_chunks` puts in its list.
+
+import "src/lib.gu"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn file() -> Text:
+    return "fixtures/binary/hdf5/pandas/table.h5"
+
+fn reader(options: HdfReadOptions, size: Int) -> HdfChunkReader:
+    match hdf_chunk_reader(file(), "many_rows", options, size):
+        Ok(r):
+            return r
+        Err(_problem):
+            assert(false)
+            return unwrap(hdf_chunk_reader(file(), "many_rows", options, size))
+
+fn cells(frame: Frame) -> List[Text]:
+    var out: List[Text] = []
+    for column in frame_columns(frame):
+        var row = 0
+        while row < column_len(column):
+            set out = list_push(out, column_name(column) + "=" + column_cell_text(column, row))
+            set row = row + 1
+    return out
+
+fn same_as_list(options: HdfReadOptions, size: Int, chunks: Int, rows: Int) -> Unit:
+    let r = reader(options, size)
+    assert(r.chunks == chunks)
+    assert(r.rows == rows)
+    match frame_read_hdf_chunks(file(), "many_rows", options, size):
+        Ok(pieces):
+            assert(len(pieces) == chunks)
+            var number = 0
+            while number < chunks:
+                match hdf_chunk_read(r, number):
+                    Ok(piece):
+                        assert(cells(piece) == cells(pieces[number]))
+                    Err(_problem):
+                        assert(false)
+                set number = number + 1
+        Err(_problem):
+            assert(false)
+
+fn test_every_chunk_is_the_listed_one() -> Unit:
+    same_as_list(hdf_read_options(), 1000, 3, 3000)
+
+fn test_a_last_chunk_that_is_short() -> Unit:
+    same_as_list(hdf_read_options(), 700, 5, 3000)
+
+fn test_chunks_of_a_where() -> Unit:
+    same_as_list(HdfReadOptions([], None, None, "a < 2500", ""), 700, 4, 2500)
+
+fn test_chunks_of_a_range_and_columns() -> Unit:
+    same_as_list(HdfReadOptions(["a"], Some(100), Some(-50), "", ""), 400, 7, 2850)
+
+fn test_chunks_out_of_order() -> Unit:
+    let r = reader(hdf_read_options(), 1000)
+    match hdf_chunk_read(r, 2):
+        Ok(piece):
+            assert(frame_rows(piece) == 1000)
+        Err(_problem):
+            assert(false)
+    match hdf_chunk_read(r, 0):
+        Ok(piece):
+            assert(frame_rows(piece) == 1000)
+        Err(_problem):
+            assert(false)
+
+fn test_a_chunk_that_is_not_there_and_a_bad_size() -> Unit:
+    let r = reader(hdf_read_options(), 1000)
+    assert( not is_ok(hdf_chunk_read(r, 3)))
+    assert( not is_ok(hdf_chunk_read(r, -1)))
+    assert( not is_ok(hdf_chunk_reader(file(), "many_rows", hdf_read_options(), 0)))
+    assert( not is_ok(hdf_chunk_reader(file(), "no_such_key", hdf_read_options(), 10)))

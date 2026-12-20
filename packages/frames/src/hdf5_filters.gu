@@ -204,9 +204,36 @@ fn h5_run_filter(filter: H5Filter, data: Bytes, expected: Int, size: Int) -> Res
                 return Err(h5_std_failure(problem))
     if filter.id == 6:
         return h5_scaleoffset(filter.params, data, expected)
+    if filter.id == 5:
+        return h5_nbit(filter.params, data, expected)
     if filter.id == 4:
         return Err(h5_unsupported("the szip filter (it needs the szip library, which HDF5 itself builds only on request)"))
     return Err(h5_unsupported("the " + h5_filter_name(filter) + " filter"))
+
+# The n-bit filter on one integer type: the chunk holds each value's `precision` bits (from bit `offset` of the value), one after the
+# other, the first in the high bits of the first byte. A chunk of a type kept whole (the filter's own flag) is stored as it is.
+fn h5_nbit(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, StdError]:
+    if len(params) < 4:
+        return Err(h5_fail("an n-bit filter with " + int_to_text(len(params)) + " parameters"))
+    if params[1] == 1:
+        return Ok(data)
+    if params[3] != 1 or len(params) < 8:
+        return Err(h5_unsupported("the n-bit filter on an array or compound type (it is read on one integer type)"))
+    let count = params[2]
+    let size = params[4]
+    let big = params[5] == 1
+    let precision = params[6]
+    let offset = params[7]
+    if count * size != expected:
+        return Err(h5_fail("an n-bit chunk of " + int_to_text(count) + " values of " + int_to_text(size) + " bytes where " + int_to_text(expected) + " bytes are expected"))
+    if size != 1 and size != 2 and size != 4 and size != 8:
+        return Err(h5_unsupported("the n-bit filter on a value of " + int_to_text(size) + " bytes"))
+    if precision < 1 or offset < 0 or precision + offset > size * 8 or precision + offset > 63:
+        return Err(h5_unsupported("the n-bit filter with a precision of " + int_to_text(precision) + " bits at offset " + int_to_text(offset)))
+    var values = h5_unpack_bits(data, 0, count, precision)?
+    if offset > 0:
+        set values = array_mul_scalar(values, h5_pow2(offset))
+    return Ok(h5_ints_to_bytes(values, size, big, false))
 
 # `count` values of `width` bits each, the first in the high bits of the first byte, from `data` at byte `at`.
 pub fn h5_unpack_bits(data: Bytes, at: Int, count: Int, width: Int) -> Result[Array[i64], StdError]:

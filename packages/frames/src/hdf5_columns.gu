@@ -191,7 +191,12 @@ fn h5c_odd_ints(name: Text, t: H5Type, data: Bytes, count: Int) -> Result[Array[
         let part = native_bytes_gather(data, k, t.size, 1, count, false)
         match part:
             Ok(raw):
-                set total = array_add(array_mul_scalar(total, 256), array_to_i64(array_u8_from_bytes(raw)))
+                var piece = array_to_i64(array_u8_from_bytes(raw))
+                if t.size == 8 and k == 7:
+                    # the top byte holds the last bits of a precision under 64; the bits above are padding
+                    let keep = h5_pow2(h5_max(h5_min(t.prec, 63) - 56, 0))
+                    set piece = array_sub(piece, array_mul_scalar(array_div_scalar(piece, keep), keep))
+                set total = array_add(array_mul_scalar(total, 256), piece)
             Err(problem):
                 return Err(h5_fail(problem.message))
         set k = k - 1
@@ -218,7 +223,7 @@ fn h5c_int_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, co
         if t.signed:
             return Ok(column_from_i64(name, values, h5c_no_flags()))
         return Ok(column_from_u64_bits(name, values, h5c_no_flags()))
-    if t.size > 7 or t.size < 1:
+    if t.size > 8 or t.size < 1 or (t.size == 8 and (t.bit_offset != 0 or t.prec > 63)):
         return Err(h5_unsupported("an integer type of " + int_to_text(t.size) + " bytes with a precision of " + int_to_text(t.prec) + " bits at bit " + int_to_text(t.bit_offset)))
     let values = h5c_odd_ints(name, t, data, count)?
     return Ok(column_from_i64(name, values, h5c_no_flags()))
