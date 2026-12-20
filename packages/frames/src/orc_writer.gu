@@ -1,0 +1,1213 @@
+# Writing ORC files (`DataFrame.to_orc`, and what pyarrow, pyorc and polars read). A file is the header `ORC`, stripes of
+# at most `stripe_size` bytes (a stripe holds whole row groups of `row_index_stride` rows, and for each column a row index
+# with the position of every row group in every stream and its statistics), the metadata (statistics of every stripe), the
+# footer (the schema, the stripes, the statistics of the file) and the postscript. Integers are run-length encoded (version
+# 2), text is dictionary encoded when few of its values differ and direct otherwise, and each stream is cut in compression
+# blocks of `block_size` bytes, each stored compressed or, when that does not make it smaller, as it is.
+
+import "std:text"
+import "std:json"
+import "std:compress"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "source.gu"
+import "docio.gu"
+import "convert.gu"
+import "kinds_category.gu"
+import "kinds_sparse.gu"
+import "kinds_narrow.gu"
+import "core_calendar.gu"
+import "arrow_ipc.gu"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------------------------
+
+# `compression` is `none`, `zlib`, `snappy`, `lzo`, `lz4` or `zstd` (`lzo` stores every block as it is: the file says LZO
+# and no LZO compressor is part of Guion); `level` is the zlib or Zstandard level (-1 for the default); `block_size` the
+# compression block (at most 262,144 as the format allows... any size from 1 byte up to 1 GiB is written); `stripe_size`
+# the target size of a stripe; `row_index_stride` the rows of a row group (0 for no row index); `dictionary_threshold` the
+# share of distinct values up to which text is dictionary encoded (0 for never); `bloom_columns` the columns that get a bloom
+# filter at the false positive rate `bloom_fpp`; `index` as for Parquet (`auto`, `true` or `false`); `metadata` user
+# metadata of the file.
+pub record OrcWriteOptions:
+    compression: Text
+    level: Int
+    block_size: Int
+    stripe_size: Int
+    row_index_stride: Int
+    dictionary_threshold: Float64
+    bloom_columns: List[Text]
+    bloom_fpp: Float64
+    index: Text
+    metadata: Map[Text, Text]
+
+pub fn orc_write_options() -> OrcWriteOptions:
+    let none: Map[Text, Text] = {}
+    return OrcWriteOptions("zlib", -1, 262144, 67108864, 10000, 0.8, [], 0.05, "auto", none)
+
+pub fn orc_write_with_compression(options: OrcWriteOptions, compression: Text) -> OrcWriteOptions:
+    return OrcWriteOptions(compression, options.level, options.block_size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_level(options: OrcWriteOptions, level: Int) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, level, options.block_size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_block_size(options: OrcWriteOptions, size: Int) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_stripe_size(options: OrcWriteOptions, size: Int) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_row_index_stride(options: OrcWriteOptions, stride: Int) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, options.stripe_size, stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_dictionary_threshold(options: OrcWriteOptions, threshold: Float64) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, options.stripe_size, options.row_index_stride, threshold, options.bloom_columns, options.bloom_fpp, options.index, options.metadata)
+
+pub fn orc_write_with_bloom_filters(options: OrcWriteOptions, columns: List[Text], fpp: Float64) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, columns, fpp, options.index, options.metadata)
+
+pub fn orc_write_with_index(options: OrcWriteOptions, index: Text) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, index, options.metadata)
+
+pub fn orc_write_with_metadata(options: OrcWriteOptions, metadata: Map[Text, Text]) -> OrcWriteOptions:
+    return OrcWriteOptions(options.compression, options.level, options.block_size, options.stripe_size, options.row_index_stride, options.dictionary_threshold, options.bloom_columns, options.bloom_fpp, options.index, metadata)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Small helpers: errors, Protocol Buffers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn ow_unsupported(what: Text) -> StdError:
+    return frame_error("E_FRAME_KIND", "ORC cannot hold " + what)
+
+fn ow_value(what: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", "ORC: " + what)
+
+fn ow_no_bytes() -> Bytes:
+    return bytes_from_ints([])
+
+fn ow_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn ow_varint(value: Int) -> Bytes:
+    var n = value
+    var out: List[Int] = []
+    while n >= 128:
+        set out = list_push(out, n % 128 + 128)
+        set n = n // 128
+    set out = list_push(out, n)
+    return bytes_from_ints(out)
+
+fn ow_zigzag(value: Int) -> Int:
+    if value >= 0:
+        return value * 2
+    return -value * 2 - 1
+
+fn ow_key(num: Int, wire: Int) -> Bytes:
+    return ow_varint(num * 8 + wire)
+
+fn ow_pb_int(num: Int, value: Int) -> Bytes:
+    return bytes_join([ow_key(num, 0), ow_varint(value)])
+
+fn ow_pb_sint(num: Int, value: Int) -> Bytes:
+    return bytes_join([ow_key(num, 0), ow_varint(ow_zigzag(value))])
+
+fn ow_pb_bytes(num: Int, data: Bytes) -> Bytes:
+    return bytes_join([ow_key(num, 2), ow_varint(len(data)), data])
+
+fn ow_pb_text(num: Int, text: Text) -> Bytes:
+    return ow_pb_bytes(num, bytes_from_text(text))
+
+fn ow_pb_double(num: Int, value: Float64) -> Bytes:
+    return bytes_join([ow_key(num, 1), array_to_bytes(array_f64([value]))])
+
+fn ow_pb_packed(num: Int, values: List[Int]) -> Bytes:
+    var parts: List[Bytes] = []
+    for v in values:
+        set parts = list_push(parts, ow_varint(v))
+    return ow_pb_bytes(num, bytes_join(parts))
+
+fn ow_pow10(count: Int) -> Int:
+    var total = 1
+    var at = 0
+    while at < count:
+        set total = total * 10
+        set at = at + 1
+    return total
+
+# ---------------------------------------------------------------------------------------------------------------
+# Compression framing
+# ---------------------------------------------------------------------------------------------------------------
+
+fn ow_codec(name: Text) -> Result[Int, StdError]:
+    if name == "none" or name == "uncompressed":
+        return Ok(0)
+    if name == "zlib":
+        return Ok(1)
+    if name == "snappy":
+        return Ok(2)
+    if name == "lzo":
+        return Ok(3)
+    if name == "lz4":
+        return Ok(4)
+    if name == "zstd":
+        return Ok(5)
+    return Err(frame_error("E_FRAME_VALUE", "ORC compression is none, zlib, snappy, lzo, lz4 or zstd, not `" + name + "`"))
+
+fn ow_compress_block(piece: Bytes, codec: Int, level: Int) -> Result[Bytes, StdError]:
+    if codec == 1:
+        var use = level
+        if use < 0:
+            set use = 6
+        return deflate_compress(piece, use)
+    if codec == 2:
+        return Ok(snappy_compress(piece))
+    if codec == 4:
+        return Ok(lz4_compress(piece))
+    if codec == 5:
+        if level < 0:
+            return Ok(zstd_compress(piece))
+        return zstd_compress_level(piece, level)
+    return Ok(piece)
+
+fn ow_chunk_header(length: Int, original: Bool) -> Bytes:
+    var v = length * 2
+    if original:
+        set v = v + 1
+    return bytes_from_ints([v % 256, (v // 256) % 256, v // 65536])
+
+# A stream as the file keeps it: `codec` 0 leaves the bytes as they are. Gives the bytes and, for each compression block,
+# the place its chunk starts (and, last, the length of the whole), as the row index needs them.
+record OwFramed:
+    data: Bytes
+    starts: List[Int]
+
+fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed, StdError]:
+    if codec == 0:
+        return Ok(OwFramed(data, []))
+    var pieces: List[Bytes] = []
+    var starts: List[Int] = []
+    var at = 0
+    var total = 0
+    let size = len(data)
+    while at < size:
+        var stop = at + block
+        if stop > size:
+            set stop = size
+        let piece = bytes_slice(data, at, stop)
+        let packed = ow_compress_block(piece, codec, level)?
+        set starts = list_push(starts, total)
+        if codec == 3 or len(packed) >= len(piece):
+            set pieces = list_push(pieces, ow_chunk_header(len(piece), true))
+            set pieces = list_push(pieces, piece)
+            set total = total + 3 + len(piece)
+        else:
+            set pieces = list_push(pieces, ow_chunk_header(len(packed), false))
+            set pieces = list_push(pieces, packed)
+            set total = total + 3 + len(packed)
+        set at = at + block
+    set starts = list_push(starts, total)
+    return Ok(OwFramed(bytes_join(pieces), starts))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Statistics
+# ---------------------------------------------------------------------------------------------------------------
+
+# The statistics of a column over some rows. `kind` is `int`, `double`, `text`, `bool`, `date`, `timestamp`, `decimal`,
+# `binary` or `other`; a range only counts when `ranged`; a sum only when `summed`.
+record OwStat:
+    kind: Text
+    count: Int
+    has_null: Bool
+    ranged: Bool
+    summed: Bool
+    imin: Int
+    imax: Int
+    isum: Int
+    fmin: Float64
+    fmax: Float64
+    fsum: Float64
+    tmin: Text
+    tmax: Text
+    trues: Int
+
+fn ow_stat_empty(kind: Text, nulls: Int) -> OwStat:
+    return OwStat(kind, 0, nulls > 0, false, true, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0)
+
+fn ow_merge_trues(a: OwStat, b: OwStat) -> Int:
+    if a.kind == "bool":
+        return a.trues + b.trues
+    return a.trues
+
+fn ow_stat_merge(a: OwStat, b: OwStat) -> OwStat:
+    var out = a
+    if b.count == 0:
+        return OwStat(a.kind, a.count, a.has_null or b.has_null, a.ranged, a.summed and b.summed, a.imin, a.imax, a.isum + b.isum, a.fmin, a.fmax, a.fsum + b.fsum, a.tmin, a.tmax, a.trues)
+    if a.count == 0:
+        return OwStat(b.kind, b.count, a.has_null or b.has_null, b.ranged, a.summed and b.summed, b.imin, b.imax, a.isum + b.isum, b.fmin, b.fmax, a.fsum + b.fsum, b.tmin, b.tmax, b.trues)
+    let ranged = a.ranged and b.ranged
+    var imin = a.imin
+    var imax = a.imax
+    if b.imin < imin:
+        set imin = b.imin
+    if b.imax > imax:
+        set imax = b.imax
+    var fmin = a.fmin
+    var fmax = a.fmax
+    if b.fmin < fmin:
+        set fmin = b.fmin
+    if b.fmax > fmax:
+        set fmax = b.fmax
+    var tmin = a.tmin
+    var tmax = a.tmax
+    if b.tmin < tmin:
+        set tmin = b.tmin
+    if b.tmax > tmax:
+        set tmax = b.tmax
+    return OwStat(a.kind, a.count + b.count, a.has_null or b.has_null, ranged, a.summed and b.summed, imin, imax, a.isum + b.isum, fmin, fmax, a.fsum + b.fsum, tmin, tmax, ow_merge_trues(a, b))
+
+fn ow_stat_fold(stats: List[OwStat]) -> OwStat:
+    var out = stats[0]
+    var at = 1
+    while at < len(stats):
+        set out = ow_stat_merge(out, stats[at])
+        set at = at + 1
+    return out
+
+fn ow_stat_bytes(s: OwStat) -> Bytes:
+    var parts: List[Bytes] = [ow_pb_int(1, s.count)]
+    if s.count > 0:
+        if s.kind == "int" and s.ranged:
+            var inner: List[Bytes] = [ow_pb_sint(1, s.imin), ow_pb_sint(2, s.imax)]
+            if s.summed:
+                set inner = list_push(inner, ow_pb_sint(3, s.isum))
+            set parts = list_push(parts, ow_pb_bytes(2, bytes_join(inner)))
+        if s.kind == "double" and s.ranged:
+            var inner: List[Bytes] = [ow_pb_double(1, s.fmin), ow_pb_double(2, s.fmax)]
+            if s.summed:
+                set inner = list_push(inner, ow_pb_double(3, s.fsum))
+            set parts = list_push(parts, ow_pb_bytes(3, bytes_join(inner)))
+        if s.kind == "text":
+            var inner: List[Bytes] = []
+            if s.ranged:
+                set inner = [ow_pb_text(1, s.tmin), ow_pb_text(2, s.tmax)]
+            set inner = list_push(inner, ow_pb_sint(3, s.isum))
+            set parts = list_push(parts, ow_pb_bytes(4, bytes_join(inner)))
+        if s.kind == "bool":
+            set parts = list_push(parts, ow_pb_bytes(5, ow_pb_packed(1, [s.trues])))
+        if s.kind == "decimal" and s.ranged:
+            let inner: List[Bytes] = [ow_pb_text(1, dec_text(s.imin, s.trues)), ow_pb_text(2, dec_text(s.imax, s.trues))]
+            set parts = list_push(parts, ow_pb_bytes(6, bytes_join(inner)))
+        if s.kind == "date" and s.ranged:
+            set parts = list_push(parts, ow_pb_bytes(7, bytes_join([ow_pb_sint(1, s.imin), ow_pb_sint(2, s.imax)])))
+        if s.kind == "binary":
+            set parts = list_push(parts, ow_pb_bytes(8, ow_pb_sint(1, s.isum)))
+        if s.kind == "timestamp" and s.ranged:
+            set parts = list_push(parts, ow_pb_bytes(9, bytes_join([ow_pb_sint(1, s.imin), ow_pb_sint(2, s.imax), ow_pb_sint(3, s.imin), ow_pb_sint(4, s.imax)])))
+    var flag = 0
+    if s.has_null:
+        set flag = 1
+    set parts = list_push(parts, ow_pb_int(10, flag))
+    return bytes_join(parts)
+
+fn ow_int_stat(slice: Array[i64], nulls: Int, kind: Text) -> OwStat:
+    let count = array_size(slice)
+    var out = ow_stat_empty(kind, nulls)
+    if count == 0:
+        return out
+    let low = array_min(slice)
+    let high = array_max(slice)
+    var summed = true
+    var total = 0
+    if kind == "int":
+        let approx = array_sum(array_to_f64(slice))
+        if approx > 4000000000000000000.0 or approx < -4000000000000000000.0:
+            set summed = false
+        else:
+            set total = array_sum(slice)
+    return OwStat(kind, count, nulls > 0, true, summed, low, high, total, 0.0, 0.0, 0.0, "", "", 0)
+
+fn ow_double_stat(slice: Array[f64], nulls: Int) -> OwStat:
+    let count = array_size(slice)
+    if count == 0:
+        return ow_stat_empty("double", nulls)
+    let low = array_min(slice)
+    let high = array_max(slice)
+    let total = array_sum(slice)
+    var ranged = low == low and high == high and total == total
+    return OwStat("double", count, nulls > 0, ranged, ranged, 0, 0, 0, low, high, total, "", "", 0)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Types
+# ---------------------------------------------------------------------------------------------------------------
+
+record OwType:
+    kind: Int
+    subs: List[Int]
+    names: List[Text]
+    precision: Int
+    scale: Int
+    max_length: Int
+
+# A column as it is written: categories as their values, sparse columns dense and JSON as text.
+fn ow_plain(column: Column) -> Column:
+    let kind = column_kind(column)
+    if kind == "category":
+        return ow_plain(column_category_values(column))
+    if kind == "sparse":
+        return ow_plain(column_to_dense(column))
+    if kind == "json":
+        return column_json_to_text(column)
+    return column
+
+fn ow_kind(column: Column) -> Result[Int, StdError]:
+    let kind = column_kind(column)
+    if kind == "bool":
+        return Ok(0)
+    if kind == "i8":
+        return Ok(1)
+    if kind == "u8" or kind == "i16":
+        return Ok(2)
+    if kind == "u16" or kind == "i32":
+        return Ok(3)
+    if kind == "u32" or kind == "i64" or kind == "u64":
+        return Ok(4)
+    if kind == "f32":
+        return Ok(5)
+    if kind == "f64":
+        return Ok(6)
+    if kind == "text":
+        return Ok(7)
+    if kind == "bytes":
+        return Ok(8)
+    if kind == "date":
+        return Ok(15)
+    if kind == "timestamp":
+        if map_has(column_meta(column), "tz"):
+            return Ok(18)
+        return Ok(9)
+    if kind == "decimal":
+        if decimal_width(column) != 16:
+            return Err(ow_unsupported("column `" + column_name(column) + "`, a decimal of more than 38 digits,"))
+        return Ok(14)
+    if kind == "list":
+        return Ok(10)
+    if kind == "map":
+        return Ok(11)
+    if kind == "struct":
+        return Ok(12)
+    return Err(ow_unsupported("column `" + column_name(column) + "`, a " + kind + " column,"))
+
+fn ow_meta_int(column: Column, key: Text, fallback: Int) -> Int:
+    match map_get(column_meta(column), key):
+        Some(text):
+            match text_parse_integer(text):
+                Ok(value):
+                    return value
+                Err(problem):
+                    return fallback
+        None:
+            return fallback
+
+# Adds the type of `column` and of what it holds to `types` (preorder: a type's number is its column's number).
+fn ow_add_types(types: List[OwType], column: Column, depth: Int) -> Result[List[OwType], StdError]:
+    if depth > 64:
+        return Err(frame_error("E_FRAME_SHAPE", "ORC: columns nest deeper than 64 levels"))
+    let plain = ow_plain(column)
+    let kind = ow_kind(plain)?
+    let at = len(types)
+    var out = list_push(types, OwType(kind, [], [], 0, 0, 0))
+    var subs: List[Int] = []
+    var names: List[Text] = []
+    if kind == 10:
+        set subs = [len(out)]
+        set out = ow_add_types(out, column_children(plain)[0], depth + 1)?
+    if kind == 11:
+        let parts = column_children(plain)
+        set subs = [len(out)]
+        set out = ow_add_types(out, parts[0], depth + 1)?
+        set subs = list_push(subs, len(out))
+        set out = ow_add_types(out, parts[1], depth + 1)?
+    if kind == 12:
+        for child in column_children(plain):
+            set subs = list_push(subs, len(out))
+            set names = list_push(names, column_name(child))
+            set out = ow_add_types(out, child, depth + 1)?
+    var precision = 0
+    var scale = 0
+    if kind == 14:
+        set precision = ow_meta_int(plain, "precision", 38)
+        set scale = ow_meta_int(plain, "scale", 0)
+    if kind == 4 and column_kind(plain) == "u64":
+        if column_len(plain) > 0 and array_min(narrow_ints(plain)) < 0:
+            return Err(ow_value("column `" + column_name(plain) + "` has a u64 value above the 64-bit signed range, which ORC integers cannot hold"))
+    return Ok(list_set(out, at, OwType(kind, subs, names, precision, scale, 0)))
+
+fn ow_type_bytes(t: OwType) -> Bytes:
+    var parts: List[Bytes] = [ow_pb_int(1, t.kind)]
+    if len(t.subs) > 0:
+        set parts = list_push(parts, ow_pb_packed(2, t.subs))
+    for name in t.names:
+        set parts = list_push(parts, ow_pb_text(3, name))
+    if t.kind == 14:
+        set parts = list_push(parts, ow_pb_int(5, t.precision))
+        set parts = list_push(parts, ow_pb_int(6, t.scale))
+    return bytes_join(parts)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Streams
+# ---------------------------------------------------------------------------------------------------------------
+
+# One stream of a column in a stripe: its bytes before compression, where each row group starts in them and the position
+# numbers a group's start needs besides that (the run to skip in a run-length stream, the bit in a boolean one). A stream
+# with `indexed` false (the dictionary and its lengths) has no position in the row index.
+record OwStream:
+    kind: Int
+    data: Bytes
+    bounds: List[Int]
+    extras: List[List[Int]]
+    indexed: Bool
+
+# What a column gives a stripe: streams, encoding, the size of its dictionary and the statistics of each row group.
+record OwNode:
+    id: Int
+    streams: List[OwStream]
+    encoding: Int
+    dict_size: Int
+    groups: List[OwStat]
+
+fn ow_zero_extras(groups: Int, per: Int) -> List[List[Int]]:
+    var out: List[List[Int]] = []
+    var row: List[Int] = []
+    var at = 0
+    while at < per:
+        set row = list_push(row, 0)
+        set at = at + 1
+    var g = 0
+    while g < groups:
+        set out = list_push(out, row)
+        set g = g + 1
+    return out
+
+fn ow_pieces_stream(kind: Int, pieces: List[Bytes], extras: List[List[Int]], indexed: Bool) -> OwStream:
+    var bounds: List[Int] = []
+    var total = 0
+    for piece in pieces:
+        set bounds = list_push(bounds, total)
+        set total = total + len(piece)
+    return OwStream(kind, bytes_join(pieces), bounds, extras, indexed)
+
+# An integer stream, run-length encoded (version 2) a row group at a time; `vb` are the group starts in `values`.
+fn ow_int_stream(kind: Int, values: Array[i64], vb: List[Int], signed: Bool) -> OwStream:
+    var mode = 1
+    if signed:
+        set mode = 3
+    var pieces: List[Bytes] = []
+    var g = 0
+    while g < len(vb) - 1:
+        set pieces = list_push(pieces, native_orc_rle_encode(array_slice(values, vb[g], vb[g + 1]), mode))
+        set g = g + 1
+    return ow_pieces_stream(kind, pieces, ow_zero_extras(len(vb) - 1, 1), true)
+
+fn ow_unindexed(s: OwStream) -> OwStream:
+    return OwStream(s.kind, s.data, s.bounds, s.extras, false)
+
+fn ow_byte_stream(kind: Int, data: Bytes, vb: List[Int]) -> OwStream:
+    var pieces: List[Bytes] = []
+    var g = 0
+    while g < len(vb) - 1:
+        set pieces = list_push(pieces, native_orc_byte_rle_encode(bytes_slice(data, vb[g], vb[g + 1])))
+        set g = g + 1
+    return ow_pieces_stream(kind, pieces, ow_zero_extras(len(vb) - 1, 1), true)
+
+# A boolean stream: bits packed most significant first and byte run-length encoded. A row group starts `bits mod 8` bits into
+# its first byte, so the groups are cut at whole bytes and each piece encoded alone.
+fn ow_bool_stream(kind: Int, flags: Array[bool], vb: List[Int]) -> OwStream:
+    var pieces: List[Bytes] = []
+    var extras: List[List[Int]] = []
+    var g = 0
+    let total = array_size(flags)
+    while g < len(vb) - 1:
+        let from = (vb[g] // 8) * 8
+        var upto = (vb[g + 1] // 8) * 8
+        if g == len(vb) - 2:
+            set upto = total
+        set pieces = list_push(pieces, native_orc_bool_encode(array_slice(flags, from, upto)))
+        set extras = list_push(extras, [0, vb[g] % 8])
+        set g = g + 1
+    return ow_pieces_stream(kind, pieces, extras, true)
+
+fn ow_raw_stream(kind: Int, data: Bytes, byte_bounds: List[Int], indexed: Bool) -> OwStream:
+    var extras: List[List[Int]] = []
+    var g = 0
+    while g < len(byte_bounds) - 1:
+        set extras = list_push(extras, [])
+        set g = g + 1
+    return OwStream(kind, data, array_to_list(array_slice(array_i64(byte_bounds), 0, len(byte_bounds) - 1)), extras, indexed)
+
+# The row group starts of a column's rows as the starts among the rows that have a value: `valid` covers the rows of the
+# stripe and `bounds` are the starts (the stripe's first row first, its end last).
+fn ow_value_bounds(valid: Array[bool], lo: Int, bounds: List[Int]) -> List[Int]:
+    let sums = array_cumsum(array_to_i64(valid))
+    var out: List[Int] = []
+    for b in bounds:
+        if b == lo:
+            set out = list_push(out, 0)
+        else:
+            set out = list_push(out, array_get(sums, b - lo - 1))
+    return out
+
+fn ow_count_missing(valid: Array[bool], from: Int, to: Int) -> Int:
+    if to <= from:
+        return 0
+    return (to - from) - array_sum(array_to_i64(array_slice(valid, from, to)))
+
+# The values of a column's array for the rows of the stripe that are present, with the validity of the stripe's rows.
+record OwRows:
+    valid: Array[bool]
+    nulls: Int
+    vb: List[Int]
+
+fn ow_rows(column: Column, lo: Int, hi: Int, bounds: List[Int]) -> OwRows:
+    var valid = array_bool_full([hi - lo], true)
+    if column_missing(column) > 0:
+        set valid = array_slice(column_valid(column), lo, hi)
+    let nulls = (hi - lo) - array_sum(array_to_i64(valid))
+    return OwRows(valid, nulls, ow_value_bounds(valid, lo, bounds))
+
+fn ow_present_stream(r: OwRows, lo: Int, bounds: List[Int]) -> List[OwStream]:
+    if r.nulls == 0:
+        return []
+    var starts: List[Int] = []
+    for b in bounds:
+        set starts = list_push(starts, b - lo)
+    return [ow_bool_stream(0, r.valid, starts)]
+
+# The statistics of every row group from a function of the value slice of each.
+fn ow_group_counts(r: OwRows, bounds: List[Int], lo: Int) -> List[Int]:
+    var out: List[Int] = []
+    var g = 0
+    while g < len(bounds) - 1:
+        set out = list_push(out, ow_count_missing(r.valid, bounds[g] - lo, bounds[g + 1] - lo))
+        set g = g + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------------------------
+# Columns
+# ---------------------------------------------------------------------------------------------------------------
+
+record OwCtx:
+    threshold: Float64
+
+fn ow_concat_nodes(first: OwNode, rest: List[OwNode]) -> List[OwNode]:
+    return list_concat([first], rest)
+
+fn ow_present_streams(r: OwRows, lo: Int, bounds: List[Int], data: List[OwStream]) -> List[OwStream]:
+    return list_concat(ow_present_stream(r, lo, bounds), data)
+
+# `lo` to `hi` of an array as the values of the present rows, then cut in row groups: `vb` says where.
+fn ow_int_stats(values: Array[i64], r: OwRows, bounds: List[Int], lo: Int, kind: Text) -> List[OwStat]:
+    var out: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        set out = list_push(out, ow_int_stat(array_slice(values, r.vb[g], r.vb[g + 1]), missing[g], kind))
+        set g = g + 1
+    return out
+
+fn ow_double_stats(values: Array[f64], r: OwRows, bounds: List[Int], lo: Int) -> List[OwStat]:
+    var out: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        set out = list_push(out, ow_double_stat(array_slice(values, r.vb[g], r.vb[g + 1]), missing[g]))
+        set g = g + 1
+    return out
+
+fn ow_bool_stats(values: Array[bool], r: OwRows, bounds: List[Int], lo: Int) -> List[OwStat]:
+    var out: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = array_slice(values, r.vb[g], r.vb[g + 1])
+        var s = ow_stat_empty("bool", missing[g])
+        set s = OwStat("bool", array_size(part), missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", array_sum(array_to_i64(part)))
+        set out = list_push(out, s)
+        set g = g + 1
+    return out
+
+fn ow_plain_stats(r: OwRows, bounds: List[Int], lo: Int, kind: Text) -> List[OwStat]:
+    var out: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        set out = list_push(out, OwStat(kind, r.vb[g + 1] - r.vb[g], missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+        set g = g + 1
+    return out
+
+# The cumulative byte lengths of `lengths` at each row group start of `vb`.
+fn ow_length_bounds(lengths: Array[i64], vb: List[Int]) -> List[Int]:
+    let sums = array_cumsum(lengths)
+    var out: List[Int] = []
+    for b in vb:
+        if b == 0:
+            set out = list_push(out, 0)
+        else:
+            set out = list_push(out, array_get(sums, b - 1))
+    return out
+
+fn ow_expand(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Bytes, StdError]:
+    match native_bytes_expand(data, offsets, codes):
+        Ok(made):
+            return Ok(made)
+        Err(problem):
+            return Err(ow_value(problem.message))
+
+fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[List[OwNode], StdError]:
+    let dictionary = column_dictionary(column)
+    let all_codes = array_slice(column_codes(column), lo, hi)
+    var present = all_codes
+    if r.nulls > 0:
+        set present = array_filter(all_codes, r.valid)
+    let groups = len(bounds) - 1
+    let count = array_size(present)
+    var entry_bytes: List[Bytes] = []
+    var lens: List[Int] = []
+    for entry in dictionary:
+        let raw = bytes_from_text(entry)
+        set entry_bytes = list_push(entry_bytes, raw)
+        set lens = list_push(lens, len(raw))
+    let size = len(dictionary)
+    let joined = bytes_join(entry_bytes)
+    let entry_offsets = array_concat([array_i64_zeros([1]), array_cumsum(array_i64(lens))])
+    let len_by_code = array_i64(lens)
+    var order = ow_no_ints()
+    var rank = ow_no_ints()
+    var stats: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    if size > 0:
+        set order = array_i64(list_argsort(dictionary))
+        set rank = array_argsort(order)
+    var g = 0
+    while g < groups:
+        let part = array_slice(present, r.vb[g], r.vb[g + 1])
+        if array_size(part) == 0:
+            set stats = list_push(stats, OwStat("text", 0, missing[g] > 0, false, true, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+        else:
+            let ranks = array_take(rank, part)
+            let low = dictionary[array_get(order, array_min(ranks))]
+            let high = dictionary[array_get(order, array_max(ranks))]
+            set stats = list_push(stats, OwStat("text", array_size(part), missing[g] > 0, true, true, 0, 0, array_sum(array_take(len_by_code, part)), 0.0, 0.0, 0.0, low, high, 0))
+        set g = g + 1
+    var distinct = 0
+    var uses = ow_no_ints()
+    if count > 0:
+        set uses = array_count_by(present, size)
+        set distinct = array_sum(array_to_i64(array_gt_scalar(uses, 0)))
+    var dict_on = false
+    if ctx.threshold > 0.0 and count > 0:
+        if int_to_float(distinct) <= ctx.threshold * int_to_float(count):
+            set dict_on = true
+    if dict_on:
+        let used = array_take(array_gt_scalar(uses, 0), order)
+        let dict_codes = array_filter(order, used)
+        let by_sorted = array_sub_scalar(array_cumsum(array_to_i64(used)), 1)
+        let ids = array_take(array_take(by_sorted, rank), present)
+        let data = ow_expand(joined, entry_offsets, dict_codes)?
+        var dict_lengths = ow_no_ints()
+        set dict_lengths = array_take(len_by_code, dict_codes)
+        let streams = ow_present_streams(r, lo, bounds, [ow_int_stream(1, ids, r.vb, false), ow_raw_stream(3, data, [0, 0], false), ow_unindexed(ow_int_stream(2, dict_lengths, [0, array_size(dict_lengths)], false))])
+        return Ok([OwNode(id, streams, 3, array_size(dict_codes), stats)])
+    var data = ow_no_bytes()
+    var row_lengths = ow_no_ints()
+    if count > 0:
+        set data = ow_expand(joined, entry_offsets, present)?
+        set row_lengths = array_take(len_by_code, present)
+    let streams = ow_present_streams(r, lo, bounds, [ow_raw_stream(1, data, ow_length_bounds(row_lengths, r.vb), true), ow_int_stream(2, row_lengths, r.vb, false)])
+    return Ok([OwNode(id, streams, 2, 0, stats)])
+
+fn ow_bytes_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows) -> Result[List[OwNode], StdError]:
+    let offsets = column_offsets(column)
+    let all_lengths = array_sub(array_slice(offsets, lo + 1, hi + 1), array_slice(offsets, lo, hi))
+    var lengths = all_lengths
+    var codes = array_sub_scalar(array_cumsum(array_i64_full([hi - lo], 1)), 1 - lo)
+    if r.nulls > 0:
+        set lengths = array_filter(all_lengths, r.valid)
+        set codes = array_filter(codes, r.valid)
+    var data = ow_no_bytes()
+    if array_size(codes) > 0:
+        set data = ow_expand(column_data(column), offsets, codes)?
+    var stats: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = array_slice(lengths, r.vb[g], r.vb[g + 1])
+        var total = 0
+        if array_size(part) > 0:
+            set total = array_sum(part)
+        set stats = list_push(stats, OwStat("binary", array_size(part), missing[g] > 0, false, true, 0, 0, total, 0.0, 0.0, 0.0, "", "", 0))
+        set g = g + 1
+    let streams = ow_present_streams(r, lo, bounds, [ow_raw_stream(1, data, ow_length_bounds(lengths, r.vb), true), ow_int_stream(2, lengths, r.vb, false)])
+    return Ok([OwNode(id, streams, 2, 0, stats)])
+
+# The trailing-zero code of a nanosecond count: the count with its zeros folded in the low three bits.
+fn ow_nano_codes(nanos: Array[i64]) -> Array[i64]:
+    let size = array_size(nanos)
+    let magnitude = array_abs(nanos)
+    let negative = array_lt_scalar(nanos, 0)
+    var value = magnitude
+    var trailing = array_i64_zeros([size])
+    let hundred = array_and(array_gt_scalar(magnitude, 0), array_eq_scalar(array_sub(magnitude, array_mul_scalar(array_div_scalar(magnitude, 100), 100)), 0))
+    set value = array_where(hundred, array_div_scalar(magnitude, 100), magnitude)
+    set trailing = array_where(hundred, array_i64_full([size], 1), trailing)
+    var step = 0
+    while step < 6:
+        let more = array_and(array_and(hundred, array_lt_scalar(trailing, 7)), array_and(array_gt_scalar(value, 0), array_eq_scalar(array_sub(value, array_mul_scalar(array_div_scalar(value, 10), 10)), 0)))
+        set value = array_where(more, array_div_scalar(value, 10), value)
+        set trailing = array_where(more, array_add_scalar(trailing, 1), trailing)
+        set step = step + 1
+    let signed_value = array_where(negative, array_neg(value), value)
+    return array_add(array_mul_scalar(signed_value, 8), trailing)
+
+fn ow_timestamp_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows) -> Result[List[OwNode], StdError]:
+    var ticks = array_slice(column_ints(column), lo, hi)
+    if r.nulls > 0:
+        set ticks = array_filter(ticks, r.valid)
+    var per = 1000000
+    let unit = column_unit(column)
+    if unit == "s":
+        set per = 1
+    if unit == "ms":
+        set per = 1000
+    if unit == "ns":
+        set per = 1000000000
+    let secs = array_div_scalar(ticks, per)
+    let rest = array_sub(ticks, array_mul_scalar(secs, per))
+    let nanos = array_mul_scalar(rest, 1000000000 // per)
+    # seconds before 1970 with a fraction count one more than the floor, as the Java writers keep them; the second before
+    # 1970 cannot be written that way and keeps a negative count of nanoseconds, as the C++ writers do
+    let shifted = array_and(array_lt_scalar(secs, 0), array_gt_scalar(nanos, 999999))
+    let stored = array_add(secs, array_to_i64(shifted))
+    let negative_fraction = array_and(shifted, array_eq_scalar(secs, -1))
+    let coded = ow_nano_codes(array_where(negative_fraction, array_sub_scalar(nanos, 1000000000), nanos))
+    let millis = array_add(array_mul_scalar(secs, 1000), array_div_scalar(nanos, 1000000))
+    var stats: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = array_slice(millis, r.vb[g], r.vb[g + 1])
+        if array_size(part) == 0:
+            set stats = list_push(stats, ow_stat_empty("timestamp", missing[g]))
+        else:
+            set stats = list_push(stats, OwStat("timestamp", array_size(part), missing[g] > 0, true, true, array_min(part), array_max(part), 0, 0.0, 0.0, 0.0, "", "", 0))
+        set g = g + 1
+    let streams = ow_present_streams(r, lo, bounds, [ow_int_stream(1, array_add_scalar(stored, -1420070400), r.vb, true), ow_int_stream(5, coded, r.vb, false)])
+    return Ok([OwNode(id, streams, 2, 0, stats)])
+
+fn ow_decimal_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows) -> Result[List[OwNode], StdError]:
+    let precision = ow_meta_int(column, "precision", 38)
+    let scale = ow_meta_int(column, "scale", 0)
+    var data = bytes_slice(column_data(column), lo * 16, hi * 16)
+    if r.nulls > 0:
+        let rows = array_filter(array_sub_scalar(array_cumsum(array_i64_full([hi - lo], 1)), 1), r.valid)
+        set data = ow_expand(data, array_mul_scalar(array_i64_range(0, hi - lo + 1, 1), 16), rows)?
+    let count = len(data) // 16
+    var pieces: List[Bytes] = []
+    var stats: List[OwStat] = []
+    let missing = ow_group_counts(r, bounds, lo)
+    var g = 0
+    while g < len(bounds) - 1:
+        let part = bytes_slice(data, r.vb[g] * 16, r.vb[g + 1] * 16)
+        match native_orc_decimals_encode(part):
+            Ok(made):
+                set pieces = list_push(pieces, made)
+            Err(problem):
+                return Err(ow_value(problem.message))
+        let n = r.vb[g + 1] - r.vb[g]
+        if n == 0:
+            set stats = list_push(stats, OwStat("decimal", 0, missing[g] > 0, false, true, 0, 0, 0, 0.0, 0.0, 0.0, "", "", scale))
+        else if precision <= 18:
+            let lows = array_take(array_i64_from_bytes(part), array_i64_range(0, 2 * n, 2))
+            set stats = list_push(stats, OwStat("decimal", n, missing[g] > 0, true, false, array_min(lows), array_max(lows), 0, 0.0, 0.0, 0.0, "", "", scale))
+        else:
+            set stats = list_push(stats, OwStat("decimal", n, missing[g] > 0, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", scale))
+        set g = g + 1
+    let scales = array_i64_full([count], scale)
+    let streams = ow_present_streams(r, lo, bounds, [ow_pieces_stream(1, pieces, ow_zero_extras(len(bounds) - 1, 0), true), ow_int_stream(5, scales, r.vb, true)])
+    return Ok([OwNode(id, streams, 2, 0, stats)])
+
+# The number of types a column takes (itself and what it holds).
+fn ow_size(column: Column) -> Int:
+    let plain = ow_plain(column)
+    let kind = column_kind(plain)
+    var total = 1
+    if kind == "list" or kind == "map" or kind == "struct":
+        for child in column_children(plain):
+            set total = total + ow_size(child)
+    return total
+
+fn ow_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], ctx: OwCtx, depth: Int) -> Result[List[OwNode], StdError]:
+    if depth > 64:
+        return Err(frame_error("E_FRAME_SHAPE", "ORC: columns nest deeper than 64 levels"))
+    let plain = ow_plain(column)
+    let kind = column_kind(plain)
+    let r = ow_rows(plain, lo, hi, bounds)
+    if kind == "bool":
+        var flags = array_slice(column_flags(plain), lo, hi)
+        if r.nulls > 0:
+            set flags = array_filter(flags, r.valid)
+        let streams = ow_present_streams(r, lo, bounds, [ow_bool_stream(1, flags, r.vb)])
+        return Ok([OwNode(id, streams, 0, 0, ow_bool_stats(flags, r, bounds, lo))])
+    if kind == "i8":
+        var values = array_slice(narrow_ints(plain), lo, hi)
+        if r.nulls > 0:
+            set values = array_filter(values, r.valid)
+        let streams = ow_present_streams(r, lo, bounds, [ow_byte_stream(1, array_to_bytes(array_to_i8(values)), r.vb)])
+        return Ok([OwNode(id, streams, 0, 0, ow_int_stats(values, r, bounds, lo, "int"))])
+    if kind == "i16" or kind == "i32" or kind == "i64" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64":
+        var source = narrow_ints(plain)
+        if kind == "i64":
+            set source = column_ints(plain)
+        var values = array_slice(source, lo, hi)
+        if r.nulls > 0:
+            set values = array_filter(values, r.valid)
+        let streams = ow_present_streams(r, lo, bounds, [ow_int_stream(1, values, r.vb, true)])
+        return Ok([OwNode(id, streams, 2, 0, ow_int_stats(values, r, bounds, lo, "int"))])
+    if kind == "f32" or kind == "f64":
+        var source = column_floats(plain)
+        var width = 8
+        if kind == "f32":
+            set source = narrow_floats(plain)
+            set width = 4
+        var values = array_slice(source, lo, hi)
+        if r.nulls > 0:
+            set values = array_filter(values, r.valid)
+        var data = array_to_bytes(values)
+        if kind == "f32":
+            set data = array_to_bytes(array_to_f32(values))
+        var byte_bounds: List[Int] = []
+        for b in r.vb:
+            set byte_bounds = list_push(byte_bounds, b * width)
+        let streams = ow_present_streams(r, lo, bounds, [ow_raw_stream(1, data, byte_bounds, true)])
+        return Ok([OwNode(id, streams, 0, 0, ow_double_stats(values, r, bounds, lo))])
+    if kind == "date":
+        var values = array_slice(column_ints(plain), lo, hi)
+        if r.nulls > 0:
+            set values = array_filter(values, r.valid)
+        let streams = ow_present_streams(r, lo, bounds, [ow_int_stream(1, values, r.vb, true)])
+        return Ok([OwNode(id, streams, 2, 0, ow_int_stats(values, r, bounds, lo, "date"))])
+    if kind == "text":
+        return ow_text_node(plain, id, lo, hi, bounds, r, ctx)
+    if kind == "bytes":
+        return ow_bytes_node(plain, id, lo, hi, bounds, r)
+    if kind == "timestamp":
+        return ow_timestamp_node(plain, id, lo, hi, bounds, r)
+    if kind == "decimal":
+        return ow_decimal_node(plain, id, lo, hi, bounds, r)
+    if kind == "struct":
+        var children = column_children(plain)
+        var clo = lo
+        var chi = hi
+        var cbounds = bounds
+        if r.nulls > 0:
+            let rows = array_filter(array_i64_range(lo, hi, 1), r.valid)
+            var taken: List[Column] = []
+            for child in children:
+                set taken = list_push(taken, column_take(child, rows))
+            set children = taken
+            set clo = 0
+            set chi = array_size(rows)
+            set cbounds = r.vb
+        var out: List[OwNode] = [OwNode(id, ow_present_stream(r, lo, bounds), 0, 0, ow_plain_stats(r, bounds, lo, "other"))]
+        var next = id + 1
+        for child in children:
+            set out = list_concat(out, ow_node(child, next, clo, chi, cbounds, ctx, depth + 1)?)
+            set next = next + ow_size(child)
+        return Ok(out)
+    if kind == "list" or kind == "map":
+        let offsets = column_offsets(plain)
+        let all_lengths = array_sub(array_slice(offsets, lo + 1, hi + 1), array_slice(offsets, lo, hi))
+        var lengths = all_lengths
+        if r.nulls > 0:
+            if array_sum(array_filter(all_lengths, array_not(r.valid))) != 0:
+                return Err(ow_value("column `" + column_name(plain) + "` has values under missing rows"))
+            set lengths = array_filter(all_lengths, r.valid)
+        var cbounds: List[Int] = []
+        for b in bounds:
+            set cbounds = list_push(cbounds, array_get(offsets, b))
+        let clo = array_get(offsets, lo)
+        let chi = array_get(offsets, hi)
+        let streams = ow_present_streams(r, lo, bounds, [ow_int_stream(2, lengths, r.vb, false)])
+        var out: List[OwNode] = [OwNode(id, streams, 2, 0, ow_plain_stats(r, bounds, lo, "other"))]
+        var next = id + 1
+        for child in column_children(plain):
+            set out = list_concat(out, ow_node(child, next, clo, chi, cbounds, ctx, depth + 1)?)
+            set next = next + ow_size(child)
+        return Ok(out)
+    return Err(ow_unsupported("column `" + column_name(plain) + "`, a " + kind + " column,"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Stripes and the file
+# ---------------------------------------------------------------------------------------------------------------
+
+# About how many bytes a row of the column takes in a stripe.
+fn ow_estimate(column: Column) -> Float64:
+    let plain = ow_plain(column)
+    let kind = column_kind(plain)
+    let rows = column_len(plain)
+    if kind == "bool":
+        return 0.25
+    if kind == "i8":
+        return 1.0
+    if kind == "i16" or kind == "u8":
+        return 2.0
+    if kind == "i32" or kind == "u16" or kind == "f32" or kind == "date":
+        return 4.0
+    if kind == "text":
+        var total = 0
+        for entry in column_dictionary(plain):
+            set total = total + len(bytes_from_text(entry))
+        if len(column_dictionary(plain)) == 0:
+            return 1.0
+        return int_to_float(total) / int_to_float(len(column_dictionary(plain))) + 2.0
+    if kind == "bytes":
+        if rows == 0:
+            return 1.0
+        return int_to_float(len(column_data(plain))) / int_to_float(rows) + 2.0
+    if kind == "timestamp":
+        return 8.0
+    if kind == "decimal":
+        return 10.0
+    if kind == "struct":
+        var sum = 1.0
+        for child in column_children(plain):
+            set sum = sum + ow_estimate(child)
+        return sum
+    if kind == "list" or kind == "map":
+        var per = 1.0
+        if rows > 0:
+            for child in column_children(plain):
+                set per = per + ow_estimate(child) * int_to_float(column_len(child)) / int_to_float(rows)
+        return per
+    return 8.0
+
+record OwStripe:
+    bytes: Bytes
+    index_len: Int
+    data_len: Int
+    footer_len: Int
+    rows: Int
+    stats: List[OwStat]
+
+# A stream with the id of its column, once it is framed.
+record OwFile:
+    kind: Int
+    column: Int
+    framed: OwFramed
+    source: OwStream
+
+fn ow_group_bounds(lo: Int, hi: Int, stride: Int) -> List[Int]:
+    var out: List[Int] = [lo]
+    if stride > 0:
+        var at = lo + stride
+        while at < hi:
+            set out = list_push(out, at)
+            set at = at + stride
+    set out = list_push(out, hi)
+    return out
+
+fn ow_positions(stream: OwFile, group: Int, codec: Int, block: Int) -> List[Int]:
+    let at = stream.source.bounds[group]
+    var out: List[Int] = []
+    if codec != 0:
+        let chunk = at // block
+        set out = list_push(out, stream.framed.starts[chunk])
+        set out = list_push(out, at % block)
+    else:
+        set out = [at]
+    return list_concat(out, stream.source.extras[group])
+
+fn ow_row_index(node: OwNode, framed: List[OwFile], groups: Int, codec: Int, block: Int) -> Bytes:
+    var entries: List[Bytes] = []
+    var g = 0
+    while g < groups:
+        var positions: List[Int] = []
+        for stream in framed:
+            if stream.source.indexed:
+                set positions = list_concat(positions, ow_positions(stream, g, codec, block))
+        var parts: List[Bytes] = []
+        if len(positions) > 0:
+            set parts = [ow_pb_packed(1, positions)]
+        set parts = list_push(parts, ow_pb_bytes(2, ow_stat_bytes(node.groups[g])))
+        set entries = list_push(entries, ow_pb_bytes(1, bytes_join(parts)))
+        set g = g + 1
+    return bytes_join(entries)
+
+fn ow_stripe(columns: List[Column], ids: List[Int], lo: Int, hi: Int, stride: Int, codec: Int, level: Int, block: Int, ctx: OwCtx) -> Result[OwStripe, StdError]:
+    let bounds = ow_group_bounds(lo, hi, stride)
+    let groups = len(bounds) - 1
+    var root_stats: List[OwStat] = []
+    var g = 0
+    while g < groups:
+        set root_stats = list_push(root_stats, OwStat("other", bounds[g + 1] - bounds[g], false, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+        set g = g + 1
+    var nodes: List[OwNode] = [OwNode(0, [], 0, 0, root_stats)]
+    var at = 0
+    while at < len(columns):
+        set nodes = list_concat(nodes, ow_node(columns[at], ids[at], lo, hi, bounds, ctx, 1)?)
+        set at = at + 1
+    var index_streams: List[Bytes] = []
+    var data_streams: List[Bytes] = []
+    var footer_streams: List[Bytes] = []
+    var footer_index: List[Bytes] = []
+    var encodings: List[Bytes] = []
+    var stats: List[OwStat] = []
+    for node in nodes:
+        var framed: List[OwFile] = []
+        for stream in node.streams:
+            set framed = list_push(framed, OwFile(stream.kind, node.id, ow_frame(stream.data, codec, level, block)?, stream))
+        if stride > 0:
+            let index = ow_frame(ow_row_index(node, framed, groups, codec, block), codec, level, block)?.data
+            set index_streams = list_push(index_streams, index)
+            set footer_index = list_push(footer_index, ow_pb_bytes(1, bytes_join([ow_pb_int(1, 6), ow_pb_int(2, node.id), ow_pb_int(3, len(index))])))
+        for stream in framed:
+            set data_streams = list_push(data_streams, stream.framed.data)
+            let entry = bytes_join([ow_pb_int(1, stream.kind), ow_pb_int(2, node.id), ow_pb_int(3, len(stream.framed.data))])
+            set footer_streams = list_push(footer_streams, ow_pb_bytes(1, entry))
+        var enc: List[Bytes] = [ow_pb_int(1, node.encoding)]
+        if node.dict_size > 0 or node.encoding == 3:
+            set enc = list_push(enc, ow_pb_int(2, node.dict_size))
+        set encodings = list_push(encodings, ow_pb_bytes(2, bytes_join(enc)))
+        set stats = list_push(stats, ow_stat_fold(node.groups))
+    var footer_parts = list_concat(list_concat(footer_index, footer_streams), encodings)
+    set footer_parts = list_push(footer_parts, ow_pb_text(3, "UTC"))
+    let footer = ow_frame(bytes_join(footer_parts), codec, level, block)?.data
+    let index_bytes = bytes_join(index_streams)
+    let data_bytes = bytes_join(data_streams)
+    return Ok(OwStripe(bytes_join([index_bytes, data_bytes, footer]), len(index_bytes), len(data_bytes), len(footer), hi - lo, stats))
+
+fn ow_prepare(frame: Frame, options: OrcWriteOptions) -> Result[List[Column], StdError]:
+    if options.index != "auto" and options.index != "true" and options.index != "false":
+        return Err(frame_error("E_FRAME_VALUE", "index must be `auto`, `true` or `false`"))
+    let index_names = frame_index_names(frame)
+    var columns: List[Column] = []
+    if options.index == "false":
+        for column in frame_columns(frame):
+            if not list_contains(index_names, column_name(column)):
+                set columns = list_push(columns, column)
+    else:
+        for column in frame_columns(frame):
+            set columns = list_push(columns, column)
+        if len(index_names) == 0 and options.index == "true":
+            set columns = list_push(columns, column_from_i64("__index_level_0__", array_i64_range(0, frame_rows(frame), 1), array_bool_zeros([0])))
+    var seen: Map[Text, Int] = {}
+    for column in columns:
+        if map_has(seen, column_name(column)):
+            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + column_name(column) + "`"))
+        set seen = map_set(seen, column_name(column), 1)
+    return Ok(columns)
+
+pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[Bytes, StdError]:
+    let codec = ow_codec(options.compression)?
+    if options.block_size < 1 or options.block_size > 1073741824:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the compression block size is between 1 byte and 1 GiB"))
+    if options.stripe_size < 1:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the stripe size is at least 1 byte"))
+    if options.row_index_stride < 0:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the row index stride is not negative"))
+    if options.dictionary_threshold < 0.0 or options.dictionary_threshold > 1.0:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the dictionary threshold is between 0 and 1"))
+    let columns = ow_prepare(frame, options)?
+    let rows = frame_rows(frame)
+    var types: List[OwType] = [OwType(12, [], [], 0, 0, 0)]
+    var subs: List[Int] = []
+    var names: List[Text] = []
+    var ids: List[Int] = []
+    for column in columns:
+        set subs = list_push(subs, len(types))
+        set ids = list_push(ids, len(types))
+        set names = list_push(names, column_name(column))
+        set types = ow_add_types(types, column, 1)?
+    set types = list_set(types, 0, OwType(12, subs, names, 0, 0, 0))
+    var per_row = 1.0
+    for column in columns:
+        set per_row = per_row + ow_estimate(column)
+    var per_stripe = float_to_int(int_to_float(options.stripe_size) / per_row)
+    let stride = options.row_index_stride
+    if stride > 0:
+        set per_stripe = (per_stripe // stride) * stride
+        if per_stripe < stride:
+            set per_stripe = stride
+    if per_stripe < 1:
+        set per_stripe = 1
+    let ctx = OwCtx(options.dictionary_threshold)
+    var parts: List[Bytes] = [bytes_from_text("ORC")]
+    var offset = 3
+    var stripe_infos: List[Bytes] = []
+    var stripe_stats: List[Bytes] = []
+    var file_stats: List[OwStat] = []
+    var lo = 0
+    while lo < rows:
+        var hi = lo + per_stripe
+        if hi > rows:
+            set hi = rows
+        let stripe = ow_stripe(columns, ids, lo, hi, stride, codec, options.level, options.block_size, ctx)?
+        set parts = list_push(parts, stripe.bytes)
+        set stripe_infos = list_push(stripe_infos, bytes_join([ow_pb_int(1, offset), ow_pb_int(2, stripe.index_len), ow_pb_int(3, stripe.data_len), ow_pb_int(4, stripe.footer_len), ow_pb_int(5, stripe.rows)]))
+        set offset = offset + len(stripe.bytes)
+        var cols: List[Bytes] = []
+        var at = 0
+        for s in stripe.stats:
+            set cols = list_push(cols, ow_pb_bytes(1, ow_stat_bytes(s)))
+            if len(file_stats) <= at:
+                set file_stats = list_push(file_stats, s)
+            else:
+                set file_stats = list_set(file_stats, at, ow_stat_merge(file_stats[at], s))
+            set at = at + 1
+        set stripe_stats = list_push(stripe_stats, ow_pb_bytes(1, bytes_join(cols)))
+        set lo = hi
+    let size = ow_type_count(types)
+    if len(file_stats) == 0:
+        var empty: List[OwStat] = []
+        var at = 0
+        while at < size:
+            set empty = list_push(empty, OwStat("other", 0, false, false, false, 0, 0, 0, 0.0, 0.0, 0.0, "", "", 0))
+            set at = at + 1
+        set file_stats = empty
+    let metadata = ow_frame(bytes_join(stripe_stats), codec, options.level, options.block_size)?.data
+    var footer: List[Bytes] = [ow_pb_int(1, 3), ow_pb_int(2, offset - 3)]
+    for info in stripe_infos:
+        set footer = list_push(footer, ow_pb_bytes(3, info))
+    for t in types:
+        set footer = list_push(footer, ow_pb_bytes(4, ow_type_bytes(t)))
+    for key in options.metadata:
+        set footer = list_push(footer, ow_pb_bytes(5, bytes_join([ow_pb_text(1, key), ow_pb_text(2, unwrap(map_get(options.metadata, key)))])))
+    set footer = list_push(footer, ow_pb_int(6, rows))
+    for s in file_stats:
+        set footer = list_push(footer, ow_pb_bytes(7, ow_stat_bytes(s)))
+    set footer = list_push(footer, ow_pb_int(8, stride))
+    set footer = list_push(footer, ow_pb_int(9, 100))
+    set footer = list_push(footer, ow_pb_int(11, 2))
+    set footer = list_push(footer, ow_pb_text(12, "guion-frames"))
+    let footer_bytes = ow_frame(bytes_join(footer), codec, options.level, options.block_size)?.data
+    let postscript = bytes_join([ow_pb_int(1, len(footer_bytes)), ow_pb_int(2, codec), ow_pb_int(3, options.block_size), ow_pb_packed(4, [0, 12]), ow_pb_int(5, len(metadata)), ow_pb_int(6, 9), ow_pb_text(8000, "ORC")])
+    set parts = list_push(parts, metadata)
+    set parts = list_push(parts, footer_bytes)
+    set parts = list_push(parts, postscript)
+    set parts = list_push(parts, bytes_from_ints([len(postscript)]))
+    return Ok(bytes_join(parts))
+
+fn ow_type_count(types: List[OwType]) -> Int:
+    return len(types)
+
+pub fn frame_write_orc_with(frame: Frame, path: Text, options: OrcWriteOptions) -> Result[Int, StdError]:
+    let data = frame_write_orc_bytes(frame, options)?
+    match source_write_bytes(path, data, "none", false):
+        Ok(count):
+            return Ok(frame_rows(frame))
+        Err(problem):
+            return Err(frame_error(problem.code, problem.message + " (" + path + ")"))
+
+pub fn frame_write_orc(frame: Frame, path: Text) -> Result[Int, StdError]:
+    return frame_write_orc_with(frame, path, orc_write_options())
