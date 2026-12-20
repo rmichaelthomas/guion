@@ -33,3 +33,22 @@ were downloaded into an empty scratch directory and read only as data. Every oth
 `sasbdwriter.py`, which SAS has no tool for, and `own_*.xpt` by `expected_sas.py`; `v5_pyreadstat.xpt` and the `v8_*.xpt`
 files are written by pyreadstat 1.3.8. pandas reads each `.sas7bdat` written here before a test is written (pandas reads
 `runs_rle` wrongly, so that file is not kept).
+
+## `orc/`
+
+Written by `expected_orc.py` (pyorc 0.12 and pyarrow 26, both over Apache ORC C++; seeded, UTC as the writer zone): every type
+and compression, the dictionary and direct string encodings, nested columns, integers for each run-length sub-encoding, writer
+zones, one file with several row groups (`stripes.orc`), twelve random tables (`random_*.orc`), the calendar flag of a Java and of
+a C++ writer (`cal_*.orc` are one uncompressed file with the calendar and writer fields of its footer rewritten by the script), and
+the hostile files the script builds from protobuf messages by hand (`crafted_*.orc`: types that hold themselves, claims of 2^62 rows,
+list lengths of 2^40, a dictionary of 2^31 entries, a precision of 2^31, cut and forged streams). `out/` is where the tests write
+(ignored by git; `verify_orc.py` opens those files with pyarrow and pyorc).
+
+`apache/` holds copies, unchanged, of example files of the Apache ORC project
+(<https://github.com/apache/orc>, `examples/` and `java/core/src/test/resources`, Apache License 2.0, copyright the Apache Software
+Foundation): `TestOrcFile.*` and `TestVectorOrcFile.*` (written by the Java library, some by Hive 0.11 and 0.12 with run-length v1 and the
+old calendar, one with LZO blocks, one with LZ4, one with Zstandard), `decimal*.orc` (the two decimal encodings),
+`orc_split_elim*.orc`, `over1k_bloom.orc`, `bad_bloom_filter_*.orc`, `orc_index_int_string.orc`, `complextypes_iceberg.orc`
+(written by Iceberg), `orc_no_format.orc` (a postscript with no magic or version), `demo-12-zlib.orc` and the damaged files under
+`corrupt/` and the encrypted sample under `encrypted/` (read as an `Err` that names the encryption). They were downloaded into an empty
+scratch directory and read only as data, and chosen for being small.

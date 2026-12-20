@@ -26,7 +26,7 @@ import "arrow_ipc.gu"
 # ---------------------------------------------------------------------------------------------------------------
 
 # `compression` is `none`, `zlib`, `snappy`, `lzo`, `lz4` or `zstd` (`lzo` stores every block as it is: the file says LZO
-# and no LZO compressor is part of Guion); `level` is the zlib or Zstandard level (-1 for the default); `block_size` the
+# and no LZO compressor is part of Guion); `level` is the zlib or Zstandard level (-1 for the default: 6 for zlib, 1 for Zstandard, the level pyarrow's writer works at); `block_size` the
 # compression block (at most 262,144 as the format allows... any size from 1 byte up to 1 GiB is written); `stripe_size`
 # the target size of a stripe; `row_index_stride` the rows of a row group (0 for no row index); `dictionary_threshold` the
 # share of distinct values up to which text is dictionary encoded (0 for never); `bloom_columns` the columns that get a bloom
@@ -168,7 +168,7 @@ fn ow_compress_block(piece: Bytes, codec: Int, level: Int) -> Result[Bytes, StdE
         return Ok(lz4_compress(piece))
     if codec == 5:
         if level < 0:
-            return Ok(zstd_compress(piece))
+            return zstd_compress_level(piece, 1)
         return zstd_compress_level(piece, level)
     return Ok(piece)
 
@@ -253,12 +253,35 @@ fn ow_dec_less(a: Text, b: Text) -> Bool:
         return false
     return (a < b) != a_negative
 
+# The sums of two statistics: kept while both are known and far enough from the limits of a 64-bit integer (or a double) that
+# adding them cannot leave them; a sum that grows past that is dropped, as the format lets a writer do.
+fn ow_both_summed(a: OwStat, b: OwStat) -> Bool:
+    if not (a.summed and b.summed):
+        return false
+    if a.kind == "double":
+        return a.fsum < 5.0e299 and a.fsum > -5.0e299 and b.fsum < 5.0e299 and b.fsum > -5.0e299
+    if a.kind == "int":
+        return a.isum < 4000000000000000000 and a.isum > -4000000000000000000 and b.isum < 4000000000000000000 and b.isum > -4000000000000000000
+    return true
+
+fn ow_isum(a: OwStat, b: OwStat) -> Int:
+    if a.kind == "int" and ow_both_summed(a, b):
+        return a.isum + b.isum
+    if a.kind == "int":
+        return 0
+    return a.isum + b.isum
+
+fn ow_fsum(a: OwStat, b: OwStat) -> Float64:
+    if a.kind == "double" and not ow_both_summed(a, b):
+        return 0.0
+    return a.fsum + b.fsum
+
 fn ow_stat_merge(a: OwStat, b: OwStat) -> OwStat:
     var out = a
     if b.count == 0:
-        return OwStat(a.kind, a.count, a.has_null or b.has_null, a.ranged, a.summed and b.summed, a.imin, a.imax, a.isum + b.isum, a.fmin, a.fmax, a.fsum + b.fsum, a.tmin, a.tmax, a.trues)
+        return OwStat(a.kind, a.count, a.has_null or b.has_null, a.ranged, ow_both_summed(a, b), a.imin, a.imax, ow_isum(a, b), a.fmin, a.fmax, ow_fsum(a, b), a.tmin, a.tmax, a.trues)
     if a.count == 0:
-        return OwStat(b.kind, b.count, a.has_null or b.has_null, b.ranged, a.summed and b.summed, b.imin, b.imax, a.isum + b.isum, b.fmin, b.fmax, a.fsum + b.fsum, b.tmin, b.tmax, b.trues)
+        return OwStat(b.kind, b.count, a.has_null or b.has_null, b.ranged, ow_both_summed(a, b), b.imin, b.imax, ow_isum(a, b), b.fmin, b.fmax, ow_fsum(a, b), b.tmin, b.tmax, b.trues)
     let ranged = a.ranged and b.ranged
     var imin = a.imin
     var imax = a.imax
@@ -284,7 +307,7 @@ fn ow_stat_merge(a: OwStat, b: OwStat) -> OwStat:
             set tmin = b.tmin
         if b.tmax > tmax:
             set tmax = b.tmax
-    return OwStat(a.kind, a.count + b.count, a.has_null or b.has_null, ranged, a.summed and b.summed, imin, imax, a.isum + b.isum, fmin, fmax, a.fsum + b.fsum, tmin, tmax, ow_merge_trues(a, b))
+    return OwStat(a.kind, a.count + b.count, a.has_null or b.has_null, ranged, ow_both_summed(a, b), imin, imax, ow_isum(a, b), fmin, fmax, ow_fsum(a, b), tmin, tmax, ow_merge_trues(a, b))
 
 fn ow_stat_fold(stats: List[OwStat]) -> OwStat:
     var out = stats[0]
@@ -355,9 +378,16 @@ fn ow_double_stat(slice: Array[f64], nulls: Int) -> OwStat:
         return ow_stat_empty("double", nulls)
     let low = array_min(slice)
     let high = array_max(slice)
-    let total = array_sum(slice)
-    var ranged = low == low and high == high and total == total
-    return OwStat("double", count, nulls > 0, ranged, ranged, 0, 0, 0, low, high, total, "", "", 0)
+    # a sum that could leave the range of a double is left out (the format keeps the sum only when it is known)
+    var biggest = high
+    if 0.0 - low > biggest:
+        set biggest = 0.0 - low
+    var total = 0.0
+    var summed = biggest < 1.0e300 / int_to_float(count)
+    if summed:
+        set total = array_sum(slice)
+    var ranged = low == low and high == high
+    return OwStat("double", count, nulls > 0, ranged, ranged and summed, 0, 0, 0, low, high, total, "", "", 0)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Types

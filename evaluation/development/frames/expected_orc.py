@@ -1,0 +1,1079 @@
+"""ORC files read and written by `frames` against pandas 3.1.1, pyarrow 26 and pyorc.
+
+    PYTHONIOENCODING=utf-8 .venv/bin/python3 -W ignore expected_orc.py
+
+Builds the fixtures under packages/frames/fixtures/binary/orc with pyorc and pyarrow (every type, every compression, the
+dictionary and direct string encodings, nested columns, every RLE v2 sub-encoding, writer zones, several stripes and row groups,
+seeded random tables, the calendar flags of Java and C++ writers, hostile files built by hand) and writes
+packages/frames/tests_orc.gu (reads, columns, filters, stripes, metadata, statistics, writes) and tests_orc_damaged.gu
+(truncations, seeded byte flips, crafted counts, cycles and huge claims). The files under fixtures/binary/orc/apache are copies of
+the examples of the Apache ORC project (see the README beside them) and are only read here.
+
+The expected lines are what pyarrow (the engine of `pandas.read_orc`) holds for each file, as `name[kind]:cell|cell`; a top-level
+float column is written as the IEEE bits of each value, since Guion and Python print the shortest digits of a tie differently. Where
+pyarrow refuses a file the format allows (years outside 1677 to 2262, a root that is not a struct) the expected values come from
+pyorc, or from the labels the file was built from, and the test says so. `verify_orc.py` opens the files Guion writes.
+"""
+
+import datetime as dt
+import decimal
+import json
+import os
+import random
+import struct
+import sys
+import warnings
+import zoneinfo
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.orc as orc
+import pyorc
+
+warnings.filterwarnings("ignore")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import expected_orc_common as E  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+PKG = os.path.join(ROOT, "packages", "frames")
+FIX = os.path.join(PKG, "fixtures", "binary", "orc")
+os.makedirs(os.path.join(FIX, "out"), exist_ok=True)
+K = pyorc.CompressionKind
+UTC = dt.timezone.utc  # naive datetimes would be taken in the zone of the machine, so every instant is built in UTC
+
+
+def U(*args):
+    return dt.datetime(*args, tzinfo=UTC)
+
+CASES = []
+DAMAGED = []
+
+
+def g(text):
+    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+
+
+def rel(name):
+    return "fixtures/binary/orc/" + name
+
+
+def fx(name):
+    return os.path.join(FIX, name)
+
+
+def lst(lines):
+    return "[" + ", ".join(g(x) for x in lines) + "]"
+
+
+def bits64(v):
+    return str(struct.unpack("<Q", struct.pack("<d", float(v)))[0])
+
+
+def lines(table):
+    """The lines of expected_orc_common, with top-level float columns as IEEE bits."""
+    out = []
+    for i, f in enumerate(table.schema):
+        col = table.column(i)
+        values = col.to_pylist()
+        if pa.types.is_floating(f.type):
+            cells = ["NA" if v is None else bits64(v) for v in values]
+        else:
+            cells = [E.cell(v, f.type) for v in values]
+        out.append("%s[%s]:%s" % (f.name, E.kind_of(f.type), "|".join(cells)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Fixtures built with pyorc and pyarrow
+# ------------------------------------------------------------------------------------------------------------------
+
+random.seed(7)
+
+
+def maybe(x, p=0.15):
+    return None if random.random() < p else x
+
+
+def write(name, schema, rows, **kw):
+    kw.setdefault("timezone", zoneinfo.ZoneInfo("UTC"))  # a file must not depend on the zone of the machine that made it
+    with open(fx(name), "wb") as f:
+        w = pyorc.Writer(f, schema, **kw)
+        for r in rows:
+            w.write(r)
+        w.close()
+
+
+ALL = ("struct<b:boolean,t:tinyint,s:smallint,i:int,l:bigint,f:float,d:double,str:string,ch:char(4),vc:varchar(10),bin:binary,"
+       "dec1:decimal(12,2),dec2:decimal(38,5),dt:date,ts:timestamp>")
+
+
+def all_rows(n):
+    rows = []
+    for i in range(n):
+        rows.append((
+            maybe(i % 3 == 0), maybe(random.randint(-128, 127)), maybe(random.randint(-32768, 32767)),
+            maybe(random.randint(-2**31, 2**31 - 1)), maybe(random.randint(-2**63, 2**63 - 1)),
+            maybe(random.uniform(-1e6, 1e6)), maybe(random.uniform(-1e15, 1e15)),
+            maybe(random.choice(["alpha", "beta", "gamma", "日本語", "", "x" * 50])),
+            maybe("c%03d" % (i % 100)), maybe("v%d" % i),
+            maybe(os.urandom(random.randint(0, 6))),
+            maybe(decimal.Decimal(random.randint(-10**9, 10**9)).scaleb(-2)),
+            maybe(decimal.Decimal(random.randint(-10**29, 10**29)).scaleb(-5)),
+            maybe(dt.date(1900, 1, 1) + dt.timedelta(days=random.randint(0, 80000))),
+            maybe(U(1950, 1, 1) + dt.timedelta(seconds=random.randint(0, 3 * 10**9), microseconds=random.randint(0, 999999))),
+        ))
+    return rows
+
+
+EXTREME = [(U(1, 1, 3, 0, 0, 0),), (U(1582, 10, 4, 12, 30, 15, 123456),), (U(1600, 1, 1, 0, 0, 0, 1),),
+    (U(1969, 12, 31, 23, 59, 59),), (U(1970, 1, 1),), (U(2015, 1, 1),),
+    (U(2262, 4, 11, 23, 47, 16, 854775),), (U(9999, 12, 31, 23, 59, 59),), (None,)]
+
+
+def build_fixtures():
+    rows = all_rows(240)
+    for comp in ["NONE", "ZLIB", "SNAPPY", "LZ4", "ZSTD"]:
+        write("all_%s.orc" % comp.lower(), ALL, rows, compression=getattr(K, comp), stripe_size=1 << 14, row_index_stride=50)
+    write("all_dict.orc", ALL, rows, dict_key_size_threshold=1.0, row_index_stride=100)
+    write("all_nodict.orc", ALL, rows, dict_key_size_threshold=0.0, row_index_stride=100)
+    write("all_bloom.orc", ALL, rows, bloom_filter_columns=["i", "str", "l"], row_index_stride=40)
+    write("all_block512.orc", ALL, rows, compression_block_size=1024, memory_block_size=512, compression=K.ZLIB)
+    write("all_stride0.orc", ALL, rows, row_index_stride=0)
+    ns = ("struct<id:int,li:array<int>,ls:array<string>,m:map<string,int>,st:struct<a:int,b:string,c:array<double>>,"
+          "u:uniontype<int,string,double>,lm:array<map<int,string>>,ll:array<array<bigint>>>")
+    nrows = []
+    for i in range(160):
+        nrows.append((i,
+                      maybe([random.randint(-5, 5) for _ in range(random.randint(0, 5))]),
+                      maybe([maybe("s%d" % random.randint(0, 9), 0.2) for _ in range(random.randint(0, 4))]),
+                      maybe({("k%d" % j): maybe(random.randint(0, 100), 0.2) for j in range(random.randint(0, 3))}),
+                      maybe((maybe(random.randint(0, 10)), maybe("b%d" % i), maybe([random.random() for _ in range(random.randint(0, 3))]))),
+                      maybe(random.choice([random.randint(0, 9), "u%d" % i, random.random()])),
+                      maybe([{random.randint(0, 3): "v%d" % j} for j in range(random.randint(0, 3))]),
+                      maybe([[random.randint(0, 9) for _ in range(random.randint(0, 3))] for _ in range(random.randint(0, 3))]),
+                      ))
+    for comp in ["NONE", "ZLIB", "ZSTD"]:
+        write("nested_%s.orc" % comp.lower(), ns, nrows, compression=getattr(K, comp), stripe_size=1 << 13, row_index_stride=30)
+    # integers that exercise every RLE v2 sub-encoding
+    isch = "struct<rep:bigint,delta:bigint,seq:bigint,dsc:bigint,small:int,wide:bigint,patched:bigint,bigs:bigint,neg:bigint,const:int,cyc:int>"
+    irows = []
+    for i in range(1500):
+        pat = 1_000_000 if (i % 97 == 0) else random.randint(0, 100)
+        irows.append((7 if i < 750 else i, i * 3, i, 100000 - i, random.randint(0, 15), random.randint(-2**40, 2**40), pat,
+                      random.choice([2**63 - 1, -2**63, 0, 1]), -i * i, 42, i % 5))
+    write("ints.orc", isch, irows, row_index_stride=250, stripe_size=1 << 13)
+    # zones
+    tsch = "struct<ts:timestamp,tz:timestamp with local time zone>"
+    trows = []
+    for i in range(150):
+        base = dt.datetime(1960, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=random.randint(-10**8, 2 * 10**9), microseconds=random.randint(0, 999999))
+        trows.append((maybe(base), maybe(base)))
+    for z in ["UTC", "America/Los_Angeles", "Asia/Kolkata", "Europe/Berlin"]:
+        write("ts_%s.orc" % z.replace("/", "_").lower(), tsch, trows, timezone=zoneinfo.ZoneInfo(z))
+    write("ts_extreme.orc", "struct<ts:timestamp>", EXTREME)
+    write("empty.orc", ALL, [])
+    write("one.orc", ALL, rows[:1])
+    write("allnull.orc", "struct<a:int,b:string,c:array<int>>", [(None, None, None)] * 50)
+    write("nocols.orc", "struct<>", [])
+    # several stripes and row groups, for filters, stripes and statistics
+    srows = []
+    for i in range(3000):
+        srows.append((i, i % 13 if i % 7 else None, (i * 37 % 1000) / 8.0 if i % 11 else None, "k%05d" % i if i % 5 else None, i % 2 == 0, i // 1000))
+    write("stripes.orc", "struct<id:bigint,n:int,x:double,s:string,flag:boolean,part:int>", srows, row_index_stride=100,
+          compression=K.ZSTD)
+    # pyarrow's writer: negative fractions before 1970 (C++ stores a negative count of nanoseconds)
+    table = pa.table({
+        "ts": pa.array([dt.datetime(1969, 12, 31, 23, 59, 59, 500000), dt.datetime(1960, 5, 5, 1, 2, 3, 4), None, dt.datetime(2020, 2, 29, 12, 0, 0, 123456)], pa.timestamp("us")),
+        "d": pa.array([dt.date(1969, 12, 31), dt.date(1900, 1, 1), None, dt.date(2038, 1, 19)]),
+        "s": pa.array(["a", None, "ccc", ""]),
+    })
+    orc.write_table(table, fx("pa_negative.orc"), compression="zlib")
+    # random tables of pyarrow's writer (the read direction of the random round trip)
+    random_tables()
+    hybrid()
+
+
+def rand_column(rng, kind, n):
+    nulls = [rng.random() < 0.2 for _ in range(n)]
+
+    def pick(f):
+        return [None if nulls[i] else f(i) for i in range(n)]
+    if kind == "bool":
+        return pa.array(pick(lambda i: rng.random() < 0.5), pa.bool_())
+    if kind in ("int8", "int16", "int32", "int64"):
+        bits = int(kind[3:])
+        mode = rng.choice(["small", "wide", "runs"])
+        if mode == "small":
+            f = lambda i: rng.randint(-5, 5)
+        elif mode == "wide":
+            f = lambda i: rng.randint(-2**(bits - 1), 2**(bits - 1) - 1)
+        else:
+            f = lambda i: (i // 9) * 3 - 100
+        return pa.array(pick(lambda i: max(-2**(bits - 1), min(2**(bits - 1) - 1, f(i)))), getattr(pa, kind)())
+    if kind == "float64":
+        return pa.array(pick(lambda i: rng.choice([rng.uniform(-1e9, 1e9), 0.0, -0.0, 1e-300, 1e308])), pa.float64())
+    if kind == "float32":
+        return pa.array(pick(lambda i: float(np.float32(rng.uniform(-1e6, 1e6)))), pa.float32())
+    if kind == "string":
+        words = ["", "a", "bb", "日本語", "x" * rng.randint(1, 40), "line\nbreak"]
+        return pa.array(pick(lambda i: rng.choice(words) if rng.random() < 0.7 else "w%d" % rng.randint(0, 10**6)), pa.string())
+    if kind == "binary":
+        return pa.array(pick(lambda i: bytes(rng.randrange(256) for _ in range(rng.randint(0, 8)))), pa.binary())
+    if kind == "date":
+        return pa.array(pick(lambda i: dt.date(1800, 1, 1) + dt.timedelta(days=rng.randint(0, 120000))), pa.date32())
+    if kind == "timestamp":
+        return pa.array(pick(lambda i: dt.datetime(1900, 1, 1) + dt.timedelta(seconds=rng.randint(0, 4 * 10**9), microseconds=rng.randint(0, 999999))), pa.timestamp("us"))
+    if kind == "decimal":
+        return pa.array(pick(lambda i: decimal.Decimal(rng.randint(-10**14, 10**14)).scaleb(-4)), pa.decimal128(18, 4))
+    if kind == "decimal38":
+        return pa.array(pick(lambda i: decimal.Decimal(rng.randint(-10**30, 10**30)).scaleb(-8)), pa.decimal128(38, 8))
+    if kind == "list_int":
+        return pa.array(pick(lambda i: [rng.randint(-9, 9) for _ in range(rng.randint(0, 4))]), pa.list_(pa.int32()))
+    if kind == "list_string":
+        return pa.array(pick(lambda i: [None if rng.random() < 0.2 else "e%d" % rng.randint(0, 9) for _ in range(rng.randint(0, 3))]), pa.list_(pa.string()))
+    if kind == "struct":
+        return pa.array(pick(lambda i: {"a": None if rng.random() < 0.2 else rng.randint(0, 99), "b": None if rng.random() < 0.2 else "s%d" % i}),
+                        pa.struct([("a", pa.int64()), ("b", pa.string())]))
+    if kind == "map":
+        return pa.array(pick(lambda i: [("k%d" % j, rng.randint(0, 9)) for j in range(rng.randint(0, 3))]), pa.map_(pa.string(), pa.int32()))
+    raise ValueError(kind)
+
+
+KINDS = ["bool", "int8", "int16", "int32", "int64", "float64", "float32", "string", "binary", "date", "timestamp", "decimal", "decimal38",
+         "list_int", "list_string", "struct", "map"]
+
+
+def random_tables():
+    for seed in range(12):
+        rng = random.Random(1000 + seed)
+        n = rng.choice([1, 7, 100, 333, 700])
+        picked = rng.sample(KINDS, rng.randint(2, 7))
+        table = pa.table({"c%d_%s" % (i, k): rand_column(rng, k, n) for i, k in enumerate(picked)})
+        comp = rng.choice(["uncompressed", "zlib", "snappy", "zstd", "lz4"])
+        orc.write_table(table, fx("random_%02d.orc" % seed), compression=comp, stripe_size=rng.choice([1 << 12, 1 << 20]),
+                        row_index_stride=rng.choice([10, 100, 10000]), dictionary_key_size_threshold=rng.choice([0.0, 0.5, 1.0]))
+
+
+def varint(n):
+    out = b""
+    while n >= 0x80:
+        out += bytes([n & 0x7F | 0x80])
+        n >>= 7
+    return out + bytes([n])
+
+
+def read_varint(buf, i):
+    v = 0
+    shift = 0
+    while True:
+        c = buf[i]
+        i += 1
+        v |= (c & 0x7F) << shift
+        shift += 7
+        if c < 0x80:
+            return v, i
+
+
+def patch_footer(src, dst, calendar, writer):
+    """Copies an uncompressed file with the calendar (footer field 11) and writer (field 9) replaced."""
+    b = open(src, "rb").read()
+    pl = b[-1]
+    ps = b[-1 - pl:-1]
+    i = 0
+    fields = []
+    while i < len(ps):
+        key, i = read_varint(ps, i)
+        num, wire = key >> 3, key & 7
+        if wire == 0:
+            v, i = read_varint(ps, i)
+            fields.append((num, wire, v))
+        else:
+            ln, i = read_varint(ps, i)
+            fields.append((num, wire, ps[i:i + ln]))
+            i += ln
+    flen = [v for n, w, v in fields if n == 1][0]
+    footer = b[-1 - pl - flen:-1 - pl]
+    out = b""
+    i = 0
+    while i < len(footer):
+        start = i
+        key, i = read_varint(footer, i)
+        num, wire = key >> 3, key & 7
+        if wire == 0:
+            _, i = read_varint(footer, i)
+        elif wire == 2:
+            ln, i = read_varint(footer, i)
+            i += ln
+        elif wire == 1:
+            i += 8
+        elif wire == 5:
+            i += 4
+        if num not in (9, 11):
+            out += footer[start:i]
+    if writer is not None:
+        out += varint(9 << 3) + varint(writer)
+    if calendar is not None:
+        out += varint(11 << 3) + varint(calendar)
+    nps = b""
+    for n, w, v in fields:
+        if n == 1:
+            v = len(out)
+        nps += varint(n << 3) + varint(v) if w == 0 else varint(n << 3 | 2) + varint(len(v)) + v
+    open(dst, "wb").write(b[:len(b) - 1 - pl - flen] + out + nps + bytes([len(nps)]))
+
+
+HYBRID_LABELS = [dt.date(1, 3, 1), dt.date(1000, 2, 28), dt.date(1500, 1, 1), dt.date(1582, 10, 4), dt.date(1582, 10, 15),
+                 dt.date(1582, 10, 16), dt.date(1700, 3, 1), dt.date(1900, 1, 1)]
+HYBRID_TS = [U(1500, 1, 1, 12, 30, 15), U(1582, 10, 4, 23, 59, 59), U(1582, 10, 15, 0, 0, 0),
+             U(1200, 6, 15, 1, 2, 3), U(1969, 12, 31, 23, 59, 59), U(2000, 1, 1),
+             U(1000, 12, 31, 0, 0, 1), U(1750, 2, 3, 4, 5, 6)]
+
+
+def hybrid():
+    raw = fx("cal_raw.orc")
+    with open(raw, "wb") as fh:
+        w = pyorc.Writer(fh, "struct<d:date,t:timestamp>", compression=K.NONE)
+        for a, b in zip(HYBRID_LABELS, HYBRID_TS):
+            w.write((a, b))
+        w.close()
+    patch_footer(raw, fx("cal_hybrid.orc"), 1, 0)  # a Java writer that says it kept the old calendar
+    patch_footer(raw, fx("cal_java.orc"), None, 0)  # a Java writer from before the flag existed
+    patch_footer(raw, fx("cal_proleptic.orc"), 2, 0)  # a writer that says proleptic Gregorian
+    patch_footer(raw, fx("cal_cpp.orc"), None, 1)  # a C++ writer, which always wrote proleptic Gregorian
+
+
+def jdn_of_julian(y, m, d):
+    a = (14 - m) // 12
+    yy = y + 4800 - a
+    mm = m + 12 * a - 3
+    return d + (153 * mm + 2) // 5 + 365 * yy + yy // 4 - 32083
+
+
+def julian_label(day):
+    """The (year, month, day) of the Julian calendar for an absolute proleptic Gregorian date."""
+    jdn = day.toordinal() + 1721425
+    c = jdn + 32082
+    d = (4 * c + 3) // 1461
+    e = c - 1461 * d // 4
+    m = (5 * e + 2) // 153
+    return d - 4800 + m // 10, m + 3 - 12 * (m // 10), e - (153 * m + 2) // 5 + 1
+
+
+def label_date(day):
+    """What a reader of a hybrid-calendar file shows for the stored day number of `day`: the same label, in the proleptic calendar."""
+    if day >= dt.date(1582, 10, 15):
+        return day
+    y, m, d = julian_label(day)
+    return dt.date(y, m, d)
+
+
+def label_ts(t):
+    return dt.datetime.combine(label_date(t.date()), t.time())  # naive, as ts_text prints it
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Hostile files, built by hand
+# ------------------------------------------------------------------------------------------------------------------
+
+def pb(num, wire, value):
+    if wire == 0:
+        return varint(num << 3) + varint(value)
+    if isinstance(value, str):
+        value = value.encode()
+    return varint(num << 3 | 2) + varint(len(value)) + value
+
+
+def packed(values):
+    return b"".join(varint(v) for v in values)
+
+
+def type_msg(kind, subtypes=(), names=(), max_length=None, precision=None, scale=None):
+    out = pb(1, 0, kind)
+    if subtypes:
+        out += pb(2, 2, packed(subtypes))
+    for n in names:
+        out += pb(3, 2, n)
+    if max_length is not None:
+        out += pb(4, 0, max_length)
+    if precision is not None:
+        out += pb(5, 0, precision)
+    if scale is not None:
+        out += pb(6, 0, scale)
+    return out
+
+
+def rle1_literals(values):
+    """Byte-run-length-v1 / int RLE v1 literal groups of signed varints (zigzag in the signed form) of at most 128 values."""
+    out = b""
+    for at in range(0, len(values), 128):
+        chunk = values[at:at + 128]
+        out += bytes([256 - len(chunk)]) + b"".join(varint((v << 1) ^ (v >> 63) if v >= 0 else ((-v) << 1) - 1) for v in chunk)
+    return out
+
+
+def craft(name, types, stripe_rows, streams, encodings, rows=None, footer_extra=b"", stripe_info_extra=None, ps_extra=b"",
+          footer_length_delta=0, content=None):
+    """An uncompressed file: one stripe holding `streams` (a list of (kind, column, bytes)), the footer, the postscript."""
+    data = b"".join(s[2] for s in streams)
+    stripe_footer = b"".join(pb(1, 2, pb(1, 0, k) + pb(2, 0, c) + pb(3, 0, len(d))) for k, c, d in streams)
+    stripe_footer += b"".join(pb(2, 2, pb(1, 0, e[0]) + (pb(2, 0, e[1]) if len(e) > 1 else b"")) for e in encodings)
+    body = b"ORC" + data + stripe_footer
+    info = pb(1, 0, 3) + pb(2, 0, 0) + pb(3, 0, len(data)) + pb(4, 0, len(stripe_footer)) + pb(5, 0, stripe_rows)
+    if stripe_info_extra is not None:
+        info = stripe_info_extra
+    footer = pb(1, 0, 3) + pb(2, 0, len(body)) + pb(3, 2, info)
+    footer += b"".join(pb(4, 2, t) for t in types) + pb(6, 0, stripe_rows if rows is None else rows) + footer_extra
+    ps = pb(1, 0, len(footer) + footer_length_delta) + pb(2, 0, 0) + pb(4, 0, 0) + pb(4, 0, 12) + pb(5, 0, 0) + pb(8000, 2, "ORC") + ps_extra
+    blob = body + footer + ps + bytes([len(ps)])
+    open(fx("crafted_%s.orc" % name), "wb").write(blob)
+
+
+def crafted():
+    int_type = type_msg(4)
+    struct_ints = [type_msg(12, [1], ["a"]), int_type]
+    ok_data = rle1_literals([1, 2, 3, 4, 5])
+    # a sound file, the control of the others
+    craft("ok", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)])
+    # a struct that holds itself, and two lists that hold each other
+    craft("cycle_self", [type_msg(12, [0], ["a"])], 5, [], [(0,)])
+    craft("cycle_two", [type_msg(12, [1], ["a"]), type_msg(10, [2]), type_msg(10, [1])], 5, [], [(0,), (0,), (0,)])
+    craft("cycle_up", [type_msg(12, [1], ["a"]), type_msg(12, [0], ["b"])], 5, [], [(0,), (0,)])
+    craft("child_twice", [type_msg(12, [1, 1], ["a", "b"]), int_type], 5, [], [(0,), (0,), (0,)])
+    craft("child_out_of_range", [type_msg(12, [7], ["a"])], 5, [], [(0,)])
+    craft("names_short", [type_msg(12, [1, 2], ["a"]), int_type, int_type], 5, [], [(0,), (0,), (0,)])
+    # huge claims: rows, lengths, dictionary sizes, precision
+    craft("rows_huge", struct_ints, 2**62, [(1, 1, ok_data)], [(0,), (0,)])
+    craft("rows_negative_footer", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)], rows=2**63 + 5)
+    craft("rows_mismatch", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)], rows=999)
+    craft("stripe_beyond_file", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)],
+          stripe_info_extra=pb(1, 0, 3) + pb(2, 0, 0) + pb(3, 0, 2**40) + pb(4, 0, 2**40) + pb(5, 0, 5))
+    craft("stripe_offset_huge", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)],
+          stripe_info_extra=pb(1, 0, 2**62) + pb(2, 0, 0) + pb(3, 0, 10) + pb(4, 0, 10) + pb(5, 0, 5))
+    craft("footer_length_huge", struct_ints, 5, [(1, 1, ok_data)], [(0,), (0,)], footer_length_delta=10**9)
+    craft("list_length_huge", [type_msg(12, [1], ["a"]), type_msg(10, [2]), int_type], 3,
+          [(2, 1, rle1_literals([2**40, 2**40, 2**40])), (1, 2, ok_data)], [(0,), (0,), (0,)])
+    craft("list_length_negative", [type_msg(12, [1], ["a"]), type_msg(10, [2]), int_type], 3,
+          [(2, 1, rle1_literals([-5, 2, 3])), (1, 2, ok_data)], [(0,), (0,), (0,)])
+    craft("dictionary_huge", [type_msg(12, [1], ["a"]), type_msg(7)], 3,
+          [(1, 1, rle1_literals([0, 1, 2])), (2, 1, rle1_literals([1, 1, 1])), (3, 1, b"abc")], [(0,), (1, 2**31 - 1)])
+    craft("dictionary_code_beyond", [type_msg(12, [1], ["a"]), type_msg(7)], 3,
+          [(1, 1, rle1_literals([0, 1, 99])), (2, 1, rle1_literals([1, 1, 1])), (3, 1, b"abc")], [(0,), (1, 3)])
+    craft("string_lengths_beyond_data", [type_msg(12, [1], ["a"]), type_msg(7)], 3,
+          [(1, 1, rle1_literals([5, 5, 5])), (2, 1, rle1_literals([5, 5, 5])), (3, 1, b"abc")], [(0,), (0,)])
+    craft("decimal_precision_huge", [type_msg(12, [1], ["a"]), type_msg(14, precision=2**31, scale=2**31)], 2,
+          [(1, 1, b"\x02\x04"), (5, 1, rle1_literals([2, 2]))], [(0,), (0,)])
+    craft("decimal_scale_beyond_precision", [type_msg(12, [1], ["a"]), type_msg(14, precision=5, scale=40)], 2,
+          [(1, 1, b"\x02\x04"), (5, 1, rle1_literals([2, 2]))], [(0,), (0,)])
+    craft("varchar_length_huge", [type_msg(12, [1], ["a"]), type_msg(16, max_length=2**31 - 1)], 2,
+          [(1, 1, rle1_literals([1, 1])), (2, 1, rle1_literals([1, 1])), (3, 1, b"ab")], [(0,), (1, 2)])
+    craft("kind_unknown", [type_msg(12, [1], ["a"]), type_msg(99)], 5, [], [(0,), (0,)])
+    craft("union_tags_beyond", [type_msg(12, [1], ["a"]), type_msg(13, [2]), int_type], 3,
+          [(1, 1, bytes([0xFD, 5, 6, 7])), (1, 2, ok_data)], [(0,), (0,), (0,)])
+    craft("timestamp_nanos_huge", [type_msg(12, [1], ["a"]), type_msg(9)], 2,
+          [(1, 1, rle1_literals([1, 1])), (5, 1, rle1_literals([2**62, 2**62]))], [(0,), (0,)])
+    craft("encoding_kind_unknown", struct_ints, 5, [(1, 1, ok_data)], [(0,), (77,)])
+    craft("stream_column_beyond", struct_ints, 5, [(1, 99, ok_data)], [(0,), (0,)])
+    craft("stream_kind_unknown", struct_ints, 5, [(88, 1, ok_data)], [(0,), (0,)])
+    craft("no_types", [], 5, [], [])
+    craft("root_is_int", [int_type], 5, [(1, 0, ok_data)], [(0,)])
+    craft("depth_bomb", [type_msg(12, [i + 1], ["a"]) for i in range(300)] + [int_type], 5, [], [(0,)] * 301)
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Test cases
+# ------------------------------------------------------------------------------------------------------------------
+
+HEADER = '''# Generated by evaluation/development/frames/expected_orc.py (pyarrow, pandas, pyorc). Do not edit.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    let kind = column_kind(column)
+    while row < column_len(column):
+        if (kind == "f64" or kind == "f32") and array_get(column_valid(column), row):
+            if kind == "f32":
+                set out = list_push(out, int_to_text(float64_bits(array_get(narrow_floats(column), row))))
+            else:
+                set out = list_push(out, int_to_text(float64_bits(array_get(column_floats(column), row))))
+        else:
+            set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+# The columns as `name[kind]:cells` (a float column as the bits of each value).
+fn dump(frame: Frame) -> List[Text]:
+    var lines: List[Text] = []
+    for column in frame_columns(frame):
+        set lines = list_push(lines, column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells_of(column), "|"))
+    return lines
+
+fn expect(name: Text, got: Result[Frame, StdError], want: List[Text]) -> Unit:
+    match got:
+        Ok(frame):
+            let lines = dump(frame)
+            if lines != want:
+                write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", "GOT\\n" + text_join(lines, "\\n") + "\\nWANT\\n" + text_join(want, "\\n") + "\\n")
+            assert(lines == want)
+        Err(problem):
+            write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\\n")
+            assert(false)
+
+# A frame of many rows: its row count, its first 30 rows and its last 30.
+fn expect_big(name: Text, got: Result[Frame, StdError], rows: Int, first: List[Text], last: List[Text]) -> Unit:
+    match got:
+        Ok(frame):
+            assert(frame_rows(frame) == rows)
+            let head = dump(frame_head(frame, 30))
+            let tail = dump(frame_tail(frame, 30))
+            if head != first or tail != last:
+                write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", "HEAD\\n" + text_join(head, "\\n") + "\\nWANT\\n" + text_join(first, "\\n") + "\\nTAIL\\n" + text_join(tail, "\\n") + "\\nWANT\\n" + text_join(last, "\\n") + "\\n")
+            assert(head == first)
+            assert(tail == last)
+        Err(problem):
+            write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\\n")
+            assert(false)
+
+fn expect_ok(got: Result[Frame, StdError]) -> Unit:
+    match got:
+        Ok(frame):
+            assert(true)
+        Err(problem):
+            assert(false)
+
+fn expect_code(name: Text, got: Result[Frame, StdError], code: Text) -> Unit:
+    match got:
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            if problem.code != code:
+                write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\\n")
+            assert(problem.code == code)
+
+fn rows_of(got: Result[Frame, StdError]) -> Int:
+    match got:
+        Ok(frame):
+            return frame_rows(frame)
+        Err(problem):
+            return -1
+
+fn col_sum(got: Result[Frame, StdError], name: Text) -> Int:
+    match got:
+        Ok(frame):
+            match frame_column(frame, name):
+                Ok(column):
+                    if frame_rows(frame) == 0:
+                        return 0
+                    if column_kind(column) == "i64":
+                        return array_sum(column_ints(column))
+                    return array_sum(narrow_ints(column))
+                Err(problem):
+                    return -2
+        Err(problem):
+            return -1
+
+fn id_sum(got: Result[Frame, StdError]) -> Int:
+    match got:
+        Ok(frame):
+            match frame_column(frame, "id"):
+                Ok(column):
+                    if frame_rows(frame) == 0:
+                        return 0
+                    return array_sum(column_ints(column))
+                Err(problem):
+                    return -2
+        Err(problem):
+            return -1
+
+fn read_with(path: Text, columns: List[Text], filters: List[List[ParquetFilter]], stripes: List[Int]) -> Result[Frame, StdError]:
+    var options = orc_read_options()
+    set options = orc_read_with_columns(options, columns)
+    set options = orc_read_with_filters(options, filters)
+    set options = orc_read_with_stripes(options, stripes)
+    return frame_read_orc_options(path, options)
+
+# Reads `path`, writes it with `options` and reads the file back: the lines of both agree.
+fn same_after(name: Text, path: Text, drop: List[Text], options: OrcWriteOptions) -> Unit:
+    match frame_read_orc(path):
+        Ok(whole):
+            var frame = whole
+            if len(drop) > 0:
+                set frame = unwrap(frame_drop(whole, drop))
+            let before = dump(frame)
+            let target = "fixtures/binary/orc/out/" + name + ".orc"
+            match frame_write_orc_with(frame, target, options):
+                Ok(rows):
+                    assert(rows == frame_rows(frame))
+                    match frame_read_orc(target):
+                        Ok(back):
+                            let after = dump(back)
+                            if before != after:
+                                write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", "GOT\\n" + text_join(after, "\\n") + "\\nWANT\\n" + text_join(before, "\\n") + "\\n")
+                            assert(before == after)
+                        Err(problem):
+                            write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\\n")
+                            assert(false)
+                Err(problem):
+                    write_text("fixtures/binary/orc/out/_diff_" + name + ".txt", problem.code + ": " + problem.message + "\\n")
+                    assert(false)
+        Err(problem):
+            assert(false)
+
+fn options_with(compression: Text, stride: Int, threshold: Float64, stripe_size: Int) -> OrcWriteOptions:
+    var options = orc_write_options()
+    set options = orc_write_with_compression(options, compression)
+    set options = orc_write_with_row_index_stride(options, stride)
+    set options = orc_write_with_dictionary_threshold(options, threshold)
+    return orc_write_with_stripe_size(options, stripe_size)
+'''
+
+
+def case(name, body):
+    CASES.append((name, body))
+
+
+def table_of(path):
+    return orc.read_table(path)
+
+
+def table_case(key, path, t):
+    cells = t.num_rows * max(1, t.num_columns)
+    if cells <= 6000:
+        case("read_" + key, 'expect(%s, frame_read_orc(%s), %s)' % (g(key), g(rel(path)), lst(lines(t))))
+        return
+    head = t.slice(0, 30)
+    tail = t.slice(t.num_rows - 30, 30)
+    case("read_" + key + "_big", 'expect_big(%s, frame_read_orc(%s), %d, %s, %s)' % (g(key), g(rel(path)), t.num_rows, lst(lines(head)), lst(lines(tail))))
+
+
+def read_cases():
+    names = sorted(n for n in os.listdir(FIX) if n.endswith(".orc") and not n.startswith("crafted_") and not n.startswith("cal_"))
+    for n in names:
+        key = n[:-4]
+        if key in ("ts_extreme", "nocols"):
+            continue
+        table_case(key, n, table_of(fx(n)))
+    # pyarrow refuses years before 1677 and after 2262: the expected values are the datetimes the file was written from
+    cells = "|".join("NA" if r[0] is None else E.ts_text(r[0]) for r in EXTREME)
+    case("read_ts_extreme_exact_years", 'expect("ts_extreme", frame_read_orc(%s), %s)' % (g(rel("ts_extreme.orc")), lst(["ts[timestamp]:" + cells])))
+    case("read_nocols", 'expect("nocols", frame_read_orc(%s), [])' % g(rel("nocols.orc")))
+    # the calendar flag of the writer
+    day_cells = lambda f: "|".join(f(d).isoformat() for d in HYBRID_LABELS)
+    raw_t = "|".join(E.ts_text(t) for t in HYBRID_TS)
+    hy_t = "|".join(E.ts_text(label_ts(t)) for t in HYBRID_TS)
+    for name, hybrid_file in (("cal_hybrid", True), ("cal_java", True), ("cal_proleptic", False), ("cal_cpp", False)):
+        d = day_cells(label_date) if hybrid_file else day_cells(lambda x: x)
+        t = hy_t if hybrid_file else raw_t
+        case("read_" + name, 'expect(%s, frame_read_orc(%s), %s)' % (g(name), g(rel(name + ".orc")), lst(["d[date]:" + d, "t[timestamp]:" + t])))
+    # the Apache examples
+    apache(read_apache())
+
+
+APACHE_SKIP = set()
+
+
+def read_apache():
+    out = []
+    base = os.path.join(FIX, "apache")
+    for root, _, files in sorted(os.walk(base)):
+        for f in sorted(files):
+            if f.endswith(".orc") and f not in APACHE_SKIP:
+                out.append(os.path.relpath(os.path.join(root, f), FIX))
+    return out
+
+
+def apache(paths):
+    for p in paths:
+        key = "apache_" + p[len("apache/"):-4].replace("/", "_").replace(".", "_").replace("-", "_")
+        path = fx(p)
+        if "/corrupt/" in p or p.endswith("sample1.orc"):
+            code = "E_FRAME_FORMAT" if "/corrupt/" in p else "E_FRAME_UNSUPPORTED"
+            CASES.append(("read_" + key, "expect_err_any(%s)" % g(rel(p))))
+            continue
+        try:
+            t = table_of(path)
+        except Exception as e:  # pyarrow refuses it: the file only has to open
+            case("read_" + key + "_opens", "expect_ok(frame_read_orc(%s))" % g(rel(p)))
+            continue
+        table_case(key, p, t)
+
+
+def option_cases():
+    t = table_of(fx("stripes.orc"))
+    df = t.to_pandas()
+    # columns
+    pick = ["s", "id"]
+    pd_cols = pd.read_orc(fx("stripes.orc"), columns=pick)
+    case("columns_order", 'expect("columns_order", read_with(%s, ["s", "id"], [], []), %s)' % (g(rel("stripes.orc")), lst(lines(pa.Table.from_pandas(pd_cols, preserve_index=False)))))
+    case("columns_missing", 'expect_code("columns_missing", read_with(%s, ["nope"], [], []), "E_FRAME_COLUMN")' % g(rel("stripes.orc")))
+    # filters, as frame_read_parquet_filtered takes them
+    filters = [
+        ('[[parquet_filter_int("id", ">=", 2100)]]', df[df.id >= 2100]),
+        ('[[parquet_filter_int("id", "<", 150)]]', df[df.id < 150]),
+        ('[[parquet_filter_int("id", "==", 1234)]]', df[df.id == 1234]),
+        ('[[parquet_filter_ints("n", "in", [3, 4])], [parquet_filter_int("id", "<", 10)]]', df[df.n.isin([3, 4]) | (df.id < 10)]),
+        ('[[parquet_filter_float("x", ">", 100.0), parquet_filter_int("n", "!=", 7)]]', df[(df.x > 100.0) & df.n.notna() & (df.n != 7)]),
+        ('[[parquet_filter_text("s", ">=", "k02000")]]', df[df.s >= "k02000"]),
+        ('[[parquet_filter_text("s", "==", "k00011")]]', df[df.s == "k00011"]),
+        ('[[parquet_filter_bool("flag", "==", true), parquet_filter_int("id", ">", 2500)]]', df[df.flag & (df.id > 2500)]),
+        ('[[parquet_filter_int("part", "==", 1)]]', df[df.part == 1]),
+        ('[[parquet_filter_int("id", ">", 100000)]]', df[df.id > 100000]),
+        ('[[parquet_filter_ints("n", "not in", [1, 2, 3])], [parquet_filter_int("id", "==", 0)]]', df[(~df.n.isin([1, 2, 3]) & df.n.notna()) | (df.id == 0)]),
+    ]
+    for i, (spec, want) in enumerate(filters):
+        case("filter_%02d" % i, "assert(rows_of(read_with(%s, [], %s, [])) == %d)\n    assert(id_sum(read_with(%s, [], %s, [])) == %d)" % (
+            g(rel("stripes.orc")), spec, len(want), g(rel("stripes.orc")), spec, int(want.id.sum()) if len(want) else 0))
+    # stripes, metadata and statistics of a file with three stripes (an example of the Apache ORC project)
+    sl = "apache/TestOrcFile.testStripeLevelStats.orc"
+    f = orc.ORCFile(fx(sl))
+    names = [x.name for x in f.schema]
+    case("metadata_rows_stripes", "assert(metadata_of(%s) == %s)" % (g(rel(sl)), g("%d|%d|%s|%s|%d" % (f.nrows, f.nstripes, f.compression.lower(), ",".join(str(f.read_stripe(i).num_rows) for i in range(f.nstripes)), f.row_index_stride))))
+    for i in range(f.nstripes):
+        t = pa.Table.from_batches([f.read_stripe(i)])
+        head, tail = t.slice(0, 30), t.slice(t.num_rows - 30, 30)
+        case("stripe_%d" % i, 'expect_big("stripe_%d", frame_read_orc_stripe(%s, %d), %d, %s, %s)' % (i, g(rel(sl)), i, t.num_rows, lst(lines(head)), lst(lines(tail))))
+    case("stripe_beyond", 'expect_code("stripe_beyond", frame_read_orc_stripe(%s, %d), "E_FRAME_ARGUMENT")' % (g(rel(sl)), f.nstripes))
+    whole = f.read().to_pandas()
+    first_int = names[0]
+    chosen = pd.concat([pa.Table.from_batches([f.read_stripe(0)]).to_pandas(), pa.Table.from_batches([f.read_stripe(2)]).to_pandas()])
+    case("stripes_chosen", 'assert(col_sum(read_with(%s, [], [], [0, 2]), %s) == %d)' % (g(rel(sl)), g(first_int), int(chosen[first_int].sum())))
+    # a filter that only the statistics of a stripe can answer (the first column is increasing in the example)
+    big = int(whole[first_int].max()) - 1
+    sel = whole[whole[first_int] > big]
+    case("filter_stripe_level", "assert(rows_of(read_with(%s, [], [[parquet_filter_int(%s, \">\", %d)]], [])) == %d)" % (g(rel(sl)), g(first_int), big, len(sel)))
+    stats = []
+    for col in names:
+        v = whole[col].dropna()
+        if pd.api.types.is_numeric_dtype(whole[col]):
+            stats.append("%s|%d|%s|%s" % (col, len(v), int(v.min()), int(v.max())))
+        else:
+            stats.append("%s|%d|%s|%s" % (col, len(v), v.min(), v.max()))
+    case("statistics", "assert(stats_of(%s, [%s]) == %s)" % (g(rel(sl)), ", ".join(g(c) for c in names), lst(stats)))
+
+
+def write_cases():
+    srcs = ["all_zlib", "all_none", "nested_zlib", "ints", "ts_utc", "ts_america_los_angeles", "stripes", "empty", "one", "allnull", "pa_negative", "ts_extreme", "random_00", "random_03", "random_05", "random_08"]
+    variants = [("none", 10000, 0.8, 1 << 26), ("zlib", 100, 0.0, 1 << 26), ("snappy", 7, 1.0, 1 << 12), ("lz4", 0, 0.8, 1 << 26), ("zstd", 1000, 0.5, 1 << 11), ("lzo", 50, 0.8, 1 << 13)]
+    for s in srcs:
+        for i, (c, stride, thr, size) in enumerate(variants):
+            if s in ("all_zlib", "nested_zlib", "stripes") or i == (srcs.index(s) % len(variants)):
+                drop = '["u"]' if s.startswith("nested") else "[]"  # a union is written as text (its JSON), not as a union
+                case("write_%s_%s_%d" % (s, c, stride), 'same_after("w_%s_%s_%d", %s, %s, options_with(%s, %d, %s, %d))' % (s, c, stride, g(rel(s + ".orc")), drop, g(c), stride, repr(thr), size))
+    # sizes of the output: the stripes follow stripe_size, the row groups follow the stride
+    case("write_many_stripes", "assert(written_stripes(%s, \"zlib\", 100, 1500) > 3)" % g(rel("stripes.orc")))
+    case("write_one_stripe", "assert(written_stripes(%s, \"zlib\", 100, 67108864) == 1)" % g(rel("stripes.orc")))
+    case("write_options_checked", "assert(options_checked())")
+    case("write_index_options", "assert(index_options())")
+    case("write_metadata_kept", "assert(metadata_kept())")
+    case("write_unsupported_kinds", "assert(unsupported_kinds())")
+    case("write_bloom_columns", "assert(bloom_columns())")
+    case("write_random_frames", "random_frames()")
+
+
+EXTRA = r'''
+fn expect_err_any(path: Text) -> Unit:
+    match frame_read_orc(path):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn metadata_of(path: Text) -> Text:
+    match orc_metadata(path):
+        Ok(m):
+            var sizes: List[Text] = []
+            for n in m.stripe_rows:
+                set sizes = list_push(sizes, int_to_text(n))
+            return int_to_text(m.rows) + "|" + int_to_text(m.stripes) + "|" + m.compression + "|" + text_join(sizes, ",") + "|" + int_to_text(m.row_index_stride)
+        Err(problem):
+            return problem.message
+
+fn stats_of(path: Text, columns: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    match orc_statistics(path):
+        Ok(frame):
+            let names = column_cells(frame, "column")
+            let values = column_cells(frame, "values")
+            let lows = column_cells(frame, "minimum")
+            let highs = column_cells(frame, "maximum")
+            for name in columns:
+                var at = 0
+                while at < len(names):
+                    if names[at] == name:
+                        set out = list_push(out, name + "|" + values[at] + "|" + lows[at] + "|" + highs[at])
+                    set at = at + 1
+        Err(problem):
+            set out = [problem.message]
+    return out
+
+fn column_cells(frame: Frame, name: Text) -> List[Text]:
+    var out: List[Text] = []
+    match frame_column(frame, name):
+        Ok(column):
+            var row = 0
+            while row < column_len(column):
+                set out = list_push(out, column_cell_text(column, row))
+                set row = row + 1
+        Err(problem):
+            assert(false)
+    return out
+
+fn written_stripes(path: Text, compression: Text, stride: Int, size: Int) -> Int:
+    match frame_read_orc(path):
+        Ok(frame):
+            match frame_write_orc_bytes(frame, options_with(compression, stride, 0.8, size)):
+                Ok(data):
+                    match orc_metadata_bytes(data):
+                        Ok(m):
+                            return m.stripes
+                        Err(problem):
+                            return -1
+                Err(problem):
+                    return -2
+        Err(problem):
+            return -3
+
+fn small_frame() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("b", ["x", "y", "z"])]))
+
+fn options_checked() -> Bool:
+    let frame = small_frame()
+    let bad_codec = frame_write_orc_bytes(frame, orc_write_with_compression(orc_write_options(), "gzip"))
+    let bad_stride = frame_write_orc_bytes(frame, orc_write_with_row_index_stride(orc_write_options(), -1))
+    let bad_block = frame_write_orc_bytes(frame, orc_write_with_block_size(orc_write_options(), 0))
+    let bad_stripe = frame_write_orc_bytes(frame, orc_write_with_stripe_size(orc_write_options(), 0))
+    let bad_threshold = frame_write_orc_bytes(frame, orc_write_with_dictionary_threshold(orc_write_options(), 2.0))
+    let bad_bloom = frame_write_orc_bytes(frame, orc_write_with_bloom_filters(orc_write_options(), ["nope"], 0.05))
+    let bad_fpp = frame_write_orc_bytes(frame, orc_write_with_bloom_filters(orc_write_options(), ["a"], 1.5))
+    return (not is_ok(bad_codec)) and (not is_ok(bad_stride)) and (not is_ok(bad_block)) and (not is_ok(bad_stripe)) and (not is_ok(bad_threshold)) and (not is_ok(bad_bloom)) and (not is_ok(bad_fpp))
+
+fn index_options() -> Bool:
+    let frame = unwrap(frame_set_index(small_frame(), ["b"]))
+    let auto = unwrap(orc_metadata_bytes(unwrap(frame_write_orc_bytes(frame, orc_write_options()))))
+    let off = unwrap(orc_metadata_bytes(unwrap(frame_write_orc_bytes(frame, orc_write_with_index(orc_write_options(), "false")))))
+    let plain = unwrap(orc_metadata_bytes(unwrap(frame_write_orc_bytes(small_frame(), orc_write_with_index(orc_write_options(), "true")))))
+    return len(auto.columns) == 2 and len(off.columns) == 1 and len(plain.columns) == 3
+
+fn metadata_kept() -> Bool:
+    var user: Map[Text, Text] = {}
+    set user = map_set(user, "author", "frames")
+    let data = unwrap(frame_write_orc_bytes(small_frame(), orc_write_with_metadata(orc_write_options(), user)))
+    let m = unwrap(orc_metadata_bytes(data))
+    return text_join(m.user_keys, ",") == "author" and m.writer_version >= 0
+
+fn unsupported_kinds() -> Bool:
+    let times = frame_write_orc_bytes(unwrap(frame_new([unwrap(column_cast(column_i64("t", [1, 2]), "duration"))])), orc_write_options())
+    return (not is_ok(times))
+
+fn bloom_columns() -> Bool:
+    let frame = unwrap(frame_read_orc("fixtures/binary/orc/all_zlib.orc"))
+    let options = orc_write_with_bloom_filters(orc_write_with_row_index_stride(orc_write_with_compression(orc_write_options(), "none"), 40), ["i", "str", "l", "d", "dt", "ts", "bin", "t"], 0.05)
+    let rows = unwrap(frame_write_orc_with(frame, "fixtures/binary/orc/out/bloom_all.orc", options))
+    let data = unwrap(frame_write_orc_bytes(frame, options))
+    let back = unwrap(frame_read_orc_bytes(data))
+    return dump(back) == dump(frame)
+
+fn next_random(state: Int) -> Int:
+    return (state * 6364136223846793005 + 1442695040888963407) % 9223372036854775807
+
+fn random_frames() -> Unit:
+    var state = 42
+    var round = 0
+    while round < 6:
+        var n = 1
+        set state = next_random(state)
+        set n = state % 300 + 1
+        var ints: List[Int] = []
+        var texts: List[Text] = []
+        var floats: List[Float64] = []
+        var flags: List[Bool] = []
+        var row = 0
+        while row < n:
+            set state = next_random(state)
+            set ints = list_push(ints, (state // 7) % 2001 - 1000)
+            set texts = list_push(texts, "t" + int_to_text((state // 13) % 40))
+            set floats = list_push(floats, int_to_float((state // 17) % 100000) / 8.0)
+            set flags = list_push(flags, (state // 3) % 2 == 0)
+            set row = row + 1
+        let frame = unwrap(frame_new([column_i64("i", ints), column_text("t", texts), column_f64("f", floats), column_bool("b", flags)]))
+        let target = "fixtures/binary/orc/out/random_" + int_to_text(round) + ".orc"
+        let compressions = ["none", "zlib", "snappy", "lz4", "zstd", "lzo"]
+        let options = options_with(compressions[round], 1 + (state // 5) % 50, 0.8, 2048)
+        let rows = unwrap(frame_write_orc_with(frame, target, options))
+        assert(rows == n)
+        let back = unwrap(frame_read_orc(target))
+        assert(dump(back) == dump(frame))
+        write_text("fixtures/binary/orc/out/random_" + int_to_text(round) + ".lines", text_join(dump(frame), "\n") + "\n")
+        set round = round + 1
+'''
+
+
+def damaged_files():
+    pick = ["all_zlib", "all_none", "all_snappy", "all_zstd", "all_lz4", "nested_none", "nested_zstd", "ints", "ts_america_los_angeles",
+            "stripes", "allnull", "one", "pa_negative", "cal_hybrid", "random_02", "random_07", "random_10"]
+    out = [rel(p + ".orc") for p in pick]
+    out += [rel("apache/TestOrcFile.test1.orc"), rel("apache/decimal.orc"), rel("apache/TestVectorOrcFile.testLzo.orc"),
+            rel("apache/orc_split_elim_cpp.orc"), rel("apache/TestOrcFile.testUnionAndTimestamp.orc"), rel("apache/decimal64_v2.orc"),
+            rel("apache/complextypes_iceberg.orc")]
+    return out
+
+
+DAMAGED_HEADER = '''# Generated by evaluation/development/frames/expected_orc.py. Do not edit.
+#
+# Damaged ORC files: each is read, and the read must come back (an Ok or an Err) without a fault, without a run that
+# claims memory the file cannot back and without a loop that does not end.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn settles(data: Bytes) -> Bool:
+    match frame_read_orc_bytes(data):
+        Ok(frame):
+            return frame_rows(frame) >= 0
+        Err(problem):
+            return len(problem.code) > 0
+
+fn settles_filtered(data: Bytes) -> Bool:
+    var options = orc_read_options()
+    set options = orc_read_with_filters(options, [[parquet_filter_int("id", ">", 3)]])
+    match frame_read_orc_bytes_with(data, options):
+        Ok(frame):
+            return frame_rows(frame) >= 0
+        Err(problem):
+            return len(problem.code) > 0
+
+fn settles_metadata(data: Bytes) -> Bool:
+    match orc_metadata_bytes(data):
+        Ok(m):
+            return m.rows >= 0 or m.rows < 0
+        Err(problem):
+            return len(problem.code) > 0
+
+fn load(path: Text) -> Bytes:
+    return unwrap(read_bytes(path))
+
+# Every file cut to each of `cuts` lengths (the shortest few, the longest few and evenly between).
+fn truncations(path: Text, cuts: Int) -> Bool:
+    let data = load(path)
+    let size = len(data)
+    var step = size // cuts
+    if step < 1:
+        set step = 1
+    var length = 0
+    var ok = true
+    while length < size:
+        if not settles(bytes_slice(data, 0, length)):
+            set ok = false
+        if length < 64 or length > size - 64:
+            set length = length + 1
+        else:
+            set length = length + step
+    return ok
+
+fn next_state(state: Int) -> Int:
+    return (state * 6364136223846793005 + 1442695040888963407) % 9223372036854775807
+
+# `count` copies of the file, each with one byte replaced (the seed fixes which byte and with what), and `count` with a run of bytes
+# set to 0xFF or 0x00.
+fn flips(path: Text, seed: Int, count: Int) -> Bool:
+    let data = load(path)
+    let size = len(data)
+    var state = seed
+    var made = 0
+    var ok = true
+    while made < count:
+        set state = next_state(state)
+        let at = (state // 11) % size
+        set state = next_state(state)
+        let value = (state // 11) % 256
+        var span = 1
+        if made % 4 == 3:
+            set span = 1 + (state // 7) % 8
+        var end = at + span
+        if end > size:
+            set end = size
+        var fill: List[Int] = []
+        var k = at
+        while k < end:
+            set fill = list_push(fill, value)
+            set k = k + 1
+        let mutated = bytes_join([bytes_slice(data, 0, at), bytes_from_ints(fill), bytes_slice(data, end, size)])
+        if not settles(mutated):
+            set ok = false
+        if made % 5 == 0 and not settles_filtered(mutated):
+            set ok = false
+        if made % 5 == 1 and not settles_metadata(mutated):
+            set ok = false
+        set made = made + 1
+    return ok
+
+# The last bytes (postscript, footer) are where the claims are: every byte of the last `tail` bytes takes each of a few values.
+fn tail_flips(path: Text, tail: Int) -> Bool:
+    let data = load(path)
+    let size = len(data)
+    var ok = true
+    var at = size - tail
+    if at < 0:
+        set at = 0
+    while at < size:
+        for value in [0, 1, 127, 128, 255]:
+            let mutated = bytes_join([bytes_slice(data, 0, at), bytes_from_ints([value]), bytes_slice(data, at + 1, size)])
+            if not settles(mutated):
+                set ok = false
+        set at = at + 1
+    return ok
+'''
+
+
+def damaged_cases():
+    out = [DAMAGED_HEADER]
+    files = damaged_files()
+    for i, p in enumerate(files):
+        key = os.path.basename(p)[:-4].replace(".", "_").replace("-", "_")
+        out.append('\nfn test_truncated_%s() -> Unit:\n    assert(truncations(%s, 150))\n' % (key, g(p)))
+        out.append('\nfn test_flipped_%s() -> Unit:\n    assert(flips(%s, %d, 120))\n' % (key, g(p), 17 + i * 101))
+        out.append('\nfn test_tail_flipped_%s() -> Unit:\n    assert(tail_flips(%s, 48))\n' % (key, g(p)))
+    crafted = sorted(n for n in os.listdir(FIX) if n.startswith("crafted_"))
+    for n in crafted:
+        key = n[len("crafted_"):-4]
+        if key == "root_is_int":  # a root that is not a struct is one column, `_col0`
+            out.append('\nfn test_crafted_root_is_int() -> Unit:\n    match frame_read_orc(%s):\n        Ok(frame):\n            assert(frame_rows(frame) == 5)\n            assert(column_name(frame_columns(frame)[0]) == "_col0")\n        Err(problem):\n            assert(false)\n' % g(rel(n)))
+        elif key == "ok":
+            out.append('\nfn test_crafted_ok() -> Unit:\n    assert(settles(load(%s)))\n    match frame_read_orc(%s):\n        Ok(frame):\n            assert(frame_rows(frame) == 5)\n        Err(problem):\n            assert(false)\n' % (g(rel(n)), g(rel(n))))
+        else:
+            out.append('\nfn test_crafted_%s() -> Unit:\n    assert(settles(load(%s)))\n    match frame_read_orc(%s):\n        Ok(frame):\n            assert(false)\n        Err(problem):\n            assert(len(problem.message) > 0)\n' % (key, g(rel(n)), g(rel(n))))
+    for p in sorted(read_apache()):
+        if "corrupt" in p or "encrypted" in p:
+            out.append('\nfn test_apache_%s() -> Unit:\n    assert(settles(load(%s)))\n' % (os.path.basename(p)[:-4].replace(".", "_"), g(rel(p))))
+    open(os.path.join(PKG, "tests_orc_damaged.gu"), "w").write("".join(out))
+    print(len(files) * 3 + len(crafted), "damaged cases")
+
+
+def main():
+    build_fixtures()
+    crafted()
+    read_cases()
+    option_cases()
+    write_cases()
+    out = [HEADER, EXTRA]
+    for name, body in CASES:
+        out.append("\nfn test_%s() -> Unit:\n    %s\n" % (name, body))
+    open(os.path.join(PKG, "tests_orc.gu"), "w").write("".join(out))
+    print(len(CASES), "cases")
+    damaged_cases()
+
+
+if __name__ == "__main__":
+    main()

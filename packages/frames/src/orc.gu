@@ -216,8 +216,15 @@ fn orc_pb_ints(data: Bytes, fields: List[OrcPb], num: Int) -> Result[List[Int], 
 fn orc_pb_double(data: Bytes, f: OrcPb) -> Float64:
     if f.wire != 1:
         return 0.0
-    let value = array_get(array_f64_from_bytes(bytes_slice(data, f.start, f.end)), 0)
-    return value
+    let raw = bytes_slice(data, f.start, f.end)
+    if len(raw) != 8 or array_size(native_f64_nonfinite_rows(raw, 8)) > 0:
+        return 0.0
+    return array_get(array_f64_from_bytes(raw), 0)
+
+# Whether a double statistic is a number (a bound of infinity or NaN says nothing a filter can use).
+fn orc_pb_finite(data: Bytes, f: OrcPb) -> Bool:
+    let raw = bytes_slice(data, f.start, f.end)
+    return f.wire == 1 and len(raw) == 8 and array_size(native_f64_nonfinite_rows(raw, 8)) == 0
 
 # ---------------------------------------------------------------------------------------------------------------
 # Compression: the chunks of a stream
@@ -658,12 +665,15 @@ fn orc_parse_stats(data: Bytes, start: Int, end: Int) -> Result[OrcStats, StdErr
             var lo = 0.0
             var hi = 0.0
             var ok = false
+            var finite = true
             for g in sub:
                 if g.num == 1 and g.wire == 1:
                     set lo = orc_pb_double(data, g)
+                    set finite = finite and orc_pb_finite(data, g)
                 if g.num == 2 and g.wire == 1:
                     set hi = orc_pb_double(data, g)
-            if orc_pb_has(sub, 1) and orc_pb_has(sub, 2) and lo <= hi:
+                    set finite = finite and orc_pb_finite(data, g)
+            if finite and orc_pb_has(sub, 1) and orc_pb_has(sub, 2) and lo <= hi:
                 set ok = true
             set out = OrcStats(count, has_null, "double", ok, 0, 0, lo, hi, "", "", true, -1)
         if f.num == 4:
@@ -718,7 +728,7 @@ fn orc_open(data: Bytes) -> Result[OrcFile, StdError]:
         return Err(orc_fail("the postscript is outside the file"))
     let ps_start = size - 1 - ps_len
     let ps = orc_pb(data, ps_start, size - 1)?
-    if orc_pb_text_of(data, ps, 8000) != "ORC":
+    if orc_pb_has(ps, 8000) and orc_pb_text_of(data, ps, 8000) != "ORC":
         return Err(orc_fail("the postscript does not end in the magic `ORC`"))
     let footer_len = orc_pb_int(ps, 1, 0)
     let codec = orc_pb_int(ps, 2, 0)
@@ -829,7 +839,10 @@ fn orc_stripe_ctx(data: Bytes, file: OrcFile, stripe: OrcStripe) -> Result[OrcCt
     var encodings: List[OrcEnc] = []
     for f in orc_pb_all(fields, 2):
         let e = orc_pb(raw, f.start, f.end)?
-        set encodings = list_push(encodings, OrcEnc(orc_pb_int(e, 1, 0), orc_pb_int(e, 2, 0)))
+        let encoding = OrcEnc(orc_pb_int(e, 1, 0), orc_pb_int(e, 2, 0))
+        if encoding.kind < 0 or encoding.kind > 3:
+            return Err(orc_fail("a stripe names the column encoding " + int_to_text(encoding.kind) + ", which the format does not define"))
+        set encodings = list_push(encodings, encoding)
     if len(encodings) > columns:
         return Err(orc_fail("a stripe has " + int_to_text(len(encodings)) + " column encodings for " + int_to_text(columns) + " columns"))
     return Ok(OrcCtx(data, file, streams, encodings, orc_pb_text_of(raw, fields, 3), stripe.rows))
@@ -1300,7 +1313,7 @@ fn orc_union_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[b
 # Reading a file
 # ---------------------------------------------------------------------------------------------------------------
 
-# What to read: `columns` (empty for every column, in the order given otherwise), `filters` (rows that satisfy a conjunction
+# What to read: `columns` (empty for every column; otherwise those named, in the order of the file as pyarrow gives them), `filters` (rows that satisfy a conjunction
 # of one of the groups; pyarrow's disjunctive normal form, as `frame_read_parquet_filtered`) and `stripes` (empty for every
 # stripe, else the numbers of the stripes to read, from 0).
 pub record OrcReadOptions:
@@ -1362,7 +1375,14 @@ fn orc_pick_fields(file: OrcFile, wanted: List[Text]) -> Result[List[Int], StdEr
                 set out = list_push(out, at)
             None:
                 return Err(frame_error("E_FRAME_COLUMN", "ORC: the file has no column `" + name + "`"))
-    return Ok(out)
+    # as pyarrow (and so pandas.read_orc) gives them: in the order of the file, each once
+    var in_file: List[Int] = []
+    var at = 0
+    while at < len(names):
+        if list_contains(out, at):
+            set in_file = list_push(in_file, at)
+        set at = at + 1
+    return Ok(in_file)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Statistics: stripe level (the metadata section) and row group level (the row index of a stripe)

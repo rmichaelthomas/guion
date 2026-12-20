@@ -16,7 +16,7 @@ processes = [
 
 [dependencies.frames]
 path = "../../../../packages/frames"
-version = "0.4.0"
+version = "0.5.0"
 
 [project]
 entry = "bench.gu"
