@@ -10,7 +10,7 @@ fn main() -> Int:
     return 0
 
 fn dir() -> Text:
-    return "fixtures/binary/_written_permissions/"
+    return "fixtures/binary/hdf5/_written/"
 
 fn small() -> Frame:
     return sized(3)
