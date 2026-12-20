@@ -222,6 +222,18 @@ for path in sorted(glob.glob(os.path.join(WRITTEN, "hl_*_out.h5"))):
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200])
     files.append(path)
+# tests_hdf5_v1.gu: files with a version 1 superblock, a key written into each
+for path in sorted(glob.glob(os.path.join(WRITTEN, "v1_*_out.h5"))):
+    try:
+        with h5py.File(path, "r") as h:
+            assert "added" not in h and h["many/more/deeper"] is not None
+            assert h["chunked"][()].sum() == 4498500 and len(h["many"]) == 301
+        pd.read_hdf(path, "many/more/deeper")
+        print("ok  ", os.path.basename(path))
+    except Exception as e:  # noqa: BLE001
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200])
+    files.append(path)
 # tests_hdf5_big.gu: a file over 64 MiB (six keys) opens with pandas and holds the numbers that were written
 for name, keys, rows, minimum in [("big_fixed", ["k%d" % i for i in range(6)], 190000, 64 * 1024 * 1024), ("big_table", ["k"], 200000, 0)]:
     path = os.path.join(WRITTEN, name + ".h5")
