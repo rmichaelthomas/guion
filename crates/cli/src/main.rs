@@ -5399,6 +5399,8 @@ struct TestOutcome {
     stderr: Option<String>,
     host_stderr: String,
     failed: bool,
+    /// It stopped at the run's memory limit, which other tests share.
+    over_memory: bool,
     json: guion_json::Value,
 }
 
@@ -5466,6 +5468,7 @@ fn run_one_test(
             stderr: Some(format!("FAILED {}: {message}", test.name)),
             host_stderr: String::new(),
             failed: true,
+            over_memory: false,
             json: guion_json::json!({
                 "name": test.name,
                 "status": "failed",
@@ -5517,6 +5520,7 @@ fn run_one_test(
             stderr: None,
             host_stderr: String::new(),
             failed: false,
+            over_memory: false,
             json: guion_json::json!({
                 "name": test.name,
                 "status": "passed"
@@ -5556,6 +5560,7 @@ fn run_one_test(
                 )),
                 host_stderr: String::new(),
                 failed: true,
+                over_memory: error.code == "R_ALLOCATION_LIMIT",
                 json: guion_json::json!({
                     "name": test.name,
                     "status": "failed",
@@ -5615,6 +5620,11 @@ fn run_tests(
     let jobs = test_jobs(tests.len(), tests_may_run_in_parallel(project_root)?);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let abort = std::sync::atomic::AtomicBool::new(false);
+    // The run limit is measured on the whole process, so a test can reach it on memory that other
+    // tests hold, or that earlier ones left in the allocator. Such a test is run again by itself
+    // when the others are done, and that result is the one reported.
+    let alone = std::sync::Mutex::new(Vec::<usize>::new());
+    let working = std::sync::atomic::AtomicUsize::new(jobs);
     let (sender, receiver) = std::sync::mpsc::channel::<(usize, Result<TestOutcome, String>)>();
     let mut failures = 0usize;
     let mut results = Vec::with_capacity(tests.len());
@@ -5622,28 +5632,63 @@ fn run_tests(
     std::thread::scope(|scope| {
         for _ in 0..jobs {
             let sender = sender.clone();
-            let (tests, prototype, next, abort, base_policy) =
-                (&tests, &prototype, &next, &abort, &base_policy);
-            scope.spawn(move || loop {
-                let at = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if at >= tests.len() || abort.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
+            let (tests, prototype, next, abort, base_policy, alone, working) = (
+                &tests,
+                &prototype,
+                &next,
+                &abort,
+                &base_policy,
+                &alone,
+                &working,
+            );
+            scope.spawn(move || {
+                let run = |at: usize| {
+                    run_one_test(
+                        tests[at],
+                        path,
+                        artifact,
+                        project_root,
+                        prototype,
+                        base_policy,
+                        tape,
+                        replaying,
+                    )
+                };
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if at >= tests.len() || abort.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let outcome = run(at);
+                    if tests.len() > 1 && outcome.as_ref().is_ok_and(|outcome| outcome.over_memory)
+                    {
+                        alone
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(at);
+                        continue;
+                    }
+                    if outcome.is_err() {
+                        abort.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if sender.send((at, outcome)).is_err() {
+                        break;
+                    }
                 }
-                let outcome = run_one_test(
-                    tests[at],
-                    path,
-                    artifact,
-                    project_root,
-                    prototype,
-                    base_policy,
-                    tape,
-                    replaying,
-                );
-                if outcome.is_err() {
-                    abort.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-                if sender.send((at, outcome)).is_err() {
-                    break;
+                // The last worker to finish runs those tests, one at a time.
+                if working.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    let mut again = std::mem::take(
+                        &mut *alone
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                    again.sort_unstable();
+                    for at in again {
+                        pool_alloc::mark_run_start();
+                        if sender.send((at, run(at))).is_err() {
+                            break;
+                        }
+                    }
                 }
             });
         }

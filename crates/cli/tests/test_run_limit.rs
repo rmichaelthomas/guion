@@ -150,3 +150,38 @@ fn a_program_cannot_hold_the_limit_once_in_every_size_class() {
     assert!(!run.status.success(), "{shown}");
     assert!(shown.contains("R_ALLOCATION_LIMIT"), "{shown}");
 }
+
+/// Eight tests of one file that each hold 24 MB for a while fit the 40 MB limit one at a time and
+/// not together: a test that reaches the limit on memory its neighbours hold is run again alone.
+/// One that goes over by itself still fails, and the report keeps declaration order.
+#[test]
+fn a_test_that_fits_alone_passes_beside_others_that_hold_memory() {
+    let mut source = String::from("fn main() -> Int:\n    return 0\n");
+    for number in 0..8 {
+        source.push_str(&format!(
+            "\nfn test_{number}_holds() -> Unit:\n    let block = array_i64_range(0, 3000000, 1)\n    var round = 0\n    var total = 0\n    while round < 60:\n        set total = total + array_size(array_i64_zeros([100000]))\n        set total = total + array_sum(block) - array_sum(block)\n        set round = round + 1\n    assert(total == 6000000)\n"
+        ));
+    }
+    source.push_str("\nfn test_8_is_too_big() -> Unit:\n    let block = array_i64_range(0, 6000000, 1)\n    assert(array_size(block) == 6000000)\n");
+    source.push_str("\nfn test_9_is_small() -> Unit:\n    assert(true)\n");
+    let directory = setup("run-limit-together", &[("tests_a.gu", &source)]);
+    let run = Command::new(env!("CARGO_BIN_EXE_guion"))
+        .args(["test", "tests_a.gu", "--json"])
+        .env("GUION_TEST_JOBS", "8")
+        .current_dir(&directory)
+        .output()
+        .expect("guion starts");
+    let _ = std::fs::remove_dir_all(&directory);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(shown.contains("\"passed\":9"), "{shown}");
+    assert!(shown.contains("\"failed\":1"), "{shown}");
+    assert!(shown.contains("R_ALLOCATION_LIMIT"), "{shown}");
+    let places: Vec<usize> = (0..10)
+        .map(|number| shown.find(&format!("\"test_{number}_")).expect("reported"))
+        .collect();
+    assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{shown}");
+}
