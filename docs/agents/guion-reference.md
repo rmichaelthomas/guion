@@ -420,6 +420,7 @@ native_base64url_decode(Text) -> Option[Bytes]
 native_base64url_encode(Bytes) -> Text
 native_bits_pack(Array[bool]) -> Bytes
 native_bits_unpack(Bytes, Int) -> Array[bool]
+native_blosc_compress(Bytes, Int, Int, Int, Bool) -> Result[Bytes, Record[StdError]]
 native_blosc_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_compress(Bytes) -> Bytes
 native_brotli_compress_level(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
@@ -1810,6 +1811,7 @@ E_BASE58
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
+E_BLOSC_ARGUMENT
 E_BLOSC_DATA
 E_BODY_INVALID
 E_BODY_LIMIT
@@ -2635,4 +2637,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:9e5de1afb9027ad7de86b21723d110bfe190884af2b082b897d0de183311992f. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:4e2e1e98520ca3deb7d417f237ec3068bc877512e0d72977a916e2590fc87903. Validated by `cargo xtask agent-reference --check`. -->

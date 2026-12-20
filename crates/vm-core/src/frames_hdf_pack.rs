@@ -348,7 +348,9 @@ mod tests {
             b"abcabcabcabcabcabcabcabcabc".to_vec(),
             vec![7u8; 100_000],
             (0..70_000u32).flat_map(|n| n.to_le_bytes()).collect(),
-            (0..3000u32).map(|n| (n.wrapping_mul(2_654_435_761u32) >> 13) as u8).collect(),
+            (0..3000u32)
+                .map(|n| (n.wrapping_mul(2_654_435_761u32) >> 13) as u8)
+                .collect(),
             b"0123456789".repeat(3000),
         ];
         let mut noise = Vec::new();

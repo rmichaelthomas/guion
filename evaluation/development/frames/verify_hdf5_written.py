@@ -205,18 +205,19 @@ for path in sorted(glob.glob(os.path.join(WRITTEN, "more_enc_*.h5"))):
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
     files.append(path)
-# tests_hdf5_big.gu: files over 64 MiB open with pandas and hold the numbers that were written
-for name, rows in [("big_fixed", 4500000), ("big_table", 4500000), ("big_column", 9000000)]:
+# tests_hdf5_big.gu: a file over 64 MiB (six keys) opens with pandas and holds the numbers that were written
+for name, keys, rows, minimum in [("big_fixed", ["k%d" % i for i in range(6)], 190000, 64 * 1024 * 1024), ("big_table", ["k"], 200000, 0)]:
     path = os.path.join(WRITTEN, name + ".h5")
     if not os.path.exists(path):
         continue
     try:
-        got = pd.read_hdf(path, "k")
-        assert len(got) == rows, len(got)
-        assert (got["a"].to_numpy() == np.arange(rows)).all()
-        if "b" in got:
+        for key in keys:
+            got = pd.read_hdf(path, key)
+            assert len(got) == rows, len(got)
+            assert (got["a"].to_numpy() == np.arange(rows)).all()
             assert (got["b"].to_numpy() == np.arange(rows) * 0.5).all()
-        assert os.path.getsize(path) > 64 * 1024 * 1024
+            assert (got["u2"].to_numpy() == np.arange(rows)).all()
+        assert os.path.getsize(path) > minimum
         print("ok  ", name)
     except Exception as e:  # noqa: BLE001
         bad.append(name)

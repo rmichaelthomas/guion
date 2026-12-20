@@ -98,6 +98,8 @@ fn check_kind_writes_through_a_link(kind: Text) -> Unit:
         Err(_problem):
             assert(false)
     assert(size_of(real) > before)
+    # a link left in the fixtures folder would stop `guion update` and `guion publish` from packaging the package
+    let _gone = clean("link_" + kind)
 
 fn check_kind_refuses_a_read_only_file(kind: Text) -> Unit:
     let path = clean("ro_" + kind)

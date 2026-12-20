@@ -175,7 +175,8 @@ fn test_options_refused() -> Unit:
     let format = HdfWriteOptions("hash", "w", false, [], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
     assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", format)), "format"))
     let missing = HdfWriteOptions("table", "w", false, ["nope"], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
-    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", missing)), "nope"))
+    # pandas leaves a data_columns entry that is not a column out; so does this (the test used to expect an Err)
+    assert(is_ok(frame_write_hdf_with(one(), path, "a", missing)))
 
 # A write that fails leaves the old file whole, and a leftover temporary file of an earlier stopped write is neither used nor changed.
 fn test_failed_write_leaves_the_file() -> Unit:

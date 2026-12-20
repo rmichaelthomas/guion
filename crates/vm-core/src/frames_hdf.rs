@@ -742,13 +742,14 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
         }
         v
     };
-    let remember = |memo: &mut HashMap<usize, Pv>, index: usize, value: &Pv| -> Result<(), String> {
-        if index > src.len() {
-            return Err(BAD.to_owned());
-        }
-        memo.insert(index, value.clone());
-        Ok(())
-    };
+    let remember =
+        |memo: &mut HashMap<usize, Pv>, index: usize, value: &Pv| -> Result<(), String> {
+            if index > src.len() {
+                return Err(BAD.to_owned());
+            }
+            memo.insert(index, value.clone());
+            Ok(())
+        };
     loop {
         let op = at(src, ip).map_err(|_| BAD.to_owned())?;
         ip += 1;
@@ -1071,13 +1072,13 @@ mod tests {
             bomb.extend_from_slice(b"K\x00");
         }
         bomb.push(b'l');
-        bomb.extend(std::iter::repeat(b'2').take(100_000));
+        bomb.extend(std::iter::repeat_n(b'2', 100_000));
         bomb.push(b'.');
         assert!(pickle_texts(&bomb).is_err());
         // a list nested again and again is refused, not followed to the bottom
         let mut deep = vec![0x80, 2];
-        deep.extend(std::iter::repeat(b']').take(100_000));
-        deep.extend(std::iter::repeat(b'a').take(99_999));
+        deep.extend(std::iter::repeat_n(b']', 100_000));
+        deep.extend(std::iter::repeat_n(b'a', 99_999));
         deep.push(b'.');
         assert!(pickle_texts(&deep).is_err());
         // a memo index near the length of the file costs one entry
