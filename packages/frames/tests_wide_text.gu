@@ -6,6 +6,7 @@
 import "src/lib.gu"
 import "std:text"
 import "std:fs"
+import "src/source_append.gu"
 
 fn main() -> Int:
     return 0
@@ -195,15 +196,12 @@ fn check_wide_binary(kind: Text, extension: Text) -> Unit:
             assert(false)
     match read_wide(kind, path):
         Ok(back):
-            assert(kind != "fixed")
             assert(frame_rows(back) == 50000)
             assert(text_at(back, "t", 49999) == "49999:" + filler(100))
             assert(text_at(back, "t", 0) == "0:" + filler(100))
         Err(problem):
-            # a `fixed` frame keeps a text column as one pickle, which is one value of more than 16 MiB: pandas reads it, this reader
-            # says so (the file itself is whole: `verify_hdf5_written.py` is not given it, the test removes it)
-            assert(kind == "fixed")
-            assert(text_contains(problem.message, "16777216"))
+            print(problem.code + ": " + problem.message)
+            assert(false)
     let _removed = fs_remove(path)
 
 fn test_wide_text_to_feather() -> Unit:
@@ -217,3 +215,67 @@ fn test_wide_text_to_hdf5_fixed() -> Unit:
 
 fn test_wide_text_to_hdf5_table() -> Unit:
     check_wide_binary("table", ".h5")
+
+# A `fixed` file whose pickle is 50 MB: the pickle is decoded by the host from the file, and a pickle that is damaged or cut is an
+# `Err` (not a trap, not an empty frame).
+fn damaged_fixed(name: Text, how: Text) -> Unit:
+    let path = folder() + name
+    remove_pieces(name)
+    match write_wide("fixed", path):
+        Ok(_written):
+            let _ok = 0
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    # the file again, a window at a time (a value of the run holds 16 MiB): cut at 30,000,000 bytes, or with bytes changed at 25,000,000
+    let damaged = folder() + "damaged_" + name
+    match fs_size(path):
+        Ok(size):
+            var keep = size
+            if how == "cut":
+                set keep = 30000000
+            match partial_open(damaged):
+                Ok(out):
+                    var at = 0
+                    while at < keep:
+                        var upto = at + 8000000
+                        if upto > keep:
+                            set upto = keep
+                        match native_fs_read_range(path, int_to_text(at), int_to_text(upto - at)):
+                            Ok(window):
+                                var piece = window
+                                if at <= 25000000 and 25000000 < upto and how != "cut":
+                                    let k = 25000000 - at
+                                    let patch = bytes_from_ints([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255])
+                                    let width = 16
+                                    set piece = bytes_join([bytes_slice(window, 0, k), patch, bytes_slice(window, k + width, len(window))])
+                                match partial_write_bytes(out, piece):
+                                    Ok(_done):
+                                        let _ok = 0
+                                    Err(_problem):
+                                        assert(false)
+                            Err(_problem):
+                                assert(false)
+                        set at = upto
+                    match partial_finish(out):
+                        Ok(_done):
+                            let _ok = 0
+                        Err(_problem):
+                            assert(false)
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+    match read_wide("fixed", damaged):
+        Ok(_back):
+            assert(false)
+        Err(problem):
+            assert(text_starts_with(problem.code, "E_FRAME"))
+    let _removed = fs_remove(path)
+    let _removed_damaged = fs_remove(damaged)
+
+fn test_a_cut_fixed_pickle_over_16_mib_is_an_err() -> Unit:
+    damaged_fixed("wide_cut.h5", "cut")
+
+fn test_a_damaged_fixed_pickle_over_16_mib_is_an_err() -> Unit:
+    damaged_fixed("wide_garbage.h5", "garbage")

@@ -135,7 +135,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_time.gu", 81),
         ("tests_tzio.gu", 7),
         ("tests_units.gu", 2154),
-        ("tests_wide_text.gu", 11),
+        ("tests_wide_text.gu", 13),
         ("tests_write_permissions.gu", 31),
         ("tests_xls.gu", 129),
         ("tests_xlsb.gu", 86),

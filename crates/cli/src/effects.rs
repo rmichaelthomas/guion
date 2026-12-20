@@ -50,6 +50,7 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
             | FramesFunction::CsvOpenColumns
             | FramesFunction::ParquetRowGroups
             | FramesFunction::ParquetReadColumnsGroups
+            | FramesFunction::PickleTextsRange
             | FramesFunction::SqliteQueryColumns,
         ) => &["filesystem.read"],
         Op::Fs(function) => match (function.writes(), function.also_reads()) {

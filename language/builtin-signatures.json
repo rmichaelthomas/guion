@@ -6236,6 +6236,16 @@
       ],
       "result": "Result[Unit, FileError]",
       "operation": "FileFinishPiece"
+    },
+    {
+      "name": "native_pickle_texts_range",
+      "parameters": [
+        "Text",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "PickleTextsRange"
     }
   ]
 }

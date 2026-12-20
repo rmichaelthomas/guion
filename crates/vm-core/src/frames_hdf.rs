@@ -829,8 +829,15 @@ fn pickle_machine(
                 }
             }
             b'G' => {
-                take(&mut ip, 8)?;
-                stack.push(Pv::Other);
+                // a float: a NaN is how pandas stores a missing text, so it reads as `None` (the general reader does the same)
+                let (a, b) = take(&mut ip, 8)?;
+                let mut bits = [0u8; 8];
+                bits.copy_from_slice(&src[a..b]);
+                if f64::from_be_bytes(bits).is_nan() {
+                    stack.push(Pv::None);
+                } else {
+                    stack.push(Pv::Other);
+                }
             }
             0x8c | b'X' | 0x8d | b'C' | b'B' | 0x8e | b'U' | b'T' => {
                 let width = match op {
@@ -1083,6 +1090,20 @@ mod tests {
         (0..text.len() / 2)
             .map(|k| u8::from_str_radix(&text[2 * k..2 * k + 2], 16).unwrap())
             .collect()
+    }
+
+    /// A NaN item (how pandas stores a missing text) reads as missing; any other float is not a text.
+    #[test]
+    fn pickled_object_array_with_a_nan() {
+        let nan = hex("8005959d000000000000008c166e756d70792e5f636f72652e6d756c74696172726179948c0c5f7265636f6e7374727563749493948c056e756d7079948c076e6461727261799493944b0085944301629487945294284b014b03859468038c0564747970659493948c024f3894898887945294284b038c017c944e4e4e4affffffff4affffffff4b3f749462895d94288c02616294477ff80000000000008c02c3a994657494622e");
+        let (shape, cells) = pickle_texts(&nan).unwrap();
+        assert_eq!(shape, vec![3]);
+        assert_eq!(
+            cells.iter().map(|c| c.is_some()).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+        let other = hex("8005959d000000000000008c166e756d70792e5f636f72652e6d756c74696172726179948c0c5f7265636f6e7374727563749493948c056e756d7079948c076e6461727261799493944b0085944301629487945294284b014b03859468038c0564747970659493948c024f3894898887945294284b038c017c944e4e4e4affffffff4affffffff4b3f749462895d94288c02616294473ff80000000000008c02c3a994657494622e");
+        assert!(pickle_texts(&other).is_err());
     }
 
     /// `pickle.dumps(numpy.array(["ab", "é", None, "ab"], dtype=object), protocol=...)` for protocols 5 and 2.

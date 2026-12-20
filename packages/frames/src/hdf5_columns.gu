@@ -310,6 +310,54 @@ fn h5c_collection(f: H5File, addr: Int) -> Result[H5Heap1, StdError]:
         set guard = guard + 1
     return Ok(H5Heap1(data, starts, lens))
 
+# Where the one variable-length element at `start` of `raw` lies in the file, when its global heap collection is more than a
+# ranged read gives (16 MiB, so the collection cannot be read as a value): `[offset from the base address, length in bytes]`. A
+# collection that can be read whole, and a file held whole, give `[]` (`h5c_vlen_blocks` reads those). Only the entry headers of the
+# collection are read, up to the object that is named.
+pub fn h5c_vlen_big_place(f: H5File, raw: Bytes, start: Int, unit: Int) -> Result[List[Int], StdError]:
+    var none: List[Int] = []
+    if not f.lazy:
+        return Ok(none)
+    let lens = native_bytes_gather(raw, start, 1, 4, 1, false)
+    let addrs = native_bytes_gather(raw, start + 4, 1, f.osz, 1, false)
+    let ids = native_bytes_gather(raw, start + 4 + f.osz, 1, 4, 1, false)
+    if not is_ok(lens) or not is_ok(addrs) or not is_ok(ids):
+        return Err(h5_fail("the data holds fewer bytes than its shape needs"))
+    let n = array_get(array_to_i64(array_u32_from_bytes(unwrap(lens))), 0)
+    var addr = array_get(array_to_i64(array_u32_from_bytes(unwrap(addrs))), 0)
+    if f.osz == 8:
+        set addr = array_get(array_i64_from_bytes(unwrap(addrs)), 0)
+    let id = array_get(array_to_i64(array_u32_from_bytes(unwrap(ids))), 0)
+    if n == 0 or addr == 0 or addr == f.undef:
+        return Ok(none)
+    let head = h5_read(f, addr, 8 + f.lsz)?
+    if h5_sig(head) != "GCOL":
+        return Err(h5_fail("a global heap collection has no GCOL signature"))
+    let size = h5_ux(head, 8, f.lsz)
+    if size < 8 + f.lsz or size > f.size:
+        return Err(h5_fail("a global heap collection claims " + int_to_text(size) + " bytes"))
+    if size <= 16777216:
+        return Ok(none)
+    let entry = 8 + f.lsz
+    var at = entry
+    var guard = 0
+    while at + entry <= size and guard < 100000:
+        let header = h5_read(f, addr + at, entry)?
+        let index = h5_ux(header, 0, 2)
+        if index == 0:
+            set at = size
+        else:
+            let object_size = h5_ux(header, 8, f.lsz)
+            if object_size > size or at + entry + object_size > size:
+                return Err(h5_fail("a global heap object runs past its collection"))
+            if index == id:
+                if n * unit > object_size:
+                    return Err(h5_fail("a variable-length value is longer than its heap object"))
+                return Ok([addr + at + entry, n * unit])
+            set at = at + entry + (object_size + 7) // 8 * 8
+        set guard = guard + 1
+    return Err(h5_fail("a variable-length value names a global heap object that is not there"))
+
 # The bytes of the variable-length elements `count` at `start + i * stride` of `raw`: one block of bytes per element and the
 # length of each (the element count of a sequence, the byte count of a string).
 pub fn h5c_vlen_blocks(f: H5File, raw: Bytes, start: Int, stride: Int, count: Int, unit: Int) -> Result[List[Bytes], StdError]:

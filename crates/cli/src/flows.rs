@@ -156,7 +156,8 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
             FramesFunction::CsvReadColumnsWith
             | FramesFunction::CsvOpenColumns
             | FramesFunction::ParquetRowGroups
-            | FramesFunction::ParquetReadColumnsGroups,
+            | FramesFunction::ParquetReadColumnsGroups
+            | FramesFunction::PickleTextsRange,
         )
         | Op::LogAppend
         | Op::SqliteOpen

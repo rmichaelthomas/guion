@@ -1111,6 +1111,12 @@ pub(crate) fn pickle_texts(
     let Value::Bytes(data) = &operands[0] else {
         return Err(invalid("expected Bytes", span));
     };
+    pickle_texts_in(data.as_slice(), budget, span)
+}
+
+/// The same for a pickle held outside a Guion value (`native_pickle_texts_range` reads one from a file, so the 64 MiB a Bytes
+/// value may hold does not limit it): the allocation limit does.
+pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value, RuntimeError> {
     let refuse = |message: String| {
         Ok(Value::ResultErr(Box::new(bytes_error(
             "E_PICKLE_SHAPE",

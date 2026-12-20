@@ -486,23 +486,39 @@ fn hp_ndarray(v: PyVal) -> Result[HpNdarray, StdError]:
         return Err(hp_fail("a pickled array has " + int_to_text(len(data.items)) + " cells where its shape needs " + int_to_text(total)))
     return Ok(HpNdarray(shape, state.items[3].kind == "bool" and state.items[3].i != 0, data.items))
 
-# The bytes of the one row of a variable-length dataset of bytes (a PyTables VLArray that holds a pickle).
-fn hp_vlarray_bytes(f: H5File, path: Text) -> Result[Bytes, StdError]:
+# The descriptor of the one row of a variable-length dataset of bytes (a PyTables VLArray that holds a pickle), and the dataset.
+fn hp_vlarray_row(f: H5File, path: Text) -> Result[Bytes, StdError]:
     let header = h5_resolve(f, path, 0)?
     let ds = h5_open_dataset(f, header)?
     if h5_rows(ds) < 1:
         return Err(hp_fail("`" + path + "` holds no pickled value"))
     if ds.type.cls != 9:
         return Err(hp_fail("`" + path + "` is not a variable-length dataset"))
-    let raw = h5_read_rows(f, ds, 0, 1)?
+    return h5_read_rows(f, ds, 0, 1)
+
+# The bytes of the one row of a variable-length dataset of bytes.
+fn hp_vlarray_bytes(f: H5File, path: Text, raw: Bytes) -> Result[Bytes, StdError]:
+    let header = h5_resolve(f, path, 0)?
+    let ds = h5_open_dataset(f, header)?
     let blocks = h5c_vlen_blocks(f, raw, 0, ds.type.size, 1, 1)?
     if len(blocks) != 1:
         return Err(hp_fail("`" + path + "` holds no pickled value"))
     return Ok(blocks[0])
 
-# The object array of a `fixed` object block, as columns (one per second-dimension position).
+# The object array of a `fixed` object block, as columns (one per second-dimension position). A pickle that lies in a global heap
+# collection of more than 16 MiB (50,000 rows of 1,000 bytes is 50 MB) is decoded by the host straight from the file.
 fn hp_object_columns(f: H5File, path: Text, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
-    let raw = hp_vlarray_bytes(f, path)?
+    let row = hp_vlarray_row(f, path)?
+    let place = h5c_vlen_big_place(f, row, 0, 1)?
+    if len(place) == 2:
+        if place[1] > docio_limit("allocation_bytes") // 3:
+            return Err(h5_limit("the pickled array of `" + path + "` is " + int_to_text(place[1]) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+        match native_pickle_texts_range(f.path, f.base + place[0], place[1]):
+            Ok(mapped):
+                return hp_text_array_columns(mapped, start, stop, name)
+            Err(problem):
+                return Err(hp_fail("the pickled array of `" + path + "` is " + int_to_text(place[1]) + " bytes and is not an array of texts (" + problem.message + "); only a pickle of up to 16 MiB is read generally"))
+    let raw = hp_vlarray_bytes(f, path, row)?
     match native_pickle_texts(raw):
         Ok(mapped):
             return hp_text_array_columns(mapped, start, stop, name)

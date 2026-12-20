@@ -7231,6 +7231,15 @@ pub enum FramesFunction {
     /// piece is renamed over the file; without it the writer is closed and the piece removed.
     /// Uses the file-write grant and the `filesystem.write` effect; the browser VM refuses it.
     FileFinishPiece,
+    /// `(path: Text, start: Int, length: Int)` -> `Result[TextMapping, StdError]` (format 116):
+    /// `PickleTexts` for the `length` bytes at `start` of the file `path`, read inside the host and
+    /// decoded there, so a pickle may be longer than a `Bytes` value (64 MiB). The path, the grant,
+    /// the limits and the `filesystem.read` effect are those of `FsFunction::ReadRange`; what is
+    /// read is charged to the allocation limit (a pickle that does not fit stops the run as any
+    /// allocation does, so the package checks the length against the file first), and a range that
+    /// is cut short, or is not a pickled array of texts, is an `Err` (`E_PICKLE_SHAPE`). The
+    /// browser VM refuses it.
+    PickleTextsRange,
 }
 
 impl FramesFunction {
@@ -7289,12 +7298,13 @@ impl FramesFunction {
             | FramesFunction::LzoCompress
             | FramesFunction::BloscCompress
             | FramesFunction::FileCreatePiece
-            | FramesFunction::FileFinishPiece => Self::HDF_FIRST_FORMAT,
+            | FramesFunction::FileFinishPiece
+            | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 55] = [
+    pub const ALL: [FramesFunction; 56] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7350,6 +7360,7 @@ impl FramesFunction {
         FramesFunction::BloscCompress,
         FramesFunction::FileCreatePiece,
         FramesFunction::FileFinishPiece,
+        FramesFunction::PickleTextsRange,
     ];
 
     pub fn code(self) -> u8 {
@@ -7417,6 +7428,7 @@ impl FramesFunction {
             FramesFunction::BloscCompress => "BloscCompress",
             FramesFunction::FileCreatePiece => "FileCreatePiece",
             FramesFunction::FileFinishPiece => "FileFinishPiece",
+            FramesFunction::PickleTextsRange => "PickleTextsRange",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7541,6 +7553,7 @@ impl FramesFunction {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
             }
             FramesFunction::FileCreatePiece => vec![Type::Text],
+            FramesFunction::PickleTextsRange => vec![Type::Text, Type::Int, Type::Int],
             FramesFunction::FileFinishPiece => {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bool]
             }
@@ -7760,7 +7773,7 @@ impl FramesFunction {
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
-            FramesFunction::PickleTexts => Type::Result(
+            FramesFunction::PickleTexts | FramesFunction::PickleTextsRange => Type::Result(
                 Box::new(Type::Record("TextMapping".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
@@ -12747,6 +12760,7 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                             | FramesFunction::FileWriteBytes
                             | FramesFunction::FileCreatePiece
                             | FramesFunction::FileFinishPiece
+                            | FramesFunction::PickleTextsRange
                             | FramesFunction::SqliteQueryColumns
                             | FramesFunction::SqliteInsertColumns,
                         )

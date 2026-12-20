@@ -64,6 +64,7 @@ mod frames_json;
 mod frames_orc;
 mod frames_sas;
 mod frames_text;
+pub use frames_text::pickle_texts_in;
 mod html_entities;
 mod html_tree;
 pub mod lz4;
