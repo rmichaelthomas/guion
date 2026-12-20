@@ -110,3 +110,13 @@ def feather_v1(path, names, rows=16384):
 
 feather_v1(os.path.join(out, "v1_shared_3.feather"), ["a", "b", "c"])
 feather_v1(os.path.join(out, "v1_shared_2000.feather"), ["c%d" % i for i in range(2000)])
+
+
+# A BIFF5 workbook in code page 950 whose cell holds the pair F9 FE: Python's cp950 reads U+2593.
+import struct
+import biffwriter as bw
+
+pair = b"a" + bytes([0xF9, 0xFE]) + b"b"
+body = bw.label3(0, 0, "h") + bw.rec(0x204, struct.pack("<HHHH", 1, 0, 0, len(pair)) + pair)
+with open(os.path.join(out, "xls_biff5_cp950_f9fe.xls"), "wb") as handle:
+    handle.write(bw.ole_file({"Book": bw.workbook5([("S", body)], codepage=950, enc="cp950")}))

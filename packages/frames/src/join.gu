@@ -184,7 +184,15 @@ fn column_in_finer_unit(a: Column, b: Column) -> Result[Column, StdError]:
         return Ok(a)
     return column_as_unit(a, column_unit(b))
 
-fn coerce_keys(a: Column, b: Column, label: Text) -> Result[List[Column], StdError]:
+# Two aware timestamp columns of different zones meet on instants: the right one is read on the left one's zone (the values count the
+# same instants), so the keys match as pandas matches them.
+fn keys_on_left_zone(a: Column, b: Column) -> Column:
+    if column_kind(a) == "timestamp" and column_kind(b) == "timestamp" and column_zone_name(a) != "" and column_zone_name(b) != "" and column_zone_name(a) != column_zone_name(b):
+        return column_with_meta(b, "tz", column_zone_name(a))
+    return b
+
+fn coerce_keys(a: Column, b_in: Column, label: Text) -> Result[List[Column], StdError]:
+    let b = keys_on_left_zone(a, b_in)
     let ka = column_kind(a)
     let kb = column_kind(b)
     if ka == kb and (ka == "timestamp" or ka == "duration" or ka == "time") and column_unit(a) != column_unit(b):
@@ -210,6 +218,20 @@ fn coerce_keys(a: Column, b: Column, label: Text) -> Result[List[Column], StdErr
             return Ok([int_view_column(a), int_view_column(b)])
         return Ok([float_view_column(a), float_view_column(b)])
     return Err(frame_error("E_FRAME_KIND", "key `" + label + "` is " + ka + " on the left and " + kb + " on the right"))
+
+# The left key column of a merge that keeps only the left keys (`inner`, `left`): the finer unit of the two key columns, as pandas
+# gives it, except that two zones keep the left column as it is and a `left` merge that finds no match keeps the left unit.
+fn merge_key_column(column: Column, other: Column, pairs: Pairs, how: Text, exact_merge: Bool) -> Result[Column, StdError]:
+    if column_kind(column) == "timestamp" and column_kind(other) == "timestamp":
+        let matched = array_any(array_ge_scalar(pairs.right, 0))
+        if exact_merge and how == "inner" and not matched:
+            # no row is left, and pandas gives the right key's unit and zone
+            return Ok(column_take(other, array_i64_zeros([0])))
+        if column_zone_name(column) != "" and column_zone_name(other) != "" and column_zone_name(column) != column_zone_name(other):
+            return Ok(column)
+        if exact_merge and how == "left" and not matched:
+            return Ok(column)
+    return column_in_finer_unit(column, other)
 
 # The row pairs of a join: `left` and `right` positions (-1 where a side has no row).
 record Pairs:
@@ -426,7 +448,7 @@ pub fn frame_merge(left: Frame, right: Frame, options: JoinOptions) -> Result[Fr
     if options.sort or how == "outer":
         let ordered = sorted_pairs(plan, left_rows, pairs)?
         set rows = ordered
-    return merge_assemble(left, right, plan, rows, options)
+    return merge_assemble(left, right, plan, rows, options, true)
 
 # Reorders row pairs by the key values (missing last), keeping ties in pair order.
 fn sorted_pairs(plan: KeyPlan, left_rows: Int, pairs: Pairs) -> Result[Pairs, StdError]:
@@ -441,7 +463,11 @@ fn sorted_pairs(plan: KeyPlan, left_rows: Int, pairs: Pairs) -> Result[Pairs, St
     if array_size(pairs.left) == 0:
         return Ok(pairs)
     let keyed = frame_new(columns)?
-    let order = frame_order(keyed, frame_names(keyed), all_true_flags(len(columns)), false)?
+    # pandas sorts a missing timestamp or duration key first (its count is the smallest) and any other missing key last
+    var missing_first = false
+    if len(columns) > 0 and (column_kind(columns[0]) == "timestamp" or column_kind(columns[0]) == "duration"):
+        set missing_first = true
+    let order = frame_order(keyed, frame_names(keyed), all_true_flags(len(columns)), missing_first)?
     return Ok(Pairs(array_take(pairs.left, order), array_take(pairs.right, order)))
 
 fn all_true_flags(count: Int) -> List[Bool]:
@@ -459,7 +485,7 @@ fn taken_name(names: List[Text], name: Text) -> Bool:
 # column on both sides kept once (the right frame's value filling a row only it has), overlapping
 # names suffixed. With both indexes the result is indexed by the key; with one the other frame's
 # index is the result's, and the index of the side used as a key is dropped.
-fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, options: JoinOptions) -> Result[Frame, StdError]:
+fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, options: JoinOptions, exact_merge: Bool) -> Result[Frame, StdError]:
     let left_rows = frame_rows(left)
     let both_index = plan.left_index and plan.right_index
     let left_only = plan.left_index and not plan.right_index
@@ -501,8 +527,11 @@ fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, option
                     let both = column_frame_concat(pair[0], pair[1])?
                     let source = array_where(array_ge_scalar(pairs.left, 0), pairs.left, array_add_scalar(pairs.right, left_rows))
                     set made = column_take(both, source)
+                    if exact_merge and options.how == "right" and not array_any(array_ge_scalar(pairs.left, 0)) and column_kind(made) == "timestamp" and column_kind(other) == "timestamp":
+                        # every row comes from the right: pandas keeps the right key's unit
+                        set made = column_as_unit(made, column_unit(other))?
                 else:
-                    set made = gather(column_in_finer_unit(column, other)?, pairs.left)
+                    set made = gather(merge_key_column(column, other, pairs, options.how, exact_merge)?, pairs.left)
             None:
                 if list_contains(right_taken, name):
                     set name = name + options.suffix_left
@@ -668,6 +697,8 @@ pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Resu
         return Err(frame_error("E_FRAME_VALUE", "direction must be backward, forward or nearest, not `" + options.direction + "`"))
     let left_key = frame_column(left, left_on)?
     let right_key = frame_column(right, right_on)?
+    if column_kind(left_key) == "timestamp" and column_kind(right_key) == "timestamp" and column_zone_name(left_key) != column_zone_name(right_key):
+        return Err(frame_error("E_FRAME_KIND", "merge_asof keys `" + left_on + "` (" + column_kind_text(left_key) + ") and `" + right_on + "` (" + column_kind_text(right_key) + ") have different time zones"))
     let pair = coerce_keys(left_key, right_key, left_on)?
     var lv = asof_values(pair[0])?
     var rv = asof_values(pair[1])?
@@ -772,7 +803,7 @@ pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Resu
         set rcols = list_push(rcols, frame_column(right, name)?)
     let plan = KeyPlan(lcols, rcols, all_left, all_right, false, false)
     let join = join_with_suffix_right(join_with_suffix_left(join_options("left"), options.suffix_left), options.suffix_right)
-    return merge_assemble(left, right, plan, Pairs(array_i64_range(0, left_rows, 1), array_i64(picked)), join)
+    return merge_assemble(left, right, plan, Pairs(array_i64_range(0, left_rows, 1), array_i64(picked)), join, false)
 
 fn ffill_columns(frame: Frame, skip: List[Text]) -> Result[Frame, StdError]:
     var out: List[Column] = []

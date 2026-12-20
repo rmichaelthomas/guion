@@ -9,6 +9,7 @@
 
 import "std:text"
 import "column.gu"
+import "core_calendar.gu"
 import "frame.gu"
 
 fn known_kinds() -> List[Text]:
@@ -379,3 +380,39 @@ pub fn column_kind_common(a: Column, b: Column) -> Result[Text, StdError]:
             return Ok(column_kind_text(a))
         return Ok("text")
     return kind_common(column_kind_text(a), column_kind_text(b))
+
+# The time zone of a timestamp column ("" for a naive one or any other kind).
+pub fn column_zone_name(column: Column) -> Text:
+    if column_kind(column) != "timestamp":
+        return ""
+    return meta_or(column_meta(column), "tz", "")
+
+# Two timestamp columns of which one has a time zone and the other has none: pandas does not mix them.
+pub fn column_zones_mixed(a: Column, b: Column) -> Bool:
+    if column_kind(a) != "timestamp" or column_kind(b) != "timestamp":
+        return false
+    return (column_zone_name(a) == "") != (column_zone_name(b) == "")
+
+# `E_FRAME_KIND` naming both columns' kinds when exactly one of two timestamp columns has a time zone (`what` says what was tried).
+pub fn column_zones_check(a: Column, b: Column, what: Text) -> Result[Unit, StdError]:
+    if column_zones_mixed(a, b):
+        return Err(frame_error("E_FRAME_KIND", "cannot " + what + " `" + column_name(a) + "` (" + column_kind_text(a) + ") and `" + column_name(b) + "` (" + column_kind_text(b) + "): one has a time zone and the other has none"))
+    return Ok(zones_fine())
+
+fn zones_fine() -> Unit:
+    let fine = 0
+
+# `other` read on the zone of `column` when both are timestamps with zones (the instants stay): a row put into a column takes its zone, as in pandas.
+pub fn column_in_zone_of(other: Column, column: Column) -> Column:
+    if column_zone_name(column) == "" or column_zone_name(other) == "" or column_zone_name(column) == column_zone_name(other):
+        return other
+    return column_with_meta(other, "tz", column_zone_name(column))
+
+# For putting the rows of one timestamp column among those of another (`where`, `mask`, `fillna`): the zones are not mixed, and two
+# different zones need a first column that is not in a coarser unit than the second (pandas gives `object` then, which has no result here).
+pub fn column_rows_zones_check(a: Column, b: Column, what: Text) -> Result[Unit, StdError]:
+    let _mixed = column_zones_check(a, b, what)?
+    if column_kind(a) == "timestamp" and column_kind(b) == "timestamp" and column_zone_name(a) != "" and column_zone_name(b) != "" and column_zone_name(a) != column_zone_name(b):
+        if cal_unit_per_second(column_unit(a)) < cal_unit_per_second(column_unit(b)) and column_missing(b) < column_len(b):
+            return Err(frame_error("E_FRAME_KIND", "cannot " + what + " `" + column_name(a) + "` (" + column_kind_text(a) + ") and `" + column_name(b) + "` (" + column_kind_text(b) + "): two time zones, the first in a coarser unit, would be an object column, which is not built; use one unit"))
+    return Ok(zones_fine())

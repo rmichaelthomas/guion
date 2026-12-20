@@ -276,7 +276,15 @@ pub fn frame_resample_with(frame: Frame, time_name: Text, rule: Text, aggs: List
     let present = column_valid(time)
     let kept = array_count(present)
     if kept == 0:
-        return Ok(frame_empty())
+        # no time to bin: pandas gives no rows, with the columns the aggregations would have (found on one row at the epoch, then none)
+        var stand_in: List[Column] = []
+        for column in frame_columns(frame):
+            if column_name(column) == time_name:
+                set stand_in = list_push(stand_in, column_with_meta_map(column_from_ints_kind(time_name, column_kind(time), array_i64([0]), array_bool_zeros([0])), column_meta(time)))
+            else:
+                set stand_in = list_push(stand_in, column_take_or_missing(column, array_i64_full([1], -1)))
+        let probe = frame_resample_with(frame_new(stand_in)?, time_name, rule, aggs, options)?
+        return Ok(frame_take(probe, array_i64_zeros([0])))
     var ordered = frame
     var times = axis.wall
     if not (kept == column_len(time) and times_sorted(times)):

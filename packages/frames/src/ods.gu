@@ -517,13 +517,19 @@ fn ods_sheet_xml(frame: Frame, name: Text, options: ExcelWriteOptions) -> Result
             set col = col + 1
         set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
     var row = 0
+    var size = 0
+    let room = docio_min(docio_output_limit(), docio_limit("text_bytes"))
     while row < rows:
         var cells: List[Text] = []
         var col = 0
         while col < width:
             set cells = list_push(cells, columns[col][row])
             set col = col + 1
-        set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
+        let line = "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>"
+        set size = size + len(line)
+        if size > room:
+            return Err(ods_limit_failure(size))
+        set lines = list_push(lines, line)
         set row = row + 1
     return Ok("<table:table table:name=\"" + xml_escape_attribute(name) + "\"><table:table-column table:number-columns-repeated=\"" + int_to_text(max_int(width + options.startcol, 1)) + "\"/>" + text_join(lines, "") + "</table:table>")
 
