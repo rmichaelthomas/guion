@@ -1365,6 +1365,7 @@ fn write_all(frame: Frame, path: Text, o: CsvWriteOptions, legacy: Bool) -> Resu
         var start = 0
         let rows = frame_rows(frame)
         var first = true
+        let sizes = partial_row_sizes(frame)
         if rows == 0:
             let text = csv_pieces(frame, o, legacy, 0, 0, true)
             if not is_ok(text):
@@ -1375,9 +1376,8 @@ fn write_all(frame: Frame, path: Text, o: CsvWriteOptions, legacy: Bool) -> Resu
                 partial_abandon(file)
                 return Err(error(written))
         while start < rows:
-            var stop = start + 100000
-            if stop > rows:
-                set stop = rows
+            # a run is up to 100,000 rows and about a few MiB of text: a frame of wide text is written in more and smaller runs
+            let stop = partial_run_end(sizes, start, 100000)
             let text = csv_pieces(frame, o, legacy, start, stop, first)
             if not is_ok(text):
                 partial_abandon(file)

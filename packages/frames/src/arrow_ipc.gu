@@ -613,6 +613,9 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
         set made = zstd_decompress(packed, prefix)
     match made:
         Err(problem):
+            if text_contains(problem.message, "ceiling"):
+                # the ceiling is what is left of the run's allocation limit (the buffers and columns already made are counted)
+                return Err(ar_fail("a compressed buffer that unpacks to " + int_to_text(prefix) + " bytes does not fit what is left of the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes in all; raise allocation_limit_bytes in guion.toml [runtime]): " + problem.message))
             return Err(ar_fail("a compressed buffer does not unpack: " + problem.message))
         Ok(data):
             if len(data) != prefix:
@@ -3479,6 +3482,14 @@ fn arw_body(bufs: List[Bytes], codec: Int, level: Int) -> Result[ArBody, StdErro
         set position = position + len(stored) + pad
     return Ok(ArBody(ar_checked_join(pieces, "a record batch")?, locations))
 
+fn ar_batch_bytes() -> Int:
+    let share = docio_limit("allocation_bytes") // 16
+    if share < 65536:
+        return 65536
+    if share < 4194304:
+        return share
+    return 4194304
+
 # The record batch table in a state: its length, nodes and buffers and, when compressed, the codec.
 fn arw_batch_table(state: ArFbState, rows: Int, nodes: List[Int], locations: List[Int], codec: Int) -> ArFbAdd:
     let node_vector = fbw_add(state, fbw_structs(len(nodes) // 2, array_to_bytes(array_i64(nodes))))
@@ -3537,7 +3548,15 @@ fn arw_estimate(column: Column) -> Int:
         set width = 4
     else if kind == "decimal":
         set width = 16
-    return width * column_len(column)
+    var text_bytes = 0
+    if kind == "text" and column_len(column) > 0 and len(column_dictionary(column)) > 0:
+        # the bytes of the texts themselves (the distinct texts, each as often as it is used): a batch of wide text is cut by them
+        var lengths: List[Int] = []
+        for entry in column_dictionary(column):
+            set lengths = list_push(lengths, len(entry))
+        let used = array_take(array_i64(lengths), array_clip(column_codes(column), 0, len(lengths) - 1))
+        set text_bytes = array_sum(array_where(column_valid(column), used, array_i64_full([column_len(column)], 0)))
+    return width * column_len(column) + text_bytes
 
 fn arw_schema_message(fields: List[ArField], keys: List[Text], values: List[Text]) -> Bytes:
     let schema = fbw_schema(ArFbState([]), fields, keys, values)
@@ -3642,9 +3661,11 @@ fn arw_write_to(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: B
     if options.chunk_rows > 0:
         set step = options.chunk_rows
     if is_some(sink.file):
-        # a file: a batch of one value is cut to about 8 MiB of cells (a batch the options asked for is kept)
-        if options.chunk_rows == 0 and estimate > 8388608 and rows > 0:
-            set step = ar_at_least_one(rows * 4194304 // estimate)
+        # a file: a batch is cut to about 4 MiB of cells when its cells would be more than 8 MiB (a batch of 65,536 rows of wide text is more than a value of the run may hold)
+        # a batch is about 4 MiB (less when the allocation limit is small: a batch is held a few times over while it is written)
+        let run = ar_batch_bytes()
+        if estimate > 2 * run and rows > 0 and step * (estimate // rows + 1) > 2 * run:
+            set step = ar_at_least_one(rows * run // estimate)
     else:
         if estimate > docio_output_limit():
             return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is one value; write it to a path, which cuts it into batches)"))

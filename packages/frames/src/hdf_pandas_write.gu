@@ -19,6 +19,25 @@ import "docio.gu"
 pub fn hw_lazy_rows() -> Int:
     return 131072
 
+# A column of up to `hw_lazy_rows` rows is made at once, unless its bytes are more than this: wide text is made a run of rows at a time
+# however few its rows are (a value of the run is at most `max_file_bytes`).
+pub fn hw_lazy_bytes() -> Int:
+    return 4194304
+
+# Whether the text of a column is more than `hw_lazy_bytes` (the texts as UTF-8, a missing cell as nothing).
+pub fn hw_text_heavy(c: Column) -> Bool:
+    if column_kind(c) != "text" or column_len(c) == 0:
+        return false
+    var lens: List[Int] = []
+    for entry in column_dictionary(c):
+        set lens = list_push(lens, len(entry))
+    if len(lens) == 0:
+        return false
+    let codes = array_clip(column_codes(c), 0, len(lens) - 1)
+    let sizes = array_take(array_i64(lens), codes)
+    let present = column_valid(c)
+    return array_sum(array_where(present, sizes, array_i64_full([column_len(c)], 0))) > hw_lazy_bytes()
+
 pub fn hw_fail(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
 
@@ -498,7 +517,7 @@ fn hw_raw(c: Column, opts: HdfWriteOptions, width: Int, rep: Text, gaps: Bool, t
 # larger one is never one value; what a write could refuse is checked here, before the file is begun).
 fn hw_built(c: Column, opts: HdfWriteOptions, kind: Text, dtype: Text, base: Text, width: Int, rep: Text, gaps: Bool, table: Bytes) -> Result[HwCol, StdError]:
     let rows = column_len(c)
-    if rows <= hw_lazy_rows():
+    if rows <= hw_lazy_rows() and rows * width <= hw_lazy_bytes():
         return Ok(hw_make(c, kind, dtype, base, width, hw_raw(c, opts, width, rep, gaps, table, 0, rows)?, rows))
     let sk = column_kind(c)
     if gaps or (sk == "text" and not hw_is_utf8(opts.encoding)):
@@ -1036,7 +1055,7 @@ fn hw_table_finish(path: Text, work: Frame, rows: Int, members: List[HwMember], 
         set widths = list_push(widths, w)
         set off = off + w
     let row_size = off
-    let big = rows > hw_lazy_rows()
+    let big = rows > hw_lazy_rows() or rows * row_size > hw_lazy_bytes()
     var row_bytes = w5_empty()
     if not big:
         set row_bytes = hw_interleave(parts, widths, rows)
@@ -1529,7 +1548,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         else:
             # A fixed frame keeps its texts as pickled objects: the encoding is only recorded, never applied to them.
             let plain = HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, "utf-8", "strict", opts.series)
-            set prepared = list_push(prepared, hw_column_with(c, plain, rows <= hw_lazy_rows())?)
+            set prepared = list_push(prepared, hw_column_with(c, plain, rows <= hw_lazy_rows() and not hw_text_heavy(c))?)
     if series:
         let col = prepared[0]
         var name_attr = w5_attr_ascii("name", "N.")
@@ -1538,7 +1557,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         set group_extra = list_push(group_extra, name_attr)
         set group_extra = list_concat(group_extra, [w5_attr_text("pandas_type", "series"), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)])
         if col.kind == "str":
-            if rows > hw_lazy_rows():
+            if rows > hw_lazy_rows() or hw_text_heavy(data_cols[0]):
                 set entries = list_push(entries, hf_vlarray_lazy(path + "/values", hf_text_runs(data_cols[0])?, "str"))
             else:
                 set entries = list_push(entries, hf_vlarray(path + "/values", hf_text_body(data_cols[0])?, rows, "str"))
@@ -1588,7 +1607,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         set entries = list_push(entries, hf_strings(stem + "_items", names, opts, [])?)
         set group_extra = list_push(group_extra, w5_attr_text("block" + int_to_text(b) + "_items_variety", "regular"))
         if cols[0].kind == "str":
-            if rows > hw_lazy_rows():
+            if rows > hw_lazy_rows() or hw_text_heavy(frame_column_by_name(data_cols, cols[0].name)):
                 set entries = list_push(entries, hf_vlarray_lazy(stem + "_values", hf_text_runs(frame_column_by_name(data_cols, cols[0].name))?, "str"))
             else:
                 set entries = list_push(entries, hf_vlarray(stem + "_values", hf_text_body(frame_column_by_name(data_cols, cols[0].name))?, rows, "str"))

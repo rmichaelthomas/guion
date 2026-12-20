@@ -15310,6 +15310,112 @@ fn host_file_entry_path(
     Ok(host_file_path(policy, &parent, true, span)?.join(name))
 }
 
+/// The file a piece-file write replaces: the entry `requested` names, with every symbolic link on
+/// it followed (a chain of links, relative targets, a link whose target is not there yet: that
+/// target is made, as `open(path, "w")` makes it; a loop is an error). The parent of every link's
+/// target must exist and, like the parent of the path itself, must lie inside the granted root: a
+/// link out of it is refused as a write through it always was.
+fn host_piece_destination(
+    policy: &HostPolicy,
+    requested: &str,
+    span: Span,
+) -> Result<PathBuf, RuntimeError> {
+    let mut entry = host_file_entry_path(policy, requested, span)?;
+    // The root the parent of a write is checked against (the same one `host_file_path` uses).
+    let spelled = &*with_alias_separator(policy, requested);
+    let alias_root = policy
+        .file_root_aliases
+        .iter()
+        .filter(|(alias, _)| {
+            spelled
+                .strip_prefix(alias.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|(alias, _)| alias.len())
+        .map(|(_, root)| root);
+    let root = alias_root
+        .or(policy.additional_file_roots.last())
+        .or(policy.file_root.as_ref())
+        .ok_or_else(|| {
+            RuntimeError::new(
+                "R_HOST_DENIED",
+                "file access has no configured project root",
+                span,
+            )
+        })?
+        .canonicalize()
+        .map_err(|error| {
+            RuntimeError::new(
+                "R_HOST_DENIED",
+                format!("cannot resolve file capability root: {error}"),
+                span,
+            )
+        })?;
+    let mut hops = 0;
+    loop {
+        match fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                hops += 1;
+                if hops > 40 {
+                    return Err(RuntimeError::new(
+                        "R_FILE_WRITE",
+                        format!("`{requested}` is a loop of symbolic links"),
+                        span,
+                    ));
+                }
+                let target = fs::read_link(&entry).map_err(|error| {
+                    RuntimeError::new(
+                        "R_FILE_WRITE",
+                        format!("cannot read the link `{requested}`: {error}"),
+                        span,
+                    )
+                })?;
+                let folder = entry.parent().map(Path::to_path_buf).unwrap_or_default();
+                let joined = if target.is_absolute() {
+                    target
+                } else {
+                    folder.join(target)
+                };
+                let Some(name) = joined.file_name().map(|name| name.to_owned()) else {
+                    return Err(RuntimeError::new(
+                        "R_HOST_DENIED",
+                        "a symbolic link names no file",
+                        span,
+                    ));
+                };
+                let parent = joined
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/"))
+                    .canonicalize()
+                    .map_err(|error| {
+                        RuntimeError::new(
+                            "R_FILE_WRITE",
+                            format!("cannot resolve the folder of the link target: {error}"),
+                            span,
+                        )
+                    })?;
+                if !parent.starts_with(&root) {
+                    return Err(RuntimeError::new(
+                        "R_HOST_DENIED",
+                        "file path escapes the granted project root",
+                        span,
+                    ));
+                }
+                entry = parent.join(name);
+            }
+            Ok(_) => return Ok(entry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(entry),
+            Err(error) => {
+                return Err(RuntimeError::new(
+                    file_io_error_code(&error, "R_FILE_WRITE"),
+                    format!("cannot inspect `{requested}`: {error}"),
+                    span,
+                ));
+            }
+        }
+    }
+}
+
 /// A prefix such as `temp:` is written `temp:name.txt` or `temp:/name.txt`; this returns the
 /// second spelling so every later step sees one form. Other paths are returned unchanged.
 fn with_alias_separator<'a>(policy: &HostPolicy, requested: &'a str) -> std::borrow::Cow<'a, str> {

@@ -52,6 +52,8 @@ pub fn h5_read(f: H5File, rel: Int, count: Int) -> Result[Bytes, StdError]:
         return Ok(h5_no_bytes())
     if not f.lazy:
         return Ok(bytes_slice(f.whole, at, at + count))
+    if count > 16777216:
+        return Err(h5_limit("a structure of " + int_to_text(count) + " bytes (a text column of a `fixed` frame is stored as one pickle) is more than a value of the run may hold at once (16777216 bytes)"))
     match native_fs_read_range(f.path, int_to_text(at), int_to_text(count)):
         Ok(data):
             return Ok(data)

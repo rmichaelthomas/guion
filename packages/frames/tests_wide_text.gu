@@ -1,0 +1,219 @@
+# Wide text is written and read with the default limits (a value of the run is at most max_file_bytes, 16 MiB; a file of wide text is
+# larger): the Stata writer lays a column out a run of rows at a time and writes the strL strings in pieces, the CSV and JSON writers
+# size their runs by the bytes of the text, and the Stata reader skips the strL section when no strL column is read and reads it a
+# window at a time when one is. Every file is removed by its test.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn folder() -> Text:
+    return "fixtures/binary/hdf5/_written/"
+
+# What a write that was killed (the runner stops a test that reaches the memory limit and runs it again alone) leaves beside its file.
+fn remove_pieces(prefix: Text) -> Unit:
+    match fs_list_dir(folder()):
+        Ok(names):
+            for name in names:
+                if text_starts_with(name, prefix) and text_contains(name, ".part"):
+                    let _gone = fs_remove(folder() + name)
+        Err(_problem):
+            let _none = 0
+
+fn filler(tens: Int) -> Text:
+    var parts: List[Text] = []
+    var k = 0
+    while k < tens:
+        set parts = list_push(parts, "abcdefghij")
+        set k = k + 1
+    return text_join(parts, "")
+
+# `rows` rows: a number, and a text of `width` bytes that is each row's own.
+fn wide(rows: Int, width: Int) -> Frame:
+    var ids: List[Int] = []
+    var texts: List[Text] = []
+    let filler = filler(width // 10)
+    var k = 0
+    while k < rows:
+        set ids = list_push(ids, k)
+        set texts = list_push(texts, int_to_text(k) + ":" + filler)
+        set k = k + 1
+    match frame_new([column_i64("id", ids), column_text("t", texts)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn text_at(frame: Frame, name: Text, row: Int) -> Text:
+    match frame_column(frame, name):
+        Ok(column):
+            return column_cell_text(column, row)
+        Err(_missing):
+            assert(false)
+            return ""
+
+fn check_wide_stata(version: Int, rows: Int, width: Int, strl: List[Text]) -> Unit:
+    let path = folder() + "wide_" + int_to_text(version) + "_" + int_to_text(len(strl)) + ".dta"
+    remove_pieces("wide_")
+    let _gone = fs_remove(path)
+    let options = StataWriteOptions(version, stata_write_options().convert_dates, false, "little", stata_write_options().time_stamp, "", stata_write_options().variable_labels, stata_write_options().value_labels, strl)
+    match frame_write_stata_with(wide(rows, width), path, options):
+        Ok(written):
+            assert(written.bytes > 16777216)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    match frame_read_stata(path):
+        Ok(back):
+            assert(frame_rows(back) == rows)
+            assert(text_at(back, "t", 0) == int_to_text(0) + ":" + filler(width // 10))
+            assert(text_at(back, "t", rows - 1) == int_to_text(rows - 1) + ":" + filler(width // 10))
+            assert(text_at(back, "t", rows // 2) == int_to_text(rows // 2) + ":" + filler(width // 10))
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    # the columns that are not strL are read without the strL section
+    match frame_read_stata_with(path, stata_read_with_columns(stata_read_options(), ["id"])):
+        Ok(back):
+            assert(frame_rows(back) == rows)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    let _removed = fs_remove(path)
+    remove_pieces("wide_")
+
+fn test_100000_rows_of_300_byte_text_to_stata_118() -> Unit:
+    check_wide_stata(118, 100000, 300, [])
+
+fn test_100000_rows_of_300_byte_text_to_stata_117() -> Unit:
+    check_wide_stata(117, 100000, 300, [])
+
+# strL: 60,000 rows of 300 bytes are 18 MB of strings (the section is larger than a value of the run may hold)
+fn test_60000_strl_strings_of_300_bytes_in_stata_118() -> Unit:
+    check_wide_stata(118, 60000, 300, ["t"])
+
+fn test_60000_strl_strings_of_300_bytes_in_stata_117() -> Unit:
+    check_wide_stata(117, 60000, 300, ["t"])
+
+# A frame whose strL column is not read does not read the section: the file is read with the id column only and the strL column is
+# not asked for (and a missing column is still the same Err).
+fn test_a_read_of_other_columns_does_not_need_the_strl_section() -> Unit:
+    let path = folder() + "wide_strl_columns.dta"
+    remove_pieces("wide_")
+    let options = StataWriteOptions(118, stata_write_options().convert_dates, false, "little", stata_write_options().time_stamp, "", stata_write_options().variable_labels, stata_write_options().value_labels, ["t"])
+    assert(is_ok(frame_write_stata_with(wide(60000, 300), path, options)))
+    match frame_read_stata_with(path, stata_read_with_columns(stata_read_options(), ["nope"])):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_COLUMN")
+    match frame_read_stata_with(path, stata_read_with_columns(stata_read_options(), ["t", "id"])):
+        Ok(back):
+            assert(frame_rows(back) == 60000)
+            assert(text_at(back, "t", 59999) == "59999:" + filler(30))
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    let _removed = fs_remove(path)
+
+# CSV: 130,000 rows of 170 bytes (a run of 100,000 rows was more than the text limit, 16 MiB)
+fn test_a_csv_of_130000_rows_of_170_bytes() -> Unit:
+    let path = folder() + "wide.csv"
+    remove_pieces("wide.csv")
+    let frame = wide(130000, 170)
+    match frame_write_csv(frame, path):
+        Ok(rows):
+            assert(rows == 130000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    match frame_read_csv(path):
+        Ok(back):
+            assert(frame_rows(back) == 130000)
+            assert(text_at(back, "t", 129999) == "129999:" + filler(17))
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    let _removed = fs_remove(path)
+
+fn test_json_lines_and_a_records_array_with_wide_text() -> Unit:
+    let path = folder() + "wide.jsonl"
+    remove_pieces("wide.json")
+    let frame = wide(40000, 1000)
+    match frame_write_json_with(frame, path, json_write_with_lines(json_write_with_orient(json_write_options(), "records"), true)):
+        Ok(rows):
+            assert(rows == 40000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    match fs_size(path):
+        Ok(size):
+            assert(size > 40000000)
+        Err(_problem):
+            assert(false)
+    let _removed = fs_remove(path)
+    let records = folder() + "wide_records.json"
+    match frame_write_json(frame, records, "records"):
+        Ok(rows):
+            assert(rows == 40000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    let _removed_too = fs_remove(records)
+
+# ---- Feather, Arrow and HDF5: 50,000 rows of 1,000 bytes (50 MB of text, more than a value of the run may hold) --------------------
+
+fn write_wide(kind: Text, path: Text) -> Result[Int, StdError]:
+    let frame = wide(50000, 1000)
+    if kind == "feather":
+        return frame_write_feather(frame, path, "lz4")
+    if kind == "arrow":
+        return frame_write_arrow_file(frame, path)
+    let o = hdf_write_options()
+    if kind == "fixed":
+        return frame_write_hdf(frame, path, "k")
+    return frame_write_hdf_with(frame, path, "k", HdfWriteOptions("table", "w", false, [], 0, "zlib", o.min_itemsize, "", false, false, "UTF-8", "strict", false))
+
+fn read_wide(kind: Text, path: Text) -> Result[Frame, StdError]:
+    if kind == "feather" or kind == "arrow":
+        return frame_read_feather(path)
+    return frame_read_hdf(path, "k")
+
+fn check_wide_binary(kind: Text, extension: Text) -> Unit:
+    let path = folder() + "wide_" + kind + extension
+    remove_pieces("wide_")
+    match write_wide(kind, path):
+        Ok(written):
+            # the rows of a Feather or Arrow file, the bytes of an HDF5 file
+            assert(written == 50000 or written > 50000000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    match read_wide(kind, path):
+        Ok(back):
+            assert(kind != "fixed")
+            assert(frame_rows(back) == 50000)
+            assert(text_at(back, "t", 49999) == "49999:" + filler(100))
+            assert(text_at(back, "t", 0) == "0:" + filler(100))
+        Err(problem):
+            # a `fixed` frame keeps a text column as one pickle, which is one value of more than 16 MiB: pandas reads it, this reader
+            # says so (the file itself is whole: `verify_hdf5_written.py` is not given it, the test removes it)
+            assert(kind == "fixed")
+            assert(text_contains(problem.message, "16777216"))
+    let _removed = fs_remove(path)
+
+fn test_wide_text_to_feather() -> Unit:
+    check_wide_binary("feather", ".feather")
+
+fn test_wide_text_to_an_arrow_file() -> Unit:
+    check_wide_binary("arrow", ".arrow")
+
+fn test_wide_text_to_hdf5_fixed() -> Unit:
+    check_wide_binary("fixed", ".h5")
+
+fn test_wide_text_to_hdf5_table() -> Unit:
+    check_wide_binary("table", ".h5")

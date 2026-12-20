@@ -7216,12 +7216,21 @@ pub enum FramesFunction {
     /// as LZ4), 3 Snappy, 4 zlib, 5 Zstandard; `level` 1 to 9; `shuffle` byte-shuffles each block
     /// by `typesize`. An argument outside those is an `Err`. Pure.
     BloscCompress,
-    /// `(path: Text)` -> `Result[FileWriter, FileError]` (format 116): a new, empty file at `path`
-    /// opened for writing. The file is created exclusively (`O_CREAT | O_EXCL`): a path that
-    /// already names anything, a symbolic link (dangling or not) included, is an `Err`, and a
-    /// link is never followed. Uses the file-write grant and the `filesystem.write` effect; the
-    /// browser VM refuses it.
-    FileCreateNew,
+    /// `(path: Text)` -> `Result[FileWriter, FileError]` (format 116): a new, empty piece file
+    /// beside the file `path` will be written to, opened for writing. A link at `path` (a chain
+    /// of links, a relative target, a dangling one) is resolved to the file it names, which is
+    /// where the piece is made and what `FileFinishPiece` replaces; a loop is an `Err`. The piece
+    /// is created exclusively (`O_CREAT | O_EXCL`, named after the file and 48 random bits) with
+    /// the mode of the file that is there, or `0666` less the umask, so it is never wider than
+    /// the file it will become. Uses the file-write grant (the resolved file must lie in the
+    /// granted root) and the `filesystem.write` effect; the browser VM refuses it.
+    FileCreatePiece,
+    /// `(writer: FileWriter, keep: Bool)` -> `Result[Unit, FileError]` (format 116): ends a piece
+    /// made by `FileCreatePiece`. With `keep` the writer is flushed and closed, the name is
+    /// checked to still be the file that was made (device and inode of the descriptor), and the
+    /// piece is renamed over the file; without it the writer is closed and the piece removed.
+    /// Uses the file-write grant and the `filesystem.write` effect; the browser VM refuses it.
+    FileFinishPiece,
 }
 
 impl FramesFunction {
@@ -7279,12 +7288,13 @@ impl FramesFunction {
             | FramesFunction::PickleTexts
             | FramesFunction::LzoCompress
             | FramesFunction::BloscCompress
-            | FramesFunction::FileCreateNew => Self::HDF_FIRST_FORMAT,
+            | FramesFunction::FileCreatePiece
+            | FramesFunction::FileFinishPiece => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 54] = [
+    pub const ALL: [FramesFunction; 55] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7338,7 +7348,8 @@ impl FramesFunction {
         FramesFunction::PickleTexts,
         FramesFunction::LzoCompress,
         FramesFunction::BloscCompress,
-        FramesFunction::FileCreateNew,
+        FramesFunction::FileCreatePiece,
+        FramesFunction::FileFinishPiece,
     ];
 
     pub fn code(self) -> u8 {
@@ -7404,7 +7415,8 @@ impl FramesFunction {
             FramesFunction::PickleTexts => "PickleTexts",
             FramesFunction::LzoCompress => "LzoCompress",
             FramesFunction::BloscCompress => "BloscCompress",
-            FramesFunction::FileCreateNew => "FileCreateNew",
+            FramesFunction::FileCreatePiece => "FileCreatePiece",
+            FramesFunction::FileFinishPiece => "FileFinishPiece",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7528,7 +7540,10 @@ impl FramesFunction {
             FramesFunction::FileWriteBytes => {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
             }
-            FramesFunction::FileCreateNew => vec![Type::Text],
+            FramesFunction::FileCreatePiece => vec![Type::Text],
+            FramesFunction::FileFinishPiece => {
+                vec![Type::NativeResource("FileWriter".into()), Type::Bool]
+            }
             FramesFunction::TextParseColumn => {
                 vec![Type::Text, Type::List(Box::new(Type::Text)), options]
             }
@@ -7677,7 +7692,8 @@ impl FramesFunction {
                 file(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
             }
             FramesFunction::FileWriteBytes => file(Type::Unit),
-            FramesFunction::FileCreateNew => file(Type::NativeResource("FileWriter".into())),
+            FramesFunction::FileCreatePiece => file(Type::NativeResource("FileWriter".into())),
+            FramesFunction::FileFinishPiece => file(Type::Unit),
             FramesFunction::SqliteQueryColumns => Type::Result(
                 Box::new(Type::List(Box::new(Type::Record("SqlColumn".into())))),
                 Box::new(Type::Record("StdError".into())),
@@ -12729,7 +12745,8 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                             | FramesFunction::ParquetRowGroups
                             | FramesFunction::ParquetReadColumnsGroups
                             | FramesFunction::FileWriteBytes
-                            | FramesFunction::FileCreateNew
+                            | FramesFunction::FileCreatePiece
+                            | FramesFunction::FileFinishPiece
                             | FramesFunction::SqliteQueryColumns
                             | FramesFunction::SqliteInsertColumns,
                         )
@@ -13495,7 +13512,11 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteBytes
         | Op::ParquetWriteColumns
         | Op::Parquet(ParquetFunction::WriteColumns)
-        | Op::Frames(FramesFunction::FileWriteBytes | FramesFunction::FileCreateNew)
+        | Op::Frames(
+            FramesFunction::FileWriteBytes
+            | FramesFunction::FileCreatePiece
+            | FramesFunction::FileFinishPiece,
+        )
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
         | Op::HostCall(..)
