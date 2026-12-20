@@ -1,0 +1,124 @@
+# Changing one key of a file leaves the rest of it as it was, also what this package does not read. fixtures/binary/hdf5/preserve/pres.h5
+# (made by evaluation/development/frames/make_hdf5_preserve.py) holds a PyTables table with a blosc filter and a column index, a fixed
+# store with a blosc VLArray, hard and soft links, object references, a null dataspace and datasets of other filters. The tests change
+# copies of it (in fixtures/binary/hdf5/_written); evaluation/development/frames/verify_hdf5_preserved.py compares each copy with the
+# original through h5py and opens them with pandas.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn original() -> Text:
+    return "fixtures/binary/hdf5/preserve/pres.h5"
+
+fn copy_of(name: Text) -> Text:
+    let path = "fixtures/binary/hdf5/_written/preserve_" + name + ".h5"
+    match fs_copy(original(), path):
+        Ok(_done):
+            return path
+        Err(_problem):
+            assert(false)
+            return path
+
+fn small() -> Frame:
+    let columns = [column_i64("a", [1, 2, 3]), column_f64("b", [0.5, 1.5, 2.5]), column_text("s", ["x1", "x2", "x3"])]
+    match frame_new(columns):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn table_opts(append: Bool) -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("table", "a", append, ["*"], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+
+fn rows_of(path: Text, key: Text) -> Int:
+    match frame_read_hdf(path, key):
+        Ok(frame):
+            return frame_rows(frame)
+        Err(problem):
+            write_text("fixtures/binary/_diff_preserve.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+            return 0
+
+fn put(path: Text, key: Text, opts: HdfWriteOptions) -> Int:
+    match frame_write_hdf_with(small(), path, key, opts):
+        Ok(size):
+            return size
+        Err(problem):
+            write_text("fixtures/binary/_diff_preserve.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+            return 0
+
+fn test_a_new_key_leaves_every_old_object_as_it_was() -> Unit:
+    let path = copy_of("newkey")
+    let size = put(path, "newkey", table_opts(false))
+    assert(size > 268065)
+    assert(rows_of(path, "newkey") == 3)
+    assert(rows_of(path, "old") == 500)
+    assert(rows_of(path, "fx") == 500)
+    assert(rows_of(path, "grp/inner") == 20)
+
+fn test_a_new_key_below_an_old_group() -> Unit:
+    let path = copy_of("nested")
+    let size = put(path, "grp/second", table_opts(false))
+    assert(size > 268065)
+    assert(rows_of(path, "grp/second") == 3)
+    assert(rows_of(path, "grp/inner") == 20)
+    assert(rows_of(path, "old") == 500)
+
+fn test_a_key_put_again_replaces_only_itself() -> Unit:
+    let path = copy_of("replace")
+    let size = put(path, "fx", hdf_write_options())
+    assert(size > 268065)
+    assert(rows_of(path, "fx") == 3)
+    assert(rows_of(path, "old") == 500)
+
+fn test_rows_appended_to_a_table_with_a_column_index() -> Unit:
+    let path = copy_of("append")
+    let size = put(path, "zt", table_opts(true))
+    assert(size > 268065)
+    assert(rows_of(path, "zt") == 503)
+    assert(rows_of(path, "fx") == 500)
+
+fn test_a_removed_key_leaves_the_others() -> Unit:
+    let path = copy_of("remove")
+    match hdf_remove(path, "grp/inner"):
+        Ok(_size):
+            let _ok = 0
+        Err(problem):
+            write_text("fixtures/binary/_diff_preserve.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+    assert(rows_of(path, "old") == 500)
+    assert(rows_of(path, "fx") == 500)
+    match frame_read_hdf(path, "grp/inner"):
+        Ok(_frame):
+            assert(false)
+        Err(_problem):
+            assert(true)
+
+fn latest_copy(name: Text) -> Text:
+    let path = "fixtures/binary/hdf5/_written/preserve_latest_" + name + ".h5"
+    match fs_copy("fixtures/binary/hdf5/preserve/latest.h5", path):
+        Ok(_done):
+            return path
+        Err(_problem):
+            assert(false)
+            return path
+
+fn test_a_file_of_the_newest_format_keeps_its_dense_group() -> Unit:
+    let path = latest_copy("below")
+    let _size = put(path, "many/new", table_opts(false))
+    assert(rows_of(path, "many/new") == 3)
+    match hdf_keys(path):
+        Ok(keys):
+            assert(len(keys) == 1)
+        Err(_problem):
+            assert(false)
+    let other = latest_copy("top")
+    let _again = put(other, "new", table_opts(false))
+    assert(rows_of(other, "new") == 3)

@@ -1,0 +1,135 @@
+# The writers that put a new file in place of the old one (a stopped write leaves the old file whole) keep what the old file has: its
+# permissions, and a link that points at it. A file that may not be written is refused, not replaced. The same piece serves the HDF5,
+# CSV and JSON writers (src/source_append.gu).
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn dir() -> Text:
+    return "fixtures/binary/_written_permissions/"
+
+fn small() -> Frame:
+    return sized(3)
+
+fn sized(rows: Int) -> Frame:
+    var numbers: List[Int] = []
+    var words: List[Text] = []
+    var at = 0
+    while at < rows:
+        set numbers = list_push(numbers, at)
+        set words = list_push(words, "w" + int_to_text(at))
+        set at = at + 1
+    match frame_new([column_i64("a", numbers), column_text("s", words)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn clean(name: Text) -> Text:
+    let path = dir() + name
+    let _made = fs_make_dir(dir())
+    let _gone = fs_remove(path)
+    return path
+
+# writes `path` with the writer `kind`
+fn put(kind: Text, path: Text) -> Result[Int, StdError]:
+    return put_rows(kind, path, 3)
+
+fn put_rows(kind: Text, path: Text, rows: Int) -> Result[Int, StdError]:
+    if kind == "hdf5":
+        return frame_write_hdf_with(sized(rows), path, "k", HdfWriteOptions("fixed", "a", false, [], 0, "zlib", hdf_write_options().min_itemsize, "", false, true, "UTF-8", "strict", false))
+    if kind == "csv":
+        return frame_write_csv(sized(rows), path)
+    return frame_write_json(sized(rows), path, "records")
+
+fn mode_of(path: Text) -> Int:
+    match fs_mode(path):
+        Ok(bits):
+            return bits
+        Err(_problem):
+            assert(false)
+            return 0
+
+fn size_of(path: Text) -> Int:
+    match fs_size(path):
+        Ok(size):
+            return size
+        Err(_problem):
+            assert(false)
+            return 0
+
+fn set_mode(path: Text, bits: Int) -> Unit:
+    match fs_set_mode(path, bits):
+        Ok(_done):
+            return no_result()
+        Err(_problem):
+            assert(false)
+            return no_result()
+
+fn check_kind_keeps_mode(kind: Text) -> Unit:
+    let path = clean("mode_" + kind)
+    assert(is_ok(put(kind, path)))
+    set_mode(path, 384)
+    assert(is_ok(put(kind, path)))
+    assert(mode_of(path) == 384)
+    set_mode(path, 493)
+    assert(is_ok(put(kind, path)))
+    assert(mode_of(path) == 493)
+
+fn check_kind_writes_through_a_link(kind: Text) -> Unit:
+    let real = clean("real_" + kind)
+    let link = clean("link_" + kind)
+    assert(is_ok(put(kind, real)))
+    match fs_make_link("real_" + kind, link):
+        Ok(_done):
+            let _ok = 0
+        Err(_problem):
+            assert(false)
+    let before = size_of(real)
+    assert(is_ok(put_rows(kind, link, 300)))
+    match fs_is_link(link):
+        Ok(is_link):
+            assert(is_link)
+        Err(_problem):
+            assert(false)
+    assert(size_of(real) > before)
+
+fn check_kind_refuses_a_read_only_file(kind: Text) -> Unit:
+    let path = clean("ro_" + kind)
+    assert(is_ok(put(kind, path)))
+    let before = size_of(path)
+    set_mode(path, 292)
+    match put(kind, path):
+        Ok(_size):
+            assert(false)
+        Err(_problem):
+            assert(true)
+    assert(mode_of(path) == 292)
+    assert(size_of(path) == before)
+    set_mode(path, 420)
+
+fn test_hdf5_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("hdf5")
+
+fn test_csv_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("csv")
+
+fn test_json_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("json")
+
+fn test_hdf5_writes_through_a_link() -> Unit:
+    check_kind_writes_through_a_link("hdf5")
+
+fn test_csv_writes_through_a_link() -> Unit:
+    check_kind_writes_through_a_link("csv")
+
+fn test_hdf5_refuses_a_read_only_file() -> Unit:
+    check_kind_refuses_a_read_only_file("hdf5")
+
+fn test_csv_refuses_a_read_only_file() -> Unit:
+    check_kind_refuses_a_read_only_file("csv")

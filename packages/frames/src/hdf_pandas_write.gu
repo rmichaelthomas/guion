@@ -14,6 +14,17 @@ import "kinds_narrow.gu"
 import "hdf5_base.gu"
 import "hdf5_write.gu"
 import "source.gu"
+import "docio.gu"
+
+# A column of numbers is one value of `rows` times 8 bytes while the file is built, and the run's `max_file_bytes` is the most a value may
+# hold: a frame that needs more is an `Err` that names the limit (the file itself may be as large as the disk allows).
+pub fn hw_check_size(frame: Frame) -> Result[Unit, StdError]:
+    let limit = docio_limit("file_bytes")
+    for c in frame_columns(frame):
+        let kind = column_kind(c)
+        if (kind == "i64" or kind == "f64" or kind == "timestamp" or kind == "duration") and column_len(c) > limit // 8:
+            return Err(hw_fail("column `" + column_name(c) + "` has " + int_to_text(column_len(c)) + " rows of 8 bytes, more than `max_file_bytes` (" + int_to_text(limit) + ") lets one value hold; raise `max_file_bytes` under `[runtime]` in guion.toml"))
+    return Ok(w5_unit())
 
 pub fn hw_fail(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)

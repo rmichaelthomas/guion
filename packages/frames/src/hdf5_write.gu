@@ -9,6 +9,8 @@ import "std:math"
 import "std:compress"
 import "std:fs"
 import "hdf5_base.gu"
+import "source.gu"
+import "source_append.gu"
 
 pub fn w5_fail(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
@@ -155,9 +157,10 @@ pub fn w5_attr_empty(name: Text) -> Bytes:
 pub record W5Msg:
     type: Int
     data: Bytes
+    flags: Int
 
 pub fn w5_msg(type: Int, data: Bytes) -> W5Msg:
-    return W5Msg(type, data)
+    return W5Msg(type, data, 0)
 
 # A version 2 object header holding the messages.
 pub fn w5_header(messages: List[W5Msg]) -> Result[Bytes, StdError]:
@@ -165,7 +168,7 @@ pub fn w5_header(messages: List[W5Msg]) -> Result[Bytes, StdError]:
     for m in messages:
         if len(m.data) > 65535:
             return Err(StdError("E_FRAME_FORMAT", "HDF5: a message of " + int_to_text(len(m.data)) + " bytes does not fit an object header (the limit is 65535; an attribute that large would need dense storage)", "", 0, 0))
-        set body = list_push(body, w5_cat([bytes_from_ints([m.type]), w5_u(len(m.data), 2), bytes_from_ints([0]), m.data]))
+        set body = list_push(body, w5_cat([bytes_from_ints([m.type]), w5_u(len(m.data), 2), bytes_from_ints([m.flags]), m.data]))
     let joined = w5_cat(body)
     var code = 0
     var width = 1
@@ -193,6 +196,11 @@ pub record W5At:
 pub fn w5_new() -> W5:
     return W5([w5_zeros(48)], 48)
 
+# A writer that goes on after `pos` bytes of an existing file (what it puts is appended to those bytes).
+pub fn w5_new_at(pos: Int) -> W5:
+    let none: List[Bytes] = []
+    return W5(none, pos)
+
 # Appends `data`, aligned to 8 bytes, and gives its address.
 pub fn w5_put(w: W5, data: Bytes) -> W5At:
     let pad = (8 - w.pos % 8) % 8
@@ -204,12 +212,6 @@ pub fn w5_put(w: W5, data: Bytes) -> W5At:
     let addr = pos
     set parts = list_push(parts, data)
     return W5At(W5(parts, pos + len(data)), addr)
-
-# The finished file: the superblock in front, the root group at `root`.
-pub fn w5_finish(w: W5, root: Int) -> Bytes:
-    let head = w5_cat([bytes_from_ints([137, 72, 68, 70, 13, 10, 26, 10, 2, 8, 8, 0]), w5_u(0, 8), w5_u(w5_undef(), 8), w5_u(w.pos, 8), w5_u(root, 8)])
-    let first = w5_cat([head, w5_u(h5_lookup3(head), 4)])
-    return w5_cat(list_concat([first], list_slice(w.parts, 1, len(w.parts))))
 
 # ---------------------------------------------------------------------------------------------------------------
 # Global heaps and variable-length elements
@@ -387,7 +389,7 @@ fn w5_layout_chunked(addr: Int, chunk: List[Int], elem: Int) -> Bytes:
 
 fn w5_fill_message(entry: W5Entry) -> W5Msg:
     if len(entry.fill) > 0:
-        return W5Msg(5, entry.fill)
+        return W5Msg(5, entry.fill, 0)
     return w5_fill()
 
 fn w5_emit_dataset(w: W5, entry: W5Entry) -> Result[W5At, StdError]:
@@ -399,7 +401,7 @@ fn w5_emit_dataset(w: W5, entry: W5Entry) -> Result[W5At, StdError]:
             let at = w5_put(placed, entry.data)
             set placed = at.w
             set addr = at.addr
-        set messages = [W5Msg(1, w5_space(entry.dims, entry.maxdims)), W5Msg(3, entry.datatype), w5_fill_message(entry), W5Msg(8, w5_cat([bytes_from_ints([3, 1]), w5_u(addr, 8), w5_u(len(entry.data), 8)]))]
+        set messages = [W5Msg(1, w5_space(entry.dims, entry.maxdims), 0), W5Msg(3, entry.datatype, 0), w5_fill_message(entry), W5Msg(8, w5_cat([bytes_from_ints([3, 1]), w5_u(addr, 8), w5_u(len(entry.data), 8)]), 0)]
     else if entry.kind == 2 or entry.kind == 3:
         var chunk = entry.chunk
         var offsets = entry.offsets
@@ -454,14 +456,14 @@ fn w5_emit_dataset(w: W5, entry: W5Entry) -> Result[W5At, StdError]:
                 set d = d + 1
         let tree = w5_btree(placed, leaves, len(chunk), extent)
         set placed = tree.w
-        set messages = [W5Msg(1, w5_space(dims, entry.maxdims)), W5Msg(3, datatype), w5_fill_message(entry)]
+        set messages = [W5Msg(1, w5_space(dims, entry.maxdims), 0), W5Msg(3, datatype, 0), w5_fill_message(entry)]
         if len(entry.filters) > 0:
-            set messages = list_push(messages, W5Msg(11, entry.filters))
-        set messages = list_push(messages, W5Msg(8, w5_layout_chunked(tree.addr, chunk, elem)))
+            set messages = list_push(messages, W5Msg(11, entry.filters, 0))
+        set messages = list_push(messages, W5Msg(8, w5_layout_chunked(tree.addr, chunk, elem), 0))
     else:
         return Err(w5_fail("an entry of kind " + int_to_text(entry.kind) + " is not a dataset"))
     for a in entry.attrs:
-        set messages = list_push(messages, W5Msg(12, a))
+        set messages = list_push(messages, W5Msg(12, a, 0))
     return Ok(w5_put(placed, w5_header(messages)?))
 
 # The size in bytes of one element of an entry's datatype (the first four bytes after the class word of a datatype message).
@@ -487,7 +489,7 @@ fn w5_child_name(path: Text, prefix: Text) -> Text:
         return rest
     return text_slice(rest, 0, cut)
 
-fn w5_emit_group(w: W5, entries: List[W5Entry], prefix: Text, attrs: List[Bytes]) -> Result[W5At, StdError]:
+pub fn w5_emit_group(w: W5, entries: List[W5Entry], prefix: Text, attrs: List[Bytes]) -> Result[W5At, StdError]:
     var placed = w
     var links: List[W5Link] = []
     var seen: List[Text] = []
@@ -516,11 +518,12 @@ fn w5_emit_group(w: W5, entries: List[W5Entry], prefix: Text, attrs: List[Bytes]
                         let group = w5_emit_group(placed, entries, child, w5_none())?
                         set placed = group.w
                         set at = group.addr
-                set links = list_push(links, W5Link(name, at))
+                set links = list_push(links, w5_hard(name, at))
     return w5_group(placed, links, attrs)
 
-# The bytes of the whole file for the entries (the root group's own attributes are those of the entry at "/", if any).
-pub fn w5_build(entries: List[W5Entry]) -> Result[Bytes, StdError]:
+# The root group and everything below it for the entries (the root group's own attributes are those of the entry at "/", if any), placed
+# in a new file's `w5_new`.
+pub fn w5_build(entries: List[W5Entry]) -> Result[W5At, StdError]:
     var root_attrs: List[Bytes] = []
     var rest: List[W5Entry] = []
     for e in entries:
@@ -528,8 +531,7 @@ pub fn w5_build(entries: List[W5Entry]) -> Result[Bytes, StdError]:
             set root_attrs = e.attrs
         else:
             set rest = list_push(rest, e)
-    let root = w5_emit_group(w5_new(), rest, "", root_attrs)?
-    return Ok(w5_finish(root.w, root.addr))
+    return w5_emit_group(w5_new(), rest, "", root_attrs)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Chunked data, compressed here
@@ -646,58 +648,86 @@ pub fn w5_e_array(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, ele
         set at = upto
     return Ok(w5_e_chunked(path, datatype, dims, dims, w5_empty(), chunk, offsets, stored, masks, w5_pipeline(lib, level, elem), attrs))
 
-# Writes `data` to `path` through a file beside it that is renamed over it: a stopped write leaves the old file whole.
-pub fn w5_write_atomic(path: Text, data: Bytes) -> Result[Int, StdError]:
-    var number = 0
-    var temporary = path + ".part0"
-    while number < 1000:
-        set temporary = path + ".part" + int_to_text(number)
-        match fs_exists(temporary):
-            Ok(taken):
-                if not taken:
-                    break
-            Err(problem):
-                return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
-        set number = number + 1
-    match write_bytes(temporary, data):
-        Ok(_written):
+# The pieces of a new file, written one after another through a file beside the path that is renamed over it (a stopped write leaves
+# the old file whole, keeps its permissions and, for a link, writes into the file the link names): no piece is joined with another, so
+# a file is as large as the disk allows and each piece as large as the run's `max_file_bytes`.
+pub fn w5_write_file(path: Text, w: W5, root: Int) -> Result[Int, StdError]:
+    let head = w5_cat([bytes_from_ints([137, 72, 68, 70, 13, 10, 26, 10, 2, 8, 8, 0]), w5_u(0, 8), w5_u(w5_undef(), 8), w5_u(w.pos, 8), w5_u(root, 8)])
+    let first = w5_cat([head, w5_u(h5_lookup3(head), 4)])
+    let file = partial_open(path)?
+    match w5_write_parts(file, list_concat([first], list_slice(w.parts, 1, len(w.parts)))):
+        Ok(_done):
             let _ok = 0
         Err(problem):
-            let _gone = fs_remove(temporary)
-            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
-    match fs_rename(temporary, path):
-        Ok(_moved):
-            return Ok(len(data))
-        Err(problem):
-            let _gone = fs_remove(temporary)
-            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+            partial_abandon(file)
+            return Err(problem)
+    let _finished = partial_finish(file)?
+    return Ok(w.pos)
+
+pub fn w5_write_parts(file: PartialFile, parts: List[Bytes]) -> Result[Unit, StdError]:
+    for part in parts:
+        if len(part) > 0:
+            let _written = partial_write_bytes(file, part)?
+    return Ok(no_result())
 
 # ---------------------------------------------------------------------------------------------------------------
 # Groups and the fill message
 # ---------------------------------------------------------------------------------------------------------------
 
+# A link of a group: `kind` 0 hard (`addr`), 1 soft (`target` a path), 2 external (`file` and `target`).
 pub record W5Link:
     name: Text
     addr: Int
+    kind: Int
+    target: Text
+    file: Text
+
+pub fn w5_hard(name: Text, addr: Int) -> W5Link:
+    return W5Link(name, addr, 0, "", "")
 
 fn w5_link_msg(link: W5Link) -> Result[W5Msg, StdError]:
     let raw = bytes_from_text(link.name)
-    if len(raw) == 0 or len(raw) > 255:
-        return Err(w5_fail("a name of " + int_to_text(len(raw)) + " bytes (names are 1 to 255 bytes)"))
-    return Ok(W5Msg(6, w5_cat([bytes_from_ints([1, 0, len(raw)]), raw, w5_u(link.addr, 8)])))
+    if len(raw) == 0:
+        return Err(w5_fail("a name of no bytes (names are 1 byte or more)"))
+    var code = 0
+    var width = 1
+    if len(raw) >= 256:
+        set code = 1
+        set width = 2
+    if len(raw) >= 65536:
+        set code = 2
+        set width = 4
+    if link.kind == 0:
+        return Ok(W5Msg(6, w5_cat([bytes_from_ints([1, code]), w5_u(len(raw), width), raw, w5_u(link.addr, 8)]), 0))
+    var info = w5_empty()
+    var type = 1
+    if link.kind == 1:
+        set info = bytes_from_text(link.target)
+    else:
+        set type = 64
+        set info = w5_cat([bytes_from_ints([0]), bytes_from_text(link.file), bytes_from_ints([0]), bytes_from_text(link.target), bytes_from_ints([0])])
+    if len(info) > 65535:
+        return Err(w5_fail("a link value of " + int_to_text(len(info)) + " bytes"))
+    return Ok(W5Msg(6, w5_cat([bytes_from_ints([1, code + 8, type]), w5_u(len(raw), width), raw, w5_u(len(info), 2), info]), 0))
 
-pub fn w5_group(w: W5, links: List[W5Link], attrs: List[Bytes]) -> Result[W5At, StdError]:
-    var messages: List[W5Msg] = [W5Msg(2, w5_cat([bytes_from_ints([0, 0]), w5_u(w5_undef(), 8), w5_u(w5_undef(), 8)])), W5Msg(10, bytes_from_ints([0, 0]))]
+# A group whose links are in its header: `attrs` are attribute messages, `extra` other messages kept as they were.
+pub fn w5_group_with(w: W5, links: List[W5Link], attrs: List[Bytes], extra: List[W5Msg]) -> Result[W5At, StdError]:
+    var messages: List[W5Msg] = [W5Msg(2, w5_cat([bytes_from_ints([0, 0]), w5_u(w5_undef(), 8), w5_u(w5_undef(), 8)]), 0), W5Msg(10, bytes_from_ints([0, 0]), 0)]
     for link in links:
         set messages = list_push(messages, w5_link_msg(link)?)
     for a in attrs:
-        set messages = list_push(messages, W5Msg(12, a))
+        set messages = list_push(messages, W5Msg(12, a, 0))
+    for m in extra:
+        set messages = list_push(messages, m)
     let header = w5_header(messages)?
     return Ok(w5_put(w, header))
 
+pub fn w5_group(w: W5, links: List[W5Link], attrs: List[Bytes]) -> Result[W5At, StdError]:
+    return w5_group_with(w, links, attrs, [])
+
 # The fill message: allocated when written, never filled, no value.
 pub fn w5_fill() -> W5Msg:
-    return W5Msg(5, bytes_from_ints([2, 2, 2, 0]))
+    return W5Msg(5, bytes_from_ints([2, 2, 2, 0]), 0)
 
 # PyTables' boolean: a bit field of one byte (`B8`).
 pub fn w5_type_bitfield() -> Bytes:

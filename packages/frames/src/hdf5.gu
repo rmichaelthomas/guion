@@ -38,6 +38,7 @@ pub record H5File:
     sohm_table: Int
     sohm_count: Int
     sohm_heap_msgs: Bool
+    sb_at: Int
 
 pub fn h5_is_undef(f: H5File, addr: Int) -> Bool:
     return addr == f.undef
@@ -131,7 +132,7 @@ fn h5_open_source(path: Text, size: Int, whole: Bytes, lazy: Bool) -> Result[H5F
         return Err(h5_fail("the file is shorter than its superblock says (" + int_to_text(size) + " bytes, the end address is " + int_to_text(eof) + ")"))
     if base > size:
         return Err(h5_fail("the base address is outside the file"))
-    var file = H5File(path, size, whole, lazy, base, osz, lsz, undef, version, root, leaf_k, int_k, ext, undef, 0, false)
+    var file = H5File(path, size, whole, lazy, base, osz, lsz, undef, version, root, leaf_k, int_k, ext, undef, 0, false, found)
     if version >= 2 and ext != undef:
         set file = h5_read_extension(file)?
     return Ok(file)
@@ -145,7 +146,7 @@ fn h5_read_extension(f: H5File) -> Result[H5File, StdError]:
         if msg.type == 15 and len(msg.data) >= 2 + f.osz:
             set table = h5_ux(msg.data, 1, f.osz)
             set count = h5_byte(msg.data, 1 + f.osz)
-    return Ok(H5File(f.path, f.size, f.whole, f.lazy, f.base, f.osz, f.lsz, f.undef, f.version, f.root, f.leaf_k, f.int_k, f.ext, table, count, false))
+    return Ok(H5File(f.path, f.size, f.whole, f.lazy, f.base, f.osz, f.lsz, f.undef, f.version, f.root, f.leaf_k, f.int_k, f.ext, table, count, false, f.sb_at))
 
 # Opens a file by path. A plain file larger than the run's file limit is read as it is needed; other files (also a compressed one,
 # by its extension) are read whole.
