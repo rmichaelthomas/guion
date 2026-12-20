@@ -6219,6 +6219,14 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "BloscCompress"
+    },
+    {
+      "name": "native_file_create_new",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[FileWriter, FileError]",
+      "operation": "FileCreateNew"
     }
   ]
 }

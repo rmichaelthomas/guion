@@ -3994,6 +3994,7 @@ impl Instance {
                             stdlib_data::ReaderErrorKind::Stale => "R_RESOURCE_STALE",
                             stdlib_data::ReaderErrorKind::Mode => "R_RESOURCE_MODE",
                             stdlib_data::ReaderErrorKind::Io => "R_FILE_READ",
+                            stdlib_data::ReaderErrorKind::Exists => "R_FILE_EXISTS",
                         };
                         push_stack!(file_error_result(RuntimeError::new(
                             code,
@@ -14837,6 +14838,7 @@ fn writer_error_code(kind: stdlib_data::ReaderErrorKind) -> &'static str {
         stdlib_data::ReaderErrorKind::Closed => "R_RESOURCE_CLOSED",
         stdlib_data::ReaderErrorKind::Stale => "R_RESOURCE_STALE",
         stdlib_data::ReaderErrorKind::Mode => "R_RESOURCE_MODE",
+        stdlib_data::ReaderErrorKind::Exists => "R_FILE_EXISTS",
         stdlib_data::ReaderErrorKind::InvalidUtf8 | stdlib_data::ReaderErrorKind::Io => {
             "R_FILE_WRITE"
         }
@@ -15042,6 +15044,7 @@ fn reader_runtime_error(
         stdlib_data::ReaderErrorKind::InvalidUtf8 => "R_FILE_UTF8",
         stdlib_data::ReaderErrorKind::Limit => "R_FILE_LIMIT",
         stdlib_data::ReaderErrorKind::Io => "R_FILE_READ",
+        stdlib_data::ReaderErrorKind::Exists => "R_FILE_EXISTS",
     };
     let mut error = RuntimeError::new(code, message, span);
     if line > 0 {

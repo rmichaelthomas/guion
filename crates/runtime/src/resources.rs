@@ -41,6 +41,8 @@ pub enum ReaderErrorKind {
     InvalidUtf8,
     Limit,
     Io,
+    /// A file the caller meant to create is already there.
+    Exists,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,6 +465,35 @@ impl FileReaderRegistry {
                 0,
             )
         })?;
+        self.register_writer(file)
+    }
+
+    /// Creates `path` as a new file (`O_CREAT | O_EXCL`) and opens it for writing. Anything already
+    /// at `path`, a symbolic link included, is an error; a link is never followed.
+    pub fn create_writer(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> Result<FileReaderHandle, ReaderError> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path.as_ref())
+            .map_err(|error| {
+                ReaderError::new(
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        ReaderErrorKind::Exists
+                    } else {
+                        ReaderErrorKind::Io
+                    },
+                    format!("cannot create file: {error}"),
+                    0,
+                    0,
+                )
+            })?;
+        self.register_writer(file)
+    }
+
+    fn register_writer(&mut self, file: File) -> Result<FileReaderHandle, ReaderError> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
             ReaderError::new(

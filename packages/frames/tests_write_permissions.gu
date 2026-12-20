@@ -5,6 +5,7 @@
 import "src/lib.gu"
 import "std:text"
 import "std:fs"
+import "src/source_append.gu"
 
 fn main() -> Int:
     return 0
@@ -136,42 +137,187 @@ fn test_hdf5_refuses_a_read_only_file() -> Unit:
 fn test_csv_refuses_a_read_only_file() -> Unit:
     check_kind_refuses_a_read_only_file("csv")
 
-# Two writers at once never write the same piece file: a claim `NAME.partN.lock` (a link only one writer can make) names the piece file
-# a writer uses, and the next writer takes the next number. A claim left by a killed write stays (and is the README's to name); a
-# finished or failed write gives its own back.
-fn check_kind_claims_its_piece_file(kind: Text) -> Unit:
-    let path = clean("claim_" + kind)
-    let _g0 = fs_remove(path + ".part0.lock")
-    let _g1 = fs_remove(path + ".part0")
-    let _g2 = fs_remove(path + ".part1")
-    let _g3 = fs_remove(path + ".part1.lock")
-    assert(is_ok(put(kind, path)))
-    match fs_exists(path + ".part0.lock"):
+# The piece file of a write is made with `native_file_create_new` (O_CREAT | O_EXCL): a new file or an Err, never a link followed and
+# never somebody else's file opened, used again or removed. These tests plant what the earlier design trusted.
+fn pieces_in(folder: Text) -> List[Text]:
+    var out: List[Text] = []
+    match fs_list_dir(folder):
+        Ok(names):
+            for name in names:
+                if text_contains(name, ".part"):
+                    set out = list_push(out, name)
+        Err(_problem):
+            assert(false)
+    return out
+
+fn fresh_folder(name: Text) -> Text:
+    let folder = dir() + name + "/"
+    let _gone = fs_remove_all(folder)
+    assert(is_ok(fs_make_dir(folder)))
+    return folder
+
+fn text_of(path: Text) -> Text:
+    match read_text(path):
+        Ok(text):
+            return text
+        Err(_problem):
+            return "(unreadable)"
+
+# A link at the name is never followed: the new file is refused, and what the link names is what it was.
+fn test_native_create_refuses_a_link_to_a_file_and_keeps_the_target() -> Unit:
+    let folder = fresh_folder("create_link")
+    assert(is_ok(write_text(folder + "victim.txt", "PRECIOUS")))
+    assert(is_ok(fs_make_link("victim.txt", folder + "o.h5.part0")))
+    match native_file_create_new(folder + "o.h5.part0"):
+        Ok(_writer):
+            assert(false)
+        Err(problem):
+            assert(file_error_code(problem) == "R_FILE_EXISTS")
+    assert(text_of(folder + "victim.txt") == "PRECIOUS")
+    let _gone = fs_remove_all(folder)
+
+fn test_native_create_refuses_a_dangling_link_and_makes_nothing() -> Unit:
+    let folder = fresh_folder("create_dangling")
+    assert(is_ok(fs_make_link("nowhere.txt", folder + "o.part0")))
+    assert(is_err_of(native_file_create_new(folder + "o.part0")))
+    match fs_exists(folder + "nowhere.txt"):
         Ok(there):
             assert( not there)
         Err(_problem):
             assert(false)
-    # another writer holds number 0: this one writes number 1, and the first writer's piece file is never touched
-    assert(is_ok(fs_make_link("claimed", path + ".part0.lock")))
+    let _gone = fs_remove_all(folder)
+
+fn is_err_of(result: Result[FileWriter, FileError]) -> Bool:
+    match result:
+        Ok(_writer):
+            return false
+        Err(_problem):
+            return true
+
+fn test_native_create_refuses_an_existing_file_and_does_not_truncate_it() -> Unit:
+    let folder = fresh_folder("create_file")
+    assert(is_ok(write_text(folder + "a.part0", "somebody else's")))
+    assert(is_err_of(native_file_create_new(folder + "a.part0")))
+    assert(text_of(folder + "a.part0") == "somebody else's")
+    # a new name works, and the file is empty and its own
+    assert( not is_err_of(native_file_create_new(folder + "a.part1")))
+    let _gone = fs_remove_all(folder)
+
+# A link planted where a piece file is looked for does not change the write (every writer: the name has random digits, so a plant
+# cannot match it; the leftovers are never opened). Whatever is there, the old file is replaced whole and the leftovers are as they were.
+fn check_kind_leaves_leftovers_alone(kind: Text) -> Unit:
+    let folder = fresh_folder("left_" + kind)
+    let path = folder + "o." + kind
+    assert(is_ok(write_text(folder + "victim.txt", "PRECIOUS")))
+    var at = 0
+    while at < 40:
+        assert(is_ok(write_text(path + ".part" + int_to_text(at), "left by a killed write " + int_to_text(at))))
+        assert(is_ok(fs_make_link("victim.txt", path + ".part" + int_to_text(100 + at))))
+        assert(is_ok(fs_make_link("victim.txt", path + ".part" + int_to_text(at) + ".lock")))
+        set at = at + 1
+    let before = len(pieces_in(folder))
     assert(is_ok(put_rows(kind, path, 50)))
-    # the claim alone kept the number: its piece file was not created by this write
-    match fs_exists(path + ".part0"):
-        Ok(there):
-            assert( not there)
+    assert(is_ok(put_rows(kind, path, 60)))
+    assert(text_of(folder + "victim.txt") == "PRECIOUS")
+    assert(text_of(path + ".part7") == "left by a killed write 7")
+    assert(len(pieces_in(folder)) == before)
+    match fs_is_link(path):
+        Ok(is_link):
+            assert( not is_link)
         Err(_problem):
             assert(false)
-    match fs_exists(path + ".part1.lock"):
-        Ok(there):
-            assert( not there)
-        Err(_problem):
-            assert(false)
-    let _gone = fs_remove(path + ".part0.lock")
+    let _gone = fs_remove_all(folder)
 
-fn test_hdf5_claims_its_piece_file() -> Unit:
-    check_kind_claims_its_piece_file("hdf5")
+fn test_hdf5_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("hdf5")
 
-fn test_csv_claims_its_piece_file() -> Unit:
-    check_kind_claims_its_piece_file("csv")
+fn test_csv_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("csv")
 
-fn test_json_claims_its_piece_file() -> Unit:
-    check_kind_claims_its_piece_file("json")
+fn test_json_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("json")
+
+# However many pieces a killed write left (a thousand and one here), the next write is not in their way.
+fn test_a_thousand_leftover_pieces_do_not_block_a_write() -> Unit:
+    let folder = fresh_folder("many")
+    let path = folder + "o.csv"
+    var at = 0
+    while at < 1001:
+        assert(is_ok(write_text(path + ".part" + int_to_text(at), "x")))
+        set at = at + 1
+    assert(is_ok(put_rows("csv", path, 5)))
+    assert(len(pieces_in(folder)) == 1001)
+    let _gone = fs_remove_all(folder)
+
+# Two writes at once (two open pieces) each have their own file; the last to finish wins, whole.
+fn test_two_open_pieces_are_two_files_and_the_last_rename_wins() -> Unit:
+    let folder = fresh_folder("two")
+    let path = folder + "o.bin"
+    let first = unwrap(partial_open(path))
+    let second = unwrap(partial_open(path))
+    assert(first.temporary != second.temporary)
+    assert(is_ok(partial_write(first, "first, ")))
+    assert(is_ok(partial_write(second, "second")))
+    assert(is_ok(partial_write(first, "more of the first")))
+    assert(is_ok(partial_finish(second)))
+    assert(text_of(path) == "second")
+    assert(is_ok(partial_finish(first)))
+    assert(text_of(path) == "first, more of the first")
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_an_abandoned_piece_is_removed_and_the_old_file_stays() -> Unit:
+    let folder = fresh_folder("abandon")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    let open = unwrap(partial_open(path))
+    assert(is_ok(partial_write(open, "new")))
+    partial_abandon(open)
+    assert(text_of(path) == "old")
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+# The true error of each way a piece cannot be made.
+fn message_of(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(_size):
+            return ""
+        Err(problem):
+            return problem.code + ": " + problem.message
+
+fn check_kind_missing_folder(kind: Text) -> Unit:
+    let message = message_of(put(kind, dir() + "no_such_folder_" + kind + "/o." + kind))
+    assert(message != "")
+    assert( not text_contains(message, "1000"))
+    assert( not text_contains(message, "left by writes"))
+    assert(text_contains(message, "R_FILE_WRITE"))
+    assert(text_contains(message, "No such file"))
+
+fn test_hdf5_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("hdf5")
+
+fn test_csv_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("csv")
+
+fn test_json_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("json")
+
+fn check_kind_read_only_folder(kind: Text) -> Unit:
+    let folder = fresh_folder("ro_folder_" + kind)
+    assert(is_ok(fs_set_mode(folder, 0o555)))
+    let message = message_of(put(kind, folder + "o." + kind))
+    let _unlocked = fs_set_mode(folder, 0o755)
+    assert(message != "")
+    assert(text_contains(message, "ermission denied"))
+    assert( not text_contains(message, "1000"))
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_hdf5_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("hdf5")
+
+fn test_csv_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("csv")
+
+fn test_json_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("json")

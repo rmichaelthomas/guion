@@ -6049,6 +6049,7 @@ impl NativeListArena {
                             stdlib_data::ReaderErrorKind::Stale => "R_RESOURCE_STALE",
                             stdlib_data::ReaderErrorKind::Mode => "R_RESOURCE_MODE",
                             stdlib_data::ReaderErrorKind::Io => "R_FILE_READ",
+                            stdlib_data::ReaderErrorKind::Exists => "R_FILE_EXISTS",
                         };
                         file_error_result(RuntimeError::new(code, error.message, instruction.span))
                     }

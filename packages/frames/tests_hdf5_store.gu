@@ -207,11 +207,11 @@ fn test_failed_write_leaves_the_file() -> Unit:
                             assert(false)
                         Ok(after):
                             assert(after == before)
-                    # a good write goes through; the piece file a killed write left (no claim on it) is used again from its start, so
-                    # nothing piles up (this test used to expect it to be left alone, and the next write to use another name)
+                    # a good write goes through; the piece file a killed write left is somebody else's file: it is not opened, not
+                    # changed and not removed
                     let c = must(frame_write_hdf_with(two(), path, "b", table("a", false)))
                     assert(keys_of(path) == ["/a", "/b"])
-                    assert( not fs_exists_or_false(stale))
+                    assert(fs_exists_or_false(stale))
                     let gone = fs_remove(stale)
 
 fn test_keys_and_info() -> Unit:
