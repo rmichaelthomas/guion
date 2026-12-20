@@ -454,6 +454,11 @@ fn hs_edit(path: Text, f: H5File, at: Text, entries: List[W5Entry], remove: Bool
                         set below = at_level + 1
                 None:
                     let nothing = 0
+            # a group that holds a hard link to itself would have to point at its own new address, which is not known until it is
+            # written: refused, and the file is not changed (the other cycles are refused the same way below)
+            for own in h5_group_links(f, h5_header(f, addr)?)?:
+                if own.kind == 0 and own.addr == addr and own.name != skip:
+                    return Err(hw_fail("the group on the path to `" + at + "` holds a hard link to itself (`" + own.name + "`), which cannot be written again"))
             # the groups it points to that are written again must be done first
             var ready = true
             var link_set = left
