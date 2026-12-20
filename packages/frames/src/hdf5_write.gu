@@ -552,10 +552,38 @@ pub fn w5_filter(id: Int, name: Text, values: List[Int]) -> Bytes:
         set parts = list_push(parts, w5_u(v, 4))
     return w5_cat(parts)
 
-# The pipeline message for a filter list: shuffle (when `shuffle` is the element size, over 1), then deflate (`zlib`) or bzip2.
-pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int) -> Bytes:
+# Blosc's own compressor code for a PyTables `complib` ("blosc" alone is BloscLZ), -1 for a library that is not Blosc's.
+pub fn w5_blosc_code(lib: Text) -> Int:
+    if lib == "blosc" or lib == "blosc:blosclz":
+        return 0
+    if lib == "blosc:lz4":
+        return 1
+    if lib == "blosc:lz4hc":
+        return 2
+    if lib == "blosc:snappy":
+        return 3
+    if lib == "blosc:zlib":
+        return 4
+    if lib == "blosc:zstd":
+        return 5
+    return 0 - 1
+
+# The PyTables `complib` names that are written: zlib, bzip2, lzo and the Blosc ones (not Blosc 2).
+pub fn w5_known_lib(lib: Text) -> Bool:
+    return lib == "zlib" or lib == "bzip2" or lib == "lzo" or (w5_blosc_code(lib) >= 0 and lib != "blosc:snappy")
+
+# The pipeline message for a filter list: shuffle (when `shuffle` is the element size, over 1), then deflate (`zlib`), bzip2 or LZO; for
+# Blosc one filter that shuffles inside (PyTables' own cd_values: the chunk's element size and bytes, the level, the shuffle, the
+# compressor).
+pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int, chunk_bytes: Int) -> Bytes:
     if level <= 0:
         return w5_empty()
+    let code = w5_blosc_code(lib)
+    if code >= 0:
+        var values = [2, 2, h5_max(shuffle, 1), chunk_bytes, level, 1]
+        if lib != "blosc":
+            set values = list_push(values, code)
+        return w5_cat([bytes_from_ints([2, 1]), w5_filter(32001, "blosc", values)])
     var count = 1
     var body: List[Bytes] = []
     if shuffle > 1:
@@ -563,6 +591,8 @@ pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int) -> Bytes:
         set body = list_push(body, w5_filter(2, "", [shuffle]))
     if lib == "bzip2":
         set body = list_push(body, w5_filter(307, "bzip2", [level]))
+    else if lib == "lzo":
+        set body = list_push(body, w5_filter(305, "lzo", [level, 27, 0]))
     else:
         set body = list_push(body, w5_filter(1, "", [level]))
     return w5_cat(list_concat([bytes_from_ints([2, count])], body))
@@ -583,9 +613,22 @@ pub fn w5_shuffle(data: Bytes, size: Int) -> Bytes:
 fn w5_pack(data: Bytes, lib: Text, level: Int, shuffle: Int) -> Result[Bytes, StdError]:
     if level <= 0:
         return Ok(data)
+    let code = w5_blosc_code(lib)
+    if code >= 0:
+        match native_blosc_compress(data, h5_max(shuffle, 1), level, code, true):
+            Ok(packed):
+                return Ok(packed)
+            Err(problem):
+                return Err(w5_fail("compression failed: " + problem.message))
     let shuffled = w5_shuffle(data, shuffle)
     if lib == "bzip2":
         return Ok(bzip2_compress(shuffled))
+    if lib == "lzo":
+        match native_lzo_compress(shuffled):
+            Ok(packed):
+                return Ok(packed)
+            Err(problem):
+                return Err(w5_fail("compression failed: " + problem.message))
     match zlib_compress_level(shuffled, level):
         Ok(packed):
             return Ok(packed)
@@ -611,7 +654,7 @@ pub fn w5_e_rows(path: Text, datatype: Bytes, rows: Int, row_size: Int, data: By
         set offsets = list_push(offsets, [at])
         set masks = list_push(masks, 0)
         set at = upto
-    return Ok(w5_e_chunked(path, datatype, [rows], [0 - 1], w5_empty(), [chunk_rows], offsets, stored, masks, w5_pipeline(lib, level, shuffle), attrs))
+    return Ok(w5_e_chunked(path, datatype, [rows], [0 - 1], w5_empty(), [chunk_rows], offsets, stored, masks, w5_pipeline(lib, level, shuffle, chunk_rows * row_size), attrs))
 
 # A fixed-size chunked dataset of any rank, cut along its first dimension (the way PyTables keeps a compressed array, a shuffle by
 # `elem` bytes first), compressed with `lib` at `level`.
@@ -646,7 +689,7 @@ pub fn w5_e_array(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, ele
         set offsets = list_push(offsets, start)
         set masks = list_push(masks, 0)
         set at = upto
-    return Ok(w5_e_chunked(path, datatype, dims, dims, w5_empty(), chunk, offsets, stored, masks, w5_pipeline(lib, level, elem), attrs))
+    return Ok(w5_e_chunked(path, datatype, dims, dims, w5_empty(), chunk, offsets, stored, masks, w5_pipeline(lib, level, elem, chunk_bytes), attrs))
 
 # The pieces of a new file, written one after another through a file beside the path that is renamed over it (a stopped write leaves
 # the old file whole, keeps its permissions and, for a link, writes into the file the link names): no piece is joined with another, so

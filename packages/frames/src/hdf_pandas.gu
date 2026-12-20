@@ -875,7 +875,7 @@ pub fn hdf_keys(path: Text) -> Result[List[Text], StdError]:
     let f = h5_open(path)?
     return hdf_keys_handle(f)
 
-fn hp_key_path(f: H5File, key: Text) -> Result[Text, StdError]:
+pub fn hp_key_path(f: H5File, key: Text) -> Result[Text, StdError]:
     var wanted = key
     if wanted != "" and not text_starts_with(wanted, "/"):
         set wanted = "/" + wanted
@@ -987,7 +987,7 @@ fn hp_options(given: HdfReadOptions) -> HdfReadOptions:
         return HdfReadOptions(picked, given.start, given.stop, "", given.encoding)
     return given
 
-fn hp_node_kind(f: H5File, node: HpNode) -> Result[Text, StdError]:
+pub fn hp_node_kind(f: H5File, node: HpNode) -> Result[Text, StdError]:
     if not hp_has_attr(node, "pandas_type"):
         return Err(hp_format("`" + node.path + "` is not a pandas object (it has no pandas_type attribute)"))
     return Ok(hp_attr_text(f, node, "pandas_type", ""))
@@ -1634,3 +1634,125 @@ pub fn hdf_info(path: Text) -> Result[List[HdfInfo], StdError]:
                     let nothing = 0
         set out = list_push(out, HdfInfo(key, kind, format, rows))
     return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Single columns and several tables at once (`HDFStore.select_column`, `select_as_multiple`)
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_table_of(f: H5File, key: Text) -> Result[HpTable, StdError]:
+    let path = hp_key_path(f, key)?
+    let node = hp_node(f, path)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_format("object [" + path + "] is not a table, and cannot be used here: it was not written with the table format"))
+    return hp_open_table(f, node)
+
+# The data columns of the table at `key` (`HDFStore.get_storer(key).data_columns`): the columns a `where` can name besides the index.
+pub fn hdf_data_columns(path: Text, key: Text) -> Result[List[Text], StdError]:
+    let f = h5_open(path)?
+    let table = hp_table_of(f, key)?
+    return Ok(hp_data_names(table))
+
+# One column of a table (`HDFStore.select_column`): the index (`index`, or the name of one of its levels) or a data column, for the rows
+# `start` to `stop`, as a column named as asked.
+pub fn hdf_select_column(path: Text, key: Text, column: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    let f = h5_open(path)?
+    let rkey = hp_key_path(f, key)?
+    let node = hp_node(f, rkey)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_value("can only read_column with a table"))
+    let table = hp_open_table(f, node)?
+    let data = hp_data_names(table)
+    var queryable = column == "index" or list_contains(table.index_names, column) or list_contains(data, column)
+    if not queryable:
+        return Err(StdError("E_FRAME_COLUMN", "HDF5: column [" + column + "] not found in the table", "", 0, 0))
+    var want = hp_no_texts()
+    if list_contains(data, column):
+        set want = [column]
+    else:
+        set want = ["__no_data_columns__"]
+    let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+    let r = hp_range(start, stop, h5_rows(ds))
+    let frame = hp_read_table(f, node, table, r.first, r.last, want, hp_no_ints_rows(), false)?
+    if list_contains(data, column):
+        for c in frame_columns(frame):
+            if column_name(c) == column:
+                return Ok(c)
+    var found: Option[Column] = None
+    let index_cols = frame_index_columns(frame)
+    if len(index_cols) == 1:
+        if column == "index" or column_name(index_cols[0]) == column:
+            set found = Some(index_cols[0])
+    else:
+        var k = 0
+        while k < len(index_cols):
+            var name = column_name(index_cols[k])
+            if name == "":
+                set name = "level_" + int_to_text(k)
+            if name == column:
+                set found = Some(index_cols[k])
+            set k = k + 1
+    match found:
+        Some(c):
+            return Ok(column_rename(c, column))
+        None:
+            return Err(StdError("E_FRAME_COLUMN", "HDF5: column [" + column + "] not found in the table", "", 0, 0))
+
+# Several tables read as one frame (`HDFStore.select_as_multiple`): the rows that `where` picks from the `selector` table (the first of
+# `keys` when it is empty), the columns of every table side by side. The tables must have the same number of rows.
+pub fn hdf_select_as_multiple(path: Text, keys: List[Text], selector: Text, options: HdfReadOptions) -> Result[Frame, StdError]:
+    if len(keys) == 0:
+        return Err(hp_value("keys must have a non-zero length"))
+    let f = h5_open(path)?
+    if len(keys) == 1:
+        return hdf_read_handle(f, keys[0], options)
+    let given = hp_options(options)
+    var chosen = selector
+    if chosen == "":
+        set chosen = keys[0]
+    var names: List[Text] = [chosen]
+    for k in keys:
+        set names = list_push(names, k)
+    var nrows = 0 - 1
+    for k in names:
+        let table = hp_table_of(f, k)?
+        let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+        if nrows < 0:
+            set nrows = h5_rows(ds)
+        else if h5_rows(ds) != nrows:
+            return Err(hp_value("all tables must have exactly the same nrows!"))
+    let r = hp_range(given.start, given.stop, nrows)
+    var rows = hp_no_ints_rows()
+    var pick = false
+    if given.where != "":
+        let stable = hp_table_of(f, chosen)?
+        let snode = hp_node(f, hp_key_path(f, chosen)?)?
+        set rows = hp_where_rows(f, snode, stable, given.where, r.first, r.last)?
+        set pick = true
+    var frames: List[Frame] = []
+    for k in keys:
+        let node = hp_node(f, hp_key_path(f, k)?)?
+        let table = hp_open_table(f, node)?
+        var want = hp_no_texts()
+        if len(given.columns) > 0:
+            for c in given.columns:
+                if list_contains(table.columns, c):
+                    set want = list_push(want, c)
+            if len(want) == 0:
+                set want = ["__no_data_columns__"]
+        set frames = list_push(frames, hp_read_table(f, node, table, r.first, r.last, want, rows, pick)?)
+    # every table has the same rows in the same order: the columns go side by side under the first table's index
+    var columns: List[Column] = []
+    var taken: List[Text] = []
+    var number = 0
+    for fr in frames:
+        for c in frame_columns(fr):
+            if number == 0 or not list_contains(fr.index, column_name(c)):
+                set columns = list_push(columns, c)
+                set taken = list_push(taken, column_name(c))
+        set number = number + 1
+    let joined = frame_new(columns)?
+    if len(frames[0].index) == 0:
+        return Ok(joined)
+    return frame_with_index(joined, frames[0].index)

@@ -780,8 +780,7 @@ pub fn hw_table_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
             for c in data_cols:
                 if column_name(c) == name:
                     set found = true
-            if not found and not list_contains(level_names, name):
-                return Err(hw_fail("data_columns names `" + name + "`, which is not a column"))
+            # a name that is not a column is left out, as pandas leaves it out
             if found:
                 set data_names = list_push(data_names, name)
     for name in data_names:

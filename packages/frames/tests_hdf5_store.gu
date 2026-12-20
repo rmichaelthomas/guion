@@ -166,8 +166,8 @@ fn test_remove() -> Unit:
 fn test_options_refused() -> Unit:
     let path = dir() + "store_options.h5"
     let o = table("w", false)
-    let lzo = HdfWriteOptions("table", "w", false, [], 5, "lzo", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
-    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", lzo)), "lzo"))
+    let lib = HdfWriteOptions("table", "w", false, [], 5, "snappy", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", lib)), "snappy"))
     let level = HdfWriteOptions("table", "w", false, [], 10, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
     assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", level)), "complevel"))
     let mode = HdfWriteOptions("table", "x", false, [], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)

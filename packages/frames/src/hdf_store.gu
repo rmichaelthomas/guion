@@ -21,7 +21,9 @@ import "hdf_pandas_write.gu"
 import "source_append.gu"
 
 fn hs_unsupported_lib(lib: Text) -> StdError:
-    return StdError("E_FRAME_FORMAT", "HDF5: writing with the `" + lib + "` library is not supported (zlib and bzip2 are)", "", 0, 0)
+    if text_starts_with(lib, "blosc2"):
+        return StdError("E_FRAME_FORMAT", "HDF5: writing with the `" + lib + "` library is not supported (Blosc 2 is read, not written; zlib, bzip2, lzo and blosc are written)", "", 0, 0)
+    return StdError("E_FRAME_VALUE", "HDF5: complib only supports zlib, lzo, bzip2, blosc, blosc:blosclz, blosc:lz4, blosc:lz4hc, blosc:zlib and blosc:zstd here, not `" + lib + "`", "", 0, 0)
 
 fn hs_options_check(opts: HdfWriteOptions) -> Result[Unit, StdError]:
     if opts.format != "fixed" and opts.format != "table":
@@ -30,7 +32,7 @@ fn hs_options_check(opts: HdfWriteOptions) -> Result[Unit, StdError]:
         return Err(hw_fail("mode must be a, w or r+, not `" + opts.mode + "`"))
     if opts.complevel < 0 or opts.complevel > 9:
         return Err(hw_fail("complevel must be 0 to 9, not " + int_to_text(opts.complevel)))
-    if opts.complib != "zlib" and opts.complib != "bzip2":
+    if not w5_known_lib(opts.complib):
         return Err(hs_unsupported_lib(opts.complib))
     if opts.format == "fixed" and opts.append:
         return Err(hw_fail("only the table format can be appended to"))
@@ -73,8 +75,29 @@ fn hs_filter_of(f: H5File, key: Text, opts: HdfWriteOptions) -> Result[HdfWriteO
             set lib = "bzip2"
             if len(filter.params) > 0:
                 set level = filter.params[0]
+        else if filter.id == 305:
+            set lib = "lzo"
+            if len(filter.params) > 0:
+                set level = filter.params[0]
+        else if filter.id == 32001:
+            set lib = "blosc"
+            if len(filter.params) > 4:
+                set level = filter.params[4]
+            if len(filter.params) > 6:
+                if filter.params[6] == 0:
+                    set lib = "blosc:blosclz"
+                else if filter.params[6] == 1:
+                    set lib = "blosc:lz4"
+                else if filter.params[6] == 2:
+                    set lib = "blosc:lz4hc"
+                else if filter.params[6] == 3:
+                    set lib = "blosc:snappy"
+                else if filter.params[6] == 4:
+                    set lib = "blosc:zlib"
+                else if filter.params[6] == 5:
+                    set lib = "blosc:zstd"
         else if filter.id != 2 and filter.id != 3:
-            return Err(h5_unsupported("appending to a table that is compressed with " + h5_filter_name(filter) + ": write it again with zlib or bzip2"))
+            return Err(h5_unsupported("appending to a table that is compressed with " + h5_filter_name(filter) + ": write it again with zlib, bzip2, lzo or blosc"))
     return Ok(HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, level, lib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, opts.encoding, opts.errors, opts.series))
 
 fn hs_range_index(frame: Frame, start: Int) -> Result[Frame, StdError]:
@@ -399,3 +422,128 @@ pub fn hdf_remove(path: Text, key: Text) -> Result[Int, StdError]:
     let at = hw_path(key)
     let f = h5_open(path)?
     return hs_edit(path, f, at, [], true)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Several tables, and copies (`HDFStore.append_to_multiple`, `copy`)
+# ---------------------------------------------------------------------------------------------------------------
+
+# How `hdf_append_to_multiple` splits a frame: the table `key` gets `columns`, or (None) every column no other table names.
+pub record HdfSplit:
+    key: Text
+    columns: Option[List[Text]]
+
+# Appends the columns of `frame` to several tables (`HDFStore.append_to_multiple`): `splits` says which columns go to which table
+# (one of them None: the rest), `selector` is the table that is queried, whose columns (or `data_columns`) become data columns.
+# `opts` are the options of every append (complib, complevel, nan_rep, min_itemsize, encoding, mode); `dropna` first drops the rows in
+# which every column of some table is missing. Gives the size of the file.
+pub fn hdf_append_to_multiple(frame: Frame, path: Text, splits: List[HdfSplit], selector: Text, data_columns: Option[List[Text]], dropna: Bool, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    var selector_columns: Option[List[Text]] = None
+    var remain: Option[Text] = None
+    var named: List[Text] = []
+    var found = false
+    for s in splits:
+        if s.key == selector:
+            set found = true
+        match s.columns:
+            Some(cols):
+                set named = list_concat(named, cols)
+                if s.key == selector:
+                    set selector_columns = Some(cols)
+            None:
+                if is_some(remain):
+                    return Err(hw_fail("append_to_multiple can only have one value in d that is None"))
+                set remain = Some(s.key)
+    if not found:
+        return Err(hw_fail("append_to_multiple requires a selector that is in passed dict"))
+    var rest: List[Text] = []
+    for c in frame_columns(frame):
+        if not list_contains(frame_index_names(frame), column_name(c)) and not list_contains(named, column_name(c)):
+            set rest = list_push(rest, column_name(c))
+    var table_columns: List[List[Text]] = []
+    for s in splits:
+        match s.columns:
+            Some(cols):
+                set table_columns = list_push(table_columns, cols)
+            None:
+                set table_columns = list_push(table_columns, rest)
+    var use_frame = frame
+    if dropna:
+        var keep = array_bool_full([frame_rows(frame)], true)
+        var tables: List[Frame] = []
+        for cols in table_columns:
+            set tables = list_push(tables, frame_select(frame, cols)?)
+        var k = 0
+        while k < len(tables):
+            var any_present = array_bool_full([frame_rows(frame)], false)
+            for c in tables[k].columns:
+                if not list_contains(tables[k].index, column_name(c)):
+                    set any_present = array_or(any_present, column_valid(c))
+            set keep = array_and(keep, any_present)
+            set k = k + 1
+        set use_frame = frame_take(frame, array_filter(array_i64_range(0, frame_rows(frame), 1), keep))
+    var wanted: List[Text] = []
+    match data_columns:
+        Some(cols):
+            set wanted = cols
+        None:
+            match selector_columns:
+                Some(cols):
+                    set wanted = cols
+                None:
+                    set wanted = rest
+    var size = 0
+    var k = 0
+    while k < len(splits):
+        let part = frame_select(use_frame, table_columns[k])?
+        var dc: List[Text] = []
+        if splits[k].key == selector:
+            set dc = wanted
+        var mode = "a"
+        if k == 0:
+            set mode = opts.mode
+        let each = HdfWriteOptions("table", mode, true, dc, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, opts.index, opts.encoding, opts.errors, false)
+        set size = frame_write_hdf_with(part, path, splits[k].key, each)?
+        set k = k + 1
+    return Ok(size)
+
+# Copies the keys of the file at `path` (all of them when `keys` is empty) into the file at `dest` (`HDFStore.copy`): each object is
+# read and written again, a table as a table with the data columns it had and a fixed object as fixed, compressed as `opts` says.
+# `opts.mode` is the mode of `dest`; a key already there is replaced when `overwrite` is true and has the rows appended when not.
+pub fn hdf_copy(path: Text, dest: Text, keys: List[Text], overwrite: Bool, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    let f = h5_open(path)?
+    var all = keys
+    if len(all) == 0:
+        set all = hdf_keys_handle(f)?
+    var size = 0
+    var first = true
+    for key in all:
+        let rkey = hp_key_path(f, key)?
+        let node = hp_node(f, rkey)?
+        let kind = hp_node_kind(f, node)?
+        let frame = hdf_read_handle(f, rkey, hdf_read_options())?
+        var mode = "a"
+        if first:
+            set mode = opts.mode
+        set first = false
+        var there = false
+        match fs_exists(dest):
+            Ok(yes):
+                set there = yes
+            Err(_problem):
+                set there = false
+        if there and mode != "w" and overwrite:
+            match hdf_keys(dest):
+                Ok(have):
+                    if list_contains(have, rkey):
+                        let _removed = hdf_remove(dest, rkey)?
+                Err(_problem):
+                    let _skipped = 0
+        let encoding = hp_attr_text(f, node, "encoding", opts.encoding)
+        if text_ends_with(kind, "_table"):
+            let wanted = hdf_data_columns(path, rkey)?
+            let each = HdfWriteOptions("table", mode, true, wanted, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, true, encoding, opts.errors, text_starts_with(kind, "series"))
+            set size = frame_write_hdf_with(frame, dest, rkey, each)?
+        else:
+            let each = HdfWriteOptions("fixed", mode, false, [], opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, true, encoding, opts.errors, text_starts_with(kind, "series"))
+            set size = frame_write_hdf_with(frame, dest, rkey, each)?
+    return Ok(size)

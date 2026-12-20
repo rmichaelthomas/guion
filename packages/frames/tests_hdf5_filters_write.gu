@@ -54,7 +54,7 @@ fn same(a: Frame, b: Frame) -> Bool:
     return true
 
 fn check(format: Text, lib: Text, level: Int) -> Unit:
-    let path = "fixtures/binary/hdf5/_written/filters_" + format + "_" + lib + "_" + int_to_text(level) + ".h5"
+    let path = "fixtures/binary/hdf5/_written/filters_" + format + "_" + text_replace(lib, ":", "-") + "_" + int_to_text(level) + ".h5"
     let o = hdf_write_options()
     let used = HdfWriteOptions(format, "w", false, ["*"], level, lib, o.min_itemsize, "", false, true, "UTF-8", "strict", false)
     let frame = sample()
@@ -88,3 +88,55 @@ fn test_fixed_zlib_every_level() -> Unit:
 
 fn test_fixed_bzip2_every_level() -> Unit:
     levels("fixed", "bzip2")
+
+fn test_table_lzo_every_level() -> Unit:
+    levels("table", "lzo")
+
+fn test_fixed_lzo_every_level() -> Unit:
+    levels("fixed", "lzo")
+
+fn test_table_blosc_every_level() -> Unit:
+    levels("table", "blosc")
+
+fn test_fixed_blosc_every_level() -> Unit:
+    levels("fixed", "blosc")
+
+fn test_table_blosc_blosclz_every_level() -> Unit:
+    levels("table", "blosc:blosclz")
+
+fn test_fixed_blosc_blosclz_every_level() -> Unit:
+    levels("fixed", "blosc:blosclz")
+
+fn test_table_blosc_lz4_every_level() -> Unit:
+    levels("table", "blosc:lz4")
+
+fn test_fixed_blosc_lz4_every_level() -> Unit:
+    levels("fixed", "blosc:lz4")
+
+fn test_table_blosc_lz4hc_every_level() -> Unit:
+    levels("table", "blosc:lz4hc")
+
+fn test_fixed_blosc_lz4hc_every_level() -> Unit:
+    levels("fixed", "blosc:lz4hc")
+
+fn test_table_blosc_zlib_every_level() -> Unit:
+    levels("table", "blosc:zlib")
+
+fn test_fixed_blosc_zlib_every_level() -> Unit:
+    levels("fixed", "blosc:zlib")
+
+fn test_table_blosc_zstd_every_level() -> Unit:
+    levels("table", "blosc:zstd")
+
+fn test_fixed_blosc_zstd_every_level() -> Unit:
+    levels("fixed", "blosc:zstd")
+
+fn test_blosc_2_and_unknown_libraries_are_refused() -> Unit:
+    let o = hdf_write_options()
+    for lib in ["blosc2", "blosc2:zstd", "blosc:snappy", "snappy", "zstd"]:
+        let used = HdfWriteOptions("table", "w", false, [], 5, lib, o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+        match frame_write_hdf_with(sample(), "fixtures/binary/hdf5/_written/filters_refused.h5", "k", used):
+            Ok(_size):
+                assert(false)
+            Err(problem):
+                assert(text_contains(problem.message, lib))

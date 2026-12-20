@@ -22,13 +22,8 @@ fn refusal(code: &str, message: impl Into<String>) -> Value {
     Value::ResultErr(Box::new(crate::entropy_error_value(code, message.into())))
 }
 
-fn int_arg(value: &Value, span: Span) -> Result<i64, RuntimeError> {
-    match value {
-        Value::Int(n) => n
-            .to_i64()
-            .ok_or_else(|| invalid("the integer is out of range", span)),
-        _ => Err(invalid("expected Int", span)),
-    }
+pub(crate) fn refusal_value(code: &str, message: impl Into<String>) -> Value {
+    refusal(code, message)
 }
 
 const SHORT: &str = "the compressed data ends early";
@@ -363,7 +358,15 @@ fn codec(format: u8, src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
                     Err("a Zstandard block has the wrong size".to_owned())
                 }
             }),
-        2 => Err("the Snappy codec of Blosc is not read".to_owned()),
+        2 => crate::snappy::decompress(src, expected as u64)
+            .map_err(|e| e.message)
+            .and_then(|v| {
+                if v.len() == expected {
+                    Ok(v)
+                } else {
+                    Err("a Snappy block has the wrong size".to_owned())
+                }
+            }),
         other => Err(format!("a Blosc codec numbered {other}")),
     }
 }

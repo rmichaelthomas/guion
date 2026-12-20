@@ -6096,6 +6096,26 @@
       ],
       "result": "Result[Record[TextMapping], Record[StdError]]",
       "operation": "PickleTexts"
+    },
+    {
+      "name": "native_lzo_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzoCompress"
+    },
+    {
+      "name": "native_blosc_compress",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Bool"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BloscCompress"
     }
   ]
 }

@@ -58,6 +58,7 @@ pub mod data;
 )]
 pub mod deflate;
 mod frames_hdf;
+mod frames_hdf_pack;
 pub mod frames_host;
 mod frames_json;
 mod frames_sas;

@@ -361,6 +361,12 @@ pub fn run_frames(
             crate::frames_hdf::blosc_decompress(&operands, budget, span)?
         }
         FramesFunction::PickleTexts => crate::frames_text::pickle_texts(&operands, budget, span)?,
+        FramesFunction::LzoCompress => {
+            crate::frames_hdf_pack::lzo_compress(&operands, budget, span)?
+        }
+        FramesFunction::BloscCompress => {
+            crate::frames_hdf_pack::blosc_compress(&operands, budget, span)?
+        }
         FramesFunction::LzfDecompress => {
             crate::frames_hdf::lzf_decompress(&operands, budget, span)?
         }

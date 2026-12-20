@@ -16,8 +16,9 @@ warnings.simplefilter("ignore")
 cases = c.Cases("the pandas HDF5 fixtures (Guion's writer)", "expected_hdf5_write.py")
 REL = "fixtures/binary/hdf5/pandas/"
 
-TABLE_SKIP = ("blosc", "lzo", "c_", "fletcher")  # read-only filters are tested by the reader; the writer writes zlib and bzip2
-ROTATION = [("zlib", 0), ("zlib", 5), ("bzip2", 9), ("zlib", 1), ("bzip2", 1), ("zlib", 9), ("bzip2", 5), ("bzip2", 0)]
+TABLE_SKIP = ("c_", "fletcher")  # read-only filters are tested by the reader
+ROTATION = [("zlib", 0), ("zlib", 5), ("bzip2", 9), ("lzo", 5), ("blosc", 4), ("zlib", 1), ("blosc:zstd", 3), ("bzip2", 1), ("blosc:lz4", 9),
+            ("lzo", 1), ("zlib", 9), ("blosc:zlib", 2), ("bzip2", 5), ("blosc:blosclz", 6), ("blosc:lz4hc", 5), ("bzip2", 0)]
 EXTRA = '''
 fn round_trip(name: Text, src: Text, key: Text, format: Text, series: Bool, lib: Text, level: Int, want: List[Text]) -> Unit:
     let dest = "fixtures/binary/hdf5/_written/" + format + "_" + name + ".h5"

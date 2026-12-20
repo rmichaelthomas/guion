@@ -11,6 +11,7 @@ import warnings
 import h5py
 import numpy as np
 import pandas as pd
+import tables
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import expected_binary_common as c  # noqa: E402
@@ -147,15 +148,25 @@ def filter_ids(path):
 filter_files = sorted(glob.glob(os.path.join(WRITTEN, "filters_*.h5")))
 for path in filter_files:
     _, fmt, lib, level = os.path.basename(path)[:-3].split("_")
+    lib = lib.replace("-", ":")
     try:
         got = pd.read_hdf(path, "k")
         same(filters_frame(), got)
         ids = filter_ids(path)
-        want = {"zlib": 1, "bzip2": 307}[lib]
+        want = {"zlib": 1, "bzip2": 307, "lzo": 305}.get(lib, 32001)
         if int(level) > 0 and want not in ids:
             raise AssertionError("filters %s, wanted %d" % (sorted(ids), want))
-        if int(level) == 0 and (1 in ids or 307 in ids):
+        if int(level) == 0 and ids & {1, 307, 305, 32001}:
             raise AssertionError("filters %s at level 0" % sorted(ids))
+        # PyTables names the library and level the file was written with
+        if int(level) > 0:
+            with tables.open_file(path) as t:
+                for node in t.walk_nodes("/", "Leaf"):
+                    fl = node.filters
+                    if node.chunkshape is None or isinstance(node, tables.VLArray):
+                        continue  # a variable-length array's filters compress only its references
+                    if fl.complib != lib or fl.complevel != int(level):
+                        raise AssertionError("PyTables sees %s/%s on %s" % (fl.complib, fl.complevel, node._v_pathname))
         with pd.HDFStore(path, mode="r") as st:
             if fmt == "table":
                 same(filters_frame().iloc[100:900], st.select("k", where="index >= 'r100' and index < 'r900'") if False else st.select("k", start=100, stop=900))
@@ -164,6 +175,25 @@ for path in filter_files:
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
 files = files + filter_files
+# tests_hdf5_multi.gu: the files append_to_multiple and copy wrote hold what pandas writes for the same calls
+for kind in ("multi", "copy"):
+    for path in sorted(glob.glob(os.path.join(WRITTEN, kind + "_*.h5"))):
+        ref = os.path.join(WRITTEN, "ref_" + os.path.basename(path))
+        try:
+            with pd.HDFStore(path, mode="r") as got, pd.HDFStore(ref, mode="r") as want:
+                assert sorted(got.keys()) == sorted(want.keys()), (got.keys(), want.keys())
+                for k in want.keys():
+                    same(want.select(k), got.select(k))
+                    ws, gs = want.get_storer(k), got.get_storer(k)
+                    assert ws.is_table == gs.is_table
+                    if ws.is_table:
+                        assert list(ws.data_columns) == list(gs.data_columns), (k, ws.data_columns, gs.data_columns)
+                        assert ws.nrows == gs.nrows
+            print("ok  ", os.path.basename(path))
+        except Exception as e:  # noqa: BLE001
+            bad.append(path)
+            print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+        files.append(path)
 # tests_hdf5_big.gu: files over 64 MiB open with pandas and hold the numbers that were written
 for name, rows in [("big_fixed", 4500000), ("big_table", 4500000), ("big_column", 9000000)]:
     path = os.path.join(WRITTEN, name + ".h5")
