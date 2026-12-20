@@ -201,7 +201,7 @@ fn ods_scan(data: Bytes, want: Text, position: Int) -> Result[OdsScan, StdError]
                                 if len(cell_row) + cell_repeat > ods_max_cells():
                                     return Err(ods_format_failure("the sheet holds more than " + int_to_text(ods_max_cells()) + " cells"))
                                 var value = made.value
-                                if made.kind == 2 or made.kind == 6:
+                                if made.kind == 2 or made.kind == 6 or made.kind == 10:
                                     set value = int_to_float(len(strings))
                                     set strings = list_push(strings, made.shown)
                                 var step = 0
@@ -266,7 +266,7 @@ fn ods_scan(data: Bytes, want: Text, position: Int) -> Result[OdsScan, StdError]
                             if len(cell_row) + cell_repeat > ods_max_cells():
                                 return Err(ods_format_failure("the sheet holds more than " + int_to_text(ods_max_cells()) + " cells"))
                             var value = made.value
-                            if made.kind == 2 or made.kind == 6:
+                            if made.kind == 2 or made.kind == 6 or made.kind == 10:
                                 set value = int_to_float(len(strings))
                                 set strings = list_push(strings, made.shown)
                             var step = 0
@@ -336,6 +336,10 @@ fn ods_cell_value(cell_type: Text, number: Text, text: Text) -> Result[OdsValue,
         let instant = docio_iso_instant(number)
         if instant[0] < 0.5:
             return Err(ods_format_failure("a date cell holds `" + number + "`"))
+        let exact = docio_iso_exact(number)
+        if exact[0] == 1:
+            # microseconds, a colon, the nanoseconds below them: no digit of the cell is lost
+            return Ok(OdsValue(10, 0.0, int_to_text(exact[1]) + ":" + int_to_text(exact[2])))
         return Ok(OdsValue(9, instant[1], ""))
     if cell_type == "time":
         let duration = ods_duration_seconds(number)

@@ -24,6 +24,8 @@ import "math.gu"
 import "text.gu"
 import "index.gu"
 import "group.gu"
+import "timestamp.gu"
+import "timestamp_parse.gu"
 
 # A lexical token: `kind` is `num`, `str`, `name`, `var` (an `@name`), `op` or `end`.
 record Token:
@@ -236,7 +238,39 @@ fn arith_values(ctx: Ctx, a: Val, op: Text, b: Val, pos: Int) -> Result[Val, Std
     let right = as_column(ctx, b, pos)?
     return wrap(column_binary(left, op, right), pos)
 
-fn compare_values(ctx: Ctx, a: Val, op: Text, b: Val, pos: Int) -> Result[Val, StdError]:
+# A quoted date next to a timestamp column is read as a timestamp (on the clock of the column's zone), as pandas does:
+# `t > '2020-01-01 00:00:01.5'`. Any other pairing is left as it is.
+fn quoted_time(ctx: Ctx, val: Val, other: Val, pos: Int) -> Result[Val, StdError]:
+    if val.kind != "scalar" or val.scalar.kind != "text" or other.kind != "column" or column_kind(other.column) != "timestamp":
+        return Ok(val)
+    var parsed = column_to_datetime(column_text("v", [val.scalar.text]))
+    match parsed:
+        Err(problem):
+            return Err(expr_error("`" + val.scalar.text + "` is not a date: " + problem.message, pos))
+        Ok(made):
+            var one = made
+            match map_get(column_meta(other.column), "tz"):
+                Some(zone):
+                    if zone != "" and column_tz_text(made) == "":
+                        match column_tz_localize(made, zone, "raise", "raise"):
+                            Ok(placed):
+                                set one = placed
+                            Err(problem):
+                                return Err(expr_error(problem.message, pos))
+                None:
+                    let nothing = 0
+            return Ok(column_val(column_take(one, array_i64_zeros([rows_of(ctx)]))))
+
+fn column_tz_text(column: Column) -> Text:
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+fn compare_values(ctx: Ctx, a0: Val, op: Text, b0: Val, pos: Int) -> Result[Val, StdError]:
+    let a = quoted_time(ctx, a0, b0, pos)?
+    let b = quoted_time(ctx, b0, a0, pos)?
     if a.kind == "list" or b.kind == "list":
         return Err(expr_error("a list cannot be compared with `" + op + "`", pos))
     if a.kind == "scalar" and b.kind == "scalar":

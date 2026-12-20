@@ -489,7 +489,27 @@ pub fn column_timestamp_display(column: Column, joiner: Text) -> List[Text]:
             return column_timestamp_texts(column, joiner)
 
 # `what` is one of year, month, day, hour, minute, second or weekday.
+# A part of a time of day (a `time` column counts microseconds, or nanoseconds with unit `ns`).
+fn time_part(column: Column, what: Text) -> Column:
+    var nanos = column_ints(column)
+    if column_unit(column) != "ns":
+        set nanos = array_mul_scalar(nanos, 1000)
+    var values = array_i64_zeros([column_len(column)])
+    if what == "hour":
+        set values = array_div_scalar(nanos, 3600000000000)
+    else if what == "minute":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 60000000000), 60)
+    else if what == "second":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 1000000000), 60)
+    else if what == "microsecond":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 1000), 1000000)
+    else:
+        set values = ints_mod_scalar(nanos, 1000)
+    return column_from_i64(column_name(column), values, column_valid(column))
+
 fn part(column: Column, what: Text) -> Result[Column, StdError]:
+    if column_kind(column) == "time" and (what == "hour" or what == "minute" or what == "second"):
+        return Ok(time_part(column, what))
     let micros = local_view(column)?
     var code = 6
     if what == "year":
@@ -585,11 +605,15 @@ fn calendar(column: Column) -> Result[List[Array[i64]], StdError]:
 
 # `dt.microsecond` (0 to 999999) and `dt.nanosecond` (0 to 999, nonzero only for a `ns` column).
 pub fn column_microsecond(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "time":
+        return Ok(time_part(column, "microsecond"))
     let micros = local_view(column)?
     let within = array_sub(into_day_micros(micros), array_mul_scalar(array_div_scalar(into_day_micros(micros), 1000000), 1000000))
     return Ok(i64_part(column, within))
 
 pub fn column_nanosecond(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "time":
+        return Ok(time_part(column, "nanosecond"))
     let micros = local_view(column)?
     if column_kind(column) == "date":
         return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
@@ -1075,6 +1099,9 @@ fn nanos_per_tick(unit: Text) -> Int:
 
 # `how` is `floor`, `ceil`, `round` (halves to the even neighbour, as pandas) or `normalize`.
 fn snap(column: Column, freq: Text, how: Text) -> Result[Column, StdError]:
+    if column_kind(column) == "duration" and how != "normalize":
+        # a duration rounds to a multiple of the frequency of the span itself
+        return snap_ticks(column, freq, how)
     if column_kind(column) != "timestamp":
         return Err(timestamp_error(column))
     let zone = zone_of(column)
@@ -1109,7 +1136,7 @@ fn snap_ticks(column: Column, freq: Text, how: Text) -> Result[Column, StdError]
     return Ok(column_assemble_like(column, result))
 
 fn column_assemble_like(column: Column, values: Array[i64]) -> Column:
-    return column_with_meta_map(column_from_ints_kind(column_name(column), "timestamp", values, column_valid(column)), column_meta(column))
+    return column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), values, column_valid(column)), column_meta(column))
 
 # `dt.floor(freq)`, `dt.ceil(freq)`, `dt.round(freq)` for fixed frequencies from the Unix epoch, and
 # `dt.normalize()` (midnight of the same day). `round` sends a half to the even multiple.

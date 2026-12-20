@@ -669,24 +669,31 @@ pub record DateRangeOptions:
     name: Text
     inclusive: Text
     unit: Text
+    # nanoseconds beyond the microsecond of the start and of the end (an `Instant` counts microseconds)
+    start_nanos: Int
+    end_nanos: Int
 
 pub fn date_range_options() -> DateRangeOptions:
-    return DateRangeOptions("", false, "", "both", "")
+    return DateRangeOptions("", false, "", "both", "", 0, 0)
+
+# The start and the end of a range with the nanoseconds a scalar from a nanosecond column carries (0 to 999 each).
+pub fn date_range_with_nanos(options: DateRangeOptions, start_nanos: Int, end_nanos: Int) -> DateRangeOptions:
+    return DateRangeOptions(options.tz, options.normalize, options.name, options.inclusive, options.unit, start_nanos, end_nanos)
 
 pub fn date_range_with_tz(options: DateRangeOptions, tz: Text) -> DateRangeOptions:
-    return DateRangeOptions(tz, options.normalize, options.name, options.inclusive, options.unit)
+    return DateRangeOptions(tz, options.normalize, options.name, options.inclusive, options.unit, options.start_nanos, options.end_nanos)
 
 pub fn date_range_with_normalize(options: DateRangeOptions, normalize: Bool) -> DateRangeOptions:
-    return DateRangeOptions(options.tz, normalize, options.name, options.inclusive, options.unit)
+    return DateRangeOptions(options.tz, normalize, options.name, options.inclusive, options.unit, options.start_nanos, options.end_nanos)
 
 pub fn date_range_with_name(options: DateRangeOptions, name: Text) -> DateRangeOptions:
-    return DateRangeOptions(options.tz, options.normalize, name, options.inclusive, options.unit)
+    return DateRangeOptions(options.tz, options.normalize, name, options.inclusive, options.unit, options.start_nanos, options.end_nanos)
 
 pub fn date_range_with_inclusive(options: DateRangeOptions, inclusive: Text) -> DateRangeOptions:
-    return DateRangeOptions(options.tz, options.normalize, options.name, inclusive, options.unit)
+    return DateRangeOptions(options.tz, options.normalize, options.name, inclusive, options.unit, options.start_nanos, options.end_nanos)
 
 pub fn date_range_with_unit(options: DateRangeOptions, unit: Text) -> DateRangeOptions:
-    return DateRangeOptions(options.tz, options.normalize, options.name, options.inclusive, unit)
+    return DateRangeOptions(options.tz, options.normalize, options.name, options.inclusive, unit, options.start_nanos, options.end_nanos)
 
 fn midnight(micros: Int) -> Int:
     return (micros // day_micros()) * day_micros()
@@ -782,6 +789,9 @@ pub fn date_range(start: Instant, end: Option[Instant], periods: Option[Int], fr
 pub fn date_range_ending(end: Instant, periods: Int, freq: Text) -> Result[Column, StdError]:
     return build_range(None, Some(end), Some(periods), freq, date_range_options(), true)
 
+pub fn date_range_ending_with(end: Instant, periods: Int, freq: Text, options: DateRangeOptions) -> Result[Column, StdError]:
+    return build_range(None, Some(end), Some(periods), freq, options, true)
+
 pub fn date_range_with(start: Instant, end: Option[Instant], periods: Option[Int], freq: Text, options: DateRangeOptions) -> Result[Column, StdError]:
     return build_range(Some(start), end, periods, freq, options, false)
 
@@ -811,6 +821,10 @@ fn build_range(start: Option[Instant], end: Option[Instant], periods: Option[Int
                 let nothing = 0
     var values: List[Int] = []
     var unit = options.unit
+    if freq != "" and options.tz == "" and not options.normalize:
+        let tick = freq_parse(freq)?
+        if is_tick(tick.kind) and (tick.kind == "ns" or options.start_nanos != 0 or options.end_nanos != 0):
+            return nanosecond_range(tick, first, stop, periods, options, have_first, backward)
     if freq == "":
         set values = even_spacing(first, stop, periods)?
     else:
@@ -854,6 +868,58 @@ fn build_range(start: Option[Instant], end: Option[Instant], periods: Option[Int
     if options.tz != "":
         return column_tz_localize(column, options.tz, "raise", "raise")
     return Ok(column)
+
+# A range of ticks counted in nanoseconds (a frequency finer than a microsecond, or a start or end with nanoseconds):
+# the column counts nanoseconds. A zoned range of nanoseconds is not supported.
+fn nanosecond_range(offset: Offset, first: Int, stop: Option[Int], periods: Option[Int], options: DateRangeOptions, have_first: Bool, backward: Bool) -> Result[Column, StdError]:
+    let step = offset.n * tick_nanos(offset.kind)
+    if step <= 0:
+        return Err(value_error("a frequency must step forward"))
+    let origin = first * 1000 + options.start_nanos
+    var limit = -1
+    match periods:
+        Some(value):
+            if value < 0:
+                return Err(value_error("periods must be at least 0"))
+            set limit = value
+        None:
+            let nothing = 0
+    var values: List[Int] = []
+    var stop_ns = 0
+    var have_stop = false
+    match stop:
+        Some(value):
+            set stop_ns = value * 1000 + options.end_nanos
+            set have_stop = true
+        None:
+            let nothing = 0
+    if limit < 0 and not (have_stop and have_first):
+        return Err(value_error("date_range needs two of start, end and periods"))
+    if not have_first and not have_stop:
+        return Err(value_error("date_range needs a start or an end"))
+    var count = limit
+    if have_first and have_stop and limit < 0:
+        if stop_ns < origin:
+            set count = 0
+        else:
+            set count = (stop_ns - origin) // step + 1
+    if count > 50000000:
+        return Err(value_error("date_range would make " + int_to_text(count) + " values, more than 50000000"))
+    var at = 0
+    if have_first and not backward:
+        while at < count:
+            set values = list_push(values, origin + at * step)
+            set at = at + 1
+    else:
+        while at < count:
+            set values = list_push(values, stop_ns - (count - 1 - at) * step)
+            set at = at + 1
+    if len(values) > 0:
+        if (options.inclusive == "right" or options.inclusive == "neither") and have_first and not backward and values[0] == origin:
+            set values = list_drop_first(values)
+        if (options.inclusive == "left" or options.inclusive == "neither") and have_stop and len(values) > 0 and values[len(values) - 1] == stop_ns:
+            set values = list_drop_last(values)
+    return Ok(column_with_meta(column_from_ints_kind(options.name, "timestamp", array_i64(values), array_bool_zeros([0])), "unit", "ns"))
 
 # A range of clock steps on an aware clock: the start (and end) are read on the zone's clock, the steps are elapsed time.
 fn absolute_range(offset: Offset, first: Int, stop: Option[Int], periods: Option[Int], options: DateRangeOptions, unit: Text) -> Result[Column, StdError]:

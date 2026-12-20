@@ -623,7 +623,11 @@ fn reindex_positions(level: Column, labels: Column, options: ReindexOptions) -> 
                 var gap = wanted - array_get(values, source)
                 if gap < 0.0:
                     set gap = -gap
-                if gap > options.tolerance:
+                # a timestamp or duration tolerance is in microseconds; the pair counts the unit of the labels
+                var allowed = options.tolerance
+                if column_kind(pair[0]) == "timestamp" or column_kind(pair[0]) == "duration":
+                    set allowed = allowed * int_to_float(cal_unit_per_second(column_unit(pair[0]))) / 1000000.0
+                if gap > allowed:
                     set source = -1
             if source >= 0:
                 if source == run_source:
