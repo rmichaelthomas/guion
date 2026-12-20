@@ -55,7 +55,7 @@ fn test_chunks_of_a_where() -> Unit:
     same_as_list(HdfReadOptions([], None, None, "a < 2500", ""), 700, 4, 2500)
 
 fn test_chunks_of_a_range_and_columns() -> Unit:
-    same_as_list(HdfReadOptions(["a"], Some(100), Some(-50), "", ""), 400, 7, 2850)
+    same_as_list(HdfReadOptions(["a"], Some(100), Some(-50), "", ""), 400, 8, 2850)
 
 fn test_chunks_out_of_order() -> Unit:
     let r = reader(hdf_read_options(), 1000)
