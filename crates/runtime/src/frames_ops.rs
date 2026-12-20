@@ -594,20 +594,22 @@ impl Instance {
                 self.finish_effect(effect, EffectOutcome::Returned);
                 Ok(Some(value))
             }
-            Err(failure) => match parquet_outcome(failure, path.as_ref(), budget.as_ref(), span) {
-                ParquetOutcome::Returned(value) => {
-                    self.finish_effect(effect, EffectOutcome::ReturnedError);
-                    Ok(Some(value))
+            Err(failure) => {
+                match parquet_outcome(failure, path.as_ref(), budget.as_ref(), span, true) {
+                    ParquetOutcome::Returned(value) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        Ok(Some(value))
+                    }
+                    ParquetOutcome::Fault(error) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        Err(error)
+                    }
+                    ParquetOutcome::Cancelled => {
+                        self.finish_effect(effect, EffectOutcome::Interrupted);
+                        Ok(None)
+                    }
                 }
-                ParquetOutcome::Fault(error) => {
-                    self.finish_effect(effect, EffectOutcome::ReturnedError);
-                    Err(error)
-                }
-                ParquetOutcome::Cancelled => {
-                    self.finish_effect(effect, EffectOutcome::Interrupted);
-                    Ok(None)
-                }
-            },
+            }
         }
     }
 }

@@ -6028,6 +6028,10 @@ pub struct AllocationPool {
     refused: AtomicBool,
     /// Whether a parallel call was made while this allowance was in force.
     nested: AtomicBool,
+    /// Whether this allowance is one worker's share of a parallel call. It is not refilled from
+    /// what the process holds, as every worker would be given the whole limit that way: a worker
+    /// that needs more than its share is refused and its item runs again after the others.
+    share_only: AtomicBool,
 }
 
 thread_local! {
@@ -6094,7 +6098,13 @@ impl AllocationPool {
             low: AtomicUsize::new(remaining),
             refused: AtomicBool::new(false),
             nested: AtomicBool::new(false),
+            share_only: AtomicBool::new(false),
         }
+    }
+
+    /// Makes this allowance a worker's share: see `share_only`.
+    pub fn limit_to_share(&self) {
+        self.share_only.store(true, Ordering::Relaxed);
     }
 
     /// Notes that a parallel call was made under this allowance.
@@ -6184,6 +6194,9 @@ impl AllocationPool {
     /// Resets the allowance to the limit minus the memory actually held, then retries.
     #[cold]
     fn refill_from_live_memory(&self, bytes: usize, floor: usize) -> bool {
+        if self.share_only.load(Ordering::Relaxed) {
+            return false;
+        }
         let Some(held) = live_memory() else {
             return false;
         };
@@ -6453,6 +6466,26 @@ impl Budget {
             }
         }
         allocated
+    }
+
+    /// How many more bytes this run may hold: what its allowance has left, or the limit less what the
+    /// process holds when a probe is registered (the allowance is refilled to that when it runs out).
+    /// Output that grows in a buffer the budget does not see (a decompressor's) is stopped by this.
+    pub fn allocation_headroom(&self) -> usize {
+        let remaining = self.allocation.remaining();
+        let refilled = live_memory()
+            .map(|held| self.allocation.limit().saturating_sub(held))
+            .unwrap_or(0);
+        remaining
+            .max(refilled)
+            .saturating_sub(self.allocation_floor)
+    }
+
+    /// The most bytes an in-memory decompression may produce under this run: `ceiling`, and half of
+    /// `allocation_headroom` (the output buffer grows by doubling, and the value made from it is charged
+    /// again, so half is what lets both fit inside the limit).
+    pub fn decompress_ceiling(&self, ceiling: u64) -> u64 {
+        ceiling.min((self.allocation_headroom() / 2) as u64)
     }
 
     /// Starts counting the bytes this thread charges to the allocation pool.

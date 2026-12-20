@@ -16,7 +16,10 @@ pub import "std:http_types"
 # E_COMPRESS_LIMIT as soon as the output would pass it, having produced at most `max_output`
 # bytes, and a result exactly `max_output` long is allowed. A negative `max_output` is
 # E_COMPRESS_ARGUMENT. The ceiling can only be lowered by the caller: it is also capped by
-# `[runtime] decompress_limit_bytes` in guion.toml (default 1 GiB), which no argument raises.
+# `[runtime] decompress_limit_bytes` in guion.toml (default 1 GiB), which no argument raises, and
+# in memory at half of what the run's allocation limit (`allocation_limit_bytes`) still allows: the call
+# stops there with E_COMPRESS_LIMIT, however large `max_output` is, so a small input cannot grow past
+# the run's memory. (The file functions stream to disk and use only `decompress_limit_bytes`.)
 #
 # Other typed errors: E_COMPRESS_TRUNCATED (the data ends early, including empty input) and
 # E_COMPRESS_CORRUPT (a bad header, a bad checksum, or invalid deflate data). Neither panics.

@@ -1002,7 +1002,7 @@ fn a_guion_program_reads_writes_and_reports_typed_errors() {
 }
 
 #[test]
-fn a_program_over_the_allocation_limit_stops_with_the_limit_error() {
+fn a_read_over_the_allocation_limit_is_an_error_the_program_can_handle() {
     let root = std::env::temp_dir().join(format!("guion-parquet-limit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -1014,9 +1014,11 @@ fn a_program_over_the_allocation_limit_stops_with_the_limit_error() {
         allocation_limit_bytes: 50_000,
         ..HostPolicy::default()
     };
-    let error = run_guion(PROGRAM, policy, &root).unwrap_err();
+    let output = run_guion(PROGRAM, policy, &root).unwrap();
     let _ = std::fs::remove_dir_all(&root);
-    assert!(error.starts_with("R_ALLOCATION_LIMIT"), "{error}");
+    println!("{output}");
+    // a read that needs more than the allowance is a typed error the program handles, not a fault
+    assert!(output.contains("E_PARQUET_LIMIT"), "{output}");
 }
 
 #[test]

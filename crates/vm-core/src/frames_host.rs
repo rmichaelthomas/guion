@@ -452,8 +452,11 @@ pub fn run_frames(
                     span,
                 ));
             };
-            let outcome = crate::compress::effective_limit(max_output, decompress_ceiling)
-                .and_then(|limit| crate::lz4_frame::decompress(data, limit));
+            let outcome = crate::compress::effective_limit(
+                max_output,
+                budget.decompress_ceiling(decompress_ceiling),
+            )
+            .and_then(|limit| crate::lz4_frame::decompress(data, limit));
             match outcome {
                 Ok(unpacked) => {
                     charge_allocation(budget, unpacked.len(), span)?;

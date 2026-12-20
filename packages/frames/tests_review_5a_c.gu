@@ -336,3 +336,20 @@ fn test_review_c_row_timestamp_floors_to_the_microsecond_and_row_get_is_exact() 
     let frame = unwrap(frame_new([digits]))
     assert(ints_of(unwrap(frame_apply_rows_i64(frame, rt_probe))) == [1577836800123456, -1])
     assert(ints_of(unwrap(frame_apply_rows_i64(frame, rt_exact)))[0] == 1577836800123456789)
+
+# Review D finding 4: a time64[ns] at either end of the 64-bit range is an Err, not a trap in the multiply.
+fn test_review_d4_time64_nanoseconds_at_both_ends_of_the_range_are_errors_not_traps() -> Unit:
+    for name in ["-9223372036854775808", "9223372036854775807", "-1", "86400000000000", "-2147483648"]:
+        let made = frame_read_parquet("fixtures/binary/parquet_units/review_d/pq_t64ns_" + name + ".parquet")
+        assert(is_ok(made) == false)
+        assert(error(made).code == "E_FRAME_VALUE")
+    for name in ["0", "86399999999999"]:
+        let made = unwrap(frame_read_parquet("fixtures/binary/parquet_units/review_d/pq_t64ns_" + name + ".parquet"))
+        assert(frame_rows(made) == 3)
+
+# Review D finding 13: a Parquet file that needs more than the run's allowance (50 million zeros in 250 KB) is an Err the
+# program can handle, not an uncatchable fault.
+fn test_review_d13_a_parquet_bomb_is_an_error_not_a_fault() -> Unit:
+    let made = frame_read_parquet("fixtures/binary/parquet_units/review_d/bomb_zeros.parquet")
+    assert(is_ok(made) == false)
+    assert(error(made).code == "E_PARQUET_LIMIT")

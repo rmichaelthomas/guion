@@ -2052,6 +2052,7 @@ E_PARQUET_ARGUMENT
 E_PARQUET_COLUMN
 E_PARQUET_FORMAT
 E_PARQUET_KEY
+E_PARQUET_LIMIT
 E_PARQUET_SHAPE
 E_PARQUET_UNSUPPORTED
 E_PARQUET_VALUE
@@ -2624,4 +2625,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:3c08e6ccdf45c24f98adfc129fe6ed402b8cd1a4773323a4c914ae82302e2309. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:43ab867e9dbbc9993d6cd31942d0a603ee5d0fc5061bcb2887b3b982046be78c. Validated by `cargo xtask agent-reference --check`. -->

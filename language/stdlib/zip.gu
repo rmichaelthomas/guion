@@ -24,7 +24,8 @@ import "std:fs"
 # encrypted. It reads nothing but the directory and reports names even when zip_extract would
 # refuse them. zip_read_entry(archive, name, max_output) returns one entry's bytes (the last entry
 # of that name if it occurs twice), refusing one that declares or holds more than `max_output`
-# bytes, or more than `[runtime] decompress_limit_bytes`, with E_COMPRESS_LIMIT before it is
+# bytes, or more than `[runtime] decompress_limit_bytes`, or more than half of what the run's allocation
+# limit still allows (the entry is read into memory), with E_COMPRESS_LIMIT before it is
 # inflated; an entry that holds more or fewer bytes than it declares is E_ZIP_FORMAT, so a zip
 # bomb is bounded by both the argument and the sizes it declares. A name that is not in the
 # archive is E_ZIP_NOT_FOUND, and a directory entry is E_ZIP_FORMAT.

@@ -2282,11 +2282,15 @@ enum ParquetOutcome {
     Cancelled,
 }
 
+/// A file read that needs more memory than the run's allocation limit allows is a typed `Err` the program
+/// can handle (`reading`), like a Feather file of the same size: the file asked for it, not the program.
+/// A write that runs out stays the limit's fault.
 fn parquet_outcome(
     failure: parquet::Failure,
     label: &str,
     budget: &Budget,
     span: Span,
+    reading: bool,
 ) -> ParquetOutcome {
     match failure.labelled(label) {
         parquet::Failure::Code(code, message) => {
@@ -2300,6 +2304,16 @@ fn parquet_outcome(
             };
             ParquetOutcome::Returned(file_error_result(fs_ops::file_error(
                 &error, fallback, what, label, span,
+            )))
+        }
+        parquet::Failure::Allocation(bytes) if reading => {
+            ParquetOutcome::Returned(file_error_result(RuntimeError::new(
+                "E_PARQUET_LIMIT",
+                format!(
+                    "`{label}` needs {bytes} more bytes than the run's allocation limit of {} allows (raise `allocation_limit_bytes` under `[runtime]` in guion.toml)",
+                    budget.allocation.limit()
+                ),
+                span,
             )))
         }
         parquet::Failure::Allocation(bytes) => {
@@ -3317,7 +3331,8 @@ impl Instance {
                 artifact: &self.artifact,
                 toml: &mut self.toml_documents,
                 xml: &mut self.xml_documents,
-                decompress_ceiling: self.policy.decompress_limit_bytes as u64,
+                decompress_ceiling: budget
+                    .decompress_ceiling(self.policy.decompress_limit_bytes as u64),
                 max_workers: Some(self.policy.max_parallelism),
             },
         )? {
@@ -4316,7 +4331,13 @@ impl Instance {
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
-                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &path,
+                            budget.as_ref(),
+                            instruction.span,
+                            true,
+                        ) {
                             ParquetOutcome::Returned(value) => push_stack!(value),
                             ParquetOutcome::Fault(error) => return Err(error),
                             ParquetOutcome::Cancelled => return Ok(()),
@@ -4451,7 +4472,13 @@ impl Instance {
                         push_stack!(result);
                     }
                     Err(failure) => {
-                        match parquet_outcome(failure, &label, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &label,
+                            budget.as_ref(),
+                            instruction.span,
+                            true,
+                        ) {
                             ParquetOutcome::Returned(value) => {
                                 if let Some(effect) = effect {
                                     self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -4547,7 +4574,13 @@ impl Instance {
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
-                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &path,
+                            budget.as_ref(),
+                            instruction.span,
+                            false,
+                        ) {
                             ParquetOutcome::Returned(value) => push_stack!(value),
                             ParquetOutcome::Fault(error) => return Err(error),
                             ParquetOutcome::Cancelled => return Ok(()),
@@ -4727,7 +4760,16 @@ impl Instance {
                     },
                     operands[0].as_str(),
                 );
-                let outcome = fs_ops::run(&self.policy, function, &operands, instruction.span);
+                let outcome = if matches!(function, guion_model::FsFunction::ZipReadEntry) {
+                    // The entry is read into memory: it stops where the run's allowance would.
+                    let mut policy = self.policy.clone();
+                    policy.decompress_limit_bytes = budget
+                        .decompress_ceiling(self.policy.decompress_limit_bytes as u64)
+                        as usize;
+                    fs_ops::run(&policy, function, &operands, instruction.span)
+                } else {
+                    fs_ops::run(&self.policy, function, &operands, instruction.span)
+                };
                 self.finish_effect(
                     effect,
                     match &outcome {
@@ -9709,7 +9751,15 @@ impl Instance {
                     } else {
                         (started_alloc, step_allowance)
                     };
-                    let mut run = items.run(index, alloc, steps, &flag, None);
+                    // Workers that run at once share one allowance: each gets its share, so together they stay
+                    // inside the limit. An item refused on its share runs again, in order, against what is
+                    // left (see `capped_out`), as a sequential run would have given it.
+                    let cap = if exact || items.effectful {
+                        usize::MAX
+                    } else {
+                        (started_alloc / worker_count.max(1)).max(1)
+                    };
+                    let mut run = items.run(index, alloc, steps, cap, &flag, None);
                     running[worker_id].store(usize::MAX, Ordering::SeqCst);
                     if exact {
                         items.settle(&mut run, index, owed_alloc, owed_steps);
@@ -9718,6 +9768,7 @@ impl Instance {
                     }
                     // A fault stops the items above it; with per-item results nothing does.
                     let fails = !try_mode
+                        && !run.capped_out
                         && matches!(&run.result, Err(error) if error.code != "R_CANCELLED");
                     if fails {
                         failed_at.fetch_min(index, Ordering::SeqCst);
@@ -9774,7 +9825,14 @@ impl Instance {
                     };
                     let again = items.duplicate();
                     let run = thread::spawn(move || {
-                        again.run(index, alloc, steps, &Arc::new(AtomicBool::new(false)), None)
+                        again.run(
+                            index,
+                            alloc,
+                            steps,
+                            usize::MAX,
+                            &Arc::new(AtomicBool::new(false)),
+                            None,
+                        )
                     })
                     .join()
                     .unwrap_or_else(|_| ItemRun::lost(span, alloc, steps));
@@ -9801,6 +9859,7 @@ impl Instance {
                         index,
                         alloc,
                         steps,
+                        usize::MAX,
                         &Arc::new(AtomicBool::new(false)),
                         Some(all_left),
                     )
@@ -9964,6 +10023,9 @@ struct ItemRun {
     effectful: bool,
     /// When it began.
     started: std::time::Instant,
+    /// Whether it was refused while running on a share of the allowance smaller than it is owed: the
+    /// refusal says nothing about the run, so the item runs again against what the lower items left.
+    capped_out: bool,
 }
 
 impl ItemRun {
@@ -9987,6 +10049,7 @@ impl ItemRun {
             nested: false,
             effectful: false,
             started: std::time::Instant::now(),
+            capped_out: false,
         }
     }
 
@@ -10002,6 +10065,9 @@ impl ItemRun {
     /// `steps`. An item that made a parallel call of its own needs a block of instructions to
     /// spare as well, as the fuel its inner call sees is held in blocks.
     fn admitted(&self, alloc: usize, steps: u64, floor: usize) -> bool {
+        if self.capped_out {
+            return false;
+        }
         // An item that can reach an outside effect is never run again (its effects would happen
         // twice); `settle` judges it by what it used instead.
         if self.effectful || (self.start_alloc == alloc && self.start_steps == steps) {
@@ -10244,6 +10310,7 @@ impl ParallelItems {
         index: usize,
         alloc: usize,
         steps: u64,
+        cap: usize,
         cancel: &Arc<AtomicBool>,
         redo: Option<Option<Duration>>,
     ) -> ItemRun {
@@ -10269,6 +10336,7 @@ impl ParallelItems {
                 nested: false,
                 effectful: self.effectful,
                 started,
+                capped_out: false,
             };
         if redo.is_none()
             && all_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -10284,13 +10352,15 @@ impl ParallelItems {
                 String::new(),
             );
         }
+        let pool =
+            guion_vm_core::AllocationPool::with_remaining(self.allocation_limit, alloc.min(cap));
+        if cap < alloc {
+            pool.limit_to_share();
+        }
         let budget = Arc::new(Budget {
             remaining: guion_vm_core::CachePadded::new(AtomicU64::new(steps)),
             instruction_limit: self.instruction_limit,
-            allocation: Arc::new(guion_vm_core::AllocationPool::with_remaining(
-                self.allocation_limit,
-                alloc,
-            )),
+            allocation: Arc::new(pool),
             allocation_floor: self.floor,
             cancellation: self.cancellation.clone(),
             local_cancellation: Some(cancel.clone()),
@@ -10441,6 +10511,9 @@ impl ParallelItems {
             &result,
             Err(error) if error.code == "R_STEP_LIMIT" || error.code == "R_ALLOCATION_LIMIT"
         );
+        // An item that ran on a smaller share than it is owed reports as if it had run on all of it.
+        let shrunk = alloc.saturating_sub(alloc.min(cap));
+        let refused = pool.was_refused() || limit_fault;
         ItemRun {
             result,
             output,
@@ -10448,13 +10521,14 @@ impl ParallelItems {
             thread_id: thread_id.clone(),
             start_alloc: alloc,
             start_steps: steps,
-            low: pool.low_water(),
-            end_alloc: pool.remaining(),
+            low: pool.low_water().saturating_add(shrunk),
+            end_alloc: pool.remaining().saturating_add(shrunk),
             steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
-            refused: pool.was_refused() || limit_fault,
+            refused,
             nested: pool.had_nested(),
             effectful: self.effectful,
             started,
+            capped_out: refused && shrunk > 0,
         }
     }
 }
