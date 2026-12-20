@@ -1,7 +1,7 @@
 [package]
 name = "terms"
 version = "0.1.0"
-guion = ">=0.13.0"
+guion = ">=0.14.0"
 entry = "src/lib.gu"
 exports = ["src/lib.gu"]
 
