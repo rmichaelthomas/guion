@@ -1232,7 +1232,9 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
             var j = hw_make(c, "json", "object", "O", 8, w5_empty(), rows)
             set prepared = list_push(prepared, HwCol(j.name, "json", j.dtype, j.base, j.width, j.raw, "", "", false, hw_no_cats(), "", false, hw_no_texts(), j.codes, j.valid, rows, true))
         else:
-            set prepared = list_push(prepared, hw_column(c, opts)?)
+            # A fixed frame keeps its texts as pickled objects: the encoding is only recorded, never applied to them.
+            let plain = HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, "utf-8", "strict", opts.series)
+            set prepared = list_push(prepared, hw_column(c, plain)?)
     if series:
         let col = prepared[0]
         var name_attr = w5_attr_ascii("name", "N.")

@@ -194,6 +194,17 @@ for kind in ("multi", "copy"):
             bad.append(path)
             print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
         files.append(path)
+# tests_hdf5_more.gu: files written with other encodings read the same in pandas as the file pandas wrote for the same call
+for path in sorted(glob.glob(os.path.join(WRITTEN, "more_enc_*.h5"))):
+    ref = os.path.join(WRITTEN, "ref_" + os.path.basename(path))
+    try:
+        with pd.HDFStore(path, mode="r") as got, pd.HDFStore(ref, mode="r") as want:
+            same(want.select("k") if want.get_storer("k").is_table else want["k"], got.select("k") if got.get_storer("k").is_table else got["k"])
+        print("ok  ", os.path.basename(path))
+    except Exception as e:  # noqa: BLE001
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+    files.append(path)
 # tests_hdf5_big.gu: files over 64 MiB open with pandas and hold the numbers that were written
 for name, rows in [("big_fixed", 4500000), ("big_table", 4500000), ("big_column", 9000000)]:
     path = os.path.join(WRITTEN, name + ".h5")
