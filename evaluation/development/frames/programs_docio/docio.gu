@@ -1,0 +1,64 @@
+import "pkg:frames/src/lib.gu"
+import "pkg:frames/src/sql.gu"
+import "std:sqlite"
+
+# Times the document formats of `frames` on generated data: the median of three timed calls after one warm-up
+# call, printed as `label median_ms checksum` (the same lanes, and the same checksums, as docio_pd.py).
+
+fn total(frame: Frame, name: Text) -> Float64:
+    return column_sum(unwrap(frame_column(frame, name)))
+
+fn lane(index: Int, wide: Frame, rows: Frame) -> Float64:
+    if index == 0:
+        let frame = unwrap(frame_read_excel("data/wide.xlsx"))
+        return total(frame, "c0") + total(frame, "f1") + int_to_float(frame_rows(frame))
+    else if index == 1:
+        unwrap(frame_write_excel_with(wide, "out_guion.xlsx", "Data", excel_write_with_index(excel_write_options(), false, [])))
+        return int_to_float(frame_rows(wide))
+    else if index == 2:
+        let db = unwrap(sqlite_open("data/rows.sqlite"))
+        let frame = unwrap(frame_read_sql(db, "select id, \"group\", x, y from rows", []))
+        return total(frame, "x") + int_to_float(frame_rows(frame))
+    else if index == 3:
+        let db = unwrap(sqlite_open("out_guion.sqlite"))
+        unwrap(frame_write_sql(rows, db, "rows", sql_write_with_if_exists(sql_write_with_index(sql_write_options(), false, []), "replace")))
+        return int_to_float(frame_rows(rows))
+    else if index == 4:
+        let frame = unwrap(frame_read_xml("data/wide.xml"))
+        return total(frame, "c0") + total(frame, "f1") + int_to_float(frame_rows(frame))
+    else if index == 5:
+        let frame = unwrap(frames_read_html("data/wide.html"))[0]
+        return total(frame, "c0") + total(frame, "f1") + int_to_float(frame_rows(frame))
+    else:
+        let frame = unwrap(frame_read_parquet_filtered("data/rows.parquet", [[parquet_filter_int("id", ">=", 900000)], [parquet_filter_text("group", "==", "g121")]]))
+        return total(frame, "x") + int_to_float(frame_rows(frame))
+
+fn timed(label: Text, index: Int, wide: Frame, rows: Frame) -> Unit:
+    var check = lane(index, wide, rows)
+    var samples: List[Float64] = []
+    var round = 0
+    while round < 3:
+        let start = unix_time_ms()
+        set check = lane(index, wide, rows)
+        let end = unix_time_ms()
+        set samples = list_push(samples, int_to_float(end - start))
+        set round = round + 1
+    let ordered = sort(samples)
+    print(label + " " + float_to_text(ordered[1]) + " " + float_to_text(check))
+
+fn main() -> Unit:
+    let wide = unwrap(frame_read_parquet("data/wide.parquet"))
+    let rows = unwrap(frame_read_parquet("data/rows.parquet"))
+    let names = ["xlsx_read", "xlsx_write", "sql_read", "sql_write", "xml_read", "html_read", "parquet_filtered"]
+    # LANE names one lane to time (the run is long); with none, every lane is timed.
+    var only = ""
+    match env("LANE"):
+        Some(name):
+            set only = name
+        None:
+            set only = ""
+    var index = 0
+    while index < 7:
+        if only == "" or only == names[index]:
+            timed(names[index], index, wide, rows)
+        set index = index + 1

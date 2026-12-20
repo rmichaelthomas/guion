@@ -1,0 +1,225 @@
+# Accessors for the nested kinds: the `.list` accessor on `list` columns, the `.struct` accessor on `struct`
+# columns, key and value access on `map` columns, and building nested columns from others.
+#
+# A missing row stays missing. Every function here names the problem when the column is not the kind it needs
+# (`E_FRAME_KIND`).
+
+import "column.gu"
+import "convert.gu"
+import "frame.gu"
+import "scalar.gu"
+
+fn need_kind(column: Column, kind: Text) -> Result[Bool, StdError]:
+    if column_kind(column) != kind:
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected " + kind))
+    return Ok(true)
+
+fn first_of(offsets: Array[i64], row: Int) -> Int:
+    return array_get(offsets, row)
+
+fn count_of(offsets: Array[i64], row: Int) -> Int:
+    return array_get(offsets, row + 1) - array_get(offsets, row)
+
+# `.list.len()`: the number of elements of each list (missing for a missing row), as `i64`.
+pub fn column_list_len(column: Column) -> Result[Column, StdError]:
+    let checked = need_kind(column, "list")?
+    let offsets = column_offsets(column)
+    let rows = column_len(column)
+    let counts = array_sub(array_slice(offsets, 1, rows + 1), array_slice(offsets, 0, rows))
+    return Ok(column_from_i64(column_name(column), counts, column_valid(column)))
+
+# `.list[i]`: the element at position `index` of each list, counted from the end when negative. A present list
+# with no such position is `E_FRAME_VALUE` (pyarrow's `IndexError`); a missing list gives a missing element.
+pub fn column_list_get(column: Column, index: Int) -> Result[Column, StdError]:
+    let checked = need_kind(column, "list")?
+    let offsets = column_offsets(column)
+    let valid = column_valid(column)
+    var picks: List[Int] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(valid, row):
+            let count = count_of(offsets, row)
+            var at = index
+            if index < 0:
+                set at = count + index
+            if at < 0 or at >= count:
+                return Err(frame_error("E_FRAME_VALUE", "list index " + int_to_text(index) + " is out of range for the list in row " + int_to_text(row) + " of `" + column_name(column) + "`, which has " + int_to_text(count) + " elements"))
+            set picks = list_push(picks, first_of(offsets, row) + at)
+        else:
+            set picks = list_push(picks, -1)
+        set row = row + 1
+    return Ok(column_rename(column_take_or_missing(column_children(column)[0], array_i64(picks)), column_name(column)))
+
+# `.list[start:stop:step]`: a slice of each list. `start` and `stop` are positions counted from the front
+# (negative is `E_FRAME_VALUE`, as pyarrow's `list_slice`), `stop` none means to the end, `step` is at least 1.
+pub fn column_list_slice(column: Column, start: Int, stop: Option[Int], step: Int) -> Result[Column, StdError]:
+    let checked = need_kind(column, "list")?
+    if start < 0 or step < 1:
+        return Err(frame_error("E_FRAME_VALUE", "list slice needs start of 0 or more and step of 1 or more"))
+    match stop:
+        Some(end):
+            if end < 0:
+                return Err(frame_error("E_FRAME_VALUE", "list slice stop must not be negative"))
+        None:
+            let ignore = 0
+    let offsets = column_offsets(column)
+    let valid = column_valid(column)
+    var picks: List[Int] = []
+    var new_offsets: List[Int] = [0]
+    var row = 0
+    while row < column_len(column):
+        if array_get(valid, row):
+            let count = count_of(offsets, row)
+            var end = count
+            match stop:
+                Some(given):
+                    if given < count:
+                        set end = given
+                None:
+                    let ignore = 0
+            var at = start
+            while at < end:
+                set picks = list_push(picks, first_of(offsets, row) + at)
+                set at = at + step
+        set new_offsets = list_push(new_offsets, len(picks))
+        set row = row + 1
+    let child = column_take(column_children(column)[0], array_i64(picks))
+    return column_from_list(column_name(column), array_i64(new_offsets), child, valid)
+
+# `.list.flatten()`: the elements of every list one after another; a missing list gives none.
+pub fn column_list_flatten(column: Column) -> Result[Column, StdError]:
+    let checked = need_kind(column, "list")?
+    let offsets = column_offsets(column)
+    let valid = column_valid(column)
+    var parts: List[Array[i64]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(valid, row):
+            set parts = list_push(parts, array_i64_range(first_of(offsets, row), array_get(offsets, row + 1), 1))
+        set row = row + 1
+    var picks = array_i64_zeros([0])
+    if len(parts) > 0:
+        set picks = array_concat(parts)
+    return Ok(column_rename(column_take(column_children(column)[0], picks), column_name(column)))
+
+# `.struct.dtypes`: each field's name and kind.
+pub fn column_struct_kinds(column: Column) -> Result[Map[Text, Text], StdError]:
+    let checked = need_kind(column, "struct")?
+    var kinds: Map[Text, Text] = {}
+    for field in column_children(column):
+        set kinds = map_set(kinds, column_name(field), column_kind(field))
+    return Ok(kinds)
+
+# The field names of a struct, in order.
+pub fn column_struct_names(column: Column) -> Result[List[Text], StdError]:
+    let checked = need_kind(column, "struct")?
+    var names: List[Text] = []
+    for field in column_children(column):
+        set names = list_push(names, column_name(field))
+    return Ok(names)
+
+fn field_of(column: Column, field: Column) -> Column:
+    if column_missing(column) == 0:
+        return field
+    let rows = column_len(column)
+    let picks = array_where(column_valid(column), array_i64_range(0, rows, 1), array_i64_full([rows], -1))
+    return column_take_or_missing(field, picks)
+
+# `.struct.field(name)`: one field as a column named for it; a missing struct row gives a missing value.
+pub fn column_struct_field(column: Column, name: Text) -> Result[Column, StdError]:
+    let checked = need_kind(column, "struct")?
+    for field in column_children(column):
+        if column_name(field) == name:
+            return Ok(field_of(column, field))
+    return Err(frame_error("E_FRAME_NAME", "struct column `" + column_name(column) + "` has no field `" + name + "`"))
+
+# `.struct.field(index)`: the field at a position (negative from the end).
+pub fn column_struct_field_at(column: Column, index: Int) -> Result[Column, StdError]:
+    let checked = need_kind(column, "struct")?
+    let fields = column_children(column)
+    var at = index
+    if index < 0:
+        set at = len(fields) + index
+    if at < 0 or at >= len(fields):
+        return Err(frame_error("E_FRAME_VALUE", "struct column `" + column_name(column) + "` has " + int_to_text(len(fields)) + " fields, no position " + int_to_text(index)))
+    return Ok(field_of(column, fields[at]))
+
+# `.struct.field([a, b, c])`: a field of a field of a field.
+pub fn column_struct_field_path(column: Column, path: List[Text]) -> Result[Column, StdError]:
+    if len(path) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "a struct field path needs at least one name"))
+    var current = column
+    var step = 0
+    while step < len(path):
+        set current = column_struct_field(current, path[step])?
+        set step = step + 1
+    return Ok(current)
+
+# `.struct.explode()`: a frame with one column per field.
+pub fn column_struct_explode(column: Column) -> Result[Frame, StdError]:
+    let checked = need_kind(column, "struct")?
+    var columns: List[Column] = []
+    for field in column_children(column):
+        set columns = list_push(columns, field_of(column, field))
+    return frame_new(columns)
+
+# Combine columns into a `struct` column of the given name, one field each (no missing rows).
+pub fn frame_to_struct(frame: Frame, names: List[Text], name: Text) -> Result[Column, StdError]:
+    var fields: List[Column] = []
+    for field_name in names:
+        set fields = list_push(fields, frame_column(frame, field_name)?)
+    if len(fields) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "a struct needs at least one field"))
+    return column_from_struct(name, fields, array_bool_full([column_len(fields[0])], true))
+
+# A `list` column from a column per row (a missing row is `None`), for every element kind. The elements must be
+# of one kind (or all missing); with no element at all the elements are `f64`.
+pub fn column_from_lists(name: Text, rows: List[Option[Column]]) -> Result[Column, StdError]:
+    var pieces: List[Column] = []
+    var offsets: List[Int] = [0]
+    var valid: List[Bool] = []
+    var total = 0
+    for row in rows:
+        match row:
+            Some(items):
+                set pieces = list_push(pieces, items)
+                set total = total + column_len(items)
+                set valid = list_push(valid, true)
+            None:
+                set valid = list_push(valid, false)
+        set offsets = list_push(offsets, total)
+    var child = column_from_f64("element", array_f64_zeros([0]), array_bool_zeros([0]))
+    if len(pieces) > 0:
+        set child = column_rename(column_concat(pieces)?, "element")
+    return column_from_list(name, array_i64(offsets), child, array_bool(valid))
+
+# Key access on a `map` column.
+# `column_map_keys`: each row's keys as a `list`; `column_map_values`: each row's values as a `list`.
+pub fn column_map_keys(column: Column) -> Result[Column, StdError]:
+    let checked = need_kind(column, "map")?
+    return column_from_list(column_name(column), column_offsets(column), column_children(column)[0], column_valid(column))
+
+pub fn column_map_values(column: Column) -> Result[Column, StdError]:
+    let checked = need_kind(column, "map")?
+    return column_from_list(column_name(column), column_offsets(column), column_children(column)[1], column_valid(column))
+
+# `.map` lookup: the value of `key` in each row's map (the first entry with that key), missing where the row is
+# missing or has no such key.
+pub fn column_map_lookup(column: Column, key: Scalar) -> Result[Column, StdError]:
+    let checked = need_kind(column, "map")?
+    let offsets = column_offsets(column)
+    let valid = column_valid(column)
+    let keys = column_children(column)[0]
+    var picks: List[Int] = []
+    var row = 0
+    while row < column_len(column):
+        var found = -1
+        if array_get(valid, row):
+            var at = first_of(offsets, row)
+            while found < 0 and at < array_get(offsets, row + 1):
+                if column_get(keys, at) == key:
+                    set found = at
+                set at = at + 1
+        set picks = list_push(picks, found)
+        set row = row + 1
+    return Ok(column_rename(column_take_or_missing(column_children(column)[1], array_i64(picks)), column_name(column)))

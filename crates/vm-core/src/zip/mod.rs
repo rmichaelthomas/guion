@@ -705,6 +705,8 @@ pub struct Writer<W: Write + Seek> {
     /// The archive comment, written with the end record (UTF-8, at most 65,535 bytes).
     pub archive_comment: String,
     next_comment: String,
+    /// The next entry has no extra field in its local header.
+    pub(crate) plain_next: bool,
 }
 
 /// Checks a level for a writer's method and maps -1 to that method's default: deflate 0 to 9
@@ -759,6 +761,7 @@ impl<W: Write + Seek> Writer<W> {
             force_zip64: false,
             archive_comment: String::new(),
             next_comment: String::new(),
+            plain_next: false,
         }
     }
 
@@ -811,7 +814,13 @@ impl<W: Write + Seek> Writer<W> {
         }
         let (date, time) = unix_to_dos(modified);
         let offset = self.inner.stream_position().map_err(write_error)?;
-        let stamp = timestamp_extra(modified);
+        // An entry written plain has no extra field in its local header (an OpenDocument `mimetype`).
+        let plain = std::mem::take(&mut self.plain_next);
+        let stamp: Vec<u8> = if plain {
+            Vec::new()
+        } else {
+            timestamp_extra(modified).to_vec()
+        };
         let extra_len = stamp.len() + if zip64 { 20 } else { 0 };
         let mut header = Vec::with_capacity(30 + name.len() + extra_len);
         header.extend_from_slice(&LOCAL_SIG.to_le_bytes());

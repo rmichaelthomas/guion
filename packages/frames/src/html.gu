@@ -1,0 +1,786 @@
+# Reading HTML tables as frames (`read_html`).
+#
+# `frames_read_html` finds every `<table>` in a page whose text matches `match` (a regular expression;
+# any text node of the table that holds a match, as pandas' lxml reader tests; the default `.+` keeps
+# every table with text) and whose attributes equal `attrs`, and gives one frame for each. The page is
+# read the way pandas' lxml parser reads it (libxml2's HTML parser, the one `read_html` tries first): tags and
+# names in any case, attributes with or without quotes, void elements, comments, doctypes, CDATA sections and
+# `<?...>` skipped, `<script>` and `<style>` read as raw text (a script's text is part of the cell's text, a
+# style's is left out with `displayed_only`), character references (the numeric ones and the named ones of the HTML
+# Standard), the end tags libxml2 implies (a `td` ends an open `td`, `span` or `p`, a `tr` ends a `td`, a `p` ends at
+# a block, and so on) and an end tag with no matching start tag ignored; a `html`, `head` or `body` tag that is not
+# the document's own is ignored. No row is implied: a `td` straight in a `table` is no row, as in lxml. A table's
+# rows are the `tr` that are children of its `thead` (and a `thead` that holds cells itself is a row), the `tr`
+# anywhere under a `tbody` or `tfoot` and its own direct `tr`; with no `thead`, the rows at
+# the top made only of `th` are the header. `colspan` repeats a cell to the right and `rowspan` down the
+# next rows, as pandas does, a spanned cell carrying over from the header into the body and from the
+# body into the footer. A cell's text is the text of everything in it with runs of white space
+# (and every line break) made one space and the ends cut off. With `displayed_only` (the default)
+# `<style>` elements and anything whose `style` holds `display:none` are left out. The cells are then read
+# into columns with the rules of `CellRules` (pandas' NA strings, numbers with `thousands` and `decimal`,
+# booleans, `dtype`, dates), `header` names the header row or rows, `skiprows` skips rows and `index_col`
+# makes columns the index. Unnamed header cells are `Unnamed: i`, a name used twice gets `.1`, `.2`, and the
+# names of a header of several rows are joined with `_`, as the flattened columns of pandas' MultiIndex.
+#
+# Untrusted pages. Nesting deeper than 512 elements, more nodes than the collection limit or the allocation limit
+# allows, a colspan or rowspan over 1,000 (HTML's own ceiling is the same for colspan; a larger value is clamped to
+# 1,000) and a table whose spans make more than 2,000,000 cells are all `E_FRAME_FORMAT`; no input makes the reader
+# loop. A page with no matching table is `E_FRAME_PARSE`, as pandas' `ValueError`.
+
+import "std:text"
+import "std:regex"
+import "std:encoding"
+import "std:types"
+import "column.gu"
+import "frame.gu"
+import "cells.gu"
+import "source.gu"
+import "scalar.gu"
+import "docio.gu"
+
+# A parsed page as parallel lists indexed by node number (node 0 is the document). `tag` is the lower
+# case element name, `#text` for text; `first`, `last`, `next` and `parent` link the children of a node
+# (-1 for none); a node's attributes are `attr_name[start .. start + count]`.
+record HtmlTree:
+    tag: List[Text]
+    text: List[Text]
+    parent: List[Int]
+    first: List[Int]
+    last: List[Int]
+    next: List[Int]
+    attr_start: List[Int]
+    attr_count: List[Int]
+    attr_name: List[Text]
+    attr_value: List[Text]
+
+fn html_format_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "html: " + message, "", 0, 0)
+
+fn html_max_span() -> Int:
+    return 1000
+
+# The cells a table may gain from its spans: 2,000,000, or fewer when the allocation limit is lower (a cell costs a few hundred
+# bytes), so that a page of spans is an `Err` and never the memory limit.
+fn html_max_cells() -> Int:
+    return docio_min(2000000, docio_limit("allocation_bytes") // 512)
+
+# Parses a page natively (`native_html_parse` is a tokenizer and tree builder in one pass). A page with more nodes
+# than the collection limit, or that needs more memory than the allocation limit allows, is an `Err`.
+fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
+    match native_html_parse(data):
+        Ok(nodes):
+            return Ok(HtmlTree(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.last, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value))
+        Err(problem):
+            return Err(html_format_failure(problem.message))
+
+fn is_section_tag(tag: Text) -> Bool:
+    return tag == "thead" or tag == "tbody" or tag == "tfoot"
+
+fn is_cell_tag(tag: Text) -> Bool:
+    return tag == "td" or tag == "th"
+
+fn min_int(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+# ---------------------------------------------------------------------------------------------
+# Reading tables from the tree
+# ---------------------------------------------------------------------------------------------
+
+fn attr_of(tree: HtmlTree, node: Int, name: Text) -> Option[Text]:
+    let start = tree.attr_start[node]
+    let count = tree.attr_count[node]
+    var at = 0
+    while at < count:
+        if tree.attr_name[start + at] == name:
+            return Some(tree.attr_value[start + at])
+        set at = at + 1
+    return None
+
+fn style_hides(tree: HtmlTree, node: Int) -> Bool:
+    if tree.attr_count[node] == 0:
+        return false
+    match attr_of(tree, node, "style"):
+        Some(style):
+            return text_contains(text_replace_native(style, " ", ""), "display:none")
+        None:
+            return false
+
+# Python's `str.isspace` set, which is also what `\s` and `strip()` mean for text.
+fn py_space(c: Text) -> Bool:
+    if c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{c}" or c == "\u{b}" or c == "\u{a0}" or c == "\u{85}":
+        return true
+    if c >= "\u{1c}" and c <= "\u{1f}":
+        return true
+    if c >= "\u{2000}" and c <= "\u{200a}":
+        return true
+    return c == "\u{1680}" or c == "\u{2028}" or c == "\u{2029}" or c == "\u{202f}" or c == "\u{205f}" or c == "\u{3000}"
+
+# pandas' `_remove_whitespace`: strip, then `[\r\n]+|\s{2,}` becomes one space.
+fn remove_whitespace(raw: Text) -> Text:
+    if len(raw) == 0:
+        return raw
+    # Most cell texts are one run of words with single spaces, which this leaves as it is: a text has no space at either
+    # end, no two spaces together and no other white space. (A search without lookahead, which the regex engine does faster.)
+    match regex_is_match("^ | $|  |[\\t\\r\\n\\x0b\\x0c\\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]", raw):
+        Ok(unusual):
+            if not unusual:
+                return raw
+        Err(problem):
+            let nothing = 0
+    let chars = text_chars(raw)
+    var start = 0
+    var stop = len(chars)
+    while start < stop and py_space(chars[start]):
+        set start = start + 1
+    while stop > start and py_space(chars[stop - 1]):
+        set stop = stop - 1
+    var out: List[Text] = []
+    var at = start
+    while at < stop:
+        let c = chars[at]
+        if c == "\r" or c == "\n":
+            while at < stop and (chars[at] == "\r" or chars[at] == "\n"):
+                set at = at + 1
+            set out = list_push(out, " ")
+        else if py_space(c) and at + 1 < stop and py_space(chars[at + 1]):
+            while at < stop and py_space(chars[at]):
+                set at = at + 1
+            set out = list_push(out, " ")
+        else:
+            set out = list_push(out, c)
+            set at = at + 1
+    return text_join_native(out, "")
+
+# A cell: its text and the first link inside it (`has_link` false when there is none).
+record HCell:
+    text: Text
+    link: Text
+    has_link: Bool
+    colspan: Int
+    rowspan: Int
+
+record HtmlRow:
+    cells: List[HCell]
+    all_th: Bool
+
+# What a table gives before spans are expanded.
+record RawRows:
+    head: List[HtmlRow]
+    body: List[HtmlRow]
+    foot: List[HtmlRow]
+
+# The text under `node` and the first `href` of an `a` under it, leaving out hidden parts.
+fn cell_content(tree: HtmlTree, node: Int, displayed_only: Bool) -> HCell:
+    # The common cell holds one text node.
+    let only = tree.first[node]
+    if only >= 0 and tree.next[only] < 0 and tree.tag[only] == "#text":
+        return HCell(remove_whitespace(tree.text[only]), "", false, span_of(tree, node, "colspan"), span_of(tree, node, "rowspan"))
+    var parts: List[Text] = []
+    var link = ""
+    var has_link = false
+    var at = tree.first[node]
+    var below = 0
+    while at >= 0:
+        var hidden = false
+        let t = tree.tag[at]
+        if t != "#text" and displayed_only and (t == "style" or (tree.attr_count[at] > 0 and style_hides(tree, at))):
+            set hidden = true
+        if t == "#text":
+            set parts = list_push(parts, tree.text[at])
+        else if t == "br" and not hidden:
+            # A line break separates the text around it (pandas puts a newline before the tail of each `br`).
+            set parts = list_push(parts, "\n")
+        else if t == "a" and not has_link and not hidden:
+            match attr_of(tree, at, "href"):
+                Some(href):
+                    set link = href
+                    set has_link = true
+                None:
+                    let nothing = 0
+        if not hidden and tree.first[at] >= 0:
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            while at >= 0 and tree.next[at] < 0 and below > 0:
+                set at = tree.parent[at]
+                set below = below - 1
+            if below == 0 and at >= 0 and tree.next[at] < 0:
+                set at = -1
+            else if at >= 0:
+                set at = tree.next[at]
+    return HCell(remove_whitespace(text_join_native(parts, "")), link, has_link, span_of(tree, node, "colspan"), span_of(tree, node, "rowspan"))
+
+# Every text node under `node` (for the `match` test).
+# Whether `pattern` is found in one text (`.` does not match a newline, so the usual pattern `.+` needs a character that is not one).
+fn text_matches(shown: Text, pattern: Text) -> Result[Bool, StdError]:
+    var test = pattern
+    if pattern == ".+":
+        if shown == "\n":
+            return Ok(false)
+        set test = "[^\n]"
+    match regex_is_match(test, shown):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(StdError("E_FRAME_VALUE", "match is not a regular expression: " + problem.message, "", 0, 0))
+
+fn any_text_matches(tree: HtmlTree, node: Int, pattern: Text, displayed_only: Bool) -> Result[Bool, StdError]:
+    var at = tree.first[node]
+    var below = 0
+    # The text of an element is the blank text between its tags that the tree does not keep as nodes (`.` does not
+    # match a newline, so the usual pattern `.+` needs a character that is not one).
+    if text_matches(tree.text[node], pattern)? and len(tree.text[node]) > 0:
+        return Ok(true)
+    while at >= 0:
+        let t = tree.tag[at]
+        var hidden = false
+        if t != "#text" and displayed_only and (t == "style" or (tree.attr_count[at] > 0 and style_hides(tree, at))):
+            set hidden = true
+        if len(tree.text[at]) > 0 and text_matches(tree.text[at], pattern)?:
+            return Ok(true)
+        if not hidden and tree.first[at] >= 0:
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            while at >= 0 and tree.next[at] < 0 and below > 0:
+                set at = tree.parent[at]
+                set below = below - 1
+            if below == 0 and at >= 0 and tree.next[at] < 0:
+                set at = -1
+            else if at >= 0:
+                set at = tree.next[at]
+    return Ok(false)
+
+fn row_of(tree: HtmlTree, tr: Int, displayed_only: Bool) -> HtmlRow:
+    var cells: List[HCell] = []
+    var all_th = true
+    var child = tree.first[tr]
+    while child >= 0:
+        let t = tree.tag[child]
+        if (t == "td" or t == "th") and not (displayed_only and tree.attr_count[child] > 0 and style_hides(tree, child)):
+            set cells = list_push(cells, cell_content(tree, child, displayed_only))
+            if t != "th":
+                set all_th = false
+        set child = tree.next[child]
+    return HtmlRow(cells, all_th)
+
+fn span_of(tree: HtmlTree, node: Int, name: Text) -> Int:
+    if tree.attr_count[node] == 0:
+        return 1
+    match attr_of(tree, node, name):
+        None:
+            return 1
+        Some(shown):
+            match text_parse_int(text_trim(shown)):
+                Ok(value):
+                    if value < 0:
+                        return 1
+                    if value > html_max_span():
+                        return html_max_span()
+                    return value
+                Err(problem):
+                    return 1
+
+fn has_direct_cells(tree: HtmlTree, node: Int) -> Bool:
+    var child = tree.first[node]
+    while child >= 0:
+        if tree.tag[child] == "td" or tree.tag[child] == "th":
+            return true
+        set child = tree.next[child]
+    return false
+
+# The rows of one table in the three sections.
+fn table_rows(tree: HtmlTree, table: Int, displayed_only: Bool) -> RawRows:
+    var head_ids: List[Int] = []
+    var theads: List[Int] = []
+    var body_ids: List[Int] = []
+    var root_ids: List[Int] = []
+    var foot_ids: List[Int] = []
+    var in_body = 0
+    var in_foot = 0
+    var at = tree.first[table]
+    var below = 0
+    while at >= 0:
+        let t = tree.tag[at]
+        var hidden = false
+        if t != "#text" and displayed_only and (t == "style" or (tree.attr_count[at] > 0 and style_hides(tree, at))):
+            set hidden = true
+        if t == "thead" and not hidden:
+            set theads = list_push(theads, at)
+        if t == "tr" and not hidden:
+            if in_body > 0:
+                set body_ids = list_push(body_ids, at)
+            if in_foot > 0:
+                set foot_ids = list_push(foot_ids, at)
+            # A row that is a child of the table itself (lxml's `./tr`; a row wrapped in another element is not one).
+            if tree.parent[at] == table:
+                set root_ids = list_push(root_ids, at)
+        var descend = not hidden and tree.first[at] >= 0
+        if descend:
+            if t == "tbody":
+                set in_body = in_body + 1
+            if t == "tfoot":
+                set in_foot = in_foot + 1
+            set at = tree.first[at]
+            set below = below + 1
+        else:
+            var climbing = true
+            while climbing:
+                if tree.next[at] >= 0:
+                    set at = tree.next[at]
+                    set climbing = false
+                else if below == 0:
+                    set at = -1
+                    set climbing = false
+                else:
+                    set at = tree.parent[at]
+                    set below = below - 1
+                    let up = tree.tag[at]
+                    if up == "tbody":
+                        set in_body = in_body - 1
+                    if up == "tfoot":
+                        set in_foot = in_foot - 1
+    # The header is, for every thead in page order, its own rows and then (lxml leaves `<thead><th>a<th>b</thead>`
+    # without a row) the thead itself when cells sit directly in it.
+    for thead in theads:
+        var child = tree.first[thead]
+        while child >= 0:
+            if tree.tag[child] == "tr":
+                set head_ids = list_push(head_ids, child)
+            set child = tree.next[child]
+        if has_direct_cells(tree, thead):
+            set head_ids = list_push(head_ids, thead)
+    var head: List[HtmlRow] = []
+    for id in head_ids:
+        set head = list_push(head, row_of(tree, id, displayed_only))
+    var body: List[HtmlRow] = []
+    for id in body_ids:
+        set body = list_push(body, row_of(tree, id, displayed_only))
+    for id in root_ids:
+        set body = list_push(body, row_of(tree, id, displayed_only))
+    var foot: List[HtmlRow] = []
+    for id in foot_ids:
+        set foot = list_push(foot, row_of(tree, id, displayed_only))
+    # With no `thead`, the rows at the top made only of `th` are the header.
+    if len(head) == 0:
+        var moved = 0
+        while moved < len(body) and body[moved].all_th:
+            set head = list_push(head, body[moved])
+            set moved = moved + 1
+        set body = list_slice(body, moved, len(body))
+    return RawRows(head, body, foot)
+
+# The rowspan cells that carry down: where they sit, what they hold, how many more rows they cover.
+record Carry:
+    index: List[Int]
+    cell: List[HCell]
+    left: List[Int]
+
+# Rows of cells with the spans copied out, and what is still carried past the last row.
+record Expanded:
+    rows: List[List[HCell]]
+    carry: Carry
+    count: Int
+
+fn expand_rows(source: List[HtmlRow], carry0: Carry, overflow: Bool, count0: Int) -> Result[Expanded, StdError]:
+    var rows: List[List[HCell]] = []
+    var carry = carry0
+    var count = count0
+    let most = html_max_cells()
+    for row in source:
+        var texts: List[HCell] = []
+        var next_index: List[Int] = []
+        var next_cell: List[HCell] = []
+        var next_left: List[Int] = []
+        var index = 0
+        var rp = 0
+        for cell in row.cells:
+            while rp < len(carry.index) and carry.index[rp] <= index:
+                set texts = list_push(texts, carry.cell[rp])
+                if carry.left[rp] > 1:
+                    set next_index = list_push(next_index, carry.index[rp])
+                    set next_cell = list_push(next_cell, carry.cell[rp])
+                    set next_left = list_push(next_left, carry.left[rp] - 1)
+                set index = index + 1
+                set rp = rp + 1
+            var copy = 0
+            while copy < cell.colspan:
+                set texts = list_push(texts, cell)
+                if cell.rowspan > 1:
+                    set next_index = list_push(next_index, index)
+                    set next_cell = list_push(next_cell, cell)
+                    set next_left = list_push(next_left, cell.rowspan - 1)
+                set index = index + 1
+                set copy = copy + 1
+            # `count` is the cells made by spans so far in earlier rows; the cells of this row come on top.
+            if count + len(texts) > most:
+                return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
+        while rp < len(carry.index):
+            set texts = list_push(texts, carry.cell[rp])
+            if carry.left[rp] > 1:
+                set next_index = list_push(next_index, carry.index[rp])
+                set next_cell = list_push(next_cell, carry.cell[rp])
+                set next_left = list_push(next_left, carry.left[rp] - 1)
+            set rp = rp + 1
+        set count = count + len(texts) - len(row.cells)
+        if count > most:
+            return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
+        set rows = list_push(rows, texts)
+        set carry = Carry(next_index, next_cell, next_left)
+    if not overflow:
+        while len(carry.index) > 0:
+            var texts: List[HCell] = []
+            var next_index: List[Int] = []
+            var next_cell: List[HCell] = []
+            var next_left: List[Int] = []
+            var at = 0
+            while at < len(carry.index):
+                set texts = list_push(texts, carry.cell[at])
+                if carry.left[at] > 1:
+                    set next_index = list_push(next_index, carry.index[at])
+                    set next_cell = list_push(next_cell, carry.cell[at])
+                    set next_left = list_push(next_left, carry.left[at] - 1)
+                set at = at + 1
+            set count = count + len(texts)
+            if count > most:
+                return Err(html_format_failure("a table expands to more than " + int_to_text(most) + " cells by its spans"))
+            set rows = list_push(rows, texts)
+            set carry = Carry(next_index, next_cell, next_left)
+        set carry = Carry([], [], [])
+    return Ok(Expanded(rows, carry, count))
+
+record ExpandedTable:
+    head: List[List[HCell]]
+    body: List[List[HCell]]
+    foot: List[List[HCell]]
+
+fn expand_table(raw: RawRows) -> Result[ExpandedTable, StdError]:
+    let head = expand_rows(raw.head, Carry([], [], []), true, 0)?
+    let body = expand_rows(raw.body, head.carry, len(raw.foot) > 0, head.count)?
+    let foot = expand_rows(raw.foot, body.carry, false, body.count)?
+    return Ok(ExpandedTable(head.rows, body.rows, foot.rows))
+
+# ---------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------
+
+# match: a regular expression a text of the table must match; header: the header rows (none: infer
+# from `thead` and leading `th` rows); index_col: columns made the index; skiprows: how many rows at
+# the top to skip and which further rows by number; attrs: attributes the table must have;
+# rules: how the cell texts become kinds (`thousands` is "," by default, as in `read_html`);
+# encoding: how the file is decoded; displayed_only: leave out hidden parts; extract_links: `none`,
+# `header`, `footer`, `body` or `all`.
+pub record HtmlReadOptions:
+    match_text: Text
+    header: List[Int]
+    index_col: List[Text]
+    skiprows: Int
+    skip_rows: List[Int]
+    attrs: Map[Text, Text]
+    rules: CellRules
+    encoding: Text
+    encoding_errors: Text
+    compression: Text
+    displayed_only: Bool
+    extract_links: Text
+
+pub fn html_read_options() -> HtmlReadOptions:
+    let none_int: List[Int] = []
+    let none_text: List[Text] = []
+    let none_attrs: Map[Text, Text] = {}
+    return HtmlReadOptions(".+", none_int, none_text, 0, none_int, none_attrs, cell_rules_with_thousands(cell_rules(), ","), "utf-8", "strict", "infer", true, "none")
+
+# match: the pattern a table's text must match (`match`).
+pub fn html_read_with_match(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(value, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# header: the row numbers that name the columns (`header`); empty infers them.
+pub fn html_read_with_header(options: HtmlReadOptions, value: List[Int]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, value, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# index_col: the columns that become the index (`index_col`).
+pub fn html_read_with_index_col(options: HtmlReadOptions, value: List[Text]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, value, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# skiprows: how many rows to skip at the top, and rows to skip by number (`skiprows`).
+pub fn html_read_with_skiprows(options: HtmlReadOptions, first: Int, rows: List[Int]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, first, rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# attrs: attribute values the `table` must have, such as `{"id": "data"}` (`attrs`).
+pub fn html_read_with_attrs(options: HtmlReadOptions, value: Map[Text, Text]) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, value, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# rules: how texts become kinds (`parse_dates`, `thousands`, `decimal`, `na_values`, `dtype`, ...); see `cell_rules`.
+pub fn html_read_with_rules(options: HtmlReadOptions, value: CellRules) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, value, options.encoding, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# encoding: the encoding of the page (`encoding`).
+pub fn html_read_with_encoding(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, value, options.encoding_errors, options.compression, options.displayed_only, options.extract_links)
+
+# displayed_only: leave out `<style>` and elements hidden with `display:none` (`displayed_only`).
+pub fn html_read_with_displayed_only(options: HtmlReadOptions, value: Bool) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, value, options.extract_links)
+
+# extract_links: `none`, `header`, `footer`, `body` or `all` (`extract_links`). In `body`, `footer` and
+# `all` every data cell is a `struct` with the fields `text` and `href` (the first link in the cell, missing
+# when there is none); in `header` and `all` the link of a header cell is kept in the frame's attrs as
+# `header_link:` and the column name.
+pub fn html_read_with_extract_links(options: HtmlReadOptions, value: Text) -> HtmlReadOptions:
+    return HtmlReadOptions(options.match_text, options.header, options.index_col, options.skiprows, options.skip_rows, options.attrs, options.rules, options.encoding, options.encoding_errors, options.compression, options.displayed_only, value)
+
+# ---------------------------------------------------------------------------------------------
+# Frames
+# ---------------------------------------------------------------------------------------------
+
+fn any_text(row: List[HCell]) -> Bool:
+    for cell in row:
+        if len(cell.text) > 0:
+            return true
+    return false
+
+fn padded(row: List[HCell], width: Int) -> List[HCell]:
+    var out = row
+    while len(out) < width:
+        set out = list_push(out, HCell("", "", false, 1, 1))
+    return out
+
+fn unnamed_name(at: Int, level: Int, levels: Int) -> Text:
+    if levels > 1:
+        return "Unnamed: " + int_to_text(at) + "_level_" + int_to_text(level)
+    return "Unnamed: " + int_to_text(at)
+
+fn table_frame(table: ExpandedTable, options: HtmlReadOptions) -> Result[Option[Frame], StdError]:
+    var rows: List[List[HCell]] = []
+    var header = options.header
+    var head_rows = len(table.head)
+    if head_rows > 0:
+        set rows = list_concat(table.head, table.body)
+        if len(header) == 0:
+            if head_rows == 1:
+                set header = [0]
+            else:
+                var found: List[Int] = []
+                var at = 0
+                for row in table.head:
+                    if any_text(row):
+                        set found = list_push(found, at)
+                    set at = at + 1
+                set header = found
+    else:
+        set rows = table.body
+    if len(table.foot) > 0:
+        set rows = list_concat(rows, table.foot)
+    # skiprows
+    if options.skiprows > 0 or len(options.skip_rows) > 0:
+        var kept: List[List[HCell]] = []
+        var at = 0
+        for row in rows:
+            if at >= options.skiprows and not list_contains(options.skip_rows, at):
+                set kept = list_push(kept, row)
+            set at = at + 1
+        set rows = kept
+    if len(rows) == 0:
+        return Ok(None)
+    var width = 0
+    for row in rows:
+        if len(row) > width:
+            set width = len(row)
+    if width == 0:
+        return Ok(None)
+    if width == 1:
+        # pandas' text parser drops a line with one blank field, so a one-column table loses its blank rows before the
+        # header is picked (and a table of nothing else is no table).
+        var present: List[List[HCell]] = []
+        for row in rows:
+            if len(row) > 0 and row[0].text != "":
+                set present = list_push(present, row)
+        if len(present) == 0:
+            return Ok(None)
+        set rows = present
+    var names: List[Text] = []
+    var header_links: Map[Text, Text] = {}
+    var first_data = 0
+    if len(header) == 0:
+        var at = 0
+        while at < width:
+            set names = list_push(names, int_to_text(at))
+            set at = at + 1
+    else:
+        var last_header = 0
+        for h in header:
+            if h < 0 or h >= len(rows):
+                return Err(StdError("E_FRAME_VALUE", "header row " + int_to_text(h) + " is not in the table", "", 0, 0))
+            if h > last_header:
+                set last_header = h
+        set first_data = last_header + 1
+        var column = 0
+        while column < width:
+            var parts: List[Text] = []
+            var level = 0
+            for h in header:
+                let row = padded(rows[h], width)
+                var shown = row[column].text
+                if len(shown) == 0:
+                    set shown = unnamed_name(column, level, len(header))
+                set parts = list_push(parts, shown)
+                if (options.extract_links == "header" or options.extract_links == "all") and row[column].has_link and len(header) == 1:
+                    set header_links = map_set(header_links, "header_link:" + shown, row[column].link)
+                set level = level + 1
+            set names = list_push(names, text_join_native(parts, "_"))
+            set column = column + 1
+        set names = docio_dedupe_names(names)
+    # The columns are cut from the rows one at a time so each column's list is built in place; a row shorter than the
+    # table is missing the cells at its right.
+    let want_links = options.extract_links == "body" or options.extract_links == "all" or options.extract_links == "footer"
+    var texts: List[List[Text]] = []
+    var links: List[List[Text]] = []
+    var has_links: List[List[Bool]] = []
+    var column = 0
+    while column < width:
+        var cells: List[Text] = []
+        var hrefs_here: List[Text] = []
+        var flags_here: List[Bool] = []
+        var row_at = first_data
+        while row_at < len(rows):
+            if column < len(rows[row_at]):
+                set cells = list_push(cells, rows[row_at][column].text)
+                if want_links:
+                    set hrefs_here = list_push(hrefs_here, rows[row_at][column].link)
+                    set flags_here = list_push(flags_here, rows[row_at][column].has_link)
+            else:
+                set cells = list_push(cells, "")
+                if want_links:
+                    set hrefs_here = list_push(hrefs_here, "")
+                    set flags_here = list_push(flags_here, false)
+            set row_at = row_at + 1
+        set texts = list_push(texts, cells)
+        set links = list_push(links, hrefs_here)
+        set has_links = list_push(has_links, flags_here)
+        set column = column + 1
+    if first_data >= len(rows) and len(header) > 0:
+        # A header and no data: the frame has the columns and no rows.
+        var empty: List[Column] = []
+        for name in names:
+            set empty = list_push(empty, column_text(name, []))
+        return Ok(Some(frame_new(empty)?))
+    var built: List[Column] = []
+    var at = 0
+    for name in names:
+        if want_links:
+            let text_column = column_text(name, texts[at])
+            var hrefs: List[Option[Text]] = []
+            var item = 0
+            for flag in has_links[at]:
+                if flag:
+                    set hrefs = list_push(hrefs, Some(links[at][item]))
+                else:
+                    set hrefs = list_push(hrefs, None)
+                set item = item + 1
+            let packed = column_from_struct(name, [column_rename(text_column, "text"), column_text_opt("href", hrefs)], array_bool_zeros([0]))?
+            set built = list_push(built, packed)
+        else:
+            set built = list_push(built, docio_floaten_column(cells_column(name, texts[at], options.rules)?, options.rules))
+        set at = at + 1
+    var frame = frame_new(built)?
+    for key in header_links:
+        set frame = frame_with_attr(frame, key, unwrap(map_get(header_links, key)))
+    if len(options.index_col) > 0:
+        set frame = frame_with_index(frame, options.index_col)?
+    return Ok(Some(frame))
+
+fn tables_of(tree: HtmlTree, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    var frames: List[Frame] = []
+    var found_any = false
+    var node = 1
+    while node < len(tree.tag):
+        if tree.tag[node] == "table":
+            var keep = true
+            if options.displayed_only and style_hides(tree, node):
+                set keep = false
+            for key in options.attrs:
+                match attr_of(tree, node, key):
+                    Some(value):
+                        if value != unwrap(map_get(options.attrs, key)):
+                            set keep = false
+                    None:
+                        set keep = false
+            if keep:
+                if any_text_matches(tree, node, options.match_text, false)?:
+                    set found_any = true
+                    let raw = table_rows(tree, node, options.displayed_only)
+                    let expanded = expand_table(raw)?
+                    match table_frame(expanded, options)?:
+                        Some(frame):
+                            set frames = list_push(frames, frame)
+                        None:
+                            let nothing = 0
+        set node = node + 1
+    if not found_any:
+        return Err(StdError("E_FRAME_PARSE", "No tables found matching pattern " + options.match_text, "", 0, 0))
+    return Ok(frames)
+
+# The encoding a page declares: a byte-order mark, else the `charset` of a `<meta>` in its first 4,096 bytes
+# (`<meta charset=...>` or the `http-equiv` form), else "".
+fn html_declared_encoding(data: Bytes) -> Text:
+    if len(data) >= 2 and data[0] == 255 and data[1] == 254:
+        return "utf-16le"
+    if len(data) >= 2 and data[0] == 254 and data[1] == 255:
+        return "utf-16be"
+    if len(data) >= 3 and data[0] == 239 and data[1] == 187 and data[2] == 191:
+        return "utf-8"
+    let head = text_lower(text_from_bytes_lossy(bytes_slice(data, 0, min_int(len(data), 4096))))
+    match regex_find("<meta[^>]*?charset\\s*=\\s*[\"']?\\s*([a-z0-9_.:-]+)", head):
+        Ok(found):
+            match found:
+                Some(groups):
+                    if len(groups) > 1:
+                        match encoding_name(groups[1]):
+                            Ok(known):
+                                return groups[1]
+                            Err(problem):
+                                return ""
+                None:
+                    return ""
+        Err(problem):
+            return ""
+    return ""
+
+fn html_from_bytes(data: Bytes, options: HtmlReadOptions, path: Text) -> Result[List[Frame], StdError]:
+    var label = options.encoding
+    let given = text_lower(options.encoding)
+    if given == "utf-8" or given == "utf8" or given == "":
+        # No encoding was asked for: the page's own declaration decides, then UTF-8 (a page that is not valid
+        # UTF-8 and declares nothing is an error, not text with replacement characters).
+        let declared = html_declared_encoding(data)
+        if declared != "":
+            set label = declared
+        else:
+            set label = "utf-8"
+    var source = data
+    var plain = false
+    if label == "utf-8":
+        # Valid UTF-8 is parsed as it is, with no copy through text.
+        match text_from_bytes(data):
+            Some(valid):
+                set plain = true
+            None:
+                let nothing = 0
+    if not plain:
+        set source = bytes_from_text(source_decode(data, label, options.encoding_errors, path)?)
+    let tree = html_parse(source)?
+    return tables_of(tree, options)
+
+# The tables of the HTML file (or `http(s)://` address) at `path`, one frame each, in page order.
+pub fn frames_read_html(path: Text) -> Result[List[Frame], StdError]:
+    return frames_read_html_with(path, html_read_options())
+
+pub fn frames_read_html_with(path: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    let data = source_read_bytes(path, options.compression)?
+    return html_from_bytes(data, options, path)
+
+# The tables of HTML held in memory.
+pub fn frames_read_html_text(text: Text, options: HtmlReadOptions) -> Result[List[Frame], StdError]:
+    return html_from_bytes(bytes_from_text(text), options, "<text>")

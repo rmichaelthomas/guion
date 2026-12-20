@@ -1,0 +1,117 @@
+
+# ---- Hand-written tests for the review of stage 5a (appended by expected_arrow.py) -----------------------------------------
+# Finding 2: a stream of thousands of batches that each add one dictionary entry reads in time and memory linear in its size
+# (it took 26 seconds and 1.7 GB for 4,000 batches when each batch rebuilt the whole dictionary).
+fn test_review_2_many_dictionary_delta_batches_are_linear() -> Unit:
+    let head = read_bytes_or_empty("fixtures/binary/arrow/delta_head.bin")
+    let unit = read_bytes_or_empty("fixtures/binary/arrow/delta_unit.bin")
+    var parts: List[Bytes] = [head]
+    var at = 0
+    while at < 4000:
+        set parts = list_push(parts, unit)
+        set at = at + 1
+    set parts = list_push(parts, bytes_from_ints([255, 255, 255, 255, 0, 0, 0, 0]))
+    match frame_read_arrow_stream(bytes_join(parts)):
+        Ok(frame):
+            assert(frame_rows(frame) == 1 + 2 * 4000)
+            let column = unwrap(frame_column(frame, "c"))
+            assert(column_kind(column) == "category")
+            assert(column_len(unwrap(column_categories(column))) == 2)
+        Err(problem):
+            assert(false)
+
+# Finding 9: a column asked for twice is read twice under the names `docio_dedupe_names` gives (it trapped `R_INDEX_BOUNDS`).
+fn test_review_9_a_column_asked_for_twice_is_deduplicated() -> Unit:
+    for path in ["fixtures/binary/arrow/numbers.arrow", "fixtures/binary/arrow/numbers.arrows"]:
+        match frame_read_feather_columns(path, ["i8", "i16", "i8"]):
+            Ok(frame):
+                var names: List[Text] = []
+                for column in frame_columns(frame):
+                    set names = list_push(names, column_name(column))
+                assert(names == ["i8", "i16", "i8.1"])
+                let first = cells_of(unwrap(frame_column(frame, "i8")))
+                assert(first == cells_of(unwrap(frame_column(frame, "i8.1"))))
+            Err(problem):
+                assert(false)
+
+fn test_review_9_parquet_column_asked_for_twice_is_deduplicated() -> Unit:
+    match frame_read_parquet_columns("fixtures/parquet_nan/nan_plain.parquet", ["k", "d", "k"]):
+        Ok(frame):
+            var names: List[Text] = []
+            for column in frame_columns(frame):
+                set names = list_push(names, column_name(column))
+            assert(names == ["k", "d", "k.1"])
+        Err(problem):
+            assert(false)
+
+# Finding 11: an infinity inside a nested column names the top-level column and the row of the table, not the child and a flat position.
+fn infinity_message(path: Text) -> Text:
+    match frame_read_feather(path):
+        Ok(frame):
+            return "read"
+        Err(problem):
+            return problem.code + " " + problem.message
+
+fn test_review_11_infinity_in_nested_columns_names_the_column_and_row() -> Unit:
+    assert(infinity_message("fixtures/binary/arrow/review_inf_l.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_ll.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_fx.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_st.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_re.feather") == "E_FRAME_PARSE Arrow: column `v` row 1 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+    assert(infinity_message("fixtures/binary/arrow/review_inf_ls.feather") == "E_FRAME_PARSE Arrow: column `v` row 2 holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)")
+
+# Finding 16: a table with no columns and 3 rows keeps its rows through a read and a write (it read as 0 rows).
+fn test_review_16_zero_columns_keep_the_row_count() -> Unit:
+    let frame = unwrap(frame_read_feather("fixtures/binary/arrow/review_zero_columns.feather"))
+    assert(frame_rows(frame) == 3)
+    assert(len(frame_columns(frame)) == 0)
+    let file = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_options()))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(file))) == 3)
+    let stream = unwrap(frame_write_arrow_stream(frame))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(stream))) == 3)
+    let compressed = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_with_compression(arrow_write_options(), "zstd")))
+    assert(frame_rows(unwrap(frame_read_arrow_stream(compressed))) == 3)
+
+# Hand-made flatbuffers: every 4-byte word of the metadata set, in turn, to an offset that points at itself (0), a few bytes forward (4), far
+# backwards (0xfffffffc, so the target is before the word) and far forwards (0x7fffffff). Offsets that loop or overlap must give an `Err` (or
+# a frame), never an endless walk, a stack overflow or a stopped program; a nested field that points back at its parent stops at 64 levels.
+fn put_word(ints: List[Int], at: Int, value: Int) -> Bytes:
+    var changed = ints
+    set changed = list_set(changed, at, value % 256)
+    set changed = list_set(changed, at + 1, (value // 256) % 256)
+    set changed = list_set(changed, at + 2, (value // 65536) % 256)
+    set changed = list_set(changed, at + 3, (value // 16777216) % 256)
+    return bytes_from_ints(changed)
+
+fn arrow_outcome(data: Bytes) -> Int:
+    match frame_read_arrow_stream(data):
+        Ok(frame):
+            return frame_rows(frame)
+        Err(problem):
+            return -1
+
+fn loop_mutants(path: Text, first: Int, last: Int) -> Int:
+    let ints = bytes_to_ints(read_bytes_or_empty(path))
+    var stop = last
+    if stop > len(ints) - 4:
+        set stop = len(ints) - 4
+    var tried = 0
+    var at = first
+    while at <= stop:
+        for value in [0, 4, 4294967292, 2147483647]:
+            let ignored = arrow_outcome(put_word(ints, at, value))
+            set tried = tried + 1
+        set at = at + 4
+    return tried
+
+fn test_review_flatbuffer_loops_nested_stream() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/nested.arrows", 0, 1400) > 300)
+
+fn test_review_flatbuffer_loops_nested_file() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/nested.arrow", 0, 4626) > 300)
+
+fn test_review_flatbuffer_loops_dictionaries_file() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/dictionaries.arrow", 0, 4018) > 300)
+
+fn test_review_flatbuffer_loops_numbers_stream() -> Unit:
+    assert(loop_mutants("fixtures/binary/arrow/numbers.arrows", 0, 1504) > 300)

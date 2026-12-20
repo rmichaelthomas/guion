@@ -1,0 +1,87 @@
+format_version = 2
+
+[native.frames]
+entry = "src/lib.gu"
+exports = [
+    "src/lib.gu",
+    "src/column.gu",
+    "src/math.gu",
+    "src/frame.gu",
+    "src/show.gu",
+    "src/group.gu",
+    "src/summary.gu",
+    "src/join.gu",
+    "src/window.gu",
+    "src/reshape.gu",
+    "src/text.gu",
+    "src/cast.gu",
+    "src/timestamp.gu",
+    "src/apply.gu",
+    "src/parquet.gu",
+    "src/scalar.gu",
+    "src/kinds.gu",
+    "src/options.gu",
+    "src/convert.gu",
+    "src/reduce.gu",
+    "src/core_calendar.gu",
+    "src/common.gu",
+    "src/factorize.gu",
+    "src/kinds_category.gu",
+    "src/kinds_date.gu",
+    "src/kinds_duration.gu",
+    "src/kinds_units.gu",
+    "src/kinds_period.gu",
+    "src/kinds_interval.gu",
+    "src/kinds_decimal.gu",
+    "src/kinds_narrow.gu",
+    "src/kinds_sparse.gu",
+    "src/arith.gu",
+    "src/timestamp_parse.gu",
+    "src/missing.gu",
+    "src/interpolate.gu",
+    "src/rank.gu",
+    "src/nested.gu",
+    "src/frame_arith.gu",
+    "src/stats.gu",
+    "src/correlate.gu",
+    "src/describe.gu",
+    "src/hash.gu",
+    "src/index.gu",
+    "src/query.gu",
+    "src/ewm.gu",
+    "src/offsets.gu",
+    "src/holidays.gu",
+    "src/timeseries.gu",
+    "src/weights.gu",
+    "src/source.gu",
+    "src/cells.gu",
+    "src/numfmt.gu",
+    "src/csv_io.gu",
+    "src/json_io.gu",
+    "src/rows_text.gu",
+    "src/render.gu",
+    "src/style.gu",
+    "src/colormaps.gu",
+]
+sha256 = "e6fc75a4b22b6fb09bc2040d80d5da92bd261348f15eed9b2c72c6795b0be6a3"
+source = "../../../../packages/frames"
+source_kind = "path"
+version = "0.4.0"
+
+[native.frames.capabilities]
+files = [
+    "read",
+    "write",
+]
+network = ["*"]
+processes = [
+    "pbcopy",
+    "pbpaste",
+    "powershell",
+    "wl-copy",
+    "wl-paste",
+    "xclip",
+    "xsel",
+]
+
+[native.frames.dependencies]

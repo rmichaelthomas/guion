@@ -1,0 +1,32 @@
+import "std:time"
+import "std:fs"
+
+fn main() -> Unit:
+    let format = text_split_native(unwrap(fs_read_text("fmt.txt")), "\n")[0]
+    let values = text_split_native(unwrap(fs_read_text("vals.txt")), "\n")
+    let writer = unwrap(fs_open_writer("ts_guion.tsv"))
+    let batch = unwrap(time_parse_timestamps(values, format))
+    var i = 0
+    var disagree = 0
+    while i < len(values):
+        let single = parse_timestamp_with(values[i], format)
+        var line = ""
+        if array_get(batch.ok, i):
+            set line = "1\t" + int_to_text(array_get(batch.micros, i))
+            match single:
+                Ok(at):
+                    if at.unix_microseconds != array_get(batch.micros, i):
+                        set disagree = disagree + 1
+                Err(e):
+                    set disagree = disagree + 1
+        else:
+            set line = "0\t0"
+            match single:
+                Ok(at):
+                    set disagree = disagree + 1
+                Err(e):
+                    set line = "0\t" + e.code
+        unwrap(fs_write(writer, line + "\n"))
+        set i = i + 1
+    unwrap(fs_write(writer, "DISAGREE\t" + int_to_text(disagree) + "\n"))
+    unwrap(fs_close_writer(writer))

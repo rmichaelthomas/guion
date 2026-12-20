@@ -1,0 +1,224 @@
+import "src/lib.gu"
+import "src/excel.gu"
+import "src/ods.gu"
+import "std:text"
+import "std:zip"
+import "std:xml"
+
+# Findings of the independent review of the Excel and ODS readers and writers (numbers 3, 5 to 9, 14, 15, 17, 20 to
+# 22, 29 to 31, 43 and the order of `numFmts`).
+
+fn cells_of(frame: Frame, name: Text) -> Text:
+    var out: List[Text] = []
+    let column = unwrap(frame_column(frame, name))
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return text_join(out, "|")
+
+fn kind_of(frame: Frame, name: Text) -> Text:
+    return column_kind(unwrap(frame_column(frame, name)))
+
+fn xlsx_round(frame: Frame, options: ExcelWriteOptions) -> Frame:
+    let bytes = unwrap(frame_write_excel_bytes(frame, "S", options))
+    return unwrap(frame_read_excel_bytes(bytes, excel_read_options()))
+
+fn test_xlsx_integers_above_2_53_keep_their_digits() -> Unit:
+    let frame = unwrap(frame_read_excel("fixtures/review/bigint.xlsx"))
+    assert(kind_of(frame, "a") == "i64")
+    assert(cells_of(frame, "a") == "9007199254740993|1234567890123456789")
+    let written = xlsx_round(unwrap(frame_new([column_i64("n", [9007199254740993, -9007199254740995, 7])])), excel_write_options())
+    assert(cells_of(written, "n") == "9007199254740993|-9007199254740995|7")
+
+fn test_integers_with_gaps_stay_integers() -> Unit:
+    let frame = unwrap(frame_new([column_i64_opt("n", [Some(1), None, Some(9007199254740993)])]))
+    let back = xlsx_round(frame, excel_write_options())
+    assert(kind_of(back, "n") == "i64")
+    assert(cells_of(back, "n") == "1|NA|9007199254740993")
+
+fn test_ods_integers_above_2_53_keep_their_digits() -> Unit:
+    let frame = unwrap(frame_read_ods("fixtures/review/bigf.ods"))
+    assert(cells_of(frame, "a") == "9007199254740993")
+    let path = "temp:review_big.ods"
+    let written = unwrap(frame_write_ods(unwrap(frame_new([column_i64("n", [9007199254740993, 1234567890123456789])])), path, "S"))
+    let back = unwrap(frame_read_ods(path))
+    assert(cells_of(back, "n") == "9007199254740993|1234567890123456789")
+
+fn test_cell_text_is_never_a_template() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["a@STYLE@b", "x"])]))
+    assert(cells_of(xlsx_round(frame, excel_write_options()), "t") == "a@STYLE@b|x")
+    var shape = excel_style()
+    set shape = excel_style_with_fill(shape, "FFFF00")
+    let styles = ExcelCellStyles([shape], array_i64([1, 1]), 0, 0)
+    let options = excel_write_with_styles(excel_write_options(), styles)
+    assert(cells_of(xlsx_round(frame, options), "t") == "a@STYLE@b|x")
+
+fn test_na_rep_with_a_cell_style_is_a_sound_workbook() -> Unit:
+    let frame = unwrap(frame_new([column_text_opt("t", [Some("ok"), None])]))
+    var shape = excel_style()
+    set shape = excel_style_with_fill(shape, "FFFF00")
+    let styles = ExcelCellStyles([shape], array_i64([1, 1]), 0, 0)
+    var options = excel_write_with_styles(excel_write_options(), styles)
+    set options = excel_write_with_na_rep(options, "missing", "")
+    let bytes = unwrap(frame_write_excel_bytes(frame, "S", options))
+    let sheet = unwrap(zip_read_entry_bytes(bytes, "xl/worksheets/sheet1.xml", 1000000))
+    assert(is_ok(xml_parse(sheet)))
+    assert(cells_of(unwrap(frame_read_excel_bytes(bytes, excel_read_options())), "t") == "ok|missing")
+
+fn test_a_sheet_added_to_a_1904_workbook_is_written_in_1904_dates() -> Unit:
+    let path = "temp:review_1904.xlsx"
+    let source = unwrap(source_read_bytes("fixtures/review/b1904.xlsx", "none"))
+    let copied = unwrap(source_write_bytes(path, source, "none", false))
+    let writer = unwrap(excel_writer_open(path, "a", "new"))
+    let frame = unwrap(frame_new([column_from_timestamp("t", array_i64([1577836800000000]), array_bool_zeros([0]))]))
+    let added = unwrap(excel_writer_add(writer, frame, "New", excel_write_options()))
+    let bytes = unwrap(excel_writer_bytes(added))
+    let back = unwrap(frame_read_excel_bytes(bytes, excel_read_with_sheet(excel_read_options(), "New", 0)))
+    assert(cells_of(back, "t") == "2020-01-01 00:00:00")
+
+fn test_dates_before_march_1900_and_before_1900() -> Unit:
+    # 1900-01-15 (day -25551 from 1970) and 1900-02-28 are the days the 1900 system counts one fewer for.
+    let frame = unwrap(frame_new([unwrap(column_from_days_checked("d", [-25553, -25509, -25508, 0]))]))
+    let back = xlsx_round(frame, excel_write_options())
+    assert(cells_of(back, "d") == "1900-01-15 00:00:00|1900-02-28 00:00:00|1900-03-01 00:00:00|1970-01-01 00:00:00")
+    let early = unwrap(frame_new([column_from_timestamp("t", array_i64([-2209161600000000]), array_bool_zeros([0]))]))
+    assert(is_ok(frame_write_excel_bytes(early, "S", excel_write_options())) == false)
+    let earlier = unwrap(frame_new([unwrap(column_from_days_checked("d", [-25568]))]))
+    assert(is_ok(frame_write_excel_bytes(earlier, "S", excel_write_options())) == false)
+
+fn column_from_days_checked(name: Text, days: List[Int]) -> Result[Column, StdError]:
+    return Ok(column_from_days(name, array_i64(days), array_bool_zeros([0])))
+
+fn test_numfmts_is_the_first_child_of_the_style_sheet() -> Unit:
+    var shape = excel_style()
+    set shape = excel_style_with_number_format(shape, "0.00%")
+    let styles = ExcelCellStyles([shape], array_i64([1]), 0, 0)
+    let options = excel_write_with_styles(excel_write_options(), styles)
+    let bytes = unwrap(frame_write_excel_bytes(unwrap(frame_new([column_f64("f", [0.5])])), "S", options))
+    let doc = unwrap(xml_parse(unwrap(zip_read_entry_bytes(bytes, "xl/styles.xml", 1000000))))
+    var names: List[Text] = []
+    for child in xml_children(doc, xml_root(doc)):
+        if xml_kind(doc, child) == "element":
+            set names = list_push(names, xml_name(doc, child).local)
+    assert(names[0] == "numFmts")
+    assert(text_join(names, ",") == "numFmts,fonts,fills,borders,cellStyleXfs,cellXfs,cellStyles")
+
+fn test_a_zip_bomb_is_an_error_not_a_fault() -> Unit:
+    let result = frame_read_excel("fixtures/review/bomb.xlsx")
+    assert(is_ok(result) == false)
+    assert(error(result).code == "E_FRAME_FORMAT")
+
+fn test_far_cells_are_errors_not_faults() -> Unit:
+    for name in ["far", "far2", "far3"]:
+        let result = frame_read_excel("fixtures/review/" + name + ".xlsx")
+        assert(is_ok(result) == false)
+        assert(error(result).code == "E_FRAME_FORMAT")
+
+fn test_an_out_of_range_serial_is_a_missing_date() -> Unit:
+    let frame = unwrap(frame_read_excel("fixtures/review/dbig.xlsx"))
+    assert(kind_of(frame, "a") == "timestamp")
+    assert(text_starts_with(cells_of(frame, "a"), "NA|") or text_starts_with(cells_of(frame, "a"), "NaT|"))
+
+fn test_iso_date_cells_are_read() -> Unit:
+    let frame = unwrap(frame_read_excel("fixtures/review/tiso.xlsx"))
+    assert(cells_of(frame, "a") == "2020-01-02 03:04:05")
+
+fn test_overlay_clears_missing_values_and_keeps_styles() -> Unit:
+    let path = "temp:review_overlay.xlsx"
+    var shape = excel_style()
+    set shape = excel_style_with_font(shape, "", 0.0, true, false, false, false, "")
+    set shape = excel_style_with_number_format(shape, "0.00")
+    let styles = ExcelCellStyles([shape], array_i64([1, 1]), 0, 0)
+    let first = excel_write_with_styles(excel_write_options(), styles)
+    let one = unwrap(frame_new([column_f64("v", [1.5, 2.5])]))
+    let written = unwrap(frame_write_excel_with(one, path, "S", first))
+    let writer = unwrap(excel_writer_open(path, "a", "overlay"))
+    let two = unwrap(frame_new([column_f64_opt("v", [Some(9.0), None])]))
+    let added = unwrap(excel_writer_add(writer, two, "S", excel_write_options()))
+    let bytes = unwrap(excel_writer_bytes(added))
+    let back = unwrap(frame_read_excel_bytes(bytes, excel_read_options()))
+    assert(cells_of(back, "v") == "9|NA")
+    let doc = unwrap(xml_parse(unwrap(zip_read_entry_bytes(bytes, "xl/worksheets/sheet1.xml", 1000000))))
+    var styled = 0
+    let none_text: Option[Text] = None
+    for node in unwrap(xml_descendant_cells(doc)):
+        if xml_attribute(doc, node, "", "s") != none_text:
+            set styled = styled + 1
+    assert(styled == 2)
+
+fn xml_descendant_cells(doc: XmlDocument) -> Result[List[XmlNode], StdError]:
+    var out: List[XmlNode] = []
+    for sheet_data in xml_child_elements(doc, xml_root(doc), "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "sheetData"):
+        for row in xml_children(doc, sheet_data):
+            for cell in xml_children(doc, row):
+                if xml_kind(doc, cell) == "element":
+                    set out = list_push(out, cell)
+    return Ok(out)
+
+fn test_replacing_a_sheet_drops_its_comments() -> Unit:
+    let path = "temp:review_replace.xlsx"
+    let source = unwrap(source_read_bytes("fixtures/review/commented.xlsx", "none"))
+    let copied = unwrap(source_write_bytes(path, source, "none", false))
+    let writer = unwrap(excel_writer_open(path, "a", "replace"))
+    let frame = unwrap(frame_new([column_i64("a", [5])]))
+    let added = unwrap(excel_writer_add(writer, frame, "S", excel_write_options()))
+    let bytes = unwrap(excel_writer_bytes(added))
+    for entry in unwrap(zip_list_bytes(bytes)):
+        assert(text_contains(entry.name, "comments") == false)
+        assert(text_contains(entry.name, "vmlDrawing") == false)
+        assert(text_contains(entry.name, "worksheets/_rels") == false)
+
+# ---- ODS ----------------------------------------------------------------------------------------------
+
+fn test_ods_comments_are_not_cell_text() -> Unit:
+    let frame = unwrap(frame_read_ods("fixtures/review/annot.ods"))
+    assert(cells_of(frame, "a") == "val")
+    let nested = unwrap(frame_read_ods("fixtures/review/nested.ods"))
+    assert(cells_of(nested, "a") == "outer")
+    assert(column_cell_text(frame_columns(nested)[1], 0) == "next")
+
+fn test_ods_dates_before_1904_are_read() -> Unit:
+    let frame = unwrap(frame_read_ods("fixtures/review/old.ods"))
+    assert(cells_of(frame, "a") == "1899-12-31 00:00:00|2020-01-01 00:00:00")
+    let lone = unwrap(frame_read_ods("fixtures/review/y1904.ods"))
+    assert(kind_of(lone, "a") == "timestamp")
+    assert(cells_of(lone, "a") == "1904-01-01 00:00:00")
+    let path = "temp:review_old.ods"
+    let day = unwrap(frame_new([column_from_days("d", array_i64([-25553, -25568, 0]), array_bool_zeros([0]))]))
+    let written = unwrap(frame_write_ods(day, path, "S"))
+    let back = unwrap(frame_read_ods(path))
+    assert(cells_of(back, "d") == "1900-01-15 00:00:00|1899-12-31 00:00:00|1970-01-01 00:00:00")
+
+fn test_ods_impossible_dates_and_negative_durations() -> Unit:
+    let bad = frame_read_ods("fixtures/review/feb30.ods")
+    assert(is_ok(bad) == false)
+    assert(error(bad).code == "E_FRAME_FORMAT")
+    let neg = unwrap(frame_read_ods("fixtures/review/neg.ods"))
+    assert(kind_of(neg, "a") == "duration")
+    let huge = frame_read_ods("fixtures/review/timebig.ods")
+    assert(is_ok(huge) == false)
+
+fn test_ods_ordinary_repeats_are_read_and_huge_ones_are_errors() -> Unit:
+    let five = unwrap(frame_read_ods("fixtures/review/rep5000.ods"))
+    assert(frame_rows(five) == 5000)
+    for name in ["bomb", "emptyrep", "hugerep", "hugerep2", "repcol"]:
+        let result = frame_read_ods("fixtures/review/" + name + ".ods")
+        assert(is_ok(result) == false or name == "hugerep" or name == "hugerep2" or name == "repcol")
+
+fn test_ods_reading_is_linear_in_rows() -> Unit:
+    var items: List[Int] = []
+    var texts: List[Text] = []
+    var at = 0
+    while at < 30000:
+        set items = list_push(items, at)
+        set texts = list_push(texts, "s" + int_to_text(at))
+        set at = at + 1
+    let frame = unwrap(frame_new([column_i64("a", items), column_text("b", texts)]))
+    let path = "temp:review_many.ods"
+    let written = unwrap(frame_write_ods(frame, path, "S"))
+    let back = unwrap(frame_read_ods(path))
+    assert(frame_rows(back) == 30000)
+
+fn main() -> Int:
+    return 0

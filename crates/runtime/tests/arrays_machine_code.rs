@@ -146,6 +146,44 @@ fn cases() -> Vec<(&'static str, &'static str)> {
             "Array[i64]",
             "array_join_index(codes, array_i64([1, 2, 5]), false)",
         ),
+        (
+            "Array[f64]",
+            "array_rolling_min(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_max(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_quantile(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 0.5, 0.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_rolling_moments(a, array_i64([0, 0, 1, 1, 1, 2, 3, 4, 1, 1, 0, 1]), array_f64([1.0, 3.0, 1.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_ewm(a, array_f64([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), array_f64([0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0]))",
+        ),
+        (
+            "Array[f64]",
+            "array_select(a, array_i64([3, 0, 2, 2]))",
+        ),
+        (
+            "Array[i64]",
+            "array_calendar(codes, 2)",
+        ),
+        ("Array[i64]", "array_ffill_index(m, 0 - 1, 0)"),
+        ("Array[i64]", "array_bfill_index(m, 1, 1)"),
+        ("Array[f64]", "array_rank(a, m, 0)"),
+        ("Array[f64]", "array_cummax(a)"),
+        ("Array[f64]", "array_cummin(a)"),
+        ("Array[i64]", "array_cumprod(i)"),
+        ("Array[f64]", "array_group_median(a, codes, 3)"),
+        ("Array[i64]", "array_group_nunique(a, codes, 3)"),
+        ("Array[i64]", "array_hash_mix(i, 32)"),
+        ("Array[i64]", "array_merge_index(codes, i, 1)"),
     ]
 }
 

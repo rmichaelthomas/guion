@@ -1,0 +1,151 @@
+import "src/lib.gu"
+import "src/parquet.gu"
+import "std:text"
+import "std:fs"
+import "std:parquet"
+
+# Findings of the independent review of the Parquet reader and writer (numbers 10, 11, 16, 33, 35, 36, 37, 38).
+
+fn texts_frame() -> Frame:
+    return unwrap(frame_new([column_i64("v", [1, 2, 3]), column_text_opt("k", [Some("A"), Some("a"), Some("b")])]))
+
+fn test_a_partition_value_that_differs_only_in_case_is_refused_before_anything_is_written() -> Unit:
+    let base = "temp:rv_case"
+    let written = frame_write_parquet_partitioned(texts_frame(), base, ["k"], "snappy")
+    assert(is_ok(written) == false)
+    assert(error(written).code == "E_FRAME_VALUE")
+    assert(unwrap(fs_exists(base)) == false)
+
+fn test_values_that_join_alike_are_different_folders() -> Unit:
+    let base = "temp:rv_join"
+    let frame = unwrap(frame_new([column_i64("v", [1, 2, 3]), column_text("a", ["x", "x", "y"]), column_text("b", ["y", "y z", "z"])]))
+    assert(unwrap(frame_write_parquet_partitioned(frame, base, ["a", "b"], "snappy")) == 3)
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+    assert(frame_rows(back) == 3)
+
+fn test_empty_text_is_its_own_partition_and_reads_back_empty() -> Unit:
+    let base = "temp:rv_empty"
+    let frame = unwrap(frame_new([column_i64("v", [1, 2, 3]), column_text_opt("k", [Some(""), Some("a"), None])]))
+    assert(unwrap(frame_write_parquet_partitioned(frame, base, ["k"], "snappy")) == 3)
+    let names = unwrap(fs_list_dir(base))
+    assert(list_contains(names, "k="))
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+    let k = unwrap(frame_column(back, "k"))
+    var empties = 0
+    var missing = 0
+    var row = 0
+    while row < frame_rows(back):
+        if array_get(column_is_missing(k), row):
+            set missing = missing + 1
+        else if column_cell_text(k, row) == "":
+            set empties = empties + 1
+        set row = row + 1
+    assert(empties == 1)
+    assert(missing == 1)
+
+fn test_the_text_that_stands_for_missing_is_a_real_value_when_it_is_one() -> Unit:
+    let base = "temp:rv_default"
+    let frame = unwrap(frame_new([column_i64("v", [1, 2]), column_text_opt("k", [Some("__HIVE_DEFAULT_PARTITION__"), None])]))
+    assert(unwrap(frame_write_parquet_partitioned(frame, base, ["k"], "snappy")) == 2)
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+    let k = unwrap(frame_column(back, "k"))
+    var missing = 0
+    var row = 0
+    while row < frame_rows(back):
+        if array_get(column_is_missing(k), row):
+            set missing = missing + 1
+        set row = row + 1
+    assert(frame_rows(back) == 2)
+    assert(missing == 1)
+
+fn test_a_partition_column_named_with_an_underscore_is_refused() -> Unit:
+    let frame = unwrap(frame_new([column_i64("v", [1, 2]), column_text("_k", ["a", "b"])]))
+    assert(is_ok(frame_write_parquet_partitioned(frame, "temp:rv_under", ["_k"], "snappy")) == false)
+
+fn test_partitioning_by_every_column_is_an_error() -> Unit:
+    let frame = unwrap(frame_new([column_text("k", ["a", "b"])]))
+    assert(is_ok(frame_write_parquet_partitioned(frame, "temp:rv_every", ["k"], "snappy")) == false)
+
+fn test_a_dataset_read_of_only_a_partition_column_gives_only_that_column() -> Unit:
+    let base = "temp:rv_only"
+    let frame = unwrap(frame_new([column_i64("v", [1, 2, 3]), column_text("k", ["a", "b", "a"])]))
+    assert(unwrap(frame_write_parquet_partitioned(frame, base, ["k"], "snappy")) == 3)
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_with_columns(parquet_read_options(), ["k"])))
+    assert(len(frame_columns(back)) == 1)
+    assert(frame_rows(back) == 3)
+
+fn test_a_folder_name_that_is_not_utf8_is_an_error() -> Unit:
+    let base = "temp:rv_bad"
+    let frame = unwrap(frame_new([column_i64("v", [1])]))
+    assert(is_ok(fs_make_dir(base)) or true)
+    assert(is_ok(fs_make_dir(base + "/k=%FF")) or true)
+    assert(is_ok(frame_write_parquet(frame, base + "/k=%FF/part.parquet")) == true)
+    let back = frame_read_parquet_dataset(base, parquet_read_options())
+    assert(is_ok(back) == false)
+
+fn test_a_footer_field_that_claims_a_huge_map_is_an_error_not_a_hang() -> Unit:
+    assert(is_ok(frame_read_parquet("fixtures/review/evil.parquet")) == false)
+
+fn test_a_wide_file_reads_in_one_pass() -> Unit:
+    var columns: List[Column] = []
+    var i = 0
+    while i < 3000:
+        set columns = list_push(columns, column_i64("c" + int_to_text(i), [i]))
+        set i = i + 1
+    let wide = unwrap(frame_new(columns))
+    let options = parquet_write_with_pandas_metadata(parquet_write_options(), true)
+    assert(is_ok(frame_write_parquet_options(wide, "temp:rv_wide.parquet", options)))
+    let back = unwrap(frame_read_parquet("temp:rv_wide.parquet"))
+    assert(len(frame_columns(back)) == 3000)
+
+fn test_a_file_with_nan_values_reads_them_as_missing() -> Unit:
+    # A NaN is a missing value (as in pandas); it used to be an error naming the column. An infinity is still an error.
+    let read = unwrap(frame_read_parquet("fixtures/review/nan.parquet"))
+    assert(frame_rows(read) == 4)
+    let column = unwrap(frame_column(read, "f"))
+    assert(column_count(column) == 2)
+    assert(column_cell_text(column, 1) == "1.0")
+    assert(column_cell_text(column, 2) == "2.0")
+    let other = unwrap(frame_read_parquet_columns("fixtures/review/nan.parquet", ["g"]))
+    assert(frame_rows(other) == 4)
+
+fn test_a_file_with_statistics_that_are_false_is_read_without_fault() -> Unit:
+    let all = unwrap(frame_read_parquet("fixtures/review/falsestats.parquet"))
+    assert(frame_rows(all) == 4)
+    assert(is_ok(frame_read_parquet_filtered("fixtures/review/falsestats.parquet", [[parquet_filter_int("i", ">", 15)]])))
+
+fn test_a_file_with_long_string_statistics_filters() -> Unit:
+    let all = unwrap(frame_read_parquet("fixtures/review/longstats.parquet"))
+    assert(frame_rows(all) == 4)
+    let some = unwrap(frame_read_parquet_filtered("fixtures/review/longstats.parquet", [[parquet_filter_int("i", ">", 2)]]))
+    assert(frame_rows(some) == 2)
+
+fn test_an_unsigned_file_value_above_i64_is_an_error_naming_the_column_and_row() -> Unit:
+    let read = frame_read_parquet("fixtures/review/u64.parquet")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_PARQUET_VALUE")
+    assert(text_contains(error(read).message, "`u`"))
+    assert(text_contains(error(read).message, "row 0"))
+
+# A valid file with one byte of its footer changed at a time reads as a frame or is an error; it is never a fault.
+fn mutate_and_read(name: Text, from_end: Int, count: Int, value: Int) -> Int:
+    let source = unwrap(source_read_bytes(name, "none"))
+    let ints = bytes_to_ints(source)
+    let size = len(ints)
+    var done = 0
+    var at = size - 8 - from_end
+    while at < size - 8 - from_end + count:
+        let changed = bytes_from_ints(list_set(ints, at, value))
+        let read = parquet_read_columns_bytes(changed, [])
+        set done = done + 1
+        set at = at + 1
+    return done
+
+fn test_a_footer_changed_one_byte_at_a_time_never_faults() -> Unit:
+    assert(mutate_and_read("fixtures/docio/pandas_meta.parquet", 400, 400, 255) == 400)
+    assert(mutate_and_read("fixtures/docio/pandas_meta.parquet", 400, 400, 127) == 400)
+    assert(mutate_and_read("fixtures/docio/pandas_categories.parquet", 300, 300, 0) == 300)
+    assert(mutate_and_read("fixtures/review/nan.parquet", 300, 300, 128) == 300)
+
+fn main() -> Int:
+    return 0

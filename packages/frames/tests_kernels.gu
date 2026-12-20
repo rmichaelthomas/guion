@@ -1,0 +1,713 @@
+import "src/lib.gu"
+import "src/join.gu"
+import "src/reduce.gu"
+import "src/options.gu"
+import "src/column.gu"
+import "src/frame.gu"
+import "std:text"
+import "std:time"
+import "std:regex"
+import "std:unicode"
+
+# Each array and text kernel the package leans on is compared here with a plain Guion version of what it
+# replaced (a loop over the rows, or a count over every pair of rows), on pseudo-random inputs that repeat from
+# run to run.
+
+fn main() -> Int:
+    return 0
+
+fn next_state(state: Int) -> Int:
+    return (state * 1103515245 + 12345) % 2147483648
+
+fn draws(seed: Int, count: Int, modulus: Int) -> List[Int]:
+    var out: List[Int] = []
+    var state = next_state(seed * 7919 + 13)
+    var at = 0
+    while at < count:
+        set state = next_state(state)
+        set out = list_push(out, (state // 64) % modulus)
+        set at = at + 1
+    return out
+
+fn same_ints(found: Array[i64], expected: List[Int]) -> Bool:
+    if array_size(found) != len(expected):
+        return false
+    var at = 0
+    while at < len(expected):
+        if array_get(found, at) != expected[at]:
+            return false
+        set at = at + 1
+    return true
+
+fn flags_of(draw: List[Int], below: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    for value in draw:
+        set out = list_push(out, value < below)
+    return out
+
+# ---- fill index ----------------------------------------------------------------------------------------------
+
+fn reference_fill(valid: List[Bool], forward: Bool, limit: Int, area: Int) -> List[Int]:
+    let rows = len(valid)
+    var first = -1
+    var last = -1
+    var at = 0
+    while at < rows:
+        if valid[at]:
+            if first < 0:
+                set first = at
+            set last = at
+        set at = at + 1
+    var out: List[Int] = []
+    set at = 0
+    while at < rows:
+        var pick = -1
+        if valid[at]:
+            set pick = at
+        else:
+            var source = -1
+            if forward:
+                var back = at - 1
+                while back >= 0 and source < 0:
+                    if valid[back]:
+                        set source = back
+                    set back = back - 1
+            else:
+                var ahead = at + 1
+                while ahead < rows and source < 0:
+                    if valid[ahead]:
+                        set source = ahead
+                    set ahead = ahead + 1
+            if source >= 0:
+                var run = at - source
+                if not forward:
+                    set run = source - at
+                var allowed = limit < 1 or run <= limit
+                if area == 1 and not (at > first and at < last):
+                    set allowed = false
+                if area == 2 and not (at < first or at > last):
+                    set allowed = false
+                if allowed:
+                    set pick = source
+        set out = list_push(out, pick)
+        set at = at + 1
+    return out
+
+fn test_fill_index_matches_the_loop_on_random_masks() -> Unit:
+    var seed = 0
+    while seed < 60:
+        let size = draws(seed, 1, 70)[0]
+        let valid = flags_of(draws(seed + 1000, size, 10), 3 + seed % 5)
+        let limit = draws(seed + 2000, 1, 6)[0] - 1
+        let area = seed % 3
+        assert(same_ints(array_ffill_index(array_bool(valid), limit, area), reference_fill(valid, true, limit, area)))
+        assert(same_ints(array_bfill_index(array_bool(valid), limit, area), reference_fill(valid, false, limit, area)))
+        set seed = seed + 1
+
+# ---- rank ----------------------------------------------------------------------------------------------------
+
+# The rank of row `at` by counting: rows are compared by (group, key), the group being 1 for a present row and 0
+# or 2 for a missing one (`top` or `bottom`).
+fn reference_rank(values: List[Float64], valid: List[Bool], method: Text, na_option: Text, ascending: Bool) -> List[Float64]:
+    let rows = len(values)
+    var groups: List[Int] = []
+    var keys: List[Float64] = []
+    var at = 0
+    while at < rows:
+        if valid[at]:
+            set groups = list_push(groups, 1)
+            if ascending:
+                set keys = list_push(keys, values[at])
+            else:
+                set keys = list_push(keys, 0.0 - values[at])
+        else if na_option == "top":
+            set groups = list_push(groups, 0)
+            set keys = list_push(keys, 0.0)
+        else:
+            set groups = list_push(groups, 2)
+            set keys = list_push(keys, 0.0)
+        set at = at + 1
+    var out: List[Float64] = []
+    set at = 0
+    while at < rows:
+        var less = 0
+        var equal = 0
+        var before_equal = 0
+        var distinct_less = 0
+        var j = 0
+        while j < rows:
+            let counts = na_option != "keep" or groups[j] == 1
+            if counts:
+                var is_less = groups[j] < groups[at] or (groups[j] == groups[at] and keys[j] < keys[at])
+                let is_equal = groups[j] == groups[at] and keys[j] == keys[at]
+                if is_less:
+                    set less = less + 1
+                if is_equal:
+                    set equal = equal + 1
+                    if j < at:
+                        set before_equal = before_equal + 1
+                if is_less:
+                    var first_of_run = true
+                    var k = 0
+                    while k < j:
+                        if (na_option != "keep" or groups[k] == 1) and groups[k] == groups[j] and keys[k] == keys[j]:
+                            set first_of_run = false
+                        set k = k + 1
+                    if first_of_run:
+                        set distinct_less = distinct_less + 1
+            set j = j + 1
+        if method == "average":
+            set out = list_push(out, int_to_float(2 * less + equal + 1) / 2.0)
+        else if method == "min":
+            set out = list_push(out, int_to_float(less + 1))
+        else if method == "max":
+            set out = list_push(out, int_to_float(less + equal))
+        else if method == "first":
+            set out = list_push(out, int_to_float(less + before_equal + 1))
+        else:
+            set out = list_push(out, int_to_float(distinct_less + 1))
+        set at = at + 1
+    return out
+
+fn test_rank_kernel_matches_counting_for_every_method_and_na_option() -> Unit:
+    let methods = ["average", "min", "max", "first", "dense"]
+    let na_options = ["keep", "top", "bottom"]
+    var seed = 0
+    while seed < 45:
+        let size = 1 + draws(seed, 1, 30)[0]
+        var values: List[Float64] = []
+        for draw in draws(seed + 100, size, 7):
+            set values = list_push(values, int_to_float(draw) * 0.5 - 1.0)
+        let valid = flags_of(draws(seed + 200, size, 10), 7)
+        let method = methods[seed % 5]
+        let na_option = na_options[(seed // 5) % 3]
+        let ascending = seed % 2 == 0
+        let options = rank_with_ascending(rank_with_na_option(rank_with_method(rank_options(), method), na_option), ascending)
+        let ranked = unwrap(rank_values(array_f64(values), array_bool(valid), options))
+        let expected = reference_rank(values, valid, method, na_option, ascending)
+        var at = 0
+        while at < size:
+            if array_get(ranked.valid, at) or na_option != "keep":
+                assert(array_get(ranked.ranks, at) == expected[at])
+            set at = at + 1
+        set seed = seed + 1
+
+# ---- running extremes and products ---------------------------------------------------------------------------
+
+fn test_running_extremes_and_products_match_the_loop() -> Unit:
+    var seed = 0
+    while seed < 30:
+        let size = 1 + draws(seed, 1, 40)[0]
+        let ints = draws(seed + 300, size, 9)
+        var small: List[Int] = []
+        var floats: List[Float64] = []
+        for value in ints:
+            set small = list_push(small, value - 4)
+            set floats = list_push(floats, int_to_float(value) * 0.25 - 1.0)
+        var high: List[Int] = []
+        var low: List[Int] = []
+        var best_high = small[0]
+        var best_low = small[0]
+        var product = 1
+        var products: List[Int] = []
+        for value in small:
+            if value >= best_high:
+                set best_high = value
+            if value <= best_low:
+                set best_low = value
+            set high = list_push(high, best_high)
+            set low = list_push(low, best_low)
+            set product = product * (1 + value % 2)
+            set products = list_push(products, product)
+        assert(same_ints(array_cummax(array_i64(small)), high))
+        assert(same_ints(array_cummin(array_i64(small)), low))
+        var factors: List[Int] = []
+        for value in small:
+            set factors = list_push(factors, 1 + value % 2)
+        assert(same_ints(array_cumprod(array_i64(factors)), products))
+        let float_max = array_cummax(array_f64(floats))
+        var float_best = floats[0]
+        var at = 0
+        while at < size:
+            if floats[at] >= float_best:
+                set float_best = floats[at]
+            assert(array_get(float_max, at) == float_best)
+            set at = at + 1
+        set seed = seed + 1
+
+# ---- group median and distinct count -------------------------------------------------------------------------
+
+fn test_group_median_and_nunique_match_a_pass_over_each_group() -> Unit:
+    var seed = 0
+    while seed < 30:
+        let size = draws(seed, 1, 50)[0]
+        let groups = 1 + seed % 7
+        let codes = draws(seed + 400, size, groups)
+        var values: List[Float64] = []
+        var ints: List[Int] = []
+        for draw in draws(seed + 500, size, 11):
+            set values = list_push(values, int_to_float(draw) * 0.5)
+            set ints = list_push(ints, draw)
+        let medians = array_group_median(array_f64(values), array_i64(codes), groups)
+        let counts = array_group_nunique(array_i64(ints), array_i64(codes), groups)
+        var group = 0
+        while group < groups:
+            var members: List[Float64] = []
+            var distinct: List[Int] = []
+            var at = 0
+            while at < size:
+                if codes[at] == group:
+                    set members = list_push(members, values[at])
+                    if not list_contains(distinct, ints[at]):
+                        set distinct = list_push(distinct, ints[at])
+                set at = at + 1
+            let ordered = sort(members)
+            if len(ordered) == 0:
+                assert(array_get(medians, group) == 0.0)
+            else:
+                let middle = len(ordered) // 2
+                if len(ordered) % 2 == 1:
+                    assert(array_get(medians, group) == ordered[middle])
+                else:
+                    assert(array_get(medians, group) == (ordered[middle - 1] + ordered[middle]) / 2.0)
+            assert(array_get(counts, group) == len(distinct))
+            set group = group + 1
+        set seed = seed + 1
+
+# ---- the row-hash mixer and the text hash ---------------------------------------------------------------------
+
+fn reference_mix(value: Int) -> Int:
+    var v = value
+    set v = int_xor(v, int_shift_right_logical(v, 30, 64))
+    set v = int_to_unsigned(v * 13787848793156543929, 64)
+    set v = int_xor(v, int_shift_right_logical(v, 27, 64))
+    set v = int_to_unsigned(v * 10723151780598845931, 64)
+    set v = int_xor(v, int_shift_right_logical(v, 31, 64))
+    return v
+
+fn test_hash_mix_matches_the_guion_mixer_at_every_width() -> Unit:
+    let widths = [8, 16, 32, 64]
+    var seed = 0
+    while seed < 24:
+        let bits = widths[seed % 4]
+        var values: List[Int] = []
+        for draw in draws(seed + 600, 20, 2147483648):
+            set values = list_push(values, draw * 4093 - 1000000000)
+        var expected: List[Int] = []
+        for value in values:
+            set expected = list_push(expected, int_to_signed(reference_mix(int_to_unsigned(value, bits)), 64))
+        assert(same_ints(array_hash_mix(array_i64(values), bits), expected))
+        set seed = seed + 1
+
+fn piece_of(draw: Int) -> Text:
+    let pieces = ["a", "b", "-", " ", "é", "x", "日", "ab", "--"]
+    return pieces[draw % 9]
+
+fn random_texts(seed: Int, count: Int) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    while at < count:
+        var text = ""
+        for draw in draws(seed * 131 + at, draws(seed * 977 + at, 1, 7)[0], 9):
+            set text = text + piece_of(draw)
+        set out = list_push(out, text)
+        set at = at + 1
+    return out
+
+fn test_text_hash_kernel_matches_siphash_and_mixer() -> Unit:
+    var seed = 0
+    while seed < 8:
+        let texts = random_texts(seed, 12)
+        var expected: List[Int] = []
+        for text in texts:
+            set expected = list_push(expected, int_to_signed(reference_mix(siphash24(bytes_from_text(text))), 64))
+        assert(same_ints(native_text_entry_ints(texts, 1), expected))
+        set seed = seed + 1
+
+# ---- text kernels -----------------------------------------------------------------------------------------------
+
+fn reference_replace(entry: Text, old: Text, new: Text, count: Int) -> Text:
+    if old == "":
+        var out = ""
+        var done = 0
+        let chars = text_chars(entry)
+        var at = 0
+        while at <= len(chars):
+            if count < 0 or done < count:
+                set out = out + new
+                set done = done + 1
+            if at < len(chars):
+                set out = out + chars[at]
+            set at = at + 1
+        return out
+    var out = ""
+    var rest = entry
+    var done = 0
+    while count < 0 or done < count:
+        let at = text_find(rest, old, 0)
+        if at < 0:
+            break
+        set out = out + text_slice(rest, 0, at) + new
+        set rest = text_slice(rest, at + len(old), len(rest))
+        set done = done + 1
+    return out + rest
+
+fn reference_slice(entry: Text, start: Option[Int], stop: Option[Int], step: Int) -> Text:
+    let chars = text_chars(entry)
+    let size = len(chars)
+    var out = ""
+    if step > 0:
+        var low = 0
+        var high = size
+        match start:
+            Some(value):
+                set low = value
+                if low < 0:
+                    set low = low + size
+                    if low < 0:
+                        set low = 0
+                if low > size:
+                    set low = size
+            None:
+                let nothing = 0
+        match stop:
+            Some(value):
+                set high = value
+                if high < 0:
+                    set high = high + size
+                    if high < 0:
+                        set high = 0
+                if high > size:
+                    set high = size
+            None:
+                let nothing = 0
+        var at = low
+        while at < high:
+            set out = out + chars[at]
+            set at = at + step
+        return out
+    var from = size - 1
+    var to = -1
+    match start:
+        Some(value):
+            set from = value
+            if from < 0:
+                set from = from + size
+            if from >= size:
+                set from = size - 1
+        None:
+            let nothing = 0
+    match stop:
+        Some(value):
+            set to = value
+            if to < 0:
+                set to = to + size
+                if to < -1:
+                    set to = -1
+        None:
+            let nothing = 0
+    var at = from
+    while at > to and at >= 0:
+        set out = out + chars[at]
+        set at = at + step
+    return out
+
+fn same_mapping(found: TextMapping, expected: List[Text]) -> Bool:
+    if array_size(found.codes) != len(expected):
+        return false
+    var distinct: List[Text] = []
+    var at = 0
+    while at < len(expected):
+        if not list_contains(distinct, expected[at]):
+            set distinct = list_push(distinct, expected[at])
+        if found.unique[array_get(found.codes, at)] != expected[at]:
+            return false
+        set at = at + 1
+    return found.unique == distinct
+
+fn test_text_replace_kernel_matches_the_loop() -> Unit:
+    let olds = ["-", "ab", "", "é", "x-", "zz"]
+    var seed = 0
+    while seed < 36:
+        let texts = random_texts(seed, 14)
+        let old = olds[seed % 6]
+        let count = draws(seed + 700, 1, 5)[0] - 2
+        var expected: List[Text] = []
+        for text in texts:
+            set expected = list_push(expected, reference_replace(text, old, "<>", count))
+        assert(same_mapping(native_text_entry_map(texts, 0, old, "<>", [count]), expected))
+        set seed = seed + 1
+
+fn test_text_slice_kernel_matches_the_loop() -> Unit:
+    var seed = 0
+    while seed < 60:
+        let texts = random_texts(seed + 40, 14)
+        let numbers = draws(seed + 800, 3, 12)
+        var start: Option[Int] = Some(numbers[0] - 6)
+        var stop: Option[Int] = Some(numbers[1] - 6)
+        var has_start = 1
+        var has_stop = 1
+        var step = numbers[2] % 5 - 2
+        if step == 0:
+            set step = 1
+        if seed % 4 == 1:
+            set start = None
+            set has_start = 0
+        if seed % 4 == 2:
+            set stop = None
+            set has_stop = 0
+        var start_value = 0
+        match start:
+            Some(value):
+                set start_value = value
+            None:
+                let nothing = 0
+        var stop_value = 0
+        match stop:
+            Some(value):
+                set stop_value = value
+            None:
+                let nothing = 0
+        var expected: List[Text] = []
+        for text in texts:
+            set expected = list_push(expected, reference_slice(text, start, stop, step))
+        assert(same_mapping(native_text_entry_map(texts, 1, "", "", [has_start, start_value, has_stop, stop_value, step]), expected))
+        set seed = seed + 1
+
+fn test_text_length_and_dictionary_kernels() -> Unit:
+    var seed = 0
+    while seed < 12:
+        let texts = random_texts(seed + 90, 25)
+        var lengths: List[Int] = []
+        for text in texts:
+            set lengths = list_push(lengths, len(text_chars(text)))
+        assert(same_ints(native_text_entry_ints(texts, 0), lengths))
+        assert(same_mapping(native_text_dictionary(texts), texts))
+        set seed = seed + 1
+
+fn test_text_regex_kernel_matches_the_regex_library() -> Unit:
+    let patterns = ["a-", "^[ab]+$", "é|日", "x{2}", "(ab)+-"]
+    var seed = 0
+    while seed < 20:
+        let texts = random_texts(seed + 150, 16)
+        let pattern = patterns[seed % 5]
+        match native_text_entry_mask(texts, pattern, 0):
+            Ok(hits):
+                var at = 0
+                while at < len(texts):
+                    assert(array_get(hits, at) == unwrap(regex_is_match(pattern, texts[at])))
+                    set at = at + 1
+            Err(message):
+                assert(false)
+        set seed = seed + 1
+    match native_text_entry_mask(["a"], "(", 0):
+        Ok(hits):
+            assert(false)
+        Err(message):
+            assert(message != "")
+
+fn test_format_instants_kernel_matches_the_per_row_strftime() -> Unit:
+    let formats = ["%Y-%m-%d %H:%M:%S", "%a %A %b %B %d %e %y %C %j", "%U %W %w %u %G %g %V %I %p %f", "%c | %x | %X | %D | %F | %T | %R %% %n %t"]
+    var seed = 0
+    while seed < 16:
+        var micros: List[Int] = []
+        for draw in draws(seed + 900, 30, 2147483648):
+            set micros = list_push(micros, draw * 70001 * (1 + seed % 3) - 40000000000000)
+        let format = formats[seed % 4]
+        let column = column_from_timestamp("t", array_i64(micros), array_bool_zeros([0]))
+        # a `%z` after the format keeps it from the kernel, and a column without a zone writes nothing for it
+        let slow = unwrap(column_strftime(column, format + "%z"))
+        match native_format_instants(array_i64(micros), format):
+            Some(found):
+                var at = 0
+                while at < len(micros):
+                    assert(found.unique[array_get(found.codes, at)] == column_cell_text(slow, at))
+                    set at = at + 1
+            None:
+                assert(false)
+        let fast = unwrap(column_strftime(column, format))
+        var row = 0
+        while row < len(micros):
+            assert(column_cell_text(fast, row) == column_cell_text(slow, row))
+            set row = row + 1
+        set seed = seed + 1
+    match native_format_instants(array_i64([0]), "%z"):
+        Some(found):
+            assert(false)
+        None:
+            let nothing = 0
+
+# ---- merge index ---------------------------------------------------------------------------------------------------
+
+fn keyed_frame(seed: Int, rows: Int, keys: Int, label: Text) -> Frame:
+    let key = column_from_i64("k", array_i64(draws(seed, rows, keys)), array_bool_zeros([0]))
+    let payload = column_from_i64(label, array_i64(draws(seed + 5000, rows, 1000)), array_bool_zeros([0]))
+    return unwrap(frame_new([key, payload]))
+
+fn test_fused_merge_matches_the_code_based_merge_for_every_join() -> Unit:
+    let hows = ["inner", "left", "right", "outer", "left_anti", "right_anti"]
+    var seed = 0
+    while seed < 36:
+        let left = keyed_frame(seed, 1 + seed % 9 * 3, 2 + seed % 6, "a")
+        let right = keyed_frame(seed + 77, seed % 7 * 4, 2 + seed % 5, "b")
+        let how = hows[seed % 6]
+        let options = join_with_on(join_options(how), ["k"])
+        let fused = unwrap(frame_merge(left, right, options))
+        # a `validate` of many_to_many checks nothing, and takes the path through the key codes
+        let slow = unwrap(frame_merge(left, right, join_with_validate(options, "many_to_many")))
+        assert(frame_equal(fused, slow))
+        let sorted = join_with_sort(options, true)
+        assert(frame_equal(unwrap(frame_merge(left, right, sorted)), unwrap(frame_merge(left, right, join_with_validate(sorted, "many_to_many")))))
+        set seed = seed + 1
+
+# An outer join of text keys (missing ones too) against a loop over every pair of rows: the matched pairs in left-row
+# order, then the right rows nothing matched, ordered by key (missing last) with ties kept in that order.
+fn outer_join_reference(left_keys: List[Option[Text]], right_keys: List[Option[Text]]) -> List[Text]:
+    var pairs: List[List[Int]] = []
+    var right_used: List[Bool] = []
+    for one in right_keys:
+        set right_used = list_push(right_used, false)
+    var l = 0
+    while l < len(left_keys):
+        var found = false
+        var r = 0
+        while r < len(right_keys):
+            if is_some(left_keys[l]) and is_some(right_keys[r]) and unwrap(left_keys[l]) == unwrap(right_keys[r]):
+                set pairs = list_push(pairs, [l, r])
+                set right_used = list_set(right_used, r, true)
+                set found = true
+            set r = r + 1
+        if not found:
+            set pairs = list_push(pairs, [l, -1])
+        set l = l + 1
+    var r = 0
+    while r < len(right_keys):
+        if not right_used[r]:
+            set pairs = list_push(pairs, [-1, r])
+        set r = r + 1
+    var out: List[Text] = []
+    var rank = 0
+    var sorted: List[List[Int]] = []
+    # selection by repeated minimum: stable, quadratic, small inputs
+    var left_over = pairs
+    while len(left_over) > 0:
+        var best = 0
+        var at = 1
+        while at < len(left_over):
+            if pair_key_less(left_keys, right_keys, left_over[at], left_over[best]):
+                set best = at
+            set at = at + 1
+        set sorted = list_push(sorted, left_over[best])
+        var rest: List[List[Int]] = []
+        var k = 0
+        while k < len(left_over):
+            if k != best:
+                set rest = list_push(rest, left_over[k])
+            set k = k + 1
+        set left_over = rest
+    for pair in sorted:
+        var key = "NA"
+        if pair[0] >= 0 and is_some(left_keys[pair[0]]):
+            set key = unwrap(left_keys[pair[0]])
+        if pair[0] < 0 and is_some(right_keys[pair[1]]):
+            set key = unwrap(right_keys[pair[1]])
+        set out = list_push(out, key + "|" + int_to_text(pair[0]) + "|" + int_to_text(pair[1]))
+    return out
+
+fn pair_key(left_keys: List[Option[Text]], right_keys: List[Option[Text]], pair: List[Int]) -> Option[Text]:
+    if pair[0] >= 0:
+        return left_keys[pair[0]]
+    return right_keys[pair[1]]
+
+fn pair_key_less(left_keys: List[Option[Text]], right_keys: List[Option[Text]], a: List[Int], b: List[Int]) -> Bool:
+    let x = pair_key(left_keys, right_keys, a)
+    let y = pair_key(left_keys, right_keys, b)
+    if not is_some(x):
+        return false
+    if not is_some(y):
+        return true
+    return unwrap(x) < unwrap(y)
+
+fn key_texts(codes: List[Int], missing_every: Int, salt: Int) -> List[Option[Text]]:
+    var out: List[Option[Text]] = []
+    var at = 0
+    for code in codes:
+        if missing_every > 0 and (at + salt) % missing_every == 0:
+            set out = list_push(out, None)
+        else:
+            set out = list_push(out, Some("k" + int_to_text(code)))
+        set at = at + 1
+    return out
+
+fn test_outer_join_matches_the_loop_on_random_keys() -> Unit:
+    var seed = 1
+    while seed <= 6:
+        let left_keys = key_texts(draws(seed, 70, 25), 9, 2)
+        let right_keys = key_texts(draws(seed + 100, 30, 40), 11, 3)
+        var left_ids: List[Int] = []
+        var at = 0
+        while at < len(left_keys):
+            set left_ids = list_push(left_ids, at)
+            set at = at + 1
+        var right_ids: List[Int] = []
+        set at = 0
+        while at < len(right_keys):
+            set right_ids = list_push(right_ids, at)
+            set at = at + 1
+        let left = unwrap(frame_new([column_text_opt("key", left_keys), column_i64("lid", left_ids)]))
+        let right = unwrap(frame_new([column_text_opt("key", right_keys), column_i64("rid", right_ids)]))
+        let joined = unwrap(frame_join(left, right, ["key"], "outer"))
+        let expected = outer_join_reference(left_keys, right_keys)
+        assert(frame_rows(joined) == len(expected))
+        let key = unwrap(frame_column(joined, "key"))
+        let lid = unwrap(frame_column(joined, "lid"))
+        let rid = unwrap(frame_column(joined, "rid"))
+        var row = 0
+        while row < len(expected):
+            var l = "-1"
+            if column_get(lid, row).missing == false:
+                set l = column_cell_text(lid, row)
+            var r = "-1"
+            if column_get(rid, row).missing == false:
+                set r = column_cell_text(rid, row)
+            var k = "NA"
+            if column_get(key, row).missing == false:
+                set k = column_cell_text(key, row)
+            assert(k + "|" + l + "|" + r == expected[row])
+            set row = row + 1
+        set seed = seed + 1
+
+fn many_words(count: Int) -> Column:
+    var words: List[Text] = []
+    var at = 0
+    while at < count:
+        set words = list_push(words, "w" + int_to_text(at))
+        set at = at + 1
+    return column_text("t", words)
+
+fn test_take_and_filter_give_back_a_dictionary_the_rows_do_not_use() -> Unit:
+    let column = many_words(1000)
+    let few = column_take(column, array_i64([5, 700, 5]))
+    assert(len(few.dictionary) == 2)
+    assert(column_cell_text(few, 0) == "w5" and column_cell_text(few, 1) == "w700" and column_cell_text(few, 2) == "w5")
+    let mask = array_ge_scalar(array_i64_range(0, 1000, 1), 998)
+    let tail = column_filter(column, mask)
+    assert(len(tail.dictionary) == 2)
+    assert(column_cell_text(tail, 0) == "w998" and column_cell_text(tail, 1) == "w999")
+    # A take that keeps most of the dictionary keeps it whole.
+    let most = column_take(column, array_i64_range(0, 600, 1))
+    assert(len(most.dictionary) == 1000)
+
+fn test_column_compact_drops_unused_entries_and_keeps_missing_rows() -> Unit:
+    let column = column_text_opt("t", [Some("a"), None, Some("c"), Some("a")])
+    let narrow = column_compact(column_take(column, array_i64([2, 1])))
+    assert(len(narrow.dictionary) == 1)
+    assert(column_cell_text(narrow, 0) == "c")
+    assert(column_get(narrow, 1).missing)
+    assert(column_missing(narrow) == 1)
+    let same = column_compact(column)
+    assert(len(same.dictionary) == len(column.dictionary))
+    let numbers = column_i64("n", [1, 2, 3])
+    assert(column_compact(numbers) == numbers)
+    let empty = column_compact(column_take(many_words(100), array_i64_zeros([0])))
+    assert(column_len(empty) == 0)

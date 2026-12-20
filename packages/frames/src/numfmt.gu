@@ -1,0 +1,353 @@
+# Number formatting with printf's exact rounding: `%.2f`, `%.3e`, `%.4g`, `%d` and thousands marks. A float is rounded
+# from its exact binary value, as C and Python do (2.675 gives `2.67` at two places, 0.125 gives `0.12`), not from the
+# shortest text that reads back as it: the shortest text decides everything except a tie, and a tie is settled by
+# comparing the float with the tie exactly, in integers.
+
+import "std:decimal"
+import "std:math"
+import "std:text"
+import "column.gu"
+
+fn pow10(count: Int) -> Int:
+    var result = 1
+    var base = 10
+    var n = count
+    while n > 0:
+        if n % 2 == 1:
+            set result = result * base
+        set base = base * base
+        set n = n // 2
+    return result
+
+fn pow2(count: Int) -> Int:
+    var result = 1
+    var base = 2
+    var n = count
+    while n > 0:
+        if n % 2 == 1:
+            set result = result * base
+        set base = base * base
+        set n = n // 2
+    return result
+
+# `value` (not negative, with a fraction part) as `m / 2^k`: the integer `m` and the count `k`.
+fn exact_parts(value: Float64) -> List[Int]:
+    var y = value
+    var k = 0
+    while y != math_floor(y) and k < 1100:
+        set y = y * 2.0
+        set k = k + 1
+    return [float_to_int(y), k]
+
+# Whether `value` is above the tie `(q + 1/2) * 10^s` (1), below it (-1) or on it (0).
+fn against_tie(value: Float64, q: Int, s: Int) -> Int:
+    let parts = exact_parts(value)
+    let m = parts[0]
+    let k = parts[1]
+    var left = m * 2
+    var right = (2 * q + 1) * pow2(k)
+    if s >= 0:
+        set right = right * pow10(s)
+    else:
+        set left = left * pow10(-s)
+    if left > right:
+        return 1
+    if left < right:
+        return -1
+    return 0
+
+fn digits_of(value: Int) -> Int:
+    if value == 0:
+        return 1
+    return len(int_to_text(value))
+
+# The coefficient `c` (of a value `c * 10^e`) with its last `drop` digits rounded away, half to even, and a tie decided
+# by the exact float `x`.
+fn rounded_coefficient(c: Int, e: Int, drop: Int, x: Float64) -> Int:
+    if drop <= 0:
+        return c * pow10(-drop)
+    let unit = pow10(drop)
+    let q = c // unit
+    let r = c - q * unit
+    let twice = r * 2
+    if twice > unit:
+        return q + 1
+    if twice < unit:
+        return q
+    let side = against_tie(x, q, e + drop)
+    if side > 0:
+        return q + 1
+    if side < 0:
+        return q
+    if q % 2 == 1:
+        return q + 1
+    return q
+
+fn zeros(count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + "0"
+        set at = at + 1
+    return out
+
+fn shortest(value: Float64) -> Decimal:
+    return unwrap(decimal_from_float(value))
+
+# `printf("%.<places>f", value)`.
+pub fn fixed_text(value: Float64, places: Int) -> Text:
+    var sign = ""
+    var x = value
+    if value < 0.0 or negative_zero(value):
+        set sign = "-"
+        set x = -value
+    if x == 0.0:
+        if places == 0:
+            return sign + "0"
+        return sign + "0." + zeros(places)
+    let d = shortest(x)
+    let drop = -(d.exponent + places)
+    var q = 0
+    if drop > 0:
+        set q = rounded_coefficient(d.coefficient, d.exponent, drop, x)
+    else:
+        # More places are asked for than the shortest text has digits: the digits after it are those of the exact binary value
+        # (`%.20f` of 0.1 is 0.10000000000000000555, and 9.35e49 has its exact integer digits), not zeros.
+        set q = exact_scaled(x, places)
+    var digits = int_to_text(q)
+    if places == 0:
+        return sign + digits
+    while len(digits) <= places:
+        set digits = "0" + digits
+    return sign + text_slice(digits, 0, len(digits) - places) + "." + text_slice(digits, len(digits) - places, len(digits))
+
+# `x * 10^places` rounded half to even, from the exact binary value of `x` (not negative).
+fn exact_scaled(x: Float64, places: Int) -> Int:
+    let parts = exact_parts(x)
+    let numerator = parts[0] * pow10(places)
+    let denominator = pow2(parts[1])
+    let q = numerator // denominator
+    let twice = (numerator - q * denominator) * 2
+    if twice > denominator:
+        return q + 1
+    if twice < denominator:
+        return q
+    if q % 2 == 1:
+        return q + 1
+    return q
+
+fn negative_zero(value: Float64) -> Bool:
+    return value == 0.0 and (float_to_text(value) == "-0" or float_to_text(value) == "-0.0")
+
+fn exp_suffix(exponent: Int, upper: Bool) -> Text:
+    var sign = "+"
+    var n = exponent
+    if exponent < 0:
+        set sign = "-"
+        set n = -exponent
+    var digits = int_to_text(n)
+    if len(digits) < 2:
+        set digits = "0" + digits
+    if upper:
+        return "E" + sign + digits
+    return "e" + sign + digits
+
+# The digits of `x` rounded to `significant` digits and the decimal exponent of the first: `[digits-as-Int, exponent]`.
+fn significant_parts(x: Float64, significant: Int) -> List[Int]:
+    let d = shortest(x)
+    let n = digits_of(d.coefficient)
+    var q = rounded_coefficient(d.coefficient, d.exponent, n - significant, x)
+    var exponent = d.exponent + n - 1
+    if n - significant < 0:
+        set q = d.coefficient * pow10(significant - n)
+    if digits_of(q) > significant:
+        set q = q // 10
+        set exponent = exponent + 1
+    return [q, exponent]
+
+fn mantissa_text(q: Int, significant: Int) -> Text:
+    var digits = int_to_text(q)
+    while len(digits) < significant:
+        set digits = digits + "0"
+    if significant == 1:
+        return digits
+    return text_slice(digits, 0, 1) + "." + text_slice(digits, 1, len(digits))
+
+# `printf("%.<places>e", value)`.
+pub fn exp_text(value: Float64, places: Int) -> Text:
+    return exp_with_case(value, places, false)
+
+fn exp_with_case(value: Float64, places: Int, upper: Bool) -> Text:
+    var sign = ""
+    var x = value
+    if value < 0.0 or negative_zero(value):
+        set sign = "-"
+        set x = -value
+    if x == 0.0:
+        var zero = "0"
+        if places > 0:
+            set zero = "0." + zeros(places)
+        return sign + zero + exp_suffix(0, upper)
+    let parts = significant_parts(x, places + 1)
+    return sign + mantissa_text(parts[0], places + 1) + exp_suffix(parts[1], upper)
+
+fn strip_zeros(text: Text) -> Text:
+    if text_find(text, ".", 0) < 0:
+        return text
+    var end = len(text)
+    while end > 0 and text_slice(text, end - 1, end) == "0":
+        set end = end - 1
+    if end > 0 and text_slice(text, end - 1, end) == ".":
+        set end = end - 1
+    return text_slice(text, 0, end)
+
+# `printf("%.<precision>g", value)`.
+pub fn general_text(value: Float64, precision: Int) -> Text:
+    return general_with_case(value, precision, false)
+
+fn general_with_case(value: Float64, precision: Int, upper: Bool) -> Text:
+    var p = precision
+    if p == 0:
+        set p = 1
+    var sign = ""
+    var x = value
+    if value < 0.0 or negative_zero(value):
+        set sign = "-"
+        set x = -value
+    if x == 0.0:
+        return sign + "0"
+    let parts = significant_parts(x, p)
+    let exponent = parts[1]
+    if exponent < -4 or exponent >= p:
+        let body = strip_zeros(mantissa_text(parts[0], p))
+        return sign + body + exp_suffix(exponent, upper)
+    return sign + strip_zeros(fixed_text(x, p - 1 - exponent))
+
+# Inserts `mark` between groups of three digits in the whole-number part of a number written as text (`1234567.5`
+# gives `1,234,567.5`); a leading sign stays in front.
+pub fn group_digits(number: Text, mark: Text) -> Text:
+    var sign = ""
+    var rest = number
+    if text_starts_with(number, "-") or text_starts_with(number, "+"):
+        set sign = text_slice(number, 0, 1)
+        set rest = text_slice(number, 1, len(number))
+    var whole = rest
+    var tail = ""
+    let dot = text_find(rest, ".", 0)
+    if dot >= 0:
+        set whole = text_slice(rest, 0, dot)
+        set tail = text_slice(rest, dot, len(rest))
+    var out = ""
+    var at = len(whole)
+    while at > 3:
+        set out = mark + text_slice(whole, at - 3, at) + out
+        set at = at - 3
+    return sign + text_slice(whole, 0, at) + out + tail
+
+# Formats a float with a printf-style specification as pandas' `float_format="%.2f"` takes it: `%[flags][width][.precision]`
+# followed by `f`, `F`, `e`, `E`, `g`, `G` or `d`, with text around it (`%` followed by `%` is a literal percent). The flags `+`,
+# space, `-` and `0` and a width are applied; an unknown conversion is `E_FRAME_VALUE`.
+pub fn float_formatted(spec: Text, value: Float64) -> Result[Text, StdError]:
+    var out = ""
+    var at = 0
+    let size = len(spec)
+    var used = false
+    while at < size:
+        let one = text_slice(spec, at, at + 1)
+        if one != "%":
+            set out = out + one
+            set at = at + 1
+            continue
+        set at = at + 1
+        if at < size and text_slice(spec, at, at + 1) == "%":
+            set out = out + "%"
+            set at = at + 1
+            continue
+        var plus = false
+        var space = false
+        var left = false
+        var zero = false
+        while at < size:
+            let flag = text_slice(spec, at, at + 1)
+            if flag == "+":
+                set plus = true
+            else if flag == " ":
+                set space = true
+            else if flag == "-":
+                set left = true
+            else if flag == "0":
+                set zero = true
+            else if flag == "#":
+                set zero = zero
+            else:
+                break
+            set at = at + 1
+        var width = 0
+        while at < size and text_find("0123456789", text_slice(spec, at, at + 1), 0) >= 0:
+            set width = width * 10 + text_find("0123456789", text_slice(spec, at, at + 1), 0)
+            set at = at + 1
+        var precision = -1
+        if at < size and text_slice(spec, at, at + 1) == ".":
+            set at = at + 1
+            set precision = 0
+            while at < size and text_find("0123456789", text_slice(spec, at, at + 1), 0) >= 0:
+                set precision = precision * 10 + text_find("0123456789", text_slice(spec, at, at + 1), 0)
+                set at = at + 1
+        if at >= size:
+            return Err(frame_error("E_FRAME_VALUE", "float_format `" + spec + "` ends inside a conversion"))
+        let conversion = text_slice(spec, at, at + 1)
+        set at = at + 1
+        var body = ""
+        var p = precision
+        if p < 0:
+            set p = 6
+        if conversion == "f" or conversion == "F":
+            set body = fixed_text(value, p)
+        else if conversion == "e":
+            set body = exp_with_case(value, p, false)
+        else if conversion == "E":
+            set body = exp_with_case(value, p, true)
+        else if conversion == "g":
+            set body = general_with_case(value, p, false)
+        else if conversion == "G":
+            set body = general_with_case(value, p, true)
+        else if conversion == "d" or conversion == "i":
+            set body = fixed_text(math_trunc_value(value), 0)
+        else:
+            return Err(frame_error("E_FRAME_VALUE", "float_format `" + spec + "`: `%" + conversion + "` is not a number conversion"))
+        if not text_starts_with(body, "-"):
+            if plus:
+                set body = "+" + body
+            else if space:
+                set body = " " + body
+        if len(body) < width:
+            let fill = width - len(body)
+            if left:
+                set body = body + spaces_of(fill)
+            else if zero:
+                var sign = ""
+                var digits = body
+                if text_starts_with(body, "-") or text_starts_with(body, "+") or text_starts_with(body, " "):
+                    set sign = text_slice(body, 0, 1)
+                    set digits = text_slice(body, 1, len(body))
+                set body = sign + zeros(fill) + digits
+            else:
+                set body = spaces_of(fill) + body
+        set out = out + body
+        set used = true
+    if not used:
+        return Err(frame_error("E_FRAME_VALUE", "float_format `" + spec + "` has no `%` conversion"))
+    return Ok(out)
+
+fn math_trunc_value(value: Float64) -> Float64:
+    if value < 0.0:
+        return math_ceil(value)
+    return math_floor(value)
+
+fn spaces_of(count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + " "
+        set at = at + 1
+    return out

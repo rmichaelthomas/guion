@@ -1,0 +1,69 @@
+# Units of time on `timestamp` and `duration` columns (`datetime64[s|ms|us|ns]`, `as_unit`,
+# `dt.unit`). The unit is `meta.unit` (`us` when absent). The values count that unit since
+# 1970-01-01 UTC (a timestamp) or are spans (a duration); a column in `ns` holds nanoseconds, so
+# like pandas it covers the years 1677 to 2262 and a value outside is `E_FRAME_VALUE`.
+
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+
+# The unit of a timestamp or duration column (`us` when it names none).
+pub fn column_get_unit(column: Column) -> Result[Text, StdError]:
+    if column_kind(column) != "timestamp" and column_kind(column) != "duration":
+        return Err(kind_failure(column, "timestamp or duration"))
+    return Ok(column_unit(column))
+
+fn factor(from: Text, to: Text) -> Int:
+    # how many `to` units make one `from` unit, or 0 when `to` is the coarser (then divide).
+    return cal_unit_per_second(to) // cal_unit_per_second(from)
+
+# The column in another unit. To a finer unit the values multiply (a value out of the 64-bit range
+# is `E_FRAME_VALUE`); to a coarser unit they are rounded down, as pandas' `as_unit`.
+pub fn column_as_unit(column: Column, unit: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp" and column_kind(column) != "duration" and column_kind(column) != "time":
+        return Err(kind_failure(column, "timestamp, duration or time"))
+    if column_kind(column) == "time" and unit != "us" and unit != "ns":
+        return Err(value_error("a time of day is in `us` or `ns`, not `" + unit + "`"))
+    if cal_unit_per_second(unit) == 0:
+        return Err(value_error("a unit is s, ms, us or ns, not `" + unit + "`"))
+    let from = column_unit(column)
+    if from == unit:
+        return Ok(column)
+    var values = column_ints(column)
+    if column_missing(column) > 0:
+        set values = array_where(column_valid(column), values, array_i64_zeros([column_len(column)]))
+    if cal_unit_per_second(unit) > cal_unit_per_second(from):
+        let times = cal_unit_per_second(unit) // cal_unit_per_second(from)
+        if column_len(column) > 0:
+            let limit = 9223372036854775807 // times
+            if array_max(values) > limit or array_min(values) < -limit:
+                return Err(value_error("column `" + column_name(column) + "` does not fit " + unit + ": a value is outside the 64-bit range"))
+        set values = array_mul_scalar(values, times)
+    else:
+        set values = array_div_scalar(values, cal_unit_per_second(from) // cal_unit_per_second(unit))
+    var made = column_from_ints_kind(column_name(column), column_kind(column), values, column_valid(column))
+    set made = column_with_meta_map(made, column_meta(column))
+    if unit == "us":
+        return Ok(column_without_meta(made, "unit"))
+    return Ok(column_with_meta(made, "unit", unit))
+
+# `other` counted in the unit of `column` when that unit is the coarser one and every value of `other` is a whole number of it (pandas
+# keeps a `s` column `s` when it takes `ms` values that are whole seconds); otherwise `other` as it is (the join then takes the finer unit).
+pub fn column_in_unit_of(other: Column, column: Column) -> Column:
+    if column_kind(other) != column_kind(column) or (column_kind(column) != "timestamp" and column_kind(column) != "duration" and column_kind(column) != "time"):
+        return other
+    let from = cal_unit_per_second(column_unit(other))
+    let to = cal_unit_per_second(column_unit(column))
+    if from <= to:
+        return other
+    let times = from // to
+    var ints = column_ints(other)
+    if column_missing(other) > 0:
+        set ints = array_where(column_valid(other), ints, array_i64_zeros([column_len(other)]))
+    if column_len(other) > 0 and array_any(array_ne(ints, array_mul_scalar(array_div_scalar(ints, times), times))):
+        return other
+    match column_as_unit(other, column_unit(column)):
+        Ok(made):
+            return made
+        Err(problem):
+            return other

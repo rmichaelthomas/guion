@@ -1,0 +1,23 @@
+import "std:time"
+import "std:fs"
+
+fn main() -> Unit:
+    let text = unwrap(fs_read_text("tz_cases.tsv"))
+    let lines = text_split_native(text, "\n")
+    let writer = unwrap(fs_open_writer("tz_guion.tsv"))
+    var i = 0
+    while i < len(lines):
+        let parts = text_split_native(lines[i], "\t")
+        set i = i + 1
+        if len(parts) < 4:
+            continue
+        let micros = unwrap(text_parse_int(parts[1]))
+        let at = Instant(micros)
+        match time_local_datetime(at, parts[0]):
+            Err(e):
+                unwrap(fs_write(writer, parts[0] + "\t" + parts[1] + "\tERR " + e.code + "\t\n"))
+            Ok(l):
+                let off = unwrap(time_zone_offset(at, parts[0]))
+                let fmt = unwrap(format_instant_with(at, "%Y-%m-%d %H:%M:%S.%f", parts[0]))
+                unwrap(fs_write(writer, parts[0] + "\t" + parts[1] + "\t" + int_to_text(off) + "\t" + fmt + "\n"))
+    unwrap(fs_close_writer(writer))

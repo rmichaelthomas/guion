@@ -1,0 +1,90 @@
+import "src/lib.gu"
+import "src/sql.gu"
+import "std:sqlite"
+import "std:text"
+
+# Findings of the independent review of the SQL reader and writer (numbers 23, 24, 25, 26, 39 and 40).
+
+fn open_db(name: Text) -> Db:
+    let path = "temp:rs_" + name + ".sqlite"
+    return unwrap(sqlite_open(path))
+
+fn run(db: Db, statement: Text) -> Unit:
+    let tx = unwrap(sqlite_begin(db))
+    unwrap(sqlite_execute(tx, statement, []))
+    unwrap(sqlite_commit(tx))
+
+fn test_a_dtype_cannot_add_columns() -> Unit:
+    let db = open_db("dtype")
+    let frame = unwrap(frame_new([column_i64("a", [1]), column_text("b", ["x"])]))
+    let bad = frame_write_sql(frame, db, "inj", sql_write_with_dtype(sql_write_options(), {"a": "INT, evil TEXT"}))
+    assert(is_ok(bad) == false)
+    assert(is_ok(frame_write_sql(frame, db, "ok1", sql_write_with_dtype(sql_write_options(), {"a": "DECIMAL(10, 2)"}))))
+    assert(is_ok(frame_write_sql(frame, db, "ok2", sql_write_with_dtype(sql_write_options(), {"b": "VARCHAR(20)"}))))
+    assert(is_ok(frame_write_sql(frame, db, "ok3", sql_write_with_dtype(sql_write_options(), {"b": "UNSIGNED BIG INT"}))))
+    for odd in ["(5)", "INT(", "INT()", "INT(1,2,3)", "INT(a)", "INT(1) x", ",", "INT,", "INT(1,)", "INT(,1)"]:
+        assert(is_ok(frame_write_sql(frame, db, "bad", sql_write_with_dtype(sql_write_options(), {"a": odd}))) == false)
+
+fn test_integers_with_a_null_stay_integers_and_exact() -> Unit:
+    let db = open_db("ints")
+    run(db, "CREATE TABLE t (a INTEGER, b INTEGER)")
+    run(db, "INSERT INTO t VALUES (9007199254740993, 1), (NULL, 2), (3, NULL)")
+    let frame = unwrap(frame_read_sql(db, "select a, b from t", []))
+    let a = unwrap(frame_column(frame, "a"))
+    assert(column_kind(a) == "i64")
+    assert(array_get(column_ints(a), 0) == 9007199254740993)
+    assert(array_get(column_valid(a), 1) == false)
+    let rows = unwrap(frame_read_sql_table(db, "t", []))
+    assert(column_kind(unwrap(frame_column(rows, "b"))) == "i64")
+
+fn test_a_decimal_keeps_its_digits_in_sql() -> Unit:
+    let db = open_db("dec")
+    let amount = unwrap(column_decimal_unscaled("d", [Some(1234567890123456789), Some(10)], 25, 2))
+    let frame = unwrap(frame_new([amount]))
+    assert(is_ok(frame_write_sql(frame, db, "money", sql_write_options())))
+    let back = unwrap(frame_read_sql_table(db, "money", []))
+    assert(column_cell_text(unwrap(frame_column(back, "d")), 0) == "12345678901234567.89")
+
+fn test_duplicate_column_names_are_numbered_on_every_path() -> Unit:
+    let db = open_db("dup")
+    run(db, "CREATE TABLE t2 (id INTEGER, v TEXT)")
+    run(db, "INSERT INTO t2 VALUES (1, 'a'), (2, 'b')")
+    let frame = unwrap(frame_read_sql(db, "select t2.id, t2.id from t2", []))
+    let names = frame_names(frame)
+    assert(names[0] == "id")
+    assert(names[1] == "id.1")
+    run(db, "CREATE TABLE t3 (id, v)")
+    run(db, "INSERT INTO t3 VALUES (1, 'a'), ('x', 'b')")
+    let mixed = unwrap(frame_read_sql(db, "select t3.id, t3.id from t3", []))
+    assert(frame_names(mixed)[1] == "id.1")
+
+fn test_if_exists_finds_a_table_whatever_its_case() -> Unit:
+    let db = open_db("case")
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    assert(is_ok(frame_write_sql(frame, db, "Users", sql_write_options())))
+    assert(is_ok(frame_write_sql(frame, db, "users", sql_write_options())) == false)
+    assert(is_ok(frame_write_sql(frame, db, "users", sql_write_with_if_exists(sql_write_options(), "append"))))
+    assert(frame_rows(unwrap(frame_read_sql_table(db, "Users", []))) == 4)
+    assert(is_ok(frame_write_sql(frame, db, "USERS", sql_write_with_if_exists(sql_write_options(), "replace"))))
+    assert(frame_rows(unwrap(frame_read_sql_table(db, "users", []))) == 2)
+
+fn test_a_chunked_query_may_end_in_a_semicolon_or_a_comment() -> Unit:
+    let db = open_db("chunk")
+    run(db, "CREATE TABLE c (a INTEGER)")
+    run(db, "INSERT INTO c VALUES (1), (2), (3)")
+    for query in ["select a from c;", "select a from c  ;  ", "select a from c -- all of them", "select a from c"]:
+        let chunks = unwrap(frame_read_sql_chunks(db, query, [], 2))
+        assert(len(chunks) >= 2)
+        assert(frame_rows(chunks[0]) == 2)
+
+fn test_a_table_read_of_a_column_that_does_not_exist_is_an_error() -> Unit:
+    let db = open_db("nocol")
+    run(db, "CREATE TABLE t (a INTEGER)")
+    run(db, "INSERT INTO t VALUES (1)")
+    let read = frame_read_sql_table(db, "t", ["nope"])
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_COLUMN")
+    assert(frame_rows(unwrap(frame_read_sql_table(db, "t", ["A"]))) == 1)
+
+fn main() -> Int:
+    return 0

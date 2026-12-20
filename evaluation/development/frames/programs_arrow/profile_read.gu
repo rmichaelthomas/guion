@@ -1,0 +1,27 @@
+import "pkg:frames/src/lib.gu"
+
+fn timed(label: Text, columns: List[Text]) -> Unit:
+    let data = unwrap(read_bytes("data/rows.none.feather"))
+    let warm = unwrap(frame_read_arrow_bytes_columns(data, columns))
+    var best = 1000000
+    var round = 0
+    while round < 5:
+        let start = unix_time_ms()
+        let f = unwrap(frame_read_arrow_bytes_columns(data, columns))
+        let spent = unix_time_ms() - start
+        if spent < best:
+            set best = spent
+        set round = round + 1
+    print(label + " " + int_to_text(best))
+
+fn main() -> Unit:
+    let data = unwrap(read_bytes("data/rows.none.feather"))
+    var start = unix_time_ms()
+    let again = unwrap(read_bytes("data/rows.none.feather"))
+    print("read_bytes " + int_to_text(unix_time_ms() - start))
+    timed("id", ["id"])
+    timed("group", ["group"])
+    timed("x", ["x"])
+    timed("y", ["y"])
+    timed("flag", ["flag"])
+    timed("all", ["id", "group", "x", "y", "flag"])

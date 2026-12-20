@@ -1,0 +1,133 @@
+# The `decimal` kind (pyarrow's `decimal128(p, s)` and `decimal256`): exact base-10 numbers kept as
+# Arrow lays them out, each value 16 bytes (32 for precision above 38) of little-endian
+# two's-complement unscaled integer in `data`, with `meta.precision` and `meta.scale`. A value
+# shows with its scale's digits (`1.50`).
+
+import "std:decimal"
+import "std:text"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+
+fn pow10(count: Int) -> Int:
+    var total = 1
+    var at = 0
+    while at < count:
+        set total = total * 10
+        set at = at + 1
+    return total
+
+fn digits_of(unscaled: Int) -> Int:
+    var shown = int_to_text(unscaled)
+    if unscaled < 0:
+        set shown = int_to_text(-unscaled)
+    return len(shown)
+
+# A `decimal` column from unscaled integers (`150` with scale 2 is 1.50); a value with more digits
+# than `precision` is `E_FRAME_VALUE`. Precision is 1 to 76 and scale 0 up to the precision.
+pub fn column_decimal_unscaled(name: Text, values: List[Option[Int]], precision: Int, scale: Int) -> Result[Column, StdError]:
+    if precision < 1 or precision > 76 or scale < 0 or scale > precision:
+        return Err(value_error("a decimal has precision 1 to 76 and a scale from 0 to its precision, not (" + int_to_text(precision) + ", " + int_to_text(scale) + ")"))
+    var width = 16
+    var meta_width = ""
+    if precision > 38:
+        set width = 32
+    var pieces: List[Bytes] = []
+    var valid: List[Bool] = []
+    var row = 0
+    for value in values:
+        match value:
+            Some(unscaled):
+                if digits_of(unscaled) > precision:
+                    return Err(value_error("decimal row " + int_to_text(row) + ": " + dec_text(unscaled, scale) + " has more than " + int_to_text(precision) + " digits"))
+                set pieces = list_push(pieces, dec_pack(unscaled, width))
+                set valid = list_push(valid, true)
+            None:
+                set pieces = list_push(pieces, dec_pack(0, width))
+                set valid = list_push(valid, false)
+        set row = row + 1
+    var meta = column_assemble(name, "decimal", array_bool(valid), array_i64_zeros([0]), bytes_join(pieces), [], "")
+    set meta = column_with_meta(meta, "precision", int_to_text(precision))
+    set meta = column_with_meta(meta, "scale", int_to_text(scale))
+    if width == 32:
+        set meta = column_with_meta(meta, "width", "32")
+    return Ok(meta)
+
+# A `decimal` column from `Decimal` values rescaled to `scale` digits; a value that has more digits
+# after the point than `scale` is `E_FRAME_VALUE` (as pyarrow, which will not lose digits).
+pub fn column_decimal_opt(name: Text, values: List[Option[Decimal]], precision: Int, scale: Int) -> Result[Column, StdError]:
+    var unscaled: List[Option[Int]] = []
+    for value in values:
+        match value:
+            Some(number):
+                let shift = number.exponent + scale
+                if shift >= 0:
+                    set unscaled = list_push(unscaled, Some(number.coefficient * pow10(shift)))
+                else:
+                    let divisor = pow10(-shift)
+                    if number.coefficient % divisor != 0:
+                        return Err(value_error("a decimal value has more than " + int_to_text(scale) + " digits after the point"))
+                    set unscaled = list_push(unscaled, Some(number.coefficient // divisor))
+            None:
+                set unscaled = list_push(unscaled, None)
+    return column_decimal_unscaled(name, unscaled, precision, scale)
+
+pub fn column_decimal(name: Text, values: List[Decimal], precision: Int, scale: Int) -> Result[Column, StdError]:
+    var items: List[Option[Decimal]] = []
+    for value in values:
+        set items = list_push(items, Some(value))
+    return column_decimal_opt(name, items, precision, scale)
+
+pub fn column_decimal_precision(column: Column) -> Int:
+    match map_get(column_meta(column), "precision"):
+        Some(text):
+            match text_parse_integer(text):
+                Ok(value):
+                    return value
+                Err(problem):
+                    return 38
+        None:
+            return 38
+
+# The value at `row` as a `Decimal` (`None` for a missing row or another kind).
+pub fn column_get_decimal(column: Column, row: Int) -> Option[Decimal]:
+    if column_kind(column) != "decimal" or not array_get(column_valid(column), row):
+        return None
+    return Some(Decimal(decimal_unscaled(column, row), -decimal_scale(column)))
+
+# The unscaled integers of a decimal column, 0 in a missing slot.
+pub fn decimal_unscaled_values(column: Column) -> List[Int]:
+    var values: List[Int] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set values = list_push(values, decimal_unscaled(column, row))
+        else:
+            set values = list_push(values, 0)
+        set row = row + 1
+    return values
+
+# The values as `f64` (lossy past 15 digits).
+pub fn column_decimal_to_f64(column: Column) -> Column:
+    var values: List[Float64] = []
+    let scale = int_to_float(pow10(decimal_scale(column)))
+    for unscaled in decimal_unscaled_values(column):
+        set values = list_push(values, int_to_float(unscaled) / scale)
+    return column_from_f64(column_name(column), array_f64(values), column_valid(column))
+
+# The unscaled integers rescaled to `scale` (digits are lost by rounding half away from zero when it is
+# smaller).
+pub fn decimal_rescale(unscaled: Int, from: Int, to: Int) -> Int:
+    if to >= from:
+        return unscaled * pow10(to - from)
+    let divisor = pow10(from - to)
+    var magnitude = unscaled
+    if unscaled < 0:
+        set magnitude = -unscaled
+    var rounded = (magnitude * 2 + divisor) // (divisor * 2)
+    if unscaled < 0:
+        set rounded = -rounded
+    return rounded
+
+pub fn decimal_pow10(count: Int) -> Int:
+    return pow10(count)

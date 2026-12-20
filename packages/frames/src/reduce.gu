@@ -1,0 +1,392 @@
+# Numeric reducers over arrays of floats, shared by the column, group, window and frame functions.
+#
+# Every function here takes the present values of a column as an `Array[f64]` (the missing ones
+# already left out) and follows pandas: `sem`, `std` and `var` take a `ddof`, `skew` and `kurt` are
+# the bias-corrected sample statistics, a quantile has the five `interpolation` rules of numpy,
+# `mode` lists every most frequent value, and `rank` handles ties by `average`, `min`, `max`, `first`
+# or `dense`. `ReduceOptions` says what a missing value and too few values do.
+
+import "std:math"
+import "column.gu"
+import "options.gu"
+
+# How a reduction treats missing values and small counts: `skipna` false makes any missing value
+# give a missing result (`mean(skipna=False)`); `min_count` is the number of present values
+# `sum` and `prod` need, otherwise their result is missing (`sum(min_count=1)`; the default 0 gives
+# 0.0 and 1.0 for no values); `ddof` is the divisor adjustment of `std`, `var` and `sem`.
+pub record ReduceOptions:
+    skipna: Bool
+    min_count: Int
+    ddof: Int
+
+# pandas' defaults: `skipna=True`, `min_count=0`, `ddof=1`.
+pub fn reduce_options() -> ReduceOptions:
+    return ReduceOptions(true, 0, 1)
+
+pub fn reduce_with_skipna(options: ReduceOptions, value: Bool) -> ReduceOptions:
+    return ReduceOptions(value, options.min_count, options.ddof)
+
+pub fn reduce_with_min_count(options: ReduceOptions, value: Int) -> ReduceOptions:
+    return ReduceOptions(options.skipna, value, options.ddof)
+
+pub fn reduce_with_ddof(options: ReduceOptions, value: Int) -> ReduceOptions:
+    return ReduceOptions(options.skipna, options.min_count, value)
+
+fn value_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+fn none_float() -> Option[Float64]:
+    return None
+
+fn some_float(value: Float64) -> Option[Float64]:
+    return Some(value)
+
+# The square root; the variance of an exactly constant array is exactly 0.0, so no negative
+# rounding reaches it.
+fn root(value: Float64) -> Float64:
+    if value <= 0.0:
+        return 0.0
+    return sqrt(value)
+
+# Sum of squared deviations from the mean divided by `divisor` (`None` for a divisor of 0 or less).
+fn deviations_over(values: Array[f64], divisor: Int) -> Option[Float64]:
+    if divisor <= 0 or array_size(values) == 0:
+        return none_float()
+    let deviation = array_sub_scalar(values, array_mean(values))
+    return some_float(array_sum(array_mul(deviation, deviation)) / int_to_float(divisor))
+
+# The variance with divisor `n - ddof`; `None` when that is 0 or less.
+pub fn reduce_var(values: Array[f64], ddof: Int) -> Option[Float64]:
+    return deviations_over(values, array_size(values) - ddof)
+
+pub fn reduce_std(values: Array[f64], ddof: Int) -> Option[Float64]:
+    match reduce_var(values, ddof):
+        Some(variance):
+            return some_float(root(variance))
+        None:
+            return none_float()
+
+# The standard error of the mean: `std / sqrt(n)`, with divisor `n - ddof` in the std.
+pub fn reduce_sem(values: Array[f64], ddof: Int) -> Option[Float64]:
+    match reduce_std(values, ddof):
+        Some(spread):
+            return some_float(spread / sqrt(int_to_float(array_size(values))))
+        None:
+            return none_float()
+
+fn constant(values: Array[f64]) -> Bool:
+    return array_min(values) == array_max(values)
+
+# The sample skewness `G1 = sqrt(n (n - 1)) / (n - 2) * m3 / m2^1.5` (the adjusted Fisher-Pearson
+# coefficient pandas' `skew` computes, with `m2` and `m3` the second and third central moments).
+# `None` for fewer than 3 values and for values that are all equal.
+pub fn reduce_skew(values: Array[f64]) -> Option[Float64]:
+    let count = array_size(values)
+    if count < 3 or constant(values):
+        return none_float()
+    let deviation = array_sub_scalar(values, array_mean(values))
+    let squared = array_mul(deviation, deviation)
+    let n = int_to_float(count)
+    let m2 = array_sum(squared) / n
+    let m3 = array_sum(array_mul(squared, deviation)) / n
+    if m2 <= 0.0:
+        return none_float()
+    return some_float(sqrt(n * (n - 1.0)) / (n - 2.0) * m3 / (m2 * sqrt(m2)))
+
+# The sample excess kurtosis `G2 = (n - 1) / ((n - 2)(n - 3)) * ((n + 1) * m4 / m2^2 - 3 (n - 1))`
+# (pandas' `kurt`). `None` for fewer than 4 values and for values that are all equal.
+pub fn reduce_kurt(values: Array[f64]) -> Option[Float64]:
+    let count = array_size(values)
+    if count < 4 or constant(values):
+        return none_float()
+    let deviation = array_sub_scalar(values, array_mean(values))
+    let squared = array_mul(deviation, deviation)
+    let n = int_to_float(count)
+    let m2 = array_sum(squared) / n
+    let m4 = array_sum(array_mul(squared, squared)) / n
+    if m2 <= 0.0:
+        return none_float()
+    let g2 = m4 / (m2 * m2)
+    return some_float((n - 1.0) / ((n - 2.0) * (n - 3.0)) * ((n + 1.0) * g2 - 3.0 * (n - 1.0)))
+
+pub fn reduce_median(values: Array[f64]) -> Option[Float64]:
+    let count = array_size(values)
+    if count == 0:
+        return none_float()
+    let sorted = array_sort(values)
+    if count % 2 == 1:
+        return some_float(array_get(sorted, count // 2))
+    return some_float((array_get(sorted, count // 2 - 1) + array_get(sorted, count // 2)) / 2.0)
+
+# The product (1.0 for no values).
+pub fn reduce_prod(values: Array[f64]) -> Float64:
+    if array_size(values) == 0:
+        return 1.0
+    return array_prod(values)
+
+# The quantile `q` (0.0 to 1.0) of the values by `interpolation`, as numpy and pandas:
+#   `linear`    between the two nearest ranks (pandas' default);
+#   `lower`     the value at the rank below; `higher` the rank above;
+#   `midpoint`  the mean of the two nearest ranks;
+#   `nearest`   the nearer rank, a tie going to the even rank (numpy's rounding).
+# `q` outside 0 to 1, no values or another `interpolation` is `E_FRAME_VALUE`.
+pub fn reduce_quantile(values: Array[f64], q: Float64, interpolation: Text) -> Result[Float64, StdError]:
+    if q < 0.0 or q > 1.0:
+        return Err(value_error("quantile " + float_to_text(q) + " is outside 0 to 1"))
+    if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
+        return Err(value_error("interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+    if array_size(values) == 0:
+        return Err(value_error("a quantile needs at least one value"))
+    return Ok(quantile_sorted(array_sort(values), q, interpolation))
+
+# `reduce_quantile` of values already sorted ascending, and of valid arguments.
+pub fn quantile_sorted(sorted: Array[f64], q: Float64, interpolation: Text) -> Float64:
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    if interpolation == "lower":
+        return low
+    if interpolation == "higher":
+        if fraction > 0.0:
+            return high
+        return low
+    if interpolation == "midpoint":
+        if fraction > 0.0:
+            return (low + high) / 2.0
+        return low
+    if interpolation == "nearest":
+        if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
+            return high
+        return low
+    let gap = high - low
+    if fraction >= 0.5:
+        return high - gap * (1.0 - fraction)
+    return low + gap * fraction
+
+# Every most frequent value, ascending (`Series.mode`): `[1.0, 2.0]` for `[1, 2, 2, 1, 3]`; no
+# values give no mode.
+pub fn reduce_mode(values: Array[f64]) -> Array[f64]:
+    let count = array_size(values)
+    if count == 0:
+        return values
+    let sorted = array_sort(values)
+    var modes: List[Float64] = []
+    var best = 0
+    var at = 0
+    while at < count:
+        var end = at
+        while end + 1 < count and array_get(sorted, end + 1) == array_get(sorted, at):
+            set end = end + 1
+        let run = end - at + 1
+        if run > best:
+            set best = run
+            set modes = [array_get(sorted, at)]
+        else if run == best:
+            set modes = list_push(modes, array_get(sorted, at))
+        set at = end + 1
+    return array_f64(modes)
+
+# One reduction of the present `values` by name, with `had_missing` saying whether the column also
+# held missing values. The names: `sum`, `prod`, `mean`, `median`, `min`, `max`, `std`, `var`,
+# `sem`, `skew`, `kurt`, `count` (the number of present values) and `nunique`. With `skipna` false
+# a missing value makes every result but `count` and `nunique` missing; `min_count` applies to
+# `sum` and `prod` (fewer present values than that is missing); `ddof` to `std`, `var` and `sem`.
+# Where pandas gives `NaN` (no values, too few for the statistic) the result is `None`. Another
+# name is `E_FRAME_VALUE`.
+pub fn reduce_values(values: Array[f64], had_missing: Bool, func: Text, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    let count = array_size(values)
+    if func == "count":
+        return Ok(some_float(int_to_float(count)))
+    if func == "nunique":
+        var distinct = 0
+        if count > 0:
+            set distinct = array_max(array_factorize(values)) + 1
+        return Ok(some_float(int_to_float(distinct)))
+    if func != "sum" and func != "prod" and func != "mean" and func != "median" and func != "min" and func != "max" and func != "std" and func != "var" and func != "sem" and func != "skew" and func != "kurt":
+        return Err(value_error("unknown reduction `" + func + "`"))
+    if had_missing and not options.skipna:
+        return Ok(none_float())
+    if func == "sum" or func == "prod":
+        if count < options.min_count:
+            return Ok(none_float())
+        if func == "sum":
+            return Ok(some_float(array_sum(values)))
+        return Ok(some_float(reduce_prod(values)))
+    if count == 0:
+        return Ok(none_float())
+    if func == "mean":
+        return Ok(some_float(array_mean(values)))
+    if func == "median":
+        return Ok(reduce_median(values))
+    if func == "min":
+        return Ok(some_float(array_min(values)))
+    if func == "max":
+        return Ok(some_float(array_max(values)))
+    if func == "std":
+        return Ok(reduce_std(values, options.ddof))
+    if func == "var":
+        return Ok(reduce_var(values, options.ddof))
+    if func == "sem":
+        return Ok(reduce_sem(values, options.ddof))
+    if func == "skew":
+        return Ok(reduce_skew(values))
+    return Ok(reduce_kurt(values))
+
+# The present values of an `i64`, `f64` or `bool` column as floats; `None` for another kind.
+fn present_values(column: Column) -> Option[Array[f64]]:
+    var values = array_f64_zeros([0])
+    if column_kind(column) == "f64":
+        set values = column_floats(column)
+    else if column_kind(column) == "i64":
+        set values = array_to_f64(column_ints(column))
+    else if column_kind(column) == "bool":
+        set values = array_to_f64(array_to_i64(column_flags(column)))
+    else:
+        return None
+    if column_missing(column) > 0:
+        set values = array_filter(values, column_valid(column))
+    return Some(values)
+
+# `reduce_values` over a numeric column (`i64`, `f64`, or `bool` as 0 and 1); any other kind is
+# `E_FRAME_KIND`.
+pub fn column_reduce(column: Column, func: Text, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    match present_values(column):
+        Some(values):
+            return reduce_values(values, column_missing(column) > 0, func, options)
+        None:
+            return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected i64, f64 or bool"))
+
+# The ranks of an array and which of them exist.
+pub record Ranked:
+    ranks: Array[f64]
+    valid: Array[bool]
+
+# `Series.rank`: the rank of each value among `values`, where `valid` says which values are present
+# (a missing value's slot is not looked at). `options.method`: `average` (the mean rank of tied
+# values), `min`, `max`, `first` (ties by position) or `dense` (ranks with no gaps);
+# `ascending` false ranks the largest 1; `na_option` `keep` leaves a missing value unranked (invalid
+# in the result), `top` and `bottom` rank the missing values as one tied group before or after the
+# present ones; `pct` divides each rank by the number of ranked values (by the largest rank for
+# `dense`). Another method or `na_option` is `E_FRAME_VALUE`.
+pub fn rank_values(values: Array[f64], valid: Array[bool], options: RankOptions) -> Result[Ranked, StdError]:
+    let method = options.method
+    if method != "average" and method != "min" and method != "max" and method != "first" and method != "dense":
+        return Err(value_error("rank method must be average, min, max, first or dense, not `" + method + "`"))
+    let na_option = options.na_option
+    if na_option != "keep" and na_option != "top" and na_option != "bottom":
+        return Err(value_error("na_option must be keep, top or bottom, not `" + na_option + "`"))
+    let count = array_size(values)
+    var method_code = 0
+    if method == "min":
+        set method_code = 1
+    else if method == "max":
+        set method_code = 2
+    else if method == "first":
+        set method_code = 3
+    else if method == "dense":
+        set method_code = 4
+    var na_code = 0
+    if na_option == "top":
+        set na_code = 1
+    else if na_option == "bottom":
+        set na_code = 2
+    # `array_rank` sorts the present values (the missing ones as one tied group before or after them) and
+    # numbers each run of ties by `method`.
+    var mode = method_code + 5 * na_code
+    if not options.ascending:
+        set mode = mode + 15
+    var out = array_rank(values, valid, mode)
+    var scale = int_to_float(count)
+    if na_option == "keep":
+        set scale = int_to_float(array_count(valid))
+    if method == "dense" and count > 0:
+        set scale = array_max(out)
+    if options.pct and scale > 0.0:
+        set out = array_div_scalar(out, scale)
+    var present = valid
+    if na_option != "keep":
+        set present = array_bool_full([count], true)
+    return Ok(Ranked(out, present))
+
+# The quantile of sorted whole counts, exact: the two neighbours are chosen by position and only their gap goes through a Float64.
+pub fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    if interpolation == "lower":
+        return low
+    if interpolation == "higher":
+        if fraction > 0.0:
+            return high
+        return low
+    if interpolation == "midpoint":
+        if fraction > 0.0:
+            return low + (high - low) // 2
+        return low
+    if interpolation == "nearest":
+        if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
+            return high
+        return low
+    # pandas cuts the interpolated value toward zero (a count of -2.3 is -2, not -3)
+    if low > -9000000000000000 and high < 9000000000000000 and low < 9000000000000000 and high > -9000000000000000:
+        # the counts go through float64 (exact up to 2^53), as pandas does
+        return float_to_int(int_to_float(low) + int_to_float(high - low) * fraction)
+    let step = int_to_float(high - low) * fraction
+    let whole = float_to_int(math_floor(step))
+    if int_to_float(whole) == step or low + whole >= 0:
+        return low + whole
+    return low + whole + 1
+
+# `Series.quantile` of sorted whole counts as pandas computes it: the neighbours' gap exact, the rest in float64 numpy's way (`low + gap * t`,
+# or `high - gap * (1 - t)` from halfway on), cut toward zero to a whole count. Beyond 2^53 the float carries pandas' own rounding.
+pub fn quantile_of_ticks_like_pandas(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
+    if interpolation != "linear":
+        return quantile_of_ticks(sorted, q, interpolation)
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let t = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    var gap = int_to_float(high) - int_to_float(low)
+    if (low >= 0) == (high >= 0) or (low > -4600000000000000000 and high < 4600000000000000000):
+        set gap = int_to_float(high - low)
+    var value = int_to_float(low) + gap * t
+    if t >= 0.5:
+        set value = int_to_float(high) - gap * (1.0 - t)
+    return float_to_int(value)
+
+# The standard deviation (divisor n - 1) of whole counts, cut toward zero to a whole count as pandas does for a timestamp or a duration;
+# the counts are taken from the smallest (the spread does not depend on the origin) when the range allows, so the digits of nanosecond
+# stamps survive the float. Fewer than two values give 0.
+pub fn ticks_std(values: Array[i64]) -> Int:
+    if array_size(values) < 2:
+        return 0
+    var floats = array_to_f64(values)
+    let low = array_min(values)
+    if array_max(values) // 2 - low // 2 < 4000000000000000000:
+        set floats = array_to_f64(array_sub_scalar(values, low))
+    match reduce_values(floats, false, "std", reduce_options()):
+        Ok(found):
+            match found:
+                Some(value):
+                    return float_to_int(value)
+                None:
+                    return 0
+        Err(problem):
+            return 0

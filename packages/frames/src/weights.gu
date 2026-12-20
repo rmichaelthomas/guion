@@ -1,0 +1,510 @@
+# Window weights (WIN-06): the weight functions of `scipy.signal.windows` (symmetric, as pandas uses them for
+# `rolling(win_type=...)`) and the weighted rolling sum, mean, var and std over them.
+#
+# `window_weights("gaussian", 7, [2.0])` is `scipy.signal.windows.gaussian(7, std=2)`. The names are boxcar, triang, hann, hamming,
+# blackman, blackmanharris, nuttall, flattop, bartlett, parzen, bohman, barthann, cosine, lanczos, exponential (tau, default 1),
+# tukey (alpha, default 0.5), gaussian (std), general_gaussian (p, sig), general_hamming (alpha), kaiser (beta),
+# kaiser_bessel_derived (beta, an even length), taylor (nbar 4, sll 30, norm 1), chebwin (attenuation in dB), dpss (NW).
+
+import "std:math"
+import "column.gu"
+import "common.gu"
+import "std:text"
+
+fn pi_value() -> Float64:
+    return math_pi()
+
+fn param(params: List[Float64], at: Int, fallback: Float64) -> Float64:
+    if at < len(params):
+        return params[at]
+    return fallback
+
+fn indices(size: Int) -> Array[f64]:
+    return array_to_f64(array_i64_range(0, size, 1))
+
+fn ones(size: Int) -> Array[f64]:
+    return array_f64_full([size], 1.0)
+
+fn general_cosine(size: Int, coefficients: List[Float64]) -> Array[f64]:
+    let factor = array_f64_linspace(0.0 - pi_value(), pi_value(), size)
+    var out = array_f64_zeros([size])
+    var at = 0
+    while at < len(coefficients):
+        set out = array_add(out, array_mul_scalar(array_cos(array_mul_scalar(factor, int_to_float(at))), coefficients[at]))
+        set at = at + 1
+    return out
+
+fn sinc_of(values: Array[f64]) -> Array[f64]:
+    let scaled = array_mul_scalar(values, pi_value())
+    let zero = array_eq_scalar(scaled, 0.0)
+    let safe = array_where(zero, ones(array_size(values)), scaled)
+    return array_where(zero, ones(array_size(values)), array_div(array_sin(safe), safe))
+
+fn centered(size: Int) -> Array[f64]:
+    return array_sub_scalar(indices(size), int_to_float(size - 1) / 2.0)
+
+fn triang_window(size: Int) -> Array[f64]:
+    let half = (size + 1) // 2
+    let n = array_add_scalar(indices(half), 1.0)
+    if size % 2 == 1:
+        let rising = array_div_scalar(array_mul_scalar(n, 2.0), int_to_float(size + 1))
+        return array_concat([rising, reverse_of(array_slice(rising, 0, half - 1))])
+    let rising = array_div_scalar(array_sub_scalar(array_mul_scalar(n, 2.0), 1.0), int_to_float(size))
+    return array_concat([rising, reverse_of(rising)])
+
+fn reverse_of(values: Array[f64]) -> Array[f64]:
+    let count = array_size(values)
+    return array_take(values, array_sub(array_i64_full([count], count - 1), array_i64_range(0, count, 1)))
+
+fn bessel_i0(values: Array[f64]) -> Array[f64]:
+    # I0(x) = sum over k of (x^2/4)^k / (k!)^2
+    let quarter = array_div_scalar(array_mul(values, values), 4.0)
+    var term = ones(array_size(values))
+    var total = ones(array_size(values))
+    var k = 1
+    while k < 60:
+        set term = array_div_scalar(array_mul(term, quarter), int_to_float(k * k))
+        set total = array_add(total, term)
+        set k = k + 1
+    return total
+
+fn kaiser_window(size: Int, beta: Float64) -> Array[f64]:
+    let alpha = int_to_float(size - 1) / 2.0
+    var ratio = array_f64_zeros([size])
+    if alpha > 0.0:
+        set ratio = array_div_scalar(centered(size), alpha)
+    let inner = array_sqrt(array_maximum(array_sub(ones(size), array_mul(ratio, ratio)), array_f64_zeros([size])))
+    return array_div_scalar(bessel_i0(array_mul_scalar(inner, beta)), array_get(bessel_i0(array_f64([beta])), 0))
+
+fn acosh_of(value: Float64) -> Float64:
+    return math_ln(value + math_pow(value * value - 1.0, 0.5))
+
+fn taylor_window(size: Int, nbar: Int, sll: Float64, norm: Bool) -> Array[f64]:
+    let b = math_pow(10.0, sll / 20.0)
+    let a = acosh_of(b) / pi_value()
+    let nb = int_to_float(nbar)
+    let s2 = nb * nb / (a * a + (nb - 0.5) * (nb - 0.5))
+    var fm: List[Float64] = []
+    var mi = 1
+    while mi < nbar:
+        let m2 = int_to_float(mi * mi)
+        var numer = 1.0
+        if mi % 2 == 0:
+            set numer = -1.0
+        var denom = 2.0
+        var mj = 1
+        while mj < nbar:
+            let dj = int_to_float(mj) - 0.5
+            set numer = numer * (1.0 - m2 / s2 / (a * a + dj * dj))
+            if mj < mi:
+                set denom = denom * (1.0 - m2 / int_to_float(mj * mj))
+            else if mj > mi:
+                set denom = denom * (1.0 - m2 / int_to_float(mj * mj))
+            set mj = mj + 1
+        set fm = list_push(fm, numer / denom)
+        set mi = mi + 1
+    let positions = array_div_scalar(array_mul_scalar(array_add_scalar(indices(size), 0.5 - int_to_float(size) / 2.0), 2.0 * pi_value()), int_to_float(size))
+    var out = ones(size)
+    var at = 0
+    while at < len(fm):
+        set out = array_add(out, array_mul_scalar(array_cos(array_mul_scalar(positions, int_to_float(at + 1))), 2.0 * fm[at]))
+        set at = at + 1
+    if norm:
+        let middle = (int_to_float(size) - 1.0) / 2.0 - int_to_float(size) / 2.0 + 0.5
+        let angle = middle * 2.0 * pi_value() / int_to_float(size)
+        var peak = 1.0
+        var j = 0
+        while j < len(fm):
+            set peak = peak + 2.0 * fm[j] * math_cos(angle * int_to_float(j + 1))
+            set j = j + 1
+        return array_div_scalar(out, peak)
+    return out
+
+# The Chebyshev window by its DFT, as scipy builds it.
+fn chebwin_window(size: Int, attenuation: Float64) -> Array[f64]:
+    let order = int_to_float(size - 1)
+    let beta = math_cosh(acosh_of(math_pow(10.0, math_abs(attenuation) / 20.0)) / order)
+    var p: List[Float64] = []
+    var k = 0
+    while k < size:
+        let x = beta * math_cos(pi_value() * int_to_float(k) / int_to_float(size))
+        if x > 1.0:
+            set p = list_push(p, math_cosh(order * acosh_of(x)))
+        else if x < -1.0:
+            var sign = -1.0
+            if size % 2 == 1:
+                set sign = 1.0
+            set p = list_push(p, sign * math_cosh(order * acosh_of(0.0 - x)))
+        else:
+            set p = list_push(p, math_cos(order * math_acos(x)))
+        set k = k + 1
+    var spectrum: List[Float64] = []
+    var bin = 0
+    while bin < size:
+        var total = 0.0
+        var n = 0
+        while n < size:
+            var phase = 2.0 * pi_value() * int_to_float(bin * n % size) / int_to_float(size)
+            if size % 2 == 0:
+                set phase = phase - pi_value() * int_to_float(n) / int_to_float(size)
+            set total = total + p[n] * math_cos(phase)
+            set n = n + 1
+        set spectrum = list_push(spectrum, total)
+        set bin = bin + 1
+    var out: List[Float64] = []
+    if size % 2 == 1:
+        let half = (size + 1) // 2
+        var at = half - 1
+        while at >= 1:
+            set out = list_push(out, spectrum[at])
+            set at = at - 1
+        set at = 0
+        while at < half:
+            set out = list_push(out, spectrum[at])
+            set at = at + 1
+    else:
+        let half = size // 2 + 1
+        var at = half - 1
+        while at >= 1:
+            set out = list_push(out, spectrum[at])
+            set at = at - 1
+        set at = 1
+        while at < half:
+            set out = list_push(out, spectrum[at])
+            set at = at + 1
+    let values = array_f64(out)
+    return array_div_scalar(values, array_max(values))
+
+# The first discrete prolate spheroidal sequence: the eigenvector of the tridiagonal matrix with the largest eigenvalue, found by
+# inverse iteration around that eigenvalue (located by Sturm bisection).
+fn dpss_window(size: Int, nw: Float64) -> Array[f64]:
+    let w = nw / int_to_float(size)
+    let cosine = math_cos(2.0 * pi_value() * w)
+    var diag: List[Float64] = []
+    var off: List[Float64] = []
+    var n = 0
+    while n < size:
+        let half = (int_to_float(size - 1) - 2.0 * int_to_float(n)) / 2.0
+        set diag = list_push(diag, half * half * cosine)
+        if n >= 1:
+            set off = list_push(off, int_to_float(n) * int_to_float(size - n) / 2.0)
+        set n = n + 1
+    var low = diag[0]
+    var high = diag[0]
+    set n = 0
+    while n < size:
+        var radius = 0.0
+        if n > 0:
+            set radius = radius + math_abs(off[n - 1])
+        if n < size - 1:
+            set radius = radius + math_abs(off[n])
+        if diag[n] - radius < low:
+            set low = diag[n] - radius
+        if diag[n] + radius > high:
+            set high = diag[n] + radius
+        set n = n + 1
+    var step = 0
+    while step < 200:
+        let mid = (low + high) / 2.0
+        var count = 0
+        var previous = 1.0
+        set n = 0
+        while n < size:
+            var d = diag[n] - mid
+            if n > 0:
+                set d = d - off[n - 1] * off[n - 1] / previous
+            if d == 0.0:
+                set d = 0.00000000000001
+            if d < 0.0:
+                set count = count + 1
+            set previous = d
+            set n = n + 1
+        if count >= size:
+            set high = mid
+        else:
+            set low = mid
+        set step = step + 1
+    let shift = high + (high - low) * 0.0 + 0.0000000001 * (math_abs(high) + 1.0)
+    var vector: List[Float64] = []
+    set n = 0
+    while n < size:
+        set vector = list_push(vector, 1.0 / (1.0 + int_to_float(n % 7)))
+        set n = n + 1
+    var round = 0
+    while round < 4:
+        # solve (T - shift I) y = vector by the Thomas algorithm
+        var c: List[Float64] = []
+        var dprime: List[Float64] = []
+        var y: List[Float64] = []
+        set n = 0
+        while n < size:
+            var d = diag[n] - shift
+            var rhs = vector[n]
+            if n > 0:
+                let m = off[n - 1] / dprime[n - 1]
+                set d = d - m * off[n - 1]
+                set rhs = rhs - m * y[n - 1]
+            set dprime = list_push(dprime, d)
+            set y = list_push(y, rhs)
+            set n = n + 1
+        var solved = y
+        set n = size - 1
+        while n >= 0:
+            var value = y[n]
+            if n < size - 1:
+                set value = value - off[n] * solved[n + 1]
+            set solved = list_set(solved, n, value / dprime[n])
+            set n = n - 1
+        var norm = 0.0
+        for item in solved:
+            set norm = norm + item * item
+        set norm = math_pow(norm, 0.5)
+        var scaled: List[Float64] = []
+        for item in solved:
+            set scaled = list_push(scaled, item / norm)
+        set vector = scaled
+        set round = round + 1
+    var values = array_f64(vector)
+    if array_sum(values) < 0.0:
+        set values = array_neg(values)
+    set values = array_div_scalar(values, array_max(values))
+    if size % 2 == 0:
+        let sq = int_to_float(size * size)
+        set values = array_mul_scalar(values, sq / (sq + nw))
+    return values
+
+# The weights of window `win_type` over `size` points with the type's parameters in scipy's order.
+pub fn window_weights(win_type: Text, size: Int, params: List[Float64]) -> Result[Array[f64], StdError]:
+    if size < 1:
+        return Err(value_error("a weighted window has at least 1 point, not " + int_to_text(size)))
+    if size == 1:
+        return Ok(ones(1))
+    let n = indices(size)
+    if win_type == "boxcar":
+        return Ok(ones(size))
+    if win_type == "triang":
+        return Ok(triang_window(size))
+    if win_type == "hann":
+        return Ok(general_cosine(size, [0.5, 0.5]))
+    if win_type == "hamming":
+        return Ok(general_cosine(size, [0.54, 0.46]))
+    if win_type == "general_hamming":
+        let alpha = param(params, 0, 0.54)
+        return Ok(general_cosine(size, [alpha, 1.0 - alpha]))
+    if win_type == "blackman":
+        return Ok(general_cosine(size, [0.42, 0.5, 0.08]))
+    if win_type == "blackmanharris":
+        return Ok(general_cosine(size, [0.35875, 0.48829, 0.14128, 0.01168]))
+    if win_type == "nuttall":
+        return Ok(general_cosine(size, [0.3635819, 0.4891775, 0.1365995, 0.0106411]))
+    if win_type == "flattop":
+        return Ok(general_cosine(size, [0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368]))
+    if win_type == "bartlett":
+        let span = int_to_float(size - 1)
+        let rising = array_div_scalar(array_mul_scalar(n, 2.0), span)
+        return Ok(array_where(array_le_scalar(n, span / 2.0), rising, array_sub(array_f64_full([size], 2.0), rising)))
+    if win_type == "parzen":
+        let from_middle = array_abs(centered(size))
+        let ratio = array_div_scalar(from_middle, int_to_float(size) / 2.0)
+        let inner = array_sub(ones(size), array_mul(array_mul_scalar(array_mul(ratio, ratio), 6.0), array_sub(ones(size), ratio)))
+        let tail = ones(size)
+        let outer = array_mul_scalar(array_pow(array_sub(tail, ratio), 3.0), 2.0)
+        return Ok(array_where(array_le_scalar(from_middle, int_to_float(size - 1) / 4.0), inner, outer))
+    if win_type == "bohman":
+        let fac = array_abs(array_f64_linspace(-1.0, 1.0, size))
+        let inside = array_add(array_mul(array_sub(ones(size), fac), array_cos(array_mul_scalar(fac, pi_value()))), array_div_scalar(array_sin(array_mul_scalar(fac, pi_value())), pi_value()))
+        let edge = array_eq_scalar(n, 0.0)
+        let last = array_eq_scalar(n, int_to_float(size - 1))
+        return Ok(array_where(array_or(edge, last), array_f64_zeros([size]), inside))
+    if win_type == "barthann":
+        let fac = array_abs(array_sub_scalar(array_div_scalar(n, int_to_float(size - 1)), 0.5))
+        return Ok(array_add(array_sub(array_f64_full([size], 0.62), array_mul_scalar(fac, 0.48)), array_mul_scalar(array_cos(array_mul_scalar(fac, 2.0 * pi_value())), 0.38)))
+    if win_type == "cosine":
+        return Ok(array_sin(array_mul_scalar(array_add_scalar(n, 0.5), pi_value() / int_to_float(size))))
+    if win_type == "lanczos":
+        return Ok(sinc_of(array_f64_linspace(-1.0, 1.0, size)))
+    if win_type == "exponential":
+        let tau = param(params, 0, 1.0)
+        if tau <= 0.0:
+            return Err(value_error("exponential needs tau above 0"))
+        return Ok(array_exp(array_div_scalar(array_neg(array_abs(centered(size))), tau)))
+    if win_type == "tukey":
+        let alpha = param(params, 0, 0.5)
+        if alpha <= 0.0:
+            return Ok(ones(size))
+        if alpha >= 1.0:
+            return Ok(general_cosine(size, [0.5, 0.5]))
+        let width = math_floor_int(alpha * int_to_float(size - 1) / 2.0)
+        let span = int_to_float(size - 1)
+        let rising = array_mul_scalar(array_add_scalar(array_div_scalar(array_mul_scalar(n, 2.0), alpha * span), -1.0), pi_value())
+        let falling = array_mul_scalar(array_add_scalar(array_div_scalar(array_mul_scalar(n, 2.0), alpha * span), 1.0 - 2.0 / alpha), pi_value())
+        let first = array_mul_scalar(array_add_scalar(array_cos(rising), 1.0), 0.5)
+        let last = array_mul_scalar(array_add_scalar(array_cos(falling), 1.0), 0.5)
+        let positions = array_to_i64(n)
+        let head = array_le_scalar(positions, width)
+        let tail = array_ge_scalar(positions, size - width - 1)
+        return Ok(array_where(head, first, array_where(tail, last, ones(size))))
+    if win_type == "gaussian":
+        if len(params) < 1:
+            return Err(value_error("gaussian needs std"))
+        let std = params[0]
+        let from_middle = centered(size)
+        return Ok(array_exp(array_div_scalar(array_neg(array_mul(from_middle, from_middle)), 2.0 * std * std)))
+    if win_type == "general_gaussian":
+        if len(params) < 2:
+            return Err(value_error("general_gaussian needs p and sig"))
+        let scaled = array_abs(array_div_scalar(centered(size), params[1]))
+        return Ok(array_exp(array_mul_scalar(array_pow(scaled, 2.0 * params[0]), -0.5)))
+    if win_type == "kaiser":
+        if len(params) < 1:
+            return Err(value_error("kaiser needs beta"))
+        return Ok(kaiser_window(size, params[0]))
+    if win_type == "kaiser_bessel_derived":
+        if len(params) < 1:
+            return Err(value_error("kaiser_bessel_derived needs beta"))
+        if size % 2 == 1:
+            return Err(value_error("kaiser_bessel_derived needs an even length, not " + int_to_text(size)))
+        let base = kaiser_window(size // 2 + 1, params[0])
+        let running = array_cumsum(base)
+        let half = array_sqrt(array_div_scalar(array_slice(running, 0, size // 2), array_sum(base)))
+        return Ok(array_concat([half, reverse_of(half)]))
+    if win_type == "taylor":
+        return Ok(taylor_window(size, math_round_int(param(params, 0, 4.0)), param(params, 1, 30.0), param(params, 2, 1.0) != 0.0))
+    if win_type == "chebwin":
+        if len(params) < 1:
+            return Err(value_error("chebwin needs the attenuation in dB"))
+        return Ok(chebwin_window(size, params[0]))
+    if win_type == "dpss":
+        if len(params) < 1:
+            return Err(value_error("dpss needs NW"))
+        return Ok(dpss_window(size, params[0]))
+    return Err(value_error("`" + win_type + "` is not a window type (boxcar triang hann hamming general_hamming blackman blackmanharris nuttall flattop bartlett parzen bohman barthann cosine lanczos exponential tukey gaussian general_gaussian kaiser kaiser_bessel_derived taylor chebwin dpss)"))
+
+# ---------------------------------------------------------------------------------------------
+# Weighted rolling windows
+# ---------------------------------------------------------------------------------------------
+
+# `rolling(window, win_type=...)` with the type's parameters (`std=3` is `[3.0]`), the number of present values a result needs
+# (`min_periods`, the window length when negative), centring and a step.
+pub record WeightedWindow:
+    win_type: Text
+    window: Int
+    params: List[Float64]
+    min_periods: Int
+    center: Bool
+    step: Int
+
+pub fn weighted_window(win_type: Text, window: Int) -> WeightedWindow:
+    return WeightedWindow(win_type, window, [], -1, false, 1)
+
+pub fn weighted_with_params(spec: WeightedWindow, params: List[Float64]) -> WeightedWindow:
+    return WeightedWindow(spec.win_type, spec.window, params, spec.min_periods, spec.center, spec.step)
+
+pub fn weighted_with_min_periods(spec: WeightedWindow, min_periods: Int) -> WeightedWindow:
+    return WeightedWindow(spec.win_type, spec.window, spec.params, min_periods, spec.center, spec.step)
+
+pub fn weighted_with_center(spec: WeightedWindow, center: Bool) -> WeightedWindow:
+    return WeightedWindow(spec.win_type, spec.window, spec.params, spec.min_periods, center, spec.step)
+
+pub fn weighted_with_step(spec: WeightedWindow, step: Int) -> WeightedWindow:
+    return WeightedWindow(spec.win_type, spec.window, spec.params, spec.min_periods, spec.center, step)
+
+# `values` moved `count` places later, the front filled with `fill`.
+fn lagged(values: Array[f64], count: Int, fill: Float64) -> Array[f64]:
+    let total = array_size(values)
+    if count <= 0:
+        return values
+    if count >= total:
+        return array_f64_full([total], fill)
+    return array_concat([array_f64_full([count], fill), array_slice(values, 0, total - count)])
+
+# `Series.rolling(window, win_type=...).func()` with func `sum`, `mean`, `var` or `std` (`var:0` and `std:0` take a ddof). A window
+# is the last `window` rows; for `sum` and `mean` the newest row carries the last weight. Missing values are skipped and a result
+# needs `min_periods` present values. `var` and `std` follow pandas, whose weighted variance gives row `i` the weight `i % window`
+# whatever the window position, so these figures are not those of the sliding weights.
+pub fn column_rolling_weighted(column: Column, spec: WeightedWindow, func: Text) -> Result[Column, StdError]:
+    if not column_is_numeric_value(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a number"))
+    if spec.step < 1:
+        return Err(value_error("step must be at least 1"))
+    var base = func
+    var ddof = 1
+    let colon = text_find(func, ":", 0)
+    if colon >= 0:
+        set base = text_slice(func, 0, colon)
+        match text_parse_int(text_slice(func, colon + 1, len(func))):
+            Ok(value):
+                set ddof = value
+            Err(problem):
+                return Err(value_error("`" + func + "` has no whole-number ddof"))
+    if base != "sum" and base != "mean" and base != "var" and base != "std":
+        return Err(value_error("a weighted window gives sum, mean, var or std, not `" + func + "`"))
+    let weights = window_weights(spec.win_type, spec.window, spec.params)?
+    let size = spec.window
+    var minp = spec.min_periods
+    if minp < 0:
+        set minp = size
+    if minp > size:
+        return Err(value_error("min_periods " + int_to_text(minp) + " must be <= window " + int_to_text(size)))
+    let rows = column_len(column)
+    var offset = 0
+    if spec.center:
+        set offset = (size - 1) // 2
+    let valid = column_valid(column)
+    let view = column_float_view(column)
+    let present = array_to_f64(array_where(valid, array_bool_full([rows], true), array_bool_full([rows], false)))
+    let zeroed = array_where(valid, view, array_f64_zeros([rows]))
+    let total = rows + offset
+    let padded_values = array_concat([zeroed, array_f64_zeros([offset])])
+    let padded_present = array_concat([present, array_f64_zeros([offset])])
+    var sums = array_f64_zeros([total])
+    var weight_sums = array_f64_zeros([total])
+    var counts = array_f64_zeros([total])
+    var back = 0
+    while back < size:
+        let w = array_get(weights, size - 1 - back)
+        let shifted_present = lagged(padded_present, back, 0.0)
+        set sums = array_add(sums, array_mul_scalar(lagged(padded_values, back, 0.0), w))
+        set weight_sums = array_add(weight_sums, array_mul_scalar(shifted_present, w))
+        set counts = array_add(counts, shifted_present)
+        set back = back + 1
+    let enough = array_ge_scalar(counts, int_to_float(minp))
+    var out = sums
+    var ok = enough
+    if base == "mean" or base == "var" or base == "std":
+        let usable = array_and(enough, array_ne_scalar(weight_sums, 0.0))
+        set ok = usable
+        set out = array_div(sums, array_where(usable, weight_sums, array_f64_full([total], 1.0)))
+    if base == "var" or base == "std":
+        # pandas' weighted variance keeps each row's weight by its slot in the window (row `i` has weight `i % window`), so the
+        # weights do not slide with the window; the figures below are those of its running update, computed directly.
+        let slots = array_sub(array_i64_range(0, total, 1), array_mul_scalar(array_div_scalar(array_i64_range(0, total, 1), size), size))
+        let slot_weights = array_mul(array_take(weights, slots), padded_present)
+        var held = array_f64_zeros([total])
+        var held_x = array_f64_zeros([total])
+        set back = 0
+        while back < size:
+            set held = array_add(held, lagged(slot_weights, back, 0.0))
+            set held_x = array_add(held_x, lagged(array_mul(slot_weights, padded_values), back, 0.0))
+            set back = back + 1
+        let usable = array_and(enough, array_and(array_ne_scalar(held, 0.0), array_gt_scalar(counts, int_to_float(ddof))))
+        set ok = usable
+        let safe_held = array_where(usable, held, array_f64_full([total], 1.0))
+        let mean = array_div(held_x, safe_held)
+        var spread = array_f64_zeros([total])
+        set back = 0
+        while back < size:
+            let deviation = array_sub(lagged(padded_values, back, 0.0), mean)
+            set spread = array_add(spread, array_mul(array_mul(deviation, deviation), lagged(slot_weights, back, 0.0)))
+            set back = back + 1
+        let divisor = array_mul_scalar(safe_held, int_to_float(size - ddof))
+        let variance = array_maximum(array_div(array_mul_scalar(spread, int_to_float(size)), divisor), array_f64_zeros([total]))
+        set out = variance
+        if base == "std":
+            set out = array_sqrt(variance)
+    let kept = array_slice(out, offset, total)
+    let kept_ok = array_slice(ok, offset, total)
+    let made = column_from_f64(column_name(column), kept, kept_ok)
+    if spec.step > 1:
+        return Ok(column_take(made, array_i64_range(0, rows, spec.step)))
+    return Ok(made)

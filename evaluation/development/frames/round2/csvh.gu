@@ -1,0 +1,89 @@
+import "std:fs"
+import "std:csv"
+import "std:encoding"
+
+fn unhex(h: Text) -> Text:
+    return text_from_bytes_lossy(unwrap(hex_decode(h)))
+
+fn cell(column: CsvColumn, i: Int) -> Text:
+    if not array_get(column.valid, i):
+        return "\u{2}NA"
+    if column.kind == "i64":
+        return int_to_text(array_get(column.ints, i))
+    if column.kind == "f64":
+        return float_to_text(array_get(column.floats, i))
+    if column.kind == "bool":
+        if array_get(column.flags, i):
+            return "true"
+        return "false"
+    return column.dictionary[array_get(column.codes, i)]
+
+fn dump(columns: List[CsvColumn]) -> Text:
+    var out = ""
+    var c = 0
+    while c < len(columns):
+        let col = columns[c]
+        var rows = 0
+        if col.kind == "i64":
+            set rows = array_shape(col.ints)[0]
+        else if col.kind == "f64":
+            set rows = array_shape(col.floats)[0]
+        else if col.kind == "bool":
+            set rows = array_shape(col.flags)[0]
+        else:
+            set rows = array_shape(col.codes)[0]
+        var cells: List[Text] = []
+        var i = 0
+        while i < rows:
+            set cells = list_push(cells, hex_encode(bytes_from_text(cell(col, i))))
+            set i = i + 1
+        set out = out + "C\t" + hex_encode(bytes_from_text(col.name)) + "\t" + col.kind + "\t" + int_to_text(rows) + "\t" + text_join_native(cells, ",") + "\n"
+        set c = c + 1
+    return out
+
+fn show_error(e: FileError) -> Text:
+    return "ERR\t" + file_error_code(e) + "\t" + hex_encode(bytes_from_text(file_error_message(e))) + "\n"
+
+fn main() -> Unit:
+    let mode = text_split_native(unwrap(fs_read_text("csv_mode.txt")), "\n")[0]
+    var options: Map[Text, Text] = {}
+    let lines = text_split_native(unwrap(fs_read_text("csv_opts.txt")), "\n")
+    var i = 0
+    while i < len(lines):
+        if len(lines[i]) > 0:
+            let parts = text_split_native(lines[i], "=")
+            set options = map_set(options, unhex(parts[0]), unhex(parts[1]))
+        set i = i + 1
+    var out = ""
+    if mode == "bytes":
+        match csv_read_columns_bytes(unwrap(read_bytes("csv_in.bin")), options):
+            Ok(columns):
+                set out = dump(columns)
+            Err(e):
+                set out = show_error(e)
+    else if mode == "file":
+        match csv_read_columns_with("csv_in.bin", options):
+            Ok(columns):
+                set out = dump(columns)
+            Err(e):
+                set out = show_error(e)
+    else:
+        let rows = unwrap(text_parse_int(text_split_native(mode, ":")[1]))
+        match csv_open_columns("csv_in.bin", options):
+            Err(e):
+                set out = show_error(e)
+            Ok(reader):
+                var more = true
+                while more:
+                    match csv_next_columns(reader, rows):
+                        Err(e):
+                            set out = out + show_error(e)
+                            set more = false
+                        Ok(chunk):
+                            match chunk:
+                                None:
+                                    set more = false
+                                Some(columns):
+                                    set out = out + "CHUNK\n" + dump(columns)
+                unwrap(fs_close_reader(reader))
+    unwrap(write_text("csv_out.txt", out))

@@ -12,6 +12,35 @@ pub record SqlRow:
     columns: List[Text]
     values: List[SqlValue]
 
+# One column of a query as typed arrays (`sqlite_query_columns`) or of rows to insert (`sqlite_insert_columns`).
+# `kind` is `i64`, `f64`, `bool` or `text`; only the arrays of that kind have the column's length (a text column has
+# `codes` into `dictionary`), and `valid` is false where the value is NULL.
+pub record SqlColumn:
+    name: Text
+    kind: Text
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
+# A parsed HTML page as parallel lists indexed by node number (node 0 is the document), as the frames package's
+# `read_html` reads it (`native_html_parse`): `tag` is the lower-case element name or `#text`; `parent`, `first`,
+# `last` and `next` link a node's children (-1 for none); a node's attributes are `attr_name` and `attr_value` from
+# `attr_start` for `attr_count`.
+pub record HtmlNodes:
+    tag: List[Text]
+    text: List[Text]
+    parent: List[Int]
+    first: List[Int]
+    last: List[Int]
+    next: List[Int]
+    attr_start: List[Int]
+    attr_count: List[Int]
+    attr_name: List[Text]
+    attr_value: List[Text]
+
 pub record CalendarEvent:
     uid: Text
     summary: Text

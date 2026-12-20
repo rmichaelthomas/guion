@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<root xmlns:x="urn:example:x" xmlns="urn:example:d">
+  <x:row><x:a>1</x:a><x:b>one</x:b></x:row>
+  <x:row><x:a>2</x:a><x:b>two</x:b></x:row>
+</root>

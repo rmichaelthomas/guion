@@ -74,3 +74,45 @@ Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_pa
 | LZ4 | 22,165,966 | 93 | 11 | 23,042,444 | 63 | 7 |
 
 Snappy and LZ4 are within 2 times of the libraries on both sides (Snappy 1.7 times to compress and 1.8 to decode, LZ4 1.5 and 1.6) and LZ4 makes the smaller file. The zstd lane is Guion's own zstd at level 3: its frame is byte for byte the one libzstd 1.5.7 makes at level 3 (14,601,849 bytes; `bench_zstd.py` in `../compress` compares every level), in 1.23 times libzstd's time to compress and 1.45 to decode (single-threaded on both sides; the pyarrow row above decodes the columns on several threads). The Parquet reader also reads Brotli pages now (`brotli.parquet` of `verify_parquet.py`).
+
+## Round 2 operations
+
+The functions added to `frames` in Batch 4 (stage 2, part A), after the stage 3 speed kernels (format 114), on the same seeded 1,000,000-row CSV, same machine and pandas as above. `programs_round2/round2.gu` and `round2_pd.py` time one call in process after one warm-up (median of 7 calls, 3 for the slow regex and text lanes); `LANE=name` times one lane. Every checksum matches pandas to a relative 1e-9 or better (sums of floats add in a different order). `holes` is `y` with every fifth row missing; `stamps` is a `timestamp` column of 1,000,000 distinct values and `stamp_text` its text (1,000,000 distinct strings: the worst case for a text column, since Guion keeps text as a dictionary).
+
+| Lane | Guion ms | pandas ms | Guion / pandas | Where it is more than 3x |
+|---|---:|---:|---:|---|
+| `add` | 3 | 1.5 | 1.94 |  |
+| `floordiv` | 7 | 16.9 | 0.41 |  |
+| `abs` | 2 | 1.2 | 1.66 |  |
+| `round` | 12 | 1.5 | 8.12 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `ffill` | 5 | 2.0 | 2.48 | kernel in the speed round (was 26 ms, 11.88x) |
+| `fillna` | 3 | 1.7 | 1.81 |  |
+| `interpolate` | 31 | 22.4 | 1.39 | kernel in the speed round (was 589 ms, 26.32x) |
+| `rank` | 49 | 121.1 | 0.40 | kernel in the speed round (was 926 ms, 6.96x) |
+| `sort` | 30 | 90.6 | 0.33 |  |
+| `argsort` | 34 | 104.0 | 0.33 |  |
+| `shift` | 7 | 1.5 | 4.81 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `diff` | 9 | 2.5 | 3.57 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `cummax` | 15 | 5.4 | 2.80 | kernel in the speed round (was 286 ms, 52.82x) |
+| `quantile` | 47 | 14.7 | 3.19 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `mode` | 19 | 10.5 | 1.80 |  |
+| `nunique` | 36 | 21.9 | 1.64 |  |
+| `duplicated` | 38 | 17.8 | 2.13 |  |
+| `corr_pearson` | 5 | 4.5 | 1.12 |  |
+| `skew` | 5 | 0.7 | 6.70 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `between` | 11 | 1.0 | 10.49 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `hash` | 8 | 4.8 | 1.66 | kernel in the speed round (was 1976 ms, 404.57x) |
+| `text_len` | 13 | 5.0 | 2.61 | kernel in the speed round (was 1142 ms, 227.16x) |
+| `text_replace` | 140 | 36.9 | 3.8 | **>3x** after the speed round: same, 1,000,000 distinct strings |
+| `text_slice` | 20 | 13.6 | 1.5 | kernel in the speed round (was 2461 ms, 181.06x) |
+| `text_contains_regex` | 44 | 53.1 | 0.83 | kernel in the speed round (was 734 ms, 14.48x) |
+| `month` | 14 | 4.5 | 3.09 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `day_of_week` | 3 | 11.0 | 0.27 |  |
+| `strftime` | 220 | 642.6 | 0.34 | kernel in the speed round (was 2591 ms, 4.11x) |
+| `floor_day` | 4 | 2.9 | 1.39 |  |
+| `frame_binary` | 15 | 2.1 | 7.03 | **>3x** after the speed round: under 25 ms either way: array-call overhead, no named kernel |
+| `row_sum` | 6 | 2.9 | 2.08 |  |
+| `value_counts_normalize` | 17 | 10.4 | 1.63 |  |
+| `describe_all` | 115 | 63.3 | 1.82 | kernel in the speed round (was 199 ms, 3.10x) |
+| `rolling_mean` | 9 | 8.0 | 1.13 |  |
+| `corr_spearman` | 103 | 246.5 | 0.42 | kernel in the speed round (was 1832 ms, 7.14x) |

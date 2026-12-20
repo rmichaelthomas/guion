@@ -4,8 +4,16 @@
 # The function is an ordinary Guion function value, a named function or a closure that captures
 # values, and runs once per present value, so the cost of a map is the cost of the function.
 
+import "std:json"
+import "std:text"
+import "std:time"
 import "column.gu"
 import "frame.gu"
+import "group.gu"
+import "scalar.gu"
+import "options.gu"
+import "kinds_units.gu"
+import "index.gu"
 
 fn kind_failure(column: Column, wanted: Text) -> StdError:
     return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected " + wanted)
@@ -310,3 +318,959 @@ pub fn frame_apply_i64(frame: Frame, columns: List[Text], f: fn(List[Int]) -> In
     if gaps:
         set valid = keep
     return Ok(column_from_i64("apply", spread_i64(mapped, valid), valid))
+
+# ---------------------------------------------------------------------------------------------
+# AP-02: map between every pair of scalar kinds
+# ---------------------------------------------------------------------------------------------
+
+fn float_cell(cell: Scalar) -> Float64:
+    if cell.kind == "i64":
+        return int_to_float(cell.int)
+    return cell.float
+
+# `Series.map(f)` for any kind: `f` gets each cell as a scalar (a missing cell too unless
+# `ignore_missing`) and returns a scalar; the result takes the common kind of the scalars returned
+# (`i64` with `f64` gives `f64`, unrelated kinds give `json`, all missing gives `f64`).
+pub fn column_map_scalar_with(column: Column, f: fn(Scalar) -> Scalar, ignore_missing: Bool) -> Result[Column, StdError]:
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing and ignore_missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, f(cell))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+pub fn column_map_scalar(column: Column, f: fn(Scalar) -> Scalar) -> Result[Column, StdError]:
+    return column_map_scalar_with(column, f, false)
+
+# Maps `f` over an `i64` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_i64_to_f64(column: Column, f: fn(Int) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_f64(f(cell.int)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over an `i64` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_i64_to_bool(column: Column, f: fn(Int) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_bool(f(cell.int)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over an `i64` column, giving a `text` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_i64_to_text(column: Column, f: fn(Int) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_text(f(cell.int)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over an `i64` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_i64_to_timestamp(column: Column, f: fn(Int) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(cell.int)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over an `i64` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_i64_to_json(column: Column, f: fn(Int) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(cell.int)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `text` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_f64_to_text(column: Column, f: fn(Float64) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_text(f(float_cell(cell))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_f64_to_timestamp(column: Column, f: fn(Float64) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(float_cell(cell))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `f64` column (an `i64` column is read as `Float64`), giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_f64_to_json(column: Column, f: fn(Float64) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "f64" and column_kind(column) != "i64":
+        return Err(kind_failure(column, "i64 or f64"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(float_cell(cell))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_i64(column: Column, f: fn(Bool) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_i64(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_f64(column: Column, f: fn(Bool) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_f64(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_bool(column: Column, f: fn(Bool) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_bool(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `text` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_text(column: Column, f: fn(Bool) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_text(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_timestamp(column: Column, f: fn(Bool) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `bool` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_bool_to_json(column: Column, f: fn(Bool) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "bool":
+        return Err(kind_failure(column, "bool"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(cell.flag)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `text` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_text_to_f64(column: Column, f: fn(Text) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_f64(f(cell.text)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `text` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_text_to_bool(column: Column, f: fn(Text) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_bool(f(cell.text)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `text` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_text_to_timestamp(column: Column, f: fn(Text) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(cell.text)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `text` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_text_to_json(column: Column, f: fn(Text) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Err(kind_failure(column, "text"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(cell.text)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# An `Instant` counts microseconds: a callback that takes one cannot see the nanoseconds of a column in `ns`, nor give them back. A column
+# whose values all end in whole microseconds is mapped as it is; one with digits below the microsecond is `E_FRAME_VALUE` (map it with
+# `column_map_scalar`, whose `Scalar` carries the nanoseconds), never silently rounded.
+fn instants_exact(column: Column) -> Result[Int, StdError]:
+    if column_kind(column) == "timestamp" and column.meta != "" and column_unit(column) == "ns" and column_len(column) > 0:
+        var below = array_gt_scalar(ts_nanos_array(column), 0)
+        if column_missing(column) > 0:
+            set below = array_and(below, column_valid(column))
+        if array_any(below):
+            let row = array_argmax(array_to_i64(below))
+            return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` row " + int_to_text(row) + " has nanoseconds below the microsecond, which an Instant cannot hold (use column_map_scalar, whose Scalar carries them)"))
+    return Ok(0)
+
+# Maps `f` over a `timestamp` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_i64(column: Column, f: fn(Instant) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_i64(f(Instant(cell.int))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `timestamp` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_f64(column: Column, f: fn(Instant) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_f64(f(Instant(cell.int))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `timestamp` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_bool(column: Column, f: fn(Instant) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_bool(f(Instant(cell.int))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `timestamp` column, giving a `text` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_text(column: Column, f: fn(Instant) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_text(f(Instant(cell.int))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `timestamp` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_timestamp(column: Column, f: fn(Instant) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(Instant(cell.int))))
+        set row = row + 1
+    let made = column_from_scalars(column_name(column), out)?
+    if column_kind(made) == "timestamp" and column.meta != "" and column_unit(column) == "ns":
+        return column_as_unit(made, "ns")
+    return Ok(made)
+
+# Maps `f` over a `timestamp` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_timestamp_to_json(column: Column, f: fn(Instant) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(Instant(cell.int))))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_i64(column: Column, f: fn(Json) -> Int) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_i64(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `f64` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_f64(column: Column, f: fn(Json) -> Float64) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_f64(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `bool` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_bool(column: Column, f: fn(Json) -> Bool) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_bool(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `text` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_text(column: Column, f: fn(Json) -> Text) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_text(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `timestamp` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_timestamp(column: Column, f: fn(Json) -> Instant) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_timestamp(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# Maps `f` over a `json` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
+# called for it. Another kind of column is `E_FRAME_KIND`.
+pub fn column_map_json_to_json(column: Column, f: fn(Json) -> Json) -> Result[Column, StdError]:
+    if column_kind(column) != "json":
+        return Err(kind_failure(column, "json"))
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing:
+            set out = list_push(out, cell)
+        else:
+            set out = list_push(out, scalar_json(f(cell.json)))
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+# ---------------------------------------------------------------------------------------------
+# AP-01: map with a mapping
+# ---------------------------------------------------------------------------------------------
+
+# The text a scalar is looked up by: numbers compare by value (`1` and `1.0` are one key), the other
+# kinds by kind and text.
+fn lookup_key(cell: Scalar) -> Text:
+    if cell.missing:
+        return "missing"
+    if cell.kind == "i64":
+        return "n:" + int_to_text(cell.int)
+    if cell.kind == "f64":
+        if cell.float == int_to_float(float_to_int(cell.float)):
+            return "n:" + int_to_text(float_to_int(cell.float))
+        return "n:" + float_to_text(cell.float)
+    return cell.kind + ":" + scalar_text_of(cell)
+
+fn key_positions(keys: List[Scalar]) -> Map[Text, Int]:
+    var out: Map[Text, Int] = {}
+    var at = 0
+    for key in keys:
+        set out = map_set(out, lookup_key(key), at)
+        set at = at + 1
+    return out
+
+# `Series.map(dict, na_action)`: each value is replaced by the entry of `values` at the position
+# of its key in `keys` (numbers match by value); a value with no key is missing. A missing cell
+# looks up a missing key, unless `ignore_missing` (pandas' `na_action="ignore"`) leaves it missing.
+# The result takes the common kind of the values (`column_from_scalars`).
+pub fn column_map_dict_with(column: Column, keys: List[Scalar], values: List[Scalar], ignore_missing: Bool) -> Result[Column, StdError]:
+    if len(keys) != len(values):
+        return Err(frame_error("E_FRAME_SHAPE", "map has " + int_to_text(len(keys)) + " keys and " + int_to_text(len(values)) + " values"))
+    let positions = key_positions(keys)
+    var out: List[Scalar] = []
+    var row = 0
+    while row < column_len(column):
+        let cell = column_get(column, row)
+        if cell.missing and ignore_missing:
+            set out = list_push(out, scalar_missing())
+        else:
+            match map_get(positions, lookup_key(cell)):
+                Some(at):
+                    set out = list_push(out, values[at])
+                None:
+                    set out = list_push(out, scalar_missing())
+        set row = row + 1
+    return column_from_scalars(column_name(column), out)
+
+pub fn column_map_dict(column: Column, keys: List[Scalar], values: List[Scalar]) -> Result[Column, StdError]:
+    return column_map_dict_with(column, keys, values, false)
+
+# `Series.map(series)`: the lookup Series is given as its labels, `keys`, and its `values`, two
+# columns of the same length (a column carries no index of its own here).
+pub fn column_map_column(column: Column, keys: Column, values: Column) -> Result[Column, StdError]:
+    if column_len(keys) != column_len(values):
+        return Err(frame_error("E_FRAME_SHAPE", "map lookup has " + int_to_text(column_len(keys)) + " keys and " + int_to_text(column_len(values)) + " values"))
+    return column_map_dict_with(column, column_scalars(keys), column_scalars(values), false)
+
+# `Series.map(series)` with the lookup Series as a frame: its single-level index gives the keys and
+# its first data column the values.
+pub fn column_map_series(column: Column, lookup: Frame) -> Result[Column, StdError]:
+    let labels = frame_index_columns(lookup)
+    if len(labels) != 1:
+        return Err(frame_error("E_FRAME_SHAPE", "the lookup frame needs a one-level index"))
+    var values: List[Column] = []
+    for candidate in frame_columns(lookup):
+        if not list_contains(frame_index_names(lookup), column_name(candidate)):
+            set values = list_push(values, candidate)
+    if len(values) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "the lookup frame has no value column"))
+    return column_map_column(column, labels[0], values[0])
+
+# ---------------------------------------------------------------------------------------------
+# AP-03: row-wise apply with named, mixed-kind rows
+# ---------------------------------------------------------------------------------------------
+
+# One row of a frame, read by column name: what `apply(axis=1)` passes to its function.
+pub record FrameRow:
+    frame: Frame
+    row: Int
+
+# The row's position in the frame.
+pub fn row_position(row: FrameRow) -> Int:
+    return row.row
+
+# The cell of column `name` as a scalar (missing for a missing cell or an unknown column).
+pub fn row_get(row: FrameRow, name: Text) -> Scalar:
+    match frame_column(row.frame, name):
+        Ok(column):
+            return column_get(column, row.row)
+        Err(problem):
+            return scalar_missing()
+
+pub fn row_has(row: FrameRow, name: Text) -> Bool:
+    return frame_has(row.frame, name)
+
+pub fn row_i64(row: FrameRow, name: Text) -> Option[Int]:
+    let cell = row_get(row, name)
+    if not cell.missing and cell.kind == "i64":
+        return Some(cell.int)
+    return None
+
+pub fn row_f64(row: FrameRow, name: Text) -> Option[Float64]:
+    let cell = row_get(row, name)
+    if cell.missing:
+        return None
+    if cell.kind == "f64":
+        return Some(cell.float)
+    if cell.kind == "i64":
+        return Some(int_to_float(cell.int))
+    return None
+
+pub fn row_text(row: FrameRow, name: Text) -> Option[Text]:
+    let cell = row_get(row, name)
+    if not cell.missing and cell.kind == "text":
+        return Some(cell.text)
+    return None
+
+pub fn row_bool(row: FrameRow, name: Text) -> Option[Bool]:
+    let cell = row_get(row, name)
+    if not cell.missing and cell.kind == "bool":
+        return Some(cell.flag)
+    return None
+
+# The timestamp of a cell as an `Instant`, `None` when the cell is missing or is not a timestamp. An `Instant` counts whole
+# microseconds, so a cell of a nanosecond column is floored to the microsecond (the digits below it are dropped): for the exact
+# value read the cell with `row_get`, whose `Scalar` carries them in `nanos`.
+pub fn row_timestamp(row: FrameRow, name: Text) -> Option[Instant]:
+    let cell = row_get(row, name)
+    if not cell.missing and cell.kind == "timestamp":
+        return Some(Instant(cell.int))
+    return None
+
+fn frame_row_scalars(frame: Frame, f: fn(FrameRow) -> Scalar) -> List[Scalar]:
+    var out: List[Scalar] = []
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, f(FrameRow(frame, row)))
+        set row = row + 1
+    return out
+
+# `apply(f, axis=1)` giving a scalar of any kind for each row (the result column is named `apply`;
+# kinds combine as `column_from_scalars`). `f` runs for every row, missing cells included.
+pub fn frame_apply_rows_scalar(frame: Frame, f: fn(FrameRow) -> Scalar) -> Result[Column, StdError]:
+    return column_from_scalars("apply", frame_row_scalars(frame, f))
+
+pub fn frame_apply_rows_f64(frame: Frame, f: fn(FrameRow) -> Float64) -> Result[Column, StdError]:
+    var out: List[Float64] = []
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, f(FrameRow(frame, row)))
+        set row = row + 1
+    return Ok(column_from_f64("apply", array_f64(out), array_bool_zeros([0])))
+
+pub fn frame_apply_rows_i64(frame: Frame, f: fn(FrameRow) -> Int) -> Result[Column, StdError]:
+    var out: List[Int] = []
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, f(FrameRow(frame, row)))
+        set row = row + 1
+    return Ok(column_from_i64("apply", array_i64(out), array_bool_zeros([0])))
+
+pub fn frame_apply_rows_bool(frame: Frame, f: fn(FrameRow) -> Bool) -> Result[Column, StdError]:
+    var out: List[Bool] = []
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, f(FrameRow(frame, row)))
+        set row = row + 1
+    return Ok(column_from_bool("apply", array_bool(out), array_bool_zeros([0])))
+
+pub fn frame_apply_rows_text(frame: Frame, f: fn(FrameRow) -> Text) -> Result[Column, StdError]:
+    var out: List[Text] = []
+    var row = 0
+    while row < frame_rows(frame):
+        set out = list_push(out, f(FrameRow(frame, row)))
+        set row = row + 1
+    return Ok(column_text("apply", out))
+
+# `apply(f, axis=1, result_type="expand")`: `f` returns a map of column names to scalars for each
+# row; the result has one column for each name in order of first appearance (a Guion map is ordered
+# by key, so a row's names are taken alphabetically), missing where a row's map lacks it.
+pub fn frame_apply_rows_expand(frame: Frame, f: fn(FrameRow) -> Map[Text, Scalar]) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    var results: List[Map[Text, Scalar]] = []
+    var row = 0
+    while row < frame_rows(frame):
+        let made = f(FrameRow(frame, row))
+        for key in made:
+            if not list_contains(names, key):
+                set names = list_push(names, key)
+        set results = list_push(results, made)
+        set row = row + 1
+    var columns: List[Column] = []
+    for name in names:
+        var cells: List[Scalar] = []
+        for made in results:
+            match map_get(made, name):
+                Some(cell):
+                    set cells = list_push(cells, cell)
+                None:
+                    set cells = list_push(cells, scalar_missing())
+        set columns = list_push(columns, column_from_scalars(name, cells)?)
+    return frame_new(columns)
+
+# ---------------------------------------------------------------------------------------------
+# AP-04 and AP-05: column-wise apply and DataFrame.map
+# ---------------------------------------------------------------------------------------------
+
+fn data_columns_of(frame: Frame) -> List[Column]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if not list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+    return out
+
+# `apply(f, axis=0)` with a function that returns a column: each data column is replaced by the
+# result (which keeps the column's name and must have the frame's row count, `E_FRAME_SHAPE`).
+# The index columns stay.
+pub fn frame_apply_columns(frame: Frame, f: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+        else:
+            let made = f(column)?
+            if column_len(made) != frame_rows(frame):
+                return Err(frame_error("E_FRAME_SHAPE", "the function gave " + int_to_text(column_len(made)) + " rows for column `" + column_name(column) + "`, expected " + int_to_text(frame_rows(frame))))
+            set out = list_push(out, column_rename(made, column_name(column)))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# `apply(f, axis=0)` with a function that reduces a column to a scalar: a frame of one row with the
+# same column names, each cell the scalar for that column (kind from the scalar).
+pub fn frame_apply_reduce(frame: Frame, f: fn(Column) -> Scalar) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in data_columns_of(frame):
+        set out = list_push(out, column_from_scalars(column_name(column), [f(column)])?)
+    return frame_new(out)
+
+fn chosen_columns(frame: Frame, names: List[Text]) -> Result[List[Text], StdError]:
+    var out = names
+    if len(names) == 0:
+        for column in data_columns_of(frame):
+            set out = list_push(out, column_name(column))
+    for name in out:
+        if not frame_has(frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+    return Ok(out)
+
+fn replaced(frame: Frame, name: Text, made: Column) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if column_name(column) == name:
+            set out = list_push(out, column_rename(made, name))
+        else:
+            set out = list_push(out, column)
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# `DataFrame.map(f)` for the named columns (every data column when empty), as `column_map_f64`: the
+# listed columns are mapped, the others unchanged. A column of another kind is `E_FRAME_KIND`.
+pub fn frame_map_f64(frame: Frame, names: List[Text], f: fn(Float64) -> Float64) -> Result[Frame, StdError]:
+    var result = frame
+    for name in chosen_columns(frame, names)?:
+        set result = replaced(result, name, column_map_f64(frame_column(frame, name)?, f)?)?
+    return Ok(result)
+
+pub fn frame_map_i64(frame: Frame, names: List[Text], f: fn(Int) -> Int) -> Result[Frame, StdError]:
+    var result = frame
+    for name in chosen_columns(frame, names)?:
+        set result = replaced(result, name, column_map_i64(frame_column(frame, name)?, f)?)?
+    return Ok(result)
+
+pub fn frame_map_text(frame: Frame, names: List[Text], f: fn(Text) -> Text) -> Result[Frame, StdError]:
+    var result = frame
+    for name in chosen_columns(frame, names)?:
+        set result = replaced(result, name, column_map_text(frame_column(frame, name)?, f)?)?
+    return Ok(result)
+
+# `DataFrame.map(f)` for a function of scalars, any kind; a missing cell is passed unless
+# `ignore_missing`.
+pub fn frame_map_scalar(frame: Frame, names: List[Text], f: fn(Scalar) -> Scalar, ignore_missing: Bool) -> Result[Frame, StdError]:
+    var result = frame
+    for name in chosen_columns(frame, names)?:
+        set result = replaced(result, name, column_map_scalar_with(frame_column(frame, name)?, f, ignore_missing)?)?
+    return Ok(result)
+
+# ---------------------------------------------------------------------------------------------
+# AP-06 and AP-07: pipe and assign
+# ---------------------------------------------------------------------------------------------
+
+# `df.pipe(f)`.
+pub fn frame_pipe(frame: Frame, f: fn(Frame) -> Result[Frame, StdError]) -> Result[Frame, StdError]:
+    return f(frame)
+
+# `df.pipe(f).pipe(g)...`: each step's result is the next step's input; the first error stops.
+pub fn frame_pipe_all(frame: Frame, steps: List[fn(Frame) -> Result[Frame, StdError]]) -> Result[Frame, StdError]:
+    var current = frame
+    for step in steps:
+        set current = step(current)?
+    return Ok(current)
+
+# `df.assign(name=lambda d: ...)`: the column `f` builds from the frame, named `name`, added at the
+# end or replacing the column of that name. It must have the frame's row count (`E_FRAME_SHAPE`).
+pub fn frame_assign(frame: Frame, name: Text, f: fn(Frame) -> Result[Column, StdError]) -> Result[Frame, StdError]:
+    let made = f(frame)?
+    if column_len(made) != frame_rows(frame):
+        return Err(frame_error("E_FRAME_SHAPE", "the function gave " + int_to_text(column_len(made)) + " rows, the frame has " + int_to_text(frame_rows(frame))))
+    return frame_with_column(frame, column_rename(made, name))
+
+# ---------------------------------------------------------------------------------------------
+# AP-08 and AP-09: agg and transform
+# ---------------------------------------------------------------------------------------------
+
+fn with_one_group(frame: Frame) -> Result[Grouped, StdError]:
+    let marked = frame_with_column(frame, column_from_i64("__one", array_i64_zeros([frame_rows(frame)]), array_bool_zeros([0])))?
+    return frame_groupby(marked, ["__one"])
+
+# `DataFrame.agg` with `column:function` specs (the functions of `grouped_agg`): a frame with a row
+# for each function (in order of first appearance, named in the `index` column) and a column for
+# each aggregated column; a cell with no spec is missing. A column whose functions give different
+# kinds gets their common kind (`count` and `mean` give `f64`), as pandas.
+pub fn frame_agg(frame: Frame, specs: List[Text]) -> Result[Frame, StdError]:
+    let parsed = agg_specs(specs)?
+    var names: List[Text] = []
+    var funcs: List[Text] = []
+    var texts: List[Text] = []
+    var at = 0
+    for spec in parsed:
+        if not list_contains(names, spec.column):
+            set names = list_push(names, spec.column)
+        if not list_contains(funcs, spec.func):
+            set funcs = list_push(funcs, spec.func)
+        set texts = list_push(texts, "__a" + int_to_text(at) + "=" + spec.column + ":" + spec.func)
+        set at = at + 1
+    if frame_rows(frame) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "agg needs at least one row"))
+    # pandas' Series.sem and Series.var refuse a timestamp or a duration (a group's `sem` is allowed)
+    for spec in parsed:
+        if spec.func == "sem" or spec.func == "var":
+            let kind = column_kind(frame_column(frame, spec.column)?)
+            if kind == "timestamp" or kind == "duration":
+                return Err(frame_error("E_FRAME_KIND", "column `" + spec.column + "` is " + kind + "; `" + spec.func + "` of a whole " + kind + " column is not defined (std, mean, median and quantiles are)"))
+    let made = grouped_agg(with_one_group(frame)?, texts)?
+    var out: List[Column] = [column_text("index", funcs)]
+    for name in names:
+        var cells: List[Scalar] = []
+        for func in funcs:
+            var found = scalar_missing()
+            var k = 0
+            for spec in parsed:
+                if spec.column == name and spec.func == func:
+                    set found = column_get(frame_column(made, "__a" + int_to_text(k))?, 0)
+                set k = k + 1
+            set cells = list_push(cells, found)
+        var shaped = column_from_scalars(name, cells)?
+        # a timestamp or duration result counts the unit of its source column (nanoseconds stay nanoseconds)
+        let source = frame_column(frame, name)?
+        if (column_kind(source) == "timestamp" or column_kind(source) == "duration") and (column_kind(shaped) == "timestamp" or column_kind(shaped) == "duration") and column_unit(shaped) != column_unit(source):
+            match column_as_unit(shaped, column_unit(source)):
+                Ok(counted):
+                    set shaped = column_rename(counted, name)
+                Err(problem):
+                    let skip = 0
+        set out = list_push(out, shaped)
+    return frame_with_index(frame_new(out)?, ["index"])
+
+# `DataFrame.agg(["f", "g"])`: every function on every data column (see `frame_agg`).
+pub fn frame_agg_all(frame: Frame, funcs: List[Text]) -> Result[Frame, StdError]:
+    var specs: List[Text] = []
+    for column in data_columns_of(frame):
+        for func in funcs:
+            set specs = list_push(specs, column_name(column) + ":" + func)
+    return frame_agg(frame, specs)
+
+fn transform_column(grouped: Grouped, name: Text, func: Text) -> Result[Column, StdError]:
+    if func == "cumsum" or func == "cumprod" or func == "cummax" or func == "cummin":
+        return grouped_cumulative(grouped, name, func)
+    if func == "diff":
+        return grouped_diff(grouped, name, 1)
+    if func == "pct_change":
+        return grouped_pct_change(grouped, name, 1)
+    if func == "shift":
+        return grouped_shift(grouped, name, 1)
+    if func == "ffill":
+        return grouped_ffill(grouped, name)
+    if func == "bfill":
+        return grouped_bfill(grouped, name)
+    if func == "rank":
+        return grouped_rank(grouped, name, rank_options())
+    return Err(frame_error("E_FRAME_SHAPE", "function `" + func + "` did not transform; transform keeps the row count (cumsum, cumprod, cummax, cummin, diff, pct_change, shift, ffill, bfill, rank)"))
+
+# `DataFrame.transform` with `column:function` specs: each named column through a function that
+# keeps its length (`cumsum`, `cumprod`, `cummax`, `cummin`, `diff`, `pct_change`, `shift`, `ffill`,
+# `bfill`, `rank`; a reduction is `E_FRAME_SHAPE`, as pandas' "Function did not transform"). The
+# result has the transformed columns named as their source, or `column_function` when a column is
+# given several functions.
+pub fn frame_transform(frame: Frame, specs: List[Text]) -> Result[Frame, StdError]:
+    var parsed: List[AggSpec] = []
+    for spec in specs:
+        let cut = text_find(spec, ":", 0)
+        if cut <= 0 or cut >= len(spec) - 1:
+            return Err(frame_error("E_FRAME_VALUE", "transform spec `" + spec + "` is not `column:function`"))
+        set parsed = list_push(parsed, AggSpec(text_slice(spec, 0, cut), text_slice(spec, 0, cut), text_slice(spec, cut + 1, len(spec))))
+    var seen: List[Text] = []
+    var repeated = false
+    for spec in parsed:
+        if list_contains(seen, spec.column):
+            set repeated = true
+        set seen = list_push(seen, spec.column)
+    let grouped = with_one_group(frame)?
+    var out: List[Column] = []
+    for spec in parsed:
+        let made = transform_column(grouped, spec.column, spec.func)?
+        if repeated:
+            set out = list_push(out, column_with_levels(column_rename(made, spec.column + "_" + spec.func), [spec.column, spec.func]))
+        else:
+            set out = list_push(out, column_rename(made, spec.column))
+    return frame_new(out)
+
+# `Series.transform(f)`: `f` maps the column to a column of the same length (`E_FRAME_SHAPE`
+# otherwise), named as the source.
+pub fn frame_transform_fn(frame: Frame, name: Text, f: fn(Column) -> Result[Column, StdError]) -> Result[Column, StdError]:
+    let source = frame_column(frame, name)?
+    let made = f(source)?
+    if column_len(made) != column_len(source):
+        return Err(frame_error("E_FRAME_SHAPE", "function did not transform: it gave " + int_to_text(column_len(made)) + " rows for " + int_to_text(column_len(source))))
+    return Ok(column_rename(made, name))

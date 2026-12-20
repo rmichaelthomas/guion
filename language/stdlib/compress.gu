@@ -16,7 +16,10 @@ pub import "std:http_types"
 # E_COMPRESS_LIMIT as soon as the output would pass it, having produced at most `max_output`
 # bytes, and a result exactly `max_output` long is allowed. A negative `max_output` is
 # E_COMPRESS_ARGUMENT. The ceiling can only be lowered by the caller: it is also capped by
-# `[runtime] decompress_limit_bytes` in guion.toml (default 1 GiB), which no argument raises.
+# `[runtime] decompress_limit_bytes` in guion.toml (default 1 GiB), which no argument raises, and
+# in memory at half of what the run's allocation limit (`allocation_limit_bytes`) still allows: the call
+# stops there with E_COMPRESS_LIMIT, however large `max_output` is, so a small input cannot grow past
+# the run's memory. (The file functions stream to disk and use only `decompress_limit_bytes`.)
 #
 # Other typed errors: E_COMPRESS_TRUNCATED (the data ends early, including empty input) and
 # E_COMPRESS_CORRUPT (a bad header, a bad checksum, or invalid deflate data). Neither panics.
@@ -212,6 +215,21 @@ pub fn lz4_compress(data: Bytes) -> Bytes:
 
 pub fn lz4_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
     return native_lz4_decompress(data, max_output)
+
+# The LZ4 frame format (artifact format 113): what the `lz4` command-line tool, `lz4.frame` and
+# pyarrow's `lz4` codec write and read, as against the raw block format of lz4_compress. No grant is
+# needed and the browser VM runs them. lz4_frame_compress writes one frame of 64 KiB independent
+# blocks with the content size and a content checksum (xxHash32); a block that does not shrink is
+# stored. lz4_frame_decompress reads one or more frames (and skips skippable frames), blocks that
+# are linked or independent, with or without block and content checksums, and checks the checksums.
+# It takes the same `max_output` ceiling and gives the same typed errors as lz4_decompress, with
+# E_COMPRESS_CORRUPT for a bad magic number, descriptor or checksum and E_COMPRESS_TRAILING_DATA
+# for bytes after the last frame that begin no frame. A frame that asks for a dictionary is refused.
+pub fn lz4_frame_compress(data: Bytes) -> Bytes:
+    return native_lz4_frame_compress(data)
+
+pub fn lz4_frame_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]:
+    return native_lz4_frame_decompress(data, max_output)
 
 pub fn zstd_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]:
     return native_zstd_compress_level(data, level)

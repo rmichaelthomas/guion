@@ -365,6 +365,21 @@ pub(super) enum Conv {
 }
 
 impl Conv {
+    /// The unit a timestamp column is stored in, as the code a column carries in `offsets`: 1 for milliseconds, 3 for
+    /// nanoseconds (an INT96 value holds nanoseconds), 0 for microseconds and everything that is not a timestamp. The
+    /// column's `ints` stay in microseconds (rounded down), and `codes` hold the nanoseconds below the microsecond.
+    pub(super) fn unit_code(self) -> i64 {
+        match self {
+            Conv::Timestamp(TimeUnit::Millis) => 1,
+            Conv::Timestamp(TimeUnit::Nanos) | Conv::Int96 => 3,
+            // A time of day is an `i64` column whose `offsets` say so: 12 for microseconds (milliseconds are scaled to them),
+            // 13 for nanoseconds, which `codes` complete as for a timestamp.
+            Conv::Time(TimeUnit::Nanos) => 13,
+            Conv::Time(_) => 12,
+            _ => 0,
+        }
+    }
+
     pub(super) fn kind(self) -> Kind {
         match self {
             Conv::Bool => Kind::Bool,
@@ -585,6 +600,8 @@ fn check_row_counts(meta: &FileMetaData) -> Result<(), Failure> {
 /// A page's (or dictionary's) values after conversion to the column's kind.
 pub(super) enum Out {
     Ints(Vec<i64>),
+    /// A timestamp in nanoseconds: whole microseconds (rounded down) and the nanoseconds left over (0 to 999).
+    Micros(Vec<i64>, Vec<i64>),
     Floats(Vec<f64>),
     Flags(Vec<bool>),
     /// Codes into the column's dictionary.
@@ -598,6 +615,7 @@ pub(super) enum Out {
 /// the first time a page refers to them, so codes follow first appearance in the rows.
 enum DictOut {
     Ints(Vec<i64>),
+    Micros(Vec<i64>, Vec<i64>),
     Floats(Vec<f64>),
     Flags(Vec<bool>),
     Texts {
@@ -616,6 +634,10 @@ pub(super) struct Builder {
     offsets: Vec<i64>,
     data: Vec<u8>,
     ints: Vec<i64>,
+    /// For a timestamp in nanoseconds: the nanoseconds below the microsecond of each row.
+    rems: Vec<i64>,
+    /// The unit code of a timestamp column (see `Conv::unit_code`).
+    pub(super) unit: i64,
     floats: Vec<f64>,
     flags: Vec<bool>,
     codes: Vec<i64>,
@@ -623,6 +645,10 @@ pub(super) struct Builder {
     valid: Vec<bool>,
     /// What the dictionary has been charged so far.
     dictionary_charged: usize,
+    /// A leaf of a nested column does not stop at an infinity: it notes the position (among its present values) of the first
+    /// one, and the caller that knows the column's levels names the column and the row.
+    pub(super) defer_infinity: bool,
+    pub(super) first_infinity: Option<usize>,
 }
 
 impl Builder {
@@ -634,12 +660,16 @@ impl Builder {
             offsets: Vec::new(),
             data: Vec::new(),
             ints: Vec::new(),
+            rems: Vec::new(),
+            unit: 0,
             floats: Vec::new(),
             flags: Vec::new(),
             codes: Vec::new(),
             dictionary: Dictionary::new(),
             valid: Vec::with_capacity(rows),
             dictionary_charged: 0,
+            defer_infinity: false,
+            first_infinity: None,
         };
         match kind {
             Kind::I64 | Kind::Timestamp => builder.ints.reserve_exact(rows),
@@ -659,7 +689,14 @@ impl Builder {
     }
 
     /// Adds the values of a page; `valid` is `None` when every row has one.
-    pub(super) fn append(&mut self, out: Out, valid: Option<&[bool]>, rows: usize) {
+    pub(super) fn append(
+        &mut self,
+        out: Out,
+        valid: Option<&[bool]>,
+        rows: usize,
+    ) -> Result<(), Failure> {
+        let first_row = self.valid.len();
+        let first_float = self.floats.len();
         macro_rules! scatter {
             ($target:expr, $values:expr, $zero:expr) => {{
                 match valid {
@@ -679,6 +716,10 @@ impl Builder {
         }
         match out {
             Out::Ints(values) => scatter!(self.ints, values, 0),
+            Out::Micros(values, rems) => {
+                scatter!(self.ints, values, 0);
+                scatter!(self.rems, rems, 0)
+            }
             Out::Floats(values) => scatter!(self.floats, values, 0.0),
             Out::Flags(values) => scatter!(self.flags, values, false),
             Out::Codes(values) => scatter!(self.codes, values, 0),
@@ -726,6 +767,35 @@ impl Builder {
             None => self.valid.extend(std::iter::repeat_n(true, rows)),
             Some(valid) => self.valid.extend_from_slice(valid),
         }
+        // A NaN is a missing value; an infinity in a present row cannot be held, and the error names the
+        // column and the first such row (counting from 0 in the rows read so far).
+        for at in first_float..self.floats.len() {
+            let value = self.floats[at];
+            if value.is_finite() {
+                continue;
+            }
+            let row = first_row + (at - first_float);
+            if !self.valid.get(row).copied().unwrap_or(true) {
+                self.floats[at] = 0.0;
+            } else if value.is_nan() {
+                self.floats[at] = 0.0;
+                self.valid[row] = false;
+            } else if self.defer_infinity {
+                if self.first_infinity.is_none() {
+                    self.first_infinity = Some(row);
+                }
+                self.floats[at] = 0.0;
+                self.valid[row] = false;
+            } else {
+                return Err(value_error(
+                    &self.name,
+                    format!(
+                        "row {row} of the file (counting from 0) holds an infinity, which a float column cannot hold (read the other columns by naming them)"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Turns what was read as text into bytes: a value that is not UTF-8 was found.
@@ -768,10 +838,18 @@ impl Builder {
             ints: self.ints,
             floats: self.floats,
             flags: self.flags,
-            codes: self.codes,
+            codes: if self.rems.is_empty() {
+                self.codes
+            } else {
+                self.rems
+            },
             dictionary: self.dictionary.values,
             valid: self.valid,
-            offsets: self.offsets,
+            offsets: if (self.kind == Kind::Timestamp || self.kind == Kind::I64) && self.unit != 0 {
+                vec![self.unit]
+            } else {
+                self.offsets
+            },
             data: self.data,
             children: Vec::new(),
         }
@@ -867,14 +945,8 @@ impl Converter<'_> {
 
     /// Converts non-text values. `index` is what an error reports as the offending value.
     fn scalars(&self, values: &Values) -> Result<Out, Failure> {
-        let out = self.scalars_unchecked(values)?;
-        if matches!(&out, Out::Floats(floats) if floats.iter().any(|value| !value.is_finite())) {
-            return Err(value_error(
-                self.column,
-                "a NaN or infinite float is outside what a Guion Float64 holds",
-            ));
-        }
-        Ok(out)
+        // A NaN or an infinity is dealt with where the page's values are added to the column (`Builder::append`).
+        self.scalars_unchecked(values)
     }
 
     fn scalars_unchecked(&self, values: &Values) -> Result<Out, Failure> {
@@ -920,6 +992,10 @@ impl Converter<'_> {
                         TimeUnit::Nanos => value.div_euclid(1000),
                     });
                 }
+                if unit == TimeUnit::Nanos {
+                    let rems = values.iter().map(|value| value.rem_euclid(1000)).collect();
+                    return Ok(Out::Micros(out, rems));
+                }
                 Out::Ints(out)
             }
             (Conv::Time(unit), Values::I32(values)) => {
@@ -943,10 +1019,15 @@ impl Converter<'_> {
                         TimeUnit::Nanos => value.div_euclid(1000),
                     });
                 }
+                if unit == TimeUnit::Nanos {
+                    let rems = values.iter().map(|value| value.rem_euclid(1000)).collect();
+                    return Ok(Out::Micros(out, rems));
+                }
                 Out::Ints(out)
             }
             (Conv::Int96, Values::Bytes(values)) => {
                 let mut out = Vec::with_capacity(values.len());
+                let mut rems = Vec::with_capacity(values.len());
                 for index in 0..values.len() {
                     let bytes = values.get(index);
                     if bytes.len() != 12 {
@@ -964,8 +1045,9 @@ impl Converter<'_> {
                         .and_then(|days| days.checked_add((nanos / 1000) as i64))
                         .ok_or_else(|| self.overflow("an INT96 timestamp"))?;
                     out.push(micros);
+                    rems.push((nanos % 1000) as i64);
                 }
-                Out::Ints(out)
+                Out::Micros(out, rems)
             }
             (Conv::Decimal { scale }, Values::I32(values)) => Out::Floats(
                 values
@@ -1290,6 +1372,16 @@ impl ChunkReader<'_> {
         }
     }
 
+    /// Puts every text entry of the dictionary page into the column's dictionary, in page order,
+    /// so the unused ones are kept and the codes follow the file's own order.
+    fn preload_categories(&mut self, builder: &mut Builder) {
+        if let Some(DictOut::Texts { strings, remap }) = self.dictionary.as_mut() {
+            for (index, text) in strings.iter().enumerate() {
+                remap[index] = builder.dictionary.code(text) as i64;
+            }
+        }
+    }
+
     pub(super) fn read_dictionary(
         &mut self,
         data: &[u8],
@@ -1338,6 +1430,7 @@ impl ChunkReader<'_> {
         } else {
             match converter.scalars(&values)? {
                 Out::Ints(values) => DictOut::Ints(values),
+                Out::Micros(values, rems) => DictOut::Micros(values, rems),
                 Out::Floats(values) => DictOut::Floats(values),
                 Out::Flags(values) => DictOut::Flags(values),
                 Out::Codes(_) | Out::Blobs(_) => unreachable!("scalars never give codes"),
@@ -1382,6 +1475,10 @@ impl ChunkReader<'_> {
             }
             return Ok(match dictionary {
                 DictOut::Ints(values) => Out::Ints(gather(values, &indices).ok_or_else(outside)?),
+                DictOut::Micros(values, rems) => Out::Micros(
+                    gather(values, &indices).ok_or_else(outside)?,
+                    gather(rems, &indices).ok_or_else(outside)?,
+                ),
                 DictOut::Floats(values) => {
                     Out::Floats(gather(values, &indices).ok_or_else(outside)?)
                 }
@@ -1450,6 +1547,9 @@ struct Chunk<'a> {
     conv: Conv,
     meta: &'a md::ColumnMetaData,
     rows: usize,
+    /// A column the file's `pandas` metadata calls categorical: its dictionary page is the
+    /// categories, in order, the unused ones too, so they all go into the column's dictionary.
+    categories: bool,
 }
 
 /// Reads every page of one column chunk into `builder`.
@@ -1822,6 +1922,9 @@ fn read_chunk_pages(
                         None => unpack_page(reader.codec, &body, uncompressed, meter, &column)?,
                     };
                     reader.read_dictionary(&data, page)?;
+                    if chunk.categories {
+                        reader.preload_categories(builder);
+                    }
                     builder.settle(meter)?;
                     Ok(0)
                 }
@@ -1996,7 +2099,7 @@ fn read_chunk_pages(
                             }
                         }
                     }
-                    builder.append(out, valid.as_deref(), count);
+                    builder.append(out, valid.as_deref(), count)?;
                     builder.settle(meter)?;
                     Ok(count)
                 }
@@ -2043,9 +2146,55 @@ pub fn read_columns(
     meter: &mut Meter<'_>,
     keys: &Keys,
 ) -> Result<Vec<Column>, Failure> {
-    let Footer { meta, crypto } = read_footer(source, meter, keys)?;
+    read_columns_in(source, names, None, meter, keys)
+}
+
+/// Reads the named columns of only the row groups listed (by position in the file, in the order
+/// given, repeats allowed): the rows of those groups, one after the other.
+pub fn read_columns_groups(
+    source: &mut Source<'_>,
+    names: &[String],
+    groups: &[usize],
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<Column>, Failure> {
+    read_columns_in(source, names, Some(groups), meter, keys)
+}
+
+fn read_columns_in(
+    source: &mut Source<'_>,
+    names: &[String],
+    groups: Option<&[usize]>,
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<Column>, Failure> {
+    let Footer { mut meta, crypto } = read_footer(source, meter, keys)?;
     let layout = parse_layout(&meta)?;
     check_row_counts(&meta)?;
+    if let Some(groups) = groups {
+        let count = meta.row_groups.len();
+        let mut chosen = Vec::with_capacity(groups.len());
+        for &index in groups {
+            let Some(group) = meta.row_groups.get(index) else {
+                return Err(Failure::Code(
+                    "E_PARQUET_ARGUMENT",
+                    format!("row group {index} is out of range: the file has {count}"),
+                ));
+            };
+            let mut group = group.clone();
+            if group.ordinal.is_none() {
+                // An encrypted module is bound to the group's place in the file.
+                group.ordinal = Some(i16::try_from(index).map_err(|_| {
+                    Failure::unsupported(
+                        "a file with more than 32767 row groups cannot be read by group",
+                    )
+                })?);
+            }
+            chosen.push(group);
+        }
+        meta.num_rows = chosen.iter().map(|group| group.num_rows).sum();
+        meta.row_groups = chosen;
+    }
     let selected: Vec<usize> = if names.is_empty() {
         (0..layout.tops.len()).collect()
     } else {
@@ -2126,6 +2275,7 @@ pub fn read_columns(
     }
     let total_rows = usize::try_from(meta.num_rows)
         .map_err(|_| Failure::format("the footer has a negative row count"))?;
+    let pandas = pandas_info(&meta);
     let mut builders: Vec<Option<Builder>> = Vec::with_capacity(selected.len());
     for (position, &index) in selected.iter().enumerate() {
         let Some(conv) = conversions[position] else {
@@ -2135,14 +2285,30 @@ pub fn read_columns(
         let kind = conv.kind();
         let bytes = total_rows.saturating_mul(Builder::bytes_per_row(kind) + VALID_BYTES);
         meter.take(bytes)?;
-        builders.push(Some(Builder::new(
-            &layout.tops[index].name,
-            kind,
-            total_rows,
-        )));
+        let mut builder = Builder::new(&layout.tops[index].name, kind, total_rows);
+        builder.unit = conv.unit_code();
+        if conv == Conv::Signed64 {
+            if let Some(unit) = arrow_duration(
+                &pandas,
+                &layout.tops[index].name,
+                0,
+                layout.tops[index].leaves.len(),
+            ) {
+                builder.unit = unit;
+            }
+        }
+        builders.push(Some(builder));
     }
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
+    let categorical: Vec<bool> = selected
+        .iter()
+        .map(|&index| {
+            pandas
+                .categorical
+                .contains(layout.tops[index].name.as_str())
+        })
+        .collect();
     for group in &meta.row_groups {
         let rows = group.num_rows as usize;
         for (position, &index) in selected.iter().enumerate() {
@@ -2161,6 +2327,7 @@ pub fn read_columns(
                 conv,
                 meta: chunk_meta,
                 rows,
+                categories: categorical[position],
             };
             read_chunk(source, &chunk, builder, meter, &mut pool)?;
         }
@@ -2169,18 +2336,283 @@ pub fn read_columns(
     let mut columns = Vec::with_capacity(selected.len());
     for (position, &index) in selected.iter().enumerate() {
         match builders[position].take() {
-            Some(builder) => columns.push(builder.finish()),
+            Some(builder) => {
+                let mut column = builder.finish();
+                if column.kind == Kind::Timestamp {
+                    if let Some(zone) = timestamp_zone(&meta, &pandas, &layout, &layout.tops[index])
+                    {
+                        column.dictionary = vec![zone];
+                    }
+                }
+                columns.push(column);
+            }
             None => columns.push(super::nested::read_top(
                 source,
                 &meta,
                 &layout,
                 crypto.as_ref(),
                 &layout.tops[index],
+                &pandas.arrow,
                 meter,
             )?),
         }
     }
     Ok(columns)
+}
+
+/// What the file's `pandas` metadata says about its columns, read once for the whole file (a wide file asks about
+/// every column, so a parse for each would be quadratic).
+#[derive(Default)]
+pub(super) struct PandasInfo {
+    categorical: std::collections::HashSet<String>,
+    zones: std::collections::HashMap<String, String>,
+    /// What the `ARROW:schema` entry says about each column's stored columns.
+    pub(super) arrow: std::collections::HashMap<String, Vec<super::arrow_schema::Hint>>,
+}
+
+fn pandas_info(meta: &FileMetaData) -> PandasInfo {
+    let mut info = PandasInfo {
+        arrow: super::arrow_schema::read_hints(meta),
+        ..PandasInfo::default()
+    };
+    for (key, value) in &meta.key_value {
+        if key != "pandas" {
+            continue;
+        }
+        let Ok(document) = guion_json::from_str::<guion_json::Value>(value) else {
+            continue;
+        };
+        if let Some(entries) = document["columns"].as_array() {
+            for entry in entries {
+                let Some(name) = entry["name"].as_str() else {
+                    continue;
+                };
+                if entry["pandas_type"].as_str() == Some("categorical") {
+                    info.categorical.insert(name.to_owned());
+                }
+                if let Some(zone) = entry["metadata"]["timezone"].as_str() {
+                    if !zone.is_empty() {
+                        info.zones
+                            .entry(name.to_owned())
+                            .or_insert_with(|| zone.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    info
+}
+
+/// The unit code of a duration the file's Arrow schema gives the stored column `leaf` of the top-level column `name`
+/// (which has `leaves` stored columns), or `None`.
+pub(super) fn arrow_duration(
+    pandas: &PandasInfo,
+    name: &str,
+    leaf: usize,
+    leaves: usize,
+) -> Option<i64> {
+    let hints = pandas.arrow.get(name)?;
+    if hints.len() != leaves {
+        return None;
+    }
+    hints
+        .get(leaf)?
+        .duration
+        .map(|unit| super::arrow_schema::DURATION_BASE + unit)
+}
+
+/// The time zone a flat timestamp column reads in: the zone the `pandas` metadata gives it, or UTC
+/// when the file says the values are adjusted to UTC (the file's own statement about an instant);
+/// `None` for a wall-clock reading (no zone), an INT96 or a date.
+fn timestamp_zone(
+    meta: &FileMetaData,
+    pandas: &PandasInfo,
+    layout: &Layout,
+    top: &Top,
+) -> Option<String> {
+    let leaf = &layout.leaves[top.leaves.start];
+    let element = &meta.schema[leaf.element];
+    let adjusted = match (&element.logical, element.converted) {
+        (Some(LogicalType::Timestamp { utc, .. }), _) => *utc,
+        (None, Some(md::CONVERTED_TIMESTAMP_MILLIS | md::CONVERTED_TIMESTAMP_MICROS)) => true,
+        _ => false,
+    };
+    if !adjusted {
+        return None;
+    }
+    if let Some(zone) = pandas.zones.get(top.name.as_str()) {
+        return Some(zone.clone());
+    }
+    // the Arrow schema a writer such as pyarrow stores names the zone
+    if let Some(zone) = pandas
+        .arrow
+        .get(top.name.as_str())
+        .filter(|hints| hints.len() == 1)
+        .and_then(|hints| hints[0].zone.clone())
+    {
+        return Some(zone);
+    }
+    Some("UTC".to_owned())
+}
+
+// ---- row-group statistics -----------------------------------------------------------------
+
+/// A bound the file's statistics give for a column's values in one row group, read as the column's
+/// frames kind: `Int` for `i64`, `Timestamp` in microseconds since the epoch (a date is midnight).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stat {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Timestamp(i64),
+    Text(String),
+}
+
+/// One top-level column in one row group. `kind` is the frames kind (empty when the column is
+/// nested, encrypted or has no kind); `nulls` is -1 when the file does not say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnStats {
+    pub name: String,
+    pub kind: String,
+    pub nulls: i64,
+    pub min: Option<Stat>,
+    pub max: Option<Stat>,
+}
+
+/// One row group of the footer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupStats {
+    pub index: usize,
+    pub rows: i64,
+    pub bytes: i64,
+    pub columns: Vec<ColumnStats>,
+}
+
+fn scaled(unit: TimeUnit, value: i64) -> Option<i64> {
+    match unit {
+        TimeUnit::Millis => value.checked_mul(1000),
+        TimeUnit::Micros => Some(value),
+        TimeUnit::Nanos => Some(value.div_euclid(1000)),
+    }
+}
+
+/// `upper` is true for a maximum: a nanosecond timestamp's bound is rounded up to the microsecond, so a row group that
+/// holds 12:00:00.0000005 is never cut by a filter at 12:00:00.000000 (both bounds are in microseconds).
+fn decode_stat(conv: Conv, physical: i32, bytes: &[u8], upper: bool) -> Option<Stat> {
+    let le_i64 = || Some(i64::from_le_bytes(bytes.try_into().ok()?));
+    let le_i32 = || Some(i32::from_le_bytes(bytes.try_into().ok()?));
+    match conv {
+        Conv::Bool => (bytes.len() == 1).then(|| Stat::Bool(bytes[0] != 0)),
+        Conv::Signed32 => le_i32().map(|v| Stat::Int(i64::from(v))),
+        Conv::Unsigned32 => Some(Stat::Int(i64::from(u32::from_le_bytes(
+            bytes.try_into().ok()?,
+        )))),
+        Conv::Signed64 => le_i64().map(Stat::Int),
+        Conv::Unsigned64 => i64::try_from(u64::from_le_bytes(bytes.try_into().ok()?))
+            .ok()
+            .map(Stat::Int),
+        Conv::Float32 => {
+            let value = f64::from(f32::from_le_bytes(bytes.try_into().ok()?));
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Float64 => {
+            let value = f64::from_le_bytes(bytes.try_into().ok()?);
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Float16 => {
+            let value = half_to_f64(u16::from_le_bytes(bytes.try_into().ok()?));
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Date => le_i32()
+            .and_then(|days| i64::from(days).checked_mul(MICROS_PER_DAY))
+            .map(Stat::Timestamp),
+        Conv::Timestamp(TimeUnit::Nanos) if upper => le_i64()
+            .and_then(|v| v.checked_add(999).map(|up| up.div_euclid(1000)))
+            .map(Stat::Timestamp),
+        Conv::Timestamp(unit) => le_i64().and_then(|v| scaled(unit, v)).map(Stat::Timestamp),
+        Conv::Time(unit) => {
+            let value = if physical == md::INT32 {
+                i64::from(le_i32()?)
+            } else {
+                le_i64()?
+            };
+            scaled(unit, value).map(Stat::Int)
+        }
+        Conv::Decimal { scale } => {
+            let unscaled = match physical {
+                md::INT32 => i128::from(le_i32()?),
+                md::INT64 => i128::from(le_i64()?),
+                _ => big_endian_i128(bytes, "").ok()?,
+            };
+            let value = decimal_to_f64(unscaled, scale);
+            value.is_finite().then_some(Stat::Float(value))
+        }
+        Conv::Text | Conv::Binary => String::from_utf8(bytes.to_vec()).ok().map(Stat::Text),
+        Conv::Int96 | Conv::Uuid => None,
+    }
+}
+
+/// The footer's row groups with the statistics of each top-level column that has them, without
+/// reading any data page.
+pub fn row_groups(
+    source: &mut Source<'_>,
+    meter: &mut Meter<'_>,
+    keys: &Keys,
+) -> Result<Vec<GroupStats>, Failure> {
+    let Footer { meta, .. } = read_footer(source, meter, keys)?;
+    let layout = parse_layout(&meta)?;
+    check_row_counts(&meta)?;
+    let mut out = Vec::with_capacity(meta.row_groups.len());
+    for (index, group) in meta.row_groups.iter().enumerate() {
+        let mut columns = Vec::with_capacity(layout.tops.len());
+        for top in &layout.tops {
+            let mut stats = ColumnStats {
+                name: top.name.clone(),
+                kind: String::new(),
+                nulls: -1,
+                min: None,
+                max: None,
+            };
+            if !top.nested {
+                let leaf = &layout.leaves[top.leaves.start];
+                let chunk = &group.columns[top.leaves.start];
+                if let (Some(chunk_meta), Ok(conv)) =
+                    (&chunk.meta, conversion(leaf, &meta.schema[leaf.element]))
+                {
+                    stats.kind = conv.kind().name().to_owned();
+                    if let Some(found) = &chunk_meta.statistics {
+                        stats.nulls = found.null_count.unwrap_or(-1);
+                        // Both bounds or neither: one alone cannot rule a group in or out.
+                        if let (Some(low), Some(high)) = (&found.min_value, &found.max_value) {
+                            if let (Some(low), Some(high)) = (
+                                decode_stat(conv, leaf.physical, low, false),
+                                decode_stat(conv, leaf.physical, high, true),
+                            ) {
+                                // A float range that is not ordered (a writer that let a NaN into the
+                                // comparisons) rules nothing out.
+                                let ordered = match (&low, &high) {
+                                    (Stat::Float(low), Stat::Float(high)) => low <= high,
+                                    _ => true,
+                                };
+                                if ordered {
+                                    stats.min = Some(low);
+                                    stats.max = Some(high);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            columns.push(stats);
+        }
+        out.push(GroupStats {
+            index,
+            rows: group.num_rows,
+            bytes: group.total_byte_size,
+            columns,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

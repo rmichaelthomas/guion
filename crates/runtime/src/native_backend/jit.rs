@@ -511,7 +511,7 @@ impl NativeBackend {
             .ok()?;
         let mut direct_signature = Signature::new(module.target_config().default_call_conv);
         direct_signature.params.push(AbiParam::new(pointer_type));
-        for _ in 0..14 {
+        for _ in 0..20 {
             direct_signature.params.push(AbiParam::new(types::I64));
         }
         direct_signature.params.push(AbiParam::new(pointer_type));
@@ -5333,7 +5333,8 @@ impl NativeBackend {
                     | Op::FileClose
                     | Op::TextCollapseWhitespace
                     | Op::TimeParseTimestamp
-                    | Op::TimeFormatUtc => {
+                    | Op::TimeFormatUtc
+                    | Op::Frames(_) => {
                         let argument_count = native_direct_argument_count(&instruction.op)
                             .ok_or_else(|| "missing direct native argument count".to_owned())?;
                         let input_types = stack_types[ip]
@@ -5807,12 +5808,12 @@ fn emit_native_direct_operation_call_with_argument_tag_overrides(
     stack_values: &[cranelift_codegen::ir::Value],
     stack_tags: &[i64],
 ) -> Result<cranelift_codegen::ir::Value, String> {
-    if arguments.len() != argument_types.len() || arguments.len() > 5 {
+    if arguments.len() != argument_types.len() || arguments.len() > NATIVE_BRIDGE_MAX_ARGUMENTS {
         return Err("direct native operation has an invalid argument layout".into());
     }
     let zero = builder.ins().iconst(types::I64, 0);
-    let mut operation_arguments = Vec::with_capacity(10);
-    for index in 0..5 {
+    let mut operation_arguments = Vec::with_capacity(2 * NATIVE_BRIDGE_MAX_ARGUMENTS);
+    for index in 0..NATIVE_BRIDGE_MAX_ARGUMENTS {
         operation_arguments.push(arguments.get(index).copied().unwrap_or(zero));
         let tag = argument_tag_overrides
             .get(index)
@@ -5835,7 +5836,7 @@ fn emit_native_direct_operation_call_with_argument_tag_overrides(
     let result_slot =
         builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
     let result_pointer = builder.ins().stack_addr(pointer_type, result_slot, 0);
-    let mut call_arguments = Vec::with_capacity(17);
+    let mut call_arguments = Vec::with_capacity(2 * NATIVE_BRIDGE_MAX_ARGUMENTS + 7);
     call_arguments.extend([
         codegen.arena,
         function_index,

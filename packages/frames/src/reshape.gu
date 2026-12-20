@@ -1,8 +1,25 @@
 # Reshaping: dropping duplicate rows, pivot and melt.
 
+import "std:text"
+import "std:json"
+import "std:regex"
 import "column.gu"
 import "frame.gu"
 import "group.gu"
+import "common.gu"
+import "scalar.gu"
+import "options.gu"
+import "kinds.gu"
+import "kinds_category.gu"
+import "kinds_interval.gu"
+import "cast.gu"
+import "convert.gu"
+import "nested.gu"
+import "reduce.gu"
+import "index.gu"
+import "join.gu"
+import "rank.gu"
+import "std:math"
 
 # Keeps the first row of each distinct combination of the `subset` columns (every column when
 # `subset` is empty), in the original order, as pandas' `drop_duplicates(keep="first")`. A
@@ -23,8 +40,21 @@ fn first_missing(column: Column) -> Int:
 fn missing_label(role: Text, column: Column) -> StdError:
     return frame_error("E_FRAME_VALUE", "pivot " + role + " column `" + column_name(column) + "` has a missing value at row " + int_to_text(first_missing(column)))
 
+# `sorted_distinct` of an `i64` column whose values lie within a short span: counting each value instead of hashing it.
+fn dense_distinct(column: Column, low: Int, span: Int) -> List[Column]:
+    let shifted = array_sub_scalar(column_ints(column), low)
+    let seen = array_gt_scalar(array_count_by(shifted, span), 0)
+    let table = array_sub_scalar(array_cumsum(array_to_i64(seen)), 1)
+    let values = array_add_scalar(array_filter(array_i64_range(0, span, 1), seen), low)
+    return [column_from_i64("value", values, array_bool_zeros([0])), column_from_i64("rank", array_take(table, shifted), array_bool_zeros([0]))]
+
 # The sorted distinct values of `column` as a column, and a column of each row's position in them.
 fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
+    if column_kind(column) == "i64" and column_len(column) > 0:
+        let low = array_min(column_ints(column))
+        let span = array_max(column_ints(column)) - low + 1
+        if span <= 4 * column_len(column) + 1024:
+            return Ok(dense_distinct(column, low, span))
     let codes = column_group_codes(column)
     var groups = 0
     if array_size(codes) > 0:
@@ -37,6 +67,12 @@ fn sorted_distinct(column: Column) -> Result[List[Column], StdError]:
     let rank = array_argsort(order)
     let rows = column_from_i64("rank", array_take(rank, codes), array_bool_zeros([0]))
     return Ok([frame_column(ordered, "value")?, rows])
+
+fn pivot_duplicate(cell: Array[i64], icol: Column, ccol: Column) -> StdError:
+    let dense = array_factorize(cell)
+    let firsts = array_first_index(dense, array_max(dense) + 1)
+    let at = array_argmax(array_to_i64(array_ne(array_take(firsts, dense), array_i64_range(0, array_size(cell), 1))))
+    return frame_error("E_FRAME_SHAPE", "pivot found more than one value for index `" + column_cell_text(icol, at) + "` and column `" + column_cell_text(ccol, at) + "` (row " + int_to_text(at) + ")")
 
 # Pandas' `pivot`: one row for each distinct value of `index`, one column for each distinct value
 # of `columns`, holding the `values` cell. Rows and columns are sorted by value, the index comes
@@ -61,15 +97,22 @@ pub fn frame_pivot(frame: Frame, index: Text, columns: Text, values: Text) -> Re
     let width = column_len(column_values)
     let cell = array_add(array_mul_scalar(column_ints(by_row[1]), width), column_ints(by_column[1]))
     let rows = frame_rows(frame)
-    if rows > 0:
+    let grid = height * width
+    var source = array_i64_zeros([0])
+    if rows > 0 and grid <= 4 * rows + 1024:
+        set source = array_first_index(cell, grid)
+        if array_max(array_count_by(cell, grid)) > 1:
+            return Err(pivot_duplicate(cell, icol, ccol))
+    else if rows > 0:
         let dense = array_factorize(cell)
         let firsts = array_first_index(dense, array_max(dense) + 1)
         let repeated = array_ne(array_take(firsts, dense), array_i64_range(0, rows, 1))
         if array_any(repeated):
             let at = array_argmax(array_to_i64(repeated))
             return Err(frame_error("E_FRAME_SHAPE", "pivot found more than one value for index `" + column_cell_text(icol, at) + "` and column `" + column_cell_text(ccol, at) + "` (row " + int_to_text(at) + ")"))
-    let pairs = array_join_index(array_i64_range(0, height * width, 1), cell, true)
-    let source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
+    if array_size(source) != grid:
+        let pairs = array_join_index(array_i64_range(0, grid, 1), cell, true)
+        set source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
     var out: List[Column] = [column_rename(row_values, index)]
     var position = 0
     while position < width:
@@ -137,3 +180,1784 @@ pub fn frame_melt(frame: Frame, id_vars: List[Text], value_vars: List[Text]) -> 
     set out = list_push(out, column_from_codes("variable", array_concat(labels), names, array_bool_zeros([0]))?)
     set out = list_push(out, unwrap(frame_column(stacked, "value")))
     return frame_new(out)
+
+# ---------------------------------------------------------------------------------------------
+# Helpers shared by the reshaping functions
+# ---------------------------------------------------------------------------------------------
+
+fn text_list() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn reshape_error(code: Text, message: Text) -> StdError:
+    return frame_error(code, message)
+
+fn find_position(names: List[Text], name: Text) -> Int:
+    match list_index_of(names, name):
+        Some(at):
+            return at
+        None:
+            return -1
+
+fn flags_true(count: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, true)
+        set at = at + 1
+    return out
+
+fn column_of(frame: Frame, name: Text) -> Result[Column, StdError]:
+    return frame_key_column(frame, name)
+
+fn keys_of(frame: Frame, names: List[Text]) -> Result[List[Column], StdError]:
+    var out: List[Column] = []
+    for name in names:
+        set out = list_push(out, column_of(frame, name)?)
+    return Ok(out)
+
+# Every column brought to one kind (their common kind, `json` when they have none).
+fn unify_columns(columns: List[Column]) -> Result[List[Column], StdError]:
+    var common = column_kind_text(columns[0])
+    for column in columns:
+        set common = kind_common(common, column_kind_text(column))?
+    var out: List[Column] = []
+    for column in columns:
+        if column_kind_text(column) == common:
+            set out = list_push(out, column)
+        else if common == "json":
+            set out = list_push(out, column_to_json(column))
+        else:
+            set out = list_push(out, column_cast(column, common)?)
+    return Ok(out)
+
+fn all_missing(column: Column) -> Bool:
+    return column_len(column) > 0 and column_missing(column) == column_len(column)
+
+fn row_texts(columns: List[Column], row: Int) -> List[Text]:
+    var out: List[Text] = []
+    for column in columns:
+        if array_get(column_valid(column), row):
+            set out = list_push(out, column_cell_text(column, row))
+        else:
+            set out = list_push(out, "NA")
+    return out
+
+fn join_texts(parts: List[Text], sep: Text) -> Text:
+    var out = ""
+    var at = 0
+    while at < len(parts):
+        if at > 0:
+            set out = out + sep
+        set out = out + parts[at]
+        set at = at + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------
+# DUP: duplicated rows of a frame
+# ---------------------------------------------------------------------------------------------
+
+fn duplicated_flags(codes: Array[i64], keep: Text) -> Result[Array[bool], StdError]:
+    let rows = array_size(codes)
+    if rows == 0:
+        return Ok(array_bool_zeros([0]))
+    let groups = array_max(codes) + 1
+    if keep == "first":
+        let first = array_first_index(codes, groups)
+        return Ok(array_ne(array_take(first, codes), array_i64_range(0, rows, 1)))
+    if keep == "last":
+        let backwards = array_sub(array_i64_full([rows], rows - 1), array_i64_range(0, rows, 1))
+        let reversed = array_take(codes, backwards)
+        let first = array_first_index(reversed, groups)
+        let flags = array_ne(array_take(first, reversed), array_i64_range(0, rows, 1))
+        return Ok(array_take(flags, backwards))
+    if keep == "none" or keep == "false":
+        let counts = array_count_by(codes, groups)
+        return Ok(array_gt_scalar(array_take(counts, codes), 1))
+    return Err(frame_error("E_FRAME_VALUE", "keep must be first, last or none, not `" + keep + "`"))
+
+# `DataFrame.duplicated(subset, keep)`: true for each row that repeats an earlier row (`keep`
+# `first`), a later row (`last`), or any other row (`none`, pandas' `keep=False`) on the `subset`
+# columns (every column when empty). A missing value equals another missing value. Date, time,
+# duration, decimal, category, narrow integer, period and interval columns compare by value; list,
+# struct, map, bytes and `json` columns are `E_FRAME_KIND`, as pandas cannot hash them.
+pub fn frame_duplicated(frame: Frame, subset: List[Text], keep: Text) -> Result[Array[bool], StdError]:
+    var names = subset
+    if len(subset) == 0:
+        set names = frame_names(frame)
+    let codes = columns_key_codes(keys_of(frame, names)?, frame_rows(frame))?
+    return duplicated_flags(codes, keep)
+
+# `drop_duplicates(subset, keep)`: the rows `frame_duplicated` does not flag.
+pub fn frame_drop_duplicates_with(frame: Frame, subset: List[Text], keep: Text) -> Result[Frame, StdError]:
+    let flags = frame_duplicated(frame, subset, keep)?
+    return frame_filter(frame, array_not(flags))
+
+# ---------------------------------------------------------------------------------------------
+# RS-12 value_counts of a frame
+# ---------------------------------------------------------------------------------------------
+
+# `DataFrame.value_counts(subset, normalize, sort, ascending, dropna)`: one row for each distinct
+# combination of the `names` columns with a `count` column (`proportion` when `normalize`), sorted
+# by count (descending unless `ascending`, ties in first-appearance order) when `sort`, otherwise in
+# first-appearance order. The result is indexed by the `names` columns.
+pub fn frame_value_counts(frame: Frame, names: List[Text], options: ValueCountsOptions) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    var work = frame
+    if options.dropna:
+        var mask = array_bool_full([frame_rows(work)], true)
+        for name in chosen:
+            let column = column_of(work, name)?
+            if column_missing(column) > 0:
+                set mask = array_and(mask, column_valid(column))
+        set work = frame_filter(work, mask)?
+    let columns = keys_of(work, chosen)?
+    let codes = columns_key_codes(columns, frame_rows(work))?
+    var total = 0
+    if array_size(codes) > 0:
+        set total = array_max(codes) + 1
+    let first = array_first_index(codes, total)
+    let counts = array_count_by(codes, total)
+    var out: List[Column] = []
+    for column in columns:
+        set out = list_push(out, column_take(column, first))
+    if options.normalize:
+        set out = list_push(out, column_from_f64("proportion", array_div_scalar_f(array_to_f64(counts), array_size(codes)), array_bool_zeros([0])))
+    else:
+        set out = list_push(out, column_from_i64("count", counts, array_bool_zeros([0])))
+    var result = frame_new(out)?
+    if options.sort and total > 0:
+        var weight = counts
+        if not options.ascending:
+            set weight = array_neg(counts)
+        set result = frame_take(result, array_argsort(weight))
+    return frame_with_index(result, chosen)
+
+fn array_div_scalar_f(values: Array[f64], divisor: Int) -> Array[f64]:
+    return array_div(values, array_f64_full([array_size(values)], int_to_float(divisor)))
+
+# ---------------------------------------------------------------------------------------------
+# RS-11 transpose
+# ---------------------------------------------------------------------------------------------
+
+# `DataFrame.T`: the columns become rows. The first column, `index`, holds the old column names and
+# is the index; the other columns are named by the text of the old index labels (`0`, `1`, ... when
+# the frame has no index; several levels join with `_`). The columns are brought to one kind first
+# (`i64` with `f64` gives `f64`, unrelated kinds give `json`, as pandas' `object`).
+pub fn frame_transpose(frame: Frame) -> Result[Frame, StdError]:
+    let index_names = frame_index_names(frame)
+    var data: List[Column] = []
+    for column in frame_columns(frame):
+        if not list_contains(index_names, column_name(column)):
+            set data = list_push(data, column)
+    let rows = frame_rows(frame)
+    var labels: List[Text] = []
+    var row = 0
+    let index_columns = frame_index_columns(frame)
+    while row < rows:
+        if len(index_columns) == 0:
+            set labels = list_push(labels, int_to_text(row))
+        else:
+            set labels = list_push(labels, join_texts(row_texts(index_columns, row), "_"))
+        set row = row + 1
+    var names: List[Text] = []
+    for column in data:
+        set names = list_push(names, column_name(column))
+    var out: List[Column] = [column_text("index", names)]
+    if len(data) == 0:
+        return frame_with_index(frame_new(out)?, ["index"])
+    let same = unify_columns(data)?
+    set row = 0
+    while row < rows:
+        var cells: List[Scalar] = []
+        for column in same:
+            set cells = list_push(cells, column_get(column, row))
+        set out = list_push(out, column_rename(column_from_scalars(labels[row], cells)?, labels[row]))
+        set row = row + 1
+    return frame_with_index(frame_new(out)?, ["index"])
+
+# ---------------------------------------------------------------------------------------------
+# RS-04 melt options
+# ---------------------------------------------------------------------------------------------
+
+# `melt(id_vars, value_vars, var_name, value_name, col_level, ignore_index)`: like `frame_melt`, with
+# the result columns named `var_name` and `value_name`, value columns of unrelated kinds brought to
+# their common kind (`json` when they have none), `col_level` (when 0 or more) naming the level of
+# each column's labels that goes in the variable column, and `ignore_index` false keeping the
+# frame's index (repeated for each value column) as the result's index. With no `value_vars`
+# every column that is not an id and not an index level is melted.
+pub fn frame_melt_full(frame: Frame, id_vars: List[Text], value_vars: List[Text], var_name: Text, value_name: Text, col_level: Int, ignore_index: Bool) -> Result[Frame, StdError]:
+    for name in id_vars:
+        if not frame_has(frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+    let index_names = frame_index_names(frame)
+    var names = value_vars
+    if len(value_vars) == 0:
+        for name in frame_names(frame):
+            if not list_contains(id_vars, name) and not list_contains(index_names, name):
+                set names = list_push(names, name)
+    if len(names) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "melt has no value columns"))
+    var sources: List[Column] = []
+    for name in names:
+        set sources = list_push(sources, frame_column(frame, name)?)
+    let same = unify_columns(sources)?
+    var parts: List[Frame] = []
+    for column in same:
+        set parts = list_push(parts, frame_new([column_rename(column, value_name)])?)
+    let stacked = frame_concat(parts)?
+    let height = frame_rows(frame)
+    var repeat: List[Array[i64]] = []
+    var labels: List[Text] = []
+    for column in sources:
+        set repeat = list_push(repeat, array_i64_range(0, height, 1))
+        var label = column_name(column)
+        if col_level >= 0:
+            let levels = column_levels(column)
+            if col_level >= len(levels):
+                return Err(frame_error("E_FRAME_VALUE", "col_level " + int_to_text(col_level) + " is past the column's levels"))
+            set label = levels[col_level]
+        set labels = list_push(labels, label)
+    let every = array_concat(repeat)
+    var out: List[Column] = []
+    var kept_index: List[Text] = []
+    if not ignore_index:
+        for name in index_names:
+            if not list_contains(id_vars, name):
+                set out = list_push(out, column_take(frame_column(frame, name)?, every))
+                set kept_index = list_push(kept_index, name)
+    for name in id_vars:
+        set out = list_push(out, column_take(frame_column(frame, name)?, every))
+        if not ignore_index and list_contains(index_names, name):
+            set kept_index = list_push(kept_index, name)
+    var distinct: List[Text] = []
+    var codes: List[Int] = []
+    for label in labels:
+        var at = find_position(distinct, label)
+        if at < 0:
+            set distinct = list_push(distinct, label)
+            set at = len(distinct) - 1
+        set codes = list_push(codes, at)
+    var block_codes: List[Array[i64]] = []
+    var block = 0
+    while block < len(names):
+        set block_codes = list_push(block_codes, array_i64_full([height], codes[block]))
+        set block = block + 1
+    set out = list_push(out, column_from_codes(var_name, array_concat(block_codes), distinct, array_bool_zeros([0]))?)
+    set out = list_push(out, unwrap(frame_column(stacked, value_name)))
+    let built = frame_new(out)?
+    if len(kept_index) > 0:
+        return frame_with_index(built, kept_index)
+    return Ok(built)
+
+# `melt(id_vars, value_vars, var_name, value_name)`, the index dropped.
+pub fn frame_melt_with(frame: Frame, id_vars: List[Text], value_vars: List[Text], var_name: Text, value_name: Text) -> Result[Frame, StdError]:
+    return frame_melt_full(frame, id_vars, value_vars, var_name, value_name, -1, true)
+
+# ---------------------------------------------------------------------------------------------
+# Spreading rows into a grid: the core of pivot_table, pivot, unstack and crosstab
+# ---------------------------------------------------------------------------------------------
+
+record Distinct:
+    codes: Array[i64]
+    firsts: Array[i64]
+    count: Int
+
+# The distinct combinations of the key columns (with a leading `flag` that sorts first), each row's
+# position among them, and the row of each combination's first appearance. `sort` orders them by
+# the flag then the keys, missing last; otherwise they stay in first-appearance order.
+fn distinct_combos(keys: List[Column], flag: Array[i64], rows: Int, sort: Bool, na_first: Bool) -> Result[Distinct, StdError]:
+    if len(keys) == 0 and array_size(flag) == 0:
+        if rows == 0:
+            return Ok(Distinct(array_i64_zeros([0]), array_i64_zeros([0]), 0))
+        return Ok(Distinct(array_i64_zeros([rows]), array_i64_zeros([1]), 1))
+    var all: List[Column] = []
+    if array_size(flag) > 0:
+        set all = list_push(all, column_from_i64("f", flag, array_bool_zeros([0])))
+    for key in keys:
+        set all = list_push(all, key)
+    let codes = columns_key_codes(all, rows)?
+    var count = 0
+    if rows > 0:
+        set count = array_max(codes) + 1
+    let first = array_first_index(codes, count)
+    if not sort or count < 2:
+        return Ok(Distinct(codes, first, count))
+    var named: List[Column] = []
+    var names: List[Text] = []
+    var at = 0
+    for column in all:
+        let label = "k" + int_to_text(at)
+        set named = list_push(named, column_rename(column_take(column, first), label))
+        set names = list_push(names, label)
+        set at = at + 1
+    let order = frame_order(frame_new(named)?, names, flags_true(len(names)), na_first)?
+    return Ok(Distinct(array_take(array_argsort(order), codes), array_take(first, order), count))
+
+record Spread:
+    index_keys: List[Column]
+    labels: List[List[Text]]
+    col_flags: List[Int]
+    cells: List[List[Column]]
+
+fn spread_cells(index_keys: List[Column], iflag: Array[i64], col_keys: List[Column], cflag: Array[i64], values: List[Column], rows: Int, sort: Bool, sort_cols: Bool, na_first: Bool, check: Bool) -> Result[Spread, StdError]:
+    let di = distinct_combos(index_keys, iflag, rows, sort, na_first)?
+    let dc = distinct_combos(col_keys, cflag, rows, sort_cols, na_first)?
+    let height = di.count
+    let width = dc.count
+    let cell = array_add(array_mul_scalar(di.codes, width), dc.codes)
+    if check and rows > 0:
+        let dense = array_factorize(cell)
+        let firsts = array_first_index(dense, array_max(dense) + 1)
+        let repeated = array_ne(array_take(firsts, dense), array_i64_range(0, rows, 1))
+        if array_any(repeated):
+            let at = array_argmax(array_to_i64(repeated))
+            var where = ""
+            for key in index_keys:
+                set where = where + " " + column_name(key) + "=" + column_cell_text(key, at)
+            for key in col_keys:
+                set where = where + " " + column_name(key) + "=" + column_cell_text(key, at)
+            return Err(frame_error("E_FRAME_SHAPE", "pivot found more than one value for the cell" + where + " (row " + int_to_text(at) + ")"))
+    let pairs = array_join_index(array_i64_range(0, height * width, 1), cell, true)
+    let source = array_slice(pairs, array_size(pairs) // 2, array_size(pairs))
+    var index_out: List[Column] = []
+    for key in index_keys:
+        set index_out = list_push(index_out, column_take(key, di.firsts))
+    var labels: List[List[Text]] = []
+    var col_flags: List[Int] = []
+    var position = 0
+    while position < width:
+        let row = array_get(dc.firsts, position)
+        if array_size(cflag) > 0:
+            set col_flags = list_push(col_flags, array_get(cflag, row))
+        else:
+            set col_flags = list_push(col_flags, 0)
+        var parts: List[Text] = []
+        for key in col_keys:
+            if array_get(column_valid(key), row):
+                set parts = list_push(parts, column_cell_text(key, row))
+            else:
+                set parts = list_push(parts, "NA")
+        set labels = list_push(labels, parts)
+        set position = position + 1
+    var cells: List[List[Column]] = []
+    for value in values:
+        var line: List[Column] = []
+        set position = 0
+        while position < width:
+            let picked = array_take(source, array_i64_range(position, height * width, width))
+            set line = list_push(line, column_take_or_missing(value, picked))
+            set position = position + 1
+        set cells = list_push(cells, line)
+    return Ok(Spread(index_out, labels, col_flags, cells))
+
+fn nonempty_parts(parts: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    for part in parts:
+        if part != "":
+            set out = list_push(out, part)
+    return out
+
+fn named_wide(column: Column, parts: List[Text]) -> Column:
+    let shown = nonempty_parts(parts)
+    return column_with_levels(column_rename(column, join_texts(shown, "_")), parts)
+
+# `pivot` with several index and column keys and values; a missing label is a label (`NA`, last).
+# The index keys come first as columns (and are the index); a wide column is named by the text of
+# its column labels joined with `_`, with the value's name first when `values` has several. Two
+# rows with the same cell are `E_FRAME_SHAPE`. `values` empty takes every column that is not a key.
+pub fn frame_pivot_multi(frame: Frame, index: List[Text], columns: List[Text], values: List[Text]) -> Result[Frame, StdError]:
+    if len(index) == 0 or len(columns) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "pivot needs at least one index and one columns key"))
+    var chosen = values
+    if len(values) == 0:
+        for name in frame_names(frame):
+            if not list_contains(index, name) and not list_contains(columns, name) and not list_contains(frame_index_names(frame), name):
+                set chosen = list_push(chosen, name)
+    if len(chosen) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "pivot has no value columns"))
+    var value_columns: List[Column] = []
+    for name in chosen:
+        set value_columns = list_push(value_columns, frame_column(frame, name)?)
+    let none: Array[i64] = array_i64_zeros([0])
+    let spread = spread_cells(keys_of(frame, index)?, none, keys_of(frame, columns)?, none, value_columns, frame_rows(frame), true, len(columns) == 1, true, true)?
+    var out: List[Column] = spread.index_keys
+    var v = 0
+    while v < len(chosen):
+        var j = 0
+        while j < len(spread.labels):
+            var parts = spread.labels[j]
+            if len(chosen) > 1:
+                set parts = list_concat([chosen[v]], parts)
+            set out = list_push(out, named_wide(spread.cells[v][j], parts))
+            set j = j + 1
+        set v = v + 1
+    return frame_with_index(frame_new(out)?, index)
+
+# ---------------------------------------------------------------------------------------------
+# RS-01 pivot_table
+# ---------------------------------------------------------------------------------------------
+
+fn distinct_names(names: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    for name in names:
+        if not list_contains(out, name):
+            set out = list_push(out, name)
+    return out
+
+fn as_text_keys(columns: List[Column]) -> Result[List[Column], StdError]:
+    var out: List[Column] = []
+    for column in columns:
+        if column_kind(column) == "text":
+            set out = list_push(out, column)
+        else:
+            set out = list_push(out, column_cast(column, "text")?)
+    return Ok(out)
+
+# A text column of `rows` copies of `text` (named `name`).
+fn text_filled(name: Text, text: Text, rows: Int) -> Column:
+    return unwrap(column_from_codes(name, array_i64_zeros([rows]), [text], array_bool_zeros([0])))
+
+# The key columns of a margin entry: `label` in the first column and the empty text in the rest.
+fn margin_keys(names: List[Text], label: Text, rows: Int) -> List[Column]:
+    var out: List[Column] = []
+    var at = 0
+    for name in names:
+        if at == 0:
+            set out = list_push(out, text_filled(name, label, rows))
+        else:
+            set out = list_push(out, text_filled(name, "", rows))
+        set at = at + 1
+    return out
+
+fn agg_columns(frame: Frame, count: Int) -> Result[List[Column], StdError]:
+    var out: List[Column] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, frame_column(frame, "__s" + int_to_text(at))?)
+        set at = at + 1
+    return Ok(out)
+
+# One block of margin or main entries: flags, key columns and aggregated columns, as a frame.
+fn entry_frame(iflag: Int, cflag: Int, index_keys: List[Column], col_keys: List[Column], aggs: List[Column]) -> Result[Frame, StdError]:
+    let rows = column_len(aggs[0])
+    var out: List[Column] = [column_from_i64("__fi", array_i64_full([rows], iflag), array_bool_zeros([0])), column_from_i64("__fc", array_i64_full([rows], cflag), array_bool_zeros([0]))]
+    for key in index_keys:
+        set out = list_push(out, key)
+    for key in col_keys:
+        set out = list_push(out, key)
+    for agg in aggs:
+        set out = list_push(out, agg)
+    return frame_new(out)
+
+fn with_constant(frame: Frame, name: Text) -> Result[Frame, StdError]:
+    return frame_with_column(frame, column_from_i64(name, array_i64_zeros([frame_rows(frame)]), array_bool_zeros([0])))
+
+# `pivot_table(values, index, columns, aggfunc)` with the defaults of `pivot_options()`.
+pub fn frame_pivot_table(frame: Frame, index: List[Text], columns: List[Text], values: List[Text], aggs: List[Text]) -> Result[Frame, StdError]:
+    return frame_pivot_table_with(frame, index, columns, values, aggs, pivot_options())
+
+# `pivot_table(values, index, columns, aggfunc, fill_value, margins, margins_name, dropna, observed,
+# sort)`: groups by `index` and `columns`, aggregates each of `values` with each of `aggs` (the
+# names of `grouped_agg`; `mean` when empty; every column that is not a key when `values` is
+# empty), and spreads the groups into a grid: one row for each index combination (the index keys
+# come first, and are the index) and one column for each column combination. A wide column is
+# named by the text of its labels joined with `_`, preceded by the aggregation's name when there are
+# several aggregations and by the value's name when there are several values (or when there are
+# no `columns` keys and several aggregations); the levels are kept in the column's `levels`.
+# `margins` adds the row and column called `margins_name` (`All`), aggregated from the source rows
+# (so a mean is the mean of the data); with margins the key columns are text. `fill_missing` replaces
+# the empty cells with `fill_value`, `dropna` drops the groups and columns that are all missing
+# (and groups with a missing key), `observed` false adds the unseen category combinations, and
+# `sort` false keeps first-appearance order. Where Guion differs: a cell the table leaves empty
+# is a missing value of the aggregate's own kind (pandas turns an integer column into floats).
+pub fn frame_pivot_table_with(source: Frame, index: List[Text], columns: List[Text], values: List[Text], aggs: List[Text], options: PivotOptions) -> Result[Frame, StdError]:
+    var frame = source
+    if options.dropna:
+        var present = array_bool_full([frame_rows(frame)], true)
+        for name in list_concat(index, columns):
+            let key = column_of(frame, name)?
+            if column_missing(key) > 0:
+                set present = array_and(present, column_valid(key))
+        set frame = frame_filter(frame, present)?
+    if len(index) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "pivot_table needs at least one index key"))
+    let keys = list_concat(index, columns)
+    var funcs = aggs
+    if len(funcs) == 0:
+        set funcs = ["mean"]
+    var chosen = values
+    if len(values) == 0:
+        for name in frame_names(frame):
+            if not list_contains(keys, name) and not list_contains(frame_index_names(frame), name):
+                set chosen = list_push(chosen, name)
+    if len(chosen) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "pivot_table has no value columns"))
+    var specs: List[Text] = []
+    var spec_funcs: List[Text] = []
+    var spec_values: List[Text] = []
+    for func in funcs:
+        for value in chosen:
+            set specs = list_push(specs, "__s" + int_to_text(len(specs)) + "=" + value + ":" + func)
+            set spec_funcs = list_push(spec_funcs, func)
+            set spec_values = list_push(spec_values, value)
+    let count = len(specs)
+    let group_options = GroupOptions(options.sort, options.dropna, false, options.observed, true)
+    let grouped = frame_groupby_with(frame, keys, group_options)?
+    var table = grouped_agg(grouped, specs)?
+    if options.dropna and frame_rows(table) > 0:
+        var any_valid = array_bool_zeros([frame_rows(table)])
+        for column in agg_columns(table, count)?:
+            set any_valid = array_or(any_valid, column_valid(column))
+        set table = frame_filter(table, any_valid)?
+    let aggregated = agg_columns(table, count)?
+    var index_keys = keys_of(table, index)?
+    var col_keys = keys_of(table, columns)?
+    let none: Array[i64] = array_i64_zeros([0])
+    var iflag = none
+    var cflag = none
+    var entries = aggregated
+    var rows = frame_rows(table)
+    if options.margins:
+        set index_keys = as_text_keys(index_keys)?
+        set col_keys = as_text_keys(col_keys)?
+        var parts: List[Frame] = [entry_frame(0, 0, index_keys, col_keys, aggregated)?]
+        # pandas computes the margins from the rows that have every value present
+        var margin_source = frame
+        if options.dropna and len(chosen) > 1:
+            var complete = array_bool_full([frame_rows(frame)], true)
+            for name in chosen:
+                let value = frame_column(frame, name)?
+                if column_missing(value) > 0:
+                    set complete = array_and(complete, column_valid(value))
+            set margin_source = frame_filter(frame, complete)?
+        let work = with_constant(margin_source, "__one")?
+        if len(columns) > 0:
+            let by_index = grouped_agg(frame_groupby_with(margin_source, index, group_options)?, specs)?
+            let r = frame_rows(by_index)
+            set parts = list_push(parts, entry_frame(0, 1, as_text_keys(keys_of(by_index, index)?)?, margin_keys(columns, options.margins_name, r), agg_columns(by_index, count)?)?)
+            let by_columns = grouped_agg(frame_groupby_with(margin_source, columns, group_options)?, specs)?
+            let c = frame_rows(by_columns)
+            set parts = list_push(parts, entry_frame(1, 0, margin_keys(index, options.margins_name, c), as_text_keys(keys_of(by_columns, columns)?)?, agg_columns(by_columns, count)?)?)
+        let everything = grouped_agg(frame_groupby_with(work, ["__one"], group_options)?, specs)?
+        var corner_columns: List[Column] = []
+        if len(columns) > 0:
+            set corner_columns = margin_keys(columns, options.margins_name, 1)
+        var corner_flag = 0
+        if len(columns) > 0:
+            set corner_flag = 1
+        set parts = list_push(parts, entry_frame(1, corner_flag, margin_keys(index, options.margins_name, 1), corner_columns, agg_columns(everything, count)?)?)
+        let all = frame_concat(parts)?
+        set index_keys = keys_of(all, index)?
+        set col_keys = keys_of(all, columns)?
+        set iflag = column_ints(frame_column(all, "__fi")?)
+        set cflag = column_ints(frame_column(all, "__fc")?)
+        set entries = agg_columns(all, count)?
+        set rows = frame_rows(all)
+    let spread = spread_cells(index_keys, iflag, col_keys, cflag, entries, rows, options.sort, options.sort, false, false)?
+    var out: List[Column] = spread.index_keys
+    let several_funcs = len(distinct_names(spec_funcs)) > 1
+    let several_values = len(distinct_names(spec_values)) > 1
+    let value_level = several_values or (len(columns) == 0 and several_funcs)
+    var s = 0
+    while s < count:
+        var j = 0
+        while j < len(spread.labels):
+            var parts = spread.labels[j]
+            var cell = spread.cells[s][j]
+            let is_margin = spread.col_flags[j] == 1
+            if value_level:
+                set parts = list_concat([spec_values[s]], parts)
+            if several_funcs:
+                set parts = list_concat([spec_funcs[s]], parts)
+            if len(parts) == 0:
+                set parts = [spec_values[s]]
+            if options.dropna and all_missing(cell) and not is_margin:
+                set j = j + 1
+                continue
+            if options.fill_missing:
+                set cell = column_where(cell, column_from_bool("m", column_valid(cell), array_bool_zeros([0])), options.fill_value)?
+            set out = list_push(out, named_wide(cell, parts))
+            set j = j + 1
+        set s = s + 1
+    return frame_with_index(frame_new(out)?, index)
+
+# ---------------------------------------------------------------------------------------------
+# RS-10 hierarchical column labels
+# ---------------------------------------------------------------------------------------------
+
+# The labels of each column's levels (`column_levels`), in column order, index columns left out.
+pub fn frame_column_levels(frame: Frame) -> List[List[Text]]:
+    var out: List[List[Text]] = []
+    for column in frame_columns(frame):
+        if not list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column_levels(column))
+    return out
+
+# Gives the data columns, in order, the level labels `levels` (one list of labels for each column).
+pub fn frame_with_column_levels(frame: Frame, levels: List[List[Text]]) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    var at = 0
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+        else:
+            if at >= len(levels):
+                return Err(frame_error("E_FRAME_SHAPE", "frame_with_column_levels has " + int_to_text(len(levels)) + " label lists for more columns"))
+            set out = list_push(out, column_with_levels(column, levels[at]))
+            set at = at + 1
+    if at != len(levels):
+        return Err(frame_error("E_FRAME_SHAPE", "frame_with_column_levels has " + int_to_text(len(levels)) + " label lists for " + int_to_text(at) + " columns"))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# Names every column by its level labels joined with `sep` (`("a", "min")` becomes `a_min`);
+# the levels are dropped, as pandas' `columns.to_flat_index()` then join. Index columns keep their names.
+pub fn frame_flatten_columns(frame: Frame, sep: Text) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+        else:
+            let name = join_texts(nonempty_parts(column_levels(column)), sep)
+            set out = list_push(out, column_with_levels(column_rename(column, name), [name]))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# `df.xs(label, level=level, axis=1)`: the columns whose labels at `level` are `label`, named by
+# their other labels joined with `_` (and keeping them as levels); the index columns stay.
+pub fn frame_select_level(frame: Frame, level: Int, label: Text) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+        else:
+            let levels = column_levels(column)
+            if level < len(levels) and levels[level] == label:
+                var rest: List[Text] = []
+                var at = 0
+                while at < len(levels):
+                    if at != level:
+                        set rest = list_push(rest, levels[at])
+                    set at = at + 1
+                set out = list_push(out, column_with_levels(column_rename(column, join_texts(nonempty_parts(rest), "_")), rest))
+    if len(out) == len(frame_index_names(frame)):
+        if level < 0:
+            return Err(frame_error("E_FRAME_VALUE", "level cannot be negative"))
+        return Err(frame_error("E_FRAME_COLUMN", "no column has the label `" + label + "` at level " + int_to_text(level)))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# ---------------------------------------------------------------------------------------------
+# RS-05 explode
+# ---------------------------------------------------------------------------------------------
+
+fn list_lengths(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) != "list":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", not a list column"))
+    let offsets = column_offsets(column)
+    let count = column_len(column)
+    let lengths = array_sub(array_slice(offsets, 1, count + 1), array_slice(offsets, 0, count))
+    if column_missing(column) == 0:
+        return Ok(lengths)
+    return Ok(array_where(column_valid(column), lengths, array_i64_zeros([count])))
+
+# The source row and element position of each output row of an explode of `lengths`: a row with no
+# elements (an empty or missing list) gives one row with position -1.
+fn explode_positions(column: Column, lengths: Array[i64]) -> List[Array[i64]]:
+    let offsets = column_offsets(column)
+    var rows: List[Int] = []
+    var elements: List[Int] = []
+    var row = 0
+    while row < array_size(lengths):
+        let count = array_get(lengths, row)
+        if count == 0:
+            set rows = list_push(rows, row)
+            set elements = list_push(elements, -1)
+        else:
+            var k = 0
+            while k < count:
+                set rows = list_push(rows, row)
+                set elements = list_push(elements, array_get(offsets, row) + k)
+                set k = k + 1
+        set row = row + 1
+    return [array_i64(rows), array_i64(elements)]
+
+# `Series.explode()`: the elements of each list as one row each; an empty or missing list gives
+# one missing row. The result is as long as the elements plus the empty lists.
+pub fn column_explode(column: Column) -> Result[Column, StdError]:
+    let lengths = list_lengths(column)?
+    let positions = explode_positions(column, lengths)
+    return Ok(column_take_or_missing(column_children(column)[0], positions[1]))
+
+# `DataFrame.explode(names)`: each element of the list columns `names` becomes a row, the other columns
+# repeating; an empty or missing list gives one row with a missing value. Several columns are
+# exploded together and must have the same number of elements in each row (`E_FRAME_SHAPE`). The
+# index repeats, as pandas (`frame_explode_with` can reset it).
+pub fn frame_explode(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_explode_with(frame, names, false)
+
+pub fn frame_explode_with(frame: Frame, names: List[Text], ignore_index: Bool) -> Result[Frame, StdError]:
+    if len(names) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "explode needs at least one column"))
+    let first = frame_column(frame, names[0])?
+    let lengths = list_lengths(first)?
+    for name in names:
+        let other = list_lengths(frame_column(frame, name)?)?
+        if array_any(array_ne(other, lengths)):
+            let at = array_argmax(array_to_i64(array_ne(other, lengths)))
+            return Err(frame_error("E_FRAME_SHAPE", "columns `" + names[0] + "` and `" + name + "` have different numbers of elements in row " + int_to_text(at)))
+    let positions = explode_positions(first, lengths)
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(names, column_name(column)):
+            let moved = column_take_or_missing(column_children(column)[0], explode_positions(column, lengths)[1])
+            set out = list_push(out, column_rename(moved, column_name(column)))
+        else:
+            set out = list_push(out, column_take(column, positions[0]))
+    let built = frame_new(out)?
+    if ignore_index:
+        return frame_reset_index_drop(frame_with_index(built, frame_index_names(frame))?, text_list())
+    return frame_with_index(built, frame_index_names(frame))
+
+# ---------------------------------------------------------------------------------------------
+# RS-03 stack and unstack
+# ---------------------------------------------------------------------------------------------
+
+fn data_columns(frame: Frame) -> List[Column]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if not list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+    return out
+
+# `unstack(level, fill_value)`: moves the index level `level` (the last one when empty) into the
+# columns. The other levels stay the index, sorted; each data column is repeated for every label
+# of the level, named `column_label` with both as levels, labels sorted. A combination with no
+# row is missing (or `fill` when given). Two rows with the same labels are `E_FRAME_SHAPE`.
+pub fn frame_unstack(frame: Frame, level: Text, fill: Option[Scalar]) -> Result[Frame, StdError]:
+    let index_names = frame_index_names(frame)
+    if len(index_names) < 2:
+        return Err(frame_error("E_FRAME_SHAPE", "unstack needs an index with at least two levels"))
+    var chosen = index_names[len(index_names) - 1]
+    if level != "":
+        set chosen = level
+    if not list_contains(index_names, chosen):
+        return Err(frame_error("E_FRAME_COLUMN", "`" + chosen + "` is not an index level"))
+    var rest: List[Text] = []
+    for name in index_names:
+        if name != chosen:
+            set rest = list_push(rest, name)
+    let data = data_columns(frame)
+    let none: Array[i64] = array_i64_zeros([0])
+    let spread = spread_cells(keys_of(frame, rest)?, none, [column_of(frame, chosen)?], none, data, frame_rows(frame), true, true, false, true)?
+    var out: List[Column] = spread.index_keys
+    var v = 0
+    while v < len(data):
+        var j = 0
+        while j < len(spread.labels):
+            var cell = spread.cells[v][j]
+            match fill:
+                Some(value):
+                    set cell = column_where(cell, column_from_bool("m", column_valid(cell), array_bool_zeros([0])), value)?
+                None:
+                    let unchanged = 0
+            set out = list_push(out, named_wide(cell, list_concat([column_name(data[v])], spread.labels[j])))
+            set j = j + 1
+        set v = v + 1
+    return frame_with_index(frame_new(out)?, rest)
+
+# `unstack()` of the last level, leaving gaps missing.
+pub fn frame_unstack_last(frame: Frame) -> Result[Frame, StdError]:
+    let none: Option[Scalar] = None
+    return frame_unstack(frame, "", none)
+
+# `stack(level)`: moves the column labels at `level` (the last one when negative) into the index.
+# The result has the index columns repeated for each label (or a `level_0` position when the
+# frame has none), a column `level_N` holding the labels (N the number of index levels, at least 1)
+# and one column for each combination of the other labels, named by them joined with `_` (a single
+# column `value` when no labels remain). A column with no cell for a label is missing. Columns of
+# unrelated kinds are brought to their common kind (`json` when they have none). As with pandas 3's
+# stack, missing values are kept.
+pub fn frame_stack(frame: Frame, level: Int) -> Result[Frame, StdError]:
+    let data = data_columns(frame)
+    if len(data) == 0:
+        return Err(frame_error("E_FRAME_SHAPE", "stack has no columns to stack"))
+    var depth = len(column_levels(data[0]))
+    for column in data:
+        if len(column_levels(column)) != depth:
+            return Err(frame_error("E_FRAME_SHAPE", "stack needs columns with the same number of labels, `" + column_name(column) + "` has " + int_to_text(len(column_levels(column)))))
+    var lv = level
+    if lv < 0:
+        set lv = depth - 1
+    if lv >= depth:
+        return Err(frame_error("E_FRAME_VALUE", "level " + int_to_text(lv) + " is past the " + int_to_text(depth) + " column levels"))
+    var stacked: List[Text] = []
+    var targets: List[Text] = []
+    var target_parts: List[List[Text]] = []
+    var cell: Map[Text, Int] = {}
+    var at = 0
+    for column in data:
+        let levels = column_levels(column)
+        var rest: List[Text] = []
+        var k = 0
+        while k < depth:
+            if k != lv:
+                set rest = list_push(rest, levels[k])
+            set k = k + 1
+        var name = join_texts(nonempty_parts(rest), "_")
+        if len(rest) == 0:
+            set name = "value"
+        if find_position(stacked, levels[lv]) < 0:
+            set stacked = list_push(stacked, levels[lv])
+        if find_position(targets, name) < 0:
+            set targets = list_push(targets, name)
+            set target_parts = list_push(target_parts, rest)
+        set cell = map_set(cell, name + "\u{1}" + levels[lv], at)
+        set at = at + 1
+    let rows = frame_rows(frame)
+    let labels = len(stacked)
+    var positions: List[Int] = []
+    var row = 0
+    while row < rows:
+        var l = 0
+        while l < labels:
+            set positions = list_push(positions, l * rows + row)
+            set l = l + 1
+        set row = row + 1
+    let order = array_i64(positions)
+    var out: List[Column] = []
+    var repeat: List[Int] = []
+    set row = 0
+    while row < rows:
+        var l = 0
+        while l < labels:
+            set repeat = list_push(repeat, row)
+            set l = l + 1
+        set row = row + 1
+    let source_rows = array_i64(repeat)
+    var index_names = frame_index_names(frame)
+    var label_name = "level_" + int_to_text(len(index_names))
+    if len(index_names) == 0:
+        set label_name = "level_1"
+        set out = list_push(out, column_from_i64("level_0", source_rows, array_bool_zeros([0])))
+        set index_names = ["level_0"]
+    else:
+        for name in index_names:
+            set out = list_push(out, column_take(frame_column(frame, name)?, source_rows))
+    var codes: List[Int] = []
+    set row = 0
+    while row < rows:
+        var l = 0
+        while l < labels:
+            set codes = list_push(codes, l)
+            set l = l + 1
+        set row = row + 1
+    set out = list_push(out, column_from_codes(label_name, array_i64(codes), stacked, array_bool_zeros([0]))?)
+    var t = 0
+    while t < len(targets):
+        var blocks: List[Column] = []
+        var reference = data[0]
+        for l in stacked:
+            match map_get(cell, targets[t] + "\u{1}" + l):
+                Some(found):
+                    set blocks = list_push(blocks, data[found])
+                    set reference = data[found]
+                None:
+                    set blocks = list_push(blocks, column_take_or_missing(data[0], array_i64_full([rows], -1)))
+        let same = unify_columns(blocks)?
+        var joined = same[0]
+        var b = 1
+        while b < len(same):
+            set joined = column_concat([joined, same[b]])?
+            set b = b + 1
+        set out = list_push(out, column_with_levels(column_rename(column_take(joined, order), targets[t]), target_parts[t]))
+        set t = t + 1
+    var built_index = index_names
+    set built_index = list_push(built_index, label_name)
+    return frame_with_index(frame_new(out)?, built_index)
+
+# ---------------------------------------------------------------------------------------------
+# RS-06 crosstab
+# ---------------------------------------------------------------------------------------------
+
+# `pd.crosstab` options: `values` (zero or one column of the source rows to aggregate with `aggfunc`;
+# without it the rows are counted), `margins` and `margins_name`, `normalize` (`all`, `index`,
+# `columns`, or empty for none) and `dropna`.
+pub record CrosstabOptions:
+    values: List[Column]
+    aggfunc: Text
+    margins: Bool
+    margins_name: Text
+    normalize: Text
+    dropna: Bool
+
+pub fn crosstab_options() -> CrosstabOptions:
+    let none: List[Column] = []
+    return CrosstabOptions(none, "count", false, "All", "", true)
+
+pub fn crosstab_with_values(options: CrosstabOptions, values: Column, aggfunc: Text) -> CrosstabOptions:
+    return CrosstabOptions([values], aggfunc, options.margins, options.margins_name, options.normalize, options.dropna)
+
+pub fn crosstab_with_margins(options: CrosstabOptions, value: Bool) -> CrosstabOptions:
+    return CrosstabOptions(options.values, options.aggfunc, value, options.margins_name, options.normalize, options.dropna)
+
+pub fn crosstab_with_margins_name(options: CrosstabOptions, value: Text) -> CrosstabOptions:
+    return CrosstabOptions(options.values, options.aggfunc, options.margins, value, options.normalize, options.dropna)
+
+pub fn crosstab_with_normalize(options: CrosstabOptions, value: Text) -> CrosstabOptions:
+    return CrosstabOptions(options.values, options.aggfunc, options.margins, options.margins_name, value, options.dropna)
+
+pub fn crosstab_with_dropna(options: CrosstabOptions, value: Bool) -> CrosstabOptions:
+    return CrosstabOptions(options.values, options.aggfunc, options.margins, options.margins_name, options.normalize, value)
+
+fn divided(column: Column, divisors: Array[f64]) -> Column:
+    let top = array_div(column_float_view(column), divisors)
+    return column_with_meta(column_from_f64(column_name(column), top, column_valid(column)), "levels", map_get_or(column_meta(column), "levels", ""))
+
+fn map_get_or(map: Map[Text, Text], key: Text, fallback: Text) -> Text:
+    match map_get(map, key):
+        Some(value):
+            return value
+        None:
+            return fallback
+
+# `pd.crosstab(index, columns, values, aggfunc, margins, normalize)`: a table of how often (or the
+# `aggfunc` of `values`) each combination of the `index` columns' and `columns` columns' values
+# occurs, rows and columns sorted. The index columns come first (and are the index); the table's
+# columns are named by the labels of the `columns` values. Without `values` the rows are counted
+# and an empty cell is 0. `normalize` divides the cells by the grand total (`all`), the row totals
+# (`index`) or the column totals (`columns`); empty cells are then 0. `margins` adds the totals row and
+# column named `margins_name`; without margins the result has none. A row with a missing key is
+# left out when `dropna`.
+pub fn frame_crosstab(index: List[Column], columns: List[Column], options: CrosstabOptions) -> Result[Frame, StdError]:
+    if len(index) == 0 or len(columns) == 0:
+        return Err(frame_error("E_FRAME_COLUMN", "crosstab needs at least one index and one columns array"))
+    let rows = column_len(index[0])
+    var all: List[Column] = []
+    var index_names: List[Text] = []
+    var column_names: List[Text] = []
+    for column in index:
+        set all = list_push(all, column)
+        set index_names = list_push(index_names, column_name(column))
+    for column in columns:
+        if column_len(column) != rows:
+            return Err(frame_error("E_FRAME_SHAPE", "crosstab arrays have different lengths"))
+        set all = list_push(all, column)
+        set column_names = list_push(column_names, column_name(column))
+    var funcs = [options.aggfunc]
+    var value_names = ["__count"]
+    if len(options.values) > 0:
+        set all = list_push(all, column_rename(options.values[0], "__values"))
+        set value_names = ["__values"]
+    else:
+        set all = list_push(all, column_from_i64("__count", array_i64_zeros([rows]), array_bool_zeros([0])))
+        set funcs = ["count"]
+    let frame = frame_new(all)?
+    var pivot = pivot_options()
+    set pivot = pivot_with_dropna(pivot, options.dropna)
+    let needs_margins = options.margins or options.normalize != ""
+    set pivot = pivot_with_margins(pivot, needs_margins)
+    set pivot = pivot_with_margins_name(pivot, options.margins_name)
+    var table = frame_pivot_table_with(frame, index_names, column_names, value_names, funcs, pivot)?
+    var data = data_columns(table)
+    if len(options.values) == 0:
+        var filled: List[Column] = []
+        for column in data:
+            set filled = list_push(filled, column_where(column, column_from_bool("m", column_valid(column), array_bool_zeros([0])), scalar_i64(0))?)
+        set data = filled
+    let height = frame_rows(table)
+    if options.normalize != "":
+        if options.normalize != "all" and options.normalize != "index" and options.normalize != "columns":
+            return Err(frame_error("E_FRAME_VALUE", "normalize is all, index or columns, not `" + options.normalize + "`"))
+        let margin_column = data[len(data) - 1]
+        let grand = column_float_view(margin_column)
+        var out: List[Column] = []
+        for column in data:
+            var divisors = array_f64_full([height], 1.0)
+            if options.normalize == "all":
+                set divisors = array_f64_full([height], array_get(grand, height - 1))
+            else if options.normalize == "index":
+                set divisors = grand
+            else:
+                set divisors = array_f64_full([height], array_get(column_float_view(column), height - 1))
+            set out = list_push(out, column_where(divided(column, divisors), column_from_bool("m", column_valid(column), array_bool_zeros([0])), scalar_f64(0.0))?)
+        set data = out
+    var result_columns: List[Column] = []
+    for name in index_names:
+        set result_columns = list_push(result_columns, unwrap(frame_column(table, name)))
+    # pandas keeps only the margin the normalization leaves meaningful: `index` has no total column
+    # and `columns` no total row
+    let drop_column = needs_margins and ( not options.margins or options.normalize == "index")
+    let drop_row = needs_margins and ( not options.margins or options.normalize == "columns")
+    var keep = len(data)
+    if drop_column:
+        set keep = len(data) - 1
+    var at = 0
+    while at < keep:
+        set result_columns = list_push(result_columns, data[at])
+        set at = at + 1
+    var built = frame_new(result_columns)?
+    if drop_row:
+        set built = frame_take(built, array_i64_range(0, height - 1, 1))
+    return frame_with_index(built, index_names)
+
+# ---------------------------------------------------------------------------------------------
+# RS-07 dummies
+# ---------------------------------------------------------------------------------------------
+
+# `get_dummies` options: `prefix` (one per encoded column, the column's name when empty or short),
+# `prefix_sep`, `dummy_na` (a column for the missing values, named `prefix` `sep` `nan`) and
+# `drop_first` (leave out the first category).
+pub record DummiesOptions:
+    prefix: List[Text]
+    prefix_sep: Text
+    dummy_na: Bool
+    drop_first: Bool
+
+pub fn dummies_options() -> DummiesOptions:
+    return DummiesOptions(text_list(), "_", false, false)
+
+pub fn dummies_with_prefix(options: DummiesOptions, value: List[Text]) -> DummiesOptions:
+    return DummiesOptions(value, options.prefix_sep, options.dummy_na, options.drop_first)
+
+pub fn dummies_with_prefix_sep(options: DummiesOptions, value: Text) -> DummiesOptions:
+    return DummiesOptions(options.prefix, value, options.dummy_na, options.drop_first)
+
+pub fn dummies_with_dummy_na(options: DummiesOptions, value: Bool) -> DummiesOptions:
+    return DummiesOptions(options.prefix, options.prefix_sep, value, options.drop_first)
+
+pub fn dummies_with_drop_first(options: DummiesOptions, value: Bool) -> DummiesOptions:
+    return DummiesOptions(options.prefix, options.prefix_sep, options.dummy_na, value)
+
+fn dummy_levels(column: Column) -> Result[List[Text], StdError]:
+    if column_kind(column) == "category":
+        return Ok(column_dictionary(column))
+    let spread = distinct_combos([column], array_i64_zeros([0]), column_len(column), true, false)?
+    var out: List[Text] = []
+    var at = 0
+    while at < spread.count:
+        let row = array_get(spread.firsts, at)
+        if array_get(column_valid(column), row):
+            set out = list_push(out, column_cell_text(column, row))
+        set at = at + 1
+    return Ok(out)
+
+# The indicator columns of one column: one bool column for each category (sorted; a category kind's
+# own order), named `prefix` `sep` category, true where the row has it and false for a missing
+# value. With `drop_first` the first category is left out, with `dummy_na` a final column marks
+# the missing rows.
+pub fn column_dummies_with(column: Column, prefix: Text, options: DummiesOptions) -> Result[List[Column], StdError]:
+    let levels = dummy_levels(column)?
+    let rows = column_len(column)
+    var texts: List[Text] = []
+    var row = 0
+    while row < rows:
+        if array_get(column_valid(column), row):
+            set texts = list_push(texts, column_cell_text(column, row))
+        else:
+            set texts = list_push(texts, "")
+        set row = row + 1
+    var out: List[Column] = []
+    var at = 0
+    for level in levels:
+        if not (options.drop_first and at == 0):
+            var flags: List[Bool] = []
+            set row = 0
+            while row < rows:
+                set flags = list_push(flags, array_get(column_valid(column), row) and texts[row] == level)
+                set row = row + 1
+            set out = list_push(out, column_from_bool(prefix + options.prefix_sep + level, array_bool(flags), array_bool_zeros([0])))
+        set at = at + 1
+    if options.dummy_na:
+        set out = list_push(out, column_from_bool(prefix + options.prefix_sep + "nan", array_not(column_valid(column)), array_bool_zeros([0])))
+    return Ok(out)
+
+# `pd.get_dummies(series, prefix=prefix)` with the default options (`dummies_options()`), as a frame.
+pub fn column_dummies(column: Column, prefix: Text) -> Result[Frame, StdError]:
+    return frame_new(column_dummies_with(column, prefix, dummies_options())?)
+
+# `pd.get_dummies(frame, columns=names, ...)`: the columns that are not encoded come first, then
+# the indicator columns of each named column in turn (`names` empty encodes every text and category
+# column). The encoded columns are removed.
+pub fn frame_dummies(frame: Frame, names: List[Text], options: DummiesOptions) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        for column in data_columns(frame):
+            if column_kind(column) == "text" or column_kind(column) == "category":
+                set chosen = list_push(chosen, column_name(column))
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if not list_contains(chosen, column_name(column)):
+            set out = list_push(out, column)
+    var at = 0
+    for name in chosen:
+        var prefix = name
+        if at < len(options.prefix):
+            set prefix = options.prefix[at]
+        for made in column_dummies_with(frame_column(frame, name)?, prefix, options)?:
+            set out = list_push(out, made)
+        set at = at + 1
+    var keep_index: List[Text] = []
+    for name in frame_index_names(frame):
+        if not list_contains(chosen, name):
+            set keep_index = list_push(keep_index, name)
+    return frame_with_index(frame_new(out)?, keep_index)
+
+# `pd.from_dummies(frame, sep, default_category)`: the inverse of `frame_dummies`. Columns named
+# `prefix` `sep` category are grouped by prefix (first appearance) into one text column named
+# `prefix` holding the category of the true cell. A row with none true takes `default_category`
+# (`E_FRAME_VALUE` when it is empty), a row with several is `E_FRAME_VALUE`. With an empty `sep`
+# every column is a category of a single column named `category`.
+pub fn frame_from_dummies(frame: Frame, sep: Text, default_category: Text) -> Result[Frame, StdError]:
+    var prefixes: List[Text] = []
+    var members: List[List[Text]] = []
+    var cats: List[List[Text]] = []
+    for column in data_columns(frame):
+        if column_kind(column) != "bool":
+            return Err(frame_error("E_FRAME_KIND", "from_dummies needs bool columns, `" + column_name(column) + "` is " + column_kind(column)))
+        var prefix = "category"
+        var category = column_name(column)
+        if sep != "":
+            let cut = text_find(column_name(column), sep, 0)
+            if cut < 0:
+                return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` has no `" + sep + "` separator"))
+            set prefix = text_slice(column_name(column), 0, cut)
+            set category = text_slice(column_name(column), cut + len(sep), len(column_name(column)))
+        var at = find_position(prefixes, prefix)
+        if at < 0:
+            set prefixes = list_push(prefixes, prefix)
+            set members = list_push(members, text_list())
+            set cats = list_push(cats, text_list())
+            set at = len(prefixes) - 1
+        set members = list_set(members, at, list_push(members[at], column_name(column)))
+        set cats = list_set(cats, at, list_push(cats[at], category))
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+    var p = 0
+    while p < len(prefixes):
+        var labels: List[Text] = []
+        var row = 0
+        while row < frame_rows(frame):
+            var found = ""
+            var count = 0
+            var m = 0
+            while m < len(members[p]):
+                let flag = frame_column(frame, members[p][m])?
+                if array_get(column_valid(flag), row) and array_get(column_flags(flag), row):
+                    set found = cats[p][m]
+                    set count = count + 1
+                set m = m + 1
+            if count == 0:
+                if default_category == "":
+                    return Err(frame_error("E_FRAME_VALUE", "row " + int_to_text(row) + " has no category and no default_category was given"))
+                set found = default_category
+            if count > 1:
+                return Err(frame_error("E_FRAME_VALUE", "row " + int_to_text(row) + " has more than one category"))
+            set labels = list_push(labels, found)
+            set row = row + 1
+        set out = list_push(out, column_text(prefixes[p], labels))
+        set p = p + 1
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# ---------------------------------------------------------------------------------------------
+# RS-08 wide_to_long and lreshape
+# ---------------------------------------------------------------------------------------------
+
+fn suffix_of(name: Text, stub: Text, sep: Text, pattern: Text) -> Result[Option[Text], StdError]:
+    let prefix = stub + sep
+    if len(name) <= len(prefix) or text_find(name, prefix, 0) != 0:
+        let none: Option[Text] = None
+        return Ok(none)
+    let rest = text_slice(name, len(prefix), len(name))
+    if regex_is_match("^(" + pattern + ")$", rest)?:
+        return Ok(Some(rest))
+    let none: Option[Text] = None
+    return Ok(none)
+
+fn all_integers(values: List[Text]) -> Bool:
+    for value in values:
+        match text_parse_integer(value):
+            Ok(parsed):
+                let ok = 1
+            Err(problem):
+                return false
+    return true
+
+# `pd.wide_to_long(frame, stubnames, i, j, sep, suffix)`: columns named `stub` `sep` suffix (the
+# suffix matching the regular expression `suffix_pattern`, `\d+` when empty) become rows: one block of rows
+# for each suffix (in order of first appearance), each holding the `i` columns, a column `j` with
+# the suffix (an `i64` column when every suffix is a whole number, else text), the columns that
+# are neither ids nor stubs, and one column for each stub. A stub with no column for a suffix is
+# missing there. The result is indexed by `i` and `j`.
+pub fn frame_wide_to_long(frame: Frame, stubnames: List[Text], i: List[Text], j: Text, sep: Text, suffix_pattern: Text) -> Result[Frame, StdError]:
+    var pattern = suffix_pattern
+    if pattern == "":
+        set pattern = "\\d+"
+    for name in i:
+        if not frame_has(frame, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+    var suffixes: List[Text] = []
+    var stub_columns: List[Map[Text, Text]] = []
+    var used: List[Text] = []
+    for stub in stubnames:
+        var found: Map[Text, Text] = {}
+        for column in frame_columns(frame):
+            let cut = suffix_of(column_name(column), stub, sep, pattern)?
+            match cut:
+                Some(suffix):
+                    if not list_contains(i, column_name(column)):
+                        set found = map_set(found, suffix, column_name(column))
+                        set used = list_push(used, column_name(column))
+                        if find_position(suffixes, suffix) < 0:
+                            set suffixes = list_push(suffixes, suffix)
+                None:
+                    let skip = 0
+        if first_name(found) == "":
+            return Err(frame_error("E_FRAME_COLUMN", "no column matches the stub `" + stub + "`"))
+        set stub_columns = list_push(stub_columns, found)
+    var others: List[Column] = []
+    for column in data_columns(frame):
+        if not list_contains(used, column_name(column)) and not list_contains(i, column_name(column)):
+            set others = list_push(others, column)
+    let rows = frame_rows(frame)
+    let blocks = len(suffixes)
+    var repeat: List[Array[i64]] = []
+    var suffix_codes: List[Array[i64]] = []
+    var b = 0
+    while b < blocks:
+        set repeat = list_push(repeat, array_i64_range(0, rows, 1))
+        set suffix_codes = list_push(suffix_codes, array_i64_full([rows], b))
+        set b = b + 1
+    let every = array_concat(repeat)
+    var out: List[Column] = []
+    for name in i:
+        set out = list_push(out, column_take(frame_column(frame, name)?, every))
+    if all_integers(suffixes):
+        var numbers: List[Int] = []
+        for suffix in suffixes:
+            match text_parse_integer(suffix):
+                Ok(parsed):
+                    set numbers = list_push(numbers, parsed)
+                Err(problem):
+                    set numbers = list_push(numbers, 0)
+        var cells: List[Int] = []
+        set b = 0
+        while b < blocks:
+            var r = 0
+            while r < rows:
+                set cells = list_push(cells, numbers[b])
+                set r = r + 1
+            set b = b + 1
+        set out = list_push(out, column_from_i64(j, array_i64(cells), array_bool_zeros([0])))
+    else:
+        set out = list_push(out, column_from_codes(j, array_concat(suffix_codes), suffixes, array_bool_zeros([0]))?)
+    for column in others:
+        set out = list_push(out, column_take(column, every))
+    var s = 0
+    for stub in stubnames:
+        var parts: List[Column] = []
+        for suffix in suffixes:
+            match map_get(stub_columns[s], suffix):
+                Some(source):
+                    set parts = list_push(parts, frame_column(frame, source)?)
+                None:
+                    set parts = list_push(parts, column_take_or_missing(frame_column(frame, first_name(stub_columns[s]))?, array_i64_full([rows], -1)))
+        let same = unify_columns(parts)?
+        set out = list_push(out, column_rename(column_concat(same)?, stub))
+        set s = s + 1
+    return frame_with_index(frame_new(out)?, list_concat(i, [j]))
+
+fn first_name(found: Map[Text, Text]) -> Text:
+    for key in found:
+        return unwrap_or_empty(map_get(found, key))
+    return ""
+
+fn unwrap_or_empty(value: Option[Text]) -> Text:
+    match value:
+        Some(text):
+            return text
+        None:
+            return ""
+
+# `pd.lreshape(frame, groups)`: each group names the wide columns that become one long column
+# (the key); the columns in no group repeat for every position of the groups, which must all have
+# the same length. The result has the columns in no group, then the group columns in key order (a
+# Guion map is ordered by key, so alphabetical);
+# `dropna` leaves out the rows with a missing value in any group column.
+pub fn frame_lreshape_with(frame: Frame, groups: Map[Text, List[Text]], dropna: Bool) -> Result[Frame, StdError]:
+    var keys: List[Text] = []
+    var width = -1
+    var grouped: List[Text] = []
+    for key in groups:
+        set keys = list_push(keys, key)
+        let members = unwrap_members(map_get(groups, key))
+        if width < 0:
+            set width = len(members)
+        if len(members) != width:
+            return Err(frame_error("E_FRAME_SHAPE", "lreshape groups must have the same number of columns"))
+        for name in members:
+            if not frame_has(frame, name):
+                return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+            set grouped = list_push(grouped, name)
+    if width <= 0:
+        return Err(frame_error("E_FRAME_SHAPE", "lreshape needs at least one group with columns"))
+    let rows = frame_rows(frame)
+    var repeat: List[Array[i64]] = []
+    var k = 0
+    while k < width:
+        set repeat = list_push(repeat, array_i64_range(0, rows, 1))
+        set k = k + 1
+    let every = array_concat(repeat)
+    var out: List[Column] = []
+    for column in data_columns(frame):
+        if not list_contains(grouped, column_name(column)):
+            set out = list_push(out, column_take(column, every))
+    for key in keys:
+        var parts: List[Column] = []
+        for name in unwrap_members(map_get(groups, key)):
+            set parts = list_push(parts, frame_column(frame, name)?)
+        set out = list_push(out, column_rename(column_concat(unify_columns(parts)?)?, key))
+    var built = frame_new(out)?
+    if dropna:
+        var present = array_bool_full([frame_rows(built)], true)
+        for key in keys:
+            set present = array_and(present, column_valid(frame_column(built, key)?))
+        set built = frame_filter(built, present)?
+    return Ok(built)
+
+fn unwrap_members(value: Option[List[Text]]) -> List[Text]:
+    match value:
+        Some(items):
+            return items
+        None:
+            return text_list()
+
+pub fn frame_lreshape(frame: Frame, groups: Map[Text, List[Text]]) -> Result[Frame, StdError]:
+    return frame_lreshape_with(frame, groups, true)
+
+# ---------------------------------------------------------------------------------------------
+# RS-09 cut and qcut
+# ---------------------------------------------------------------------------------------------
+
+# `pd.cut` and `pd.qcut` options: `right` (the intervals are open on the left and closed on the
+# right), `include_lowest` (the first interval also holds its left end), `labels` (names for the bins;
+# empty gives interval texts), `codes_only` (return the bin number, pandas' `labels=False`),
+# `precision` (digits shown in the interval texts), `ordered` (the result's categories are ordered)
+# and `duplicates` (`raise` or `drop` repeated edges).
+pub record CutOptions:
+    right: Bool
+    include_lowest: Bool
+    labels: List[Text]
+    codes_only: Bool
+    precision: Int
+    ordered: Bool
+    duplicates: Text
+
+pub fn cut_options() -> CutOptions:
+    return CutOptions(true, false, text_list(), false, 3, true, "raise")
+
+pub fn cut_with_right(options: CutOptions, value: Bool) -> CutOptions:
+    return CutOptions(value, options.include_lowest, options.labels, options.codes_only, options.precision, options.ordered, options.duplicates)
+
+pub fn cut_with_include_lowest(options: CutOptions, value: Bool) -> CutOptions:
+    return CutOptions(options.right, value, options.labels, options.codes_only, options.precision, options.ordered, options.duplicates)
+
+pub fn cut_with_labels(options: CutOptions, value: List[Text]) -> CutOptions:
+    return CutOptions(options.right, options.include_lowest, value, options.codes_only, options.precision, options.ordered, options.duplicates)
+
+pub fn cut_with_codes_only(options: CutOptions, value: Bool) -> CutOptions:
+    return CutOptions(options.right, options.include_lowest, options.labels, value, options.precision, options.ordered, options.duplicates)
+
+pub fn cut_with_precision(options: CutOptions, value: Int) -> CutOptions:
+    return CutOptions(options.right, options.include_lowest, options.labels, options.codes_only, value, options.ordered, options.duplicates)
+
+pub fn cut_with_ordered(options: CutOptions, value: Bool) -> CutOptions:
+    return CutOptions(options.right, options.include_lowest, options.labels, options.codes_only, options.precision, value, options.duplicates)
+
+pub fn cut_with_duplicates(options: CutOptions, value: Text) -> CutOptions:
+    return CutOptions(options.right, options.include_lowest, options.labels, options.codes_only, options.precision, options.ordered, value)
+
+fn valid_values(column: Column) -> Result[Array[f64], StdError]:
+    if not column_is_numeric_value(column):
+        return Err(frame_error("E_FRAME_KIND", "cut needs a numeric column, `" + column_name(column) + "` is " + column_kind(column) + " (a timestamp or duration is cut with column_cut_counts_with, column_cut_n_with or column_qcut_with)"))
+    let values = column_float_view(column)
+    if column_missing(column) == 0:
+        return Ok(values)
+    return Ok(array_filter(values, column_valid(column)))
+
+fn round_frac(x: Float64, precision: Int) -> Float64:
+    if x == 0.0:
+        return x
+    var digits = precision
+    if x < 1.0 and x > -1.0:
+        var magnitude = x
+        if magnitude < 0.0:
+            set magnitude = -magnitude
+        set digits = precision - 1 - float_to_int(math_floor(math_log10(magnitude)))
+    let scale = math_pow(10.0, int_to_float(digits))
+    return round_half_even(x * scale) / scale
+
+# numpy's `rint`: halves go to the even neighbour.
+fn round_half_even(y: Float64) -> Float64:
+    let low = math_floor(y)
+    let gap = y - low
+    if gap == 0.5:
+        if float_to_int(low) % 2 == 0:
+            return low
+        return low + 1.0
+    return array_get(array_round(array_f64_full([1], y)), 0)
+
+fn infer_precision(edges: List[Float64], precision: Int) -> Int:
+    var p = precision
+    while p < 20:
+        var seen: List[Float64] = []
+        var unique = true
+        for edge in edges:
+            let level = round_frac(edge, p)
+            if list_contains(seen, level):
+                set unique = false
+            set seen = list_push(seen, level)
+        if unique:
+            return p
+        set p = p + 1
+    return precision
+
+# A float as Python shows it: a whole number keeps its `.0`.
+fn float_label(value: Float64) -> Text:
+    let shown = float_to_text(value)
+    if text_find(shown, ".", 0) >= 0 or text_find(shown, "e", 0) >= 0 or text_find(shown, "n", 0) >= 0:
+        return shown
+    return shown + ".0"
+
+fn interval_labels(edges: List[Float64], options: CutOptions) -> List[Text]:
+    let precision = infer_precision(edges, options.precision)
+    var breaks: List[Float64] = []
+    for edge in edges:
+        set breaks = list_push(breaks, round_frac(edge, precision))
+    if options.right and options.include_lowest:
+        set breaks = list_set(breaks, 0, breaks[0] - math_pow(10.0, int_to_float(-precision)))
+    var out: List[Text] = []
+    var at = 0
+    while at < len(breaks) - 1:
+        if options.right:
+            set out = list_push(out, "(" + float_label(breaks[at]) + ", " + float_label(breaks[at + 1]) + "]")
+        else:
+            set out = list_push(out, "[" + float_label(breaks[at]) + ", " + float_label(breaks[at + 1]) + ")")
+        set at = at + 1
+    return out
+
+fn check_edges(edges: List[Float64]) -> Result[Bool, StdError]:
+    if len(edges) < 2:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least two bin edges"))
+    var at = 1
+    while at < len(edges):
+        if edges[at] <= edges[at - 1]:
+            return Err(frame_error("E_FRAME_VALUE", "bin edges must increase monotonically"))
+        set at = at + 1
+    return Ok(true)
+
+# The bin number of each value (-1 outside the bins or missing).
+fn bin_codes(column: Column, edges: List[Float64], right: Bool, include_lowest: Bool) -> Result[Array[i64], StdError]:
+    let rows = column_len(column)
+    let values = column_float_view(column)
+    let present = column_from_f64("x", array_where(column_valid(column), values, array_f64_full([rows], 0.0)), array_bool_zeros([0]))
+    var edge_values: List[Float64] = edges
+    let hay = column_from_f64("e", array_f64(edge_values), array_bool_zeros([0]))
+    var side = "right"
+    if right:
+        set side = "left"
+    let found = column_searchsorted(hay, present, side)?
+    let bins = len(edges) - 1
+    var codes = array_sub(found, array_i64_full([rows], 1))
+    if right and include_lowest:
+        let at_lowest = array_eq_scalar(values, edges[0])
+        set codes = array_where(at_lowest, array_i64_zeros([rows]), codes)
+    let inside = array_and(array_ge_scalar(codes, 0), array_lt_scalar(codes, bins))
+    return Ok(array_where(array_and(inside, column_valid(column)), codes, array_i64_full([rows], -1)))
+
+fn cut_result(column: Column, edges: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    let numeric = valid_values(column)?
+    let checked = check_edges(edges)?
+    let codes = bin_codes(column, edges, options.right, options.include_lowest)?
+    let valid = array_ge_scalar(codes, 0)
+    let bins = len(edges) - 1
+    if options.codes_only:
+        return Ok(column_from_i64(column_name(column), array_where(valid, codes, array_i64_zeros([column_len(column)])), valid))
+    var labels = options.labels
+    if len(labels) == 0:
+        set labels = interval_labels(edges, options)
+    if len(labels) != bins:
+        return Err(frame_error("E_FRAME_VALUE", "there are " + int_to_text(bins) + " bins but " + int_to_text(len(labels)) + " labels"))
+    return column_category_from_codes(column_name(column), codes, labels, options.ordered)
+
+# `pd.cut(column, edges, ...)`: puts each value in the bin between consecutive `edges` (open on the
+# left, closed on the right unless `right` is false), as a `category` column whose categories are the
+# bins, named `(0.0, 2.0]` as pandas, or the given `labels`. A value outside the bins, or missing,
+# is missing. Edges must increase (`E_FRAME_VALUE`).
+pub fn column_cut_with(column: Column, edges: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    return cut_result(column, edges, options)
+
+pub fn column_cut(column: Column, edges: List[Float64]) -> Result[Column, StdError]:
+    return cut_result(column, edges, cut_options())
+
+# The edges `column_cut_n(column, bins)` uses: `bins` equal-width bins over the range of the data,
+# the outer edge widened by 0.1% of the range (pandas' rule), a constant column widened on both sides.
+pub fn column_cut_bins(column: Column, bins: Int) -> Result[List[Float64], StdError]:
+    return equal_width_edges(column, bins, true)
+
+fn equal_width_edges(column: Column, bins: Int, right: Bool) -> Result[List[Float64], StdError]:
+    if bins < 1:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least one bin"))
+    let values = valid_values(column)?
+    if array_size(values) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least one value"))
+    var low = array_min(values)
+    var high = array_max(values)
+    var edges: List[Float64] = []
+    if low == high:
+        var widen_low = 0.001
+        if low != 0.0:
+            set widen_low = 0.001 * abs_float(low)
+        var widen_high = 0.001
+        if high != 0.0:
+            set widen_high = 0.001 * abs_float(high)
+        set low = low - widen_low
+        set high = high + widen_high
+        set edges = line_space(low, high, bins)
+    else:
+        set edges = line_space(low, high, bins)
+        let adjust = (high - low) * 0.001
+        if right:
+            set edges = list_set(edges, 0, edges[0] - adjust)
+        else:
+            set edges = list_set(edges, bins, edges[bins] + adjust)
+    return Ok(edges)
+
+fn abs_float(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+fn line_space(low: Float64, high: Float64, bins: Int) -> List[Float64]:
+    let step = (high - low) / int_to_float(bins)
+    var out: List[Float64] = []
+    var at = 0
+    while at < bins:
+        set out = list_push(out, low + int_to_float(at) * step)
+        set at = at + 1
+    set out = list_push(out, high)
+    return out
+
+# `pd.cut(column, bins)` with a number of equal-width bins.
+pub fn column_cut_n_with(column: Column, bins: Int, options: CutOptions) -> Result[Column, StdError]:
+    if is_counting_cut(column):
+        return counting_cut_result(column, counting_edges_n(column, bins, options.right)?, options)
+    return cut_result(column, equal_width_edges(column, bins, options.right)?, options)
+
+pub fn column_cut_n(column: Column, bins: Int) -> Result[Column, StdError]:
+    return column_cut_n_with(column, bins, cut_options())
+
+# `pd.cut(column, edges)` as an `interval` column (the bin's two ends) rather than a category.
+pub fn column_cut_interval(column: Column, edges: List[Float64], right: Bool) -> Result[Column, StdError]:
+    let numeric = valid_values(column)?
+    let checked = check_edges(edges)?
+    let codes = bin_codes(column, edges, right, false)?
+    let valid = array_ge_scalar(codes, 0)
+    let safe = array_where(valid, codes, array_i64_zeros([column_len(column)]))
+    let lows = array_take(array_f64(edges), safe)
+    let highs = array_take(array_f64(edges), array_add_scalar(safe, 1))
+    var closed = "left"
+    if right:
+        set closed = "right"
+    return column_interval(column_name(column), column_from_f64("left", lows, valid), column_from_f64("right", highs, valid), closed)
+
+# The edges `column_qcut_with(column, probabilities, ...)` uses: the data's quantiles (linear
+# interpolation) at each probability.
+pub fn column_qcut_bins(column: Column, probabilities: List[Float64]) -> Result[List[Float64], StdError]:
+    let values = valid_values(column)?
+    if array_size(values) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "qcut needs at least one value"))
+    var edges: List[Float64] = []
+    for p in probabilities:
+        set edges = list_push(edges, reduce_quantile(values, p, "linear")?)
+    return Ok(edges)
+
+# `pd.qcut(column, probabilities, ...)`: like `column_cut_with` with the quantiles as edges and the
+# first bin holding its left end. Repeated quantile edges are `E_FRAME_VALUE`, or dropped when
+# `options.duplicates` is `drop`.
+pub fn column_qcut_with(column: Column, probabilities: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    if is_counting_cut(column):
+        return counting_qcut(column, probabilities, options)
+    let raw = column_qcut_bins(column, probabilities)?
+    var edges: List[Float64] = []
+    for edge in raw:
+        if not list_contains(edges, edge):
+            set edges = list_push(edges, edge)
+    if len(edges) != len(raw) and options.duplicates != "drop":
+        return Err(frame_error("E_FRAME_VALUE", "bin edges must be unique; use duplicates=drop to drop them"))
+    return cut_result(column, edges, cut_with_include_lowest(options, true))
+
+# ---- cut and qcut of timestamps and durations ---------------------------------------------------------------------------------
+# The edges are whole counts of the column's unit, as pandas keeps them (`_generate_range` of the datetimes, truncated), and a bin is
+# named by its edges as pandas shows them: `(2020-01-01 00:00:00, 2020-01-03 12:00:00]`, `[0 days 00:00:01, 0 days 00:00:04)`.
+
+fn is_counting_cut(column: Column) -> Bool:
+    return column_kind(column) == "timestamp" or column_kind(column) == "duration"
+
+fn present_counts(column: Column) -> Array[i64]:
+    if column_missing(column) > 0:
+        return array_filter(column_ints(column), column_valid(column))
+    return column_ints(column)
+
+# `bins` equal-width bins: `np.linspace(0, high - low, bins + 1)` cut to whole counts from the low end (a step is `(high - low) / bins` in float64), the outer edge moved by 0.1% of the range (a span of one
+# second on either side for a constant column).
+fn counting_edges_n(column: Column, bins: Int, right: Bool) -> Result[List[Int], StdError]:
+    if bins < 1:
+        return Err(frame_error("E_FRAME_VALUE", "`bins` should be a positive integer"))
+    let values = present_counts(column)
+    if array_size(values) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least one value"))
+    var low = array_min(values)
+    var high = array_max(values)
+    var adjust = 0
+    if low == high:
+        var second = 1000000
+        let unit = column_unit(column)
+        if unit == "s":
+            set second = 1
+        else if unit == "ms":
+            set second = 1000
+        else if unit == "ns":
+            set second = 1000000000
+        set low = low - second
+        set high = high + second
+    else:
+        set adjust = float_to_int(int_to_float(high - low) * 0.001)
+    let step = int_to_float(high - low) / int_to_float(bins)
+    var edges: List[Int] = []
+    var at = 0
+    while at < bins:
+        set edges = list_push(edges, low + float_to_int(int_to_float(at) * step))
+        set at = at + 1
+    # the last point is `float(high - low)` as np.linspace puts it (a whole count only up to 2^53, as in pandas)
+    set edges = list_push(edges, low + float_to_int(int_to_float(high - low)))
+    if adjust != 0:
+        if right:
+            set edges = list_set(edges, 0, edges[0] - adjust)
+        else:
+            set edges = list_set(edges, bins, edges[bins] + adjust)
+    return Ok(edges)
+
+fn counting_label(column: Column, ticks: Int) -> Text:
+    let one = column_with_meta_map(column_from_ints_kind("x", column_kind(column), array_i64([ticks]), array_bool_zeros([0])), column_meta(column))
+    var text = column_cell_text(one, 0)
+    if column_kind(column) == "timestamp" and len(text) == 10:
+        set text = text + " 00:00:00"
+    let dot = text_find(text, ".", 0)
+    if dot < 0:
+        return text
+    let base = text_slice(text, 0, dot)
+    var fraction = text_slice(text, dot + 1, len(text))
+    while len(fraction) > 0 and text_slice(fraction, len(fraction) - 1, len(fraction)) == "0":
+        set fraction = text_slice(fraction, 0, len(fraction) - 1)
+    if len(fraction) == 0:
+        return base
+    if len(fraction) > 6:
+        return base + "." + text_slice(fraction + "000000000", 0, 9)
+    return base + "." + text_slice(fraction + "000000", 0, 6)
+
+fn counting_labels(column: Column, edges: List[Int], right: Bool, include_lowest: Bool) -> List[Text]:
+    var breaks: List[Text] = []
+    var at = 0
+    while at < len(edges):
+        var edge = edges[at]
+        if at == 0 and right and include_lowest:
+            set edge = edge - 1
+        set breaks = list_push(breaks, counting_label(column, edge))
+        set at = at + 1
+    var out: List[Text] = []
+    set at = 0
+    while at < len(edges) - 1:
+        if right:
+            set out = list_push(out, "(" + breaks[at] + ", " + breaks[at + 1] + "]")
+        else:
+            set out = list_push(out, "[" + breaks[at] + ", " + breaks[at + 1] + ")")
+        set at = at + 1
+    return out
+
+fn counting_cut_result(column: Column, edges: List[Int], options: CutOptions) -> Result[Column, StdError]:
+    if len(edges) < 2:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least two bin edges"))
+    var at = 1
+    while at < len(edges):
+        if edges[at] <= edges[at - 1]:
+            return Err(frame_error("E_FRAME_VALUE", "bin edges must increase monotonically"))
+        set at = at + 1
+    let rows = column_len(column)
+    let values = array_where(array_not_missing(column), column_ints(column), array_i64_zeros([rows]))
+    var side = "right"
+    if options.right:
+        set side = "left"
+    let found = column_searchsorted(column_from_i64("e", array_i64(edges), array_bool_zeros([0])), column_from_i64("x", values, array_bool_zeros([0])), side)?
+    let bins = len(edges) - 1
+    var codes = array_sub(found, array_i64_full([rows], 1))
+    if options.right and options.include_lowest:
+        set codes = array_where(array_eq_scalar(values, edges[0]), array_i64_zeros([rows]), codes)
+    let inside = array_and(array_ge_scalar(codes, 0), array_lt_scalar(codes, bins))
+    let kept = array_and(inside, array_not_missing(column))
+    set codes = array_where(kept, codes, array_i64_full([rows], -1))
+    let valid = array_ge_scalar(codes, 0)
+    if options.codes_only:
+        return Ok(column_from_i64(column_name(column), array_where(valid, codes, array_i64_zeros([rows])), valid))
+    var labels = options.labels
+    if len(labels) == 0:
+        set labels = counting_labels(column, edges, options.right, options.include_lowest)
+    if len(labels) != bins:
+        return Err(frame_error("E_FRAME_VALUE", "there are " + int_to_text(bins) + " bins but " + int_to_text(len(labels)) + " labels"))
+    return column_category_from_codes(column_name(column), codes, labels, options.ordered)
+
+fn array_not_missing(column: Column) -> Array[bool]:
+    if column_missing(column) == 0:
+        return array_bool_full([column_len(column)], true)
+    return column_valid(column)
+
+fn counting_qcut(column: Column, probabilities: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    let sorted = array_sort(present_counts(column))
+    if array_size(sorted) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "qcut needs at least one value"))
+    var raw: List[Int] = []
+    for p in probabilities:
+        if p < 0.0 or p > 1.0:
+            return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(p) + " is outside 0 to 1"))
+        set raw = list_push(raw, quantile_of_ticks(sorted, p, "linear"))
+    var edges: List[Int] = []
+    for edge in raw:
+        if not list_contains(edges, edge):
+            set edges = list_push(edges, edge)
+    if len(edges) != len(raw) and options.duplicates != "drop":
+        return Err(frame_error("E_FRAME_VALUE", "bin edges must be unique; use duplicates=drop to drop them"))
+    return counting_cut_result(column, edges, cut_with_include_lowest(options, true))
+
+# `pd.cut(column, bins)` of a timestamp or duration column with the edges given as scalars of the column's kind (each a whole count of its
+# unit): a `category` of bins named as pandas names them.
+pub fn column_cut_counts_with(column: Column, edges: List[Scalar], options: CutOptions) -> Result[Column, StdError]:
+    if not is_counting_cut(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a timestamp or duration"))
+    var ticks: List[Int] = []
+    for edge in edges:
+        if edge.kind != column_kind(column):
+            return Err(frame_error("E_FRAME_KIND", "an edge is " + edge.kind + ", the column is " + column_kind(column)))
+        let count = scalar_ticks(edge, column_unit(column))
+        set ticks = list_push(ticks, count)
+    return counting_cut_result(column, ticks, options)
+
+# `pd.qcut(column, q)` with `q` equal-probability bins.
+pub fn column_qcut(column: Column, q: Int) -> Result[Column, StdError]:
+    var probabilities: List[Float64] = []
+    var at = 0
+    while at <= q:
+        set probabilities = list_push(probabilities, int_to_float(at) / int_to_float(q))
+        set at = at + 1
+    return column_qcut_with(column, probabilities, cut_options())

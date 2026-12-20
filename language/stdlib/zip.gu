@@ -24,7 +24,8 @@ import "std:fs"
 # encrypted. It reads nothing but the directory and reports names even when zip_extract would
 # refuse them. zip_read_entry(archive, name, max_output) returns one entry's bytes (the last entry
 # of that name if it occurs twice), refusing one that declares or holds more than `max_output`
-# bytes, or more than `[runtime] decompress_limit_bytes`, with E_COMPRESS_LIMIT before it is
+# bytes, or more than `[runtime] decompress_limit_bytes`, or more than half of what the run's allocation
+# limit still allows (the entry is read into memory), with E_COMPRESS_LIMIT before it is
 # inflated; an entry that holds more or fewer bytes than it declares is E_ZIP_FORMAT, so a zip
 # bomb is bounded by both the argument and the sizes it declares. A name that is not in the
 # archive is E_ZIP_NOT_FOUND, and a directory entry is E_ZIP_FORMAT.
@@ -182,6 +183,24 @@ pub fn zip_write_method(directory: Text, archive: Text, method: Text, level: Int
             return Ok(count)
         Err(problem):
             return Err(zip_problem(problem, archive))
+
+# As `zip_pack_method`, with the entries whose names are in `stored` written uncompressed (method 0), whatever the
+# archive's method and level are: a package format that needs an entry stored, as the `mimetype` of an OpenDocument
+# file, which must come first and be stored with no extra field in its local header (so its media type sits at byte 38,
+# where file-type detectors look). A name in `stored` that no entry has is `E_ZIP_FORMAT`.
+pub fn zip_pack_stored(entries: List[ZipInput], stored: List[Text], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]:
+    var names_present: List[Text] = []
+    var marked: List[ZipInput] = []
+    for entry in entries:
+        set names_present = list_push(names_present, entry.name)
+        if list_contains(stored, entry.name):
+            set marked = list_push(marked, ZipInput(entry.name, entry.data, entry.mode % 65536 + 65536, entry.modified, entry.comment))
+        else:
+            set marked = list_push(marked, entry)
+    for name in stored:
+        if not list_contains(names_present, name):
+            return Err(StdError("E_ZIP_FORMAT", "`" + name + "` is not an entry to store", "", 0, 0))
+    return zip_pack_method(marked, method, level, comment)
 
 pub fn zip_pack_method(entries: List[ZipInput], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]:
     var comments: List[Text] = []

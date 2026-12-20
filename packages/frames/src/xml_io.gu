@@ -1,0 +1,693 @@
+# Reading and writing XML as frames (`read_xml` and `to_xml`).
+#
+# Reading follows pandas. The rows are the elements an XPath 1.0 expression selects (default `./*`, the
+# children of the root; see xpath.gu); a row's columns are its attributes, then its own text (under
+# its tag name) and then each child element's text under the child's tag, with surrounding spaces cut
+# off and a blank text missing. Namespaces are dropped from the names. A key that some rows lack is
+# missing in the others; the columns are in the order their names first appear. The texts are read
+# into kinds with the rules of `CellRules` (pandas' NA strings, numbers, booleans, `dtype`, dates).
+# `elems_only` and `attrs_only` keep one of the two; `names` renames the columns by position.
+# `iterparse` (a map from the row element's name to the attribute and element names to keep) reads
+# the file as a stream and never builds the tree, so it holds only one row at a time.
+#
+# Untrusted files. The parser is std:xml's: no DTD internal subset (so no entity declarations, no
+# entity expansion bomb) and no external entity is ever read, and its limits on depth, name and text
+# sizes and node count are on. A file that is not well formed is `E_FRAME_PARSE`; one that is
+# refused for a DOCTYPE with an internal subset or for a limit is `E_FRAME_FORMAT`. An XPath that does
+# not parse, or runs over its evaluation budget, is `E_FRAME_EXPR`; one that selects no element is
+# `E_FRAME_PARSE`.
+#
+# Writing follows `DataFrame.to_xml`: each row is an element holding one child element per column
+# (or an attribute, for `attr_cols`), the index first (default `index=true`; a frame with no index
+# writes the row positions under the name `index`), a missing value an empty element (or `na_rep`),
+# two-space indent, the declaration with single quotes for the default `lxml` parser and double quotes
+# for `etree`, no newline at the end. Text is escaped (`& < >`, a carriage return as `&#13;`),
+# attribute values too (and the quote, tab and line breaks). A text holding a character XML 1.0 cannot
+# carry (a control character other than tab, line feed and carriage return) is `E_FRAME_VALUE`, and so
+# is a column name that is not an XML name. A cell starting with `=` is plain text here.
+
+import "std:text"
+import "std:xml"
+import "std:regex"
+import "column.gu"
+import "frame.gu"
+import "timestamp.gu"
+import "cells.gu"
+import "source.gu"
+import "scalar.gu"
+import "xpath.gu"
+import "docio.gu"
+
+pub record XmlReadOptions:
+    xpath: Text
+    namespaces: Map[Text, Text]
+    elems_only: Bool
+    attrs_only: Bool
+    names: List[Text]
+    rules: CellRules
+    encoding: Text
+    encoding_errors: Text
+    compression: Text
+    iterparse: Map[Text, List[Text]]
+
+pub fn xml_read_options() -> XmlReadOptions:
+    let none_names: List[Text] = []
+    let none_ns: Map[Text, Text] = {}
+    let none_iter: Map[Text, List[Text]] = {}
+    return XmlReadOptions("./*", none_ns, false, false, none_names, cell_rules(), "utf-8", "strict", "infer", none_iter)
+
+# xpath: the expression that selects the row elements (`xpath`).
+pub fn xml_read_with_xpath(options: XmlReadOptions, value: Text) -> XmlReadOptions:
+    return XmlReadOptions(value, options.namespaces, options.elems_only, options.attrs_only, options.names, options.rules, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# namespaces: prefix to URI for the prefixes the expression uses (`namespaces`).
+pub fn xml_read_with_namespaces(options: XmlReadOptions, value: Map[Text, Text]) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, value, options.elems_only, options.attrs_only, options.names, options.rules, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# elems_only: read only the child elements (`elems_only`).
+pub fn xml_read_with_elems_only(options: XmlReadOptions, value: Bool) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, value, options.attrs_only, options.names, options.rules, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# attrs_only: read only the attributes (`attrs_only`).
+pub fn xml_read_with_attrs_only(options: XmlReadOptions, value: Bool) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, value, options.names, options.rules, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# names: column names to use in place of the found ones (`names`).
+pub fn xml_read_with_names(options: XmlReadOptions, value: List[Text]) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, options.attrs_only, value, options.rules, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# rules: how texts become kinds (`dtype`, `parse_dates`, `date_format`, NA strings, ...); see `cell_rules`.
+pub fn xml_read_with_rules(options: XmlReadOptions, value: CellRules) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, options.attrs_only, options.names, value, options.encoding, options.encoding_errors, options.compression, options.iterparse)
+
+# encoding: the file's encoding when its declaration does not say (`encoding`, default utf-8).
+pub fn xml_read_with_encoding(options: XmlReadOptions, value: Text) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, options.attrs_only, options.names, options.rules, value, options.encoding_errors, options.compression, options.iterparse)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zstd`, `xz`, `zip`, `tar` (`compression`).
+pub fn xml_read_with_compression(options: XmlReadOptions, value: Text) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, options.attrs_only, options.names, options.rules, options.encoding, options.encoding_errors, value, options.iterparse)
+
+# iterparse: `{row element name: [attribute and element names to keep]}`; reads as a stream (`iterparse`).
+pub fn xml_read_with_iterparse(options: XmlReadOptions, value: Map[Text, List[Text]]) -> XmlReadOptions:
+    return XmlReadOptions(options.xpath, options.namespaces, options.elems_only, options.attrs_only, options.names, options.rules, options.encoding, options.encoding_errors, options.compression, value)
+
+fn xml_failure(problem: StdError, path: Text) -> StdError:
+    var code = "E_FRAME_PARSE"
+    if problem.code == "E_XML_LIMIT" or problem.code == "E_XML_DOCTYPE" or problem.code == "E_XML_ENCODING":
+        set code = "E_FRAME_FORMAT"
+    if text_starts_with(problem.code, "E_XML_"):
+        return StdError(code, path + ": " + problem.code + ": " + problem.message, path, problem.line, problem.column)
+    return problem
+
+# ---------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------
+
+# The text before the first child node of an element (lxml's `.text`).
+fn lead_text(doc: XmlDocument, node: XmlNode) -> Text:
+    var out = ""
+    for child in xml_children(doc, node):
+        let kind = xml_kind(doc, child)
+        if kind == "text" or kind == "cdata":
+            set out = out + xml_text(doc, child)
+        else:
+            return out
+    return out
+
+# A text with its surrounding spaces cut off, or missing (None) when it is only spaces.
+fn trimmed_cell(text: Text) -> Option[Text]:
+    let cut = text_trim(text)
+    if len(cut) == 0:
+        return None
+    return Some(cut)
+
+# A row as pandas' dict: names in insertion order, a later value for a name replacing the earlier one.
+record RowKeys:
+    keys: List[Text]
+    values: List[Option[Text]]
+
+fn row_put(row: RowKeys, key: Text, value: Option[Text]) -> RowKeys:
+    match list_index_of(row.keys, key):
+        Some(at):
+            return RowKeys(row.keys, list_set(row.values, at, value))
+        None:
+            return RowKeys(list_push(row.keys, key), list_push(row.values, value))
+
+fn element_rows(doc: XmlDocument, elements: List[XmlNode], options: XmlReadOptions) -> List[RowKeys]:
+    var rows: List[RowKeys] = []
+    let mode_attrs = options.attrs_only
+    let mode_elems = options.elems_only and not options.attrs_only
+    let names_given = len(options.names) > 0
+    for element in elements:
+        # The row's keys and values are built in place (a key given twice keeps its place and takes the later value).
+        var keys: List[Text] = []
+        var values: List[Option[Text]] = []
+        let tag = xml_name(doc, element).local
+        if not mode_elems:
+            for attribute in xml_attributes(doc, element):
+                if attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
+                    var shown: Option[Text] = Some(attribute.value)
+                    if mode_attrs:
+                        set shown = trimmed_cell_keep(attribute.value)
+                    match list_index_of(keys, attribute.name.local):
+                        Some(at):
+                            set values = list_set(values, at, shown)
+                        None:
+                            set keys = list_push(keys, attribute.name.local)
+                            set values = list_push(values, shown)
+        if not mode_attrs:
+            # The natives are called on node numbers: this is the hot loop of a read, and the wrappers build a record
+            # for every node.
+            let kids = native_xml_children(doc, element.id)
+            # The text before the first child node is the element's own text (lxml's `.text`).
+            var lead = ""
+            for kid in kids:
+                let kind = native_xml_kind(doc, kid)
+                if kind == "text" or kind == "cdata":
+                    set lead = lead + native_xml_text(doc, kid)
+                else:
+                    break
+            if len(text_trim(lead)) > 0 and ( not mode_elems or names_given):
+                var own_value = Some(text_trim(lead))
+                if mode_elems:
+                    set own_value = Some(lead)
+                match list_index_of(keys, tag):
+                    Some(at):
+                        set values = list_set(values, at, own_value)
+                    None:
+                        set keys = list_push(keys, tag)
+                        set values = list_push(values, own_value)
+            for kid in kids:
+                if native_xml_kind(doc, kid) == "element":
+                    var own = ""
+                    for grand in native_xml_children(doc, kid):
+                        let grand_kind = native_xml_kind(doc, grand)
+                        if grand_kind == "text" or grand_kind == "cdata":
+                            set own = own + native_xml_text(doc, grand)
+                        else:
+                            break
+                    var value: Option[Text] = None
+                    if len(own) > 0 and len(text_trim(own)) > 0:
+                        if mode_elems:
+                            set value = Some(own)
+                        else:
+                            set value = Some(text_trim(own))
+                    let child_key = native_xml_name(doc, kid)[1]
+                    match list_index_of(keys, child_key):
+                        Some(at):
+                            set values = list_set(values, at, value)
+                        None:
+                            set keys = list_push(keys, child_key)
+                            set values = list_push(values, value)
+        set rows = list_push(rows, RowKeys(keys, values))
+    return rows
+
+# An attribute value kept as is, or missing when it is blank.
+fn trimmed_cell_keep(text: Text) -> Option[Text]:
+    if len(text_trim(text)) == 0:
+        return None
+    return Some(text)
+
+fn child_elements(doc: XmlDocument, element: XmlNode) -> List[XmlNode]:
+    var out: List[XmlNode] = []
+    for child in xml_children(doc, element):
+        if xml_kind(doc, child) == "element":
+            set out = list_push(out, child)
+    return out
+
+fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, StdError]:
+    var order: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    for row in rows:
+        for key in row.keys:
+            if not map_has(seen, key):
+                set seen = map_set(seen, key, len(order))
+                set order = list_push(order, key)
+    # The table is rows by columns; one that would not fit in memory is an error, not a fault.
+    let cap = docio_min(20000000, docio_limit("allocation_bytes") // 256)
+    if len(order) > 0 and len(rows) > cap // len(order):
+        return Err(frame_error("E_FRAME_PARSE", "the document gives " + int_to_text(len(rows)) + " rows of " + int_to_text(len(order)) + " different names, more cells than a table can hold (" + int_to_text(cap) + ")"))
+    # One list of cell texts for each row, in the order of the columns; the columns are cut from them one at a time
+    # so every column's list is built in place.
+    var filled_rows: List[List[Text]] = []
+    for row in rows:
+        var at = 0
+        var filled: List[Text] = []
+        for key in order:
+            set filled = list_push(filled, "")
+        for key in row.keys:
+            match row.values[at]:
+                Some(text):
+                    set filled = list_set(filled, unwrap(map_get(seen, key)), text)
+                None:
+                    let nothing = 0
+            set at = at + 1
+        set filled_rows = list_push(filled_rows, filled)
+    var columns: List[List[Text]] = []
+    var column = 0
+    while column < len(order):
+        var cells: List[Text] = []
+        for filled in filled_rows:
+            set cells = list_push(cells, filled[column])
+        set columns = list_push(columns, cells)
+        set column = column + 1
+    var names = order
+    if len(options.names) > 0:
+        if len(options.names) < len(order):
+            return Err(frame_error("E_FRAME_SHAPE", "names has fewer entries than the " + int_to_text(len(order)) + " columns read"))
+        set names = list_slice(options.names, 0, len(order))
+    let built = cells_frame(names, columns, options.rules)?
+    return docio_floaten_frame(built, options.rules)
+
+fn selected_elements(doc: XmlDocument, options: XmlReadOptions, path: Text) -> Result[List[XmlNode], StdError]:
+    let found = xpath_elements(doc, options.xpath, options.namespaces)?
+    if len(found) == 0:
+        return Err(StdError("E_FRAME_PARSE", path + ": xpath `" + options.xpath + "` does not return any nodes", path, 0, 0))
+    return Ok(found)
+
+fn parse_document(data: Bytes, options: XmlReadOptions, path: Text) -> Result[XmlDocument, StdError]:
+    var source = data
+    if text_lower(options.encoding) != "utf-8" and text_lower(options.encoding) != "utf8":
+        let decoded = source_decode(data, options.encoding, options.encoding_errors, path)?
+        set source = bytes_from_text(drop_declared_encoding(decoded))
+    match xml_parse(source):
+        Ok(doc):
+            return Ok(doc)
+        Err(problem):
+            return Err(xml_failure(problem, path))
+
+# The text of a document with the `encoding="..."` of its declaration removed, for a document that
+# was decoded already.
+fn drop_declared_encoding(text: Text) -> Text:
+    if not text_starts_with(text, "<?xml"):
+        return text
+    let stop = text_find(text, "?>", 0)
+    if stop < 0:
+        return text
+    let head = text_slice(text, 0, stop)
+    let start = text_find(head, "encoding", 0)
+    if start < 0:
+        return text
+    var quote_at = start + 8
+    while quote_at < len(head) and text_slice(head, quote_at, quote_at + 1) != "\"" and text_slice(head, quote_at, quote_at + 1) != "'":
+        set quote_at = quote_at + 1
+    if quote_at >= len(head):
+        return text
+    let quote = text_slice(head, quote_at, quote_at + 1)
+    let close = text_find(head, quote, quote_at + 1)
+    if close < 0:
+        return text
+    return text_slice(head, 0, start) + "encoding=\"utf-8\"" + text_slice(head, close + 1, len(head)) + text_slice(text, stop, len(text))
+
+fn read_xml_bytes(data: Bytes, options: XmlReadOptions, path: Text) -> Result[Frame, StdError]:
+    if len(options.iterparse) > 0:
+        return read_iterparse(xml_reader(data, xml_limits_default()), options, path)
+    let doc = parse_document(data, options, path)?
+    let elements = selected_elements(doc, options, path)?
+    return rows_to_frame(element_rows(doc, elements, options), options)
+
+# Reads the XML file at `path`: the children of the root are the rows (see the top of this file).
+pub fn frame_read_xml(path: Text) -> Result[Frame, StdError]:
+    return frame_read_xml_with(path, xml_read_options())
+
+# As `frame_read_xml`, with the rows chosen by an XPath 1.0 expression.
+pub fn frame_read_xml_xpath(path: Text, xpath: Text) -> Result[Frame, StdError]:
+    return frame_read_xml_with(path, xml_read_with_xpath(xml_read_options(), xpath))
+
+# As `frame_read_xml`, with options (`xml_read_options()` and the `xml_read_with_*` setters). A path
+# or an `http(s)://` address, compressed or not.
+pub fn frame_read_xml_with(path: Text, options: XmlReadOptions) -> Result[Frame, StdError]:
+    if len(options.iterparse) > 0 and not source_is_url(path):
+        match source_compression(path, options.compression):
+            Ok(kind):
+                if kind == "none" and text_lower(options.encoding) == "utf-8":
+                    return read_iterparse(xml_reader_file(path, xml_limits_default()), options, path)
+            Err(problem):
+                return Err(problem)
+    let data = source_read_bytes(path, options.compression)?
+    return read_xml_bytes(data, options, path)
+
+# Reads XML held in memory as text.
+pub fn frame_read_xml_text(text: Text, options: XmlReadOptions) -> Result[Frame, StdError]:
+    return read_xml_bytes(bytes_from_text(text), options, "<text>")
+
+# Reads XML held in memory as bytes (any encoding the declaration names).
+pub fn frame_read_xml_bytes(data: Bytes, options: XmlReadOptions) -> Result[Frame, StdError]:
+    return read_xml_bytes(data, options, "<bytes>")
+
+# The stream reader behind `iterparse`: rows are the elements named by the one key of the map; their
+# attributes and the text of the elements named in the list are kept.
+fn read_iterparse(opened: Result[XmlReader, StdError], options: XmlReadOptions, path: Text) -> Result[Frame, StdError]:
+    var row_name = ""
+    var keep: List[Text] = []
+    for name in options.iterparse:
+        set row_name = name
+        set keep = unwrap(map_get(options.iterparse, name))
+    match opened:
+        Ok(made):
+            return iterparse_stream(made, options, path, row_name, keep)
+        Err(problem):
+            return Err(xml_failure(problem, path))
+
+fn iterparse_stream(reader: XmlReader, options: XmlReadOptions, path: Text, row_name: Text, keep: List[Text]) -> Result[Frame, StdError]:
+    var rows: List[RowKeys] = []
+    var row = RowKeys([], [])
+    var inside = false
+    # One entry per open element: its name, the text before its first child, and whether a child has started.
+    var names: List[Text] = []
+    var leads: List[Text] = []
+    var open_lead: List[Bool] = []
+    var more = true
+    while more:
+        match xml_next(reader):
+            Err(problem):
+                return Err(xml_failure(problem, path))
+            Ok(event):
+                if event.kind == "eof":
+                    set more = false
+                else if event.kind == "start":
+                    if len(names) > 0:
+                        set open_lead = list_set(open_lead, len(names) - 1, false)
+                    set names = list_push(names, event.name.local)
+                    set leads = list_push(leads, "")
+                    set open_lead = list_push(open_lead, true)
+                    if event.name.local == row_name and not inside:
+                        set inside = true
+                        set row = RowKeys([], [])
+                        for key in keep:
+                            for attribute in event.attributes:
+                                if attribute.name.local == key and attribute.name.namespace != "http://www.w3.org/2000/xmlns/":
+                                    set row = row_put(row, key, Some(attribute.value))
+                else if event.kind == "text" or event.kind == "cdata":
+                    if len(names) > 0 and open_lead[len(names) - 1]:
+                        set leads = list_set(leads, len(names) - 1, leads[len(names) - 1] + event.text)
+                else if event.kind == "end":
+                    let last = len(names) - 1
+                    let name = names[last]
+                    let lead = leads[last]
+                    set names = list_slice(names, 0, last)
+                    set leads = list_slice(leads, 0, last)
+                    set open_lead = list_slice(open_lead, 0, last)
+                    if inside and name == row_name and last == rows_depth(names):
+                        set rows = list_push(rows, row)
+                        set inside = false
+                    else if inside and list_contains(keep, name):
+                        set row = row_put(row, name, trimmed_cell(lead))
+    if len(rows) == 0:
+        return Err(StdError("E_FRAME_PARSE", path + ": iterparse found no `" + row_name + "` element", path, 0, 0))
+    return rows_to_frame(rows, options)
+
+fn rows_depth(names: List[Text]) -> Int:
+    return len(names)
+
+# ---------------------------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------------------------
+
+pub record XmlWriteOptions:
+    index: Bool
+    root_name: Text
+    row_name: Text
+    has_na_rep: Bool
+    na_rep: Text
+    attr_cols: List[Text]
+    elem_cols: List[Text]
+    namespaces: Map[Text, Text]
+    prefix: Text
+    encoding: Text
+    xml_declaration: Bool
+    pretty_print: Bool
+    parser: Text
+    compression: Text
+
+pub fn xml_write_options() -> XmlWriteOptions:
+    let none: List[Text] = []
+    let none_ns: Map[Text, Text] = {}
+    return XmlWriteOptions(true, "data", "row", false, "", none, none, none_ns, "", "utf-8", true, true, "lxml", "infer")
+
+# index: write the index (or the row positions as `index`) as the first column (`index`).
+pub fn xml_write_with_index(options: XmlWriteOptions, value: Bool) -> XmlWriteOptions:
+    return XmlWriteOptions(value, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# root_name, row_name: the names of the document and row elements (`root_name`, `row_name`).
+pub fn xml_write_with_names(options: XmlWriteOptions, root_name: Text, row_name: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, root_name, row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# na_rep: the text written for a missing value; without it a missing value is an empty element (`na_rep`).
+pub fn xml_write_with_na_rep(options: XmlWriteOptions, value: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, true, value, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# attr_cols, elem_cols: the columns written as attributes and as child elements (`attr_cols`, `elem_cols`);
+# with neither, every column is an element.
+pub fn xml_write_with_columns(options: XmlWriteOptions, attr_cols: List[Text], elem_cols: List[Text]) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, attr_cols, elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# namespaces, prefix: namespace declarations on the root, and the prefix every element name takes
+# (`namespaces`, `prefix`); the prefix `""` is the default namespace. Declared in prefix order.
+pub fn xml_write_with_namespaces(options: XmlWriteOptions, namespaces: Map[Text, Text], prefix: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, namespaces, prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# encoding: the encoding of the file written and named in the declaration (`encoding`).
+pub fn xml_write_with_encoding(options: XmlWriteOptions, value: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, value, options.xml_declaration, options.pretty_print, options.parser, options.compression)
+
+# xml_declaration, pretty_print: whether to write the `<?xml ...?>` line and to indent (`xml_declaration`, `pretty_print`).
+pub fn xml_write_with_layout(options: XmlWriteOptions, xml_declaration: Bool, pretty_print: Bool) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, xml_declaration, pretty_print, options.parser, options.compression)
+
+# parser: `lxml` (declaration in single quotes) or `etree` (double quotes) (`parser`).
+pub fn xml_write_with_parser(options: XmlWriteOptions, value: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, value, options.compression)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zstd`, `xz`, `zip`, `tar` (`compression`).
+pub fn xml_write_with_compression(options: XmlWriteOptions, value: Text) -> XmlWriteOptions:
+    return XmlWriteOptions(options.index, options.root_name, options.row_name, options.has_na_rep, options.na_rep, options.attr_cols, options.elem_cols, options.namespaces, options.prefix, options.encoding, options.xml_declaration, options.pretty_print, options.parser, value)
+
+fn value_failure(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+fn name_start(c: Text) -> Bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" or c > "\u{bf}"
+
+fn name_part(c: Text) -> Bool:
+    return name_start(c) or (c >= "0" and c <= "9") or c == "-" or c == "." or c == "\u{b7}"
+
+# Whether `text` is an XML name without a colon.
+fn is_xml_name(text: Text) -> Bool:
+    if len(text) == 0:
+        return false
+    var first = true
+    for c in text_chars(text):
+        if first:
+            if not name_start(c):
+                return false
+        else if not name_part(c):
+            return false
+        set first = false
+    return true
+
+fn check_name(text: Text, what: Text) -> Result[Unit, StdError]:
+    if not is_xml_name(text):
+        return Err(value_failure(what + " `" + text + "` is not an XML name"))
+    return Ok(unit_value())
+
+fn unit_value() -> Unit:
+    let nothing = 0
+
+fn column_texts(column: Column, options: XmlWriteOptions) -> List[Option[Text]]:
+    var out: List[Option[Text]] = []
+    var row = 0
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    var shown: List[Text] = []
+    if column.kind == "timestamp":
+        set shown = column_table_display(column, " ")
+    while row < rows:
+        var missing = false
+        if array_size(valid) > 0:
+            set missing = not array_get(valid, row)
+        if missing:
+            set out = list_push(out, None)
+        else if column.kind == "timestamp":
+            set out = list_push(out, Some(shown[row]))
+        else if column.kind == "bool":
+            if array_get(column_flags(column), row):
+                set out = list_push(out, Some("True"))
+            else:
+                set out = list_push(out, Some("False"))
+        else:
+            set out = list_push(out, Some(column_cell_text(column, row)))
+        set row = row + 1
+    return out
+
+fn contains_name(names: List[Text], name: Text) -> Bool:
+    return list_contains(names, name)
+
+# The lines of the XML text for a frame (no declaration line, no final newline).
+fn xml_text_of(frame: Frame, options: XmlWriteOptions) -> Result[Text, StdError]:
+    let checked_1 = check_name(options.root_name, "root_name")?
+    let checked_2 = check_name(options.row_name, "row_name")?
+    var prefix_text = ""
+    if options.prefix != "":
+        if not map_has(options.namespaces, options.prefix):
+            return Err(value_failure("prefix `" + options.prefix + "` is not in namespaces"))
+        let checked_3 = check_name(options.prefix, "prefix")?
+        set prefix_text = options.prefix + ":"
+    # The columns, the index first.
+    var names: List[Text] = []
+    var columns: List[Column] = []
+    let index_names = frame_index_names(frame)
+    if options.index:
+        if len(index_names) == 0:
+            let positions = array_i64_range(0, frame_rows(frame), 1)
+            set columns = list_push(columns, column_from_i64("index", positions, array_bool_zeros([0])))
+            set names = list_push(names, "index")
+        else:
+            for name in index_names:
+                set columns = list_push(columns, frame_column(frame, name)?)
+                set names = list_push(names, name)
+    for column in frame_columns(frame):
+        if not list_contains(index_names, column_name(column)):
+            set columns = list_push(columns, column)
+            set names = list_push(names, column_name(column))
+    var attr_names: List[Text] = options.attr_cols
+    var elem_names: List[Text] = options.elem_cols
+    if len(attr_names) == 0 and len(elem_names) == 0:
+        set elem_names = names
+    for name in list_concat(attr_names, elem_names):
+        if not list_contains(names, name):
+            return Err(frame_error("E_FRAME_COLUMN", "no column named `" + name + "`"))
+        let checked_4 = check_name(name, "column name")?
+    var attr_texts: List[List[Option[Text]]] = []
+    for name in attr_names:
+        set attr_texts = list_push(attr_texts, column_texts(columns[unwrap(list_index_of(names, name))], options))
+    var elem_texts: List[List[Option[Text]]] = []
+    for name in elem_names:
+        set elem_texts = list_push(elem_texts, column_texts(columns[unwrap(list_index_of(names, name))], options))
+    # One check of every text for characters XML cannot hold.
+    for texts in list_concat(attr_texts, elem_texts):
+        var shown: List[Text] = []
+        for item in texts:
+            match item:
+                Some(text):
+                    set shown = list_push(shown, text)
+                None:
+                    let nothing = 0
+        if docio_has_bad_char(text_join_native(shown, "")):
+            return Err(value_failure("a value holds a character XML 1.0 cannot carry"))
+    if docio_has_bad_char(options.na_rep):
+        return Err(value_failure("na_rep holds a character XML 1.0 cannot carry"))
+    var pad_row = ""
+    var pad_cell = ""
+    var newline = ""
+    if options.pretty_print:
+        set pad_row = "  "
+        set pad_cell = "    "
+        set newline = "\n"
+    var root_open = "<" + prefix_text + options.root_name
+    for key in options.namespaces:
+        let uri = unwrap(map_get(options.namespaces, key))
+        if key == "":
+            set root_open = root_open + " xmlns=\"" + xml_escape_attribute(uri) + "\""
+        else:
+            let checked_5 = check_name(key, "namespace prefix")?
+            set root_open = root_open + " xmlns:" + key + "=\"" + xml_escape_attribute(uri) + "\""
+    if frame_rows(frame) == 0:
+        return Ok(root_open + "/>")
+    var lines: List[Text] = [root_open + ">"]
+    let rows = frame_rows(frame)
+    var row = 0
+    while row < rows:
+        var open = "<" + prefix_text + options.row_name
+        var at = 0
+        while at < len(attr_names):
+            match attr_texts[at][row]:
+                Some(text):
+                    if len(text) > 0:
+                        set open = open + " " + attr_names[at] + "=\"" + xml_escape_attribute(text) + "\""
+                None:
+                    if options.has_na_rep and len(options.na_rep) > 0:
+                        set open = open + " " + attr_names[at] + "=\"" + xml_escape_attribute(options.na_rep) + "\""
+            set at = at + 1
+        if len(elem_names) == 0:
+            set lines = list_push(lines, pad_row + open + "/>")
+        else:
+            set lines = list_push(lines, pad_row + open + ">")
+            var element = 0
+            while element < len(elem_names):
+                let tag = prefix_text + elem_names[element]
+                match elem_texts[element][row]:
+                    Some(text):
+                        set lines = list_push(lines, pad_cell + "<" + tag + ">" + xml_escape_text(text) + "</" + tag + ">")
+                    None:
+                        if options.has_na_rep:
+                            if len(options.na_rep) == 0:
+                                set lines = list_push(lines, pad_cell + "<" + tag + "></" + tag + ">")
+                            else:
+                                set lines = list_push(lines, pad_cell + "<" + tag + ">" + xml_escape_text(options.na_rep) + "</" + tag + ">")
+                        else:
+                            set lines = list_push(lines, pad_cell + "<" + tag + "/>")
+                set element = element + 1
+            set lines = list_push(lines, pad_row + "</" + prefix_text + options.row_name + ">")
+        set row = row + 1
+    set lines = list_push(lines, "</" + prefix_text + options.root_name + ">")
+    return Ok(text_join_native(lines, newline))
+
+fn declaration(options: XmlWriteOptions) -> Text:
+    if options.parser == "etree":
+        return "<?xml version=\"1.0\" encoding=\"" + options.encoding + "\"?>\n"
+    return "<?xml version='1.0' encoding='" + options.encoding + "'?>\n"
+
+# The XML text for the frame, as `DataFrame.to_xml()` with no path.
+pub fn frame_to_xml_text(frame: Frame, options: XmlWriteOptions) -> Result[Text, StdError]:
+    if options.parser != "lxml" and options.parser != "etree":
+        return Err(value_failure("parser must be `lxml` or `etree`"))
+    let body = xml_text_of(frame, options)?
+    if options.xml_declaration:
+        return Ok(declaration(options) + body)
+    return Ok(body)
+
+# Writes the frame as XML to `path`; returns the number of rows written.
+pub fn frame_write_xml(frame: Frame, path: Text) -> Result[Int, StdError]:
+    return frame_write_xml_with(frame, path, xml_write_options())
+
+# A character the encoding cannot hold is written as a numeric reference (`&#8364;`), as lxml does for pandas.
+fn xml_with_char_refs(text: Text, limit: Int) -> Text:
+    var plain = true
+    for byte in bytes_to_ints(bytes_from_text(text)):
+        if byte >= 128:
+            set plain = false
+    if plain:
+        return text
+    var parts: List[Text] = []
+    var run: List[Text] = []
+    for one in text_chars(text):
+        let size = len(bytes_from_text(one))
+        if size == 1:
+            set run = list_push(run, one)
+            continue
+        let data = bytes_to_ints(bytes_from_text(one))
+        var point = data[0] % 32
+        if size == 2:
+            set point = (data[0] % 32) * 64 + data[1] % 64
+        else if size == 3:
+            set point = (data[0] % 16) * 4096 + (data[1] % 64) * 64 + data[2] % 64
+        else:
+            set point = (data[0] % 8) * 262144 + (data[1] % 64) * 4096 + (data[2] % 64) * 64 + data[3] % 64
+        if point < limit:
+            set run = list_push(run, one)
+        else:
+            set run = list_push(run, "&#" + int_to_text(point) + ";")
+    set parts = list_push(parts, text_join(run, ""))
+    return text_join(parts, "")
+
+pub fn frame_write_xml_with(frame: Frame, path: Text, options: XmlWriteOptions) -> Result[Int, StdError]:
+    var text = frame_to_xml_text(frame, options)?
+    let encoding = text_lower(options.encoding)
+    if encoding == "ascii" or encoding == "us-ascii":
+        set text = xml_with_char_refs(text, 128)
+    else if encoding == "latin-1" or encoding == "latin1" or encoding == "iso-8859-1" or encoding == "iso8859-1" or encoding == "l1":
+        set text = xml_with_char_refs(text, 256)
+    let written = source_write_text(path, text, options.compression, options.encoding, "strict", false)?
+    return Ok(frame_rows(frame))

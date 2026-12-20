@@ -1,0 +1,144 @@
+# Helpers the column functions share: reading any numeric kind as `i64` or `f64` values, errors,
+# and finding where values sit in a list of keys. Everything here takes columns and returns plain
+# arrays, so a function written against these works on `i64`, `f64`, the narrow kinds and the
+# kinds that count (`date`, `time`, `duration`, `period`, `timestamp`) alike.
+
+import "std:text"
+import "column.gu"
+
+# The `StdError` frames returns for a bad value (`E_FRAME_VALUE`), a wrong kind (`kind_failure`, `E_FRAME_KIND`) and
+# a wrong shape (`shape_failure`, `E_FRAME_SHAPE`).
+pub fn value_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+pub fn kind_failure(column: Column, wanted: Text) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected " + wanted)
+
+pub fn shape_failure(message: Text) -> StdError:
+    return frame_error("E_FRAME_SHAPE", message)
+
+# `f32` and `f64`.
+pub fn kind_is_floating(kind: Text) -> Bool:
+    return kind == "f64" or kind == "f32"
+
+# The integer kinds whose values are numbers: `i64` and the narrow ones.
+pub fn kind_is_integral(kind: Text) -> Bool:
+    return kind == "i64" or kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64"
+
+# A kind that holds numbers: integral or floating.
+pub fn kind_is_numeric_value(kind: Text) -> Bool:
+    return kind_is_integral(kind) or kind_is_floating(kind)
+
+pub fn column_is_numeric_value(column: Column) -> Bool:
+    return kind_is_numeric_value(column_kind(column))
+
+# The stored integers of a column of an integer kind, `0` in every missing slot: `i64`, the narrow
+# integers (a `u64` as its bit pattern), `bool` as 0 and 1, and the kinds that count (`timestamp`,
+# `date`, `time`, `duration`, `period`). Another kind gives an empty array; test with
+# `column_has_int_view` first.
+pub fn column_has_int_view(column: Column) -> Bool:
+    let kind = column_kind(column)
+    return column_stores_ints(column) or kind_is_integral(kind) or kind == "bool"
+
+pub fn column_int_view(column: Column) -> Array[i64]:
+    let kind = column_kind(column)
+    var values = array_i64_zeros([0])
+    if column_stores_ints(column):
+        set values = column_ints(column)
+    else if kind == "bool":
+        set values = array_to_i64(column_flags(column))
+    else if kind_is_integral(kind):
+        set values = narrow_ints(column)
+    else:
+        return values
+    if column_missing(column) == 0:
+        return values
+    return array_where(column_valid(column), values, array_i64_zeros([column_len(column)]))
+
+# The values of a numeric column as `f64` (`i64` and the narrow integers converted, a `u64` above
+# the `i64` range as the number it is, `bool` as 0.0 and 1.0), `0.0` in every missing slot.
+pub fn column_float_view(column: Column) -> Array[f64]:
+    let kind = column_kind(column)
+    var values = array_f64_zeros([0])
+    if kind == "f64":
+        set values = column_floats(column)
+    else if kind == "f32":
+        set values = narrow_floats(column)
+    else if kind == "u64":
+        let bits = narrow_ints(column)
+        set values = array_where(array_lt_scalar(bits, 0), array_add_scalar(array_to_f64(bits), 18446744073709551616.0), array_to_f64(bits))
+    else if column_has_int_view(column):
+        set values = array_to_f64(column_int_view(column))
+    else:
+        return values
+    if column_missing(column) == 0:
+        return values
+    return array_where(column_valid(column), values, array_f64_zeros([column_len(column)]))
+
+# The present values of a numeric column as `f64`.
+pub fn column_present_floats(column: Column) -> Array[f64]:
+    let values = column_float_view(column)
+    if column_missing(column) == 0:
+        return values
+    return array_filter(values, column_valid(column))
+
+# The mask of the rows present in both columns (empty when none is missing in either).
+pub fn joint_valid(a: Column, b: Column) -> Array[bool]:
+    if column_missing(a) == 0 and column_missing(b) == 0:
+        return array_bool_zeros([0])
+    return array_and(column_valid(a), column_valid(b))
+
+# A text of the cells of a column, one per row, in the form used to look values up (`NA` for a
+# missing one).
+pub fn column_keys(column: Column) -> List[Text]:
+    var keys: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set keys = list_push(keys, column_cell_text(column, row))
+        set row = row + 1
+    return keys
+
+# For each row of `values`, the position of its value among the rows of `keys` (a column of
+# distinct values of the same kind), or -1 when it is not there or is missing. Text goes through
+# the dictionary, so only the distinct values are looked up.
+pub fn column_lookup(values: Column, keys: Column) -> Array[i64]:
+    let rows = column_len(values)
+    var wanted: Map[Text, Int] = {}
+    var at = 0
+    while at < column_len(keys):
+        if array_get(column_valid(keys), at):
+            let key = column_cell_text(keys, at)
+            if not map_has(wanted, key):
+                set wanted = map_set(wanted, key, at)
+        set at = at + 1
+    if column_kind(values) == "text" or column_kind(values) == "category" or column_kind(values) == "json":
+        var found: List[Int] = []
+        for entry in column_dictionary(values):
+            match map_get(wanted, entry):
+                Some(position):
+                    set found = list_push(found, position)
+                None:
+                    set found = list_push(found, -1)
+        if len(found) == 0:
+            return array_i64_full([rows], -1)
+        let mapped = array_take(array_i64(found), column_codes(values))
+        if column_missing(values) == 0:
+            return mapped
+        return array_where(column_valid(values), mapped, array_i64_full([rows], -1))
+    var out: List[Int] = []
+    var row = 0
+    while row < rows:
+        var position = -1
+        if array_get(column_valid(values), row):
+            match map_get(wanted, column_cell_text(values, row)):
+                Some(found_at):
+                    set position = found_at
+                None:
+                    set position = -1
+        set out = list_push(out, position)
+        set row = row + 1
+    return array_i64(out)
+
+# The remainder of each value divided by `modulus`, with the sign of the divisor (Python's `%`).
+pub fn ints_mod_scalar(values: Array[i64], modulus: Int) -> Array[i64]:
+    return array_sub(values, array_mul_scalar(array_div_scalar(values, modulus), modulus))

@@ -92,6 +92,13 @@ Everyday forms: see `docs/reference.md`.
 - Deflate, zip and tar (artifact format 99): `std:compress` has `gzip_compress_level(data, level)`, `zlib_compress_level(data, level)` and `deflate_compress(data, level)` (level 0 to 9 or -1 for 6, `E_COMPRESS_ARGUMENT` otherwise, each `Result[Bytes, StdError]`), `deflate_decompress(data, max_output)` for a raw stream, `crc32(data)` and `adler32(data)` as `Int`, `crc32_update(crc, data)` and `adler32_update(adler, data)`, and `gzip_compress_file_level(source, destination, level)`; `gzip_compress` and `zlib_compress` stay at level 6. `std:zip` has `zip_list(archive) -> Result[List[ZipEntry], StdError]`, `zip_read_entry(archive, name, max_output)`, `zip_extract(archive, destination)`, `zip_write(directory, archive, level)`, `zip_write_entries(archive, entries: List[ZipInput], level)`, the in-memory `zip_list_bytes`, `zip_read_entry_bytes`, `zip_extract_bytes` and `zip_pack`, and `_password` forms for traditional zip encryption; the errors are `E_ZIP_FORMAT`, `E_ZIP_UNSUPPORTED`, `E_ZIP_PATH`, `E_ZIP_PASSWORD`, `E_ZIP_CRC`, `E_ZIP_NOT_FOUND` and `E_ZIP_LIMIT`. `std:tar` adds `tar_write_compressed(directory, archive, compression, level)`, `tar_read_compressed(archive, destination, compression)` and `tar_list_compressed(archive, compression)` for gzip, zstd and Brotli archives. See `docs/reference.md`.
 - bzip2 and xz (artifact format 100): `std:compress` has `bzip2_compress(data)`, `bzip2_compress_level(data, level)` (1 to 9, -1 for 9) and `bzip2_decompress(data, max_output)`, `xz_compress(data)`, `xz_compress_preset(data, preset, extreme, check)`, `xz_compress_filters(data, filters, check)`, `xz_decompress(data, max_output)`, `xz_decompress_memlimit(data, max_output, memlimit)`, `lzma_alone_compress(data, preset, extreme)`, `lzma_alone_compress_filters(data, filters)`, `lzma_alone_decompress(data, max_output, memlimit)`, `lzma_raw_compress(data, filters)`, `lzma_raw_decompress(data, filters, max_output, memlimit)`, `lzma_is_check_supported(check)` and the file forms of each. They are Guion's own, in safe Rust, with no outside library; the encoder's presets follow xz 5.x (dictionary, lc, lp, pb, mode, nice length and match finder per preset, and the extreme flag) and the delta and BCJ filters (x86, powerpc, ia64, arm, armthumb, sparc, arm64, riscv) read and write. A bad level, preset, check or filter chain is `E_COMPRESS_ARGUMENT`; a filter, check or option this build does not offer is `E_COMPRESS_UNSUPPORTED`; a stream that would need more memory than the limit is `E_COMPRESS_MEMLIMIT`; the decompressors give `E_COMPRESS_LIMIT`, `E_COMPRESS_TRUNCATED`, `E_COMPRESS_CORRUPT` and `E_COMPRESS_TRAILING_DATA` as the other codecs do. `std:zip` reads and writes bzip2 and LZMA entries (`zip_write_method`, `zip_pack_method`), and `std:tar` reads and writes `"bzip2"` and `"xz"` archives.
 - Parquet (artifact format 96; nested columns, bytes columns, LZO and encryption at format 112): `std:parquet` declares `record ParquetColumn` (the fields of `CsvColumn`, with `kind` one of `"i64"`, `"f64"`, `"bool"`, `"text"`, `"timestamp"`, `"bytes"`, `"list"`, `"struct"` or `"map"`, where a timestamp is microseconds since the epoch in `ints`, and with `offsets: Array[i64]`, `data: Bytes` and `children: List[ParquetColumn]` for the four newer kinds), `record ParquetField` (`name`, `physical`, `logical`, `kind`, `optional`, `nested`) and `record ParquetKeys` (`footer_key`, `footer_key_metadata`, `column_names`, `column_keys`, `column_metadata`, `aad_prefix`, `algorithm`, `plaintext_footer`, `store_aad_prefix`, built with `parquet_keys_none()`, `parquet_keys(footer_key)` and the `parquet_keys_with_*`, `parquet_keys_ctr` and `parquet_keys_plaintext_footer` functions), and has `parquet_schema(path: Text) -> Result[List[ParquetField], StdError]`, `parquet_rows(path: Text) -> Result[Int, StdError]`, `parquet_read_columns(path: Text, columns: List[Text]) -> Result[List[ParquetColumn], StdError]`, `parquet_read_columns_bytes(data: Bytes, columns: List[Text]) -> Result[List[ParquetColumn], StdError]` and `parquet_write_columns(path: Text, columns: List[ParquetColumn], codec: Text) -> Result[Int, StdError]`, each also with a `_with` form that takes a `ParquetKeys` last (for an encrypted file, or to write one). The ten native operations `native_parquet_schema`, `native_parquet_rows`, `native_parquet_read_columns`, `native_parquet_read_columns_bytes` and `native_parquet_write_columns` (instructions `ParquetSchema`, `ParquetRows`, `ParquetReadColumns`, `ParquetReadColumnsBytes` and `ParquetWriteColumns`, tags 245 to 249, with the eight-field `ParquetColumn` and no keys) and their `_keyed` forms (instruction `Parquet`, tag 254 group 16, format 112) return `FileError` values that the module turns into `StdError`; reading needs the file-read grant (effect `filesystem.read`), writing the file-write grant (`filesystem.write`), and the browser VM answers `R_HOST_UNSUPPORTED`. The file is read one row group at a time; a text column is merged into one dictionary in order of first appearance; allocations are charged to `allocation_limit_bytes` and a page that decompresses past `decompress_limit_bytes` is `E_COMPRESS_LIMIT`. The conversions, the codecs (none, Snappy, gzip, zstd, Brotli, `LZ4_RAW`, Hadoop `LZ4`, LZO), the encodings, the encryption layouts and the error codes `E_PARQUET_FORMAT`, `E_PARQUET_UNSUPPORTED`, `E_PARQUET_VALUE`, `E_PARQUET_COLUMN`, `E_PARQUET_ARGUMENT`, `E_PARQUET_SHAPE` and `E_PARQUET_KEY` are in `docs/reference.md` and the header of `language/stdlib/parquet.gu`.
+- Frames round 2 (artifact format 113): the `Frames` instruction (tag 254, group 17) carries thirteen operations. `std:time` gains `time_local_datetime(instant, zone)` and `time_zone_offset(instant, zone)` (an IANA name or a fixed offset; pure, and the browser VM runs them), `time_parse_timestamps(values: List[Text], format: Text) -> Result[TimestampBatch, TimeError]` (one compiled format over a whole list, with `micros: Array[i64]`, `ok: Array[bool]`, `first_error`, `error_code` and `error_message`), `format_instant_with(instant, format, zone)` (strftime directives `%Y %y %m %d %e %H %I %p %M %S %f %j %w %u %a %A %b %B %z %F %T %D %R %%`), and `parse_timestamp_with` reads the strptime directives `%Y %y %m %d %e %H %I %M %S %f %j %U %W %w %u %G %V %p %b %B %a %A %z %Z %c %x %X %%` by the same reader. `std:compress` gains `lz4_frame_compress(data)` and `lz4_frame_decompress(data, max_output)` for the LZ4 frame format (pure; checksums checked; skippable and concatenated frames read). `std:csv` gains `csv_read_columns_with(path, options)`, `csv_read_columns_bytes(data, options)` (pure; the browser VM runs it), `csv_open_columns(path, options)` and `csv_next_columns(reader, rows)`, with the options `sep`, `quotechar`, `doublequote`, `escapechar`, `quoting`, `comment`, `lineterminator`, `skipinitialspace`, `skip_blank_lines`, `header`, `names`, `usecols`, `usecols_index`, `skiprows`, `skiprows_lines`, `skipfooter`, `nrows`, `na_filter`, `keep_default_na`, `na_values`, `true_values`, `false_values`, `thousands`, `decimal`, `encoding`, `encoding_errors`, `kind.NAME`, `default_kind` and `on_bad_lines` (an option that is not listed is `E_CSV_OPTION`; the others `R_CSV_MALFORMED`, `R_FILE_UTF8`, `E_CSV_VALUE` and `E_CSV_EMPTY`). `std:parquet` gains `parquet_row_groups(path)` (each row group's rows, size and, for each flat column, its null count and minimum and maximum) and `parquet_read_columns_groups(path, columns, groups)`, each with a `_with` form taking `ParquetKeys`. `std:fs` gains `fs_write_bytes(writer, data)`. The file operations need the file grants and the browser VM answers `R_HOST_UNSUPPORTED` for them. See `docs/reference.md`.
+- Frames windows and time series (artifact format 114): seven array functions (`array_rolling_min`, `array_rolling_max`, `array_rolling_quantile`, `array_rolling_moments`, `array_ewm`, `array_calendar`, `array_select`), all pure and run by the browser VM, for the rolling and exponentially weighted windows, calendar parts and order statistics of the frames package.
+- Frames JSON reader and row writer (artifact format 115): `native_json_read_columns(data: Bytes, options: Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]` reads a JSON array of objects, or JSON lines (option `lines` `true`, option `nrows`), into typed columns (kind `json` for nested or mixed values) and gives an `Err` for malformed, over-deep (128 levels), duplicate-key or non-UTF-8 input; `native_render_rows(ints: List[Array[i64]], floats: List[Array[f64]], flags: List[Array[bool]], entries: List[List[Text]], texts: List[Text]) -> Text` writes rows of columns as one text for the frames package's CSV and JSON writers. Both are pure and run by the browser VM.
+- Frames binary readers (artifact format 115): `native_bytes_gather(data: Bytes, start: Int, stride: Int, width: Int, rows: Int, reverse: Bool) -> Result[Bytes, StdError]` gathers the `width` bytes at `start + i * stride` of each row (each value's bytes reversed with `reverse`, to read big-endian numbers with `array_*_from_bytes`) and `native_bytes_text_column(data: Bytes, offsets: Array[i64], encoding: Text, trim: Int) -> Result[TextMapping, StdError]` reads the text between successive offsets as a dictionary and codes (`trim` 0 none, 1 trailing NULs, 2 trailing spaces and NULs, 3 from the first NUL). A range outside the bytes, a negative or overflowing number, bytes that are not in the encoding or a result over the allocation limit is an `Err` (`E_BYTES_RANGE`, `E_BYTES_LIMIT`, `E_ENCODING_INVALID`), never a fault. Both are pure and run by the browser VM.
+- Frames SAS readers (artifact format 115): `native_sas_expand(data: Bytes, ats: Array[i64], sls: Array[i64], row_length: Int, how: Int) -> Result[Bytes, StdError]` expands the rows of a SAS data set that are held in data subheaders (subheader `i` is `sls[i]` bytes at `ats[i]`; one as long as a row is the row; `how` 1 SASYZCRL, 2 SASYZCR2) to `row_length` bytes each, and `native_sas_pages(data: Bytes, header_length: Int, page_length: Int, bit_offset: Int, int_len: Int, ptr_len: Int, flags: Int) -> Result[Array[i64], StdError]` walks the pages of a `.sas7bdat` file (`flags` bit 0 little-endian, bit 1 64-bit) and lists each page's metadata and data subheaders. A place outside the bytes, a command cut short, a copy from before a row's start, a row of the wrong length, a subheader outside its page or of no known kind or a result over the allocation limit is an `Err` (`E_SAS_ROW`, `E_SAS_PAGE`, `E_BYTES_LIMIT`), never a fault. Both are pure and run by the browser VM.
+- Frames binary writers and float checks (artifact format 115): `native_f64_nonfinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold a NaN or an infinity, in order; another width or a partial value gives an empty array), `native_bits_unpack` (`(data: Bytes, count: Int) -> Array[bool]`, the first `count` bits, least significant bit of each byte first; a `count` that is negative or beyond the bits gives an empty array), `native_bits_pack` (`(flags: Array[bool]) -> Bytes`, the flags packed least significant bit first and padded with zero bits) `native_f64_finite_flags` (`(data: Bytes, width: Int) -> Array[bool]`, whether each 4-byte or 8-byte little-endian float is finite; another width or a partial value gives an empty array), `native_f64_infinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold an infinity, in order; a NaN is not one; another width or a partial value gives an empty array), `native_f64_blank` (`(data: Bytes, width: Int) -> Bytes`, the bytes with every NaN and infinity of 4-byte or 8-byte little-endian floats set to zero; another width or a partial value gives the bytes as they are) and `native_bytes_expand` (`(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Bytes, StdError]`, the bytes `data[offsets[c]..offsets[c + 1]]` of each code `c`, one after another; a code outside the offsets, offsets that decrease or lie outside `data`, or a result over the allocation limit is an `Err` (`E_BYTES_RANGE`, `E_BYTES_LIMIT`)). All seven are pure and run by the browser VM.
+- Frames speed round (artifact format 114): ten array functions (`array_ffill_index`, `array_bfill_index`, `array_rank`, `array_cummax`, `array_cummin`, `array_cumprod`, `array_group_median`, `array_group_nunique`, `array_hash_mix`, `array_merge_index`) and five Frames functions over text dictionaries and instants (`native_text_entry_ints`, `native_text_entry_map`, `native_text_entry_mask`, `native_text_dictionary`, `native_format_instants`), all pure and run by the browser VM; each gives what the frames package computed before in plain Guion.
 - CSV into columns (artifact format 64): `csv_read_columns(path: Text, kinds: Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]` reads a whole CSV file into typed columns and needs the `files` read capability, as `csv_open` does. `std:csv` declares `record CsvColumn` with `name: Text`, `kind: Text` (`"i64"`, `"f64"`, `"bool"` or `"text"`), `ints: Array[i64]`, `floats: Array[f64]`, `flags: Array[bool]`, `codes: Array[i64]`, `dictionary: List[Text]` and `valid: Array[bool]`. Only the storage for the column's kind has the column's length (for text, `codes` and `dictionary`); the other arrays are empty. `valid` is true where a value is present; a missing row holds 0, 0.0, false or code 0. The first record is the header; a leading UTF-8 byte-order mark is dropped and blank lines are skipped, except that in a file whose header has one column a blank line is a missing value; fields are split and quoted exactly as `csv_next` does, and a record with the wrong number of fields fails with `R_CSV_MALFORMED` and its line. A column not named in `kinds` takes the first of `i64`, `f64`, `bool`, `text` that holds every present value: `i64` is an integer within the i64 range (a larger one makes the column `f64`), `f64` is what `text_parse_float` accepts, `bool` is exactly `true` or `false`, and a column with no present value is `text`. An unquoted empty field is missing; a quoted empty field (`""`) is missing in a numeric or `bool` column and is the empty text in a `text` column, and does not force a column to `text`. `kinds` fixes a column's kind by name; a value that does not fit fails with `E_CSV_VALUE`, its line and 1-based column, and the message ``column `NAME`: `VALUE` is not KIND``; a name in `kinds` that is not in the header, or an unknown kind, fails with `E_CSV_VALUE` on line 1. Text codes are dense, in first-seen order. The file is streamed and is not checked against `max_file_bytes`; each record is held to that limit, and every array, list and text produced, including transient buffers, is charged to the allocation budget. `csv_open`, `csv_next` and `file_open_lines` stream the same way and no longer check the whole file against `max_file_bytes`; `read_text`, `read_bytes` and other whole-file reads still do. An `R_ALLOCATION_LIMIT` message ends with the setting that raises it, `allocation_limit_bytes` under `[runtime]` in `guion.toml`.
 - Runtime and compile errors preserve source spans. Format-17 artifacts add Bytes values and byte file operations; format-18 artifacts add source-level Python keyword calls; format-19 artifacts add HTTP GET and `HttpError`; format-38 artifacts add byte HTTP; format-39 artifacts add explicitly granted clock access; format-16 metadata carries source and dependency-lock provenance; format-15 metadata and format-14 artifacts remain readable. Runtime combines recorded ceilings with host policy by taking the stricter value. The bytecode is an implementation detail apart from the versioned artifact boundary.
 
@@ -117,10 +124,12 @@ array_argmin(Array[$N]) -> Int
 array_argsort(Array[$N]) -> Array[i64]
 array_asin(Array[$F]) -> Array[$F]
 array_atan(Array[$F]) -> Array[$F]
+array_bfill_index(Array[bool], Int, Int) -> Array[i64]
 array_bool(List[Bool]) -> Array[bool]
 array_bool_from_bytes(Bytes) -> Array[bool]
 array_bool_full(List[Int], Bool) -> Array[bool]
 array_bool_zeros(List[Int]) -> Array[bool]
+array_calendar(Array[i64], Int) -> Array[i64]
 array_ceil(Array[$F]) -> Array[$F]
 array_clip(Array[$N], Elem[$N], Elem[$N]) -> Array[$N]
 array_concat(List[Array[$A]]) -> Array[$A]
@@ -128,6 +137,9 @@ array_cos(Array[$F]) -> Array[$F]
 array_cosh(Array[$F]) -> Array[$F]
 array_count(Array[bool]) -> Int
 array_count_by(Array[i64], Int) -> Array[i64]
+array_cummax(Array[$N]) -> Array[$N]
+array_cummin(Array[$N]) -> Array[$N]
+array_cumprod(Array[$N]) -> Array[$N]
 array_cumsum(Array[$N]) -> Array[$N]
 array_div(Array[$N], Array[$N]) -> Array[$N]
 array_div_scalar(Array[$N], Elem[$N]) -> Array[$N]
@@ -135,6 +147,7 @@ array_dot(Array[$N], Array[$N]) -> Elem[$N]
 array_eq(Array[$A], Array[$A]) -> Array[bool]
 array_eq_scalar(Array[$A], Elem[$A]) -> Array[bool]
 array_equal(Array[$A], Array[$A]) -> Bool
+array_ewm(Array[f64], Array[f64], Array[f64]) -> Array[f64]
 array_exp(Array[$F]) -> Array[$F]
 array_f32(List[Float64]) -> Array[f32]
 array_f32_from_bytes(Bytes) -> Array[f32]
@@ -148,6 +161,7 @@ array_f64_normal(Int, List[Int]) -> Array[f64]
 array_f64_random(Int, List[Int]) -> Array[f64]
 array_f64_zeros(List[Int]) -> Array[f64]
 array_factorize(Array[$A]) -> Array[i64]
+array_ffill_index(Array[bool], Int, Int) -> Array[i64]
 array_filter(Array[$A], Array[bool]) -> Array[$A]
 array_first_index(Array[i64], Int) -> Array[i64]
 array_flatten(Array[$A]) -> Array[$A]
@@ -156,8 +170,11 @@ array_ge(Array[$N], Array[$N]) -> Array[bool]
 array_ge_scalar(Array[$N], Elem[$N]) -> Array[bool]
 array_get(Array[$A], Int) -> Elem[$A]
 array_get_at(Array[$A], List[Int]) -> Elem[$A]
+array_group_median(Array[f64], Array[i64], Int) -> Array[f64]
+array_group_nunique(Array[$N], Array[i64], Int) -> Array[i64]
 array_gt(Array[$N], Array[$N]) -> Array[bool]
 array_gt_scalar(Array[$N], Elem[$N]) -> Array[bool]
+array_hash_mix(Array[i64], Int) -> Array[i64]
 array_i16(List[Int]) -> Array[i16]
 array_i16_from_bytes(Bytes) -> Array[i16]
 array_i16_full(List[Int], Int) -> Array[i16]
@@ -191,6 +208,7 @@ array_maximum(Array[$N], Array[$N]) -> Array[$N]
 array_mean(Array[$N]) -> Float64
 array_mean_axis(Array[$N], Int) -> Array[f64]
 array_mean_by(Array[$N], Array[i64], Int) -> Array[f64]
+array_merge_index(Array[$N], Array[$N], Int) -> Array[i64]
 array_min(Array[$N]) -> Elem[$N]
 array_min_axis(Array[$N], Int) -> Array[$N]
 array_min_by(Array[$N], Array[i64], Int) -> Array[$N]
@@ -205,8 +223,14 @@ array_not(Array[bool]) -> Array[bool]
 array_or(Array[bool], Array[bool]) -> Array[bool]
 array_pow(Array[$F], Float64) -> Array[$F]
 array_prod(Array[$N]) -> Elem[$N]
+array_rank(Array[f64], Array[bool], Int) -> Array[f64]
 array_reshape(Array[$A], List[Int]) -> Array[$A]
+array_rolling_max(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_min(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_moments(Array[f64], Array[i64], Array[f64]) -> Array[f64]
+array_rolling_quantile(Array[f64], Array[i64], Array[f64]) -> Array[f64]
 array_round(Array[$F]) -> Array[$F]
+array_select(Array[f64], Array[i64]) -> Array[f64]
 array_set(Array[$A], Int, Elem[$A]) -> Array[$A]
 array_set_at(Array[$A], List[Int], Elem[$A]) -> Array[$A]
 array_shape(Array[$A]) -> List[Int]
@@ -393,10 +417,15 @@ native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
 native_base64url_encode(Bytes) -> Text
+native_bits_pack(Array[bool]) -> Bytes
+native_bits_unpack(Bytes, Int) -> Array[bool]
 native_brotli_compress(Bytes) -> Bytes
 native_brotli_compress_level(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress_window(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
+native_bytes_expand(Bytes, Array[i64], Array[i64]) -> Result[Bytes, Record[StdError]]
+native_bytes_gather(Bytes, Int, Int, Int, Int, Bool) -> Result[Bytes, Record[StdError]]
+native_bytes_text_column(Bytes, Array[i64], Text, Int) -> Result[Record[TextMapping], Record[StdError]]
 native_bytes_xor(Bytes, Bytes) -> Bytes
 native_bzip2_compress(Bytes) -> Bytes
 native_bzip2_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -436,6 +465,10 @@ native_crypto_x509_dns_names(Bytes) -> Result[List[Text], Record[StdError]]
 native_crypto_x509_rsa_public_key(Bytes) -> Result[List[Bytes], Record[StdError]]
 native_crypto_x509_validity(Bytes) -> Result[List[Int], Record[StdError]]
 native_crypto_x509_verify_issued_by(Bytes, Bytes) -> Result[Bool, Record[StdError]]
+native_csv_next_columns(FileReader, Int) -> Result[Option[List[Record[CsvColumn]]], FileError]
+native_csv_open_columns(Text, Map[Text, Text]) -> Result[FileReader, FileError]
+native_csv_read_columns_bytes(Bytes, Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
+native_csv_read_columns_with(Text, Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
 native_deflate_adler32(Bytes) -> Int
 native_deflate_adler32_update(Int, Bytes) -> Int
 native_deflate_compress(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -446,6 +479,12 @@ native_deflate_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_decompress_with_dictionary(Bytes, Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_gzip_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_deflate_zlib_compress_level(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_f64_blank(Bytes, Int) -> Bytes
+native_f64_finite_flags(Bytes, Int) -> Array[bool]
+native_f64_infinite_rows(Bytes, Int) -> Array[i64]
+native_f64_nonfinite_rows(Bytes, Int) -> Array[i64]
+native_file_write_bytes(FileWriter, Bytes) -> Result[Unit, FileError]
+native_format_instants(Array[i64], Text) -> Option[Record[TextMapping]]
 native_fs_brotli_compress_file(Text, Text, Text) -> Result[Int, FileError]
 native_fs_brotli_decompress_file(Text, Text) -> Result[Int, FileError]
 native_fs_bzip2_compress_file(Text, Text, Text) -> Result[Int, FileError]
@@ -497,10 +536,14 @@ native_gzip_compress(Bytes) -> Bytes
 native_gzip_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_hex_decode(Text) -> Option[Bytes]
 native_hex_encode(Bytes) -> Text
+native_html_parse(Bytes) -> Result[Record[HtmlNodes], Record[StdError]]
+native_json_read_columns(Bytes, Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
 native_log_append(Text, Text) -> Result[Unit, FileError]
 native_log_default_level() -> Text
 native_lz4_compress(Bytes) -> Bytes
 native_lz4_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_lz4_frame_compress(Bytes) -> Bytes
+native_lz4_frame_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_math_abs(Float64) -> Float64
 native_math_acos(Float64) -> Float64
 native_math_asin(Float64) -> Float64
@@ -535,7 +578,9 @@ native_net_udp_send_to(Int, Text, Int, Bytes) -> Result[Int, List[Text]]
 native_parquet_read_columns(Text, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes(Bytes, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes_keyed(Bytes, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
+native_parquet_read_columns_groups(Text, List[Text], List[Int], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_keyed(Text, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
+native_parquet_row_groups(Text, Record[ParquetKeys]) -> Result[List[Record[ParquetRowGroup]], FileError]
 native_parquet_rows(Text) -> Result[Int, FileError]
 native_parquet_rows_keyed(Text, Record[ParquetKeys]) -> Result[Int, FileError]
 native_parquet_schema(Text) -> Result[List[Record[ParquetField]], FileError]
@@ -577,6 +622,10 @@ native_regex_search_spans(Text, Int, Text, Int, Int) -> Result[Option[List[Int]]
 native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
+native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_runtime_limit(Text) -> Int
+native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
+native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
 native_sha1(Bytes) -> Bytes
 native_snappy_compress(Bytes) -> Bytes
 native_snappy_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -585,14 +634,25 @@ native_sqlite_begin_read(Db) -> Result[Transaction, Record[StdError]]
 native_sqlite_close(Db) -> Result[Unit, Record[StdError]]
 native_sqlite_commit(Transaction) -> Result[Unit, Record[StdError]]
 native_sqlite_execute(Transaction, Text, List[Record[SqlValue]]) -> Result[Int, Record[StdError]]
+native_sqlite_insert_columns(Transaction, Text, List[Record[SqlColumn]], Int) -> Result[Int, Record[StdError]]
 native_sqlite_open(Text) -> Result[Db, Record[StdError]]
 native_sqlite_query(Transaction, Text, List[Record[SqlValue]]) -> Result[List[Record[SqlRow]], Record[StdError]]
+native_sqlite_query_columns(Transaction, Text, List[Record[SqlValue]]) -> Result[List[Record[SqlColumn]], Record[StdError]]
 native_sqlite_rollback(Transaction) -> Result[Unit, Record[StdError]]
 native_stdin_read_all() -> Result[Bytes, Record[StdError]]
 native_stdin_read_line() -> Result[Option[Text], Record[StdError]]
 native_text_casefold(Text) -> Text
 native_text_collapse_whitespace(Text) -> Text
+native_text_dictionary(List[Text]) -> Record[TextMapping]
+native_text_entry_ints(List[Text], Int) -> Array[i64]
+native_text_entry_map(List[Text], Int, Text, Text, List[Int]) -> Record[TextMapping]
+native_text_entry_mask(List[Text], Text, Int) -> Result[Array[bool], Text]
 native_text_normalize(Text, Text) -> Result[Text, Record[StdError]]
+native_text_parse_column(Text, List[Text], Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]
+native_time_local_datetime(Record[Instant], Text) -> Result[Record[LocalDateTime], Record[TimeError]]
+native_time_parse_timestamp_with(Text, Text) -> Result[Record[Instant], Record[TimeError]]
+native_time_parse_timestamps(List[Text], Text) -> Result[Record[TimestampBatch], Record[TimeError]]
+native_time_zone_offset(Record[Instant], Text) -> Result[Int, Record[TimeError]]
 native_tls_accept(Int, Int, Text, Text) -> Result[Int, List[Text]]
 native_tls_accept_verified(Int, Int, Text, Text, Text) -> Result[Int, List[Text]]
 native_tls_connect(Text, Int, Int, Text) -> Result[Int, List[Text]]
@@ -780,6 +840,8 @@ std:compress — pub fn snappy_compress(data: Bytes) -> Bytes
 std:compress — pub fn snappy_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]
 std:compress — pub fn lz4_compress(data: Bytes) -> Bytes
 std:compress — pub fn lz4_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]
+std:compress — pub fn lz4_frame_compress(data: Bytes) -> Bytes
+std:compress — pub fn lz4_frame_decompress(data: Bytes, max_output: Int) -> Result[Bytes, StdError]
 std:compress — pub fn zstd_compress_level(data: Bytes, level: Int) -> Result[Bytes, StdError]
 std:compress — pub fn zstd_train_dictionary(samples: List[Bytes], size: Int) -> Result[Bytes, StdError]
 std:compress — pub fn zstd_compress_with_dictionary(data: Bytes, dictionary: Bytes, level: Int) -> Result[Bytes, StdError]
@@ -884,6 +946,11 @@ std:crypto — pub fn bytes_xor_key(data: Bytes, key: Bytes) -> Bytes
 std:csv — pub fn csv_open_reader(path: Text) -> Result[FileReader, FileError]
 std:csv — pub fn csv_next_row(reader: FileReader) -> Result[Option[CsvRow], FileError]
 std:csv — pub fn csv_encode_rows(rows: List[List[Text]]) -> Result[Text, FileError]
+std:csv — pub fn csv_list(items: List[Text]) -> Text
+std:csv — pub fn csv_read_columns_with(path: Text, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]
+std:csv — pub fn csv_read_columns_bytes(data: Bytes, options: Map[Text, Text]) -> Result[List[CsvColumn], FileError]
+std:csv — pub fn csv_open_columns(path: Text, options: Map[Text, Text]) -> Result[FileReader, FileError]
+std:csv — pub fn csv_next_columns(reader: FileReader, rows: Int) -> Result[Option[List[CsvColumn]], FileError]
 std:currency_data — pub fn currency_minor_units(code: Text) -> Option[Int]
 std:decimal — pub fn decimal_zero() -> Decimal
 std:decimal — pub fn decimal_from_int(value: Int) -> Result[Decimal, StdError]
@@ -1035,6 +1102,7 @@ std:fs — pub fn fs_next_line(reader: FileReader) -> Result[Option[SourceLine],
 std:fs — pub fn fs_close_reader(reader: FileReader) -> Result[Unit, FileError]
 std:fs — pub fn fs_open_writer(path: Text) -> Result[FileWriter, FileError]
 std:fs — pub fn fs_write(writer: FileWriter, text: Text) -> Result[Unit, FileError]
+std:fs — pub fn fs_write_bytes(writer: FileWriter, data: Bytes) -> Result[Unit, FileError]
 std:fs — pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]
 std:fs — pub fn fs_exists(path: Text) -> Result[Bool, FileError]
 std:fs — pub fn fs_kind(path: Text) -> Result[Text, FileError]
@@ -1235,6 +1303,10 @@ std:parquet — pub fn parquet_read_columns_bytes(data: Bytes, columns: List[Tex
 std:parquet — pub fn parquet_read_columns_bytes_with(data: Bytes, columns: List[Text], keys: ParquetKeys) -> Result[List[ParquetColumn], StdError]
 std:parquet — pub fn parquet_write_columns(path: Text, columns: List[ParquetColumn], codec: Text) -> Result[Int, StdError]
 std:parquet — pub fn parquet_write_columns_with(path: Text, columns: List[ParquetColumn], codec: Text, keys: ParquetKeys) -> Result[Int, StdError]
+std:parquet — pub fn parquet_row_groups(path: Text) -> Result[List[ParquetRowGroup], StdError]
+std:parquet — pub fn parquet_row_groups_with(path: Text, keys: ParquetKeys) -> Result[List[ParquetRowGroup], StdError]
+std:parquet — pub fn parquet_read_columns_groups(path: Text, columns: List[Text], groups: List[Int]) -> Result[List[ParquetColumn], StdError]
+std:parquet — pub fn parquet_read_columns_groups_with(path: Text, columns: List[Text], groups: List[Int], keys: ParquetKeys) -> Result[List[ParquetColumn], StdError]
 std:path — pub fn path_is_absolute(path: Text) -> Bool
 std:path — pub fn path_normalize(path: Text) -> Text
 std:path — pub fn path_join(base: Text, child: Text) -> Text
@@ -1346,6 +1418,8 @@ std:sqlite — pub fn sqlite_begin(database: Db) -> Result[Transaction, StdError
 std:sqlite — pub fn sqlite_begin_read(database: Db) -> Result[Transaction, StdError]
 std:sqlite — pub fn sqlite_execute(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[Int, StdError]
 std:sqlite — pub fn sqlite_query(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[List[SqlRow], StdError]
+std:sqlite — pub fn sqlite_query_columns(transaction: Transaction, sql: Text, values: List[SqlValue]) -> Result[List[SqlColumn], StdError]
+std:sqlite — pub fn sqlite_insert_columns(transaction: Transaction, prefix: Text, columns: List[SqlColumn], per_statement: Int) -> Result[Int, StdError]
 std:sqlite — pub fn sqlite_commit(transaction: Transaction) -> Result[Unit, StdError]
 std:sqlite — pub fn sqlite_rollback(transaction: Transaction) -> Result[Unit, StdError]
 std:sqlite — pub fn sqlite_close(database: Db) -> Result[Unit, StdError]
@@ -1384,6 +1458,10 @@ std:time — pub fn utc_weekday(value: Instant) -> Int
 std:time — pub fn resolve_local(local: LocalDateTime, timezone: Text) -> Result[TemporalResolution, TimeError]
 std:time — pub fn time_zone_data_version() -> Text
 std:time — pub fn parse_timestamp_with(value: Text, format: Text) -> Result[Instant, TimeError]
+std:time — pub fn time_parse_timestamps(values: List[Text], format: Text) -> Result[TimestampBatch, TimeError]
+std:time — pub fn time_local_datetime(value: Instant, timezone: Text) -> Result[LocalDateTime, TimeError]
+std:time — pub fn time_zone_offset(value: Instant, timezone: Text) -> Result[Int, TimeError]
+std:time — pub fn format_instant_with(value: Instant, format: Text, timezone: Text) -> Result[Text, TimeError]
 std:toml — pub fn toml_parse(source: Text) -> Result[TomlDocument, StdError]
 std:toml — pub fn toml_has(document: TomlDocument, path: List[Text]) -> Bool
 std:toml — pub fn toml_get_text(document: TomlDocument, path: List[Text]) -> Result[Text, StdError]
@@ -1523,6 +1601,7 @@ std:zip — pub fn zip_extract_password(archive: Text, destination: Text, passwo
 std:zip — pub fn zip_write(directory: Text, archive: Text, level: Int) -> Result[Int, StdError]
 std:zip — pub fn zip_write_comment(directory: Text, archive: Text, level: Int, comment: Text) -> Result[Int, StdError]
 std:zip — pub fn zip_write_method(directory: Text, archive: Text, method: Text, level: Int, comment: Text) -> Result[Int, StdError]
+std:zip — pub fn zip_pack_stored(entries: List[ZipInput], stored: List[Text], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack_method(entries: List[ZipInput], method: Text, level: Int, comment: Text) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack(entries: List[ZipInput], level: Int) -> Result[Bytes, StdError]
 std:zip — pub fn zip_pack_comment(entries: List[ZipInput], level: Int, comment: Text) -> Result[Bytes, StdError]
@@ -1731,6 +1810,8 @@ E_BODY_LIMITS_INVALID
 E_BODY_MALFORMED
 E_BODY_NOT_MULTIPART
 E_BODY_STORE_FAILED
+E_BYTES_LIMIT
+E_BYTES_RANGE
 E_CALL_ARITY
 E_CALL_KEYWORD
 E_CAPABILITY_UNSUPPORTED
@@ -1764,6 +1845,8 @@ E_COOKIE_SAMESITE_NONE_NEEDS_SECURE
 E_CRYPTO_AUTHENTICATION
 E_CRYPTO_INPUT
 E_CRYPTO_SCHEME
+E_CSV_EMPTY
+E_CSV_OPTION
 E_CSV_VALUE
 E_DAGCBOR_DECODE
 E_DAGCBOR_LINK
@@ -1822,10 +1905,17 @@ E_FORMULA_SHEET_REF
 E_FORMULA_SYNTAX
 E_FORMULA_TYPE
 E_FORMULA_VERSION
+E_FRAME_ARGUMENT
 E_FRAME_COLUMN
+E_FRAME_EXPR
+E_FRAME_FORMAT
+E_FRAME_INDEX
 E_FRAME_KIND
+E_FRAME_MERGE
+E_FRAME_NAME
 E_FRAME_PARSE
 E_FRAME_SHAPE
+E_FRAME_TZ
 E_FRAME_VALUE
 E_FSTRING_HOLE
 E_FSTRING_TYPE
@@ -1844,6 +1934,7 @@ E_HEX_INVALID
 E_HLC
 E_HLC_COUNTER
 E_HLC_DRIFT
+E_HTML_LIMIT
 E_HTTP_BODY_TOO_LARGE
 E_HTTP_CLOSED
 E_HTTP_HEADER_INVALID
@@ -1879,9 +1970,14 @@ E_INDENT_WIDTH
 E_INTERNAL
 E_INT_LITERAL
 E_INT_PARSE
+E_JSON_DEPTH
+E_JSON_DUPLICATE
+E_JSON_ENCODING
 E_JSON_INDEX
+E_JSON_INFINITY
 E_JSON_MISSING
 E_JSON_SHAPE
+E_JSON_SYNTAX
 E_JSON_TYPE
 E_LABEL_DUPLICATE
 E_LABEL_UNKNOWN
@@ -1956,6 +2052,7 @@ E_PARQUET_ARGUMENT
 E_PARQUET_COLUMN
 E_PARQUET_FORMAT
 E_PARQUET_KEY
+E_PARQUET_LIMIT
 E_PARQUET_SHAPE
 E_PARQUET_UNSUPPORTED
 E_PARQUET_VALUE
@@ -2016,6 +2113,8 @@ E_RESULT_TRY_ERROR
 E_RESULT_TRY_FUNCTION
 E_RESULT_TRY_TYPE
 E_RETURN_MISSING
+E_SAS_PAGE
+E_SAS_ROW
 E_SCOPE_ESCAPE
 E_SEAL_FORMAT
 E_SEAL_OPEN
@@ -2033,6 +2132,7 @@ E_SOURCE_READ
 E_SQLITE_BEGIN
 E_SQLITE_CANCELLED
 E_SQLITE_CAPABILITY
+E_SQLITE_COLUMNS
 E_SQLITE_COMMIT
 E_SQLITE_EXECUTE
 E_SQLITE_NESTED_TRANSACTION
@@ -2137,6 +2237,7 @@ E_WS_PROTOCOL
 E_WS_TOO_LARGE
 E_X509
 E_X509_ALG
+E_XML_
 E_XML_DOCTYPE
 E_XML_EDIT
 E_XML_ENCODING
@@ -2524,4 +2625,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:16a476ea5942ad6c5787f19b508835f5d199b04072f1ea3f31aed0c8844c5f35. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:43ab867e9dbbc9993d6cd31942d0a603ee5d0fc5061bcb2887b3b982046be78c. Validated by `cargo xtask agent-reference --check`. -->

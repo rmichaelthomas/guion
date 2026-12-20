@@ -1,0 +1,37 @@
+import "std:csv"
+
+fn read_with() -> Int:
+    let t0 = unix_time_ms()
+    let opts: Map[Text, Text] = {"header": "0"}
+    let cols = unwrap(csv_read_columns_with("big.csv", opts))
+    return unix_time_ms() - t0
+
+fn read_with_options() -> Int:
+    let t0 = unix_time_ms()
+    let opts: Map[Text, Text] = {"header": "0", "na_values": "n/a", "kind.id": "i64", "usecols": csv_list(["id", "x", "y", "name", "flag", "z"])}
+    let cols = unwrap(csv_read_columns_with("big.csv", opts))
+    return unix_time_ms() - t0
+
+fn read_old() -> Int:
+    let t0 = unix_time_ms()
+    let cols = unwrap(csv_read_columns("big.csv", {}))
+    return unix_time_ms() - t0
+
+fn read_chunked() -> Int:
+    let t0 = unix_time_ms()
+    let opts: Map[Text, Text] = {"header": "0"}
+    let reader = unwrap(csv_open_columns("big.csv", opts))
+    var more = true
+    while more:
+        match unwrap(csv_next_columns(reader, 100000)):
+            None:
+                set more = false
+            Some(chunk):
+                set more = true
+    return unix_time_ms() - t0
+
+fn main() -> Unit:
+    var round = 0
+    while round < 4:
+        print("csv_read_columns_with " + int_to_text(read_with()) + " ms | with options " + int_to_text(read_with_options()) + " ms | csv_read_columns (old) " + int_to_text(read_old()) + " ms | chunked 100000 " + int_to_text(read_chunked()) + " ms")
+        set round = round + 1

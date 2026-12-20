@@ -55,7 +55,9 @@ new        create a project (guion new <dir>, or --lib for a library)
 check      compile a source file or project and report problems without running it
 fmt        format source (--check reports unformatted files)
 lint       report unused imports and locals and unreachable statements
-test       run the test_* functions of a file or project (no path: the tests.gu here)
+test       run the test_* functions of a file or project; no path or a directory runs its tests.gu
+           and then every tests_*.gu in name order; tests run in parallel (GUION_TEST_JOBS=N)
+           and are reported in declaration order
 run        run a source file, artifact or project; permissions such as --file-root,
            --allow-http-host and --allow-clock are granted with flags; in a terminal
            it asks once about what is missing (--no-prompt turns that off); --sealed
@@ -113,7 +115,32 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                 kept.push(argument);
             }
         }
-        discover_test_file(kept)?
+        let mut lists = discover_test_file(kept)?;
+        if lists.len() > 1 {
+            // Several test files: each runs on its own, in order; the run fails if any does.
+            let mut passed = true;
+            for mut list in lists {
+                if let Some((replay, directory)) = &test_tape {
+                    list.push(if *replay { "--replay" } else { "--record" }.into());
+                    list.push(directory.to_string_lossy().into_owned());
+                }
+                match execute(list) {
+                    Ok(result) => {
+                        passed &= format!("{result:?}") == format!("{:?}", ExitCode::SUCCESS);
+                    }
+                    Err(message) => {
+                        eprintln!("{message}");
+                        passed = false;
+                    }
+                }
+            }
+            return Ok(if passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            });
+        }
+        lists.remove(0)
     } else {
         args
     };
@@ -1501,6 +1528,8 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     eprintln!("note: {notice}");
                 }
             }
+            // Loading the program is not what it holds; the run limit counts from here.
+            pool_alloc::mark_run_start();
             let result = instance.invoke("main", vec![]);
             let tape_result = instance.finish_tape();
             let result = match (result, tape_result) {
@@ -5296,10 +5325,17 @@ fn tape_redactions(project_root: &Path) -> Vec<String> {
 /// The file a package keeps its tests in, found by `guion test` when it is given no file.
 const PACKAGE_TESTS_FILE: &str = "tests.gu";
 
+/// Further test files of a package: `tests_NAME.gu`, run after `tests.gu` in name order.
+fn is_extra_tests_file(name: &str) -> bool {
+    name.len() > "tests_.gu".len() && name.starts_with("tests_") && name.ends_with(".gu")
+}
+
 /// `guion test` with no path, or with a directory, runs the directory's `tests.gu` (the file
-/// `guion new --lib` writes and the packages in this repository use). A directory with no
-/// `tests.gu` is still a project, and is tested as before. A file argument is left alone.
-fn discover_test_file(mut args: Vec<String>) -> Result<Vec<String>, String> {
+/// `guion new --lib` writes and the packages in this repository use) and then every
+/// `tests_*.gu` beside it, in name order. A directory with none of them is still a project,
+/// and is tested as before. A file argument is left alone. The result is one argument list per
+/// file to test.
+fn discover_test_file(args: Vec<String>) -> Result<Vec<Vec<String>>, String> {
     let at = args
         .iter()
         .skip(1)
@@ -5310,28 +5346,231 @@ fn discover_test_file(mut args: Vec<String>) -> Result<Vec<String>, String> {
         None => std::path::PathBuf::from("."),
     };
     if !directory.is_dir() {
-        return Ok(args);
+        return Ok(vec![args]);
     }
-    let tests = directory.join(PACKAGE_TESTS_FILE);
-    let found = if tests.is_file() {
-        Some(tests)
-    } else if at.is_none() && !directory.join("guion.toml").is_file() {
-        return Err(format!(
-            "usage: guion test [path]; no path was given and this directory has no {PACKAGE_TESTS_FILE}, which is where a package keeps its tests"
-        ));
-    } else if at.is_none() {
-        Some(directory)
-    } else {
-        None
-    };
-    if let Some(found) = found {
-        let found = found.to_string_lossy().into_owned();
-        match at {
-            Some(at) => args[at] = found,
-            None => args.insert(1, found),
+    let mut files = Vec::new();
+    if directory.join(PACKAGE_TESTS_FILE).is_file() {
+        files.push(directory.join(PACKAGE_TESTS_FILE));
+    }
+    let mut extra = fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry.path().is_file()
+                        && entry.file_name().to_str().is_some_and(is_extra_tests_file)
+                })
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    extra.sort();
+    files.extend(extra);
+    if files.is_empty() {
+        if at.is_none() && !directory.join("guion.toml").is_file() {
+            return Err(format!(
+                "usage: guion test [path]; no path was given and this directory has no {PACKAGE_TESTS_FILE}, which is where a package keeps its tests"
+            ));
         }
+        if at.is_none() {
+            let mut args = args;
+            args.insert(1, directory.to_string_lossy().into_owned());
+            return Ok(vec![args]);
+        }
+        return Ok(vec![args]);
     }
-    Ok(args)
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            let mut args = args.clone();
+            let file = file.to_string_lossy().into_owned();
+            match at {
+                Some(at) => args[at] = file,
+                None => args.insert(1, file),
+            }
+            args
+        })
+        .collect())
+}
+
+/// What one test left behind, to be reported in declaration order.
+struct TestOutcome {
+    stdout: Option<String>,
+    stderr: Option<String>,
+    host_stderr: String,
+    failed: bool,
+    json: guion_json::Value,
+}
+
+/// Whether the project's tests may run side by side: `[test].parallel` in `guion.toml`, true
+/// unless set to false. Tests that share a file or a database name it `false`.
+fn tests_may_run_in_parallel(root: &std::path::Path) -> Result<bool, String> {
+    let manifest_path = project_manifest_path(root);
+    if !manifest_path.is_file() {
+        return Ok(true);
+    }
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
+    let manifest: guion_toml::Value = guion_toml::from_str(&text)
+        .map_err(|error| format!("{}: invalid TOML: {error}", manifest_path.display()))?;
+    let Some(table) = manifest.get("test") else {
+        return Ok(true);
+    };
+    let table = table
+        .as_table()
+        .ok_or("guion.toml [test] must be a table")?;
+    if let Some(key) = table.keys().find(|key| key.as_str() != "parallel") {
+        return Err(format!("unsupported guion.toml [test] field `{key}`"));
+    }
+    match table.get("parallel") {
+        None => Ok(true),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "guion.toml [test].parallel must be a boolean".to_owned()),
+    }
+}
+
+/// How many tests run at once: every core, or `GUION_TEST_JOBS`; one when the project's
+/// `[test].parallel` is false and `GUION_TEST_JOBS` does not say otherwise.
+fn test_jobs(tests: usize, parallel: bool) -> usize {
+    let wanted = env::var("GUION_TEST_JOBS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|jobs| *jobs > 0)
+        .unwrap_or_else(|| {
+            if !parallel {
+                return 1;
+            }
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1)
+        });
+    wanted.min(tests).max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one_test(
+    test: &guion_model::Function,
+    path: &str,
+    artifact: &Artifact,
+    project_root: &std::path::Path,
+    prototype: &guion_runtime::Prototype,
+    base_policy: &guion_runtime::HostPolicy,
+    tape: Option<&(bool, std::path::PathBuf)>,
+    replaying: bool,
+) -> Result<TestOutcome, String> {
+    if !test.parameters.is_empty() || test.result != guion_model::Type::Unit {
+        let message = "test functions must have no parameters and return Unit";
+        return Ok(TestOutcome {
+            stdout: None,
+            stderr: Some(format!("FAILED {}: {message}", test.name)),
+            host_stderr: String::new(),
+            failed: true,
+            json: guion_json::json!({
+                "name": test.name,
+                "status": "failed",
+                "diagnostic": {
+                    "code": "E_TEST_SIGNATURE",
+                    "message": message,
+                    "trace": []
+                }
+            }),
+        });
+    }
+    // Each test gets its own private `temp:` folder, removed when the test ends. A replayed
+    // test gets no file access at all.
+    let scratch = if replaying {
+        None
+    } else {
+        Some(scratch::ScratchDir::create()?)
+    };
+    let mut policy = base_policy.clone();
+    if let Some(folder) = &scratch {
+        policy = policy.with_file_root_alias("temp:", folder.path());
+    }
+    let runtime = match tape {
+        Some((replay, directory)) => {
+            let file = directory.join(format!("{}.tape", test.name));
+            if *replay {
+                Runtime::new().with_tape(guion_runtime::TapeMode::Replay(file))
+            } else {
+                Runtime::new()
+                    .with_tape(guion_runtime::TapeMode::Record(file))
+                    .with_tape_redactions(tape_redactions(project_root))
+            }
+        }
+        None => Runtime::new(),
+    };
+    let mut instance = runtime
+        .fork(prototype, policy)
+        .map_err(|error| render_runtime(path, artifact, &error))?;
+    let outcome = instance.invoke(&test.name, vec![]);
+    let tape_outcome = instance.finish_tape();
+    let outcome = match (outcome, tape_outcome) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(error), _) => Err(error),
+    };
+    let result = match outcome {
+        Ok(_) => TestOutcome {
+            stdout: Some(format!("ok {}", test.name)),
+            stderr: None,
+            host_stderr: String::new(),
+            failed: false,
+            json: guion_json::json!({
+                "name": test.name,
+                "status": "passed"
+            }),
+        },
+        Err(error) => {
+            let trace = error
+                .trace
+                .iter()
+                .map(|span| {
+                    let source = artifact
+                        .sources
+                        .get(span.source_id as usize)
+                        .map(String::as_str)
+                        .unwrap_or(path);
+                    guion_json::json!({
+                        "source": source,
+                        "line": span.line,
+                        "column": span.column
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut diagnostic = guion_json::json!({
+                "code": error.code,
+                "message": error.message,
+                "trace": trace
+            });
+            if let Some(grant) = &error.grant {
+                diagnostic["grant"] = grant_json(grant);
+            }
+            TestOutcome {
+                stdout: None,
+                stderr: Some(format!(
+                    "FAILED {}: {}",
+                    test.name,
+                    render_runtime(path, artifact, &error)
+                )),
+                host_stderr: String::new(),
+                failed: true,
+                json: guion_json::json!({
+                    "name": test.name,
+                    "status": "failed",
+                    "diagnostic": diagnostic
+                }),
+            }
+        }
+    };
+    let result = TestOutcome {
+        host_stderr: instance.take_host_stderr(),
+        ..result
+    };
+    instance.close();
+    drop(scratch);
+    Ok(result)
 }
 
 fn run_tests(
@@ -5356,120 +5595,91 @@ fn run_tests(
     } else {
         runtime_policy(project_root)?.with_file_access(project_root, true, true)
     };
+    let replaying = tape.is_some_and(|(replay, _)| *replay);
+    #[cfg(feature = "python-interop")]
+    let base_policy = match env::var_os("GUION_PYTHON") {
+        Some(interpreter) => {
+            base_policy.with_python(interpreter, std::time::Duration::from_secs(15))
+        }
+        None => base_policy,
+    };
+    // The program is verified, prepared and compiled to machine code once. Each test then gets
+    // a fresh instance (its own limits, state, `temp:` folder and tape) that shares all of it.
+    let mut prototype = Runtime::new()
+        .load_prototype(artifact.clone(), base_policy.clone())
+        .map_err(|error| render_runtime(path, artifact, &error))?;
+    prototype.prepare();
+    // What the compiler and the files tested before this one left in the allocator's chunks (they are
+    // never returned) is not what this file's tests hold, so the run limit does not count it.
+    pool_alloc::mark_run_start();
+    let jobs = test_jobs(tests.len(), tests_may_run_in_parallel(project_root)?);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let abort = std::sync::atomic::AtomicBool::new(false);
+    let (sender, receiver) = std::sync::mpsc::channel::<(usize, Result<TestOutcome, String>)>();
     let mut failures = 0usize;
     let mut results = Vec::with_capacity(tests.len());
-    for test in &tests {
-        if !test.parameters.is_empty() || test.result != guion_model::Type::Unit {
-            let message = "test functions must have no parameters and return Unit";
-            if !json_report {
-                eprintln!("FAILED {}: {message}", test.name);
-            }
-            results.push(guion_json::json!({
-                "name": test.name,
-                "status": "failed",
-                "diagnostic": {
-                    "code": "E_TEST_SIGNATURE",
-                    "message": message,
-                    "trace": []
+    let mut fatal: Option<String> = None;
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            let sender = sender.clone();
+            let (tests, prototype, next, abort, base_policy) =
+                (&tests, &prototype, &next, &abort, &base_policy);
+            scope.spawn(move || loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if at >= tests.len() || abort.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
                 }
-            }));
-            failures += 1;
-            continue;
+                let outcome = run_one_test(
+                    tests[at],
+                    path,
+                    artifact,
+                    project_root,
+                    prototype,
+                    base_policy,
+                    tape,
+                    replaying,
+                );
+                if outcome.is_err() {
+                    abort.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if sender.send((at, outcome)).is_err() {
+                    break;
+                }
+            });
         }
-        // Each test gets its own private `temp:` folder, removed when the test ends. A replayed
-        // test gets no file access at all.
-        let replaying = tape.is_some_and(|(replay, _)| *replay);
-        let scratch = if replaying {
-            None
-        } else {
-            Some(scratch::ScratchDir::create()?)
-        };
-        #[cfg(feature = "python-interop")]
-        let mut policy = base_policy.clone();
-        #[cfg(not(feature = "python-interop"))]
-        let mut policy = base_policy.clone();
-        if let Some(folder) = &scratch {
-            policy = policy.with_file_root_alias("temp:", folder.path());
-        }
-        #[cfg(feature = "python-interop")]
-        if let Some(interpreter) = env::var_os("GUION_PYTHON") {
-            policy = policy.with_python(interpreter, std::time::Duration::from_secs(15));
-        }
-        let runtime = match tape {
-            Some((replay, directory)) => {
-                let file = directory.join(format!("{}.tape", test.name));
-                if *replay {
-                    Runtime::new().with_tape(guion_runtime::TapeMode::Replay(file))
-                } else {
-                    Runtime::new()
-                        .with_tape(guion_runtime::TapeMode::Record(file))
-                        .with_tape_redactions(tape_redactions(project_root))
+        drop(sender);
+        // Reported in declaration order, whichever test finishes first.
+        let mut waiting: BTreeMap<usize, Result<TestOutcome, String>> = BTreeMap::new();
+        let mut shown = 0usize;
+        while let Ok((at, outcome)) = receiver.recv() {
+            waiting.insert(at, outcome);
+            while let Some(outcome) = waiting.remove(&shown) {
+                shown += 1;
+                match outcome {
+                    Ok(outcome) => {
+                        if !json_report {
+                            if let Some(line) = &outcome.stdout {
+                                println!("{line}");
+                            }
+                            if let Some(line) = &outcome.stderr {
+                                eprintln!("{line}");
+                            }
+                        }
+                        eprint!("{}", outcome.host_stderr);
+                        if outcome.failed {
+                            failures += 1;
+                        }
+                        results.push(outcome.json);
+                    }
+                    Err(message) => {
+                        fatal.get_or_insert(message);
+                    }
                 }
-            }
-            None => Runtime::new(),
-        };
-        let mut instance = runtime
-            .load(artifact.clone(), policy)
-            .map_err(|error| render_runtime(path, artifact, &error))?;
-        let outcome = instance.invoke(&test.name, vec![]);
-        let tape_outcome = instance.finish_tape();
-        let outcome = match (outcome, tape_outcome) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Ok(_), Err(error)) => Err(error),
-            (Err(error), _) => Err(error),
-        };
-        match outcome {
-            Ok(_) => {
-                if !json_report {
-                    println!("ok {}", test.name);
-                }
-                results.push(guion_json::json!({
-                    "name": test.name,
-                    "status": "passed"
-                }));
-            }
-            Err(error) => {
-                if !json_report {
-                    eprintln!(
-                        "FAILED {}: {}",
-                        test.name,
-                        render_runtime(path, artifact, &error)
-                    );
-                }
-                let trace = error
-                    .trace
-                    .iter()
-                    .map(|span| {
-                        let source = artifact
-                            .sources
-                            .get(span.source_id as usize)
-                            .map(String::as_str)
-                            .unwrap_or(path);
-                        guion_json::json!({
-                            "source": source,
-                            "line": span.line,
-                            "column": span.column
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let mut diagnostic = guion_json::json!({
-                    "code": error.code,
-                    "message": error.message,
-                    "trace": trace
-                });
-                if let Some(grant) = &error.grant {
-                    diagnostic["grant"] = grant_json(grant);
-                }
-                results.push(guion_json::json!({
-                    "name": test.name,
-                    "status": "failed",
-                    "diagnostic": diagnostic
-                }));
-                failures += 1;
             }
         }
-        eprint!("{}", instance.take_host_stderr());
-        instance.close();
+    });
+    if let Some(message) = fatal {
+        return Err(message);
     }
     if json_report {
         println!(

@@ -1,0 +1,1222 @@
+# Option records. Guion has no keyword or default arguments, so a function with options takes one
+# record: `x_options()` builds it with pandas' defaults and `x_with_<field>(options, value)` returns a
+# copy with one field changed. A function `frame_x(...)` runs with the defaults, `frame_x_with(...,
+# options)` with the record. A field holding a list of names is empty when it is not set; a field
+# holding a number that pandas leaves as `None` holds -1 (documented on the field); a Boolean pair
+# `has_x` says whether an optional number is set.
+
+import "scalar.gu"
+
+# `read_csv` / `read_table`: `frame_read_csv_opts(path, options)`. The defaults are pandas': the missing
+# texts are pandas' list (`csv_read_options_legacy_na` keeps only the empty text), `nrows` -1 reads all rows.
+pub record CsvReadOptions:
+    separator: Text
+    header: Bool
+    names: List[Text]
+    index_col: List[Text]
+    usecols: List[Text]
+    kinds: Map[Text, Text]
+    skiprows: Int
+    skipfooter: Int
+    nrows: Int
+    na_values: List[Text]
+    keep_default_na: Bool
+    na_filter: Bool
+    skip_blank_lines: Bool
+    parse_dates: List[Text]
+    date_format: Text
+    dayfirst: Bool
+    thousands: Text
+    decimal: Text
+    lineterminator: Text
+    quotechar: Text
+    doublequote: Bool
+    escapechar: Text
+    comment: Text
+    encoding: Text
+    encoding_errors: Text
+    on_bad_lines: Text
+    compression: Text
+    float_precision: Text
+    header_row: Int
+    header_rows: List[Int]
+    usecols_index: List[Int]
+    skiprows_lines: List[Int]
+    index_positions: List[Int]
+    column_na_values: Map[Text, List[Text]]
+    true_values: List[Text]
+    false_values: List[Text]
+    default_kind: Text
+    quoting: Text
+    skipinitialspace: Bool
+    index_false: Bool
+
+pub fn csv_read_options() -> CsvReadOptions:
+    let empty_names: List[Text] = []
+    let empty_index_col: List[Text] = []
+    let empty_usecols: List[Text] = []
+    let empty_kinds: Map[Text, Text] = {}
+    let empty_na_values: List[Text] = []
+    let empty_parse_dates: List[Text] = []
+    let empty_header_rows: List[Int] = []
+    let empty_usecols_index: List[Int] = []
+    let empty_skiprows_lines: List[Int] = []
+    let empty_index_positions: List[Int] = []
+    let empty_column_na_values: Map[Text, List[Text]] = {}
+    let empty_true_values: List[Text] = []
+    let empty_false_values: List[Text] = []
+    return CsvReadOptions(",", true, empty_names, empty_index_col, empty_usecols, empty_kinds, 0, 0, -1, empty_na_values, true, true, true, empty_parse_dates, "", false, "", ".", "", "\"", true, "", "", "utf-8", "strict", "error", "infer", "", -1, empty_header_rows, empty_usecols_index, empty_skiprows_lines, empty_index_positions, empty_column_na_values, empty_true_values, empty_false_values, "", "minimal", false, false)
+
+# separator: the field separator (`sep`; `delimiter` is the same thing).
+pub fn csv_read_with_separator(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(value, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# header: the first line names the columns (`header=0`); false numbers them `0`, `1`, ... (`header=None`).
+pub fn csv_read_with_header(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, value, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# names: column names to use in place of the header (`names`).
+pub fn csv_read_with_names(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, value, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# index_col: columns that become the index (`index_col`).
+pub fn csv_read_with_index_col(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, value, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# usecols: read only these columns (`usecols`); empty reads all.
+pub fn csv_read_with_usecols(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, value, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# kinds: a kind per column name (`dtype`); a column not named is inferred.
+pub fn csv_read_with_kinds(options: CsvReadOptions, value: Map[Text, Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, value, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# skiprows: lines to skip at the start of the file (`skiprows` as a number).
+pub fn csv_read_with_skiprows(options: CsvReadOptions, value: Int) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, value, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# skipfooter: lines to skip at the end (`skipfooter`).
+pub fn csv_read_with_skipfooter(options: CsvReadOptions, value: Int) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, value, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# nrows: rows to read, -1 for all (`nrows=None`).
+pub fn csv_read_with_nrows(options: CsvReadOptions, value: Int) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, value, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# na_values: texts read as missing besides the default list (`na_values`).
+pub fn csv_read_with_na_values(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, value, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# keep_default_na: also read the default list (`csv_default_na_values()`) as missing.
+pub fn csv_read_with_keep_default_na(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, value, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# na_filter: false reads nothing as missing, not even an empty field (`na_filter=False`).
+pub fn csv_read_with_na_filter(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, value, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# skip_blank_lines: skip lines with nothing on them.
+pub fn csv_read_with_skip_blank_lines(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, value, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# parse_dates: columns read as timestamps (`parse_dates`).
+pub fn csv_read_with_parse_dates(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, value, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# date_format: the `parse_timestamp_with` format of `parse_dates` columns; empty reads ISO 8601.
+pub fn csv_read_with_date_format(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, value, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# dayfirst: read `10/11/12` as day first (`dayfirst`).
+pub fn csv_read_with_dayfirst(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, value, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# thousands: the thousands separator inside numbers (`thousands`), empty for none.
+pub fn csv_read_with_thousands(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, value, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# decimal: the decimal point (`decimal`).
+pub fn csv_read_with_decimal(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, value, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# lineterminator: the line terminator, empty for `\n`, `\r\n` or `\r` (`lineterminator`).
+pub fn csv_read_with_lineterminator(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, value, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# quotechar: the quoting character (`quotechar`).
+pub fn csv_read_with_quotechar(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, value, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# doublequote: two quote characters inside a quoted field mean one (`doublequote`).
+pub fn csv_read_with_doublequote(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, value, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# escapechar: the character that escapes the next one, empty for none (`escapechar`).
+pub fn csv_read_with_escapechar(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, value, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# comment: a character that starts a comment to the end of the line, empty for none (`comment`).
+pub fn csv_read_with_comment(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, value, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# encoding: the file's text encoding (`encoding`).
+pub fn csv_read_with_encoding(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, value, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# encoding_errors: `strict`, `ignore` or `replace` (`encoding_errors`).
+pub fn csv_read_with_encoding_errors(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, value, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# on_bad_lines: `error`, `warn` or `skip` for a line with the wrong number of fields (`on_bad_lines`).
+pub fn csv_read_with_on_bad_lines(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, value, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# compression: `infer` (from the file name), `none`, `gzip`, `zstd`, `bz2`, `zip` (`compression`).
+pub fn csv_read_with_compression(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, value, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# float_precision: `high` or `round_trip` for the parser to read floats exactly (`float_precision`).
+pub fn csv_read_with_float_precision(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, value, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# header_row: the line (0-based, after `skiprows`) that holds the names (`header=N`); -1 uses `header`.
+pub fn csv_read_with_header_row(options: CsvReadOptions, value: Int) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, value, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# header_rows: several lines that together name the columns (`header=[0, 1]`); the names of one column are joined with `_`.
+pub fn csv_read_with_header_rows(options: CsvReadOptions, value: List[Int]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, value, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# usecols_index: read only the columns at these 0-based positions (`usecols=[0, 2]`).
+pub fn csv_read_with_usecols_index(options: CsvReadOptions, value: List[Int]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, value, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# skiprows_lines: 0-based line numbers to skip (`skiprows=[1, 3]`).
+pub fn csv_read_with_skiprows_lines(options: CsvReadOptions, value: List[Int]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, value, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# index_positions: positions of the columns that become the index (`index_col=0`).
+pub fn csv_read_with_index_positions(options: CsvReadOptions, value: List[Int]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, value, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# column_na_values: extra missing texts for one column, by name (`na_values={"a": ["?"]}`).
+pub fn csv_read_with_column_na_values(options: CsvReadOptions, value: Map[Text, List[Text]]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, value, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# true_values: extra texts read as true (`true_values`).
+pub fn csv_read_with_true_values(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, value, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# false_values: extra texts read as false (`false_values`).
+pub fn csv_read_with_false_values(options: CsvReadOptions, value: List[Text]) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, value, options.default_kind, options.quoting, options.skipinitialspace, options.index_false)
+
+# default_kind: the kind of every column not in `kinds` (`dtype=str` for `text`); empty infers.
+pub fn csv_read_with_default_kind(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, value, options.quoting, options.skipinitialspace, options.index_false)
+
+# quoting: `minimal`, `all`, `nonnumeric` or `none` (`quoting`).
+pub fn csv_read_with_quoting(options: CsvReadOptions, value: Text) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, value, options.skipinitialspace, options.index_false)
+
+# skipinitialspace: skip spaces after the separator (`skipinitialspace`).
+pub fn csv_read_with_skipinitialspace(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, value, options.index_false)
+
+
+# The options of the first versions of this package, which read only an empty field as missing: `keep_default_na`
+# false and `na_values` the empty text.
+pub fn csv_read_options_legacy_na() -> CsvReadOptions:
+    return csv_read_with_na_values(csv_read_with_keep_default_na(csv_read_options(), false), [""])
+
+# `to_csv`: `frame_write_csv_opts(frame, path, options)` and `frame_to_csv_text(frame, options)`.
+pub record CsvWriteOptions:
+    separator: Text
+    na_rep: Text
+    float_format: Text
+    columns: List[Text]
+    header: Bool
+    header_names: List[Text]
+    index: Bool
+    index_label: List[Text]
+    mode: Text
+    encoding: Text
+    compression: Text
+    quoting: Text
+    quotechar: Text
+    lineterminator: Text
+    chunksize: Int
+    date_format: Text
+    doublequote: Bool
+    escapechar: Text
+    decimal: Text
+    errors: Text
+
+pub fn csv_write_options() -> CsvWriteOptions:
+    let empty_columns: List[Text] = []
+    let empty_header_names: List[Text] = []
+    let empty_index_label: List[Text] = []
+    return CsvWriteOptions(",", "", "", empty_columns, true, empty_header_names, true, empty_index_label, "w", "utf-8", "infer", "minimal", "\"", "\n", 0, "", true, "", ".", "strict")
+
+# separator: the field separator (`sep`).
+pub fn csv_write_with_separator(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(value, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# na_rep: how a missing value is written (`na_rep`).
+pub fn csv_write_with_na_rep(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, value, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# float_format: a format for floats such as `%.2f`; empty writes the shortest text that reads back (`float_format`).
+pub fn csv_write_with_float_format(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, value, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# columns: the columns to write, in order; empty writes all (`columns`).
+pub fn csv_write_with_columns(options: CsvWriteOptions, value: List[Text]) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, value, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# header: write the column names (`header`).
+pub fn csv_write_with_header(options: CsvWriteOptions, value: Bool) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, value, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# header_names: names to write in place of the columns' own (`header` as a list).
+pub fn csv_write_with_header_names(options: CsvWriteOptions, value: List[Text]) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, value, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# index: write the index columns (`index`); they are ordinary columns, so false leaves them out.
+pub fn csv_write_with_index(options: CsvWriteOptions, value: Bool) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, value, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# index_label: names for the index columns in the header (`index_label`).
+pub fn csv_write_with_index_label(options: CsvWriteOptions, value: List[Text]) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, value, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# mode: `w` writes a new file, `a` appends (`mode`).
+pub fn csv_write_with_mode(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, value, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# encoding: the text encoding (`encoding`).
+pub fn csv_write_with_encoding(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, value, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# compression: `infer`, `none`, `gzip`, `zstd`, `bz2`, `zip` (`compression`).
+pub fn csv_write_with_compression(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, value, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# quoting: `minimal`, `all`, `nonnumeric` or `none` (`quoting`).
+pub fn csv_write_with_quoting(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, value, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# quotechar: the quoting character (`quotechar`).
+pub fn csv_write_with_quotechar(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, value, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# lineterminator: the line terminator (`lineterminator`).
+pub fn csv_write_with_lineterminator(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, value, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# chunksize: rows written at a time, 0 for the default (`chunksize`).
+pub fn csv_write_with_chunksize(options: CsvWriteOptions, value: Int) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, value, options.date_format, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# date_format: a `format_instant_with` format for timestamps; empty writes ISO 8601 (`date_format`).
+pub fn csv_write_with_date_format(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, value, options.doublequote, options.escapechar, options.decimal, options.errors)
+
+# doublequote: a quote character inside a quoted field is doubled (`doublequote`).
+pub fn csv_write_with_doublequote(options: CsvWriteOptions, value: Bool) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, value, options.escapechar, options.decimal, options.errors)
+
+# escapechar: the escape character, empty for none (`escapechar`).
+pub fn csv_write_with_escapechar(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, value, options.decimal, options.errors)
+
+# decimal: the decimal point (`decimal`).
+pub fn csv_write_with_decimal(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, value, options.errors)
+
+# errors: `strict`, `ignore` or `replace` for text that does not encode (`errors`).
+pub fn csv_write_with_errors(options: CsvWriteOptions, value: Text) -> CsvWriteOptions:
+    return CsvWriteOptions(options.separator, options.na_rep, options.float_format, options.columns, options.header, options.header_names, options.index, options.index_label, options.mode, options.encoding, options.compression, options.quoting, options.quotechar, options.lineterminator, options.chunksize, options.date_format, options.doublequote, options.escapechar, options.decimal, value)
+
+
+# `merge`: `frame_merge(left, right, options)`; `join_options(how)` starts one.
+pub record JoinOptions:
+    how: Text
+    on: List[Text]
+    left_on: List[Text]
+    right_on: List[Text]
+    left_index: Bool
+    right_index: Bool
+    sort: Bool
+    suffix_left: Text
+    suffix_right: Text
+    indicator: Text
+    validate: Text
+    nulls_equal: Bool
+
+pub fn join_options(how: Text) -> JoinOptions:
+    let empty_on: List[Text] = []
+    let empty_left_on: List[Text] = []
+    let empty_right_on: List[Text] = []
+    return JoinOptions(how, empty_on, empty_left_on, empty_right_on, false, false, false, "_x", "_y", "", "", true)
+
+# how: `inner`, `left`, `right`, `outer`, `cross`, `left_anti` or `right_anti` (`how`).
+pub fn join_with_how(options: JoinOptions, value: Text) -> JoinOptions:
+    return JoinOptions(value, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# on: key columns in both frames (`on`).
+pub fn join_with_on(options: JoinOptions, value: List[Text]) -> JoinOptions:
+    return JoinOptions(options.how, value, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# left_on: key columns of the left frame (`left_on`).
+pub fn join_with_left_on(options: JoinOptions, value: List[Text]) -> JoinOptions:
+    return JoinOptions(options.how, options.on, value, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# right_on: key columns of the right frame (`right_on`).
+pub fn join_with_right_on(options: JoinOptions, value: List[Text]) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, value, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# left_index: use the left index as the key (`left_index`).
+pub fn join_with_left_index(options: JoinOptions, value: Bool) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, value, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# right_index: use the right index as the key (`right_index`).
+pub fn join_with_right_index(options: JoinOptions, value: Bool) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, value, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# sort: sort the result by the keys (`sort`).
+pub fn join_with_sort(options: JoinOptions, value: Bool) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, value, options.suffix_left, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# suffix_left: added to a left column that has a right twin (`suffixes[0]`).
+pub fn join_with_suffix_left(options: JoinOptions, value: Text) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, value, options.suffix_right, options.indicator, options.validate, options.nulls_equal)
+
+# suffix_right: added to a right column that has a left twin (`suffixes[1]`).
+pub fn join_with_suffix_right(options: JoinOptions, value: Text) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, value, options.indicator, options.validate, options.nulls_equal)
+
+# indicator: the name of a column telling `left_only`, `right_only` or `both`; empty for none (`indicator`).
+pub fn join_with_indicator(options: JoinOptions, value: Text) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, value, options.validate, options.nulls_equal)
+
+# validate: `one_to_one`, `one_to_many`, `many_to_one`, `many_to_many` or empty (`validate`).
+pub fn join_with_validate(options: JoinOptions, value: Text) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, value, options.nulls_equal)
+
+# nulls_equal: a missing key matches a missing key, as pandas (`frame_join` keeps false).
+pub fn join_with_nulls_equal(options: JoinOptions, value: Bool) -> JoinOptions:
+    return JoinOptions(options.how, options.on, options.left_on, options.right_on, options.left_index, options.right_index, options.sort, options.suffix_left, options.suffix_right, options.indicator, options.validate, value)
+
+# `groupby`: `frame_groupby_with(frame, keys, options)`.
+pub record GroupOptions:
+    sort: Bool
+    dropna: Bool
+    as_index: Bool
+    observed: Bool
+    group_keys: Bool
+
+pub fn group_options() -> GroupOptions:
+    return GroupOptions(true, true, true, true, true)
+
+# sort: sort the groups by key (`sort`).
+pub fn group_with_sort(options: GroupOptions, value: Bool) -> GroupOptions:
+    return GroupOptions(value, options.dropna, options.as_index, options.observed, options.group_keys)
+
+# dropna: drop rows whose key is missing (`dropna`).
+pub fn group_with_dropna(options: GroupOptions, value: Bool) -> GroupOptions:
+    return GroupOptions(options.sort, value, options.as_index, options.observed, options.group_keys)
+
+# as_index: the keys become the index of the result (`as_index`).
+pub fn group_with_as_index(options: GroupOptions, value: Bool) -> GroupOptions:
+    return GroupOptions(options.sort, options.dropna, value, options.observed, options.group_keys)
+
+# observed: only the categories that occur (`observed`).
+pub fn group_with_observed(options: GroupOptions, value: Bool) -> GroupOptions:
+    return GroupOptions(options.sort, options.dropna, options.as_index, value, options.group_keys)
+
+# group_keys: keep the keys when a transform returns a like-indexed result (`group_keys`).
+pub fn group_with_group_keys(options: GroupOptions, value: Bool) -> GroupOptions:
+    return GroupOptions(options.sort, options.dropna, options.as_index, options.observed, value)
+
+# `rolling`: `window_spec(window)` starts one. `window` is a number of rows.
+pub record WindowSpec:
+    window: Int
+    window_offset: Text
+    min_periods: Int
+    center: Bool
+    closed: Text
+    step: Int
+    on: Text
+
+pub fn window_spec(window: Int) -> WindowSpec:
+    return WindowSpec(window, "", -1, false, "right", 1, "")
+
+# window: the number of rows in the window (`window`).
+pub fn window_with_window(options: WindowSpec, value: Int) -> WindowSpec:
+    return WindowSpec(value, options.window_offset, options.min_periods, options.center, options.closed, options.step, options.on)
+
+# window_offset: a time span such as `7D` in place of `window`, over the `on` column (`window` as an offset).
+pub fn window_with_window_offset(options: WindowSpec, value: Text) -> WindowSpec:
+    return WindowSpec(options.window, value, options.min_periods, options.center, options.closed, options.step, options.on)
+
+# min_periods: values a window needs to give a result; -1 means `window` (`min_periods=None`).
+pub fn window_with_min_periods(options: WindowSpec, value: Int) -> WindowSpec:
+    return WindowSpec(options.window, options.window_offset, value, options.center, options.closed, options.step, options.on)
+
+# center: label the window at its centre (`center`).
+pub fn window_with_center(options: WindowSpec, value: Bool) -> WindowSpec:
+    return WindowSpec(options.window, options.window_offset, options.min_periods, value, options.closed, options.step, options.on)
+
+# closed: `right`, `left`, `both` or `neither` (`closed`).
+pub fn window_with_closed(options: WindowSpec, value: Text) -> WindowSpec:
+    return WindowSpec(options.window, options.window_offset, options.min_periods, options.center, value, options.step, options.on)
+
+# step: evaluate every `step`th window (`step`).
+pub fn window_with_step(options: WindowSpec, value: Int) -> WindowSpec:
+    return WindowSpec(options.window, options.window_offset, options.min_periods, options.center, options.closed, value, options.on)
+
+# on: the timestamp column a time window runs along (`on`).
+pub fn window_with_on(options: WindowSpec, value: Text) -> WindowSpec:
+    return WindowSpec(options.window, options.window_offset, options.min_periods, options.center, options.closed, options.step, value)
+
+
+# `display.*` options for `frame_show_with` and `frame_to_string`.
+pub record ShowOptions:
+    max_rows: Int
+    min_rows: Int
+    max_columns: Int
+    width: Int
+    max_colwidth: Int
+    precision: Int
+    float_format: Text
+    show_dimensions: Text
+    colheader_justify: Text
+    chop_threshold: Float64
+    index: Bool
+    na_rep: Text
+    header: Bool
+    line_width: Int
+    max_cols: Int
+    east_asian_width: Bool
+
+pub fn show_options() -> ShowOptions:
+    return ShowOptions(60, 10, 20, 80, 50, 6, "", "truncate", "right", -1.0, true, "", true, -1, -1, false)
+
+# max_rows: rows above which the middle is cut (`display.max_rows`).
+pub fn show_with_max_rows(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(value, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# min_rows: rows shown when the middle is cut (`display.min_rows`).
+pub fn show_with_min_rows(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, value, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# max_columns: columns above which the middle is cut (`display.max_columns`).
+pub fn show_with_max_columns(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, value, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# width: characters across before the columns wrap into blocks (`display.width`).
+pub fn show_with_width(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, value, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# max_colwidth: characters of a cell before `...` (`display.max_colwidth`).
+pub fn show_with_max_colwidth(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, value, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# precision: digits after the point for floats (`display.precision`).
+pub fn show_with_precision(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, value, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# float_format: a format such as `%.3f` for floats (`display.float_format`).
+pub fn show_with_float_format(options: ShowOptions, value: Text) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, value, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# show_dimensions: `truncate`, `true` or `false`: a `[rows x columns]` line (`display.show_dimensions`).
+pub fn show_with_show_dimensions(options: ShowOptions, value: Text) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, value, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# colheader_justify: `left`, `right` or `center` (`display.colheader_justify`).
+pub fn show_with_colheader_justify(options: ShowOptions, value: Text) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, value, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# chop_threshold: floats below this absolute value show as 0, -1.0 for off (`display.chop_threshold`).
+pub fn show_with_chop_threshold(options: ShowOptions, value: Float64) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, value, options.index, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# index: show the row labels (`to_string(index=)`).
+pub fn show_with_index(options: ShowOptions, value: Bool) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, value, options.na_rep, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# na_rep: the text for a missing value; empty uses pandas' own (`NaN`, `<NA>`, `NaT`) (`to_string(na_rep=)`).
+pub fn show_with_na_rep(options: ShowOptions, value: Text) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, value, options.header, options.line_width, options.max_cols, options.east_asian_width)
+
+# header: show the column names (`to_string(header=)`).
+pub fn show_with_header(options: ShowOptions, value: Bool) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, value, options.line_width, options.max_cols, options.east_asian_width)
+
+# line_width: wrap wide frames at this many characters, -1 for `width` (`to_string(line_width=)`).
+pub fn show_with_line_width(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, value, options.max_cols, options.east_asian_width)
+
+# max_cols: columns shown before the middle is cut, -1 for `max_columns` (`to_string(max_cols=)`).
+pub fn show_with_max_cols(options: ShowOptions, value: Int) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, value, options.east_asian_width)
+
+# east_asian_width: measure text by display width, so wide characters take two columns (`display.unicode.east_asian_width`).
+pub fn show_with_east_asian_width(options: ShowOptions, value: Bool) -> ShowOptions:
+    return ShowOptions(options.max_rows, options.min_rows, options.max_columns, options.width, options.max_colwidth, options.precision, options.float_format, options.show_dimensions, options.colheader_justify, options.chop_threshold, options.index, options.na_rep, options.header, options.line_width, options.max_cols, value)
+
+
+# `pd.concat`: `frame_concat_with(frames, options)`.
+pub record ConcatOptions:
+    axis: Int
+    join: Text
+    ignore_index: Bool
+    keys: List[Text]
+    names: List[Text]
+    verify_integrity: Bool
+    sort: Bool
+
+pub fn concat_options() -> ConcatOptions:
+    let empty_keys: List[Text] = []
+    let empty_names: List[Text] = []
+    return ConcatOptions(0, "outer", false, empty_keys, empty_names, false, false)
+
+# axis: 0 stacks rows, 1 puts the frames side by side (`axis`).
+pub fn concat_with_axis(options: ConcatOptions, value: Int) -> ConcatOptions:
+    return ConcatOptions(value, options.join, options.ignore_index, options.keys, options.names, options.verify_integrity, options.sort)
+
+# join: `outer` keeps every column, `inner` only the shared ones (`join`).
+pub fn concat_with_join(options: ConcatOptions, value: Text) -> ConcatOptions:
+    return ConcatOptions(options.axis, value, options.ignore_index, options.keys, options.names, options.verify_integrity, options.sort)
+
+# ignore_index: do not keep the index (`ignore_index`).
+pub fn concat_with_ignore_index(options: ConcatOptions, value: Bool) -> ConcatOptions:
+    return ConcatOptions(options.axis, options.join, value, options.keys, options.names, options.verify_integrity, options.sort)
+
+# keys: a label per frame, added as an outer index level (`keys`).
+pub fn concat_with_keys(options: ConcatOptions, value: List[Text]) -> ConcatOptions:
+    return ConcatOptions(options.axis, options.join, options.ignore_index, value, options.names, options.verify_integrity, options.sort)
+
+# names: names for the index levels (`names`).
+pub fn concat_with_names(options: ConcatOptions, value: List[Text]) -> ConcatOptions:
+    return ConcatOptions(options.axis, options.join, options.ignore_index, options.keys, value, options.verify_integrity, options.sort)
+
+# verify_integrity: a duplicate index label is an error (`verify_integrity`).
+pub fn concat_with_verify_integrity(options: ConcatOptions, value: Bool) -> ConcatOptions:
+    return ConcatOptions(options.axis, options.join, options.ignore_index, options.keys, options.names, value, options.sort)
+
+# sort: sort the columns by name when they are not aligned (`sort`).
+pub fn concat_with_sort(options: ConcatOptions, value: Bool) -> ConcatOptions:
+    return ConcatOptions(options.axis, options.join, options.ignore_index, options.keys, options.names, options.verify_integrity, value)
+
+# `pivot_table`: `frame_pivot_table_with(..., options)`.
+pub record PivotOptions:
+    fill_missing: Bool
+    fill_value: Scalar
+    margins: Bool
+    margins_name: Text
+    dropna: Bool
+    observed: Bool
+    sort: Bool
+
+pub fn pivot_options() -> PivotOptions:
+    return PivotOptions(false, scalar_missing(), false, "All", true, true, true)
+
+# fill_missing: replace missing cells with `fill_value` (`fill_value` given).
+pub fn pivot_with_fill_missing(options: PivotOptions, value: Bool) -> PivotOptions:
+    return PivotOptions(value, options.fill_value, options.margins, options.margins_name, options.dropna, options.observed, options.sort)
+
+# fill_value: the cell value that replaces a missing one when `fill_missing`.
+pub fn pivot_with_fill_value(options: PivotOptions, value: Scalar) -> PivotOptions:
+    return PivotOptions(options.fill_missing, value, options.margins, options.margins_name, options.dropna, options.observed, options.sort)
+
+# margins: add the `All` row and column of totals (`margins`).
+pub fn pivot_with_margins(options: PivotOptions, value: Bool) -> PivotOptions:
+    return PivotOptions(options.fill_missing, options.fill_value, value, options.margins_name, options.dropna, options.observed, options.sort)
+
+# margins_name: the label of the totals (`margins_name`).
+pub fn pivot_with_margins_name(options: PivotOptions, value: Text) -> PivotOptions:
+    return PivotOptions(options.fill_missing, options.fill_value, options.margins, value, options.dropna, options.observed, options.sort)
+
+# dropna: leave out columns whose every entry is missing (`dropna`).
+pub fn pivot_with_dropna(options: PivotOptions, value: Bool) -> PivotOptions:
+    return PivotOptions(options.fill_missing, options.fill_value, options.margins, options.margins_name, value, options.observed, options.sort)
+
+# observed: only the categories that occur (`observed`).
+pub fn pivot_with_observed(options: PivotOptions, value: Bool) -> PivotOptions:
+    return PivotOptions(options.fill_missing, options.fill_value, options.margins, options.margins_name, options.dropna, value, options.sort)
+
+# sort: sort the labels (`sort`).
+pub fn pivot_with_sort(options: PivotOptions, value: Bool) -> PivotOptions:
+    return PivotOptions(options.fill_missing, options.fill_value, options.margins, options.margins_name, options.dropna, options.observed, value)
+
+# `sort_values`: `frame_sort_with(frame, keys, ascending, options)`.
+pub record SortOptions:
+    na_first: Bool
+    ignore_index: Bool
+    stable: Bool
+
+pub fn sort_options() -> SortOptions:
+    return SortOptions(false, false, true)
+
+# na_first: missing values first (`na_position="first"`).
+pub fn sort_with_na_first(options: SortOptions, value: Bool) -> SortOptions:
+    return SortOptions(value, options.ignore_index, options.stable)
+
+# ignore_index: do not keep the index (`ignore_index`).
+pub fn sort_with_ignore_index(options: SortOptions, value: Bool) -> SortOptions:
+    return SortOptions(options.na_first, value, options.stable)
+
+# stable: equal keys keep their order (`kind="stable"`).
+pub fn sort_with_stable(options: SortOptions, value: Bool) -> SortOptions:
+    return SortOptions(options.na_first, options.ignore_index, value)
+
+# `rank`: `column_rank(column, options)`.
+pub record RankOptions:
+    method: Text
+    ascending: Bool
+    na_option: Text
+    pct: Bool
+    numeric_only: Bool
+
+pub fn rank_options() -> RankOptions:
+    return RankOptions("average", true, "keep", false, false)
+
+# method: `average`, `min`, `max`, `first` or `dense` (`method`).
+pub fn rank_with_method(options: RankOptions, value: Text) -> RankOptions:
+    return RankOptions(value, options.ascending, options.na_option, options.pct, options.numeric_only)
+
+# ascending: the smallest value ranks 1 (`ascending`).
+pub fn rank_with_ascending(options: RankOptions, value: Bool) -> RankOptions:
+    return RankOptions(options.method, value, options.na_option, options.pct, options.numeric_only)
+
+# na_option: `keep` leaves a missing value unranked, `top` and `bottom` rank it (`na_option`).
+pub fn rank_with_na_option(options: RankOptions, value: Text) -> RankOptions:
+    return RankOptions(options.method, options.ascending, value, options.pct, options.numeric_only)
+
+# pct: rank as a fraction of the largest rank (`pct`).
+pub fn rank_with_pct(options: RankOptions, value: Bool) -> RankOptions:
+    return RankOptions(options.method, options.ascending, options.na_option, value, options.numeric_only)
+
+# numeric_only: rank only the numeric columns of a frame (`numeric_only`).
+pub fn rank_with_numeric_only(options: RankOptions, value: Bool) -> RankOptions:
+    return RankOptions(options.method, options.ascending, options.na_option, options.pct, value)
+
+# `describe`: `frame_describe_with(frame, options)`.
+pub record DescribeOptions:
+    percentiles: List[Float64]
+    include: List[Text]
+    exclude: List[Text]
+
+pub fn describe_options() -> DescribeOptions:
+    let empty_percentiles: List[Float64] = [0.25, 0.5, 0.75]
+    let empty_include: List[Text] = []
+    let empty_exclude: List[Text] = []
+    return DescribeOptions(empty_percentiles, empty_include, empty_exclude)
+
+# percentiles: the quantiles to show (`percentiles`).
+pub fn describe_with_percentiles(options: DescribeOptions, value: List[Float64]) -> DescribeOptions:
+    return DescribeOptions(value, options.include, options.exclude)
+
+# include: kinds or groups to describe; `all` for every column; empty is the numeric columns (`include`).
+pub fn describe_with_include(options: DescribeOptions, value: List[Text]) -> DescribeOptions:
+    return DescribeOptions(options.percentiles, value, options.exclude)
+
+# exclude: kinds or groups to leave out (`exclude`).
+pub fn describe_with_exclude(options: DescribeOptions, value: List[Text]) -> DescribeOptions:
+    return DescribeOptions(options.percentiles, options.include, value)
+
+# `value_counts`: `column_value_counts_with(column, options)`.
+pub record ValueCountsOptions:
+    normalize: Bool
+    sort: Bool
+    ascending: Bool
+    bins: Int
+    dropna: Bool
+
+pub fn value_counts_options() -> ValueCountsOptions:
+    return ValueCountsOptions(false, true, false, 0, true)
+
+# normalize: give the fractions in a `proportion` column (`normalize`).
+pub fn value_counts_with_normalize(options: ValueCountsOptions, value: Bool) -> ValueCountsOptions:
+    return ValueCountsOptions(value, options.sort, options.ascending, options.bins, options.dropna)
+
+# sort: order by count (`sort`).
+pub fn value_counts_with_sort(options: ValueCountsOptions, value: Bool) -> ValueCountsOptions:
+    return ValueCountsOptions(options.normalize, value, options.ascending, options.bins, options.dropna)
+
+# ascending: the smallest count first (`ascending`).
+pub fn value_counts_with_ascending(options: ValueCountsOptions, value: Bool) -> ValueCountsOptions:
+    return ValueCountsOptions(options.normalize, options.sort, value, options.bins, options.dropna)
+
+# bins: cut a numeric column into this many equal-width bins first, 0 for none (`bins`).
+pub fn value_counts_with_bins(options: ValueCountsOptions, value: Int) -> ValueCountsOptions:
+    return ValueCountsOptions(options.normalize, options.sort, options.ascending, value, options.dropna)
+
+# dropna: leave out missing values (`dropna`).
+pub fn value_counts_with_dropna(options: ValueCountsOptions, value: Bool) -> ValueCountsOptions:
+    return ValueCountsOptions(options.normalize, options.sort, options.ascending, options.bins, value)
+
+# `merge_asof`: `frame_merge_asof(left, right, options)`.
+pub record AsofOptions:
+    on: Text
+    left_on: Text
+    right_on: Text
+    by: List[Text]
+    left_by: List[Text]
+    right_by: List[Text]
+    direction: Text
+    has_tolerance: Bool
+    tolerance: Float64
+    allow_exact_matches: Bool
+    suffix_left: Text
+    suffix_right: Text
+
+pub fn asof_options() -> AsofOptions:
+    let empty_by: List[Text] = []
+    let empty_left_by: List[Text] = []
+    let empty_right_by: List[Text] = []
+    return AsofOptions("", "", "", empty_by, empty_left_by, empty_right_by, "backward", false, 0.0, true, "_x", "_y")
+
+# on: the sorted key column in both frames (`on`).
+pub fn asof_with_on(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(value, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# left_on: the left key column (`left_on`).
+pub fn asof_with_left_on(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(options.on, value, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# right_on: the right key column (`right_on`).
+pub fn asof_with_right_on(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, value, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# by: columns that must match exactly (`by`).
+pub fn asof_with_by(options: AsofOptions, value: List[Text]) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, value, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# left_by: exact-match columns of the left frame (`left_by`).
+pub fn asof_with_left_by(options: AsofOptions, value: List[Text]) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, value, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# right_by: exact-match columns of the right frame (`right_by`).
+pub fn asof_with_right_by(options: AsofOptions, value: List[Text]) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, value, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# direction: `backward`, `forward` or `nearest` (`direction`).
+pub fn asof_with_direction(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, value, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# has_tolerance: only match keys within `tolerance` (`tolerance` given).
+pub fn asof_with_has_tolerance(options: AsofOptions, value: Bool) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, value, options.tolerance, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# tolerance: the largest key distance when `has_tolerance`; microseconds for timestamps.
+pub fn asof_with_tolerance(options: AsofOptions, value: Float64) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, value, options.allow_exact_matches, options.suffix_left, options.suffix_right)
+
+# allow_exact_matches: a key equal to the left key matches (`allow_exact_matches`).
+pub fn asof_with_allow_exact_matches(options: AsofOptions, value: Bool) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, value, options.suffix_left, options.suffix_right)
+
+# suffix_left: added to a left column that has a right twin.
+pub fn asof_with_suffix_left(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, value, options.suffix_right)
+
+# suffix_right: added to a right column that has a left twin.
+pub fn asof_with_suffix_right(options: AsofOptions, value: Text) -> AsofOptions:
+    return AsofOptions(options.on, options.left_on, options.right_on, options.by, options.left_by, options.right_by, options.direction, options.has_tolerance, options.tolerance, options.allow_exact_matches, options.suffix_left, value)
+
+# `merge_ordered`: `frame_merge_ordered(left, right, options)`.
+pub record OrderedOptions:
+    on: List[Text]
+    left_by: List[Text]
+    right_by: List[Text]
+    fill_method: Text
+    how: Text
+    suffix_left: Text
+    suffix_right: Text
+
+pub fn ordered_options() -> OrderedOptions:
+    let empty_on: List[Text] = []
+    let empty_left_by: List[Text] = []
+    let empty_right_by: List[Text] = []
+    return OrderedOptions(empty_on, empty_left_by, empty_right_by, "", "outer", "_x", "_y")
+
+# on: the key columns (`on`).
+pub fn ordered_with_on(options: OrderedOptions, value: List[Text]) -> OrderedOptions:
+    return OrderedOptions(value, options.left_by, options.right_by, options.fill_method, options.how, options.suffix_left, options.suffix_right)
+
+# left_by: group the left frame by these columns (`left_by`).
+pub fn ordered_with_left_by(options: OrderedOptions, value: List[Text]) -> OrderedOptions:
+    return OrderedOptions(options.on, value, options.right_by, options.fill_method, options.how, options.suffix_left, options.suffix_right)
+
+# right_by: group the right frame by these columns (`right_by`).
+pub fn ordered_with_right_by(options: OrderedOptions, value: List[Text]) -> OrderedOptions:
+    return OrderedOptions(options.on, options.left_by, value, options.fill_method, options.how, options.suffix_left, options.suffix_right)
+
+# fill_method: `ffill` or empty for none (`fill_method`).
+pub fn ordered_with_fill_method(options: OrderedOptions, value: Text) -> OrderedOptions:
+    return OrderedOptions(options.on, options.left_by, options.right_by, value, options.how, options.suffix_left, options.suffix_right)
+
+# how: `inner`, `left`, `right` or `outer` (`how`).
+pub fn ordered_with_how(options: OrderedOptions, value: Text) -> OrderedOptions:
+    return OrderedOptions(options.on, options.left_by, options.right_by, options.fill_method, value, options.suffix_left, options.suffix_right)
+
+# suffix_left: added to a left column that has a right twin.
+pub fn ordered_with_suffix_left(options: OrderedOptions, value: Text) -> OrderedOptions:
+    return OrderedOptions(options.on, options.left_by, options.right_by, options.fill_method, options.how, value, options.suffix_right)
+
+# suffix_right: added to a right column that has a left twin.
+pub fn ordered_with_suffix_right(options: OrderedOptions, value: Text) -> OrderedOptions:
+    return OrderedOptions(options.on, options.left_by, options.right_by, options.fill_method, options.how, options.suffix_left, value)
+
+# `resample`: `frame_resample_with(..., options)`.
+pub record ResampleOptions:
+    closed: Text
+    label: Text
+    convention: Text
+    origin: Text
+    offset: Text
+
+pub fn resample_options() -> ResampleOptions:
+    return ResampleOptions("", "", "start", "start_day", "")
+
+# closed: which side of a bin is closed, `left` or `right`; empty is the rule's default (`closed`).
+pub fn resample_with_closed(options: ResampleOptions, value: Text) -> ResampleOptions:
+    return ResampleOptions(value, options.label, options.convention, options.origin, options.offset)
+
+# label: which edge labels a bin, `left` or `right`; empty is the rule's default (`label`).
+pub fn resample_with_label(options: ResampleOptions, value: Text) -> ResampleOptions:
+    return ResampleOptions(options.closed, value, options.convention, options.origin, options.offset)
+
+# convention: `start` or `end` for period resampling (`convention`).
+pub fn resample_with_convention(options: ResampleOptions, value: Text) -> ResampleOptions:
+    return ResampleOptions(options.closed, options.label, value, options.origin, options.offset)
+
+# origin: `start_day`, `epoch`, `start`, `end`, `end_day` or a timestamp's text (`origin`).
+pub fn resample_with_origin(options: ResampleOptions, value: Text) -> ResampleOptions:
+    return ResampleOptions(options.closed, options.label, options.convention, value, options.offset)
+
+# offset: a time span added to the bin edges (`offset`).
+pub fn resample_with_offset(options: ResampleOptions, value: Text) -> ResampleOptions:
+    return ResampleOptions(options.closed, options.label, options.convention, options.origin, value)
+
+# The texts pandas' CSV reader reads as missing besides the empty field: `#N/A`, `#N/A N/A`, `#NA`,
+# `-1.#IND`, `-1.#QNAN`, `-NaN`, `-nan`, `1.#IND`, `1.#QNAN`, `<NA>`, `N/A`, `NA`, `NULL`, `NaN`,
+# `None`, `n/a`, `nan` and `null`.
+pub fn csv_default_na_values() -> List[Text]:
+    return ["#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+
+# `read_json`: `frame_read_json_with(path, options)`. The defaults are pandas'.
+pub record JsonReadOptions:
+    orient: Text
+    lines: Bool
+    nested: Bool
+    kinds: Map[Text, Text]
+    convert_dates: Bool
+    keep_default_dates: Bool
+    date_columns: List[Text]
+    date_unit: Text
+    numeric_text: Bool
+    encoding: Text
+    encoding_errors: Text
+    compression: Text
+    nrows: Int
+
+pub fn json_read_options() -> JsonReadOptions:
+    let empty_kinds: Map[Text, Text] = {}
+    let empty_date_columns: List[Text] = []
+    return JsonReadOptions("columns", false, false, empty_kinds, true, true, empty_date_columns, "", true, "utf-8", "strict", "infer", -1)
+
+# orient: `columns`, `records`, `index`, `split`, `values` or `table` (`orient`); with `lines`, one object per line.
+pub fn json_read_with_orient(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(value, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# lines: read one JSON object per line (`lines`).
+pub fn json_read_with_lines(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, value, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# nested: read arrays as `list` columns and objects as `struct` columns instead of their JSON text.
+pub fn json_read_with_nested(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, value, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# kinds: the kind of named columns (`dtype={"a": "float"}`).
+pub fn json_read_with_kinds(options: JsonReadOptions, value: Map[Text, Text]) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, value, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# convert_dates: convert date-like columns (`convert_dates`).
+pub fn json_read_with_convert_dates(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, value, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# keep_default_dates: also convert columns named like dates (`keep_default_dates`: names ending `_at` or `_time`, starting `timestamp`, or `modified`, `date`, `datetime`).
+pub fn json_read_with_keep_default_dates(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, value, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# date_columns: columns to convert as dates (`convert_dates=[...]`).
+pub fn json_read_with_date_columns(options: JsonReadOptions, value: List[Text]) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, value, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# date_unit: the unit of epoch numbers: `s`, `ms`, `us`, `ns`; empty detects it (`date_unit`).
+pub fn json_read_with_date_unit(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, value, options.numeric_text, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# numeric_text: read text that is all numbers as numbers, as pandas does (`dtype=True`).
+pub fn json_read_with_numeric_text(options: JsonReadOptions, value: Bool) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, value, options.encoding, options.encoding_errors, options.compression, options.nrows)
+
+# encoding: the file encoding (`encoding`).
+pub fn json_read_with_encoding(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, value, options.encoding_errors, options.compression, options.nrows)
+
+# encoding_errors: `strict`, `replace` or `ignore` (`encoding_errors`).
+pub fn json_read_with_encoding_errors(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, value, options.compression, options.nrows)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zip`, `xz`, `zstd`, `tar` (`compression`).
+pub fn json_read_with_compression(options: JsonReadOptions, value: Text) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, value, options.nrows)
+
+# nrows: read only this many lines, -1 for all (`nrows`, with `lines`).
+pub fn json_read_with_nrows(options: JsonReadOptions, value: Int) -> JsonReadOptions:
+    return JsonReadOptions(options.orient, options.lines, options.nested, options.kinds, options.convert_dates, options.keep_default_dates, options.date_columns, options.date_unit, options.numeric_text, options.encoding, options.encoding_errors, options.compression, value)
+
+
+# `to_json`: `frame_write_json_with(frame, path, options)` and `frame_to_json_text(frame, options)`. The defaults are pandas'.
+pub record JsonWriteOptions:
+    orient: Text
+    date_format: Text
+    date_unit: Text
+    double_precision: Int
+    force_ascii: Bool
+    lines: Bool
+    indent: Int
+    index: Bool
+    compression: Text
+    encoding: Text
+    mode: Text
+
+pub fn json_write_options() -> JsonWriteOptions:
+    return JsonWriteOptions("columns", "epoch", "ms", 10, true, false, 0, true, "infer", "utf-8", "w")
+
+# orient: `columns`, `records`, `index`, `split`, `values` or `table` (`orient`).
+pub fn json_write_with_orient(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(value, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# date_format: `epoch` or `iso` (`date_format`).
+pub fn json_write_with_date_format(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, value, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# date_unit: `s`, `ms` or `us` (`date_unit`); with `date_format` `iso`, `auto` writes millisecond digits unless a value has microseconds.
+pub fn json_write_with_date_unit(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, value, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# double_precision: decimals written for a float, 0 to 15 (`double_precision`); -1 writes the shortest text that reads back the same.
+pub fn json_write_with_double_precision(options: JsonWriteOptions, value: Int) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, value, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# force_ascii: write every non-ASCII character as `\uXXXX` (`force_ascii`).
+pub fn json_write_with_force_ascii(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, value, options.lines, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# lines: one object per line, for orient `records` (`lines`).
+pub fn json_write_with_lines(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, value, options.indent, options.index, options.compression, options.encoding, options.mode)
+
+# indent: spaces of indentation, 0 for none (`indent`).
+pub fn json_write_with_indent(options: JsonWriteOptions, value: Int) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, value, options.index, options.compression, options.encoding, options.mode)
+
+# index: write the row labels, for orients that have them (`index`).
+pub fn json_write_with_index(options: JsonWriteOptions, value: Bool) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, value, options.compression, options.encoding, options.mode)
+
+# compression: `infer`, `none`, `gzip`, `bz2`, `zip`, `xz`, `zstd`, `tar` (`compression`).
+pub fn json_write_with_compression(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, value, options.encoding, options.mode)
+
+# encoding: the file encoding.
+pub fn json_write_with_encoding(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, value, options.mode)
+
+# mode: `w`, or `a` to append (lines only) (`mode`).
+pub fn json_write_with_mode(options: JsonWriteOptions, value: Text) -> JsonWriteOptions:
+    return JsonWriteOptions(options.orient, options.date_format, options.date_unit, options.double_precision, options.force_ascii, options.lines, options.indent, options.index, options.compression, options.encoding, value)
+
+# The options of `frame_to_html` (pandas `DataFrame.to_html`); `html_options()` has pandas' defaults.
+pub record HtmlOptions:
+    index: Bool
+    header: Bool
+    na_rep: Text
+    escape: Bool
+    border: Int
+    classes: List[Text]
+    justify: Text
+    max_rows: Int
+    max_cols: Int
+    show_dimensions: Text
+    table_id: Text
+    render_links: Bool
+    col_space: Int
+    bold_rows: Bool
+    float_format: Text
+    precision: Int
+    sparsify: Bool
+
+pub fn html_options() -> HtmlOptions:
+    return HtmlOptions(true, true, "NaN", true, 1, [], "right", -1, -1, "false", "", false, 0, true, "", 6, true)
+
+# index: write the row labels
+pub fn html_with_index(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(value, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# header: write the column header
+pub fn html_with_header(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, value, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# na_rep: the text of a missing float; a missing value of another kind keeps its own (`<NA>`, `NaT`)
+pub fn html_with_na_rep(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, value, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# escape: turn `&`, `<` and `>` of a cell into entities
+pub fn html_with_escape(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, value, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# border: the `border` attribute of the table (-1 leaves it out)
+pub fn html_with_border(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, value, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# classes: classes added after `dataframe`
+pub fn html_with_classes(options: HtmlOptions, value: List[Text]) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, value, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# justify: the `text-align` of the header cells (`left`, `right`, `center`, ...)
+pub fn html_with_justify(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, value, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# max_rows: rows shown before the middle is cut (-1 shows all)
+pub fn html_with_max_rows(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, value, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# max_cols: columns shown before the middle is cut (-1 shows all)
+pub fn html_with_max_cols(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, value, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# show_dimensions: `true`, `false` or `truncate`: a line with the number of rows and columns
+pub fn html_with_show_dimensions(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, value, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# table_id: the `id` attribute of the table
+pub fn html_with_table_id(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, value, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# render_links: turn a cell that is an `http://` or `https://` address into a link
+pub fn html_with_render_links(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, value, options.col_space, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# col_space: the `min-width` in pixels of the header cells (0 for none)
+pub fn html_with_col_space(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, value, options.bold_rows, options.float_format, options.precision, options.sparsify)
+
+# bold_rows: write row labels as `<th>` (otherwise as `<td>`)
+pub fn html_with_bold_rows(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, value, options.float_format, options.precision, options.sparsify)
+
+# float_format: a format such as `%.2f` for floats
+pub fn html_with_float_format(options: HtmlOptions, value: Text) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, value, options.precision, options.sparsify)
+
+# precision: digits after the point for floats
+pub fn html_with_precision(options: HtmlOptions, value: Int) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, value, options.sparsify)
+
+# sparsify: write a repeated label of a multi-level index once, with a `rowspan`
+pub fn html_with_sparsify(options: HtmlOptions, value: Bool) -> HtmlOptions:
+    return HtmlOptions(options.index, options.header, options.na_rep, options.escape, options.border, options.classes, options.justify, options.max_rows, options.max_cols, options.show_dimensions, options.table_id, options.render_links, options.col_space, options.bold_rows, options.float_format, options.precision, value)
+
+# The options of `frame_to_latex` (pandas `DataFrame.to_latex`); `latex_options()` has pandas' defaults except that text is escaped.
+pub record LatexOptions:
+    index: Bool
+    header: Bool
+    na_rep: Text
+    escape: Bool
+    caption: Text
+    short_caption: Text
+    label: Text
+    position: Text
+    column_format: Text
+    longtable: Bool
+    float_format: Text
+    precision: Int
+    bold_rows: Bool
+    multirow: Bool
+    headers: List[Text]
+
+pub fn latex_options() -> LatexOptions:
+    return LatexOptions(true, true, "NaN", true, "", "", "", "", "", false, "", 6, false, true, [])
+
+# index: write the row labels
+pub fn latex_with_index(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(value, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# header: write the column header
+pub fn latex_with_header(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, value, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# na_rep: the text of a missing value
+pub fn latex_with_na_rep(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, value, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# escape: write `&`, `%`, `$`, `#`, `_`, `{`, `}`, `~`, `^` and `\` as LaTeX does (pandas' default is not to)
+pub fn latex_with_escape(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, value, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# caption: the caption (a `\caption` line)
+pub fn latex_with_caption(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, value, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# short_caption: the short caption for the list of tables
+pub fn latex_with_short_caption(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, value, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# label: the label (a `\label` line)
+pub fn latex_with_label(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, value, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# position: the float position, such as `h` or `htbp`
+pub fn latex_with_position(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, value, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# column_format: the column format, such as `lrr` (empty for `l` for text and `r` for numbers)
+pub fn latex_with_column_format(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, value, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# longtable: write a `longtable` that breaks across pages
+pub fn latex_with_longtable(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, value, options.float_format, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# float_format: a format such as `%.2f` for floats
+pub fn latex_with_float_format(options: LatexOptions, value: Text) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, value, options.precision, options.bold_rows, options.multirow, options.headers)
+
+# precision: digits after the point for floats
+pub fn latex_with_precision(options: LatexOptions, value: Int) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, value, options.bold_rows, options.multirow, options.headers)
+
+# bold_rows: write row labels in `\textbf`
+pub fn latex_with_bold_rows(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, value, options.multirow, options.headers)
+
+# multirow: write a repeated label of a multi-level index once, in a `\multirow`
+pub fn latex_with_multirow(options: LatexOptions, value: Bool) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, value, options.headers)
+
+# headers: column labels to write instead of the column names (empty to keep them)
+pub fn latex_with_headers(options: LatexOptions, value: List[Text]) -> LatexOptions:
+    return LatexOptions(options.index, options.header, options.na_rep, options.escape, options.caption, options.short_caption, options.label, options.position, options.column_format, options.longtable, options.float_format, options.precision, options.bold_rows, options.multirow, value)
+
+# index_false: `index_col=False`. A row with more fields than the header is cut to the header's width, where otherwise the
+# leading fields of the first row (as many as it has fields more) become the index.
+pub fn csv_read_with_index_false(options: CsvReadOptions, value: Bool) -> CsvReadOptions:
+    return CsvReadOptions(options.separator, options.header, options.names, options.index_col, options.usecols, options.kinds, options.skiprows, options.skipfooter, options.nrows, options.na_values, options.keep_default_na, options.na_filter, options.skip_blank_lines, options.parse_dates, options.date_format, options.dayfirst, options.thousands, options.decimal, options.lineterminator, options.quotechar, options.doublequote, options.escapechar, options.comment, options.encoding, options.encoding_errors, options.on_bad_lines, options.compression, options.float_precision, options.header_row, options.header_rows, options.usecols_index, options.skiprows_lines, options.index_positions, options.column_na_values, options.true_values, options.false_values, options.default_kind, options.quoting, options.skipinitialspace, value)

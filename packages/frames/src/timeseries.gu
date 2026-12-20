@@ -1,0 +1,815 @@
+# Time series (TS-02, TS-06 to TS-11, GB-12): `frame_resample` and its upsampling forms, `frame_asfreq`,
+# `frame_shift_time`, `frame_at_time`, `frame_between_time`, `column_infer_freq`, and the period, timedelta and interval
+# ranges. The bins follow pandas: a fixed frequency (`D`, `h`, `5min`, `2D`) counts from an origin (`start_day`, `epoch`,
+# `start`, `end`, `end_day` or a timestamp) with the left edge closed; a calendar frequency (`ME`, `QE`, `YE`, `W`, `MS`, `B`, ...)
+# runs between its own dates, closed and labelled on the right for month, quarter and year ends and weeks, on the left for the
+# others. Empty bins appear in the result (a sum or count of nothing is 0, the others missing), as pandas.
+
+import "std:text"
+import "std:math"
+import "std:time"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "ewm.gu"
+import "frame.gu"
+import "group.gu"
+import "interpolate.gu"
+import "kinds_duration.gu"
+import "kinds_interval.gu"
+import "kinds_period.gu"
+import "kinds_units.gu"
+import "options.gu"
+import "offsets.gu"
+import "timestamp.gu"
+import "window.gu"
+
+fn micros_per_day() -> Int:
+    return 86400000000
+
+fn floor_mod(value: Int, modulus: Int) -> Int:
+    return value - (value // modulus) * modulus
+
+fn midnight_of(micros: Int) -> Int:
+    return (micros // micros_per_day()) * micros_per_day()
+
+# The first position in `sorted` (ascending) holding a value at or above `target` (`after` false) or above it (`after` true).
+fn search_sorted(sorted: Array[i64], target: Int, after: Bool) -> Int:
+    var low = 0
+    var high = array_size(sorted)
+    while low < high:
+        let middle = (low + high) // 2
+        let value = array_get(sorted, middle)
+        if value < target or (after and value == target):
+            set low = middle + 1
+        else:
+            set high = middle
+    return low
+
+record BinPlan:
+    edges: Array[i64]
+    labels: Array[i64]
+    codes: Array[i64]
+    bins: Int
+
+fn is_superperiod(offset: Offset) -> Bool:
+    return not (offset.kind == "B" or offset.kind == "C" or offset.kind == "bh" or offset.kind == "cbh" or offset.kind == "Easter" or offset.kind == "DateOffset" or offset_fixed_micros(offset) > 0)
+
+# The origin of fixed-width bins for the first and last values.
+fn origin_of(origin: Text, first: Int, last: Int, anchors: Array[i64]) -> Result[Int, StdError]:
+    if origin == "" or origin == "start_day":
+        return Ok(array_get(anchors, 0))
+    if origin == "epoch":
+        return Ok(array_get(anchors, 1))
+    if origin == "start":
+        return Ok(first)
+    if origin == "end":
+        return Ok(last)
+    if origin == "end_day":
+        return Ok(array_get(anchors, 2))
+    match parse_timestamp(origin):
+        Ok(instant):
+            return Ok(instant.unix_microseconds)
+        Err(problem):
+            return Err(value_error("origin must be start_day, epoch, start, end, end_day or a timestamp, not `" + origin + "`"))
+
+fn ceil_day(micros: Int) -> Int:
+    var day = midnight_of(micros)
+    if day < micros:
+        set day = day + micros_per_day()
+    return day
+
+# The instants (UTC) of the start day's midnight, the epoch's midnight and the end day's close on the column's own clock, for the
+# fixed-width bins of an aware column (pandas counts them from local midnight); on a naive or UTC clock these are the plain dates.
+fn bin_anchors(time: Column, times: Array[i64], offset: Offset) -> Result[Array[i64], StdError]:
+    let rows = array_size(times)
+    let first = array_get(times, 0)
+    let last = array_get(times, rows - 1)
+    match column_tz(time):
+        Some(zone):
+            if zone != "UTC" and offset_is_clock(offset):
+                let ends = column_without_meta(column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([first, last]), array_bool_zeros([0])), column_meta(time)), "unit")
+                let walls = column_wall_micros(ends)?
+                let wanted = array_i64([midnight_of(array_get(walls, 0)), 0, ceil_day(array_get(walls, 1))])
+                let marks = column_without_meta(column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([0, 0, 0]), array_bool_zeros([0])), column_meta(time)), "unit")
+                let placed = column_from_wall_micros_fresh(marks, wanted, array_bool_full([3], true), "earliest", "shift_forward")?
+                return Ok(column_ints(placed))
+        None:
+            let nothing = 0
+    return Ok(array_i64([midnight_of(first), 0, ceil_day(last)]))
+
+# The bins of sorted `times` (microseconds on one clock) under `offset`: edges, labels and the bin of each row.
+fn plan_bins(times: Array[i64], offset: Offset, closed_in: Text, label_in: Text, origin: Text, shift: Int, anchors: Array[i64]) -> Result[BinPlan, StdError]:
+    let rows = array_size(times)
+    var closed = closed_in
+    var label = label_in
+    var backward = offset_is_end_type(offset)
+    if origin == "end" or origin == "end_day":
+        set backward = true
+    if closed == "":
+        set closed = "left"
+        if backward:
+            set closed = "right"
+    if label == "":
+        set label = "left"
+        if backward:
+            set label = "right"
+    if closed != "left" and closed != "right":
+        return Err(value_error("closed must be left or right, not `" + closed + "`"))
+    if label != "left" and label != "right":
+        return Err(value_error("label must be left or right, not `" + label + "`"))
+    var first = array_get(times, 0)
+    let last = array_get(times, rows - 1)
+    let step = offset_fixed_micros(offset)
+    if step > 0:
+        var origin_at = origin_of(origin, first, last, anchors)? + shift
+        if origin == "end" or origin == "end_day":
+            var origin_last = last
+            if origin == "end_day":
+                set origin_last = array_get(anchors, 2)
+            var times_of_step = (origin_last - first) // step
+            if closed == "left":
+                set times_of_step = times_of_step + 1
+            set first = origin_last - times_of_step * step
+            set origin_at = first + shift
+        let first_offset = floor_mod(first - origin_at, step)
+        let last_offset = floor_mod(last - origin_at, step)
+        var low = first - first_offset
+        var high = last
+        if closed == "right":
+            if first_offset == 0:
+                set low = first - step
+            if last_offset > 0:
+                set high = last + (step - last_offset)
+        else:
+            if last_offset > 0:
+                set high = last + (step - last_offset)
+            else:
+                set high = last + step
+        let count = (high - low) // step + 1
+        let edges = array_add_scalar(array_mul_scalar(array_i64_range(0, count, 1), step), low)
+        var codes = array_div_scalar(array_sub_scalar(times, low), step)
+        if closed == "right":
+            set codes = array_div_scalar(array_sub_scalar(times, low + 1), step)
+        var labels = array_slice(edges, 0, count - 1)
+        if label == "right":
+            set labels = array_slice(edges, 1, count)
+        return Ok(BinPlan(edges, labels, codes, count - 1))
+    var start = midnight_of(first)
+    let end_day = midnight_of(last)
+    if closed == "left":
+        set start = offset_wall_back(offset, start)
+    else:
+        set start = offset_wall_add(offset, start, -1)?
+    let stop = offset_wall_add(offset, end_day, 1)?
+    var binner = offset_range_wall(offset, start, stop)?
+    var edges = binner
+    if is_superperiod(offset):
+        if closed == "right":
+            set edges = array_add_scalar(binner, micros_per_day() - 1)
+        if array_size(edges) >= 2 and array_get(edges, array_size(edges) - 2) > last:
+            set edges = array_slice(edges, 0, array_size(edges) - 1)
+            set binner = array_slice(binner, 0, array_size(binner) - 1)
+    let count = array_size(edges)
+    let bins = count - 1
+    var labels = array_slice(binner, 0, bins)
+    if label == "right":
+        set labels = array_slice(binner, 1, bins + 1)
+    var markers = array_i64_zeros([rows])
+    set markers = array_set(markers, 0, -1)
+    var index = 0
+    while index < count:
+        var position = search_sorted(times, array_get(edges, index), closed == "right")
+        if position < rows:
+            set markers = array_set(markers, position, array_get(markers, position) + 1)
+        set index = index + 1
+    let codes = array_cumsum(markers)
+    return Ok(BinPlan(edges, labels, codes, bins))
+
+fn not_timestamp(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected timestamp")
+
+record TimeAxis:
+    column: Column
+    wall: Array[i64]
+    in_wall: Bool
+
+# The sorted rows' times on the clock the bins run on, and whether that clock is the wall clock.
+fn time_axis(column: Column, offset: Offset) -> Result[TimeAxis, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(not_timestamp(column))
+    match column_tz(column):
+        Some(zone):
+            if zone != "UTC" and not offset_is_clock(offset):
+                return Ok(TimeAxis(column, column_wall_micros(column)?, true))
+        None:
+            let nothing = 0
+    return Ok(TimeAxis(column, ts_micros_array(column), false))
+
+fn labels_column(name: Text, like: Column, labels: Array[i64], in_wall: Bool) -> Result[Column, StdError]:
+    var shaped = column_rename(like, name)
+    if in_wall:
+        return column_from_wall_micros_fresh(shaped, labels, array_bool_full([array_size(labels)], true), "earliest", "shift_forward")
+    let valid = array_bool_full([array_size(labels)], true)
+    # the bins are counted in microseconds; the labels come back in the unit of the time column
+    var made = column_from_ints_kind(name, "timestamp", labels, valid)
+    set made = column_with_meta_map(made, column_meta(like))
+    set made = column_without_meta(made, "unit")
+    return column_as_unit(made, column_unit(like))
+
+fn aggregation_kind(spec: Text) -> Text:
+    let at = text_find(spec, ":", 0)
+    if at < 0:
+        return ""
+    return text_slice(spec, at + 1, len(spec))
+
+fn empty_is_zero(how: Text) -> Bool:
+    return how == "sum" or how == "count" or how == "size" or how == "nunique"
+
+fn ohlc_names(specs: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    for spec in specs:
+        let at = text_find(spec, ":", 0)
+        if at >= 0 and text_slice(spec, at + 1, len(spec)) == "ohlc":
+            let name = text_slice(spec, 0, at)
+            set out = list_push(out, name + ":first")
+            set out = list_push(out, name + ":max")
+            set out = list_push(out, name + ":min")
+            set out = list_push(out, name + ":last")
+        else:
+            set out = list_push(out, spec)
+    return out
+
+fn ohlc_rename(name: Text) -> Text:
+    return name
+
+# The aggregation result renamed so a column of `ohlc` reads `x_open`, `x_high`, `x_low`, `x_close`.
+fn rename_ohlc(frame: Frame, specs: List[Text]) -> Result[Frame, StdError]:
+    var current = frame
+    for spec in specs:
+        let at = text_find(spec, ":", 0)
+        if at >= 0 and text_slice(spec, at + 1, len(spec)) == "ohlc":
+            let name = text_slice(spec, 0, at)
+            set current = frame_rename(current, name + "_first", name + "_open")?
+            set current = frame_rename(current, name + "_max", name + "_high")?
+            set current = frame_rename(current, name + "_min", name + "_low")?
+            set current = frame_rename(current, name + "_last", name + "_close")?
+    return Ok(current)
+
+fn stable_time_order(micros: Array[i64], valid: Array[bool]) -> Array[i64]:
+    return array_argsort(array_where(valid, micros, array_i64_full([array_size(micros)], 9223372036854775807)))
+
+# `resample(rule).agg(...)` over the timestamp column `time_name` with pandas' defaults. `aggs` are `"column:function"` with a
+# function of `frame_group` (`sum mean min max count std var median first last nunique size`) or `ohlc` (four columns,
+# `x_open x_high x_low x_close`). The result has the bin labels in `time_name` and one column `column_function` per
+# aggregation, one row per bin from the first to the last.
+pub fn frame_resample(frame: Frame, time_name: Text, rule: Text, aggs: List[Text]) -> Result[Frame, StdError]:
+    return frame_resample_with(frame, time_name, rule, aggs, resample_options())
+
+pub fn frame_resample_with(frame: Frame, time_name: Text, rule: Text, aggs: List[Text], options: ResampleOptions) -> Result[Frame, StdError]:
+    let offset = freq_parse(rule)?
+    let time = frame_column(frame, time_name)?
+    var shift = 0
+    if options.offset != "":
+        set shift = duration_micros(options.offset)?
+    let axis = time_axis(time, offset)?
+    let present = column_valid(time)
+    let kept = array_count(present)
+    if kept == 0:
+        # no time to bin: pandas gives no rows, with the columns the aggregations would have (found on one row at the epoch, then none)
+        var stand_in: List[Column] = []
+        for column in frame_columns(frame):
+            if column_name(column) == time_name:
+                set stand_in = list_push(stand_in, column_with_meta_map(column_from_ints_kind(time_name, column_kind(time), array_i64([0]), array_bool_zeros([0])), column_meta(time)))
+            else:
+                set stand_in = list_push(stand_in, column_take_or_missing(column, array_i64_full([1], -1)))
+        let probe = frame_resample_with(frame_new(stand_in)?, time_name, rule, aggs, options)?
+        return Ok(frame_take(probe, array_i64_zeros([0])))
+    var ordered = frame
+    var times = axis.wall
+    if not (kept == column_len(time) and times_sorted(times)):
+        let rows_in_order = array_slice(stable_time_order(axis.wall, present), 0, kept)
+        set ordered = frame_take(frame, rows_in_order)
+        set times = array_take(axis.wall, rows_in_order)
+    let plan = plan_bins(times, offset, options.closed, options.label, options.origin, shift, bin_anchors(time, times, offset)?)?
+    let whole = array_min(plan.codes) >= 0 and array_max(plan.codes) < plan.bins
+    var valid_rows = array_bool_zeros([0])
+    var codes = plan.codes
+    if not whole:
+        set valid_rows = array_and(array_ge_scalar(plan.codes, 0), array_lt_scalar(plan.codes, plan.bins))
+        set codes = array_filter(plan.codes, valid_rows)
+    var columns: List[Column] = [labels_column(time_name, time, plan.labels, axis.in_wall)?]
+    for spec in aggs:
+        let name = text_slice(spec, 0, text_find(spec, ":", 0))
+        if text_find(spec, ":", 0) < 0:
+            return Err(frame_error("E_FRAME_VALUE", "aggregation `" + spec + "` needs the form `column:function`"))
+        var column = frame_column(ordered, name)?
+        if not whole:
+            set column = column_filter(column, valid_rows)
+        let how = aggregation_kind(spec)
+        if how == "ohlc":
+            set columns = list_push(columns, group_aggregate_codes(column, "first", name + "_open", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "max", name + "_high", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "min", name + "_low", codes, plan.bins)?)
+            set columns = list_push(columns, group_aggregate_codes(column, "last", name + "_close", codes, plan.bins)?)
+        else:
+            if not group_function_known(how):
+                return Err(frame_error("E_FRAME_VALUE", "aggregation `" + spec + "` is not one of " + group_functions_text()))
+            set columns = list_push(columns, group_aggregate_codes(column, how, name + "_" + how, codes, plan.bins)?)
+    return frame_new(columns)
+
+fn times_sorted(times: Array[i64]) -> Bool:
+    let rows = array_size(times)
+    if rows < 2:
+        return true
+    return array_all(array_ge(array_slice(times, 1, rows), array_slice(times, 0, rows - 1)))
+
+fn fill_zero(column: Column) -> Column:
+    if column_kind(column) == "i64":
+        return column_from_i64(column_name(column), array_where(column_valid(column), column_ints(column), array_i64_zeros([column_len(column)])), array_bool_zeros([0]))
+    if column_kind(column) == "f64":
+        return column_from_f64(column_name(column), array_where(column_valid(column), column_floats(column), array_f64_zeros([column_len(column)])), array_bool_zeros([0]))
+    return column
+
+# `groupby(keys).resample(rule)`: the resampling of each group, the group keys leading each row; groups in key order.
+pub fn grouped_resample(grouped: Grouped, time_name: Text, rule: Text, aggs: List[Text]) -> Result[Frame, StdError]:
+    let parts = group_rows(grouped)
+    var pieces: List[Frame] = []
+    var group = 0
+    while group < grouped.groups:
+        let rows = grouped_frame_at(grouped, parts, group)
+        let resampled = frame_resample(rows, time_name, rule, aggs)?
+        var keyed = resampled
+        var key_at = 0
+        for key in grouped.keys:
+            let key_column = column_take(frame_column(grouped.key_frame, key)?, array_i64_full([frame_rows(resampled)], group))
+            set keyed = frame_with_column(keyed, key_column)?
+            set key_at = key_at + 1
+        var names = grouped.keys
+        for name in frame_names(resampled):
+            set names = list_push(names, name)
+        set pieces = list_push(pieces, frame_select(keyed, names)?)
+        set group = group + 1
+    return frame_concat(pieces)
+
+# ---------------------------------------------------------------------------------------------
+# Reindexing onto a regular axis: asfreq and upsampling (TS-07, TS-08).
+# ---------------------------------------------------------------------------------------------
+
+# For each target time, the row of `times` (ascending) it takes: the equal one, or with `method` `ffill` the last at or before,
+# `bfill` the first at or after, `nearest` the closer (the earlier on a tie); -1 when there is none.
+fn reindex_rows(times: Array[i64], targets: Array[i64], method: Text) -> Array[i64]:
+    var rows: List[Int] = []
+    let count = array_size(times)
+    var at = 0
+    while at < array_size(targets):
+        let target = array_get(targets, at)
+        let after = search_sorted(times, target, false)
+        var pick = -1
+        if after < count and array_get(times, after) == target:
+            set pick = after
+        else if method == "ffill":
+            set pick = after - 1
+        else if method == "bfill":
+            if after < count:
+                set pick = after
+        else if method == "nearest":
+            if after >= count:
+                set pick = count - 1
+            else if after == 0:
+                set pick = 0
+            else if target - array_get(times, after - 1) < array_get(times, after) - target:
+                set pick = after - 1
+            else:
+                set pick = after
+        set rows = list_push(rows, pick)
+        set at = at + 1
+    return array_i64(rows)
+
+fn method_ok(method: Text) -> Result[Bool, StdError]:
+    if method == "" or method == "ffill" or method == "bfill" or method == "nearest":
+        return Ok(true)
+    return Err(value_error("method is ffill, bfill, nearest or empty, not `" + method + "`"))
+
+fn reindexed(frame: Frame, time_name: Text, labels: Column, rows: Array[i64]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        if column_name(column) == time_name:
+            set columns = list_push(columns, labels)
+        else:
+            set columns = list_push(columns, column_take_or_missing(column, rows))
+    return frame_new(columns)
+
+fn sorted_valid(frame: Frame, time_name: Text) -> Result[Frame, StdError]:
+    let time = frame_column(frame, time_name)?
+    if column_kind(time) != "timestamp":
+        return Err(not_timestamp(time))
+    let order = stable_time_order(ts_micros_array(time), column_valid(time))
+    return Ok(frame_take(frame, array_slice(order, 0, array_count(column_valid(time)))))
+
+# `DataFrame.asfreq(freq, method)`: the frame on a regular axis from its first to its last time; a time with no row is missing, or
+# takes the previous row (`method` `ffill`), the next (`bfill`) or the nearer (`nearest`). The time column must be a timestamp.
+pub fn frame_asfreq(frame: Frame, time_name: Text, rule: Text, method: Text) -> Result[Frame, StdError]:
+    let checked = method_ok(method)?
+    let ordered = sorted_valid(frame, time_name)?
+    let time = frame_column(ordered, time_name)?
+    let rows = column_len(time)
+    if rows == 0:
+        return Ok(ordered)
+    let micros = ts_micros_array(time)
+    var options = date_range_options()
+    match column_tz(time):
+        Some(zone):
+            set options = date_range_with_tz(options, zone)
+            let first = Instant(array_get(column_wall_micros(time)?, 0))
+            let last = Instant(array_get(column_wall_micros(time)?, rows - 1))
+            let axis = date_range_with(first, Some(last), None, rule, options)?
+            return reindexed(ordered, time_name, column_rename(axis, time_name), reindex_rows(micros, column_ints(axis), method))
+        None:
+            let nothing = 0
+    let axis = date_range_with(Instant(array_get(micros, 0)), Some(Instant(array_get(micros, rows - 1))), None, rule, options)?
+    let labels = column_with_meta_map(column_rename(axis, time_name), column_meta(time))
+    return reindexed(ordered, time_name, labels, reindex_rows(micros, column_ints(axis), method))
+
+# `resample(rule).asfreq()` (`method` empty), `.ffill()`, `.bfill()`, `.nearest()` or `.interpolate()` (`linear` between the
+# values on the bin labels): the rows on the labels of the bins, without aggregating.
+pub fn frame_upsample(frame: Frame, time_name: Text, rule: Text, method: Text) -> Result[Frame, StdError]:
+    var reindex_method = method
+    if method == "interpolate":
+        set reindex_method = ""
+    let checked = method_ok(reindex_method)?
+    let offset = freq_parse(rule)?
+    let ordered = sorted_valid(frame, time_name)?
+    let time = frame_column(ordered, time_name)?
+    if column_len(time) == 0:
+        return Ok(ordered)
+    let axis = time_axis(time, offset)?
+    let plan = plan_bins(axis.wall, offset, "", "", "", 0, bin_anchors(time, axis.wall, offset)?)?
+    let labels = labels_column(time_name, time, plan.labels, axis.in_wall)?
+    let rows = reindex_rows(ts_micros_array(time), ts_micros_array(labels), reindex_method)
+    let upsampled = reindexed(ordered, time_name, labels, rows)?
+    if method != "interpolate":
+        return Ok(upsampled)
+    var columns: List[Column] = []
+    for column in frame_columns(upsampled):
+        if column_name(column) != time_name and (column_kind(column) == "f64" or column_kind(column) == "i64"):
+            set columns = list_push(columns, column_interpolate(column, "linear")?)
+        else:
+            set columns = list_push(columns, column)
+    return frame_new(columns)
+
+# `DataFrame.shift(n, freq=rule)`: every time moved `n` steps of the frequency, the rows unchanged.
+pub fn frame_shift_time(frame: Frame, time_name: Text, rule: Text, n: Int) -> Result[Frame, StdError]:
+    let offset = freq_parse(rule)?
+    let moved = column_add_offset(frame_column(frame, time_name)?, offset, n)?
+    return frame_with_column(frame, column_rename(moved, time_name))
+
+# ---------------------------------------------------------------------------------------------
+# Time of day selection (TS-10).
+# ---------------------------------------------------------------------------------------------
+
+fn int_of(text: Text) -> Result[Int, StdError]:
+    match text_parse_int(text):
+        Ok(value):
+            return Ok(value)
+        Err(problem):
+            return Err(value_error("`" + text + "` is not a whole number in a time of day"))
+
+# "HH:MM" or "HH:MM:SS[.ffffff]" as microseconds into the day.
+fn time_of_day(text: Text) -> Result[Int, StdError]:
+    let parts = text_split(text, ":")
+    if len(parts) < 2 or len(parts) > 3:
+        return Err(value_error("a time of day is HH:MM or HH:MM:SS, not `" + text + "`"))
+    let hours = int_of(parts[0])?
+    let minutes = int_of(parts[1])?
+    var micros = 0
+    if len(parts) == 3:
+        let seconds = text_split(parts[2], ".")
+        set micros = int_of(seconds[0])? * 1000000
+        if len(seconds) == 2:
+            var fraction = seconds[1]
+            while len(fraction) < 6:
+                set fraction = fraction + "0"
+            set micros = micros + int_of(text_slice(fraction, 0, 6))?
+    return Ok(hours * 3600000000 + minutes * 60000000 + micros)
+
+fn day_clock(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(not_timestamp(column))
+    var wall = ts_micros_array(column)
+    match column_tz(column):
+        Some(zone):
+            set wall = column_wall_micros(column)?
+        None:
+            let nothing = 0
+    return Ok(array_sub(wall, array_mul_scalar(array_div_scalar(wall, micros_per_day()), micros_per_day())))
+
+# `DataFrame.at_time(time)`: the rows at that wall-clock time of day (`HH:MM[:SS]`).
+pub fn frame_at_time(frame: Frame, time_name: Text, at: Text) -> Result[Frame, StdError]:
+    let target = time_of_day(at)?
+    let time = frame_column(frame, time_name)?
+    let clock = day_clock(time)?
+    let keep = array_and(array_eq_scalar(clock, target), column_valid(time))
+    return frame_filter(frame, keep)
+
+# `DataFrame.between_time(start, end, inclusive)`: the rows from `start` to `end` on the wall clock; when `start` is after `end`
+# the span wraps past midnight. `inclusive` is `both`, `left`, `right` or `neither`.
+pub fn frame_between_time(frame: Frame, time_name: Text, start: Text, end: Text, inclusive: Text) -> Result[Frame, StdError]:
+    if inclusive != "both" and inclusive != "left" and inclusive != "right" and inclusive != "neither":
+        return Err(value_error("inclusive is both, left, right or neither, not `" + inclusive + "`"))
+    let low = time_of_day(start)?
+    let high = time_of_day(end)?
+    let time = frame_column(frame, time_name)?
+    let clock = day_clock(time)?
+    var above = array_ge_scalar(clock, low)
+    if inclusive == "right" or inclusive == "neither":
+        set above = array_gt_scalar(clock, low)
+    var below = array_le_scalar(clock, high)
+    if inclusive == "left" or inclusive == "neither":
+        set below = array_lt_scalar(clock, high)
+    var inside = array_and(above, below)
+    if low > high:
+        set inside = array_or(above, below)
+    return frame_filter(frame, array_and(inside, column_valid(time)))
+
+# ---------------------------------------------------------------------------------------------
+# Inferring a frequency (TS-11).
+# ---------------------------------------------------------------------------------------------
+
+fn same_values(left: Array[i64], right: Array[i64]) -> Bool:
+    if array_size(left) != array_size(right):
+        return false
+    return array_all(array_eq(left, right))
+
+fn matches_freq(micros: Array[i64], text: Text) -> Bool:
+    match date_range(Instant(array_get(micros, 0)), None, Some(array_size(micros)), text):
+        Ok(made):
+            return same_values(column_ints(made), micros)
+        Err(problem):
+            return false
+
+fn month_name_of(month: Int) -> Text:
+    let names = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    return names[month - 1]
+
+fn weekday_name_of(weekday: Int) -> Text:
+    let names = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    return names[weekday]
+
+fn count_prefix(n: Int) -> Text:
+    if n == 1:
+        return ""
+    return int_to_text(n)
+
+# `pd.infer_freq`: the frequency text a timestamp column follows (`h`, `15min`, `D`, `B`, `W-SUN`, `ME`, `MS`, `BME`, `QE-DEC`,
+# `YS-JAN`, `WOM-2MON`, ...), or the empty text when it follows none. At least three values, ascending, no missing and no repeats.
+pub fn column_infer_freq(column: Column) -> Result[Text, StdError]:
+    if column_kind(column) != "timestamp":
+        return Err(not_timestamp(column))
+    if column_missing(column) > 0:
+        return Err(value_error("infer_freq needs a column without missing values"))
+    var micros = ts_micros_array(column)
+    match column_tz(column):
+        Some(zone):
+            set micros = column_wall_micros(column)?
+        None:
+            let nothing = 0
+    let rows = array_size(micros)
+    if rows < 3:
+        return Err(value_error("infer_freq needs at least 3 values, got " + int_to_text(rows)))
+    let gaps = array_sub(array_slice(micros, 1, rows), array_slice(micros, 0, rows - 1))
+    let step = array_get(gaps, 0)
+    if step <= 0:
+        return Ok("")
+    var shortest = array_min(gaps)
+    if array_all(array_eq_scalar(gaps, step)):
+        let unit_names = ["ns", "us", "ms", "s", "min", "h", "D"]
+        let unit_sizes = [1, 1000, 1000000, 1000000000, 60000000000, 3600000000000, 86400000000000]
+        var best = ""
+        let step_ns = step * 1000
+        var unit_at = 0
+        while unit_at < 7:
+            if step_ns % unit_sizes[unit_at] == 0:
+                set best = count_prefix(step_ns // unit_sizes[unit_at]) + unit_names[unit_at]
+            set unit_at = unit_at + 1
+        if step % micros_per_day() != 0:
+            return Ok(strip_unit_one(best))
+        if step == 7 * micros_per_day() or step % (7 * micros_per_day()) == 0:
+            let weeks = step // (7 * micros_per_day())
+            let name = "W-" + weekday_name_of(cal_weekday(array_get(micros, 0) // micros_per_day()))
+            if matches_freq(micros, count_prefix(weeks) + name):
+                return Ok(count_prefix(weeks) + name)
+        return Ok(strip_unit_one(best))
+    let first_day = array_get(micros, 0) // micros_per_day()
+    if matches_freq(micros, "B"):
+        return Ok("B")
+    var candidates: List[Text] = []
+    let civil = cal_civil_from_days(first_day)
+    let second = cal_civil_from_days(array_get(micros, 1) // micros_per_day())
+    let months = (second[0] - civil[0]) * 12 + second[1] - civil[1]
+    if months > 0:
+        let month = civil[1]
+        let name = month_name_of(month)
+        let prefix = count_prefix(months)
+        if months % 12 == 0:
+            let years = months // 12
+            set candidates = ["YE-" + name, "YS-" + name, "BYE-" + name, "BYS-" + name]
+            var renamed: List[Text] = []
+            for text in candidates:
+                set renamed = list_push(renamed, count_prefix(years) + text)
+            set candidates = renamed
+        else:
+            if months % 3 == 0:
+                let quarters = months // 3
+                var end_month = 12
+                if month % 3 == 2:
+                    set end_month = 11
+                if month % 3 == 1:
+                    set end_month = 10
+                let end_name = month_name_of(end_month)
+                for kind in ["QE", "QS", "BQE", "BQS"]:
+                    if kind == "QE" or kind == "BQE":
+                        set candidates = list_push(candidates, count_prefix(quarters) + kind + "-" + end_name)
+                    else:
+                        set candidates = list_push(candidates, count_prefix(quarters) + kind + "-" + name)
+            for kind in ["ME", "MS", "BME", "BMS"]:
+                set candidates = list_push(candidates, prefix + kind)
+    if months > 0 and months < 2:
+        let weekday = weekday_name_of(cal_weekday(first_day))
+        for nth in [1, 2, 3, 4]:
+            set candidates = list_push(candidates, "WOM-" + int_to_text(nth) + weekday)
+        set candidates = list_push(candidates, "LWOM-" + weekday)
+    for text in candidates:
+        if matches_freq(micros, text):
+            return Ok(text)
+    return Ok("")
+
+fn strip_unit_one(text: Text) -> Text:
+    return text
+
+# ---------------------------------------------------------------------------------------------
+# Period, timedelta and interval ranges (TS-02).
+# ---------------------------------------------------------------------------------------------
+
+# `period_range(start, end, periods, freq)`: consecutive periods of a frequency (`Y-DEC`, `Q-DEC`, `M`, `W-SUN`, `D`, `B`, `h`,
+# `min`, `s`, ...), from the period holding `start` to the one holding `end`, or `periods` of them.
+pub fn period_range(start: Instant, end: Option[Instant], periods: Option[Int], freq: Text) -> Result[Column, StdError]:
+    let first_column = column_to_period(column_from_timestamp("t", array_i64([start.unix_microseconds]), array_bool_zeros([0])), freq)?
+    let first = array_get(column_ints(first_column), 0)
+    var last = first
+    match end:
+        Some(stop):
+            let stop_column = column_to_period(column_from_timestamp("t", array_i64([stop.unix_microseconds]), array_bool_zeros([0])), freq)?
+            set last = array_get(column_ints(stop_column), 0)
+            match periods:
+                Some(count):
+                    return Err(value_error("period_range takes end or periods, not both"))
+                None:
+                    let nothing = 0
+        None:
+            match periods:
+                Some(count):
+                    set last = first + count - 1
+                None:
+                    return Err(value_error("period_range needs end or periods"))
+    if last < first:
+        return column_period_ordinals("", array_i64([]), array_bool_zeros([0]), freq)
+    return column_period_ordinals("", array_add_scalar(array_i64_range(0, last - first + 1, 1), first), array_bool_zeros([0]), freq)
+
+# `timedelta_range(start, end, periods, freq)` with durations as text (`1h`, `90min`, `1d2h`). With `freq` empty and both ends and
+# `periods` given the values are evenly spaced.
+pub fn timedelta_range(start: Text, end: Option[Text], periods: Option[Int], freq: Text) -> Result[Column, StdError]:
+    let first = duration_micros(start)?
+    var step = 0
+    if freq != "":
+        let parsed = duration_micros(freq_as_duration(freq))?
+        set step = parsed
+    var count = 0
+    match periods:
+        Some(value):
+            set count = value
+        None:
+            let nothing = 0
+    match end:
+        Some(stop_text):
+            let stop = duration_micros(stop_text)?
+            if step > 0:
+                if count == 0:
+                    set count = (stop - first) // step + 1
+            else:
+                match periods:
+                    Some(value):
+                        if value == 1:
+                            return Ok(column_duration("", [first]))
+                        var values: List[Int] = []
+                        var at = 0
+                        while at < value:
+                            set values = list_push(values, first + (stop - first) * at // (value - 1))
+                            set at = at + 1
+                        return Ok(column_duration("", values))
+                    None:
+                        return Err(value_error("timedelta_range needs freq or periods"))
+        None:
+            if step == 0 or count == 0:
+                return Err(value_error("timedelta_range needs two of start, end, periods and freq"))
+    var out: List[Int] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, first + at * step)
+        set at = at + 1
+    return Ok(column_duration("", out))
+
+# pandas spells `D`, `h`, `min`, `s`, `ms`, `us` frequencies and plain durations alike; both read as one duration.
+fn freq_as_duration(freq: Text) -> Text:
+    let digits = text_chars(freq)
+    if len(digits) > 0 and (digits[0] < "0" or digits[0] > "9"):
+        return "1" + freq
+    return freq
+
+# `interval_range(start, end, periods, freq, closed)` over numbers: consecutive intervals of width `freq`, or `periods` of them
+# evenly spaced between the ends.
+pub fn interval_range(start: Float64, end: Option[Float64], periods: Option[Int], freq: Option[Float64], closed: Text) -> Result[Column, StdError]:
+    var step = 0.0
+    var count = 0
+    match freq:
+        Some(width):
+            set step = width
+        None:
+            let nothing = 0
+    match periods:
+        Some(value):
+            set count = value
+        None:
+            let nothing = 0
+    match end:
+        Some(stop):
+            if step > 0.0 and count == 0:
+                set count = math_floor_int((stop - start) / step + 0.000000001)
+            else if count > 0 and step == 0.0:
+                set step = (stop - start) / int_to_float(count)
+        None:
+            if count == 0 or step == 0.0:
+                return Err(value_error("interval_range needs two of start, end, periods and freq"))
+    if count <= 0 or step <= 0.0:
+        return Err(value_error("interval_range needs a positive width and count"))
+    var lows: List[Float64] = []
+    var highs: List[Float64] = []
+    var at = 0
+    while at < count:
+        set lows = list_push(lows, start + step * int_to_float(at))
+        set highs = list_push(highs, start + step * int_to_float(at + 1))
+        set at = at + 1
+    return column_interval("", column_f64("l", lows), column_f64("r", highs), closed)
+
+# `interval_range` over times: `freq` is a frequency (`D`, `h`, `ME`, ...); the intervals run from `start` to the next step.
+pub fn interval_range_time(start: Instant, end: Option[Instant], periods: Option[Int], freq: Text, closed: Text) -> Result[Column, StdError]:
+    var wanted = periods
+    match periods:
+        Some(value):
+            set wanted = Some(value + 1)
+        None:
+            let nothing = 0
+    let stamps = date_range(start, end, wanted, freq)?
+    let count = column_len(stamps) - 1
+    if count < 1:
+        return Err(value_error("interval_range gives no interval for these ends"))
+    return column_interval("", column_take(stamps, array_i64_range(0, count, 1)), column_take(stamps, array_i64_range(1, count + 1, 1)), closed)
+
+# ---------------------------------------------------------------------------------------------
+# Windows inside groups (GB-11).
+# ---------------------------------------------------------------------------------------------
+
+# One column made by `step` for each group in turn (the group's column and its rows as a frame), put back in the source rows' order.
+fn grouped_windowed(grouped: Grouped, name: Text, step: fn(Column, Frame) -> Result[Column, StdError]) -> Result[Column, StdError]:
+    let parts = group_rows(grouped)
+    let source = frame_column(grouped.frame, name)?
+    var singles: List[Frame] = []
+    var g = 0
+    while g < grouped.groups:
+        let rows = grouped_frame_at(grouped, parts, g)
+        if frame_rows(rows) > 0:
+            let made = step(frame_column(rows, name)?, rows)?
+            set singles = list_push(singles, frame_new([column_rename(made, name)])?)
+        set g = g + 1
+    if len(singles) == 0:
+        return Ok(column_take_or_missing(source, array_i64_full([frame_rows(grouped.source)], -1)))
+    let joined = frame_columns(frame_concat(singles)?)[0]
+    return Ok(grouped_to_source(grouped, column_take(joined, array_argsort(parts.order))))
+
+# `groupby(keys)[column].rolling(window).func()`, one value per source row in the source frame's order: the window never crosses
+# a group. A time window (`window_with_window_offset`) reads the times from the `on` column of the spec.
+pub fn grouped_rolling(grouped: Grouped, name: Text, spec: WindowSpec, func: Text) -> Result[Column, StdError]:
+    return grouped_windowed(grouped, name, fn(column: Column, rows: Frame) -> Result[Column, StdError]: grouped_rolling_step(column, rows, spec, func))
+
+fn grouped_rolling_step(column: Column, rows: Frame, spec: WindowSpec, func: Text) -> Result[Column, StdError]:
+    if spec.on != "":
+        return column_rolling_on(column, frame_column(rows, spec.on)?, spec, func)
+    return column_rolling(column, spec, func)
+
+# `groupby(keys)[column].expanding(min_periods).func()` inside each group.
+pub fn grouped_expanding(grouped: Grouped, name: Text, min_periods: Int, func: Text) -> Result[Column, StdError]:
+    return grouped_windowed(grouped, name, fn(column: Column, rows: Frame) -> Result[Column, StdError]: column_expanding(column, min_periods, func))
+
+# `groupby(keys)[column].ewm(...).func()` inside each group (`mean`, `sum`, `var`, `std`, with `:bias`).
+pub fn grouped_ewm(grouped: Grouped, name: Text, spec: EwmSpec, func: Text) -> Result[Column, StdError]:
+    return grouped_windowed(grouped, name, fn(column: Column, rows: Frame) -> Result[Column, StdError]: column_ewm(column, spec, func))

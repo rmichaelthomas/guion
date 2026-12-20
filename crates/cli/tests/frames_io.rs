@@ -82,7 +82,7 @@ fn csv_kinds_are_inferred_from_every_value() {
     );
     assert_eq!(
         stdout(&app),
-        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:text:3 n:f64:0 \n1|true|x\nNA\n1.0\n1.0\n"
+        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:f64:3 n:f64:0 \n1|true|x\nNA\n1.0\n1\n"
     );
 }
 
@@ -92,11 +92,11 @@ fn csv_errors_name_the_line_and_column() {
         "errors",
         &[
             ("people.csv", PEOPLE),
-            ("ragged.csv", "a,b\n1,2\n3\n"),
+            ("ragged.csv", "a,b\n1,2\n3,4,5\n"),
             ("empty.csv", ""),
             ("dupes.csv", "a,a\n1,2\n"),
         ],
-        "print(code(frame_read_csv(\"ragged.csv\")))\nprint(code(frame_read_csv(\"empty.csv\")))\nprint(code(frame_read_csv(\"dupes.csv\")))\nprint(code(frame_read_csv(\"absent.csv\")))\nprint(code(frame_read_csv_with(\"people.csv\", {\"name\": \"i64\"})))\nprint(code(frame_read_csv_with(\"people.csv\", {\"nope\": \"i64\"})))\nprint(code(frame_read_csv_with(\"people.csv\", {\"id\": \"date\"})))\nprint(kinds(unwrap(frame_read_csv_with(\"people.csv\", {\"id\": \"text\", \"n\": \"f64\", \"blank\": \"bool\"}))))",
+        "print(code(frame_read_csv(\"ragged.csv\")))\nprint(code(frame_read_csv(\"empty.csv\")))\nprint(code(frame_read_csv(\"dupes.csv\")))\nprint(code(frame_read_csv(\"absent.csv\")))\nprint(code(frame_read_csv_with(\"people.csv\", {\"name\": \"i64\"})))\nprint(code(frame_read_csv_with(\"people.csv\", {\"nope\": \"i64\"})))\nprint(code(frame_read_csv_with(\"people.csv\", {\"id\": \"nonsense\"})))\nprint(kinds(unwrap(frame_read_csv_with(\"people.csv\", {\"id\": \"text\", \"n\": \"f64\", \"blank\": \"bool\"}))))",
     );
     let out = stdout(&app);
     let lines: Vec<&str> = out.lines().collect();
@@ -110,7 +110,8 @@ fn csv_errors_name_the_line_and_column() {
         lines[1].starts_with("E_FRAME_PARSE") && lines[1].contains("empty.csv"),
         "{out}"
     );
-    assert!(lines[2].starts_with("E_FRAME_COLUMN"), "{out}");
+    // Repeated header names are renamed `a`, `a.1`, as pandas does, not refused.
+    assert_eq!(lines[2], "ok", "{out}");
     assert!(lines[3].starts_with("R_FILE_NOT_FOUND"), "{out}");
     assert!(
         lines[4].starts_with("E_FRAME_PARSE")
@@ -119,11 +120,12 @@ fn csv_errors_name_the_line_and_column() {
             && lines[4].contains("`name`"),
         "{out}"
     );
-    assert!(lines[5].starts_with("E_FRAME_COLUMN"), "{out}");
+    // A kind named for a column the file lacks is ignored, as pandas ignores it in `dtype`.
+    assert_eq!(lines[5], "ok", "{out}");
     assert!(lines[6].starts_with("E_FRAME_KIND"), "{out}");
     assert_eq!(
         lines[7],
-        "id:text:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:bool:3 n:f64:0 "
+        "id:text:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:bool:3 n:f64:0 "
     );
 }
 
@@ -136,17 +138,14 @@ fn csv_round_trips_kinds_values_and_missing_values() {
     );
     assert_eq!(
         stdout(&app),
-        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:f64:0 mixed:text:0 blank:text:3 n:f64:0 \ntrue\n"
+        "3\nid:i64:0 score:f64:1 flag:bool:0 name:text:1 big:text:0 mixed:text:0 blank:f64:3 n:f64:0 \ntrue\n"
     );
     let written = std::fs::read_to_string(app.0.join("out.csv")).unwrap();
     assert_eq!(
         written.lines().next().unwrap(),
         "id,score,flag,name,big,mixed,blank,n"
     );
-    assert_eq!(
-        written.lines().nth(2).unwrap(),
-        "2,,false,bob,1.0,true,,2.5"
-    );
+    assert_eq!(written.lines().nth(2).unwrap(), "2,,False,bob,1,true,,2.5");
 }
 
 #[test]
@@ -224,19 +223,19 @@ fn show_prints_an_aligned_table() {
     assert_eq!(
         stdout(&app),
         concat!(
-            "id      x  name  ok\n",
-            " 1    0.5  a     true\n",
-            " 2     NA  bb    false\n",
-            " 3  10.25  a     true\n",
-            " 4    2.5  a     NA\n",
-            " 5   -1.0  ccc   true\n",
-            "[5 rows x 4 columns]\n",
-            "id     x  name  ok\n",
-            " 1   0.5  a     true\n",
-            " 2    NA  bb    false\n",
-            " …     …  …     …\n",
-            " 4   2.5  a     NA\n",
-            " 5  -1.0  ccc   true\n",
+            "   id      x name     ok\n",
+            "0   1   0.50    a   True\n",
+            "1   2    NaN   bb  False\n",
+            "2   3  10.25    a   True\n",
+            "3   4   2.50    a   <NA>\n",
+            "4   5  -1.00  ccc   True\n",
+            "    id    x name     ok\n",
+            "0    1  0.5    a   True\n",
+            "1    2  NaN   bb  False\n",
+            "..  ..  ...  ...    ...\n",
+            "3    4  2.5    a   <NA>\n",
+            "4    5 -1.0  ccc   True\n",
+            "\n",
             "[5 rows x 4 columns]\n",
         )
     );
@@ -271,7 +270,8 @@ fn csv_blank_lines_are_skipped_except_in_a_one_column_file() {
         &[("wide.csv", "a,b\n1,2\n\n3,4\n\n"), ("narrow.csv", "a\n1\n\n2\n")],
         "print(frame_rows(unwrap(frame_read_csv(\"wide.csv\"))))\nprint(frame_rows(unwrap(frame_read_csv(\"narrow.csv\"))))",
     );
-    assert_eq!(stdout(&app), "2\n3\n");
+    // pandas skips blank lines in a one-column file too (`skip_blank_lines`).
+    assert_eq!(stdout(&app), "2\n2\n");
 }
 
 #[test]
@@ -291,9 +291,10 @@ fn csv_empty_text_round_trips_distinct_from_missing() {
         &[("in.csv", "name,n\nann,1\n\"\",2\n,3\nbob,\n")],
         "let frame = unwrap(frame_read_csv(\"in.csv\"))\nlet name = unwrap(frame_column(frame, \"name\"))\nprint(column_missing(name))\nprint(unwrap(frame_write_csv(frame, \"out.csv\")))\nlet again = unwrap(frame_read_csv(\"out.csv\"))\nlet back = unwrap(frame_column(again, \"name\"))\nprint(column_missing(back))\nprint(array_to_list(column_valid(back)) == array_to_list(column_valid(name)))\nprint(frame_show(again, 10) == frame_show(frame, 10))",
     );
-    assert_eq!(stdout(&app), "1\n4\n1\ntrue\ntrue\n");
+    // As in pandas, an empty field is missing whether or not it is quoted, and is written empty.
+    assert_eq!(stdout(&app), "2\n4\n2\ntrue\ntrue\n");
     let written = std::fs::read_to_string(app.0.join("out.csv")).unwrap();
-    assert_eq!(written, "name,n\nann,1\n\"\",2\n,3\nbob,\n");
+    assert_eq!(written, "name,n\nann,1\n,2\n,3\nbob,\n");
 }
 
 #[test]
@@ -325,13 +326,12 @@ fn show_aligns_wide_characters_by_display_width() {
     assert_eq!(
         stdout(&app),
         concat!(
-            "t     n\n",
-            "日本  1\n",
-            "ab    2\n",
-            "e\u{301}     3\n",
-            "a\\nb  4\n",
-            "c\\td  5\n",
-            "[5 rows x 2 columns]\n",
+            "      t  n\n",
+            "0  日本  1\n",
+            "1    ab  2\n",
+            "2     e\u{301}  3\n",
+            "3  a\\nb  4\n",
+            "4  c\\td  5\n",
         )
     );
 }
@@ -346,21 +346,20 @@ fn show_aligns_every_wide_emoji_by_display_width() {
         "let frame = unwrap(frame_new([column_text(\"t\", [\"\u{1F680}\", \"\u{2705}\", \"\u{2B50}\", \"\u{1F7E0}\", \"\u{1FA70}\", \"\u{26A1}\", \"\u{1F947}\", \"ab\", \"\u{2764}\"]), column_i64(\"n\", [1, 2, 3, 4, 5, 6, 7, 8, 9])]))\nprint(frame_show(frame, 20))",
     );
     // Each of the first seven cells is two columns wide, like `ab`; U+2764 (a text-style
-    // heart) is one column wide.
+    // heart) is one column wide, so it gets one space more.
     assert_eq!(
         stdout(&app),
         concat!(
-            "t   n\n",
-            "\u{1F680}  1\n",
-            "\u{2705}  2\n",
-            "\u{2B50}  3\n",
-            "\u{1F7E0}  4\n",
-            "\u{1FA70}  5\n",
-            "\u{26A1}  6\n",
-            "\u{1F947}  7\n",
-            "ab  8\n",
-            "\u{2764}   9\n",
-            "[9 rows x 2 columns]\n",
+            "    t  n\n",
+            "0  \u{1F680}  1\n",
+            "1  \u{2705}  2\n",
+            "2  \u{2B50}  3\n",
+            "3  \u{1F7E0}  4\n",
+            "4  \u{1FA70}  5\n",
+            "5  \u{26A1}  6\n",
+            "6  \u{1F947}  7\n",
+            "7  ab  8\n",
+            "8   \u{2764}  9\n",
         )
     );
 }
@@ -403,7 +402,8 @@ fn a_one_column_csv_keeps_a_missing_value_through_a_round_trip() {
         &[("in.csv", "n\n1\n\n3\n")],
         "let frame = unwrap(frame_read_csv(\"in.csv\"))\nprint(frame_rows(frame))\nprint(unwrap(frame_write_csv(frame, \"out.csv\")))\nlet again = unwrap(frame_read_csv(\"out.csv\"))\nprint(frame_rows(again))\nprint(column_missing(unwrap(frame_column(again, \"n\"))))\nprint(frame_show(again, 10) == frame_show(frame, 10))",
     );
-    assert_eq!(stdout(&app), "3\n3\n3\n1\ntrue\n");
+    // The blank line is skipped, as pandas skips it.
+    assert_eq!(stdout(&app), "2\n2\n2\n0\ntrue\n");
 }
 
 #[test]
@@ -421,5 +421,6 @@ fn a_one_column_frame_keeps_a_missing_first_or_last_row_through_a_round_trip() {
         "3\n3\n3\n3\n[true, true, false]\n[false, true, true]\n"
     );
     let written = std::fs::read_to_string(app.0.join("last.csv")).unwrap();
-    assert_eq!(written, "n\n1\n2\n\n");
+    // pandas quotes the lone empty field of a one-column file so it is not read as a blank line.
+    assert_eq!(written, "n\n1\n2\n\"\"\n");
 }

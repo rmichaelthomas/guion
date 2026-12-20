@@ -1,0 +1,1565 @@
+# XPath 1.0 over a std:xml document: the language `read_xml(xpath=...)` takes in pandas (lxml's
+# full expression language, which holds the subset the etree parser accepts).
+#
+# All thirteen axes but `namespace` (which selects nothing), predicates, unions, the four value
+# types (node-set, number, string, Boolean) and the 27 core functions. `$variables` and `id()` are
+# not supported (`id` selects nothing; a variable is `E_FRAME_EXPR`). A name test with no prefix
+# matches names in no namespace (XPath 1.0); a prefix is looked up in the `namespaces` map given to
+# the call. Number values cannot hold NaN or infinity in a Float64, so the evaluator keeps them in a
+# flag next to the number (`NaN`, `Infinity` and `-Infinity` print as XPath says).
+#
+# Untrusted expressions: an expression longer than 4,096 characters, nested deeper than 64 levels or
+# with more than 1,024 tokens is `E_FRAME_EXPR`, and an evaluation that visits more than 20,000,000
+# nodes in all (`//a[//b[//c]]` on a large file) stops with `E_FRAME_EXPR` too.
+
+import "std:text"
+import "std:xml"
+import "std:math"
+import "column.gu"
+import "numfmt.gu"
+
+record XPathNamespaces:
+    uris: Map[Text, Text]
+
+record XTok:
+    kind: Text
+    text: Text
+    num: Float64
+
+record XExpr:
+    op: Text
+    text: Text
+    local: Text
+    test: Text
+    prefix: Text
+    num: Float64
+    a: Int
+    b: Int
+    kids: List[Int]
+
+record XVal:
+    kind: Text
+    nodes: List[Int]
+    num: Float64
+    special: Int
+    str: Text
+    flag: Bool
+
+record XOut:
+    val: XVal
+    spent: Int
+
+record XEnv:
+    doc: XmlDocument
+    exprs: List[XExpr]
+    ns: Map[Text, Text]
+
+fn xp_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_EXPR", "xpath: " + message)
+
+fn xp_limit() -> Int:
+    return 20000000
+
+# The most nodes one node-set may hold (a program's list limit is a million items).
+fn xp_set_limit() -> Int:
+    return 400000
+
+fn xp_xmlns() -> Text:
+    return "http://www.w3.org/2000/xmlns/"
+
+# ---------------------------------------------------------------------------------------------
+# Lexer
+# ---------------------------------------------------------------------------------------------
+
+fn xp_digit(c: Text) -> Bool:
+    return c >= "0" and c <= "9"
+
+fn xp_name_start(c: Text) -> Bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" or c > "\u{7f}"
+
+fn xp_name_part(c: Text) -> Bool:
+    return xp_name_start(c) or xp_digit(c) or c == "-" or c == "."
+
+fn xp_space(c: Text) -> Bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\r"
+
+fn xp_at(chars: List[Text], at: Int) -> Text:
+    if at >= len(chars) or at < 0:
+        return ""
+    return chars[at]
+
+# True when the previous token makes the next one an operand (so `*` is a name test).
+fn xp_operand_next(prev: Option[XTok]) -> Bool:
+    match prev:
+        None:
+            return true
+        Some(token):
+            if token.kind == "op":
+                return true
+            if token.kind == "p":
+                return token.text == "@" or token.text == "::" or token.text == "(" or token.text == "[" or token.text == ","
+            return false
+
+fn xp_tokens(source: Text) -> Result[List[XTok], StdError]:
+    if len(source) > 4096:
+        return Err(xp_error("expression longer than 4096 characters"))
+    let chars = text_chars(source)
+    var out: List[XTok] = []
+    var at = 0
+    var prev: Option[XTok] = None
+    while at < len(chars):
+        let c = chars[at]
+        var made: Option[XTok] = None
+        var width = 1
+        if xp_space(c):
+            set at = at + 1
+        else:
+            if xp_digit(c) or (c == "." and xp_digit(xp_at(chars, at + 1))):
+                var stop = at
+                while xp_digit(xp_at(chars, stop)):
+                    set stop = stop + 1
+                if xp_at(chars, stop) == ".":
+                    set stop = stop + 1
+                    while xp_digit(xp_at(chars, stop)):
+                        set stop = stop + 1
+                let digits = text_join(list_slice(chars, at, stop), "")
+                var value = 0.0
+                match text_parse_float(digits):
+                    Ok(found):
+                        set value = found
+                    Err(problem):
+                        return Err(xp_error("bad number `" + digits + "`"))
+                set made = Some(XTok("num", digits, value))
+                set width = stop - at
+            else if c == "\"" or c == "'":
+                var stop = at + 1
+                while stop < len(chars) and chars[stop] != c:
+                    set stop = stop + 1
+                if stop >= len(chars):
+                    return Err(xp_error("a string literal is never closed"))
+                set made = Some(XTok("lit", text_join(list_slice(chars, at + 1, stop), ""), 0.0))
+                set width = stop + 1 - at
+            else if c == "$":
+                return Err(xp_error("variables are not supported"))
+            else if xp_name_start(c):
+                var stop = at
+                while xp_name_part(xp_at(chars, stop)):
+                    set stop = stop + 1
+                # `prefix:local` and `prefix:*` (but not `axis::`).
+                if xp_at(chars, stop) == ":" and xp_at(chars, stop + 1) != ":":
+                    if xp_at(chars, stop + 1) == "*":
+                        set stop = stop + 2
+                    else if xp_name_start(xp_at(chars, stop + 1)):
+                        set stop = stop + 1
+                        while xp_name_part(xp_at(chars, stop)):
+                            set stop = stop + 1
+                let word = text_join(list_slice(chars, at, stop), "")
+                if (word == "and" or word == "or" or word == "mod" or word == "div") and not xp_operand_next(prev):
+                    set made = Some(XTok("op", word, 0.0))
+                else:
+                    set made = Some(XTok("name", word, 0.0))
+                set width = stop - at
+            else:
+                let two = c + xp_at(chars, at + 1)
+                if two == "//" or two == "!=" or two == "<=" or two == ">=":
+                    set made = Some(XTok("op", two, 0.0))
+                    set width = 2
+                else if two == "::":
+                    set made = Some(XTok("p", "::", 0.0))
+                    set width = 2
+                else if two == "..":
+                    set made = Some(XTok("p", "..", 0.0))
+                    set width = 2
+                else if c == "/" or c == "|" or c == "+" or c == "-" or c == "=" or c == "<" or c == ">":
+                    set made = Some(XTok("op", c, 0.0))
+                else if c == "*":
+                    if xp_operand_next(prev):
+                        set made = Some(XTok("name", "*", 0.0))
+                    else:
+                        set made = Some(XTok("op", "*", 0.0))
+                else if c == "(" or c == ")" or c == "[" or c == "]" or c == "." or c == "@" or c == ",":
+                    set made = Some(XTok("p", c, 0.0))
+                else:
+                    return Err(xp_error("unexpected character `" + c + "` at position " + int_to_text(at)))
+            match made:
+                Some(token):
+                    set out = list_push(out, token)
+                    set prev = Some(token)
+                    if len(out) > 1024:
+                        return Err(xp_error("expression has more than 1024 tokens"))
+                None:
+                    let nothing = 0
+            set at = at + width
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------
+# Parser
+# ---------------------------------------------------------------------------------------------
+
+record XParse:
+    toks: List[XTok]
+    pos: Int
+    exprs: List[XExpr]
+    depth: Int
+
+record XNext:
+    p: XParse
+    id: Int
+
+fn xp_peek(p: XParse) -> XTok:
+    if p.pos >= len(p.toks):
+        return XTok("end", "", 0.0)
+    return p.toks[p.pos]
+
+fn xp_peek_at(p: XParse, offset: Int) -> XTok:
+    if p.pos + offset >= len(p.toks):
+        return XTok("end", "", 0.0)
+    return p.toks[p.pos + offset]
+
+fn xp_is(token: XTok, kind: Text, text: Text) -> Bool:
+    return token.kind == kind and token.text == text
+
+fn xp_advance(p: XParse) -> XParse:
+    return XParse(p.toks, p.pos + 1, p.exprs, p.depth)
+
+fn xp_add(p: XParse, expr: XExpr) -> XNext:
+    return XNext(XParse(p.toks, p.pos, list_push(p.exprs, expr), p.depth), len(p.exprs))
+
+fn xp_node(op: Text, text: Text, a: Int, b: Int, kids: List[Int]) -> XExpr:
+    return XExpr(op, text, "", "", "", 0.0, a, b, kids)
+
+fn xp_step(axis: Text, local: Text, test: Text, prefix: Text, preds: List[Int]) -> XExpr:
+    return XExpr("step", axis, local, test, prefix, 0.0, -1, -1, preds)
+
+fn xp_expect(p: XParse, text: Text) -> Result[XParse, StdError]:
+    let token = xp_peek(p)
+    if token.kind != "end" and token.text == text and (token.kind == "p" or token.kind == "op"):
+        return Ok(xp_advance(p))
+    return Err(xp_error("expected `" + text + "` but found `" + token.text + "`"))
+
+fn xp_deeper(p: XParse) -> Result[XParse, StdError]:
+    if p.depth >= 64:
+        return Err(xp_error("expression nested deeper than 64 levels"))
+    return Ok(XParse(p.toks, p.pos, p.exprs, p.depth + 1))
+
+fn xp_shallower(p: XParse, depth: Int) -> XParse:
+    return XParse(p.toks, p.pos, p.exprs, depth)
+
+fn xp_parse_or(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_and(p0)?
+    while xp_is(xp_peek(left.p), "op", "or"):
+        let right = xp_parse_and(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", "or", left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_and(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_equality(p0)?
+    while xp_is(xp_peek(left.p), "op", "and"):
+        let right = xp_parse_equality(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", "and", left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_equality(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_relational(p0)?
+    while xp_is(xp_peek(left.p), "op", "=") or xp_is(xp_peek(left.p), "op", "!="):
+        let op = xp_peek(left.p).text
+        let right = xp_parse_relational(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", op, left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_relational(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_additive(p0)?
+    while xp_is(xp_peek(left.p), "op", "<") or xp_is(xp_peek(left.p), "op", "<=") or xp_is(xp_peek(left.p), "op", ">") or xp_is(xp_peek(left.p), "op", ">="):
+        let op = xp_peek(left.p).text
+        let right = xp_parse_additive(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", op, left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_additive(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_multiplicative(p0)?
+    while xp_is(xp_peek(left.p), "op", "+") or xp_is(xp_peek(left.p), "op", "-"):
+        let op = xp_peek(left.p).text
+        let right = xp_parse_multiplicative(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", op, left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_multiplicative(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_unary(p0)?
+    while xp_is(xp_peek(left.p), "op", "*") or xp_is(xp_peek(left.p), "op", "div") or xp_is(xp_peek(left.p), "op", "mod"):
+        let op = xp_peek(left.p).text
+        let right = xp_parse_unary(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("bin", op, left.id, right.id, []))
+    return Ok(left)
+
+fn xp_parse_unary(p0: XParse) -> Result[XNext, StdError]:
+    if xp_is(xp_peek(p0), "op", "-"):
+        let inner = xp_parse_unary(xp_advance(p0))?
+        return Ok(xp_add(inner.p, xp_node("neg", "", inner.id, -1, [])))
+    return xp_parse_union(p0)
+
+fn xp_parse_union(p0: XParse) -> Result[XNext, StdError]:
+    var left = xp_parse_path(p0)?
+    while xp_is(xp_peek(left.p), "op", "|"):
+        let right = xp_parse_path(xp_advance(left.p))?
+        set left = xp_add(right.p, xp_node("union", "", left.id, right.id, []))
+    return Ok(left)
+
+fn xp_starts_step(token: XTok) -> Bool:
+    if token.kind == "name":
+        return true
+    if token.kind == "p":
+        return token.text == "." or token.text == ".." or token.text == "@"
+    return false
+
+fn xp_is_primary_start(p: XParse) -> Bool:
+    let token = xp_peek(p)
+    if token.kind == "num" or token.kind == "lit":
+        return true
+    if token.kind == "p" and token.text == "(":
+        return true
+    if token.kind == "name" and xp_is(xp_peek_at(p, 1), "p", "("):
+        let word = token.text
+        return not (word == "node" or word == "text" or word == "comment" or word == "processing-instruction")
+    return false
+
+# PathExpr: a location path, or a filter expression optionally followed by `/` or `//` steps.
+fn xp_parse_path(p0: XParse) -> Result[XNext, StdError]:
+    var p = p0
+    var start = -1
+    var mode = "rel"
+    var steps: List[Int] = []
+    if xp_is_primary_start(p):
+        let primary = xp_parse_primary(p)?
+        set p = primary.p
+        set start = primary.id
+        var preds: List[Int] = []
+        while xp_is(xp_peek(p), "p", "["):
+            let made = xp_parse_predicate(p)?
+            set p = made.p
+            set preds = list_push(preds, made.id)
+        if len(preds) > 0:
+            let filtered = xp_add(p, xp_node("filter", "", start, -1, preds))
+            set p = filtered.p
+            set start = filtered.id
+        if not (xp_is(xp_peek(p), "op", "/") or xp_is(xp_peek(p), "op", "//")):
+            return Ok(XNext(p, start))
+        set mode = "from"
+    else if xp_is(xp_peek(p), "op", "/"):
+        set p = xp_advance(p)
+        set mode = "abs"
+        if not xp_starts_step(xp_peek(p)):
+            return Ok(xp_add(p, xp_node("path", "abs", -1, -1, [])))
+    else if xp_is(xp_peek(p), "op", "//"):
+        set p = xp_advance(p)
+        set mode = "abs"
+        let any_step = xp_add(p, xp_step("descendant-or-self", "", "node", "", []))
+        set p = any_step.p
+        set steps = list_push(steps, any_step.id)
+    else if not xp_starts_step(xp_peek(p)):
+        return Err(xp_error("unexpected `" + xp_peek(p).text + "`"))
+    if mode == "from":
+        # `/` or `//` after the filter expression: a step list follows.
+        if xp_is(xp_peek(p), "op", "//"):
+            let any_step = xp_add(p, xp_step("descendant-or-self", "", "node", "", []))
+            set p = any_step.p
+            set steps = list_push(steps, any_step.id)
+        set p = xp_advance(p)
+    var more = true
+    while more:
+        let step = xp_parse_step(p)?
+        set p = step.p
+        set steps = list_push(steps, step.id)
+        if xp_is(xp_peek(p), "op", "/"):
+            set p = xp_advance(p)
+        else if xp_is(xp_peek(p), "op", "//"):
+            set p = xp_advance(p)
+            let any_step = xp_add(p, xp_step("descendant-or-self", "", "node", "", []))
+            set p = any_step.p
+            set steps = list_push(steps, any_step.id)
+        else:
+            set more = false
+        if more and not xp_starts_step(xp_peek(p)):
+            return Err(xp_error("a step is expected after `/`"))
+    return Ok(xp_add(p, xp_node("path", mode, start, -1, steps)))
+
+fn xp_parse_predicate(p0: XParse) -> Result[XNext, StdError]:
+    let opened = xp_deeper(xp_advance(p0))?
+    let inner = xp_parse_or(opened)?
+    let closed = xp_expect(inner.p, "]")?
+    return Ok(XNext(xp_shallower(closed, p0.depth), inner.id))
+
+fn xp_parse_primary(p0: XParse) -> Result[XNext, StdError]:
+    let token = xp_peek(p0)
+    if token.kind == "num":
+        return Ok(xp_add(xp_advance(p0), XExpr("num", "", "", "", "", token.num, -1, -1, [])))
+    if token.kind == "lit":
+        return Ok(xp_add(xp_advance(p0), xp_node("str", token.text, -1, -1, [])))
+    if token.kind == "p" and token.text == "(":
+        let opened = xp_deeper(xp_advance(p0))?
+        let inner = xp_parse_or(opened)?
+        let closed = xp_expect(inner.p, ")")?
+        return Ok(XNext(xp_shallower(closed, p0.depth), inner.id))
+    # A function call.
+    var p = xp_advance(xp_advance(p0))
+    var args: List[Int] = []
+    if xp_is(xp_peek(p), "p", ")"):
+        return Ok(xp_add(xp_advance(p), xp_node("call", token.text, -1, -1, args)))
+    set p = xp_deeper(p)?
+    var more = true
+    while more:
+        let arg = xp_parse_or(p)?
+        set p = arg.p
+        set args = list_push(args, arg.id)
+        if xp_is(xp_peek(p), "p", ","):
+            set p = xp_advance(p)
+        else:
+            set more = false
+    let closed = xp_expect(p, ")")?
+    return Ok(xp_add(xp_shallower(closed, p0.depth), xp_node("call", token.text, -1, -1, args)))
+
+fn xp_axis_known(name: Text) -> Bool:
+    return name == "child" or name == "descendant" or name == "descendant-or-self" or name == "parent" or name == "ancestor" or name == "ancestor-or-self" or name == "following-sibling" or name == "preceding-sibling" or name == "following" or name == "preceding" or name == "attribute" or name == "self" or name == "namespace"
+
+fn xp_parse_step(p0: XParse) -> Result[XNext, StdError]:
+    var p = p0
+    var axis = "child"
+    let first = xp_peek(p)
+    if xp_is(first, "p", "."):
+        return Ok(xp_add(xp_advance(p), xp_step("self", "", "node", "", [])))
+    if xp_is(first, "p", ".."):
+        return Ok(xp_add(xp_advance(p), xp_step("parent", "", "node", "", [])))
+    if xp_is(first, "p", "@"):
+        set axis = "attribute"
+        set p = xp_advance(p)
+    else if first.kind == "name" and xp_is(xp_peek_at(p, 1), "p", "::"):
+        if not xp_axis_known(first.text):
+            return Err(xp_error("unknown axis `" + first.text + "`"))
+        set axis = first.text
+        set p = xp_advance(xp_advance(p))
+    let token = xp_peek(p)
+    if token.kind != "name":
+        return Err(xp_error("a name test is expected but found `" + token.text + "`"))
+    var test = "name"
+    var local = token.text
+    var prefix = ""
+    var seen_call = false
+    if xp_is(xp_peek_at(p, 1), "p", "("):
+        let word = token.text
+        if word == "node" or word == "text" or word == "comment" or word == "processing-instruction":
+            set test = word
+            set seen_call = true
+            set p = xp_advance(xp_advance(p))
+            if word == "processing-instruction" and xp_peek(p).kind == "lit":
+                set local = xp_peek(p).text
+                set p = xp_advance(p)
+            else:
+                set local = ""
+            set p = xp_expect(p, ")")?
+    if not seen_call:
+        set p = xp_advance(p)
+        let word = token.text
+        if word == "*":
+            set test = "any"
+            set local = ""
+        else if text_ends_with(word, ":*"):
+            set test = "prefix"
+            set prefix = text_slice(word, 0, len(word) - 2)
+            set local = ""
+        else:
+            match text_index_of(word, ":"):
+                Some(colon):
+                    set prefix = text_slice(word, 0, colon)
+                    set local = text_slice(word, colon + 1, len(word))
+                None:
+                    set prefix = ""
+    var preds: List[Int] = []
+    while xp_is(xp_peek(p), "p", "["):
+        let made = xp_parse_predicate(p)?
+        set p = made.p
+        set preds = list_push(preds, made.id)
+    return Ok(xp_add(p, xp_step(axis, local, test, prefix, preds)))
+
+# ---------------------------------------------------------------------------------------------
+# Values
+# ---------------------------------------------------------------------------------------------
+
+fn xv_nodes(nodes: List[Int]) -> XVal:
+    return XVal("nodes", nodes, 0.0, 0, "", false)
+
+fn xv_num(value: Float64) -> XVal:
+    return XVal("num", [], value, 0, "", false)
+
+# special: 1 NaN, 2 +Infinity, 3 -Infinity.
+fn xv_special(special: Int) -> XVal:
+    return XVal("num", [], 0.0, special, "", false)
+
+fn xv_str(text: Text) -> XVal:
+    return XVal("str", [], 0.0, 0, text, false)
+
+fn xv_bool(flag: Bool) -> XVal:
+    return XVal("bool", [], 0.0, 0, "", flag)
+
+fn xv_nan() -> XVal:
+    return xv_special(1)
+
+fn xv_to_bool(val: XVal) -> Bool:
+    if val.kind == "bool":
+        return val.flag
+    if val.kind == "nodes":
+        return len(val.nodes) > 0
+    if val.kind == "str":
+        return len(val.str) > 0
+    return val.special == 0 and val.num != 0.0 or val.special >= 2
+
+# ---------------------------------------------------------------------------------------------
+# Numbers with NaN and infinity kept in a flag (`special`)
+# ---------------------------------------------------------------------------------------------
+
+fn xn_sign(val: XVal) -> Int:
+    if val.special == 2:
+        return 1
+    if val.special == 3:
+        return -1
+    if val.num > 0.0:
+        return 1
+    if val.num < 0.0:
+        return -1
+    return 0
+
+fn xn_inf(sign: Int) -> XVal:
+    if sign > 0:
+        return xv_special(2)
+    return xv_special(3)
+
+fn xn_neg(val: XVal) -> XVal:
+    if val.special == 1:
+        return val
+    if val.special == 2:
+        return xv_special(3)
+    if val.special == 3:
+        return xv_special(2)
+    return xv_num(0.0 - val.num)
+
+fn xn_add(a: XVal, b: XVal) -> XVal:
+    if a.special == 1 or b.special == 1:
+        return xv_nan()
+    if a.special >= 2 and b.special >= 2:
+        if a.special == b.special:
+            return a
+        return xv_nan()
+    if a.special >= 2:
+        return a
+    if b.special >= 2:
+        return b
+    if (a.num > 8.0e307 and b.num > 8.0e307) or (a.num < -8.0e307 and b.num < -8.0e307):
+        return xn_inf(xn_sign(a))
+    return xv_num(a.num + b.num)
+
+fn xn_mul(a: XVal, b: XVal) -> XVal:
+    if a.special == 1 or b.special == 1:
+        return xv_nan()
+    if a.special >= 2 or b.special >= 2:
+        let sign = xn_sign(a) * xn_sign(b)
+        if sign == 0:
+            return xv_nan()
+        return xn_inf(sign)
+    let x = math_abs(a.num)
+    let y = math_abs(b.num)
+    if x > 1.0 and y > 1.7e308 / x:
+        let sign = xn_sign(a) * xn_sign(b)
+        return xn_inf(sign)
+    return xv_num(a.num * b.num)
+
+fn xn_div(a: XVal, b: XVal) -> XVal:
+    if a.special == 1 or b.special == 1:
+        return xv_nan()
+    if a.special >= 2 and b.special >= 2:
+        return xv_nan()
+    if a.special >= 2:
+        let sign = xn_sign(a) * xn_sign(b)
+        if sign == 0:
+            return xn_inf(xn_sign(a))
+        return xn_inf(sign)
+    if b.special >= 2:
+        return xv_num(0.0)
+    if b.num == 0.0:
+        if a.num == 0.0:
+            return xv_nan()
+        if xn_is_negative_zero(b):
+            return xn_inf(0 - xn_sign(a))
+        return xn_inf(xn_sign(a))
+    if math_abs(b.num) < 1.0 and math_abs(a.num) > 1.7e308 * math_abs(b.num):
+        return xn_inf(xn_sign(a) * xn_sign(b))
+    return xv_num(a.num / b.num)
+
+fn xn_mod(a: XVal, b: XVal) -> XVal:
+    if a.special != 0 or b.special == 1:
+        return xv_nan()
+    if b.special >= 2:
+        return a
+    if b.num == 0.0:
+        return xv_nan()
+    # The result takes the sign of the dividend, as the `%` of Java and ECMAScript.
+    let quotient = a.num / b.num
+    var whole = math_floor(math_abs(quotient))
+    if quotient < 0.0:
+        set whole = 0.0 - whole
+    return xv_num(a.num - whole * b.num)
+
+# -1, 0, 1, or 2 when either side is NaN.
+fn xn_order(a: XVal, b: XVal) -> Int:
+    if a.special == 1 or b.special == 1:
+        return 2
+    let ca = xn_class(a)
+    let cb = xn_class(b)
+    if ca != cb:
+        if ca < cb:
+            return -1
+        return 1
+    if ca != 0:
+        return 0
+    if a.num < b.num:
+        return -1
+    if a.num > b.num:
+        return 1
+    return 0
+
+fn xn_class(val: XVal) -> Int:
+    if val.special == 2:
+        return 1
+    if val.special == 3:
+        return -1
+    return 0
+
+fn xn_floor(val: XVal) -> XVal:
+    if val.special != 0:
+        return val
+    return xv_num(math_floor(val.num))
+
+fn xn_ceiling(val: XVal) -> XVal:
+    if val.special != 0:
+        return val
+    return xv_num(math_ceil(val.num))
+
+fn xn_round(val: XVal) -> XVal:
+    if val.special != 0:
+        return val
+    # XPath's round keeps the sign of a result of zero: round(-0.5) is negative zero.
+    if val.num < 0.0 and val.num >= -0.5:
+        return xv_num(0.0 * -1.0)
+    return xv_num(math_floor(val.num + 0.5))
+
+fn xn_is_negative_zero(val: XVal) -> Bool:
+    return val.special == 0 and val.num == 0.0 and float_to_text(val.num) == "-0"
+
+fn xn_text(val: XVal) -> Text:
+    if val.special == 1:
+        return "NaN"
+    if val.special == 2:
+        return "Infinity"
+    if val.special == 3:
+        return "-Infinity"
+    if val.num == 0.0:
+        return "0"
+    if math_abs(val.num) < 1.0e15 and val.num == math_floor(val.num):
+        return int_to_text(float_to_int(val.num))
+    # libxml2 (and so lxml) writes a number with 15 significant digits: 1 div 3 is 0.333333333333333.
+    let rounded = float_formatted("%.14e", val.num)
+    match rounded:
+        Err(problem):
+            return xn_expand(float_to_text(val.num))
+        Ok(shown):
+            return xn_expand(xn_trim_exponent(shown))
+
+# `3.33333333333333e-01` as `3.33333333333333e-1`, with the zeros after the point dropped.
+fn xn_trim_exponent(shown: Text) -> Text:
+    match text_index_of(shown, "e"):
+        None:
+            return shown
+        Some(at):
+            var mantissa = text_slice(shown, 0, at)
+            if text_contains(mantissa, "."):
+                while text_ends_with(mantissa, "0"):
+                    set mantissa = text_slice(mantissa, 0, len(mantissa) - 1)
+                if text_ends_with(mantissa, "."):
+                    set mantissa = text_slice(mantissa, 0, len(mantissa) - 1)
+            var exponent = text_slice(shown, at + 1, len(shown))
+            if text_starts_with(exponent, "+"):
+                set exponent = text_slice(exponent, 1, len(exponent))
+            var sign = ""
+            if text_starts_with(exponent, "-"):
+                set sign = "-"
+                set exponent = text_slice(exponent, 1, len(exponent))
+            while len(exponent) > 1 and text_starts_with(exponent, "0"):
+                set exponent = text_slice(exponent, 1, len(exponent))
+            return mantissa + "e" + sign + exponent
+
+fn xn_expand(shown: Text) -> Text:
+    match text_index_of(shown, "e"):
+        None:
+            return shown
+        Some(at):
+            var mantissa = text_slice(shown, 0, at)
+            var exponent = 0
+            match text_parse_int(text_slice(shown, at + 1, len(shown))):
+                Ok(found):
+                    set exponent = found
+                Err(problem):
+                    return shown
+            var sign = ""
+            if text_starts_with(mantissa, "-"):
+                set sign = "-"
+                set mantissa = text_slice(mantissa, 1, len(mantissa))
+            var whole = mantissa
+            var fraction = ""
+            match text_index_of(mantissa, "."):
+                Some(dot):
+                    set whole = text_slice(mantissa, 0, dot)
+                    set fraction = text_slice(mantissa, dot + 1, len(mantissa))
+                None:
+                    let nothing = 0
+            var digits = whole + fraction
+            var point = len(whole) + exponent
+            if exponent > 400 or exponent < -400:
+                return shown
+            while point <= 0:
+                set digits = "0" + digits
+                set point = point + 1
+            while point > len(digits):
+                set digits = digits + "0"
+            var out = text_slice(digits, 0, point)
+            let rest = text_slice(digits, point, len(digits))
+            if len(rest) > 0:
+                set out = out + "." + rest
+            return sign + out
+
+# A string as XPath reads a number: optional `-`, digits with an optional fraction, spaces around.
+fn xn_parse(text: Text) -> XVal:
+    let trimmed = xp_trim(text)
+    if len(trimmed) == 0:
+        return xv_nan()
+    var digits = 0
+    var dots = 0
+    var at = 0
+    for c in text_chars(trimmed):
+        if c == "-" and at == 0:
+            let nothing = 0
+        else if xp_digit(c):
+            set digits = digits + 1
+        else if c == ".":
+            set dots = dots + 1
+        else:
+            return xv_nan()
+        set at = at + 1
+    if digits == 0 or dots > 1:
+        return xv_nan()
+    var shown = trimmed
+    if text_ends_with(shown, "."):
+        set shown = shown + "0"
+    if text_starts_with(shown, "."):
+        set shown = "0" + shown
+    if text_starts_with(shown, "-."):
+        set shown = "-0" + text_slice(shown, 1, len(shown))
+    match text_parse_float(shown):
+        Ok(found):
+            return xv_num(found)
+        Err(problem):
+            return xv_nan()
+
+fn xp_trim(text: Text) -> Text:
+    let chars = text_chars(text)
+    var start = 0
+    var stop = len(chars)
+    while start < stop and xp_space(chars[start]):
+        set start = start + 1
+    while stop > start and xp_space(chars[stop - 1]):
+        set stop = stop - 1
+    return text_join(list_slice(chars, start, stop), "")
+
+fn xp_normalize_space(text: Text) -> Text:
+    var words: List[Text] = []
+    var current = ""
+    for c in text_chars(text):
+        if xp_space(c):
+            if len(current) > 0:
+                set words = list_push(words, current)
+                set current = ""
+        else:
+            set current = current + c
+    if len(current) > 0:
+        set words = list_push(words, current)
+    return text_join(words, " ")
+
+# ---------------------------------------------------------------------------------------------
+# The document as nodes. A node is an Int key: `(id + 1) * 4096` for the element, text, comment or
+# instruction with that std:xml id, plus `i + 1` for its i-th attribute; 0 is the document node.
+# Keys sort in document order (ids are given in document order, attributes follow their element).
+# ---------------------------------------------------------------------------------------------
+
+fn xk_of(id: Int) -> Int:
+    return (id + 1) * 4096
+
+fn xk_id(key: Int) -> Int:
+    return key // 4096 - 1
+
+fn xk_part(key: Int) -> Int:
+    return key % 4096
+
+fn xk_base(key: Int) -> Int:
+    return key - key % 4096
+
+fn xk_kind(env: XEnv, key: Int) -> Text:
+    if key == 0:
+        return "root"
+    if xk_part(key) > 0:
+        return "attr"
+    return xml_kind(env.doc, XmlNode(xk_id(key)))
+
+fn xk_attrs(env: XEnv, key: Int) -> List[XmlAttribute]:
+    var kept: List[XmlAttribute] = []
+    if key == 0:
+        return kept
+    for attribute in xml_attributes(env.doc, XmlNode(xk_id(xk_base(key)))):
+        if attribute.name.namespace != xp_xmlns():
+            set kept = list_push(kept, attribute)
+    return kept
+
+fn xk_children(env: XEnv, key: Int) -> List[Int]:
+    var out: List[Int] = []
+    if key == 0:
+        return [xk_of(xml_root(env.doc).id)]
+    if xk_part(key) > 0:
+        return out
+    for child in xml_children(env.doc, XmlNode(xk_id(key))):
+        set out = list_push(out, xk_of(child.id))
+    return out
+
+fn xk_parent(env: XEnv, key: Int) -> Int:
+    if key == 0:
+        return -1
+    if xk_part(key) > 0:
+        return xk_base(key)
+    match xml_parent(env.doc, XmlNode(xk_id(key))):
+        Some(parent):
+            return xk_of(parent.id)
+        None:
+            return 0
+
+fn xk_string(env: XEnv, key: Int) -> Text:
+    if key == 0:
+        return xml_text(env.doc, xml_root(env.doc))
+    let part = xk_part(key)
+    if part > 0:
+        let attributes = xk_attrs(env, key)
+        if part <= len(attributes):
+            return attributes[part - 1].value
+        return ""
+    return xml_text(env.doc, XmlNode(xk_id(key)))
+
+fn xk_name(env: XEnv, key: Int) -> XmlName:
+    let none = XmlName("", "", "")
+    if key == 0:
+        return none
+    let part = xk_part(key)
+    if part > 0:
+        let attributes = xk_attrs(env, key)
+        if part <= len(attributes):
+            return attributes[part - 1].name
+        return none
+    let kind = xml_kind(env.doc, XmlNode(xk_id(key)))
+    if kind == "element" or kind == "instruction":
+        return xml_name(env.doc, XmlNode(xk_id(key)))
+    return none
+
+# Every node under `key` (not counting attributes), in document order.
+fn xk_descendants(env: XEnv, key: Int) -> List[Int]:
+    var out: List[Int] = []
+    var stack: List[Int] = list_reverse(xk_children(env, key))
+    while len(stack) > 0:
+        let top = stack[len(stack) - 1]
+        set stack = list_slice(stack, 0, len(stack) - 1)
+        set out = list_push(out, top)
+        for child in list_reverse(xk_children(env, top)):
+            set stack = list_push(stack, child)
+    return out
+
+fn xk_ancestors(env: XEnv, key: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = xk_parent(env, key)
+    while at >= 0:
+        set out = list_push(out, at)
+        set at = xk_parent(env, at)
+    return out
+
+# The siblings after (or before, nearest first) an element-like key.
+fn xk_siblings(env: XEnv, key: Int, after: Bool) -> List[Int]:
+    var out: List[Int] = []
+    if key == 0 or xk_part(key) > 0:
+        return out
+    let parent = xk_parent(env, key)
+    let all = xk_children(env, parent)
+    match list_index_of(all, key):
+        None:
+            return out
+        Some(at):
+            if after:
+                return list_slice(all, at + 1, len(all))
+            return list_reverse(list_slice(all, 0, at))
+
+fn xk_axis(env: XEnv, axis: Text, key: Int) -> List[Int]:
+    var out: List[Int] = []
+    if axis == "child":
+        return xk_children(env, key)
+    if axis == "self":
+        return [key]
+    if axis == "descendant":
+        return xk_descendants(env, key)
+    if axis == "descendant-or-self":
+        return list_concat([key], xk_descendants(env, key))
+    if axis == "parent":
+        let parent = xk_parent(env, key)
+        if parent >= 0:
+            return [parent]
+        return out
+    if axis == "ancestor":
+        return xk_ancestors(env, key)
+    if axis == "ancestor-or-self":
+        return list_concat([key], xk_ancestors(env, key))
+    if axis == "attribute":
+        if key == 0 or xk_part(key) > 0 or xk_kind(env, key) != "element":
+            return out
+        var at = 0
+        let count = len(xk_attrs(env, key))
+        while at < count:
+            set out = list_push(out, key + at + 1)
+            set at = at + 1
+        return out
+    if axis == "following-sibling":
+        return xk_siblings(env, key, true)
+    if axis == "preceding-sibling":
+        return xk_siblings(env, key, false)
+    if axis == "following":
+        var start = key
+        if xk_part(key) > 0:
+            set out = xk_descendants(env, xk_base(key))
+            set start = xk_base(key)
+        var chain = list_concat([start], xk_ancestors(env, start))
+        for node in chain:
+            for sibling in xk_siblings(env, node, true):
+                set out = list_push(out, sibling)
+                for below in xk_descendants(env, sibling):
+                    set out = list_push(out, below)
+        return out
+    if axis == "preceding":
+        var start = key
+        if xk_part(key) > 0:
+            set start = xk_base(key)
+        var chain = list_concat([start], xk_ancestors(env, start))
+        for node in chain:
+            for sibling in xk_siblings(env, node, false):
+                let subtree = list_concat([sibling], xk_descendants(env, sibling))
+                for below in list_reverse(subtree):
+                    set out = list_push(out, below)
+        return out
+    return out
+
+fn xp_ns_of(env: XEnv, prefix: Text) -> Option[Text]:
+    if prefix == "":
+        return Some("")
+    return map_get(env.ns, prefix)
+
+fn xp_test_matches(env: XEnv, step: XExpr, key: Int) -> Bool:
+    let kind = xk_kind(env, key)
+    if step.test == "node":
+        return true
+    if step.test == "text":
+        return kind == "text" or kind == "cdata"
+    if step.test == "comment":
+        return kind == "comment"
+    if step.test == "processing-instruction":
+        if kind != "instruction":
+            return false
+        return step.local == "" or xk_name(env, key).local == step.local
+    # A name test selects the principal node type of the axis.
+    if step.text == "attribute":
+        if kind != "attr":
+            return false
+    else if kind != "element":
+        return false
+    if step.test == "any":
+        return true
+    let name = xk_name(env, key)
+    match xp_ns_of(env, step.prefix):
+        None:
+            return false
+        Some(uri):
+            if step.test == "prefix":
+                return name.namespace == uri
+            return name.local == step.local and name.namespace == uri
+
+fn xp_reverse_axis(axis: Text) -> Bool:
+    return axis == "ancestor" or axis == "ancestor-or-self" or axis == "preceding" or axis == "preceding-sibling"
+
+fn xp_sorted_unique(keys: List[Int]) -> List[Int]:
+    let ordered = sort(keys)
+    var out: List[Int] = []
+    var last = -1
+    for key in ordered:
+        if key != last:
+            set out = list_push(out, key)
+            set last = key
+    return out
+
+# ---------------------------------------------------------------------------------------------
+# Conversions that read the document
+# ---------------------------------------------------------------------------------------------
+
+fn xp_string_of(env: XEnv, val: XVal) -> Text:
+    if val.kind == "str":
+        return val.str
+    if val.kind == "bool":
+        if val.flag:
+            return "true"
+        return "false"
+    if val.kind == "num":
+        return xn_text(val)
+    if len(val.nodes) == 0:
+        return ""
+    return xk_string(env, sort(val.nodes)[0])
+
+fn xp_number_of(env: XEnv, val: XVal) -> XVal:
+    if val.kind == "num":
+        return val
+    if val.kind == "bool":
+        if val.flag:
+            return xv_num(1.0)
+        return xv_num(0.0)
+    return xn_parse(xp_string_of(env, val))
+
+fn xp_out(val: XVal, spent: Int) -> Result[XOut, StdError]:
+    if spent > xp_limit():
+        return Err(xp_error("evaluation visited more than 20000000 nodes"))
+    return Ok(XOut(val, spent))
+
+fn xp_expr(env: XEnv, id: Int) -> XExpr:
+    return env.exprs[id]
+
+# True when evaluating `id` could read `position()` or `last()`, or yield a number (a positional
+# predicate), so the `//name` shortcut must not be used.
+fn xp_positional(env: XEnv, id: Int) -> Bool:
+    if id < 0:
+        return false
+    let expr = xp_expr(env, id)
+    if expr.op == "num":
+        return true
+    if expr.op == "call":
+        if expr.text == "position" or expr.text == "last":
+            return true
+        # A call that gives a number makes the predicate positional (`[count(*)]` is `[position() = count(*)]`).
+        if expr.text == "count" or expr.text == "sum" or expr.text == "number" or expr.text == "string-length" or expr.text == "floor" or expr.text == "ceiling" or expr.text == "round":
+            return true
+        for kid in expr.kids:
+            if xp_positional(env, kid):
+                return true
+        return false
+    if expr.op == "bin" or expr.op == "union":
+        if expr.text == "+" or expr.text == "-" or expr.text == "*" or expr.text == "div" or expr.text == "mod":
+            return true
+        return xp_positional(env, expr.a) or xp_positional(env, expr.b)
+    if expr.op == "neg":
+        return true
+    if expr.op == "path" or expr.op == "filter":
+        if xp_positional(env, expr.a):
+            return true
+        for kid in expr.kids:
+            if xp_positional(env, kid):
+                return true
+        return false
+    if expr.op == "step":
+        for kid in expr.kids:
+            if xp_positional(env, kid):
+                return true
+        return false
+    return false
+
+fn xp_compare_values(env: XEnv, op: Text, left: XVal, right: XVal) -> Bool:
+    let equality = op == "=" or op == "!="
+    if left.kind == "nodes" and right.kind == "nodes":
+        for a in left.nodes:
+            let sa = xk_string(env, a)
+            for b in right.nodes:
+                let sb = xk_string(env, b)
+                if xp_compare_atoms(op, xv_str(sa), xv_str(sb)):
+                    return true
+        return false
+    if left.kind == "nodes" or right.kind == "nodes":
+        let flipped = right.kind == "nodes"
+        var nodes = left.nodes
+        var other = right
+        if flipped:
+            set nodes = right.nodes
+            set other = left
+        if other.kind == "bool":
+            if flipped:
+                return xp_compare_atoms(op, other, xv_bool(len(nodes) > 0))
+            return xp_compare_atoms(op, xv_bool(len(nodes) > 0), other)
+        for node in nodes:
+            var item = xv_str(xk_string(env, node))
+            if other.kind == "num":
+                set item = xn_parse(xk_string(env, node))
+            else if not equality:
+                set item = xn_parse(xk_string(env, node))
+            var rhs = other
+            if not equality and other.kind == "str":
+                set rhs = xn_parse(other.str)
+            var held = false
+            if flipped:
+                set held = xp_compare_atoms(op, rhs, item)
+            else:
+                set held = xp_compare_atoms(op, item, rhs)
+            if held:
+                return true
+        return false
+    return xp_compare_atoms(op, left, right)
+
+# Both sides are strings, numbers or Booleans.
+fn xp_compare_atoms(op: Text, left: XVal, right: XVal) -> Bool:
+    if op == "=" or op == "!=":
+        var same = false
+        if left.kind == "bool" or right.kind == "bool":
+            set same = xv_to_bool(left) == xv_to_bool(right)
+        else if left.kind == "num" or right.kind == "num":
+            let a = xp_atom_number(left)
+            let b = xp_atom_number(right)
+            set same = xn_order(a, b) == 0
+            if op == "!=":
+                return xn_order(a, b) != 0
+        else:
+            set same = left.str == right.str
+        if op == "=":
+            return same
+        return not same
+    let order = xn_order(xp_atom_number(left), xp_atom_number(right))
+    if order == 2:
+        return false
+    if op == "<":
+        return order < 0
+    if op == "<=":
+        return order <= 0
+    if op == ">":
+        return order > 0
+    return order >= 0
+
+fn xp_atom_number(val: XVal) -> XVal:
+    if val.kind == "num":
+        return val
+    if val.kind == "bool":
+        if val.flag:
+            return xv_num(1.0)
+        return xv_num(0.0)
+    return xn_parse(val.str)
+
+# ---------------------------------------------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------------------------------------------
+
+fn xp_filter_by_predicates(env: XEnv, nodes: List[Int], preds: List[Int], spent0: Int) -> Result[XOut, StdError]:
+    var current = nodes
+    var spent = spent0
+    for pred in preds:
+        var kept: List[Int] = []
+        let size = len(current)
+        var index = 0
+        while index < size:
+            let node = current[index]
+            let made = xp_eval(env, pred, node, index + 1, size, spent)?
+            set spent = made.spent
+            var keep = false
+            if made.val.kind == "num":
+                set keep = made.val.special == 0 and made.val.num == int_to_float(index + 1)
+            else:
+                set keep = xv_to_bool(made.val)
+            if keep:
+                set kept = list_push(kept, node)
+            set index = index + 1
+        set current = kept
+    return xp_out(xv_nodes(current), spent)
+
+fn xp_eval_step(env: XEnv, step: XExpr, inputs: List[Int], spent0: Int) -> Result[XOut, StdError]:
+    var spent = spent0
+    var gathered: List[Int] = []
+    for key in inputs:
+        let candidates = xk_axis(env, step.text, key)
+        set spent = spent + len(candidates) + 1
+        if spent > xp_limit():
+            return Err(xp_error("evaluation visited more than 20000000 nodes"))
+        var matched: List[Int] = []
+        for candidate in candidates:
+            if xp_test_matches(env, step, candidate):
+                set matched = list_push(matched, candidate)
+        if len(step.kids) > 0:
+            let filtered = xp_filter_by_predicates(env, matched, step.kids, spent)?
+            set spent = filtered.spent
+            set matched = filtered.val.nodes
+        if len(inputs) == 1 and not xp_reverse_axis(step.text):
+            set gathered = matched
+        else:
+            if len(gathered) + len(matched) > xp_set_limit():
+                return Err(xp_error("a node-set grew beyond " + int_to_text(xp_set_limit()) + " nodes"))
+            for node in matched:
+                set gathered = list_push(gathered, node)
+    if len(inputs) == 1 and not xp_reverse_axis(step.text):
+        return xp_out(xv_nodes(gathered), spent)
+    return xp_out(xv_nodes(xp_sorted_unique(gathered)), spent)
+
+fn xp_eval_path(env: XEnv, expr: XExpr, node: Int, pos: Int, size: Int, spent0: Int) -> Result[XOut, StdError]:
+    var spent = spent0
+    var current: List[Int] = [node]
+    if expr.text == "abs":
+        set current = [0]
+    else if expr.text == "from":
+        let start = xp_eval(env, expr.a, node, pos, size, spent)?
+        set spent = start.spent
+        if start.val.kind != "nodes":
+            return Err(xp_error("a path continues only from a node-set"))
+        set current = xp_sorted_unique(start.val.nodes)
+    let steps = expr.kids
+    var at = 0
+    while at < len(steps):
+        let step = xp_expr(env, steps[at])
+        var done = false
+        # `//name`: descendant-or-self::node()/child::name is the descendant axis when no predicate
+        # of the second step reads the position.
+        if at + 1 < len(steps) and step.text == "descendant-or-self" and step.test == "node" and len(step.kids) == 0:
+            let next = xp_expr(env, steps[at + 1])
+            if next.text == "child" and (next.test == "name" or next.test == "any" or next.test == "prefix"):
+                var safe = true
+                for pred in next.kids:
+                    if xp_positional(env, pred):
+                        set safe = false
+                if safe:
+                    let fused = XExpr("step", "descendant", next.local, next.test, next.prefix, 0.0, -1, -1, next.kids)
+                    let made = xp_eval_step(env, fused, current, spent)?
+                    set spent = made.spent
+                    set current = made.val.nodes
+                    set at = at + 2
+                    set done = true
+        if not done:
+            let made = xp_eval_step(env, step, current, spent)?
+            set spent = made.spent
+            set current = made.val.nodes
+            set at = at + 1
+    return xp_out(xv_nodes(current), spent)
+
+fn xp_eval(env: XEnv, id: Int, node: Int, pos: Int, size: Int, spent0: Int) -> Result[XOut, StdError]:
+    let expr = xp_expr(env, id)
+    let spent = spent0 + 1
+    if expr.op == "num":
+        return xp_out(xv_num(expr.num), spent)
+    if expr.op == "str":
+        return xp_out(xv_str(expr.text), spent)
+    if expr.op == "path":
+        return xp_eval_path(env, expr, node, pos, size, spent)
+    if expr.op == "filter":
+        let base = xp_eval(env, expr.a, node, pos, size, spent)?
+        if base.val.kind != "nodes":
+            return Err(xp_error("a predicate applies only to a node-set"))
+        return xp_filter_by_predicates(env, xp_sorted_unique(base.val.nodes), expr.kids, base.spent)
+    if expr.op == "neg":
+        let inner = xp_eval(env, expr.a, node, pos, size, spent)?
+        return xp_out(xn_neg(xp_number_of(env, inner.val)), inner.spent)
+    if expr.op == "union":
+        let left = xp_eval(env, expr.a, node, pos, size, spent)?
+        let right = xp_eval(env, expr.b, node, pos, size, left.spent)?
+        if left.val.kind != "nodes" or right.val.kind != "nodes":
+            return Err(xp_error("`|` joins node-sets only"))
+        return xp_out(xv_nodes(xp_sorted_unique(list_concat(left.val.nodes, right.val.nodes))), right.spent)
+    if expr.op == "bin":
+        return xp_eval_bin(env, expr, node, pos, size, spent)
+    if expr.op == "call":
+        return xp_eval_call(env, expr, node, pos, size, spent)
+    return Err(xp_error("internal: unknown expression"))
+
+fn xp_eval_bin(env: XEnv, expr: XExpr, node: Int, pos: Int, size: Int, spent: Int) -> Result[XOut, StdError]:
+    let left = xp_eval(env, expr.a, node, pos, size, spent)?
+    let op = expr.text
+    if op == "or":
+        if xv_to_bool(left.val):
+            return xp_out(xv_bool(true), left.spent)
+        let right = xp_eval(env, expr.b, node, pos, size, left.spent)?
+        return xp_out(xv_bool(xv_to_bool(right.val)), right.spent)
+    if op == "and":
+        if not xv_to_bool(left.val):
+            return xp_out(xv_bool(false), left.spent)
+        let right = xp_eval(env, expr.b, node, pos, size, left.spent)?
+        return xp_out(xv_bool(xv_to_bool(right.val)), right.spent)
+    let right = xp_eval(env, expr.b, node, pos, size, left.spent)?
+    if op == "=" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=":
+        let cost = len(left.val.nodes) * len(right.val.nodes)
+        if right.spent + cost > xp_limit():
+            return Err(xp_error("evaluation visited more than 20000000 nodes"))
+        return xp_out(xv_bool(xp_compare_values(env, op, left.val, right.val)), right.spent + cost)
+    let a = xp_number_of(env, left.val)
+    let b = xp_number_of(env, right.val)
+    if op == "+":
+        return xp_out(xn_add(a, b), right.spent)
+    if op == "-":
+        return xp_out(xn_add(a, xn_neg(b)), right.spent)
+    if op == "*":
+        return xp_out(xn_mul(a, b), right.spent)
+    if op == "div":
+        return xp_out(xn_div(a, b), right.spent)
+    return xp_out(xn_mod(a, b), right.spent)
+
+fn xp_arity(expr: XExpr, low: Int, high: Int) -> Result[Int, StdError]:
+    if len(expr.kids) < low or (high >= 0 and len(expr.kids) > high):
+        return Err(xp_error("function `" + expr.text + "` takes a different number of arguments"))
+    return Ok(0)
+
+fn xp_substring(text: Text, start: XVal, length: Option[XVal]) -> Text:
+    if start.special == 1:
+        return ""
+    var first = -1.0e18
+    if start.special == 0:
+        set first = math_floor(start.num + 0.5)
+    else if start.special == 2:
+        return ""
+    var last = 1.0e18
+    match length:
+        Some(count):
+            if count.special == 1:
+                return ""
+            if count.special == 3:
+                return ""
+            if count.special == 0:
+                set last = first + math_floor(count.num + 0.5)
+        None:
+            let nothing = 0
+    let chars = text_chars(text)
+    var out = ""
+    var index = 0
+    while index < len(chars):
+        let position = int_to_float(index + 1)
+        if position >= first and position < last:
+            set out = out + chars[index]
+        set index = index + 1
+    return out
+
+fn xp_translate(text: Text, from: Text, to: Text) -> Text:
+    let source = text_chars(from)
+    let target = text_chars(to)
+    var out = ""
+    for c in text_chars(text):
+        match list_index_of(source, c):
+            None:
+                set out = out + c
+            Some(at):
+                if at < len(target):
+                    set out = out + target[at]
+    return out
+
+fn xp_lang_matches(env: XEnv, node: Int, wanted: Text) -> Bool:
+    let chain = list_concat([node], xk_ancestors(env, node))
+    for key in chain:
+        if xk_kind(env, key) == "element":
+            match xml_attribute(env.doc, XmlNode(xk_id(key)), "http://www.w3.org/XML/1998/namespace", "lang"):
+                Some(found):
+                    let have = text_lower(found)
+                    let want = text_lower(wanted)
+                    return have == want or text_starts_with(have, want + "-")
+                None:
+                    let nothing = 0
+    return false
+
+fn xp_eval_call(env: XEnv, expr: XExpr, node: Int, pos: Int, size: Int, spent0: Int) -> Result[XOut, StdError]:
+    let name = expr.text
+    var spent = spent0
+    var args: List[XVal] = []
+    for kid in expr.kids:
+        let made = xp_eval(env, kid, node, pos, size, spent)?
+        set spent = made.spent
+        set args = list_push(args, made.val)
+    let count = len(args)
+    if name == "last":
+        let checked = xp_arity(expr, 0, 0)?
+        return xp_out(xv_num(int_to_float(size)), spent)
+    if name == "position":
+        let checked = xp_arity(expr, 0, 0)?
+        return xp_out(xv_num(int_to_float(pos)), spent)
+    if name == "count":
+        let checked = xp_arity(expr, 1, 1)?
+        if args[0].kind != "nodes":
+            return Err(xp_error("count() takes a node-set"))
+        return xp_out(xv_num(int_to_float(len(xp_sorted_unique(args[0].nodes)))), spent)
+    if name == "id":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xv_nodes([]), spent)
+    if name == "local-name" or name == "namespace-uri" or name == "name":
+        let checked = xp_arity(expr, 0, 1)?
+        var target = node
+        if count == 1:
+            if args[0].kind != "nodes":
+                return Err(xp_error(name + "() takes a node-set"))
+            if len(args[0].nodes) == 0:
+                return xp_out(xv_str(""), spent)
+            set target = sort(args[0].nodes)[0]
+        let parts = xk_name(env, target)
+        if name == "local-name":
+            return xp_out(xv_str(parts.local), spent)
+        if name == "namespace-uri":
+            return xp_out(xv_str(parts.namespace), spent)
+        if parts.prefix != "":
+            return xp_out(xv_str(parts.prefix + ":" + parts.local), spent)
+        return xp_out(xv_str(parts.local), spent)
+    if name == "string":
+        let checked = xp_arity(expr, 0, 1)?
+        if count == 0:
+            return xp_out(xv_str(xk_string(env, node)), spent)
+        return xp_out(xv_str(xp_string_of(env, args[0])), spent)
+    if name == "concat":
+        let checked = xp_arity(expr, 2, -1)?
+        var out = ""
+        for arg in args:
+            set out = out + xp_string_of(env, arg)
+        return xp_out(xv_str(out), spent)
+    if name == "starts-with":
+        let checked = xp_arity(expr, 2, 2)?
+        return xp_out(xv_bool(text_starts_with(xp_string_of(env, args[0]), xp_string_of(env, args[1]))), spent)
+    if name == "contains":
+        let checked = xp_arity(expr, 2, 2)?
+        return xp_out(xv_bool(text_contains(xp_string_of(env, args[0]), xp_string_of(env, args[1]))), spent)
+    if name == "substring-before" or name == "substring-after":
+        let checked = xp_arity(expr, 2, 2)?
+        let whole = xp_string_of(env, args[0])
+        let needle = xp_string_of(env, args[1])
+        let at = text_find(whole, needle, 0)
+        if at < 0:
+            return xp_out(xv_str(""), spent)
+        if name == "substring-before":
+            return xp_out(xv_str(text_slice(whole, 0, at)), spent)
+        return xp_out(xv_str(text_slice(whole, at + len(needle), len(whole))), spent)
+    if name == "substring":
+        let checked = xp_arity(expr, 2, 3)?
+        var length: Option[XVal] = None
+        if count == 3:
+            set length = Some(xp_number_of(env, args[2]))
+        return xp_out(xv_str(xp_substring(xp_string_of(env, args[0]), xp_number_of(env, args[1]), length)), spent)
+    if name == "string-length":
+        let checked = xp_arity(expr, 0, 1)?
+        var text = xk_string(env, node)
+        if count == 1:
+            set text = xp_string_of(env, args[0])
+        return xp_out(xv_num(int_to_float(len(text))), spent)
+    if name == "normalize-space":
+        let checked = xp_arity(expr, 0, 1)?
+        var text = xk_string(env, node)
+        if count == 1:
+            set text = xp_string_of(env, args[0])
+        return xp_out(xv_str(xp_normalize_space(text)), spent)
+    if name == "translate":
+        let checked = xp_arity(expr, 3, 3)?
+        return xp_out(xv_str(xp_translate(xp_string_of(env, args[0]), xp_string_of(env, args[1]), xp_string_of(env, args[2]))), spent)
+    if name == "boolean":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xv_bool(xv_to_bool(args[0])), spent)
+    if name == "not":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xv_bool( not xv_to_bool(args[0])), spent)
+    if name == "true":
+        let checked = xp_arity(expr, 0, 0)?
+        return xp_out(xv_bool(true), spent)
+    if name == "false":
+        let checked = xp_arity(expr, 0, 0)?
+        return xp_out(xv_bool(false), spent)
+    if name == "lang":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xv_bool(xp_lang_matches(env, node, xp_string_of(env, args[0]))), spent)
+    if name == "number":
+        let checked = xp_arity(expr, 0, 1)?
+        if count == 0:
+            return xp_out(xn_parse(xk_string(env, node)), spent)
+        return xp_out(xp_number_of(env, args[0]), spent)
+    if name == "sum":
+        let checked = xp_arity(expr, 1, 1)?
+        if args[0].kind != "nodes":
+            return Err(xp_error("sum() takes a node-set"))
+        var total = xv_num(0.0)
+        for item in xp_sorted_unique(args[0].nodes):
+            set total = xn_add(total, xn_parse(xk_string(env, item)))
+        return xp_out(total, spent)
+    if name == "floor":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xn_floor(xp_number_of(env, args[0])), spent)
+    if name == "ceiling":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xn_ceiling(xp_number_of(env, args[0])), spent)
+    if name == "round":
+        let checked = xp_arity(expr, 1, 1)?
+        return xp_out(xn_round(xp_number_of(env, args[0])), spent)
+    return Err(xp_error("unknown function `" + name + "`"))
+
+# ---------------------------------------------------------------------------------------------
+# Public interface
+# ---------------------------------------------------------------------------------------------
+
+fn xp_compile(source: Text) -> Result[XParse, StdError]:
+    let tokens = xp_tokens(source)?
+    if len(tokens) == 0:
+        return Err(xp_error("the expression is empty"))
+    let parsed = xp_parse_or(XParse(tokens, 0, [], 0))?
+    if xp_peek(parsed.p).kind != "end":
+        return Err(xp_error("unexpected `" + xp_peek(parsed.p).text + "` after the expression"))
+    return Ok(XParse(parsed.p.toks, parsed.id, parsed.p.exprs, 0))
+
+fn xp_run(doc: XmlDocument, source: Text, namespaces: Map[Text, Text]) -> Result[XOut, StdError]:
+    let compiled = xp_compile(source)?
+    let env = XEnv(doc, compiled.exprs, namespaces)
+    return xp_eval(env, compiled.pos, xk_of(xml_root(doc).id), 1, 1, 0)
+
+# Checks that `expression` is XPath 1.0 this evaluator reads, without a document.
+pub fn xpath_check(expression: Text) -> Result[Unit, StdError]:
+    let compiled = xp_compile(expression)?
+    return Ok(xp_unit())
+
+fn xp_unit() -> Unit:
+    let nothing = 0
+
+# The elements `expression` selects, in document order. Anything else it selects (an attribute, text,
+# the document node) is `E_FRAME_EXPR`, as is a value that is not a node-set. `namespaces` maps the
+# prefixes used in the expression to their URIs. A relative path starts at the root element, as
+# `read_xml(xpath="./*")` has it.
+pub fn xpath_elements(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[List[XmlNode], StdError]:
+    let made = xp_run(doc, expression, namespaces)?
+    if made.val.kind != "nodes":
+        return Err(xp_error("`" + expression + "` does not select nodes"))
+    let env = XEnv(doc, [], namespaces)
+    var out: List[XmlNode] = []
+    for key in xp_sorted_unique(made.val.nodes):
+        if xk_kind(env, key) != "element":
+            return Err(xp_error("`" + expression + "` selects something that is not an element"))
+        set out = list_push(out, XmlNode(xk_id(key)))
+    return Ok(out)
+
+# The string value of an expression (a node-set gives the first node's text).
+pub fn xpath_text(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[Text, StdError]:
+    let made = xp_run(doc, expression, namespaces)?
+    let env = XEnv(doc, [], namespaces)
+    return Ok(xp_string_of(env, made.val))
+
+# The number an expression gives, as text (`NaN`, `Infinity` and `-Infinity` for the values a Float64
+# cannot hold).
+pub fn xpath_number_text(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[Text, StdError]:
+    let made = xp_run(doc, expression, namespaces)?
+    let env = XEnv(doc, [], namespaces)
+    return Ok(xn_text(xp_number_of(env, made.val)))
+
+pub fn xpath_boolean(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[Bool, StdError]:
+    let made = xp_run(doc, expression, namespaces)?
+    return Ok(xv_to_bool(made.val))
+
+# How many nodes a node-set expression selects (-1 for a value that is not a node-set).
+pub fn xpath_count(doc: XmlDocument, expression: Text, namespaces: Map[Text, Text]) -> Result[Int, StdError]:
+    let made = xp_run(doc, expression, namespaces)?
+    if made.val.kind != "nodes":
+        return Ok(-1)
+    return Ok(len(xp_sorted_unique(made.val.nodes)))

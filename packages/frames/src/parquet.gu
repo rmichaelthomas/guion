@@ -1,8 +1,18 @@
 # Reading and writing flat Parquet files as frames, through std:parquet.
 
 pub import "std:parquet"
+import "std:text"
+import "std:fs"
+import "std:encoding"
+import "std:json"
 import "column.gu"
 import "frame.gu"
+import "source.gu"
+import "kinds_category.gu"
+import "kinds_date.gu"
+import "kinds_units.gu"
+import "kinds_duration.gu"
+import "docio.gu"
 
 fn parquet_failure(problem: StdError, path: Text) -> StdError:
     return StdError(problem.code, problem.message, path, problem.line, problem.column)
@@ -15,13 +25,25 @@ fn parquet_columns_of(parts: List[ParquetColumn]) -> Result[List[Column], StdErr
 
 fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "i64":
+        # A TIME column: `offsets` hold 12 (microseconds) or 13 (nanoseconds; `ints` are whole microseconds and `codes` the
+        # nanoseconds below them). It is a `time` column, with every digit.
+        if array_size(part.offsets) > 0 and array_get(part.offsets, 0) >= 12:
+            # 20 to 23 are a duration the file's Arrow schema names (seconds, milliseconds, microseconds, nanoseconds).
+            if array_get(part.offsets, 0) >= 20:
+                let units = ["s", "ms", "us", "ns"]
+                return column_duration_units(part.name, part.ints, part.valid, units[array_get(part.offsets, 0) - 20])
+            return parquet_time_column(part)
         return Ok(column_from_i64(part.name, part.ints, part.valid))
     if part.kind == "f64":
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
     if part.kind == "timestamp":
-        return Ok(column_from_timestamp(part.name, part.ints, part.valid))
+        let made = parquet_timestamp_column(part)?
+        # The file's zone (the one dictionary entry) is the column's `tz`, as pandas reads a timezone-aware file.
+        if len(part.dictionary) > 0:
+            return Ok(column_with_meta(made, "tz", part.dictionary[0]))
+        return Ok(made)
     if part.kind == "bytes":
         return column_from_bytes(part.name, part.offsets, part.data, part.valid)
     if part.kind == "list":
@@ -33,6 +55,60 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "struct":
         return column_from_struct(part.name, parquet_columns_of(part.children)?, part.valid)
     return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+
+# A timestamp part in the unit the file stores: `ints` are whole microseconds (rounded down) and `offsets` hold the unit code
+# (1 milliseconds, 3 nanoseconds; none for microseconds); for nanoseconds `codes` hold the nanoseconds below the microsecond.
+# A nanosecond column keeps every digit as pandas does (datetime64[ns]); an INT96 value outside the years 1677 to 2262
+# does not fit nanoseconds in 64 bits, so that column is read in microseconds (not wrapped, and without the nanoseconds).
+fn parquet_timestamp_column(part: ParquetColumn) -> Result[Column, StdError]:
+    var unit = 0
+    if array_size(part.offsets) > 0:
+        set unit = array_get(part.offsets, 0)
+    if unit == 1:
+        return Ok(column_with_meta(column_from_timestamp(part.name, array_div_scalar(part.ints, 1000), part.valid), "unit", "ms"))
+    if unit == 3 and array_size(part.ints) > 0 and array_size(part.codes) == array_size(part.ints):
+        # the years 1677 to 2262 hold nanoseconds in 64 bits; the two ends need the remainder too
+        # (the bottom end, -9223372036854775808 nanoseconds, is whole microseconds -9223372036854776 with 192 nanoseconds on top, and
+        # the top end 9223372036854775807 is ...775 with 807: the two end values are tested by their nanoseconds, never multiplied)
+        let limit = 9223372036854775
+        if array_max(part.ints) <= limit and array_min(part.ints) >= 0 - limit - 1 and ts_ns_ends_fit(part, limit):
+            # half and half, so that no step passes the 64-bit range unless the value itself does
+            let half = array_mul_scalar(part.ints, 500)
+            let nanos = array_add(array_add(half, part.codes), half)
+            return Ok(column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns"))
+        # Outside them the column is read in microseconds, which is exact only when no value has digits below the microsecond.
+        var row = 0
+        while row < array_size(part.codes):
+            if array_get(part.codes, row) != 0:
+                return Err(StdError("E_PARQUET_VALUE", "column `" + part.name + "`: row " + int_to_text(row) + " is an INT96 or nanosecond timestamp outside the years 1677 to 2262 with digits below the microsecond, which fit neither nanoseconds nor microseconds in 64 bits", "", 0, 0))
+            set row = row + 1
+        return Ok(column_from_timestamp(part.name, part.ints, part.valid))
+    if unit == 3:
+        return Ok(column_with_meta(column_from_timestamp(part.name, part.ints, part.valid), "unit", "ns"))
+    return Ok(column_from_timestamp(part.name, part.ints, part.valid))
+
+# Whether the rows at the two ends of the range of 64-bit nanoseconds hold digits that stay inside it: whole microseconds
+# 9223372036854775 take at most 807 nanoseconds, and -9223372036854776 at least 192.
+fn ts_ns_ends_fit(part: ParquetColumn, limit: Int) -> Bool:
+    if array_max(part.ints) < limit and array_min(part.ints) > 0 - limit - 1:
+        return true
+    var row = 0
+    while row < array_size(part.ints):
+        let value = array_get(part.ints, row)
+        let rem = array_get(part.codes, row)
+        if value == limit and rem > 807:
+            return false
+        if value == 0 - limit - 1 and rem < 192:
+            return false
+        set row = row + 1
+    return true
+
+fn parquet_time_column(part: ParquetColumn) -> Result[Column, StdError]:
+    if array_get(part.offsets, 0) == 13 and array_size(part.codes) == array_size(part.ints):
+        # half and half: a count of nanoseconds near either end of the 64-bit range is exact, and no step passes it
+        let half = array_mul_scalar(part.ints, 500)
+        return column_from_nanos_of_day(part.name, array_add(array_add(half, part.codes), half), part.valid)
+    return column_from_micros_of_day(part.name, part.ints, part.valid)
 
 fn parquet_frame(parts: List[ParquetColumn], path: Text) -> Result[Frame, StdError]:
     var seen: Map[Text, Int] = {}
@@ -68,10 +144,54 @@ pub fn frame_read_parquet_columns(path: Text, columns: List[Text]) -> Result[Fra
     return frame_read_parquet_columns_with(path, columns, parquet_keys_none())
 
 pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: ParquetKeys) -> Result[Frame, StdError]:
-    let read = parquet_read_columns_with(path, columns, keys)
+    # A name asked for twice is read once and the frame repeats it under the names `docio_dedupe_names` gives.
+    var once: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    for name in columns:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
+            set once = list_push(once, name)
+    var read = parquet_read_columns_with(path, once, keys)
+    if source_is_url(path):
+        # An address: the body's bytes are read as a file's are.
+        let body = source_read_bytes(path, "none")?
+        set read = parquet_read_columns_bytes_with(body, once, keys)
     if not is_ok(read):
         return Err(parquet_failure(error(read), path))
-    return parquet_frame(unwrap(read), path)
+    let frame = parquet_frame(unwrap(read), path)?
+    if len(once) == len(columns):
+        return Ok(frame)
+    let fixed = docio_dedupe_names(columns)
+    var shown: List[Column] = []
+    var at = 0
+    while at < len(columns):
+        let column = frame_column(frame, columns[at])?
+        if fixed[at] != columns[at]:
+            set shown = list_push(shown, column_rename(column, fixed[at]))
+        else:
+            set shown = list_push(shown, column)
+        set at = at + 1
+    return frame_new(shown)
+
+# A timestamp in seconds or milliseconds is written in microseconds first: a value that does not fit is an error, not a wrap.
+fn pq_check_units(columns: List[Column]) -> Result[Int, StdError]:
+    for column in columns:
+        if column.kind == "timestamp" and column.meta != "" and column_len(column) > 0:
+            let unit = column_unit(column)
+            var limit = 0
+            if unit == "s":
+                set limit = 9223372036854
+            else if unit == "ms":
+                set limit = 9223372036854775
+            if limit > 0 and (array_max(column.ints) > limit or array_min(column.ints) < 0 - limit):
+                return Err(frame_error("E_FRAME_VALUE", "column `" + column.name + "` holds a timestamp that does not fit microseconds in 64 bits"))
+        let inner = pq_check_units(column_children(column))?
+    return Ok(0)
+
+# The nanoseconds below the microsecond of a time column in nanoseconds.
+fn ts_sub_micro(column: Column) -> Array[i64]:
+    let half = array_mul_scalar(array_div_scalar(column.ints, 1000), 500)
+    return array_sub(array_sub(column.ints, half), half)
 
 fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
     var parts: List[ParquetColumn] = []
@@ -79,10 +199,55 @@ fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
         set parts = list_push(parts, parquet_part_of(column))
     return parts
 
+# A `json` column is written as the text of its values (a string stays a string, anything else is
+# its JSON text), so it reads back as `text`.
 fn parquet_part_of(column: Column) -> ParquetColumn:
-    return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
+    if column.kind == "json":
+        return parquet_part_of(column_json_to_text(column))
+    var dictionary = column.dictionary
+    if column.kind == "timestamp":
+        match map_get(column_meta(column), "tz"):
+            Some(zone):
+                if zone != "":
+                    set dictionary = [zone]
+            None:
+                let nothing = 0
+    if column.kind == "duration":
+        # A duration has no Parquet type: it is the INT64 of its counts, and the file's Arrow schema (written with it) says
+        # which unit, as pyarrow writes a duration. `offsets` 20 to 23 are seconds, milliseconds, microseconds, nanoseconds.
+        var unit_code = 22
+        if column.meta != "":
+            let unit = column_unit(column)
+            if unit == "s":
+                set unit_code = 20
+            else if unit == "ms":
+                set unit_code = 21
+            else if unit == "ns":
+                set unit_code = 23
+        return ParquetColumn(column.name, "i64", column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), array_i64([unit_code]), column_data(column), parquet_parts_of(column_children(column)))
+    if column.kind == "time":
+        # A time of day is an `i64` column the file annotates as TIME(MICROS) or TIME(NANOS): whole microseconds in `ints`, and for
+        # nanoseconds the nanoseconds below them in `codes`.
+        if column.meta != "" and column_unit(column) == "ns":
+            return ParquetColumn(column.name, "i64", array_div_scalar(column.ints, 1000), column.floats, column.flags, ts_sub_micro(column), dictionary, column_valid(column), array_i64([13]), column_data(column), parquet_parts_of(column_children(column)))
+        return ParquetColumn(column.name, "i64", column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), array_i64([12]), column_data(column), parquet_parts_of(column_children(column)))
+    if column.kind == "timestamp" and column.meta != "":
+        # Each unit is written as itself: milliseconds and nanoseconds as TIMESTAMP(MILLIS) and TIMESTAMP(NANOS), seconds (which
+        # Parquet has no unit for) as milliseconds, as pyarrow does. `ints` are whole microseconds and, for nanoseconds, `codes` hold
+        # the nanoseconds below them (the layout the reader gives).
+        let unit = column_unit(column)
+        var offsets: Array[i64] = column_offsets(column)
+        var codes = column.codes
+        if unit == "ns":
+            set offsets = array_i64([3])
+            set codes = ts_nanos_array(column)
+        else if unit == "ms" or unit == "s":
+            set offsets = array_i64([1])
+        return ParquetColumn(column.name, column.kind, ts_micros_array(column), column.floats, column.flags, codes, dictionary, column_valid(column), offsets, column_data(column), parquet_parts_of(column_children(column)))
+    return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
 
-# Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns
+# Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do (a read-only file that is there is
+# `R_FILE_PERMISSION`, as for every writer). Returns
 # the number of rows written.
 pub fn frame_write_parquet(frame: Frame, path: Text) -> Result[Int, StdError]:
     return frame_write_parquet_with(frame, path, "snappy")
@@ -97,4 +262,1809 @@ pub fn frame_write_parquet_with(frame: Frame, path: Text, codec: Text) -> Result
 # std:parquet). `list`, `map`, `struct` and `bytes` columns are written as LIST, MAP, group and
 # unannotated BYTE_ARRAY columns, so `bytes` whose every value is UTF-8 reads back as `text`.
 pub fn frame_write_parquet_keyed(frame: Frame, path: Text, codec: Text, keys: ParquetKeys) -> Result[Int, StdError]:
+    let checked = pq_check_units(frame_columns(frame))?
+    let _writable = source_check_writable(path)?
     return parquet_write_columns_with(path, parquet_parts_of(frame_columns(frame)), codec, keys)
+
+# ---------------------------------------------------------------------------------------------
+# Footer metadata (the key-value pairs: pandas metadata and Guion's own)
+# ---------------------------------------------------------------------------------------------
+
+# One field of the footer's top-level Thrift struct: its id, the compact type nibble and the raw bytes of its value.
+record PqField:
+    id: Int
+    kind: Int
+    value: Bytes
+
+record PqFooter:
+    fields: List[PqField]
+    body_end: Int
+
+fn pq_corrupt(message: Text) -> StdError:
+    return StdError("E_PARQUET_FORMAT", "parquet footer: " + message, "", 0, 0)
+
+# The position after a compact-protocol varint starting at `at`, or -1.
+fn pq_varint_end(data: Bytes, at: Int, limit: Int) -> Int:
+    var position = at
+    while position < limit and position < at + 10:
+        if data[position] < 128:
+            return position + 1
+        set position = position + 1
+    return -1
+
+fn pq_varint(data: Bytes, at: Int, limit: Int) -> Int:
+    var value = 0
+    var shift = 0
+    var position = at
+    while position < limit and position < at + 9:
+        let byte = data[position]
+        set value = value + (byte % 128) * pq_pow2(shift)
+        if byte < 128:
+            return value
+        set shift = shift + 7
+        set position = position + 1
+    return -1
+
+fn pq_pow2(shift: Int) -> Int:
+    var out = 1
+    var at = 0
+    while at < shift:
+        set out = out * 2
+        set at = at + 1
+    return out
+
+# The position after the value of compact type `kind` that starts at `at` (list and struct elements nest to `depth`).
+fn pq_skip(data: Bytes, at: Int, kind: Int, limit: Int, depth: Int) -> Int:
+    if at < 0 or at > limit or depth > 32:
+        return -1
+    if kind == 1 or kind == 2:
+        return at
+    if kind == 3:
+        return at + 1
+    if kind == 4 or kind == 5 or kind == 6:
+        return pq_varint_end(data, at, limit)
+    if kind == 7:
+        return at + 8
+    if kind == 8:
+        let end = pq_varint_end(data, at, limit)
+        if end < 0:
+            return -1
+        let size = pq_varint(data, at, limit)
+        if size < 0 or end + size > limit:
+            return -1
+        return end + size
+    if kind == 9 or kind == 10:
+        if at >= limit:
+            return -1
+        let header = data[at]
+        var size = header // 16
+        let element = header % 16
+        var position = at + 1
+        if size == 15:
+            let end = pq_varint_end(data, position, limit)
+            if end < 0:
+                return -1
+            set size = pq_varint(data, position, limit)
+            set position = end
+        # Every element takes at least a byte, so a size past the bytes left is a lie (and would be a long loop).
+        if size < 0 or size > limit - position:
+            return -1
+        var seen = 0
+        while seen < size:
+            if element == 1 or element == 2:
+                set position = position + 1
+            else:
+                set position = pq_skip(data, position, element, limit, depth + 1)
+            if position < 0 or position > limit:
+                return -1
+            set seen = seen + 1
+        return position
+    if kind == 11:
+        let end = pq_varint_end(data, at, limit)
+        if end < 0:
+            return -1
+        let size = pq_varint(data, at, limit)
+        if size < 0:
+            return -1
+        if size == 0:
+            return end
+        if end >= limit:
+            return -1
+        let types = data[end]
+        var position = end + 1
+        # A key and a value take at least a byte each.
+        if size > (limit - position) // 2:
+            return -1
+        var seen = 0
+        while seen < size:
+            # A boolean in a map takes a byte, as in a list.
+            if types // 16 == 1 or types // 16 == 2:
+                set position = position + 1
+            else:
+                set position = pq_skip(data, position, types // 16, limit, depth + 1)
+            if position < 0:
+                return -1
+            if types % 16 == 1 or types % 16 == 2:
+                set position = position + 1
+            else:
+                set position = pq_skip(data, position, types % 16, limit, depth + 1)
+            if position < 0 or position > limit:
+                return -1
+            set seen = seen + 1
+        return position
+    if kind == 12:
+        var position = at
+        var more = true
+        while more:
+            if position >= limit:
+                return -1
+            let byte = data[position]
+            set position = position + 1
+            if byte == 0:
+                set more = false
+            else:
+                let field_kind = byte % 16
+                if byte // 16 == 0:
+                    set position = pq_varint_end(data, position, limit)
+                    if position < 0:
+                        return -1
+                set position = pq_skip(data, position, field_kind, limit, depth + 1)
+                if position < 0:
+                    return -1
+        return position
+    return -1
+
+fn pq_read_footer(data: Bytes) -> Result[PqFooter, StdError]:
+    let size = len(data)
+    if size < 12:
+        return Err(pq_corrupt("the file is too short to be Parquet"))
+    if bytes_slice(data, size - 4, size) == bytes_from_text("PARE"):
+        return Err(StdError("E_PARQUET_UNSUPPORTED", "parquet footer: the footer of an encrypted file is not read here", "", 0, 0))
+    if bytes_slice(data, size - 4, size) != bytes_from_text("PAR1") or bytes_slice(data, 0, 4) != bytes_from_text("PAR1"):
+        return Err(pq_corrupt("the file does not begin and end with PAR1"))
+    let length = data[size - 8] + data[size - 7] * 256 + data[size - 6] * 65536 + data[size - 5] * 16777216
+    let start = size - 8 - length
+    if length < 2 or start < 4:
+        return Err(pq_corrupt("the footer length is outside the file"))
+    var fields: List[PqField] = []
+    var position = start
+    var id = 0
+    let limit = size - 8
+    var more = true
+    while more:
+        if position >= limit:
+            return Err(pq_corrupt("the footer ends inside a field"))
+        let byte = data[position]
+        set position = position + 1
+        if byte == 0:
+            set more = false
+        else:
+            let kind = byte % 16
+            if byte // 16 == 0:
+                let end = pq_varint_end(data, position, limit)
+                if end < 0:
+                    return Err(pq_corrupt("a field id is cut off"))
+                let raw = pq_varint(data, position, limit)
+                set id = (raw // 2) * (1 - (raw % 2) * 2) - (raw % 2)
+                set position = end
+            else:
+                set id = id + byte // 16
+            let value_start = position
+            set position = pq_skip(data, position, kind, limit, 0)
+            if position < 0:
+                return Err(pq_corrupt("a field is cut off or too deeply nested"))
+            set fields = list_push(fields, PqField(id, kind, bytes_slice(data, value_start, position)))
+    return Ok(PqFooter(fields, start))
+
+fn pq_text(data: Bytes) -> Text:
+    match text_from_bytes(data):
+        Some(text):
+            return text
+        None:
+            return ""
+
+fn pq_varint_bytes(value: Int) -> List[Int]:
+    var out: List[Int] = []
+    var rest = value
+    while rest >= 128:
+        set out = list_push(out, rest % 128 + 128)
+        set rest = rest // 128
+    set out = list_push(out, rest)
+    return out
+
+fn pq_binary(text: Text) -> Bytes:
+    let raw = bytes_from_text(text)
+    return bytes_join([bytes_from_ints(pq_varint_bytes(len(raw))), raw])
+
+# The `key_value_metadata` list of the footer as a list of struct bytes, and the pairs.
+fn pq_pairs(field: PqField) -> List[List[Text]]:
+    let data = field.value
+    var pairs: List[List[Text]] = []
+    if len(data) == 0:
+        return pairs
+    let header = data[0]
+    var size = header // 16
+    var position = 1
+    if size == 15:
+        set size = pq_varint(data, 1, len(data))
+        set position = pq_varint_end(data, 1, len(data))
+    var seen = 0
+    while seen < size and position > 0:
+        var key = ""
+        var value = ""
+        var more = true
+        var id = 0
+        while more and position < len(data):
+            let byte = data[position]
+            set position = position + 1
+            if byte == 0:
+                set more = false
+            else:
+                set id = id + byte // 16
+                let start = position
+                let end = pq_skip(data, position, byte % 16, len(data), 0)
+                if end < 0:
+                    return pairs
+                if byte % 16 == 8:
+                    let skip = pq_varint_end(data, start, len(data))
+                    let text = pq_text(bytes_slice(data, skip, end))
+                    if id == 1:
+                        set key = text
+                    else if id == 2:
+                        set value = text
+                set position = end
+        set pairs = list_push(pairs, [key, value])
+        set seen = seen + 1
+    return pairs
+
+# The key-value metadata of a Parquet file as a map (pandas keeps its description of the frame under `pandas`).
+pub fn parquet_key_values(path: Text) -> Result[Map[Text, Text], StdError]:
+    let data = source_read_bytes(path, "none")?
+    let footer = pq_read_footer(data)?
+    var out: Map[Text, Text] = {}
+    for field in footer.fields:
+        if field.id == 5 and field.kind == 9:
+            for pair in pq_pairs(field):
+                set out = map_set(out, pair[0], pair[1])
+    return Ok(out)
+
+# Rewrites the key-value metadata of the file at `path` with `pairs` (key, value alternating); the data pages and
+# every other footer field are kept. A file with an encrypted footer is `E_PARQUET_UNSUPPORTED`.
+pub fn parquet_set_key_values(path: Text, keys: List[Text], values: List[Text]) -> Result[Int, StdError]:
+    if len(keys) != len(values):
+        return Err(StdError("E_PARQUET_ARGUMENT", "parquet metadata: keys and values differ in length", path, 0, 0))
+    let data = source_read_bytes(path, "none")?
+    let footer = pq_read_footer(data)?
+    var out: List[Int] = []
+    var items: List[Bytes] = []
+    var at = 0
+    while at < len(keys):
+        set items = list_push(items, bytes_join([bytes_from_ints([8 + 16 * 1]), pq_binary(keys[at]), bytes_from_ints([8 + 16 * 1]), pq_binary(values[at]), bytes_from_ints([0])]))
+        set at = at + 1
+    var list_header: List[Int] = []
+    if len(keys) < 15:
+        set list_header = [len(keys) * 16 + 12]
+    else:
+        set list_header = list_concat([15 * 16 + 12], pq_varint_bytes(len(keys)))
+    let list_bytes = bytes_join(list_concat([bytes_from_ints(list_header)], items))
+    var parts: List[Bytes] = []
+    var previous = 0
+    var placed = len(keys) == 0
+    for field in footer.fields:
+        if field.id != 5:
+            if not placed and field.id > 5:
+                set parts = list_push(parts, pq_field_header(5, 9, previous))
+                set parts = list_push(parts, list_bytes)
+                set previous = 5
+                set placed = true
+            set parts = list_push(parts, pq_field_header(field.id, field.kind, previous))
+            set parts = list_push(parts, field.value)
+            set previous = field.id
+    if not placed:
+        set parts = list_push(parts, pq_field_header(5, 9, previous))
+        set parts = list_push(parts, list_bytes)
+    set parts = list_push(parts, bytes_from_ints([0]))
+    let body = bytes_join(parts)
+    let size = len(body)
+    let trailer = bytes_from_ints([size % 256, (size // 256) % 256, (size // 65536) % 256, size // 16777216])
+    let whole = bytes_join([bytes_slice(data, 0, footer.body_end), body, trailer, bytes_from_text("PAR1")])
+    return source_write_bytes(path, whole, "none", false)
+
+fn pq_field_header(id: Int, kind: Int, previous: Int) -> Bytes:
+    let delta = id - previous
+    if delta > 0 and delta <= 15:
+        return bytes_from_ints([delta * 16 + kind])
+    let zigzag = id * 2
+    return bytes_join([bytes_from_ints([kind]), bytes_from_ints(pq_varint_bytes(zigzag))])
+
+# ---------------------------------------------------------------------------------------------
+# Filters
+# ---------------------------------------------------------------------------------------------
+
+# One comparison of a column with a value, as `filters=[("x", ">", 3)]` of `read_parquet`: `op` is `==`, `!=`, `<`, `<=`,
+# `>`, `>=`, `in` or `not in`; `kind` says which of the three lists holds the value(s): `int` (also `bool` as 0 or 1 and
+# `timestamp` in microseconds) in `ints`, `float` in `floats`, `text` in `texts`. A missing value never satisfies a
+# comparison. A list of lists of filters is a disjunction of conjunctions (pyarrow's disjunctive normal form).
+pub record ParquetFilter:
+    column: Text
+    op: Text
+    kind: Text
+    ints: List[Int]
+    floats: List[Float64]
+    texts: List[Text]
+
+pub fn parquet_filter_int(column: Text, op: Text, value: Int) -> ParquetFilter:
+    return ParquetFilter(column, op, "int", [value], [], [])
+
+pub fn parquet_filter_float(column: Text, op: Text, value: Float64) -> ParquetFilter:
+    return ParquetFilter(column, op, "float", [], [value], [])
+
+pub fn parquet_filter_text(column: Text, op: Text, value: Text) -> ParquetFilter:
+    return ParquetFilter(column, op, "text", [], [], [value])
+
+pub fn parquet_filter_bool(column: Text, op: Text, value: Bool) -> ParquetFilter:
+    if value:
+        return ParquetFilter(column, op, "bool", [1], [], [])
+    return ParquetFilter(column, op, "bool", [0], [], [])
+
+pub fn parquet_filter_timestamp(column: Text, op: Text, micros: Int) -> ParquetFilter:
+    return ParquetFilter(column, op, "timestamp", [micros], [], [])
+
+pub fn parquet_filter_ints(column: Text, op: Text, values: List[Int]) -> ParquetFilter:
+    return ParquetFilter(column, op, "int", values, [], [])
+
+pub fn parquet_filter_floats(column: Text, op: Text, values: List[Float64]) -> ParquetFilter:
+    return ParquetFilter(column, op, "float", [], values, [])
+
+pub fn parquet_filter_texts(column: Text, op: Text, values: List[Text]) -> ParquetFilter:
+    return ParquetFilter(column, op, "text", [], [], values)
+
+fn pq_filter_count(filter: ParquetFilter) -> Int:
+    if filter.kind == "float":
+        return len(filter.floats)
+    if filter.kind == "text":
+        return len(filter.texts)
+    return len(filter.ints)
+
+fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError]:
+    for conjunction in filters:
+        if len(conjunction) == 0:
+            return Err(frame_error("E_FRAME_VALUE", "a filter group cannot be empty"))
+        for filter in conjunction:
+            let listed = filter.op == "in" or filter.op == "not in"
+            if not list_contains(["==", "!=", "<", "<=", ">", ">=", "in", "not in"], filter.op):
+                return Err(frame_error("E_FRAME_VALUE", "filter operator `" + filter.op + "` is not one of ==, !=, <, <=, >, >=, in, not in"))
+            if not list_contains(["int", "float", "text", "bool", "timestamp"], filter.kind):
+                return Err(frame_error("E_FRAME_VALUE", "filter kind `" + filter.kind + "` is not int, float, text, bool or timestamp"))
+            if not listed and pq_filter_count(filter) != 1:
+                return Err(frame_error("E_FRAME_VALUE", "filter `" + filter.op + "` takes one value"))
+            if listed and pq_filter_count(filter) == 0 and filter.op == "in":
+                let nothing = 0
+    return Ok(pq_unit())
+
+fn pq_unit() -> Unit:
+    let nothing = 0
+
+fn pq_cmp_int(a: Int, b: Int) -> Int:
+    if a < b:
+        return -1
+    if a > b:
+        return 1
+    return 0
+
+fn pq_cmp_float(a: Float64, b: Float64) -> Int:
+    if a < b:
+        return -1
+    if a > b:
+        return 1
+    return 0
+
+fn pq_cmp_text(a: Text, b: Text) -> Int:
+    if a < b:
+        return -1
+    if a > b:
+        return 1
+    return 0
+
+# Whether a group whose values of one column lie between `lo` and `hi` can hold a row satisfying `op value`:
+# `lo_cmp[i]` and `hi_cmp[i]` compare value `i` with the bounds.
+fn pq_range_may_match(op: Text, lo_cmp: List[Int], hi_cmp: List[Int], exact: Bool, bounds_equal: Bool, has_value_at_bound: List[Bool]) -> Bool:
+    if op == "==":
+        return not (lo_cmp[0] < 0 or hi_cmp[0] > 0)
+    if op == "<":
+        return lo_cmp[0] > 0
+    if op == "<=":
+        return lo_cmp[0] >= 0
+    if op == ">":
+        return hi_cmp[0] < 0
+    if op == ">=":
+        return hi_cmp[0] <= 0
+    if op == "!=":
+        return not (exact and bounds_equal and lo_cmp[0] == 0)
+    if op == "in":
+        var at = 0
+        while at < len(lo_cmp):
+            if not (lo_cmp[at] < 0 or hi_cmp[at] > 0):
+                return true
+            set at = at + 1
+        return false
+    # not in
+    if exact and bounds_equal:
+        var at = 0
+        while at < len(lo_cmp):
+            if lo_cmp[at] == 0:
+                return false
+            set at = at + 1
+    return true
+
+fn pq_stats_of(group: ParquetRowGroup, name: Text) -> Option[ParquetColumnStats]:
+    for stats in group.columns:
+        if stats.name == name:
+            return Some(stats)
+    return None
+
+# False only when no row of the group can satisfy every filter of the conjunction.
+fn pq_group_may_match(group: ParquetRowGroup, conjunction: List[ParquetFilter]) -> Bool:
+    for filter in conjunction:
+        match pq_stats_of(group, filter.column):
+            Some(stats):
+                if stats.nulls >= 0 and stats.nulls == group.rows and group.rows > 0:
+                    return false
+                if stats.has_range:
+                    var lo: List[Int] = []
+                    var hi: List[Int] = []
+                    var exact = true
+                    var equal = false
+                    var known = true
+                    if (stats.kind == "i64" or stats.kind == "timestamp" or stats.kind == "bool") and (filter.kind == "int" or filter.kind == "bool" or filter.kind == "timestamp"):
+                        set equal = stats.min_int == stats.max_int
+                        for value in filter.ints:
+                            set lo = list_push(lo, pq_cmp_int(value, stats.min_int))
+                            set hi = list_push(hi, pq_cmp_int(value, stats.max_int))
+                    else if stats.kind == "f64" and filter.kind == "float":
+                        set equal = stats.min_float == stats.max_float
+                        for value in filter.floats:
+                            set lo = list_push(lo, pq_cmp_float(value, stats.min_float))
+                            set hi = list_push(hi, pq_cmp_float(value, stats.max_float))
+                    else if stats.kind == "f64" and filter.kind == "int":
+                        set equal = stats.min_float == stats.max_float
+                        for value in filter.ints:
+                            set lo = list_push(lo, pq_cmp_float(int_to_float(value), stats.min_float))
+                            set hi = list_push(hi, pq_cmp_float(int_to_float(value), stats.max_float))
+                    else if stats.kind == "text" and filter.kind == "text":
+                        set exact = false
+                        set equal = stats.min_text == stats.max_text
+                        for value in filter.texts:
+                            set lo = list_push(lo, pq_cmp_text(value, stats.min_text))
+                            set hi = list_push(hi, pq_cmp_text(value, stats.max_text))
+                    else:
+                        set known = false
+                    if known and len(lo) > 0:
+                        if not pq_range_may_match(filter.op, lo, hi, exact, equal, []):
+                            return false
+            None:
+                let nothing = 0
+    return true
+
+# The row groups of the file that may hold a row satisfying some conjunction of `filters`.
+fn pq_groups_for(groups: List[ParquetRowGroup], filters: List[List[ParquetFilter]]) -> List[Int]:
+    var keep: List[Int] = []
+    for group in groups:
+        var any = len(filters) == 0
+        for conjunction in filters:
+            if pq_group_may_match(group, conjunction):
+                set any = true
+        if any:
+            set keep = list_push(keep, group.index)
+    return keep
+
+fn pq_mask_ints(values: Array[i64], op: Text, wanted: List[Int]) -> Array[bool]:
+    if op == "in" or op == "not in":
+        var mask = array_bool_zeros([array_size(values)])
+        for value in wanted:
+            set mask = array_or(mask, array_eq_scalar(values, value))
+        if op == "not in":
+            return array_not(mask)
+        return mask
+    let value = wanted[0]
+    if op == "==":
+        return array_eq_scalar(values, value)
+    if op == "!=":
+        return array_ne_scalar(values, value)
+    if op == "<":
+        return array_lt_scalar(values, value)
+    if op == "<=":
+        return array_le_scalar(values, value)
+    if op == ">":
+        return array_gt_scalar(values, value)
+    return array_ge_scalar(values, value)
+
+fn pq_mask_floats(values: Array[f64], op: Text, wanted: List[Float64]) -> Array[bool]:
+    if op == "in" or op == "not in":
+        var mask = array_bool_zeros([array_size(values)])
+        for value in wanted:
+            set mask = array_or(mask, array_eq_scalar(values, value))
+        if op == "not in":
+            return array_not(mask)
+        return mask
+    let value = wanted[0]
+    if op == "==":
+        return array_eq_scalar(values, value)
+    if op == "!=":
+        return array_ne_scalar(values, value)
+    if op == "<":
+        return array_lt_scalar(values, value)
+    if op == "<=":
+        return array_le_scalar(values, value)
+    if op == ">":
+        return array_gt_scalar(values, value)
+    return array_ge_scalar(values, value)
+
+fn pq_text_holds(entry: Text, op: Text, wanted: List[Text]) -> Bool:
+    if op == "in":
+        return list_contains(wanted, entry)
+    if op == "not in":
+        return not list_contains(wanted, entry)
+    let value = wanted[0]
+    if op == "==":
+        return entry == value
+    if op == "!=":
+        return entry != value
+    if op == "<":
+        return entry < value
+    if op == "<=":
+        return entry <= value
+    if op == ">":
+        return entry > value
+    return entry >= value
+
+# The unit a timestamp column is stored in: seconds are stored as milliseconds, as pyarrow does.
+fn pq_pandas_unit(column: Column) -> Text:
+    let unit = column_unit(column)
+    if unit == "s":
+        return "ms"
+    return unit
+
+# The Arrow unit code of that unit (0 s, 1 ms, 2 us, 3 ns).
+fn pq_arrow_unit(column: Column) -> Int:
+    let unit = pq_pandas_unit(column)
+    if unit == "ms":
+        return 1
+    if unit == "ns":
+        return 3
+    return 2
+
+# The rows of a timestamp column that satisfy a filter whose values are microseconds: a nanosecond column is compared with every digit.
+fn pq_mask_timestamps(column: Column, op: Text, wanted: List[Int]) -> Array[bool]:
+    let micros = ts_micros_array(column)
+    if column_unit(column) != "ns":
+        return pq_mask_ints(micros, op, wanted)
+    let rest = array_gt_scalar(ts_nanos_array(column), 0)
+    let whole = array_not(rest)
+    if op == "in" or op == "not in":
+        var mask = array_bool_zeros([array_size(micros)])
+        for value in wanted:
+            set mask = array_or(mask, array_and(array_eq_scalar(micros, value), whole))
+        if op == "not in":
+            return array_not(mask)
+        return mask
+    let value = wanted[0]
+    if op == "==":
+        return array_and(array_eq_scalar(micros, value), whole)
+    if op == "!=":
+        return array_not(array_and(array_eq_scalar(micros, value), whole))
+    if op == "<":
+        return array_lt_scalar(micros, value)
+    if op == "<=":
+        return array_or(array_lt_scalar(micros, value), array_and(array_eq_scalar(micros, value), whole))
+    if op == ">":
+        return array_or(array_gt_scalar(micros, value), array_and(array_eq_scalar(micros, value), rest))
+    return array_ge_scalar(micros, value)
+
+# The rows of `column` that satisfy the filter; a missing row is false.
+fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
+    let kind = column_kind(column)
+    var mask = array_bool_zeros([column_len(column)])
+    if (kind == "i64" or kind == "timestamp" or kind == "bool") and (filter.kind == "int" or filter.kind == "bool" or filter.kind == "timestamp"):
+        if kind == "bool":
+            set mask = pq_mask_ints(array_to_i64(column_flags(column)), filter.op, filter.ints)
+        else if kind == "timestamp":
+            set mask = pq_mask_timestamps(column, filter.op, filter.ints)
+        else:
+            set mask = pq_mask_ints(column_ints(column), filter.op, filter.ints)
+    else if kind == "i64" and filter.kind == "float":
+        set mask = pq_mask_floats(array_to_f64(column_ints(column)), filter.op, filter.floats)
+    else if kind == "f64" and (filter.kind == "float" or filter.kind == "int"):
+        var wanted = filter.floats
+        if filter.kind == "int":
+            set wanted = []
+            for value in filter.ints:
+                set wanted = list_push(wanted, int_to_float(value))
+        set mask = pq_mask_floats(column_floats(column), filter.op, wanted)
+    else if (kind == "text" or kind == "category") and filter.kind == "text":
+        var entries: List[Bool] = []
+        for entry in column_dictionary(column):
+            set entries = list_push(entries, pq_text_holds(entry, filter.op, filter.texts))
+        if len(entries) == 0:
+            return Ok(mask)
+        set mask = array_take(array_bool(entries), column_codes(column))
+    else:
+        return Err(frame_error("E_FRAME_KIND", "filter on `" + filter.column + "` compares a " + filter.kind + " value with a " + kind + " column"))
+    let valid = column_valid(column)
+    if array_size(valid) > 0:
+        set mask = array_and(mask, valid)
+    return Ok(mask)
+
+fn pq_apply_filters(frame: Frame, filters: List[List[ParquetFilter]]) -> Result[Frame, StdError]:
+    if len(filters) == 0 or frame_rows(frame) == 0:
+        return Ok(frame)
+    var total = array_bool_zeros([frame_rows(frame)])
+    for conjunction in filters:
+        var mask = array_bool_full([frame_rows(frame)], true)
+        for filter in conjunction:
+            let column = frame_column(frame, filter.column)?
+            set mask = array_and(mask, pq_filter_mask(column, filter)?)
+        set total = array_or(total, mask)
+    return frame_filter(frame, total)
+
+# ---------------------------------------------------------------------------------------------
+# pandas metadata
+# ---------------------------------------------------------------------------------------------
+
+fn pq_json_quote(text: Text) -> Text:
+    return json_stringify(json_text(text))
+
+# What the file's `pandas` metadata says: the index column names and, for each column, whether it is categorical
+# (with its `ordered` flag).
+record PqPandas:
+    index_columns: List[Text]
+    categorical: List[Text]
+    ordered: List[Bool]
+    present: Bool
+    range: PandasRange
+
+fn pq_no_pandas() -> PqPandas:
+    return PqPandas([], [], [], false, pandas_no_range())
+
+fn pq_parse_pandas(text: Text) -> PqPandas:
+    match json_parse(text):
+        Err(problem):
+            return pq_no_pandas()
+        Ok(root):
+            var index_columns: List[Text] = []
+            var categorical: List[Text] = []
+            var ordered: List[Bool] = []
+            if json_has(root, "index_columns"):
+                let list = json_get(root, "index_columns")
+                var at = 0
+                while at < json_len(list):
+                    let item = json_index(list, at)
+                    match json_try_text(item):
+                        Ok(name):
+                            set index_columns = list_push(index_columns, name)
+                        Err(problem):
+                            let skip = 0
+                    set at = at + 1
+            if json_has(root, "columns"):
+                let list = json_get(root, "columns")
+                var at = 0
+                while at < json_len(list):
+                    let item = json_index(list, at)
+                    if json_has(item, "pandas_type") and json_has(item, "field_name"):
+                        match json_try_text(json_get(item, "pandas_type")):
+                            Ok(kind):
+                                if kind == "categorical":
+                                    match json_try_text(json_get(item, "field_name")):
+                                        Ok(name):
+                                            set categorical = list_push(categorical, name)
+                                            var flag = false
+                                            if json_has(item, "metadata") and not json_is_null(json_get(item, "metadata")):
+                                                let meta = json_get(item, "metadata")
+                                                if json_has(meta, "ordered"):
+                                                    match json_try_bool(json_get(meta, "ordered")):
+                                                        Ok(value):
+                                                            set flag = value
+                                                        Err(problem):
+                                                            let skip = 0
+                                            set ordered = list_push(ordered, flag)
+                                        Err(problem):
+                                            let skip = 0
+                            Err(problem):
+                                let skip = 0
+                    set at = at + 1
+            return PqPandas(index_columns, categorical, ordered, true, pandas_range_of(root))
+
+# The pandas description of the columns written: (pandas type, numpy type, metadata JSON) for one column.
+fn pq_pandas_entry(column: Column) -> Text:
+    let kind = column_kind(column)
+    var pandas_type = "object"
+    var numpy_type = "object"
+    var metadata = "null"
+    if kind == "i64":
+        set pandas_type = "int64"
+        set numpy_type = "int64"
+    else if kind == "f64":
+        set pandas_type = "float64"
+        set numpy_type = "float64"
+    else if kind == "bool":
+        set pandas_type = "bool"
+        set numpy_type = "bool"
+    else if kind == "text" or kind == "json":
+        set pandas_type = "object"
+        set numpy_type = "str"
+    else if kind == "bytes":
+        set pandas_type = "bytes"
+        set numpy_type = "object"
+    else if kind == "timestamp":
+        set numpy_type = "datetime64[" + pq_pandas_unit(column) + "]"
+        match map_get(column_meta(column), "tz"):
+            Some(zone):
+                if zone != "":
+                    set pandas_type = "datetimetz"
+                    set metadata = "{\"timezone\": " + pq_json_quote(zone) + "}"
+                else:
+                    set pandas_type = "datetime"
+            None:
+                set pandas_type = "datetime"
+    else if kind == "duration":
+        set pandas_type = "timedelta"
+        set numpy_type = "timedelta64[" + column_unit(column) + "]"
+    else if kind == "category":
+        let count = len(column_dictionary(column))
+        set pandas_type = "categorical"
+        set numpy_type = "int8"
+        if count > 127:
+            set numpy_type = "int16"
+        if count > 32767:
+            set numpy_type = "int32"
+        var flag = "false"
+        match map_get(column_meta(column), "ordered"):
+            Some(value):
+                if value == "true":
+                    set flag = "true"
+            None:
+                let skip = 0
+        set metadata = "{\"num_categories\": " + int_to_text(count) + ", \"ordered\": " + flag + "}"
+    let name = pq_json_quote(column_name(column))
+    return "{\"name\": " + name + ", \"field_name\": " + name + ", \"pandas_type\": " + pq_json_quote(pandas_type) + ", \"numpy_type\": " + pq_json_quote(numpy_type) + ", \"metadata\": " + metadata + "}"
+
+fn pq_pandas_text(columns: List[Column], index_names: List[Text], rows: Int, range_index: Bool) -> Text:
+    var entries: List[Text] = []
+    for column in columns:
+        set entries = list_push(entries, pq_pandas_entry(column))
+    var index_part = ""
+    if range_index:
+        set index_part = "{\"kind\": \"range\", \"name\": null, \"start\": 0, \"stop\": " + int_to_text(rows) + ", \"step\": 1}"
+    else:
+        var quoted: List[Text] = []
+        for name in index_names:
+            set quoted = list_push(quoted, pq_json_quote(name))
+        set index_part = text_join(quoted, ", ")
+    return "{\"index_columns\": [" + index_part + "], \"column_indexes\": [{\"name\": null, \"field_name\": null, \"pandas_type\": \"unicode\", \"numpy_type\": \"str\", \"metadata\": {\"encoding\": \"UTF-8\"}}], \"columns\": [" + text_join(entries, ", ") + "], \"attributes\": {}, \"creator\": {\"library\": \"guion\", \"version\": \"0\"}, \"pandas_version\": \"3.0.0\"}"
+
+# The categories of each category column, as the JSON object `guion:categories` records them (so a Guion file gives
+# back the same categories, in order, with the unused ones).
+fn pq_categories_text(columns: List[Column]) -> Text:
+    var items: List[Text] = []
+    for column in columns:
+        if column_kind(column) == "category":
+            var names: List[Text] = []
+            for entry in column_dictionary(column):
+                set names = list_push(names, pq_json_quote(entry))
+            set items = list_push(items, pq_json_quote(column_name(column)) + ": [" + text_join(names, ", ") + "]")
+    if len(items) == 0:
+        return ""
+    return "{" + text_join(items, ", ") + "}"
+
+fn pq_guion_categories(text: Text, name: Text) -> Option[List[Text]]:
+    match json_parse(text):
+        Err(problem):
+            return None
+        Ok(root):
+            if not json_has(root, name):
+                return None
+            let list = json_get(root, name)
+            var out: List[Text] = []
+            var at = 0
+            while at < json_len(list):
+                match json_try_text(json_index(list, at)):
+                    Ok(item):
+                        set out = list_push(out, item)
+                    Err(problem):
+                        return None
+                set at = at + 1
+            return Some(out)
+
+# ---------------------------------------------------------------------------------------------
+# Reading with options
+# ---------------------------------------------------------------------------------------------
+
+# columns: the columns to read (all when empty; the index columns the file's pandas metadata names are read as well);
+# filters: a disjunction of conjunctions of `ParquetFilter` (row groups whose statistics rule a conjunction out are not
+# read); row_groups: read only these row groups (all when empty); keys: for an encrypted file; pandas_metadata: use the
+# file's `pandas` metadata (the index columns become the index, categorical columns become `category`).
+pub record ParquetReadOptions:
+    columns: List[Text]
+    filters: List[List[ParquetFilter]]
+    row_groups: List[Int]
+    keys: ParquetKeys
+    pandas_metadata: Bool
+
+pub fn parquet_read_options() -> ParquetReadOptions:
+    return ParquetReadOptions([], [], [], parquet_keys_none(), true)
+
+pub fn parquet_read_with_columns(options: ParquetReadOptions, columns: List[Text]) -> ParquetReadOptions:
+    return ParquetReadOptions(columns, options.filters, options.row_groups, options.keys, options.pandas_metadata)
+
+pub fn parquet_read_with_filters(options: ParquetReadOptions, filters: List[List[ParquetFilter]]) -> ParquetReadOptions:
+    return ParquetReadOptions(options.columns, filters, options.row_groups, options.keys, options.pandas_metadata)
+
+pub fn parquet_read_with_row_groups(options: ParquetReadOptions, groups: List[Int]) -> ParquetReadOptions:
+    return ParquetReadOptions(options.columns, options.filters, groups, options.keys, options.pandas_metadata)
+
+pub fn parquet_read_with_keys(options: ParquetReadOptions, keys: ParquetKeys) -> ParquetReadOptions:
+    return ParquetReadOptions(options.columns, options.filters, options.row_groups, keys, options.pandas_metadata)
+
+pub fn parquet_read_with_pandas_metadata(options: ParquetReadOptions, value: Bool) -> ParquetReadOptions:
+    return ParquetReadOptions(options.columns, options.filters, options.row_groups, options.keys, value)
+
+fn pq_plaintext(keys: ParquetKeys) -> Bool:
+    return len(keys.footer_key) == 0
+
+fn pq_file_pandas(path: Text, keys: ParquetKeys) -> Result[List[Text], StdError]:
+    if not pq_plaintext(keys):
+        return Ok(["", ""])
+    let found = parquet_key_values(path)
+    if not is_ok(found):
+        # A file this reader cannot take apart (an encrypted footer) is read as it is.
+        return Ok(["", ""])
+    var pandas = ""
+    var categories = ""
+    match map_get(unwrap(found), "pandas"):
+        Some(text):
+            set pandas = text
+        None:
+            let skip = 0
+    match map_get(unwrap(found), "guion:categories"):
+        Some(text):
+            set categories = text
+        None:
+            let skip = 0
+    return Ok([pandas, categories])
+
+fn pq_restore(frame: Frame, pandas: PqPandas, guion_categories: Text) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        var made = column
+        match list_index_of(pandas.categorical, column_name(column)):
+            Some(at):
+                if column_kind(column) == "text":
+                    match pq_guion_categories(guion_categories, column_name(column)):
+                        Some(names):
+                            set made = column_category(column, names, pandas.ordered[at])?
+                        None:
+                            # A pandas file's dictionary page holds the categories in their order, the unused ones too;
+                            # the reader gives that dictionary for a column the `pandas` metadata calls categorical.
+                            set made = column_category(column, column_dictionary(column), pandas.ordered[at])?
+            None:
+                let skip = 0
+        set columns = list_push(columns, made)
+    var index_names = pandas.index_columns
+    match pandas_range_column(pandas.range, frame_rows(frame)):
+        Some(made):
+            if not frame_has(frame, column_name(made)) and (len(columns) > 0 or frame_rows(frame) > 0):
+                set columns = list_push(columns, made)
+                set index_names = list_push(index_names, column_name(made))
+        None:
+            let skip = 0
+    var restored = frame_new(columns)?
+    var index: List[Text] = []
+    for name in index_names:
+        if is_ok(frame_column(restored, name)):
+            set index = list_push(index, name)
+    if len(index) > 0:
+        set restored = frame_with_index(restored, index)?
+    return Ok(frame_with_attrs(restored, frame_attrs(frame)))
+
+# Reads the file with the options (see `ParquetReadOptions`).
+pub fn frame_read_parquet_options(path: Text, options: ParquetReadOptions) -> Result[Frame, StdError]:
+    let checked_1 = pq_filters_valid(options.filters)?
+    var pandas = pq_no_pandas()
+    var guion_categories = ""
+    if options.pandas_metadata:
+        let texts = pq_file_pandas(path, options.keys)?
+        if texts[0] != "":
+            set pandas = pq_parse_pandas(texts[0])
+        set guion_categories = texts[1]
+    # The columns to read: those asked for, the index columns, and the columns the filters name.
+    var wanted: List[Text] = options.columns
+    var extra: List[Text] = []
+    if len(wanted) > 0:
+        for name in pandas.index_columns:
+            if not list_contains(wanted, name):
+                set wanted = list_push(wanted, name)
+        for conjunction in options.filters:
+            for filter in conjunction:
+                if not list_contains(wanted, filter.column):
+                    set wanted = list_push(wanted, filter.column)
+                    set extra = list_push(extra, filter.column)
+    var groups = options.row_groups
+    var narrowed = len(groups) > 0
+    if len(options.filters) > 0:
+        let all = parquet_row_groups_with(path, options.keys)
+        if not is_ok(all):
+            return Err(parquet_failure(error(all), path))
+        let candidates = unwrap(all)
+        let kept = pq_groups_for(candidates, options.filters)
+        if len(kept) < len(candidates):
+            if len(groups) == 0:
+                set groups = kept
+            else:
+                var both: List[Int] = []
+                for index in groups:
+                    if list_contains(kept, index):
+                        set both = list_push(both, index)
+                set groups = both
+            set narrowed = true
+    var frame: Frame = frame_new([])?
+    if narrowed and len(groups) == 0:
+        let first = parquet_read_columns_groups_with(path, wanted, [0], options.keys)
+        if not is_ok(first):
+            return Err(parquet_failure(error(first), path))
+        set frame = parquet_frame(unwrap(first), path)?
+        set frame = frame_slice(frame, 0, 0)
+    else if narrowed:
+        let read = parquet_read_columns_groups_with(path, wanted, groups, options.keys)
+        if not is_ok(read):
+            return Err(parquet_failure(error(read), path))
+        set frame = parquet_frame(unwrap(read), path)?
+    else:
+        let read = parquet_read_columns_with(path, wanted, options.keys)
+        if not is_ok(read):
+            return Err(parquet_failure(error(read), path))
+        set frame = parquet_frame(unwrap(read), path)?
+    set frame = pq_apply_filters(frame, options.filters)?
+    if len(extra) > 0:
+        set frame = frame_drop(frame, extra)?
+    if pandas.present or guion_categories != "":
+        set frame = pq_restore(frame, pandas, guion_categories)?
+    return Ok(frame)
+
+# Reads the rows of the file that satisfy the filters (a disjunction of conjunctions); row groups whose statistics
+# rule every conjunction out are never read.
+pub fn frame_read_parquet_filtered(path: Text, filters: List[List[ParquetFilter]]) -> Result[Frame, StdError]:
+    return frame_read_parquet_options(path, parquet_read_with_filters(parquet_read_options(), filters))
+
+# ---------------------------------------------------------------------------------------------
+# Writing with options
+# ---------------------------------------------------------------------------------------------
+
+# codec: as `frame_write_parquet_with`; index: `auto` (the frame's index columns are written, and a frame with none
+# records a plain range index in the metadata only, as pandas does), `true` (a frame with no index gets a column
+# `__index_level_0__` of row numbers) or `false` (the index columns are dropped); keys: encrypt the file;
+# pandas_metadata: write the `pandas` description of the frame (and Guion's own record of the categories), which
+# pandas reads back as a `category`, an index and a zone; it is not written to an encrypted file.
+pub record ParquetWriteOptions:
+    codec: Text
+    index: Text
+    keys: ParquetKeys
+    pandas_metadata: Bool
+    level: Int
+    row_group_rows: Int
+
+pub fn parquet_write_options() -> ParquetWriteOptions:
+    return ParquetWriteOptions("snappy", "auto", parquet_keys_none(), true, -1, 0)
+
+pub fn parquet_write_with_codec(options: ParquetWriteOptions, codec: Text) -> ParquetWriteOptions:
+    return ParquetWriteOptions(codec, options.index, options.keys, options.pandas_metadata, options.level, options.row_group_rows)
+
+pub fn parquet_write_with_index(options: ParquetWriteOptions, index: Text) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, index, options.keys, options.pandas_metadata, options.level, options.row_group_rows)
+
+pub fn parquet_write_with_keys(options: ParquetWriteOptions, keys: ParquetKeys) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, keys, options.pandas_metadata, options.level, options.row_group_rows)
+
+pub fn parquet_write_with_pandas_metadata(options: ParquetWriteOptions, value: Bool) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, options.keys, value, options.level, options.row_group_rows)
+
+# The compression level for gzip (0 to 9), zstd (1 to 19) or brotli (0 to 11); a level the codec does not take is
+# `E_PARQUET_ARGUMENT` when the file is written. Left out, the codec's usual level is used.
+pub fn parquet_write_with_compression_level(options: ParquetWriteOptions, level: Int) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, options.keys, options.pandas_metadata, level, options.row_group_rows)
+
+# The most rows in a row group (1 or more); 0 keeps the usual size.
+pub fn parquet_write_with_row_group_size(options: ParquetWriteOptions, rows: Int) -> ParquetWriteOptions:
+    return ParquetWriteOptions(options.codec, options.index, options.keys, options.pandas_metadata, options.level, rows)
+
+# The codec text the writer takes: the codec name, then `;level=N` and `;row_group_rows=N` when set.
+fn parquet_codec_text(options: ParquetWriteOptions) -> Text:
+    var out = options.codec
+    if options.level >= 0:
+        set out = out + ";level=" + int_to_text(options.level)
+    if options.row_group_rows != 0:
+        set out = out + ";row_group_rows=" + int_to_text(options.row_group_rows)
+    return out
+
+fn pq_write_part(column: Column) -> ParquetColumn:
+    if column_kind(column) == "category":
+        return ParquetColumn(column_name(column), "text", column_ints(column), column_floats(column), column_flags(column), column_codes(column), column_dictionary(column), column_valid(column), column_offsets(column), column_data(column), [])
+    return parquet_part_of(column)
+
+# Writes the frame to `path` (see `ParquetWriteOptions`) and returns the number of rows.
+pub fn frame_write_parquet_options(frame: Frame, path: Text, options: ParquetWriteOptions) -> Result[Int, StdError]:
+    # a file that is there with no write bit is refused, as Python's `open(path, "wb")` refuses it
+    let _writable = source_check_writable(path)?
+    if options.index != "auto" and options.index != "true" and options.index != "false":
+        return Err(StdError("E_PARQUET_ARGUMENT", "index must be `auto`, `true` or `false`", path, 0, 0))
+    let index_names = frame_index_names(frame)
+    var columns: List[Column] = []
+    var written_index: List[Text] = []
+    var range_index = false
+    if options.index == "false":
+        for column in frame_columns(frame):
+            if not list_contains(index_names, column_name(column)):
+                set columns = list_push(columns, column)
+    else:
+        for column in frame_columns(frame):
+            set columns = list_push(columns, column)
+        if len(index_names) > 0:
+            set written_index = index_names
+        else if options.index == "true":
+            set columns = list_push(columns, column_from_i64("__index_level_0__", array_i64_range(0, frame_rows(frame), 1), array_bool_zeros([0])))
+            set written_index = ["__index_level_0__"]
+        else:
+            set range_index = true
+    var seen: Map[Text, Int] = {}
+    var parts: List[ParquetColumn] = []
+    for column in columns:
+        if map_has(seen, column_name(column)):
+            return Err(frame_error("E_FRAME_COLUMN", "duplicate column name `" + column_name(column) + "`"))
+        set seen = map_set(seen, column_name(column), 1)
+        set parts = list_push(parts, pq_write_part(column))
+    let rows = parquet_write_columns_with(path, parts, parquet_codec_text(options), options.keys)
+    if not is_ok(rows):
+        return Err(parquet_failure(error(rows), path))
+    if options.pandas_metadata and pq_plaintext(options.keys):
+        var keys = ["pandas"]
+        var values = [pq_pandas_text(columns, written_index, frame_rows(frame), range_index)]
+        var has_category = false
+        for column in columns:
+            if column_kind(column) == "category":
+                set has_category = true
+        var schema = ""
+        if has_category:
+            set schema = pq_arrow_schema(columns)
+        if schema == "":
+            # the writer's own Arrow schema (it writes one for a duration, whose type Parquet has no name for) stays
+            let stored = parquet_key_values(path)
+            if is_ok(stored):
+                match map_get(unwrap(stored), "ARROW:schema"):
+                    Some(text):
+                        set schema = text
+                    None:
+                        let skip = 0
+        if schema != "":
+            set keys = list_push(keys, "ARROW:schema")
+            set values = list_push(values, schema)
+        let categories = pq_categories_text(columns)
+        if categories != "":
+            set keys = list_push(keys, "guion:categories")
+            set values = list_push(values, categories)
+        let changed = parquet_set_key_values(path, keys, values)
+        if not is_ok(changed):
+            return Err(error(changed))
+    return rows
+
+# ---------------------------------------------------------------------------------------------
+# Datasets: a folder of files, hive-partitioned (`k=v` folders)
+# ---------------------------------------------------------------------------------------------
+
+fn pq_hex(value: Int) -> Text:
+    let digits = "0123456789ABCDEF"
+    return text_slice(digits, value // 16, value // 16 + 1) + text_slice(digits, value % 16, value % 16 + 1)
+
+# A partition value or name as one path component: every character that is not a letter, digit, `.`, `-`, `_`
+# or `~`, and a leading `.`, is percent-encoded as its UTF-8 bytes, so no value can name a parent folder, a
+# separator or a hidden file.
+fn pq_encode_component(text: Text) -> Text:
+    var out = ""
+    var first = true
+    for c in text_chars(text):
+        let plain = (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "-" or c == "_" or c == "~" or (c == "." and not first)
+        if plain:
+            set out = out + c
+        else:
+            for byte in bytes_to_ints(bytes_from_text(c)):
+                set out = out + "%" + pq_hex(byte)
+        set first = false
+    return out
+
+# A partition value as a folder name: empty text is empty (`k=`), as pandas writes it, and the text that stands for a
+# missing value is written so that it is not that folder.
+fn pq_encode_value(text: Text) -> Text:
+    if text == pq_default_partition():
+        return "%5F" + text_slice(pq_encode_component(text), 1, len(pq_encode_component(text)))
+    return pq_encode_component(text)
+
+fn pq_hex_value(c: Text) -> Int:
+    return text_find("0123456789ABCDEF", text_upper(c), 0)
+
+fn pq_decode_component(text: Text) -> Result[Text, StdError]:
+    if not text_contains(text, "%"):
+        return Ok(text)
+    var bytes: List[Int] = []
+    var chars = text_chars(text)
+    var at = 0
+    while at < len(chars):
+        if chars[at] == "%" and at + 2 < len(chars) + 0 and at + 2 <= len(chars) - 1 + 0:
+            let high = pq_hex_value(chars[at + 1])
+            let low = pq_hex_value(chars[at + 2])
+            if high >= 0 and low >= 0:
+                set bytes = list_push(bytes, high * 16 + low)
+                set at = at + 3
+            else:
+                for byte in bytes_to_ints(bytes_from_text("%")):
+                    set bytes = list_push(bytes, byte)
+                set at = at + 1
+        else:
+            for byte in bytes_to_ints(bytes_from_text(chars[at])):
+                set bytes = list_push(bytes, byte)
+            set at = at + 1
+    match text_from_bytes(bytes_from_ints(bytes)):
+        Some(decoded):
+            return Ok(decoded)
+        None:
+            return Err(StdError("E_FRAME_FORMAT", "the folder name `" + text + "` is not valid UTF-8 once its %XX escapes are decoded", text, 0, 0))
+
+# What the reader holds for a folder that stands for a missing value: not text a folder name can decode to.
+fn pq_missing_marker() -> Text:
+    return "\u{1f}missing"
+
+fn pq_default_partition() -> Text:
+    return "__HIVE_DEFAULT_PARTITION__"
+
+# The Parquet files below `directory`, in path order, as paths relative to it. Names that start with `_` or `.` (and
+# the folders that do) are not part of the dataset.
+fn pq_list_files(directory: Text, prefix: Text, depth: Int) -> Result[List[Text], StdError]:
+    if depth > 16:
+        return Err(frame_error("E_FRAME_FORMAT", "the dataset folders nest more than 16 deep"))
+    let listed = fs_list_dir(directory)
+    if not is_ok(listed):
+        return Err(StdError("E_FRAME_FORMAT", "cannot list `" + directory + "`", directory, 0, 0))
+    var names = unwrap(listed)
+    var sorted: List[Text] = []
+    for name in names:
+        set sorted = list_push(sorted, name)
+    set sorted = list_sort_text(sorted)
+    var found: List[Text] = []
+    for name in sorted:
+        if not text_starts_with(name, "_") and not text_starts_with(name, "."):
+            let full = directory + "/" + name
+            let kind = fs_kind(full)
+            if is_ok(kind) and unwrap(kind) == "directory":
+                for inner in pq_list_files(full, prefix + name + "/", depth + 1)?:
+                    set found = list_push(found, inner)
+            else if text_ends_with(name, ".parquet") or text_ends_with(name, ".parq") or text_ends_with(name, ".pq"):
+                set found = list_push(found, prefix + name)
+    return Ok(found)
+
+fn list_sort_text(values: List[Text]) -> List[Text]:
+    var out = values
+    var i = 1
+    while i < len(out):
+        let item = out[i]
+        var j = i - 1
+        while j >= 0 and out[j] > item:
+            set out = list_set(out, j + 1, out[j])
+            set j = j - 1
+        set out = list_set(out, j + 1, item)
+        set i = i + 1
+    return out
+
+# The `k=v` folders of a relative path as names and (decoded) values.
+fn pq_partitions_of(relative: Text) -> Result[List[List[Text]], StdError]:
+    var names: List[Text] = []
+    var values: List[Text] = []
+    let parts = text_split(relative, "/")
+    var at = 0
+    while at < len(parts) - 1:
+        match text_index_of(parts[at], "="):
+            Some(equals):
+                set names = list_push(names, pq_decode_component(text_slice(parts[at], 0, equals))?)
+                let raw = text_slice(parts[at], equals + 1, len(parts[at]))
+                if raw == pq_default_partition():
+                    set values = list_push(values, pq_missing_marker())
+                else:
+                    set values = list_push(values, pq_decode_component(raw)?)
+            None:
+                let skip = 0
+        set at = at + 1
+    return Ok([names, values])
+
+fn pq_is_integer_text(text: Text) -> Bool:
+    if len(text) == 0 or len(text) > 18:
+        return false
+    var first = true
+    for c in text_chars(text):
+        if not ((c >= "0" and c <= "9") or (first and c == "-" and len(text) > 1)):
+            return false
+        set first = false
+    return true
+
+# A partition column: `category`, whose categories are the values in sorted order (integers when every value is one).
+fn pq_partition_column(name: Text, values: List[Text], all_values: List[Text]) -> Result[Column, StdError]:
+    var integers = true
+    var distinct: List[Text] = []
+    for value in all_values:
+        if value != pq_missing_marker():
+            if not pq_is_integer_text(value):
+                set integers = false
+            if not list_contains(distinct, value):
+                set distinct = list_push(distinct, value)
+    var codes: List[Int] = []
+    var valid: List[Bool] = []
+    var categories: Column = column_text("categories", [])
+    if integers:
+        var numbers: List[Int] = []
+        for value in distinct:
+            match text_parse_int(value):
+                Ok(number):
+                    set numbers = list_push(numbers, number)
+                Err(problem):
+                    let skip = 0
+        set numbers = list_sort_int(numbers)
+        set categories = column_i64("categories", numbers)
+        for value in values:
+            var code = -1
+            match text_parse_int(value):
+                Ok(number):
+                    match list_index_of(numbers, number):
+                        Some(found):
+                            set code = found
+                        None:
+                            let skip = 0
+                Err(problem):
+                    let skip = 0
+            set codes = list_push(codes, code)
+            set valid = list_push(valid, code >= 0)
+    else:
+        let sorted = list_sort_text(distinct)
+        set categories = column_text("categories", sorted)
+        for value in values:
+            var code = -1
+            match list_index_of(sorted, value):
+                Some(found):
+                    set code = found
+                None:
+                    let skip = 0
+            set codes = list_push(codes, code)
+            set valid = list_push(valid, code >= 0)
+    return column_category_from_codes_with(name, array_i64(codes), categories, false)
+
+fn list_sort_int(values: List[Int]) -> List[Int]:
+    var out = values
+    var i = 1
+    while i < len(out):
+        let item = out[i]
+        var j = i - 1
+        while j >= 0 and out[j] > item:
+            set out = list_set(out, j + 1, out[j])
+            set j = j - 1
+        set out = list_set(out, j + 1, item)
+        set i = i + 1
+    return out
+
+# The files of a dataset may store a timestamp or a time of day in different units. As pyarrow (and so pandas) reads them, the unit of
+# the first file is the column's, and a later file is cast to it when that loses no digit: `E_FRAME_VALUE` otherwise.
+fn pq_align_units(frames: List[Frame]) -> Result[List[Frame], StdError]:
+    if len(frames) < 2:
+        return Ok(frames)
+    let first = frames[0]
+    var out: List[Frame] = [first]
+    var at = 1
+    while at < len(frames):
+        var columns: List[Column] = []
+        for column in frame_columns(frames[at]):
+            var made = column
+            if (column_kind(column) == "timestamp" or column_kind(column) == "time" or column_kind(column) == "duration") and frame_has(first, column_name(column)):
+                let want = frame_column(first, column_name(column))?
+                if column_kind(want) == column_kind(column) and column_unit(want) != column_unit(column):
+                    set made = column_as_unit(column, column_unit(want))?
+                    let back = column_as_unit(made, column_unit(column))?
+                    if column_len(column) > 0 and not array_all(array_eq(column_ints(back), column_ints(column))):
+                        return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` of a later file has digits that the unit of the first file (" + column_unit(want) + ") cannot hold"))
+                # a zone the first file gives the column is the column's, whatever zone (or none) a later file names: the values are instants,
+                # so only the name changes (as pyarrow's dataset, and pandas, read it)
+                if column_kind(made) == "timestamp" and column_kind(want) == "timestamp":
+                    match map_get(column_meta(want), "tz"):
+                        Some(zone):
+                            if zone != "":
+                                set made = column_with_meta(made, "tz", zone)
+                        None:
+                            let skip = 0
+            set columns = list_push(columns, made)
+        set out = list_push(out, frame_new(columns)?)
+        set at = at + 1
+    return Ok(out)
+
+# Reads a folder of Parquet files as one frame (`read_parquet` of a directory). The `k=v` folders are columns, after the
+# file's own, as `category` columns whose categories are sorted (as pandas reads them); a filter on a partition
+# column decides which files are read at all. The files are read in path order and must have the same columns.
+pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) -> Result[Frame, StdError]:
+    let files = pq_list_files(directory, "", 0)?
+    if len(files) == 0:
+        return Err(frame_error("E_FRAME_FORMAT", "no Parquet files below `" + directory + "`"))
+    var partition_names: List[Text] = []
+    var partition_values: List[List[Text]] = []
+    for file in files:
+        let parts = pq_partitions_of(file)?
+        for name in parts[0]:
+            if not list_contains(partition_names, name):
+                set partition_names = list_push(partition_names, name)
+    for file in files:
+        let parts = pq_partitions_of(file)?
+        var row: List[Text] = []
+        for name in partition_names:
+            match list_index_of(parts[0], name):
+                Some(at):
+                    set row = list_push(row, parts[1][at])
+                None:
+                    set row = list_push(row, pq_missing_marker())
+        set partition_values = list_push(partition_values, row)
+    # A filter on a partition column is decided here; the rest go to each file.
+    var frames: List[Frame] = []
+    var kept_values: List[List[Text]] = []
+    var counts: List[Int] = []
+    var at = 0
+    var file_options = options
+    # When only partition columns are asked for, the files are still read (for their row counts) but none of their
+    # own columns are kept.
+    var wants_file_columns = true
+    if len(options.columns) > 0:
+        var only_file: List[Text] = []
+        for name in options.columns:
+            if not list_contains(partition_names, name):
+                set only_file = list_push(only_file, name)
+        if len(only_file) > 0:
+            set file_options = parquet_read_with_columns(options, only_file)
+        else:
+            set wants_file_columns = false
+            set file_options = parquet_read_with_columns(options, [])
+    while at < len(files):
+        var reduced: List[List[ParquetFilter]] = []
+        var all_rows = len(options.filters) == 0
+        for conjunction in options.filters:
+            var rest: List[ParquetFilter] = []
+            var passes = true
+            for filter in conjunction:
+                match list_index_of(partition_names, filter.column):
+                    Some(column_at):
+                        if not pq_partition_passes(filter, partition_values[at][column_at]):
+                            set passes = false
+                    None:
+                        set rest = list_push(rest, filter)
+            if passes:
+                if len(rest) == 0:
+                    set all_rows = true
+                else:
+                    set reduced = list_push(reduced, rest)
+        if all_rows or len(reduced) > 0:
+            var per_file = file_options
+            if all_rows:
+                set per_file = parquet_read_with_filters(file_options, [])
+            else:
+                set per_file = parquet_read_with_filters(file_options, reduced)
+            let frame = frame_read_parquet_options(directory + "/" + files[at], per_file)?
+            if wants_file_columns:
+                set frames = list_push(frames, frame)
+            set kept_values = list_push(kept_values, partition_values[at])
+            set counts = list_push(counts, frame_rows(frame))
+        set at = at + 1
+    var combined: Frame = frame_new([])?
+    if not wants_file_columns:
+        set combined = frame_new([])?
+    else if len(frames) == 0:
+        let first = frame_read_parquet_options(directory + "/" + files[0], parquet_read_with_filters(file_options, []))?
+        set combined = frame_slice(first, 0, 0)
+    else:
+        set combined = frame_concat(pq_align_units(frames)?)?
+    var columns: List[Column] = frame_columns(combined)
+    var column_at = 0
+    for name in partition_names:
+        var repeated: List[Text] = []
+        var file_at = 0
+        while file_at < len(counts):
+            var again = 0
+            while again < counts[file_at]:
+                set repeated = list_push(repeated, kept_values[file_at][column_at])
+                set again = again + 1
+            set file_at = file_at + 1
+        var every: List[Text] = []
+        for row in partition_values:
+            set every = list_push(every, row[column_at])
+        if len(options.columns) == 0 or list_contains(options.columns, name):
+            set columns = list_push(columns, pq_partition_column(name, repeated, every)?)
+        set column_at = column_at + 1
+    var out = frame_new(columns)?
+    if len(frame_index_names(combined)) > 0:
+        set out = frame_with_index(out, frame_index_names(combined))?
+    return Ok(out)
+
+fn pq_partition_passes(filter: ParquetFilter, value: Text) -> Bool:
+    if value == pq_missing_marker():
+        return false
+    var holds = false
+    if filter.kind == "text":
+        set holds = pq_text_holds(value, filter.op, filter.texts)
+    else if filter.kind == "int" and pq_is_integer_text(value):
+        match text_parse_int(value):
+            Ok(number):
+                let mask = pq_mask_ints(array_i64([number]), filter.op, filter.ints)
+                set holds = array_get(mask, 0)
+            Err(problem):
+                set holds = false
+    else if filter.kind == "float":
+        match text_parse_float(value):
+            Ok(number):
+                let mask = pq_mask_floats(array_f64([number]), filter.op, filter.floats)
+                set holds = array_get(mask, 0)
+            Err(problem):
+                set holds = false
+    return holds
+
+# The text of a partition value: a timestamp is the whole date and time with as many fraction digits as its unit counts (none for
+# seconds, 3, 6 or 9), as pyarrow names the folder, whatever the other rows of the column hold.
+fn pq_partition_text(column: Column, row: Int) -> Text:
+    let text = column_cell_text(column, row)
+    if column_kind(column) != "timestamp" or map_has(column_meta(column), "tz"):
+        return text
+    var digits = 6
+    let unit = column_unit(column)
+    if unit == "s":
+        set digits = 0
+    else if unit == "ms":
+        set digits = 3
+    else if unit == "ns":
+        set digits = 9
+    var whole = text
+    if len(whole) == 10:
+        set whole = whole + " 00:00:00"
+    let dot = text_find(whole, ".", 0)
+    var base = whole
+    var fraction = ""
+    if dot >= 0:
+        set base = text_slice(whole, 0, dot)
+        set fraction = text_slice(whole, dot + 1, len(whole))
+    if digits == 0:
+        return base
+    set fraction = text_slice(fraction + "000000000", 0, digits)
+    return base + "." + fraction
+
+# Writes `frame` as a hive-partitioned dataset below `directory`: one `k=v` folder level for each name of
+# `partition_by` (a value is percent-encoded into one safe path component, a missing value is
+# `__HIVE_DEFAULT_PARTITION__`), and a file `part-0.parquet` in each leaf holding the other columns. The folder is
+# created when it is missing; existing files of the same name are replaced. Returns the number of rows written.
+pub fn frame_write_parquet_partitioned(frame: Frame, directory: Text, partition_by: List[Text], codec: Text) -> Result[Int, StdError]:
+    return frame_write_parquet_dataset(frame, directory, partition_by, parquet_write_with_codec(parquet_write_options(), codec))
+
+pub fn frame_write_parquet_dataset(frame: Frame, directory: Text, partition_by: List[Text], options: ParquetWriteOptions) -> Result[Int, StdError]:
+    if len(partition_by) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "a partitioned dataset needs at least one partition column"))
+    var partition_columns: List[Column] = []
+    if len(frame_columns(frame)) == len(partition_by) and len(frame_index_names(frame)) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "partition_by names every column, so no column is left to hold the rows"))
+    for name in partition_by:
+        if name == "" or text_starts_with(name, "_"):
+            return Err(frame_error("E_FRAME_VALUE", "a partition column named `" + name + "` would write a folder the reader skips (a name starts with a letter or digit)"))
+        let column = frame_column(frame, name)?
+        let kind = column_kind(column)
+        if kind == "list" or kind == "struct" or kind == "map" or kind == "bytes" or kind == "json":
+            return Err(frame_error("E_FRAME_KIND", "column `" + name + "` of kind " + kind + " cannot partition a dataset"))
+        set partition_columns = list_push(partition_columns, column)
+    let rows = frame_rows(frame)
+    # Rows are grouped by the folder they go to, never by a joined text of their values; two folders that differ only in
+    # case are one folder on some disks, so a call that would write both is refused before it writes anything.
+    var group_keys: List[Text] = []
+    var group_rows: Map[Text, List[Int]] = {}
+    var lowered: Map[Text, Text] = {}
+    var row = 0
+    while row < rows:
+        var path = ""
+        var at = 0
+        while at < len(partition_columns):
+            let column = partition_columns[at]
+            if sql_like_missing(column, row):
+                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_default_partition()
+            else:
+                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_encode_value(pq_partition_text(column, row))
+            set at = at + 1
+        match map_get(group_rows, path):
+            Some(existing):
+                set group_rows = map_set(group_rows, path, list_push(existing, row))
+            None:
+                match map_get(lowered, text_lower(path)):
+                    Some(other):
+                        return Err(frame_error("E_FRAME_VALUE", "the partitions `" + other + "` and `" + path + "` differ only in case and would be one folder on a case-insensitive disk"))
+                    None:
+                        set lowered = map_set(lowered, text_lower(path), path)
+                set group_keys = list_push(group_keys, path)
+                set group_rows = map_set(group_rows, path, [row])
+        set row = row + 1
+    let rest = frame_drop(frame, partition_by)?
+    let made = fs_make_dir(directory)
+    if not is_ok(made):
+        let exists = fs_exists(directory)
+        if not is_ok(exists) or not unwrap(exists):
+            return Err(StdError("E_FRAME_FORMAT", "cannot create `" + directory + "`", directory, 0, 0))
+    var total = 0
+    for key in group_keys:
+        let indexes = unwrap(map_get(group_rows, key))
+        let sub = frame_take(rest, array_i64(indexes))
+        var folder = directory
+        var level_path = ""
+        for piece in text_split(text_slice(key, 1, len(key)), "/"):
+            set folder = folder + "/" + piece
+            let made_level = fs_make_dir(folder)
+            if not is_ok(made_level):
+                let present = fs_exists(folder)
+                if not is_ok(present) or not unwrap(present):
+                    return Err(StdError("E_FRAME_FORMAT", "cannot create `" + folder + "`", folder, 0, 0))
+        let written = frame_write_parquet_options(sub, folder + "/part-0.parquet", options)?
+        set total = total + written
+    return Ok(total)
+
+fn sql_like_missing(column: Column, row: Int) -> Bool:
+    let valid = column_valid(column)
+    return array_size(valid) > 0 and not array_get(valid, row)
+
+# ---------------------------------------------------------------------------------------------
+# The Arrow schema stored in the file (`ARROW:schema`), which tells pandas a column is a `category`
+# ---------------------------------------------------------------------------------------------
+
+# One table or vector of the FlatBuffer: its bytes with the offsets to other objects left as zeros, and where those are.
+record FbObject:
+    bytes: List[Int]
+    align: Int
+    patch_at: List[Int]
+    patch_to: List[Int]
+    root_at: Int
+
+fn fb_u16(value: Int) -> List[Int]:
+    return [value % 256, (value // 256) % 256]
+
+fn fb_u32(value: Int) -> List[Int]:
+    return [value % 256, (value // 256) % 256, (value // 65536) % 256, (value // 16777216) % 256]
+
+fn fb_u64(value: Int) -> List[Int]:
+    return list_concat(fb_u32(value % 4294967296), fb_u32(value // 4294967296))
+
+# One slot of a table: its position in the vtable, the size of the value (1, 2, 4 or 8), the value, and for an offset the
+# object it points to (-1 for a scalar).
+record FbSlot:
+    index: Int
+    size: Int
+    value: Int
+    target: Int
+
+fn fb_pad(count: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, 0)
+        set at = at + 1
+    return out
+
+# A table. The object holds its vtable first, then the table at an offset that is a multiple of 8 from the object's start
+# (and the object is placed at a multiple of 8).
+fn fb_table(slots: List[FbSlot], slot_count: Int) -> FbObject:
+    var order: List[FbSlot] = []
+    for size in [8, 4, 2, 1]:
+        for slot in slots:
+            if slot.size == size:
+                set order = list_push(order, slot)
+    var position = 4
+    var placed: List[List[Int]] = []
+    for slot in order:
+        let rem = position % slot.size
+        if rem != 0:
+            set position = position + (slot.size - rem)
+        set placed = list_push(placed, [slot.index, position])
+        set position = position + slot.size
+    var table_size = position
+    if table_size % 4 != 0:
+        set table_size = table_size + (4 - table_size % 4)
+    let vtable_size = 4 + 2 * slot_count
+    var vtable: List[Int] = list_concat(fb_u16(vtable_size), fb_u16(table_size))
+    var entry = 0
+    while entry < slot_count:
+        var offset = 0
+        for place in placed:
+            if place[0] == entry:
+                set offset = place[1]
+        set vtable = list_concat(vtable, fb_u16(offset))
+        set entry = entry + 1
+    # Pad so the table starts at a multiple of 8 from the object's start.
+    let lead = (8 - vtable_size % 8) % 8
+    let table_start = lead + vtable_size
+    var table: List[Int] = fb_u32(vtable_size)
+    set table = list_concat(table, fb_pad(table_size - 4))
+    var patch_at: List[Int] = []
+    var patch_to: List[Int] = []
+    for slot in slots:
+        var where = 0
+        for place in placed:
+            if place[0] == slot.index:
+                set where = place[1]
+        if slot.target >= 0:
+            set patch_at = list_push(patch_at, table_start + where)
+            set patch_to = list_push(patch_to, slot.target)
+        else:
+            var bytes: List[Int] = []
+            if slot.size == 1:
+                set bytes = [slot.value % 256]
+            else if slot.size == 2:
+                set bytes = fb_u16(slot.value)
+            else if slot.size == 4:
+                set bytes = fb_u32(slot.value)
+            else:
+                set bytes = fb_u64(slot.value)
+            var offset = 0
+            while offset < slot.size:
+                set table = list_set(table, where + offset, bytes[offset])
+                set offset = offset + 1
+    return FbObject(list_concat(list_concat(fb_pad(lead), vtable), table), 8, patch_at, patch_to, table_start)
+
+fn fb_string(text: Text) -> FbObject:
+    let raw = bytes_to_ints(bytes_from_text(text))
+    var body: List[Int] = list_concat(fb_u32(len(raw)), raw)
+    set body = list_push(body, 0)
+    while len(body) % 4 != 0:
+        set body = list_push(body, 0)
+    return FbObject(body, 4, [], [], 0)
+
+fn fb_vector(targets: List[Int]) -> FbObject:
+    var body: List[Int] = fb_u32(len(targets))
+    var patch_at: List[Int] = []
+    var at = 0
+    while at < len(targets):
+        set patch_at = list_push(patch_at, 4 + at * 4)
+        set body = list_concat(body, [0, 0, 0, 0])
+        set at = at + 1
+    return FbObject(body, 4, patch_at, targets, 0)
+
+# Lays the objects out in order (the first is the root's message) behind a 4-byte root offset; every object is placed at its
+# alignment and every offset is patched to point forward to its target.
+fn fb_assemble(objects: List[FbObject]) -> List[Int]:
+    var positions: List[Int] = []
+    var cursor = 8
+    for object in objects:
+        let rem = (cursor + object.root_at) % object.align
+        if rem != 0:
+            set cursor = cursor + (object.align - rem)
+        set positions = list_push(positions, cursor)
+        set cursor = cursor + len(object.bytes)
+    var out: List[Int] = fb_pad(cursor)
+    var at = 0
+    while at < len(objects):
+        let object = objects[at]
+        var index = 0
+        while index < len(object.bytes):
+            set out = list_set(out, positions[at] + index, object.bytes[index])
+            set index = index + 1
+        var patch = 0
+        while patch < len(object.patch_at):
+            let from = positions[at] + object.patch_at[patch]
+            let to = positions[object.patch_to[patch]] + objects[object.patch_to[patch]].root_at
+            let relative = fb_u32(to - from)
+            var byte = 0
+            while byte < 4:
+                set out = list_set(out, from + byte, relative[byte])
+                set byte = byte + 1
+            set patch = patch + 1
+        set at = at + 1
+    let root = fb_u32(positions[0] + objects[0].root_at)
+    var byte = 0
+    while byte < 4:
+        set out = list_set(out, byte, root[byte])
+        set byte = byte + 1
+    return out
+
+# The base64 text of the Arrow IPC schema message for the columns, or "" when a column's kind has no schema written here.
+fn pq_arrow_schema(columns: List[Column]) -> Text:
+    # Object list: 0 message, 1 schema, 2 the fields vector, then per field: name, type, [dictionary, index type].
+    var objects: List[FbObject] = []
+    var field_targets: List[Int] = []
+    var tail: List[FbObject] = []
+    let first_field = 3
+    var next_id = 3 + len(columns)
+    var field_objects: List[FbObject] = []
+    var dictionary_id = 0
+    for column in columns:
+        let kind = column_kind(column)
+        var type_type = 0
+        var type_slots: List[FbSlot] = []
+        var type_count = 0
+        var string_id = -1
+        var field_slots: List[FbSlot] = []
+        let name_id = next_id
+        set tail = list_push(tail, fb_string(column_name(column)))
+        set next_id = next_id + 1
+        let type_id = next_id
+        var type_object = fb_table([], 0)
+        if kind == "i64":
+            set type_type = 2
+            set type_object = fb_table([FbSlot(0, 4, 64, -1), FbSlot(1, 1, 1, -1)], 2)
+        else if kind == "f64":
+            set type_type = 3
+            set type_object = fb_table([FbSlot(0, 2, 2, -1)], 1)
+        else if kind == "bool":
+            set type_type = 6
+        else if kind == "text" or kind == "category":
+            set type_type = 5
+        else if kind == "bytes":
+            set type_type = 4
+        else if kind == "duration":
+            set type_type = 18
+            set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1)], 1)
+        else if kind == "timestamp":
+            set type_type = 10
+            var zone = ""
+            match map_get(column_meta(column), "tz"):
+                Some(found):
+                    set zone = found
+                None:
+                    let skip = 0
+            if zone != "":
+                set string_id = next_id + 1
+                set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1), FbSlot(1, 4, 0, string_id)], 2)
+            else:
+                set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1)], 2)
+        else:
+            return ""
+        set tail = list_push(tail, type_object)
+        set next_id = next_id + 1
+        if string_id >= 0:
+            match map_get(column_meta(column), "tz"):
+                Some(found):
+                    set tail = list_push(tail, fb_string(found))
+                None:
+                    set tail = list_push(tail, fb_string(""))
+            set next_id = next_id + 1
+        set field_slots = [FbSlot(0, 4, 0, name_id), FbSlot(1, 1, 1, -1), FbSlot(2, 1, type_type, -1), FbSlot(3, 4, 0, type_id)]
+        if kind == "category":
+            let count = len(column_dictionary(column))
+            var width = 8
+            if count > 127:
+                set width = 16
+            if count > 32767:
+                set width = 32
+            let index_id = next_id + 1
+            set dictionary_id = dictionary_id + 1
+            var flag = 0
+            match map_get(column_meta(column), "ordered"):
+                Some(value):
+                    if value == "true":
+                        set flag = 1
+                None:
+                    let skip = 0
+            set tail = list_push(tail, fb_table([FbSlot(0, 8, dictionary_id - 1, -1), FbSlot(1, 4, 0, index_id), FbSlot(2, 1, flag, -1)], 4))
+            set tail = list_push(tail, fb_table([FbSlot(0, 4, width, -1), FbSlot(1, 1, 1, -1)], 2))
+            set field_slots = list_push(field_slots, FbSlot(4, 4, 0, next_id))
+            set next_id = next_id + 2
+        set field_objects = list_push(field_objects, fb_table(field_slots, 7))
+    var ids: List[Int] = []
+    var at = 0
+    while at < len(columns):
+        set ids = list_push(ids, first_field + at)
+        set at = at + 1
+    set objects = [fb_table([FbSlot(0, 2, 4, -1), FbSlot(1, 1, 1, -1), FbSlot(2, 4, 0, 1)], 5), fb_table([FbSlot(1, 4, 0, 2)], 2), fb_vector(ids)]
+    for field in field_objects:
+        set objects = list_push(objects, field)
+    for extra in tail:
+        set objects = list_push(objects, extra)
+    let buffer = fb_assemble(objects)
+    var padded = buffer
+    while len(padded) % 8 != 0:
+        set padded = list_push(padded, 0)
+    let message = list_concat(list_concat([255, 255, 255, 255], fb_u32(len(padded))), padded)
+    return base64_encode(bytes_from_ints(message))

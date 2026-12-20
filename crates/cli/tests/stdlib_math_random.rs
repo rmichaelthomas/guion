@@ -1,3 +1,5 @@
+#[path = "common/older_ops.rs"]
+mod older_ops;
 use std::process::Command;
 
 fn run_source(name: &str, source: &str) -> std::process::Output {
@@ -260,6 +262,7 @@ fn command_line_programs_have_no_instruction_limit_and_a_memory_in_use_limit() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()

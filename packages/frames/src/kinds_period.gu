@@ -1,0 +1,119 @@
+# The `period` kind (pandas' `PeriodDtype`): an `i64` ordinal and the frequency in `meta.freq`
+# (`Y-DEC`, `Q-DEC`, `M`, `W-SUN`, `D`, `B`, `h`, `min`, `s`, `ms`, `us`; the year, quarter and week
+# frequencies take an anchor, `Y-JUN`, `W-MON`). A period shows as `2024Q1`, `2024-03`,
+# `2024-02-26/2024-03-03`.
+
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "timestamp.gu"
+
+fn checked_freq(text: Text) -> Result[Freq, StdError]:
+    let freq = cal_freq_parse(text)
+    if freq.base == "":
+        return Err(value_error("`" + text + "` is not a period frequency (use Y, Q, M, W, D, B, h, min, s, ms or us, with an anchor such as Y-JUN or W-MON)"))
+    return Ok(freq)
+
+# A `period` column from ordinals (periods since 1970 of the frequency) and a frequency.
+pub fn column_period_ordinals(name: Text, ordinals: Array[i64], valid: Array[bool], freq: Text) -> Result[Column, StdError]:
+    let parsed = checked_freq(freq)?
+    let made = column_from_ints_kind(name, "period", ordinals, valid)
+    return Ok(column_with_meta(made, "freq", cal_freq_text(parsed)))
+
+pub fn column_get_period(column: Column, row: Int) -> Option[Int]:
+    if column_kind(column) != "period" or not array_get(column_valid(column), row):
+        return None
+    return Some(array_get(column_ints(column), row))
+
+# The frequency of a `period` column, as `Y-DEC`, `M` or `W-SUN`.
+pub fn column_period_freq_text(column: Column) -> Result[Text, StdError]:
+    if column_kind(column) != "period":
+        return Err(kind_failure(column, "period"))
+    return Ok(cal_freq_text(period_freq(column)))
+
+fn micros_of(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) == "timestamp":
+        # an aware column's period is the one on its own clock (pandas: the wall time)
+        return column_wall_micros(column)
+    if column_kind(column) == "date":
+        return Ok(array_mul_scalar(column_ints(column), 86400000000))
+    return Err(kind_failure(column, "timestamp or date"))
+
+fn ordinals_of(micros: Array[i64], freq: Freq) -> Array[i64]:
+    let step = cal_freq_micros(freq.base)
+    if step > 0:
+        return array_div_scalar(micros, step)
+    let days = array_div_scalar(micros, 86400000000)
+    if freq.base == "D":
+        return days
+    if freq.base == "B":
+        let weekday = ints_mod_scalar(array_add_scalar(days, 3), 7)
+        let weeks = array_div_scalar(array_sub_scalar(days, 4), 7)
+        let weekend = array_ge_scalar(weekday, 5)
+        let base = array_add_scalar(array_mul_scalar(weeks, 5), 2)
+        return array_where(weekend, array_add_scalar(base, 5), array_add(base, weekday))
+    if freq.base == "W":
+        let weekday = ints_mod_scalar(array_add_scalar(days, 3), 7)
+        let ahead = ints_mod_scalar(array_sub(array_i64_full([array_size(days)], freq.anchor), weekday), 7)
+        return array_div_scalar(array_add_scalar(array_add(days, ahead), 4), 7)
+    # Calendar frequencies need the year and month of each day.
+    var out: List[Int] = []
+    var at = 0
+    while at < array_size(days):
+        set out = list_push(out, cal_period_of(freq, array_get(days, at) * 86400000000))
+        set at = at + 1
+    return array_i64(out)
+
+# `dt.to_period(freq)`: the period of each timestamp or date.
+pub fn column_to_period(column: Column, freq: Text) -> Result[Column, StdError]:
+    let parsed = checked_freq(freq)?
+    let micros = micros_of(column)?
+    var safe = micros
+    if column_missing(column) > 0:
+        set safe = array_where(column_valid(column), micros, array_i64_zeros([column_len(column)]))
+    return column_period_ordinals(column_name(column), ordinals_of(safe, parsed), column_valid(column), freq)
+
+fn how_check(how: Text) -> Result[Bool, StdError]:
+    if how != "start" and how != "end":
+        return Err(value_error("how is start or end, not `" + how + "`"))
+    return Ok(how == "start")
+
+fn bounds(column: Column, start: Bool) -> Array[i64]:
+    let freq = period_freq(column)
+    var out: List[Int] = []
+    var at = 0
+    while at < column_len(column):
+        if start:
+            set out = list_push(out, cal_period_start_micros(freq, array_get(column_ints(column), at)))
+        else:
+            set out = list_push(out, cal_period_end_micros(freq, array_get(column_ints(column), at)))
+        set at = at + 1
+    return array_i64(out)
+
+# `PeriodIndex.to_timestamp(how)`: the first (`start`) or last microsecond (`end`) of each period.
+pub fn column_period_to_timestamp(column: Column, how: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "period":
+        return Err(kind_failure(column, "period"))
+    let start = how_check(how)?
+    return Ok(column_from_timestamp(column_name(column), bounds(column, start), column_valid(column)))
+
+pub fn column_period_start(column: Column) -> Result[Column, StdError]:
+    return column_period_to_timestamp(column, "start")
+
+pub fn column_period_end(column: Column) -> Result[Column, StdError]:
+    return column_period_to_timestamp(column, "end")
+
+# `asfreq(freq, how)`: each period as a period of another frequency, taken from its first (`start`)
+# or last (`end`) instant.
+pub fn column_period_asfreq(column: Column, freq: Text, how: Text) -> Result[Column, StdError]:
+    let stamps = column_period_to_timestamp(column, how)?
+    return column_to_period(stamps, freq)
+
+# The periods `count` steps later (earlier when negative): `period + n`.
+pub fn column_period_shift(column: Column, count: Int) -> Result[Column, StdError]:
+    if column_kind(column) != "period":
+        return Err(kind_failure(column, "period"))
+    return Ok(keep_meta(column_from_ints_kind(column_name(column), "period", array_add_scalar(column_ints(column), count), column_valid(column)), column))
+
+fn keep_meta(made: Column, source: Column) -> Column:
+    return column_with_meta_map(made, column_meta(source))

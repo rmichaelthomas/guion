@@ -1,5 +1,8 @@
 //! Bounded, owner-checked streaming file readers shared by the standard library.
 use guion_model::SharedText;
+use guion_vm_core::csv_table::{
+    ColumnData, ColumnsReader, CsvError as TableError, Meter as CsvMeter,
+};
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
@@ -13,6 +16,15 @@ const CLOSED_HANDLE_HISTORY: usize = 64;
 /// Bytes a file writer holds before it writes them out; charged to the allocation budget when the
 /// writer opens.
 pub const FILE_WRITER_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Where a column reader's bytes come from: a file, or a file read whole and decoded.
+pub type ColumnsSource = Box<dyn BufRead + Send>;
+
+/// What `next_columns` can fail with.
+pub enum NextColumnsError {
+    Reader(ReaderError),
+    Csv(TableError),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReaderMode {
@@ -154,6 +166,7 @@ pub struct FileReaderRegistry {
     next_id: u64,
     resources: HashMap<u64, ReaderResource>,
     writers: HashMap<u64, WriterResource>,
+    columns: HashMap<u64, ColumnsReader<ColumnsSource>>,
     closed: VecDeque<u64>,
     max_file_bytes: usize,
     max_record_bytes: usize,
@@ -175,6 +188,7 @@ impl FileReaderRegistry {
             next_id: 1,
             resources: HashMap::new(),
             writers: HashMap::new(),
+            columns: HashMap::new(),
             closed: VecDeque::new(),
             max_file_bytes,
             max_record_bytes,
@@ -351,6 +365,68 @@ impl FileReaderRegistry {
         }))
     }
 
+    /// Registers a reader of columns that has read its header.
+    pub fn open_columns(
+        &mut self,
+        reader: ColumnsReader<ColumnsSource>,
+    ) -> Result<FileReaderHandle, ReaderError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            ReaderError::new(
+                ReaderErrorKind::Limit,
+                "reader handle space exhausted",
+                0,
+                0,
+            )
+        })?;
+        self.columns.insert(id, reader);
+        Ok(FileReaderHandle {
+            owner: self.owner,
+            id,
+        })
+    }
+
+    /// The next `rows` rows of a column reader as columns, or `None` at the end.
+    pub fn next_columns(
+        &mut self,
+        handle: FileReaderHandle,
+        rows: usize,
+        meter: &mut CsvMeter<'_>,
+    ) -> Result<Option<Vec<ColumnData>>, NextColumnsError> {
+        if handle.owner != self.owner {
+            return Err(NextColumnsError::Reader(ReaderError::new(
+                ReaderErrorKind::ForeignOwner,
+                "reader belongs to another runtime instance",
+                0,
+                0,
+            )));
+        }
+        if let Some(reader) = self.columns.get_mut(&handle.id) {
+            return match reader.next_chunk(rows, meter) {
+                Ok(chunk) => Ok(chunk),
+                Err(error) => {
+                    // A reader that failed reads nothing more.
+                    self.columns.remove(&handle.id);
+                    self.mark_closed(handle.id);
+                    Err(NextColumnsError::Csv(error))
+                }
+            };
+        }
+        let kind = if self.closed.contains(&handle.id) {
+            ReaderErrorKind::Closed
+        } else if self.resources.contains_key(&handle.id) {
+            ReaderErrorKind::Mode
+        } else {
+            ReaderErrorKind::Stale
+        };
+        Err(NextColumnsError::Reader(ReaderError::new(
+            kind,
+            "reader is closed, stale or not a column reader",
+            0,
+            0,
+        )))
+    }
+
     pub fn close(&mut self, handle: FileReaderHandle) -> Result<(), ReaderError> {
         if handle.owner != self.owner {
             return Err(ReaderError::new(
@@ -362,6 +438,10 @@ impl FileReaderRegistry {
         }
         if let Some(resource) = self.resources.remove(&handle.id) {
             let _ = resource.mode;
+            self.mark_closed(handle.id);
+            return Ok(());
+        }
+        if self.columns.remove(&handle.id).is_some() {
             self.mark_closed(handle.id);
             return Ok(());
         }
@@ -444,6 +524,16 @@ impl FileReaderRegistry {
         text: &str,
         max_bytes: usize,
     ) -> Result<(), ReaderError> {
+        self.write_bytes(handle, text.as_bytes(), max_bytes)
+    }
+
+    /// Appends `data` to the writer's file, with the limit `write` has.
+    pub fn write_bytes(
+        &mut self,
+        handle: FileReaderHandle,
+        text: &[u8],
+        max_bytes: usize,
+    ) -> Result<(), ReaderError> {
         let resource = self.writer_mut(handle)?;
         if text.len() > max_bytes {
             return Err(ReaderError::new(
@@ -454,7 +544,7 @@ impl FileReaderRegistry {
             ));
         }
         let next_total = resource.bytes_written.saturating_add(text.len());
-        if let Err(error) = resource.writer.write_all(text.as_bytes()) {
+        if let Err(error) = resource.writer.write_all(text) {
             resource.failed = true;
             return Err(ReaderError::new(
                 ReaderErrorKind::Io,
@@ -508,6 +598,10 @@ impl FileReaderRegistry {
         for id in handles {
             self.mark_closed(id);
         }
+        let columns = self.columns.drain().map(|(id, _)| id).collect::<Vec<_>>();
+        for id in columns {
+            self.mark_closed(id);
+        }
         let writers = self.writers.drain().collect::<Vec<_>>();
         for (id, mut resource) in writers {
             // Best effort: a program that never closed its writer has no way to see this error.
@@ -524,7 +618,7 @@ impl FileReaderRegistry {
     }
 
     pub fn open_count(&self) -> usize {
-        self.resources.len() + self.writers.len()
+        self.resources.len() + self.writers.len() + self.columns.len()
     }
 }
 

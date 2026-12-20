@@ -1,0 +1,619 @@
+# Describing a frame: `describe` with its options, whole-frame and row-wise reductions, `info`, memory usage, and
+# counts of present values.
+
+import "std:json"
+import "std:text"
+import "arith.gu"
+import "column.gu"
+import "common.gu"
+import "frame.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
+import "options.gu"
+import "reduce.gu"
+import "scalar.gu"
+import "stats.gu"
+import "summary.gu"
+
+fn value_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_VALUE", message)
+
+fn is_number_kind(column: Column) -> Bool:
+    return column_is_numeric_value(column) and column_kind(column) != "bool"
+
+fn is_datetime_kind(kind: Text) -> Bool:
+    return kind == "timestamp" or kind == "date"
+
+# ---- STAT-08: describe ----------------------------------------------------------------------------------------
+
+# The labels pandas gives percentiles: 0.25 is `25%`, 0.125 `12.5%`, and so on (at most ten digits).
+fn percentile_label(p: Float64) -> Text:
+    let scaled = p * 100.0
+    var shown = float_to_text(scaled)
+    if text_ends_with(shown, ".0"):
+        set shown = text_slice(shown, 0, len(shown) - 2)
+    return shown + "%"
+
+fn percentile_list(given: List[Float64]) -> Result[List[Float64], StdError]:
+    for p in given:
+        if p < 0.0 or p > 1.0:
+            return Err(value_error("percentiles must be between 0 and 1, got " + float_to_text(p)))
+    let ordered = sort(given)
+    var unique: List[Float64] = []
+    for p in ordered:
+        if len(unique) == 0 or unique[len(unique) - 1] != p:
+            set unique = list_push(unique, p)
+    return Ok(unique)
+
+fn in_group(column: Column, name: Text) -> Bool:
+    let kind = column_kind(column)
+    if name == "all":
+        return true
+    if name == "number" or name == "numeric":
+        return is_number_kind(column)
+    if name == "object" or name == "text" or name == "str" or name == "string":
+        return kind == "text" or kind == "json"
+    if name == "datetime" or name == "timestamp":
+        return kind == "timestamp"
+    if name == "timedelta" or name == "duration":
+        return kind == "duration"
+    return kind == name
+
+fn selected(column: Column, names: List[Text]) -> Bool:
+    for name in names:
+        if in_group(column, name):
+            return true
+    return false
+
+fn describable(frame: Frame, options: DescribeOptions) -> Result[List[Column], StdError]:
+    if len(options.include) > 0 and len(options.exclude) > 0:
+        return Err(value_error("describe takes include or exclude, not both"))
+    var chosen: List[Column] = []
+    for column in frame_columns(frame):
+        var take = false
+        if len(options.include) > 0:
+            set take = selected(column, options.include)
+        else if len(options.exclude) > 0:
+            set take = not selected(column, options.exclude)
+        else:
+            set take = is_number_kind(column) or column_kind(column) == "timestamp" or column_kind(column) == "date" or column_kind(column) == "duration"
+        if take:
+            set chosen = list_push(chosen, column)
+    if len(chosen) == 0:
+        return Err(value_error("cannot describe a frame with no column of the chosen kinds"))
+    return Ok(chosen)
+
+record Stat:
+    name: Text
+    value: Json
+
+fn stat_float(name: Text, value: Option[Float64]) -> Stat:
+    match value:
+        Some(found):
+            return Stat(name, json_float(found))
+        None:
+            return Stat(name, json_text(""))
+
+fn missing_stat(name: Text) -> Stat:
+    return Stat(name, json_text(""))
+
+fn number_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat], StdError]:
+    let values = column_present_floats(column)
+    let count = int_to_float(array_size(values))
+    var out: List[Stat] = [Stat("count", json_float(count))]
+    if array_size(values) == 0:
+        for name in ["mean", "std", "min"]:
+            set out = list_push(out, missing_stat(name))
+        for p in percentiles:
+            set out = list_push(out, missing_stat(percentile_label(p)))
+        set out = list_push(out, missing_stat("max"))
+        return Ok(out)
+    set out = list_push(out, stat_float("mean", Some(array_mean(values))))
+    set out = list_push(out, stat_float("std", reduce_std(values, 1)))
+    set out = list_push(out, stat_float("min", Some(array_min(values))))
+    # the percentiles are valid and there are values, so one sort serves every percentile
+    let sorted = array_sort(values)
+    for p in percentiles:
+        set out = list_push(out, stat_float(percentile_label(p), Some(quantile_sorted(sorted, p, "linear"))))
+    set out = list_push(out, stat_float("max", Some(array_max(values))))
+    return Ok(out)
+
+fn scalar_json(scalar: Scalar) -> Json:
+    if scalar_is_missing(scalar):
+        return json_text("")
+    if scalar.kind == "duration":
+        # the span as pandas writes it (`0 days 00:00:02`), from a column of the one value
+        return json_text(column_cell_text(unwrap(column_full("v", scalar, 1)), 0))
+    return json_text(scalar_text_of(scalar))
+
+# The text of one value (counted in the unit of `like`, with its zone) as pandas writes a single timestamp or duration.
+fn tick_text(like: Column, ticks: Int) -> Text:
+    let one = column_with_meta_map(column_from_ints_kind("v", column_kind(like), array_i64([ticks]), array_bool_zeros([0])), column_meta(like))
+    return column_cell_text(one, 0)
+
+fn quantile_texts(column: Column, quantiles: Column, at: Int) -> Json:
+    return json_text(tick_text(column, array_get(column_ints(quantiles), at)))
+
+fn temporal_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat], StdError]:
+    var out: List[Stat] = [Stat("count", json_int(column_count(column)))]
+    if column_count(column) == 0:
+        for name in ["mean", "min"]:
+            set out = list_push(out, missing_stat(name))
+        for p in percentiles:
+            set out = list_push(out, missing_stat(percentile_label(p)))
+        set out = list_push(out, missing_stat("max"))
+        return Ok(out)
+    set out = list_push(out, Stat("mean", scalar_json(column_mean_scalar(column)?)))
+    set out = list_push(out, Stat("min", scalar_json(column_min_scalar(column)?)))
+    let quantiles = column_quantiles(column, percentiles, "linear")?
+    var at = 0
+    for p in percentiles:
+        set out = list_push(out, Stat(percentile_label(p), quantile_texts(column, quantiles, at)))
+        set at = at + 1
+    set out = list_push(out, Stat("max", scalar_json(column_max_scalar(column)?)))
+    return Ok(out)
+
+fn duration_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat], StdError]:
+    var out: List[Stat] = [Stat("count", json_int(column_count(column)))]
+    if column_count(column) == 0:
+        for name in ["mean", "std", "min"]:
+            set out = list_push(out, missing_stat(name))
+        for p in percentiles:
+            set out = list_push(out, missing_stat(percentile_label(p)))
+        set out = list_push(out, missing_stat("max"))
+        return Ok(out)
+    set out = list_push(out, Stat("mean", scalar_json(column_mean_scalar(column)?)))
+    let ticks = array_to_f64(column_int_view(column))
+    var present = ticks
+    if column_missing(column) > 0:
+        set present = array_filter(ticks, column_valid(column))
+    match reduce_std(present, 1):
+        Some(spread):
+            set out = list_push(out, Stat("std", json_text(tick_text(column, float_to_int(spread)))))
+        None:
+            set out = list_push(out, missing_stat("std"))
+    set out = list_push(out, Stat("min", scalar_json(column_min_scalar(column)?)))
+    let quantiles = column_quantiles(column, percentiles, "linear")?
+    var at = 0
+    for p in percentiles:
+        set out = list_push(out, Stat(percentile_label(p), quantile_texts(column, quantiles, at)))
+        set at = at + 1
+    set out = list_push(out, Stat("max", scalar_json(column_max_scalar(column)?)))
+    return Ok(out)
+
+fn column_duration_ticks(ticks: Float64) -> Column:
+    return column_from_ints_kind("v", "duration", array_i64([float_to_int(ticks)]), array_bool_zeros([0]))
+
+fn object_stats(column: Column) -> Result[List[Stat], StdError]:
+    let counts = column_value_counts_with(column, value_counts_options())?
+    var out: List[Stat] = [Stat("count", json_int(column_count(column))), Stat("unique", json_int(column_nunique(column, true)?))]
+    if column_count(column) == 0:
+        return Ok(list_push(list_push(out, missing_stat("top")), missing_stat("freq")))
+    let top = column_get(frame_column(counts, "value")?, 0)
+    if column_kind(column) == "bool":
+        set out = list_push(out, Stat("top", json_bool(top.flag)))
+    else if scalar_is_missing(top):
+        set out = list_push(out, missing_stat("top"))
+    else:
+        set out = list_push(out, Stat("top", json_text(scalar_text_of(top))))
+    set out = list_push(out, Stat("freq", json_int(column_get(frame_column(counts, "count")?, 0).int)))
+    return Ok(out)
+
+fn stats_of(column: Column, percentiles: List[Float64]) -> Result[List[Stat], StdError]:
+    let kind = column_kind(column)
+    if is_number_kind(column):
+        return number_stats(column, percentiles)
+    if is_datetime_kind(kind):
+        return temporal_stats(column, percentiles)
+    if kind == "duration":
+        return duration_stats(column, percentiles)
+    return object_stats(column)
+
+fn find_stat(stats: List[Stat], name: Text) -> Option[Json]:
+    for stat in stats:
+        if stat.name == name:
+            return Some(stat.value)
+    return None
+
+# `DataFrame.describe(percentiles, include, exclude)`. The result has a `statistic` column naming the rows and
+# one column per described column. By default numbers and timestamps are described (`count mean std min`
+# percentiles `max`; a timestamp has no `std`); `include` of `all` (or kind names, or the groups `number`, `text`,
+# `bool`, `datetime`, `duration`, `category`) adds the other kinds with `count unique top freq`. The rows are the
+# statistics of the columns in pandas' order (the shorter lists first). When every described column is a number
+# the columns are `f64`; otherwise they are `json` (pandas' object columns): counts are numbers, statistics of
+# timestamps and durations are their text, a statistic that does not exist for a column is missing.
+pub fn frame_describe_with(frame: Frame, options: DescribeOptions) -> Result[Frame, StdError]:
+    let percentiles = percentile_list(options.percentiles)?
+    let columns = describable(frame, options)?
+    var all_stats: List[List[Stat]] = []
+    for column in columns:
+        set all_stats = list_push(all_stats, stats_of(column, percentiles)?)
+    var by_length: List[Int] = []
+    var order: List[Int] = []
+    var at = 0
+    while at < len(all_stats):
+        set order = list_push(order, at)
+        set at = at + 1
+    let sorted_order = order_by_length(all_stats, order)
+    var names: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    for position in sorted_order:
+        for stat in all_stats[position]:
+            if not map_has(seen, stat.name):
+                set seen = map_set(seen, stat.name, 1)
+                set names = list_push(names, stat.name)
+    var all_numbers = true
+    for column in columns:
+        if not is_number_kind(column):
+            set all_numbers = false
+    var out: List[Column] = [column_text("statistic", names)]
+    var index = 0
+    while index < len(columns):
+        let stats = all_stats[index]
+        if all_numbers:
+            var cells: List[Option[Float64]] = []
+            for name in names:
+                match find_stat(stats, name):
+                    Some(value):
+                        if json_is_text(value):
+                            set cells = list_push(cells, None)
+                        else:
+                            set cells = list_push(cells, Some(json_as_float(value)))
+                    None:
+                        set cells = list_push(cells, None)
+            set out = list_push(out, column_f64_opt(column_name(columns[index]), cells))
+        else:
+            var cells: List[Option[Json]] = []
+            for name in names:
+                match find_stat(stats, name):
+                    Some(value):
+                        if json_is_text(value) and json_as_text(value) == "":
+                            let blank: Option[Json] = None
+                            set cells = list_push(cells, blank)
+                        else:
+                            set cells = list_push(cells, Some(value))
+                    None:
+                        let blank: Option[Json] = None
+                        set cells = list_push(cells, blank)
+            set out = list_push(out, column_json_opt(column_name(columns[index]), cells))
+        set index = index + 1
+    return frame_new(out)
+
+fn json_is_text(value: Json) -> Bool:
+    return text_starts_with(json_stringify(value), "\"")
+
+fn order_by_length(all_stats: List[List[Stat]], order: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var length = 0
+    var longest = 0
+    for stats in all_stats:
+        if len(stats) > longest:
+            set longest = len(stats)
+    while length <= longest:
+        for position in order:
+            if len(all_stats[position]) == length:
+                set out = list_push(out, position)
+        set length = length + 1
+    return out
+
+# `Series.describe()`: the statistics of one column, as a frame of `statistic` and one column named like it.
+pub fn column_describe(column: Column) -> Result[Frame, StdError]:
+    let one = frame_new([column])?
+    return frame_describe_with(one, describe_with_include(describe_options(), ["all"]))
+
+# ---- STAT-09 and STAT-15: reductions over a frame, counts ------------------------------------------------------------
+
+fn reducible(column: Column) -> Bool:
+    return column_is_numeric_value(column) or column_kind(column) == "bool"
+
+# `df.sum()`, `mean`, `min`, `max`, `std`, `var`, `median`, `count`, `prod`, `sem`, `skew`, `kurt`, `nunique` over
+# the named columns (the number and `bool` columns when `names` is empty): a frame of `column` and `value`
+# (`f64`). `any` and `all` give a `bool` `value`. Where pandas gives `NaN` the value is missing.
+pub fn frame_reduce_columns(frame: Frame, names: List[Text], func: Text, options: ReduceOptions) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame_columns(frame):
+            if reducible(column):
+                set chosen = list_push(chosen, column_name(column))
+    var labels: List[Text] = []
+    var floats: List[Option[Float64]] = []
+    var flags: List[Option[Bool]] = []
+    for name in chosen:
+        let column = frame_column(frame, name)?
+        set labels = list_push(labels, name)
+        if func == "any" or func == "all":
+            let answer = column_any_all(column, func, options.skipna)?
+            set flags = list_push(flags, answer)
+        else:
+            set floats = list_push(floats, column_stat_with(column, func, options)?)
+    if func == "any" or func == "all":
+        return frame_new([column_text("column", labels), column_bool_opt("value", flags)])
+    return frame_new([column_text("column", labels), column_f64_opt("value", floats)])
+
+fn column_any_all(column: Column, func: Text, skipna: Bool) -> Result[Option[Bool], StdError]:
+    if func == "any":
+        return column_any_with(column, skipna)
+    return column_all_with(column, skipna)
+
+pub fn frame_reduce(frame: Frame, func: Text, options: ReduceOptions) -> Result[Frame, StdError]:
+    return frame_reduce_columns(frame, [], func, options)
+
+# `DataFrame.count()`: a frame of `column` and `count` (the number of present values of each column).
+pub fn frame_count(frame: Frame) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    var counts: List[Int] = []
+    for column in frame_columns(frame):
+        set names = list_push(names, column_name(column))
+        set counts = list_push(counts, column_count(column))
+    return frame_new([column_text("column", names), column_i64("count", counts)])
+
+# ---- STAT-10: row-wise reductions -----------------------------------------------------------------------------------------
+
+# `df.sum(axis=1)` and the others: one value a row over the named columns. `func` is any of `frame_reduce`'s, and
+# `idxmax` / `idxmin` (the name of the column holding the largest / smallest value, missing for a row with no
+# value). The result is an `f64` column named `func` (`bool` for `any` and `all`, `text` for `idxmax` and
+# `idxmin`).
+pub fn frame_row_reduce(frame: Frame, names: List[Text], func: Text, options: ReduceOptions) -> Result[Column, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame_columns(frame):
+            if reducible(column):
+                set chosen = list_push(chosen, column_name(column))
+    var columns: List[Column] = []
+    for name in chosen:
+        let column = frame_column(frame, name)?
+        if not reducible(column):
+            return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + column_kind(column) + ", expected a number kind or bool"))
+        set columns = list_push(columns, column)
+    let rows = frame_rows(frame)
+    var floats: List[Option[Float64]] = []
+    var flags: List[Option[Bool]] = []
+    var labels: List[Option[Text]] = []
+    var views: List[Array[f64]] = []
+    var valids: List[Array[bool]] = []
+    for column in columns:
+        set views = list_push(views, column_float_view(column))
+        set valids = list_push(valids, column_valid(column))
+    let width = len(columns)
+    if width > 0 and options.skipna and options.min_count == 0 and (func == "sum" or func == "count" or func == "mean" or func == "min" or func == "max"):
+        return Ok(row_reduce_arrays(func, views, valids, rows))
+    var row = 0
+    while row < rows:
+        var values: List[Float64] = []
+        var first_label = ""
+        var best_label = ""
+        var holes = false
+        var slot = 0
+        while slot < width:
+            if array_get(valids[slot], row):
+                set values = list_push(values, array_get(views[slot], row))
+            else:
+                set holes = true
+            set slot = slot + 1
+        if func == "idxmax" or func == "idxmin":
+            var at = -1
+            var cursor = 0
+            while cursor < width:
+                if array_get(valids[cursor], row):
+                    let here = array_get(views[cursor], row)
+                    if at < 0:
+                        set at = cursor
+                        set best_label = column_name(columns[cursor])
+                    else if func == "idxmax" and here > array_get(views[at], row):
+                        set at = cursor
+                        set best_label = column_name(columns[cursor])
+                    else if func == "idxmin" and here < array_get(views[at], row):
+                        set at = cursor
+                        set best_label = column_name(columns[cursor])
+                set cursor = cursor + 1
+            if at < 0 or (holes and not options.skipna):
+                set labels = list_push(labels, None)
+            else:
+                set labels = list_push(labels, Some(best_label))
+        else if func == "any" or func == "all":
+            if holes and not options.skipna:
+                set flags = list_push(flags, None)
+            else if func == "any":
+                var found = false
+                for value in values:
+                    if value != 0.0:
+                        set found = true
+                set flags = list_push(flags, Some(found))
+            else:
+                var every = true
+                for value in values:
+                    if value == 0.0:
+                        set every = false
+                set flags = list_push(flags, Some(every))
+        else:
+            set floats = list_push(floats, reduce_values(array_f64(values), holes, func, options)?)
+        set row = row + 1
+    if func == "idxmax" or func == "idxmin":
+        return Ok(column_text_opt(func, labels))
+    if func == "any" or func == "all":
+        return Ok(column_bool_opt(func, flags))
+    return Ok(column_f64_opt(func, floats))
+
+# The common row reductions over whole arrays: `sum`, `count`, `mean`, `min` and `max` skipping missing values.
+fn row_reduce_arrays(func: Text, views: List[Array[f64]], valids: List[Array[bool]], rows: Int) -> Column:
+    let zero = array_f64_zeros([rows])
+    let one = array_f64_full([rows], 1.0)
+    var total = array_where(valids[0], views[0], zero)
+    var count = array_where(valids[0], one, zero)
+    var best = views[0]
+    var have = valids[0]
+    var slot = 1
+    while slot < len(views):
+        let here = views[slot]
+        let ok = valids[slot]
+        set total = array_add(total, array_where(ok, here, zero))
+        set count = array_add(count, array_where(ok, one, zero))
+        if func == "min":
+            let take = array_and(ok, array_or(array_not(have), array_lt(here, best)))
+            set best = array_where(take, here, best)
+        else if func == "max":
+            let take = array_and(ok, array_or(array_not(have), array_gt(here, best)))
+            set best = array_where(take, here, best)
+        set have = array_or(have, ok)
+        set slot = slot + 1
+    let all_present = array_f64_full([rows], 1.0)
+    if func == "sum":
+        return column_from_f64(func, total, array_bool_full([rows], true))
+    if func == "count":
+        return column_from_f64(func, count, array_bool_full([rows], true))
+    if func == "mean":
+        let has_any = array_gt_scalar(count, 0.0)
+        return column_from_f64(func, array_div(total, array_where(has_any, count, all_present)), has_any)
+    return column_from_f64(func, best, have)
+
+# ---- STAT-14: memory, size and info ----------------------------------------------------------------------------------------------
+
+fn dictionary_bytes(column: Column) -> Int:
+    var total = 0
+    for entry in column_dictionary(column):
+        set total = total + len(bytes_from_text(entry))
+    return total
+
+# The bytes the column holds: 8 a row for the integer and float kinds, 1 for `bool`, the width for the narrow
+# kinds, 16 for `decimal`, the codes (8 a row) and the dictionary text for text-like kinds, the offsets, data and
+# children for nested kinds, plus a byte a row for the missing-value mask when there is one.
+pub fn column_memory_bytes(column: Column) -> Int:
+    let kind = column_kind(column)
+    let rows = column_len(column)
+    var total = 0
+    if kind == "bool":
+        set total = rows
+    else if kind_narrow_width(kind) > 0:
+        set total = rows * kind_narrow_width(kind)
+    else if kind == "decimal":
+        set total = rows * 16
+    else if kind == "text" or kind == "json":
+        set total = rows * 8 + dictionary_bytes(column)
+    else if kind == "category":
+        set total = rows * 8 + dictionary_bytes(column)
+        for child in column_children(column):
+            set total = total + column_memory_bytes(child)
+    else if kind == "bytes" or kind == "list" or kind == "map" or kind == "struct" or kind == "sparse" or kind == "interval":
+        set total = array_size(column_offsets(column)) * 8 + len_bytes(column_data(column))
+        for child in column_children(column):
+            set total = total + column_memory_bytes(child)
+    else:
+        set total = rows * 8
+    if column_missing(column) > 0:
+        set total = total + rows
+    return total
+
+fn len_bytes(data: Bytes) -> Int:
+    return len(data)
+
+# `DataFrame.memory_usage()`: a frame of `column` and `bytes`.
+pub fn frame_memory_usage(frame: Frame) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    var sizes: List[Int] = []
+    for column in frame_columns(frame):
+        set names = list_push(names, column_name(column))
+        set sizes = list_push(sizes, column_memory_bytes(column))
+    return frame_new([column_text("column", names), column_i64("bytes", sizes)])
+
+# `DataFrame.size`: rows times columns.
+pub fn frame_size(frame: Frame) -> Int:
+    return frame_rows(frame) * frame_width(frame)
+
+# `DataFrame.empty`: no rows or no columns.
+pub fn frame_is_empty(frame: Frame) -> Bool:
+    return frame_rows(frame) == 0 or frame_width(frame) == 0
+
+fn pad_right(text: Text, width: Int) -> Text:
+    var out = text
+    while len(out) < width:
+        set out = out + " "
+    return out
+
+fn dash_text(count: Int) -> Text:
+    var out = ""
+    while len(out) < count:
+        set out = out + "-"
+    return out
+
+# `DataFrame.info()` as text, laid out as pandas': the kind and index summary, a table of column number, name,
+# count of present values and kind, the kinds with their number of columns, and the memory used. `counts` false
+# leaves out the `Non-Null Count` column. The kind names are Guion's (`i64`, `f64`, `text`, ...).
+pub fn frame_info_with(frame: Frame, counts: Bool) -> Text:
+    var lines: List[Text] = ["<class 'frames.Frame'>"]
+    let rows = frame_rows(frame)
+    if frame_has_index(frame):
+        let labels = frame_index_columns(frame)
+        var first = ""
+        var last = ""
+        if rows > 0:
+            set first = column_cell_text(labels[0], 0)
+            set last = column_cell_text(labels[0], rows - 1)
+        set lines = list_push(lines, "Index: " + int_to_text(rows) + " entries, " + first + " to " + last)
+    else if rows == 0:
+        set lines = list_push(lines, "RangeIndex: 0 entries")
+    else:
+        set lines = list_push(lines, "RangeIndex: " + int_to_text(rows) + " entries, 0 to " + int_to_text(rows - 1))
+    let columns = frame_columns(frame)
+    if len(columns) == 0:
+        set lines = list_push(lines, "Empty Frame")
+        return text_join(lines, "\n") + "\n"
+    set lines = list_push(lines, "Data columns (total " + int_to_text(len(columns)) + " columns):")
+    var id_width = len(int_to_text(len(columns) - 1)) + 1
+    if id_width < 3:
+        set id_width = 3
+    var name_width = len("Column")
+    var count_width = len("Non-Null Count")
+    var kind_width = len("Dtype")
+    var counts_text: List[Text] = []
+    for column in columns:
+        if len(column_name(column)) > name_width:
+            set name_width = len(column_name(column))
+        let shown = int_to_text(column_count(column)) + " non-null"
+        set counts_text = list_push(counts_text, shown)
+        if len(shown) > count_width:
+            set count_width = len(shown)
+        if len(column_kind(column)) > kind_width:
+            set kind_width = len(column_kind(column))
+    var header = pad_right(" #", id_width) + "  " + pad_right("Column", name_width) + "  "
+    var rule = pad_right(dash_text(3), id_width) + "  " + pad_right(dash_text(6), name_width) + "  "
+    if counts:
+        set header = header + pad_right("Non-Null Count", count_width) + "  "
+        set rule = rule + pad_right(dash_text(14), count_width) + "  "
+    set header = header + pad_right("Dtype", kind_width)
+    set rule = rule + pad_right(dash_text(5), kind_width)
+    set lines = list_push(lines, header)
+    set lines = list_push(lines, rule)
+    var at = 0
+    var kinds: Map[Text, Int] = {}
+    for column in columns:
+        var line = pad_right(" " + int_to_text(at), id_width) + "  " + pad_right(column_name(column), name_width) + "  "
+        if counts:
+            set line = line + pad_right(counts_text[at], count_width) + "  "
+        set line = line + pad_right(column_kind(column), kind_width)
+        set lines = list_push(lines, line)
+        match map_get(kinds, column_kind(column)):
+            Some(seen):
+                set kinds = map_set(kinds, column_kind(column), seen + 1)
+            None:
+                set kinds = map_set(kinds, column_kind(column), 1)
+        set at = at + 1
+    var summary: List[Text] = []
+    for kind in sort(map_names(kinds)):
+        set summary = list_push(summary, kind + "(" + int_to_text(unwrap(map_get(kinds, kind))) + ")")
+    set lines = list_push(lines, "dtypes: " + text_join(summary, ", "))
+    var bytes = 0
+    for column in columns:
+        set bytes = bytes + column_memory_bytes(column)
+    set lines = list_push(lines, "memory usage: " + int_to_text(bytes) + " bytes")
+    return text_join(lines, "\n") + "\n"
+
+fn map_names(table: Map[Text, Int]) -> List[Text]:
+    var names: List[Text] = []
+    for name in table:
+        set names = list_push(names, name)
+    return names
+
+pub fn frame_info(frame: Frame) -> Text:
+    return frame_info_with(frame, true)

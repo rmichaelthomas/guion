@@ -162,6 +162,48 @@ fn timestamps_parsed_in_a_callee_loop_match() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn time_zone_lookups_and_one_value_parses_in_a_callee_loop_match() {
+    let source = r#"import "std:time"
+
+fn zones(n: Int, base: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let at = Instant(base + i * 3600000000)
+        match time_local_datetime(at, "Europe/Paris"):
+            Ok(local):
+                set total = total + local.hour + local.day
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "America/New_York"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total - 1
+        match time_zone_offset(at, "Mars/Olympus"):
+            Ok(offset):
+                set total = total + offset
+            Err(e):
+                set total = total + 1
+        match parse_timestamp_with("15/03/2024 10:11", "%d/%m/%Y %H:%M"):
+            Ok(t):
+                set total = total + 1
+            Err(e):
+                set total = total - 1
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(zones(200, 1710000000000000))
+    print(zones(3, 4102444800000000))
+    print(format_instant_with(Instant(1710000000000000), "%a %d %b %Y %H:%M %z", "Asia/Kolkata"))
+    print(time_local_datetime(Instant(0), "Nowhere/Land"))
+"#;
+    check("time-zones", source, "zones", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn a_callee_carries_maps_json_and_closures_across_reclamation() {
     let source = "fn churn(n: Int, f: fn(Int) -> Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let tags = [\"p\", \"q\"]\n    var total = 0\n    var i = 0\n    while i < n:\n        let t = \"k\" + int_to_text(i)\n        set total = total + f(len(t)) + len(json_stringify(doc)) + len(tags[i % 2])\n        set i = i + 1\n    return total + f(2) + len(json_stringify(doc))\n\nfn work() -> Int:\n    let scale = 3\n    let names = [\"x\", \"yy\"]\n    let a = churn(6000, fn(x: Int) -> Int: x * scale + len(names[1]))\n    return a + len(names[0])\n\nfn main() -> Unit:\n    print(work())\n";
     check("maps-json-closures", source, "churn", true);
@@ -323,4 +365,99 @@ fn json_built_in_machine_code_is_handed_back_with_the_rest_when_a_run_leaves_it(
     // with it still paid for and failed too soon.
     let source = "fn churn(n: Int) -> Int:\n    let doc = json_text(\"kept-json\")\n    let obj = json_object()\n    var total = 0\n    var i = 0\n    while i < n:\n        set total = total + len(json_stringify(doc)) + len(json_stringify(obj)) + len(json_stringify(json_int(i)))\n        set i = i + 1\n    return total\n\nfn main() -> Unit:\n    print(churn(300))\n";
     check("json-charges", source, "churn", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn json_row_writer_of_frames_in_a_callee_loop_match() {
+    let source = r#"record CsvColumn:
+    name: Text
+    kind: Text
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
+fn kernels(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let no_floats: List[Array[f64]] = []
+        let no_entries: List[List[Text]] = [[]]
+        let rows = native_render_rows([array_i64([0, 2, 0, 1, 2, 1, -1, -1, -1, 0]), array_i64([i, 2])], no_floats, [array_bool_full([2], true)], no_entries, [",", "\\n", ",", "\\n", "NA", ""])
+        set total = total + len(rows)
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(kernels(300))
+    print(kernels(3))
+"#;
+    check("json-row-writer", source, "kernels", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn column_readers_of_frames_in_a_callee_loop_match() {
+    let source = r#"import "std:csv"
+
+fn kernels(json: Bytes, csv: Bytes, options: Map[Text, Text], n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        if is_ok(native_json_read_columns(json, options)):
+            set total = total + 1
+        if is_ok(csv_read_columns_bytes(csv, options)):
+            set total = total + 10
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    let options: Map[Text, Text] = {}
+    let json = bytes_from_text("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]")
+    let csv = bytes_from_text("a,b\n1,x\n2,y\n")
+    print(kernels(json, csv, options, 300))
+    print(kernels(json, csv, options, 3))
+"#;
+    check("column-readers", source, "kernels", false);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn text_kernels_of_frames_in_a_callee_loop_match() {
+    let source = r#"record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
+fn kernels(n: Int) -> Int:
+    var total = 0
+    var i = 0
+    while i < n:
+        let words = ["ab-" + int_to_text(i), "cd-e", "ab-" + int_to_text(i), "x"]
+        let found = native_text_dictionary(words)
+        set total = total + array_size(found.codes) + len(found.unique)
+        let lengths = native_text_entry_ints(words, 0)
+        set total = total + array_get(lengths, 0)
+        let mapped = native_text_entry_map(words, 0, "-", "+", [-1])
+        set total = total + len(mapped.unique[0])
+        match native_text_entry_mask(words, "^ab", 0):
+            Ok(hits):
+                set total = total + array_count(hits)
+            Err(message):
+                set total = total - 1
+        match native_format_instants(array_i64([i * 86400000000, 0]), "%Y-%m-%d"):
+            Some(dates):
+                set total = total + len(dates.unique)
+            None:
+                set total = total - 1
+        set i = i + 1
+    return total
+
+fn main() -> Unit:
+    print(kernels(300))
+    print(kernels(3))
+"#;
+    check("text-kernels", source, "kernels", false);
 }

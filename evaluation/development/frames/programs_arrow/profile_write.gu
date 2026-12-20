@@ -1,0 +1,25 @@
+import "pkg:frames/src/lib.gu"
+
+fn timed_write(label: Text, columns: List[Text]) -> Unit:
+    let data = unwrap(read_bytes("data/rows.none.feather"))
+    let frame = unwrap(frame_read_arrow_bytes_columns(data, columns))
+    let warm = unwrap(frame_write_feather(frame, "data/out_prof.feather", "none"))
+    var best = 1000000
+    var round = 0
+    while round < 5:
+        let start = unix_time_ms()
+        let n = unwrap(frame_write_feather(frame, "data/out_prof.feather", "none"))
+        let spent = unix_time_ms() - start
+        if spent < best:
+            set best = spent
+        set round = round + 1
+    let start = unix_time_ms()
+    let bytes = unwrap(frame_write_arrow_file_bytes(frame, arrow_write_with_compression(feather_write_options(), "none")))
+    print(label + " write_file " + int_to_text(best) + " bytes_only " + int_to_text(unix_time_ms() - start))
+
+fn main() -> Unit:
+    timed_write("id", ["id"])
+    timed_write("group", ["group"])
+    timed_write("x", ["x"])
+    timed_write("flag", ["flag"])
+    timed_write("all", ["id", "group", "x", "y", "flag"])

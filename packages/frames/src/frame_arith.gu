@@ -1,0 +1,366 @@
+# Arithmetic, comparison and matrix products between whole frames, and between a frame and a scalar, a row or a
+# column.
+#
+# Only the data columns take part: the index columns of a frame (see `frame_with_index`) label the rows and are
+# kept as they are. Two frames are aligned as pandas aligns them: on the index when both have one with the same
+# names (the rows of the union, sorted, when the indexes differ; a label in one only is missing in the other),
+# otherwise by position (the longer frame's rows; the shorter frame is missing past its end), and on the column
+# names (the union, sorted, when the names differ; a column in one frame only is missing). A result position
+# that is missing on either side is missing in the result, or computed with the `fill` scalar of the `_fill`
+# forms when missing on one side only.
+
+import "column.gu"
+import "arith.gu"
+import "common.gu"
+import "convert.gu"
+import "frame.gu"
+import "group.gu"
+import "rank.gu"
+import "scalar.gu"
+
+fn data_columns(frame: Frame) -> List[Column]:
+    var chosen: List[Column] = []
+    let index = frame_index_names(frame)
+    for column in frame_columns(frame):
+        var is_label = false
+        for name in index:
+            if name == column_name(column):
+                set is_label = true
+        if not is_label:
+            set chosen = list_push(chosen, column)
+    return chosen
+
+fn data_names(frame: Frame) -> List[Text]:
+    var names: List[Text] = []
+    for column in data_columns(frame):
+        set names = list_push(names, column_name(column))
+    return names
+
+fn row_key(columns: List[Column], row: Int) -> Text:
+    var key = ""
+    for column in columns:
+        set key = key + column_cell_text(column, row) + "\u{1f}"
+    return key
+
+fn row_keys(columns: List[Column], rows: Int) -> List[Text]:
+    var keys: List[Text] = []
+    var row = 0
+    while row < rows:
+        set keys = list_push(keys, row_key(columns, row))
+        set row = row + 1
+    return keys
+
+fn same_text_lists(a: List[Text], b: List[Text]) -> Bool:
+    if len(a) != len(b):
+        return false
+    var at = 0
+    while at < len(a):
+        if a[at] != b[at]:
+            return false
+        set at = at + 1
+    return true
+
+fn positions_of(keys: List[Text]) -> Result[Map[Text, Int], StdError]:
+    var table: Map[Text, Int] = {}
+    var at = 0
+    for key in keys:
+        if map_has(table, key):
+            return Err(frame_error("E_FRAME_SHAPE", "cannot align on an index with a repeated label"))
+        set table = map_set(table, key, at)
+        set at = at + 1
+    return Ok(table)
+
+fn picks_from(table: Map[Text, Int], keys: List[Text]) -> Array[i64]:
+    var picks: List[Int] = []
+    for key in keys:
+        match map_get(table, key):
+            Some(at):
+                set picks = list_push(picks, at)
+            None:
+                set picks = list_push(picks, -1)
+    return array_i64(picks)
+
+# How two frames line up row by row: where each result row comes from in `a` and in `b` (-1: absent), and the
+# result's index columns.
+record RowAlignment:
+    pick_a: Array[i64]
+    pick_b: Array[i64]
+    labels: List[Column]
+
+fn align_rows(a: Frame, b: Frame) -> Result[RowAlignment, StdError]:
+    let ia = frame_index_names(a)
+    let ib = frame_index_names(b)
+    if len(ia) == 0 and len(ib) == 0:
+        var rows = frame_rows(a)
+        if frame_rows(b) > rows:
+            set rows = frame_rows(b)
+        let at = array_i64_range(0, rows, 1)
+        let none = array_i64_full([rows], -1)
+        let pa = array_where(array_lt_scalar(at, frame_rows(a)), at, none)
+        let pb = array_where(array_lt_scalar(at, frame_rows(b)), at, none)
+        return Ok(RowAlignment(pa, pb, []))
+    if not same_text_lists(ia, ib):
+        return Err(frame_error("E_FRAME_SHAPE", "cannot align frames whose indexes are not the same columns"))
+    let la = frame_index_columns(a)
+    let lb = frame_index_columns(b)
+    let ka = row_keys(la, frame_rows(a))
+    let kb = row_keys(lb, frame_rows(b))
+    if same_text_lists(ka, kb):
+        let identity = array_i64_range(0, frame_rows(a), 1)
+        return Ok(RowAlignment(identity, identity, la))
+    let ta = positions_of(ka)?
+    let tb = positions_of(kb)?
+    var from_b: List[Int] = []
+    var at = 0
+    for key in kb:
+        if not map_has(ta, key):
+            set from_b = list_push(from_b, at)
+        set at = at + 1
+    var joined: List[Column] = []
+    var which = 0
+    while which < len(la):
+        let extra = column_take(lb[which], array_i64(from_b))
+        set joined = list_push(joined, column_concat([la[which], extra])?)
+        set which = which + 1
+    let union = frame_new(joined)?
+    var ascending: List[Bool] = []
+    for name in ia:
+        set ascending = list_push(ascending, true)
+    let ordered = frame_sort(union, ia, ascending)?
+    let labels = frame_columns(ordered)
+    let keys = row_keys(labels, frame_rows(ordered))
+    return Ok(RowAlignment(picks_from(ta, keys), picks_from(tb, keys), labels))
+
+fn all_missing(name: Text, rows: Int) -> Column:
+    return column_from_f64(name, array_f64_zeros([rows]), array_bool_zeros([rows]))
+
+fn find_column(columns: List[Column], name: Text) -> Option[Column]:
+    for column in columns:
+        if column_name(column) == name:
+            return Some(column)
+    return None
+
+fn union_names(a: List[Text], b: List[Text]) -> List[Text]:
+    if same_text_lists(a, b):
+        return a
+    var seen: Map[Text, Int] = {}
+    var names: List[Text] = []
+    for name in a:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
+            set names = list_push(names, name)
+    for name in b:
+        if not map_has(seen, name):
+            set seen = map_set(seen, name, 1)
+            set names = list_push(names, name)
+    return sort(names)
+
+fn side_column(columns: List[Column], name: Text, picks: Array[i64], rows: Int) -> Column:
+    match find_column(columns, name):
+        Some(found):
+            return column_rename(column_take_or_missing(found, picks), name)
+        None:
+            return all_missing(name, rows)
+
+fn binary_frames(a: Frame, op: Text, b: Frame, fill: Option[Scalar]) -> Result[Frame, StdError]:
+    let rows = align_rows(a, b)?
+    let height = array_size(rows.pick_a)
+    let da = data_columns(a)
+    let db = data_columns(b)
+    var out: List[Column] = rows.labels
+    for name in union_names(data_names(a), data_names(b)):
+        let left = side_column(da, name, rows.pick_a, height)
+        let right = side_column(db, name, rows.pick_b, height)
+        var done = left
+        match fill:
+            Some(value):
+                set done = column_binary_fill(left, op, right, value)?
+            None:
+                set done = column_binary(left, op, right)?
+        set out = list_push(out, column_rename(done, name))
+    let made = frame_new(out)?
+    return frame_with_index(made, frame_index_names(a))
+
+# `df1 + df2` and the other operators (`+ - * / // % **`): aligned as above.
+pub fn frame_binary(a: Frame, op: Text, b: Frame) -> Result[Frame, StdError]:
+    return binary_frames(a, op, b, None)
+
+# `df1.add(df2, fill_value=...)`: a position missing in one frame only is computed with `fill`.
+pub fn frame_binary_fill(a: Frame, op: Text, b: Frame, fill: Scalar) -> Result[Frame, StdError]:
+    return binary_frames(a, op, b, Some(fill))
+
+fn kind_has_arithmetic(kind: Text) -> Bool:
+    return kind != "text" and kind != "json" and kind != "bytes" and kind != "list" and kind != "struct" and kind != "map" and kind != "category" and kind != "bool"
+
+fn rebuild(frame: Frame, changed: Map[Text, Column]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        match map_get(changed, column_name(column)):
+            Some(replacement):
+                set columns = list_push(columns, replacement)
+            None:
+                set columns = list_push(columns, column)
+    let made = frame_new(columns)?
+    return frame_with_index(made, frame_index_names(frame))
+
+fn target_names(frame: Frame, names: List[Text]) -> Result[List[Text], StdError]:
+    if len(names) > 0:
+        for name in names:
+            let found = frame_column(frame, name)?
+        return Ok(names)
+    var chosen: List[Text] = []
+    for column in data_columns(frame):
+        if kind_has_arithmetic(column_kind(column)):
+            set chosen = list_push(chosen, column_name(column))
+    return Ok(chosen)
+
+# `df * 2`: the operator and the scalar applied to the named data columns (all of them that do arithmetic when
+# `names` is empty). Other columns are kept.
+pub fn frame_binary_scalar(frame: Frame, op: Text, scalar: Scalar, names: List[Text]) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for name in target_names(frame, names)?:
+        set changed = map_set(changed, name, column_scalar_operation(frame_column(frame, name)?, op, scalar)?)
+    return rebuild(frame, changed)
+
+# `df - row` (a Series on the columns): each column's own value from `row`, a column that has none becomes missing
+# and a name of `row` that is no column adds a missing column (sorted after the frame's columns).
+pub fn frame_binary_row(frame: Frame, op: Text, row: Map[Text, Scalar]) -> Result[Frame, StdError]:
+    let rows = frame_rows(frame)
+    var out: List[Column] = []
+    var seen: Map[Text, Int] = {}
+    for column in frame_columns(frame):
+        set seen = map_set(seen, column_name(column), 1)
+    let index = frame_index_names(frame)
+    for column in frame_columns(frame):
+        var is_label = false
+        for name in index:
+            if name == column_name(column):
+                set is_label = true
+        if is_label:
+            set out = list_push(out, column)
+        else:
+            match map_get(row, column_name(column)):
+                Some(value):
+                    set out = list_push(out, column_scalar_operation(column, op, value)?)
+                None:
+                    set out = list_push(out, all_missing(column_name(column), rows))
+    var extra: List[Text] = []
+    for name in row:
+        if not map_has(seen, name):
+            set extra = list_push(extra, name)
+    for name in sort(extra):
+        set out = list_push(out, all_missing(name, rows))
+    let made = frame_new(out)?
+    return frame_with_index(made, index)
+
+# `df.sub(series, axis=0)`: the column applied to every data column row by row (the lengths must match).
+pub fn frame_binary_column(frame: Frame, op: Text, column: Column) -> Result[Frame, StdError]:
+    if column_len(column) != frame_rows(frame):
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, the frame has " + int_to_text(frame_rows(frame))))
+    var changed: Map[Text, Column] = {}
+    for name in target_names(frame, [])?:
+        set changed = map_set(changed, name, column_rename(column_binary(frame_column(frame, name)?, op, column)?, name))
+    return rebuild(frame, changed)
+
+# `df > 0`: every data column compared with the scalar (`< <= > >= == !=`), as a frame of `bool` columns (a missing
+# value stays missing); the index columns are kept.
+pub fn frame_compare_scalar(frame: Frame, op: Text, scalar: Scalar) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for column in data_columns(frame):
+        let constant = column_full(column_name(column), scalar, frame_rows(frame))?
+        set changed = map_set(changed, column_name(column), column_compare_columns_column(column, op, constant)?)
+    return rebuild(frame, changed)
+
+# `df.abs()` of the named columns (every column that does arithmetic when `names` is empty).
+pub fn frame_abs(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for name in target_names(frame, names)?:
+        set changed = map_set(changed, name, column_abs(frame_column(frame, name)?)?)
+    return rebuild(frame, changed)
+
+# `df.round({column: decimals})`: the columns named in `decimals` rounded, the others kept.
+pub fn frame_round(frame: Frame, decimals: Map[Text, Int]) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for name in decimals:
+        let places = unwrap(map_get(decimals, name))
+        set changed = map_set(changed, name, column_round(frame_column(frame, name)?, places)?)
+    return rebuild(frame, changed)
+
+# `df.round(decimals)` of every data column that does arithmetic.
+pub fn frame_round_all(frame: Frame, decimals: Int) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for name in target_names(frame, [])?:
+        set changed = map_set(changed, name, column_round(frame_column(frame, name)?, decimals)?)
+    return rebuild(frame, changed)
+
+# `df.clip(lower, upper)` of the named columns (every numeric column when `names` is empty).
+pub fn frame_clip(frame: Frame, low: Option[Float64], high: Option[Float64], names: List[Text]) -> Result[Frame, StdError]:
+    var changed: Map[Text, Column] = {}
+    for name in target_names(frame, names)?:
+        set changed = map_set(changed, name, column_clip(frame_column(frame, name)?, low, high)?)
+    return rebuild(frame, changed)
+
+fn numeric_data(frame: Frame, what: Text) -> Result[List[Column], StdError]:
+    let columns = data_columns(frame)
+    for column in columns:
+        if not column_is_numeric_value(column) or column_kind(column) == "bool":
+            return Err(frame_error("E_FRAME_KIND", what + " needs number columns, `" + column_name(column) + "` is " + column_kind(column)))
+        if column_missing(column) > 0:
+            return Err(frame_error("E_FRAME_VALUE", what + " needs columns without missing values, `" + column_name(column) + "` has " + int_to_text(column_missing(column))))
+    return Ok(columns)
+
+# `a.dot(b)` as `Series.dot`: the sum of the products of two number columns of equal length. A missing value is
+# `E_FRAME_VALUE` (pandas raises on NaN in `dot`).
+pub fn column_dot(a: Column, b: Column) -> Result[Float64, StdError]:
+    if column_len(a) != column_len(b):
+        return Err(frame_error("E_FRAME_SHAPE", "dot needs columns of one length, got " + int_to_text(column_len(a)) + " and " + int_to_text(column_len(b))))
+    if not column_is_numeric_value(a) or not column_is_numeric_value(b):
+        return Err(frame_error("E_FRAME_KIND", "dot needs number columns"))
+    if column_missing(a) > 0 or column_missing(b) > 0:
+        return Err(frame_error("E_FRAME_VALUE", "dot needs columns without missing values"))
+    return Ok(array_sum(array_mul(column_float_view(a), column_float_view(b))))
+
+# `a.dot(b)` as `DataFrame.dot`: the matrix product of the data columns of `a` (rows x columns) with those of
+# `b`, which must have a row for each data column of `a`; when `b` has a single text-like index its labels must
+# be the names of `a`'s columns, in any order. The result has the rows of `a` (and its index) and the columns of
+# `b`, all `f64`.
+pub fn frame_dot(a: Frame, b: Frame) -> Result[Frame, StdError]:
+    let left = numeric_data(a, "dot")?
+    let right = numeric_data(b, "dot")?
+    let inner = len(left)
+    if frame_rows(b) != inner:
+        return Err(frame_error("E_FRAME_SHAPE", "dot needs " + int_to_text(inner) + " rows in the second frame, it has " + int_to_text(frame_rows(b))))
+    var order: List[Int] = []
+    if len(frame_index_names(b)) == 1:
+        let labels = frame_index_columns(b)[0]
+        var table: Map[Text, Int] = {}
+        var at = 0
+        while at < column_len(labels):
+            set table = map_set(table, column_cell_text(labels, at), at)
+            set at = at + 1
+        for column in left:
+            match map_get(table, column_name(column)):
+                Some(found):
+                    set order = list_push(order, found)
+                None:
+                    return Err(frame_error("E_FRAME_SHAPE", "the index of the second frame has no label `" + column_name(column) + "`"))
+    else:
+        var at = 0
+        while at < inner:
+            set order = list_push(order, at)
+            set at = at + 1
+    let rows = frame_rows(a)
+    var flat_left: List[Array[f64]] = []
+    for column in left:
+        set flat_left = list_push(flat_left, column_float_view(column))
+    var out: List[Column] = frame_index_columns(a)
+    for column in right:
+        var total = array_f64_zeros([rows])
+        var k = 0
+        let values = column_float_view(column)
+        while k < inner:
+            set total = array_add(total, array_mul_scalar(flat_left[k], array_get(values, order[k])))
+            set k = k + 1
+        set out = list_push(out, column_from_f64(column_name(column), total, array_bool_zeros([0])))
+    let made = frame_new(out)?
+    return frame_with_index(made, frame_index_names(a))

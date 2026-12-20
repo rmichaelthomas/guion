@@ -1,0 +1,391 @@
+# A value of any kind, and reading and writing single cells.
+#
+# pandas lets a Python scalar stand for a cell of any dtype (`fillna(0)`, `where(m, "x")`,
+# `reindex(fill_value=...)`, `df.at[3, "a"]`). Guion has no payload enums, so a cell is a record:
+# `kind` names which field holds the value.
+#
+#   kind         field            the value
+#   "i64"        int              an integer
+#   "f64"        float            a finite Float64
+#   "bool"       flag             true or false
+#   "text"       text             text
+#   "timestamp"  int              microseconds since 1970-01-01 UTC
+#   "duration"   int              signed microseconds
+#   "date"       int              days since 1970-01-01
+#   "time"       int              microseconds since midnight
+#   "decimal"    text             a decimal number as digits, `-1.50` (precision and scale from the digits)
+#   "bytes"      bytes            bytes
+#   "json"       json             any JSON value (also what a list, struct or map cell reads as)
+#   "missing"    (none)           no value; `missing` is true
+#
+# Every other field of a scalar holds a neutral value (0, 0.0, false, "", empty bytes, JSON null).
+
+import "std:text"
+import "std:time"
+import "std:json"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "frame.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
+import "kinds_units.gu"
+
+# One value of any kind: `kind` names it, the field for that kind holds it (`int` for `i64`, `date`, `time`,
+# `duration`, `timestamp` microseconds and the like, `float`, `flag`, `text`, `bytes`, `json`), `missing` is true for
+# a missing value.
+pub record Scalar:
+    kind: Text
+    int: Int
+    float: Float64
+    flag: Bool
+    text: Text
+    bytes: Bytes
+    json: Json
+    missing: Bool
+    # nanoseconds beyond the whole microsecond of `int` (0 to 999) for a `timestamp`, `duration` or `time` taken from a
+    # column in nanoseconds; 0 for every other scalar. `int` is always the value rounded down to a microsecond, so the
+    # value is `int` microseconds plus `nanos` nanoseconds.
+    nanos: Int
+
+fn no_bytes() -> Bytes:
+    return bytes_from_text("")
+
+fn scalar_of(kind: Text, int: Int, float: Float64, flag: Bool, text: Text, bytes: Bytes, json: Json, missing: Bool) -> Scalar:
+    return Scalar(kind, int, float, flag, text, bytes, json, missing, 0)
+
+# A `timestamp`, `duration` or `time` scalar of `kind` from nanoseconds (the whole value, rounded down to a microsecond in
+# `int`, the rest in `nanos`).
+pub fn scalar_of_nanos(kind: Text, nanos: Int) -> Scalar:
+    let whole = nanos // 1000
+    return Scalar(kind, whole, 0.0, false, "", no_bytes(), json_null(), false, nanos - whole * 1000)
+
+# The value of a `timestamp`, `duration` or `time` scalar counted in `unit` (a coarser unit rounds down).
+pub fn scalar_ticks(scalar: Scalar, unit: Text) -> Int:
+    if unit == "ns":
+        return scalar.int * 1000 + scalar.nanos
+    if unit == "ms":
+        return scalar.int // 1000
+    if unit == "s":
+        return scalar.int // 1000000
+    return scalar.int
+
+pub fn scalar_i64(value: Int) -> Scalar:
+    return scalar_of("i64", value, 0.0, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_f64(value: Float64) -> Scalar:
+    return scalar_of("f64", 0, value, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_bool(value: Bool) -> Scalar:
+    return scalar_of("bool", 0, 0.0, value, "", no_bytes(), json_null(), false)
+
+pub fn scalar_text(value: Text) -> Scalar:
+    return scalar_of("text", 0, 0.0, false, value, no_bytes(), json_null(), false)
+
+pub fn scalar_timestamp(value: Instant) -> Scalar:
+    return scalar_of("timestamp", value.unix_microseconds, 0.0, false, "", no_bytes(), json_null(), false)
+
+# A span of time as signed microseconds.
+pub fn scalar_duration(micros: Int) -> Scalar:
+    return scalar_of("duration", micros, 0.0, false, "", no_bytes(), json_null(), false)
+
+# A calendar day as days since 1970-01-01, and a time of day as microseconds since midnight.
+pub fn scalar_date(days: Int) -> Scalar:
+    return scalar_of("date", days, 0.0, false, "", no_bytes(), json_null(), false)
+
+pub fn scalar_time(micros: Int) -> Scalar:
+    return scalar_of("time", micros, 0.0, false, "", no_bytes(), json_null(), false)
+
+# A decimal from its digits (`1.50`, `-0.005`, `42`).
+pub fn scalar_decimal(digits: Text) -> Scalar:
+    return scalar_of("decimal", 0, 0.0, false, digits, no_bytes(), json_null(), false)
+
+pub fn scalar_bytes(value: Bytes) -> Scalar:
+    return scalar_of("bytes", 0, 0.0, false, "", value, json_null(), false)
+
+# Any JSON value; a JSON `null` is `scalar_missing()`.
+pub fn scalar_json(value: Json) -> Scalar:
+    if json_is_null(value):
+        return scalar_missing()
+    return scalar_of("json", 0, 0.0, false, "", no_bytes(), value, false)
+
+# No value (pandas' `pd.NA` / `NaN` / `None`).
+pub fn scalar_missing() -> Scalar:
+    return scalar_of("missing", 0, 0.0, false, "", no_bytes(), json_null(), true)
+
+pub fn scalar_is_missing(scalar: Scalar) -> Bool:
+    return scalar.missing
+
+# The cell at `row` of `column`, as a scalar: missing for a missing row. A `list`, `struct` or
+# `map` cell is a `json` scalar (an array or an object, as `column_json_cell` writes it) and a
+# `json` column's cell its value. `row` must be in range.
+# A duration scalar counted in `unit` (a coarser unit rounds down; seconds and milliseconds as the column counts them).
+fn scalar_ticks_duration(scalar: Scalar, unit: Text) -> Int:
+    return scalar_ticks(scalar, unit)
+
+pub fn column_get(column: Column, row: Int) -> Scalar:
+    if not array_get(column_valid(column), row):
+        return scalar_missing()
+    let kind = column_kind(column)
+    if kind == "i64":
+        return scalar_i64(array_get(column_ints(column), row))
+    if kind == "f64":
+        return scalar_f64(array_get(column_floats(column), row))
+    if kind == "bool":
+        return scalar_bool(array_get(column_flags(column), row))
+    if kind == "text":
+        return scalar_text(column_dictionary(column)[array_get(column_codes(column), row)])
+    if (kind == "timestamp" or kind == "duration" or kind == "time") and column_unit(column) == "ns":
+        # the scalar counts microseconds and keeps the nanoseconds beside them
+        return scalar_of_nanos(kind, array_get(column_ints(column), row))
+    if kind == "timestamp":
+        # a scalar holds a timestamp in microseconds (as `Instant` does), whatever the unit of the column
+        return scalar_of("timestamp", ts_micros_at(column, row), 0.0, false, "", no_bytes(), json_null(), false)
+    if kind == "bytes":
+        return scalar_bytes(unwrap(column_get_bytes(column, row)))
+    if kind == "date":
+        return scalar_date(array_get(column_ints(column), row))
+    if kind == "time":
+        return scalar_time(ts_micros_at(column, row))
+    if kind == "duration":
+        return scalar_duration(array_get(column_ints(column), row) * 1000000 // cal_unit_per_second(column_unit(column)))
+    if kind == "decimal":
+        return scalar_decimal(dec_text(decimal_unscaled(column, row), decimal_scale(column)))
+    if kind == "sparse":
+        return column_get(sparse_dense(column), row)
+    if kind == "category":
+        let values = column_category_values(column)
+        return column_get(values, row)
+    if kind_narrow_width(kind) > 0 and kind != "f32":
+        return scalar_i64(array_get(column_int_view(column), row))
+    if kind == "f32":
+        return scalar_f64(array_get(column_float_view(column), row))
+    if kind == "period":
+        return scalar_text(column_cell_text(column, row))
+    return scalar_json(unwrap(json_parse(column_json_cell(column, row))))
+
+# A column of `rows` copies of `scalar`. A missing scalar gives an all-missing `f64` column
+# (pandas' all-`NaN` column); a
+# negative `rows` is `E_FRAME_SHAPE`. `date`, `time`, `duration` and `decimal` scalars give those kinds.
+pub fn column_full(name: Text, scalar: Scalar, rows: Int) -> Result[Column, StdError]:
+    if rows < 0:
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` cannot have " + int_to_text(rows) + " rows"))
+    if scalar.kind == "i64":
+        return Ok(column_from_i64(name, array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "f64":
+        return Ok(column_from_f64(name, array_f64_full([rows], scalar.float), array_bool_zeros([0])))
+    if scalar.kind == "bool":
+        return Ok(column_from_bool(name, array_bool_full([rows], scalar.flag), array_bool_zeros([0])))
+    if scalar.kind == "timestamp":
+        if scalar.nanos != 0:
+            return Ok(column_with_meta(column_from_ints_kind(name, "timestamp", array_i64_full([rows], scalar_ticks(scalar, "ns")), array_bool_zeros([0])), "unit", "ns"))
+        return Ok(column_from_timestamp(name, array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "duration":
+        if scalar.nanos != 0:
+            return Ok(column_with_meta(column_from_ints_kind(name, "duration", array_i64_full([rows], scalar_ticks(scalar, "ns")), array_bool_zeros([0])), "unit", "ns"))
+        return Ok(column_from_ints_kind(name, "duration", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "date":
+        return Ok(column_from_ints_kind(name, "date", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "time":
+        if scalar.nanos != 0:
+            return Ok(column_with_meta(column_from_ints_kind(name, "time", array_i64_full([rows], scalar_ticks(scalar, "ns")), array_bool_zeros([0])), "unit", "ns"))
+        return Ok(column_from_ints_kind(name, "time", array_i64_full([rows], scalar.int), array_bool_zeros([0])))
+    if scalar.kind == "decimal":
+        let shape = decimal_shape(scalar.text)?
+        let one = column_decimal_unscaled(name, [Some(shape[0])], shape[1], shape[2])?
+        return Ok(column_take(one, array_i64_zeros([rows])))
+    if scalar.kind == "text":
+        return column_from_codes(name, array_i64_zeros([rows]), [scalar.text], array_bool_zeros([0]))
+    if scalar.kind == "json":
+        let one = column_json(name, [scalar.json])
+        return Ok(column_take(one, array_i64_zeros([rows])))
+    if scalar.kind == "bytes":
+        let one = column_bytes(name, [scalar.bytes])
+        return Ok(column_take(one, array_i64_zeros([rows])))
+    if scalar.kind == "missing":
+        return Ok(column_from_f64(name, array_f64_zeros([rows]), array_bool_zeros([rows])))
+    return Err(frame_error("E_FRAME_KIND", "a " + scalar.kind + " scalar has no column kind yet"))
+
+# The text of a scalar as `frame_show` writes a cell: `NA` when missing, `2.0` for a float, the
+# text itself for text, a timestamp to the second (with its fraction when it has one), `0x` and
+# hexadecimal digits for bytes, the JSON text for a json value, microseconds for a duration.
+# The unscaled integer, precision and scale of a decimal written in digits.
+fn decimal_shape(digits: Text) -> Result[List[Int], StdError]:
+    var text = digits
+    var negative = false
+    if text_starts_with(text, "-"):
+        set negative = true
+        set text = text_slice(text, 1, len(text))
+    var whole = text
+    var fraction = ""
+    match text_index_of(text, "."):
+        Some(at):
+            set whole = text_slice(text, 0, at)
+            set fraction = text_slice(text, at + 1, len(text))
+        None:
+            let nothing = 0
+    match text_parse_integer(whole + fraction):
+        Ok(value):
+            var unscaled = value
+            if negative:
+                set unscaled = -value
+            var precision = len(whole + fraction)
+            if precision < 1:
+                set precision = 1
+            return Ok([unscaled, precision, len(fraction)])
+        Err(problem):
+            return Err(frame_error("E_FRAME_VALUE", "`" + digits + "` is not a decimal number"))
+
+pub fn scalar_text_of(scalar: Scalar) -> Text:
+    if scalar.kind == "missing":
+        return "NA"
+    if scalar.kind == "duration":
+        if scalar.nanos != 0:
+            # microseconds, then the nanoseconds as three digits
+            var frac = int_to_text(scalar.nanos)
+            while len(frac) < 3:
+                set frac = "0" + frac
+            return int_to_text(scalar.int) + "." + frac
+        return int_to_text(scalar.int)
+    if scalar.kind == "decimal":
+        return scalar.text
+    if scalar.kind == "json":
+        return json_stringify(scalar.json)
+    let one = unwrap(column_full("", scalar, 1))
+    return column_cell_text(one, 0)
+
+fn numeric(kind: Text) -> Bool:
+    return kind == "i64" or kind == "f64"
+
+# One row replaced. The scalar must fit the column: the same kind, a missing scalar in any column,
+# an `i64` scalar in an `f64` column, or an `f64` scalar in an `i64` column (the whole column
+# becomes `f64`, as pandas upcasts). A column of any other kind takes a scalar of another kind
+# by becoming a `json` column (pandas' `object`), as `kind_common` says. A row out of range is
+# `E_FRAME_INDEX`.
+pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    if row < 0 or row >= rows:
+        return Err(frame_error("E_FRAME_INDEX", "row " + int_to_text(row) + " is outside column `" + column_name(column) + "` of " + int_to_text(rows) + " rows"))
+    let kind = column_kind(column)
+    if scalar.nanos != 0 and kind == scalar.kind and column_unit(column) != "ns":
+        # a value with nanoseconds does not fit a coarser unit: the column counts nanoseconds from here on
+        return column_set(column_as_unit(column, "ns")?, row, scalar)
+    let at = array_eq_scalar(array_i64_range(0, rows, 1), row)
+    let valid = column_valid(column)
+    if scalar.kind == "missing":
+        return Ok(column_with_valid(column, array_where(at, array_bool_zeros([rows]), valid)))
+    let now = array_where(at, array_bool_full([rows], true), valid)
+    if kind == "i64" and scalar.kind == "i64":
+        return Ok(column_with_meta_map(column_from_i64(column_name(column), array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "timestamp" and scalar.kind == "timestamp":
+        # the scalar counts microseconds; the column counts its own unit (a coarser one takes the value rounded down)
+        return Ok(column_with_meta_map(column_from_timestamp(column_name(column), array_set(column_ints(column), row, scalar_ticks(scalar, column_unit(column))), now), column_meta(column)))
+    if kind == "f64" and (scalar.kind == "f64" or scalar.kind == "i64"):
+        var value = scalar.float
+        if scalar.kind == "i64":
+            set value = int_to_float(scalar.int)
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), array_set(column_floats(column), row, value), now), column_meta(column)))
+    if kind == "i64" and scalar.kind == "f64":
+        let widened = array_set(array_to_f64(column_ints(column)), row, scalar.float)
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), widened, now), column_meta(column)))
+    if kind == "bool" and scalar.kind == "bool":
+        return Ok(column_with_meta_map(column_from_bool(column_name(column), array_set(column_flags(column), row, scalar.flag), now), column_meta(column)))
+    if kind == "text" and scalar.kind == "text":
+        var dictionary = column_dictionary(column)
+        var code = len(dictionary)
+        match list_index_of(dictionary, scalar.text):
+            Some(found):
+                set code = found
+            None:
+                set dictionary = list_push(dictionary, scalar.text)
+        let made = column_from_codes(column_name(column), array_set(column_codes(column), row, code), dictionary, now)?
+        return Ok(column_with_meta_map(made, column_meta(column)))
+    if kind == "date" and scalar.kind == "date":
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "date", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+    if kind == "time" and scalar.kind == "time":
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "time", array_set(column_ints(column), row, scalar_ticks(scalar, column_unit(column))), now), column_meta(column)))
+    if kind == "duration" and scalar.kind == "duration":
+        let ticks = scalar_ticks_duration(scalar, column_unit(column))
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "duration", array_set(column_ints(column), row, ticks), now), column_meta(column)))
+    if kind_narrow_width(kind) > 0 and kind != "f32" and scalar.kind == "i64":
+        let made = column_from_narrow(column_name(column), kind, array_set(column_int_view(column), row, scalar.int), now)?
+        return Ok(column_with_meta_map(made, column_meta(column)))
+    if kind == "f32" and (scalar.kind == "f64" or scalar.kind == "i64"):
+        var value = scalar.float
+        if scalar.kind == "i64":
+            set value = int_to_float(scalar.int)
+        return Ok(column_with_meta_map(column_from_f32(column_name(column), array_set(column_float_view(column), row, value), now), column_meta(column)))
+    if kind == "decimal" and (scalar.kind == "decimal" or scalar.kind == "i64"):
+        var digits = scalar.text
+        if scalar.kind == "i64":
+            set digits = int_to_text(scalar.int)
+        let shape = decimal_shape(digits)?
+        let scale = decimal_scale(column)
+        if shape[2] > scale:
+            return Err(frame_error("E_FRAME_VALUE", "`" + digits + "` has more fractional digits than column `" + column_name(column) + "` (scale " + int_to_text(scale) + ")"))
+        var items: List[Option[Int]] = []
+        var slot = 0
+        while slot < rows:
+            if slot == row:
+                set items = list_push(items, Some(decimal_rescale(shape[0], shape[2], scale)))
+            else if array_get(valid, slot):
+                set items = list_push(items, Some(decimal_unscaled(column, slot)))
+            else:
+                set items = list_push(items, None)
+            set slot = slot + 1
+        return column_decimal_unscaled(column_name(column), items, column_decimal_precision(column), scale)
+    if kind == "category":
+        let wanted = scalar_text_of(scalar)
+        let dictionary = column_dictionary(column)
+        match list_index_of(dictionary, wanted):
+            Some(code):
+                return Ok(category_with_codes(column, array_set(column_codes(column), row, code), now))
+            None:
+                return Err(frame_error("E_FRAME_VALUE", "`" + wanted + "` is not a category of column `" + column_name(column) + "`"))
+    if kind == "sparse":
+        return column_set(sparse_dense(column), row, scalar)
+    # Another pairing: the column becomes json, and the scalar joins it as a JSON value.
+    var plain = scalar
+    if scalar.kind == "i64":
+        set plain = scalar_json(json_int(scalar.int))
+    if scalar.kind == "f64":
+        set plain = scalar_json(json_float(scalar.float))
+    if scalar.kind == "bool":
+        set plain = scalar_json(json_bool(scalar.flag))
+    if scalar.kind == "text":
+        set plain = scalar_json(json_text(scalar.text))
+    if scalar.kind == "timestamp":
+        set plain = scalar_json(json_text(scalar_text_of(scalar)))
+    if scalar.kind == "bytes":
+        set plain = scalar_json(json_text("0x" + scalar_text_of(scalar_bytes(scalar.bytes))))
+    if scalar.kind == "duration":
+        set plain = scalar_json(json_int(scalar.int))
+    return set_json(column_to_json(column), row, plain.json)
+
+fn set_json(column: Column, row: Int, value: Json) -> Result[Column, StdError]:
+    var items: List[Option[Json]] = []
+    var at = 0
+    while at < column_len(column):
+        if at == row:
+            set items = list_push(items, Some(value))
+        else:
+            set items = list_push(items, column_get_json(column, at))
+        set at = at + 1
+    return Ok(column_with_meta_map(column_json_opt(column_name(column), items), column_meta(column)))
+
+fn category_with_codes(column: Column, codes: Array[i64], valid: Array[bool]) -> Column:
+    return column_with_valid(Column(column.name, column.kind, column.ints, column.floats, column.flags, codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta), valid)
+
+# The cell at `row` of the column `name` (`E_FRAME_COLUMN` for an unknown name, `E_FRAME_INDEX` for
+# a row out of range), as `Series.iloc[i]` and `DataFrame.iat`.
+pub fn frame_get(frame: Frame, row: Int, name: Text) -> Result[Scalar, StdError]:
+    let column = frame_column(frame, name)?
+    if row < 0 or row >= frame_rows(frame):
+        return Err(frame_error("E_FRAME_INDEX", "row " + int_to_text(row) + " is outside the frame's " + int_to_text(frame_rows(frame)) + " rows"))
+    return Ok(column_get(column, row))
+
+# The frame with the cell at `row` of the column `name` replaced (see `column_set` for what a
+# scalar of another kind does to the column).
+pub fn frame_set(frame: Frame, row: Int, name: Text, scalar: Scalar) -> Result[Frame, StdError]:
+    let column = frame_column(frame, name)?
+    return frame_with_column(frame, column_set(column, row, scalar)?)

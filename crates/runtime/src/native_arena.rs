@@ -424,6 +424,7 @@ static INTERNED_TYPES: std::sync::Mutex<Vec<guion_model::Type>> = std::sync::Mut
 
 /// A number that names `ty` for as long as the process runs; the same type always gets the same
 /// number.
+#[cfg(feature = "jit")]
 pub(crate) fn intern_type(ty: &guion_model::Type) -> i64 {
     let mut table = INTERNED_TYPES
         .lock()
@@ -1600,6 +1601,23 @@ impl NativeListArena {
                 _ => {}
             }
         }
+        // The arrays that were held by nothing outside the function stay so: they are stored
+        // again below as new views, which would otherwise read as possibly held by a caller, and
+        // the next `array_set` on one would copy the whole array (once for every write, when the
+        // array is as big as the charge that makes a reclamation due).
+        let owned_arrays: Vec<bool> = roots
+            .iter()
+            .zip(&carried)
+            .map(|(root, carry)| {
+                *carry
+                    && root[1] == 4
+                    && root[2] < NATIVE_BORROWED_HANDLE_BASE
+                    && usize::try_from(root[2])
+                        .ok()
+                        .and_then(|address| self.array_views.find_address(address))
+                        .is_some_and(|view| view.owned && matches!(view.value, Value::Array(_)))
+            })
+            .collect();
         let mut live = Vec::with_capacity(roots.len());
         let mut capacities = Vec::with_capacity(roots.len());
         // A list of records of scalars keeps its records as one block, copied here before the
@@ -1730,13 +1748,14 @@ impl NativeListArena {
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        for (((((root, value), capacity), block), snapshot), shared) in roots
+        for ((((((root, value), capacity), block), snapshot), shared), was_owned) in roots
             .iter_mut()
             .zip(live)
             .zip(capacities.iter().copied())
             .zip(blocks)
             .zip(row_snapshots)
             .zip(shared)
+            .zip(owned_arrays)
         {
             if let Some(snapshot) = snapshot {
                 match self.restore_rows(snapshot) {
@@ -1841,6 +1860,9 @@ impl NativeListArena {
                     root[2] = handle;
                     if shared {
                         self.mark_copy_on_write(handle);
+                    }
+                    if was_owned {
+                        self.mark_array_owned(handle);
                     }
                 }
                 None => {
@@ -5016,6 +5038,41 @@ impl NativeListArena {
     }
 
     #[inline(never)]
+    /// The microseconds of an `Instant` argument, whether it crossed as an arena handle or as the
+    /// descriptor of a native-layout record.
+    fn native_instant_argument(
+        &self,
+        arguments: &[i64],
+        argument_tags: &[i64],
+        slot: usize,
+    ) -> Option<i64> {
+        if argument_tags.get(slot) != Some(&4) {
+            return None;
+        }
+        if let Some(Value::Record(name, fields)) =
+            self.bridge_handle_argument(arguments, argument_tags, slot)
+        {
+            if name != "Instant" || fields.len() != 1 {
+                return None;
+            }
+            let Value::Int(microseconds) = &fields[0] else {
+                return None;
+            };
+            return microseconds.to_i64();
+        }
+        let address = usize::try_from(arguments[slot]).ok()?;
+        if address == 0 {
+            return None;
+        }
+        // Native-layout Instant records are passed as stable descriptors owned by the active
+        // JIT invocation. Other representations use arena handles, decoded above.
+        let record = unsafe { (address as *const NativeRecord).as_ref()? };
+        if record.len != 1 || record.fields.is_null() {
+            return None;
+        }
+        Some(unsafe { *record.fields })
+    }
+
     fn execute_native_operation_general(
         &mut self,
         request: NativeOperationRequest<'_>,
@@ -6145,6 +6202,79 @@ impl NativeListArena {
                     return None;
                 }
                 return self.store_value(Value::Text(text.into()));
+            }
+            Op::Frames(function) => {
+                let function = *function;
+                if !native_backend::native_frames_function(function)
+                    || arguments.len() != function.arity()
+                    || result_tag != 4
+                {
+                    return None;
+                }
+                let mut operands = Vec::with_capacity(arguments.len());
+                for (slot, expected) in function.operand_types().iter().enumerate() {
+                    let operand = match expected {
+                        guion_model::Type::Record(name) if name == "Instant" => {
+                            let microseconds =
+                                self.native_instant_argument(arguments, argument_tags, slot)?;
+                            Value::Record(
+                                "Instant".into(),
+                                Shared::new(vec![Value::Int(BigInt::from_i64(microseconds))]),
+                            )
+                        }
+                        guion_model::Type::Text => {
+                            if argument_tags[slot] != 4 {
+                                return None;
+                            }
+                            match self.bridge_handle_argument(arguments, argument_tags, slot)? {
+                                Value::Text(text) => Value::Text(text.clone()),
+                                _ => return None,
+                            }
+                        }
+                        // Bytes and maps are held as arena handles, as text is.
+                        guion_model::Type::Bytes | guion_model::Type::Map(_) => {
+                            if argument_tags[slot] != 4 {
+                                return None;
+                            }
+                            let value =
+                                self.bridge_handle_argument(arguments, argument_tags, slot)?;
+                            match (expected, value) {
+                                (guion_model::Type::Bytes, Value::Bytes(_))
+                                | (guion_model::Type::Map(_), Value::Map(_)) => value.clone(),
+                                _ => return None,
+                            }
+                        }
+                        // Integers, lists and arrays cross as the machine-code tier holds them.
+                        guion_model::Type::Int
+                        | guion_model::Type::List(_)
+                        | guion_model::Type::Array(_) => {
+                            self.decode_bridge_value(arguments[slot], argument_tags[slot])?
+                        }
+                        _ => return None,
+                    };
+                    operands.push(operand);
+                }
+                // The charge is taken straight from the budget, as the interpreter does, and
+                // counted so a replay in the interpreter can give it back.
+                let tally = runtime.budget.begin_tally();
+                let outcome = guion_vm_core::frames_host::run_frames(
+                    function,
+                    operands,
+                    &runtime.limits,
+                    0,
+                    runtime.budget.as_ref(),
+                    instruction.span,
+                );
+                let charged = tally.charged();
+                drop(tally);
+                // An error (a limit) leaves machine code, and the interpreter runs the same
+                // instruction and raises it; what was charged goes back first.
+                let Ok(value) = outcome else {
+                    runtime.budget.refund_allocation(charged);
+                    return None;
+                };
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
+                return self.encode_bridge_value(value, result_tag);
             }
             Op::GetField(record_index, field_index) => {
                 let Value::Record(name, fields) =

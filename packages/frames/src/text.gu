@@ -3,7 +3,16 @@
 # hundred text operations.
 
 import "std:text"
+import "std:regex"
+import "std:unicode"
+import "std:encoding"
 import "column.gu"
+import "common.gu"
+import "frame.gu"
+
+# A `text` column, or a category of text: the string methods accept both.
+fn text_like(column: Column) -> Bool:
+    return column_kind(column) == "text" or column_kind(column) == "category"
 
 fn text_kind_error(column: Column) -> StdError:
     return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected text")
@@ -11,7 +20,7 @@ fn text_kind_error(column: Column) -> StdError:
 # A mask of rows where `test` holds for the row's text, evaluated once per dictionary entry; a
 # missing row is false (pandas 3's string type gives false there too).
 fn dictionary_mask(column: Column, how: Text, needle: Text) -> Result[Array[bool], StdError]:
-    if column_kind(column) != "text":
+    if not text_like(column):
         return Err(text_kind_error(column))
     var hits: List[Bool] = []
     for entry in column_dictionary(column):
@@ -42,7 +51,7 @@ pub fn column_ends_with(column: Column, suffix: Text) -> Result[Array[bool], Std
 # Rewrites each dictionary entry. Entries that become equal (`A` and `a` lowercased) share one
 # code, so the new dictionary is the distinct results in order of first appearance.
 fn rewrite(column: Column, how: Text) -> Result[Column, StdError]:
-    if column_kind(column) != "text":
+    if not text_like(column):
         return Err(text_kind_error(column))
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
@@ -76,3 +85,1482 @@ pub fn column_upper(column: Column) -> Result[Column, StdError]:
 
 pub fn column_strip(column: Column) -> Result[Column, StdError]:
     return rewrite(column, "strip")
+
+# ---- Machinery shared by the methods below -----------------------------------------------------
+
+fn regex_failure(problem: StdError) -> StdError:
+    return value_error("invalid pattern: " + problem.message)
+
+fn require_text_like(column: Column) -> Result[Bool, StdError]:
+    if not text_like(column):
+        return Err(text_kind_error(column))
+    return Ok(true)
+
+fn no_text_rows(column: Column) -> Column:
+    var none: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        set none = list_push(none, None)
+        set row = row + 1
+    return column_text_opt(column_name(column), none)
+
+# `f` on each distinct text, gathered by code; texts that map to one result share a code.
+fn map_entries(column: Column, f: fn(Text) -> Result[Text, StdError]) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    var seen: Map[Text, Int] = {}
+    var dictionary: List[Text] = []
+    var mapping: List[Int] = []
+    for entry in column_dictionary(column):
+        let next = f(entry)?
+        match map_get(seen, next):
+            Some(code):
+                set mapping = list_push(mapping, code)
+            None:
+                set seen = map_set(seen, next, len(dictionary))
+                set mapping = list_push(mapping, len(dictionary))
+                set dictionary = list_push(dictionary, next)
+    if len(mapping) == 0:
+        return Ok(no_text_rows(column))
+    return column_from_codes(column_name(column), array_take(array_i64(mapping), column_codes(column)), dictionary, column_valid(column))
+
+fn map_entries_plain(column: Column, f: fn(Text) -> Text) -> Result[Column, StdError]:
+    return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: Ok(f(entry)))
+
+# `f` on each distinct text; a missing row takes `missing`.
+fn mask_entries(column: Column, missing: Bool, f: fn(Text) -> Result[Bool, StdError]) -> Result[Array[bool], StdError]:
+    let checked = require_text_like(column)?
+    var hits: List[Bool] = []
+    for entry in column_dictionary(column):
+        set hits = list_push(hits, f(entry)?)
+    return Ok(mask_of_hits(column, missing, array_bool(hits)))
+
+# The rows whose text is one of the `hits` (a flag for each distinct text); a missing row takes `missing`.
+fn mask_of_hits(column: Column, missing: Bool, hits: Array[bool]) -> Array[bool]:
+    if array_size(hits) == 0:
+        return array_bool_full([column_len(column)], missing)
+    let found = array_take(hits, column_codes(column))
+    if column_missing(column) == 0:
+        return found
+    let valid = column_valid(column)
+    if missing:
+        return array_or(found, array_not(valid))
+    return array_and(found, valid)
+
+# A text column from what each distinct entry of `column` became (`mapped`, a code for each entry).
+fn column_of_mapped(column: Column, mapped: TextMapping) -> Result[Column, StdError]:
+    if array_size(mapped.codes) == 0:
+        return Ok(no_text_rows(column))
+    return column_from_codes(column_name(column), array_take(mapped.codes, column_codes(column)), mapped.unique, column_valid(column))
+
+# An `i64` column from a number for each distinct entry of `column`; a missing row is missing.
+fn column_of_entry_ints(column: Column, table: Array[i64]) -> Column:
+    if array_size(table) == 0:
+        return column_from_i64(column_name(column), array_i64_zeros([column_len(column)]), array_bool_full([column_len(column)], false))
+    let valid = column_valid(column)
+    return column_from_i64(column_name(column), array_where(valid, array_take(table, column_codes(column)), array_i64_zeros([column_len(column)])), valid)
+
+# `f` on each distinct text as an `i64` column; `None` and missing rows are missing.
+fn ints_entries(column: Column, f: fn(Text) -> Result[Option[Int], StdError]) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    var table: List[Option[Int]] = []
+    for entry in column_dictionary(column):
+        set table = list_push(table, f(entry)?)
+    var out: List[Option[Int]] = []
+    var row = 0
+    let valid = column_valid(column)
+    let codes = column_codes(column)
+    while row < column_len(column):
+        if array_get(valid, row):
+            set out = list_push(out, table[array_get(codes, row)])
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_i64_opt(column_name(column), out))
+
+# `f` on each distinct text as a `list` of text column.
+fn lists_entries(column: Column, f: fn(Text) -> Result[List[Text], StdError]) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    var table: List[List[Text]] = []
+    for entry in column_dictionary(column):
+        set table = list_push(table, f(entry)?)
+    var offsets: List[Int] = [0]
+    var items: List[Text] = []
+    var row = 0
+    let valid = column_valid(column)
+    let codes = column_codes(column)
+    while row < column_len(column):
+        if array_get(valid, row):
+            for item in table[array_get(codes, row)]:
+                set items = list_push(items, item)
+        set offsets = list_push(offsets, len(items))
+        set row = row + 1
+    return column_from_list(column_name(column), array_i64(offsets), column_text("element", items), valid)
+
+# The code point of each scalar of `text` (decoded from its UTF-8 bytes).
+fn code_points(text: Text) -> List[Int]:
+    let bytes = encoding_utf8_encode(text)
+    var out: List[Int] = []
+    var at = 0
+    while at < len(bytes):
+        let lead = bytes[at]
+        if lead < 128:
+            set out = list_push(out, lead)
+            set at = at + 1
+        else if lead < 224:
+            set out = list_push(out, (lead - 192) * 64 + (bytes[at + 1] - 128))
+            set at = at + 2
+        else if lead < 240:
+            set out = list_push(out, (lead - 224) * 4096 + (bytes[at + 1] - 128) * 64 + (bytes[at + 2] - 128))
+            set at = at + 3
+        else:
+            set out = list_push(out, (lead - 240) * 262144 + (bytes[at + 1] - 128) * 4096 + (bytes[at + 2] - 128) * 64 + (bytes[at + 3] - 128))
+            set at = at + 4
+    return out
+
+fn prop(code: Int, name: Text) -> Bool:
+    match unicode_property(code, name):
+        Ok(flag):
+            return flag
+        Err(problem):
+            return false
+
+fn category_of(code: Int) -> Text:
+    match unicode_category(code):
+        Ok(name):
+            return name
+        Err(problem):
+            return "Cn"
+
+fn is_letter(code: Int) -> Bool:
+    return text_starts_with(category_of(code), "L")
+
+fn numeric_type(code: Int) -> Text:
+    match unicode_property_value(code, "numeric_type"):
+        Ok(name):
+            return name
+        Err(problem):
+            return "None"
+
+# Python's `str.isspace` set.
+fn is_space_code(code: Int) -> Bool:
+    return (code >= 9 and code <= 13) or (code >= 28 and code <= 32) or code == 133 or code == 160 or code == 5760 or (code >= 8192 and code <= 8202) or code == 8232 or code == 8233 or code == 8239 or code == 8287 or code == 12288
+
+fn is_space_char(c: Text) -> Bool:
+    let codes = code_points(c)
+    return len(codes) == 1 and is_space_code(codes[0])
+
+# ---- TEXT-01, TEXT-02, TEXT-16: matching ---------------------------------------------------------
+
+# Options of `column_contains_with` (pandas `str.contains(pat, case, flags, na, regex)`).
+pub record TextOptions:
+    regex: Bool
+    case_sensitive: Bool
+    flags: Int
+    na: Bool
+
+# pandas' defaults: a pattern is a regular expression, case matters, no flags, a missing row is false.
+pub fn text_options() -> TextOptions:
+    return TextOptions(true, true, 0, false)
+
+pub fn text_with_regex(options: TextOptions, value: Bool) -> TextOptions:
+    return TextOptions(value, options.case_sensitive, options.flags, options.na)
+
+pub fn text_with_case_sensitive(options: TextOptions, value: Bool) -> TextOptions:
+    return TextOptions(options.regex, value, options.flags, options.na)
+
+# flags: `std:regex` flags, for example `regex_multiline()` (`flags`).
+pub fn text_with_flags(options: TextOptions, value: Int) -> TextOptions:
+    return TextOptions(options.regex, options.case_sensitive, value, options.na)
+
+# na: the result for a missing row (`na`).
+pub fn text_with_na(options: TextOptions, value: Bool) -> TextOptions:
+    return TextOptions(options.regex, options.case_sensitive, options.flags, value)
+
+fn combined_flags(options: TextOptions) -> Int:
+    if options.case_sensitive:
+        return options.flags
+    return options.flags + regex_ignorecase() - ((options.flags // regex_ignorecase()) % 2) * regex_ignorecase()
+
+fn compiled(pattern: Text, options: TextOptions) -> Result[Regex, StdError]:
+    match regex_compile(pattern, combined_flags(options)):
+        Ok(re):
+            return Ok(re)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+fn try_regex_bool(result: Result[Bool, StdError]) -> Result[Bool, StdError]:
+    match result:
+        Ok(flag):
+            return Ok(flag)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# `str.contains(pat, case, flags, na, regex)`: with `regex` true the pattern is a Python regular
+# expression searched anywhere in the text; otherwise a literal (`case_sensitive` false compares
+# case-folded). A missing row takes `na`.
+pub fn column_contains_with(column: Column, pattern: Text, options: TextOptions) -> Result[Array[bool], StdError]:
+    if options.regex:
+        let re = compiled(pattern, options)?
+        let checked = require_text_like(column)?
+        match native_text_entry_mask(column_dictionary(column), pattern, combined_flags(options)):
+            Ok(hits):
+                return Ok(mask_of_hits(column, options.na, hits))
+            Err(message):
+                return Err(value_error("invalid pattern: " + message))
+    if options.case_sensitive:
+        return mask_entries(column, options.na, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_find(entry, pattern, 0) >= 0))
+    let folded = unicode_casefold(pattern)
+    return mask_entries(column, options.na, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_find(unicode_casefold(entry), folded, 0) >= 0))
+
+fn anchored(column: Column, pattern: Text, whole: Bool) -> Result[Array[bool], StdError]:
+    let checked = require_text_like(column)?
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: anchored_one(pattern, entry, whole))
+
+fn anchored_one(pattern: Text, entry: Text, whole: Bool) -> Result[Bool, StdError]:
+    var result = regex_match(pattern, entry)
+    if whole:
+        set result = regex_fullmatch(pattern, entry)
+    match result:
+        Ok(found):
+            match found:
+                Some(hit):
+                    return Ok(true)
+                None:
+                    return Ok(false)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# `str.match(pat)`: the pattern matches at the start of the text. `str.fullmatch(pat)`: it matches
+# the whole text. A missing row is false.
+pub fn column_match(column: Column, pattern: Text) -> Result[Array[bool], StdError]:
+    return anchored(column, pattern, false)
+
+pub fn column_fullmatch(column: Column, pattern: Text) -> Result[Array[bool], StdError]:
+    return anchored(column, pattern, true)
+
+# `starts_with` / `ends_with` / `contains` with `case_sensitive` false compare case-folded text.
+pub fn column_starts_with_with(column: Column, prefix: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]:
+    if case_sensitive:
+        return column_starts_with(column, prefix)
+    let folded = unicode_casefold(prefix)
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_starts_with(unicode_casefold(entry), folded)))
+
+pub fn column_ends_with_with(column: Column, suffix: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]:
+    if case_sensitive:
+        return column_ends_with(column, suffix)
+    let folded = unicode_casefold(suffix)
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(text_ends_with(unicode_casefold(entry), folded)))
+
+pub fn column_contains_text_with(column: Column, needle: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]:
+    return column_contains_with(column, needle, TextOptions(false, case_sensitive, 0, false))
+
+# True where the text equals `value` (case-folded when `case_sensitive` is false).
+pub fn column_equals_with(column: Column, value: Text, case_sensitive: Bool) -> Result[Array[bool], StdError]:
+    if case_sensitive:
+        return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(entry == value))
+    let folded = unicode_casefold(value)
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(unicode_casefold(entry) == folded))
+
+# `str.startswith(("a", "b"))`: true where the text starts with any of `prefixes`.
+pub fn column_starts_with_any(column: Column, prefixes: List[Text]) -> Result[Array[bool], StdError]:
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(any_prefix(entry, prefixes)))
+
+pub fn column_ends_with_any(column: Column, suffixes: List[Text]) -> Result[Array[bool], StdError]:
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(any_suffix(entry, suffixes)))
+
+fn any_prefix(entry: Text, prefixes: List[Text]) -> Bool:
+    for prefix in prefixes:
+        if text_starts_with(entry, prefix):
+            return true
+    return false
+
+fn any_suffix(entry: Text, suffixes: List[Text]) -> Bool:
+    for suffix in suffixes:
+        if text_ends_with(entry, suffix):
+            return true
+    return false
+
+# ---- TEXT-03: replace -----------------------------------------------------------------------------
+
+fn replace_literal(entry: Text, old: Text, new: Text, count: Int) -> Text:
+    if count < 0 and old != "":
+        return text_replace(entry, old, new)
+    var pieces: List[Text] = []
+    var rest = entry
+    var done = 0
+    if old == "":
+        # Python inserts `new` between every scalar and at both ends, at most `count` times.
+        var out = ""
+        var at = 0
+        let chars = text_chars(entry)
+        while at <= len(chars):
+            if count < 0 or done < count:
+                set out = out + new
+                set done = done + 1
+            if at < len(chars):
+                set out = out + chars[at]
+            set at = at + 1
+        return out
+    var out = ""
+    while count < 0 or done < count:
+        let at = text_find(rest, old, 0)
+        if at < 0:
+            break
+        set out = out + text_slice(rest, 0, at) + new
+        set rest = text_slice(rest, at + len(old), len(rest))
+        set done = done + 1
+    return out + rest
+
+# `str.replace(old, new, n, regex=False)`: every occurrence, or the first `count` (a negative `count`
+# is all). An empty `old` inserts `new` between the scalars and at both ends, as Python.
+pub fn column_replace_text(column: Column, old: Text, new: Text, count: Int) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 0, old, new, [count]))
+
+fn pattern_count(count: Int) -> Int:
+    if count < 0:
+        return 0
+    return count
+
+# `str.replace(pat, repl, n, regex=True)`: `repl` may use `\1` and `\g<name>`; `count` of 0 or less
+# replaces every match.
+pub fn column_replace_pattern(column: Column, pattern: Text, repl: Text, count: Int) -> Result[Column, StdError]:
+    return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: sub_one(pattern, entry, repl, pattern_count(count)))
+
+fn sub_one(pattern: Text, entry: Text, repl: Text, count: Int) -> Result[Text, StdError]:
+    match regex_sub(pattern, entry, repl, count):
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# The same with a function from the match to the replacement text (pandas' callable `repl`).
+pub fn column_replace_pattern_fn(column: Column, pattern: Text, f: fn(RegexMatch) -> Text) -> Result[Column, StdError]:
+    return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: replace_fn_one(pattern, entry, f))
+
+fn replace_fn_one(pattern: Text, entry: Text, f: fn(RegexMatch) -> Text) -> Result[Text, StdError]:
+    match regex_replace_with(pattern, entry, f):
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# ---- TEXT-04: split, partition ----------------------------------------------------------------------
+
+# Python's `str.split(sep, maxsplit)`; an empty `sep` splits at runs of white space and drops the
+# empty ends (`str.split()`).
+fn split_pieces(entry: Text, sep: Text, limit: Int) -> List[Text]:
+    var pieces: List[Text] = []
+    if sep == "":
+        let chars = text_chars(entry)
+        var at = 0
+        var current = ""
+        var in_word = false
+        var splits = 0
+        while at < len(chars):
+            let c = chars[at]
+            if is_space_char(c) and (limit < 0 or splits < limit):
+                if in_word:
+                    set pieces = list_push(pieces, current)
+                    set current = ""
+                    set in_word = false
+                    set splits = splits + 1
+            else if is_space_char(c) and not in_word:
+                let skip = 0
+            else:
+                set current = current + c
+                set in_word = true
+            set at = at + 1
+        if in_word:
+            set pieces = list_push(pieces, text_trim_start_space(current))
+        return pieces
+    var rest = entry
+    var splits = 0
+    while limit < 0 or splits < limit:
+        let at = text_find(rest, sep, 0)
+        if at < 0:
+            break
+        set pieces = list_push(pieces, text_slice(rest, 0, at))
+        set rest = text_slice(rest, at + len(sep), len(rest))
+        set splits = splits + 1
+    set pieces = list_push(pieces, rest)
+    return pieces
+
+fn text_trim_start_space(value: Text) -> Text:
+    let chars = text_chars(value)
+    var at = 0
+    while at < len(chars) and is_space_char(chars[at]):
+        set at = at + 1
+    return text_slice(value, at, len(value))
+
+fn rsplit_pieces(entry: Text, sep: Text, limit: Int) -> List[Text]:
+    if limit < 0:
+        return split_pieces(entry, sep, -1)
+    # Split from the right: reverse positions are found by scanning scalars.
+    var pieces: List[Text] = []
+    var rest = entry
+    var splits = 0
+    if sep == "":
+        let chars = text_chars(entry)
+        var end = len(chars)
+        while end > 0 and is_space_char(chars[end - 1]):
+            set end = end - 1
+        var stop = end
+        while stop > 0 and splits < limit:
+            var start = stop
+            while start > 0 and not is_space_char(chars[start - 1]):
+                set start = start - 1
+            set pieces = list_push(pieces, text_join(slice_chars(chars, start, stop), ""))
+            set stop = start
+            while stop > 0 and is_space_char(chars[stop - 1]):
+                set stop = stop - 1
+            set splits = splits + 1
+        if stop > 0:
+            set pieces = list_push(pieces, text_join(slice_chars(chars, 0, stop), ""))
+        return list_reverse(pieces)
+    while splits < limit:
+        let at = last_find(rest, sep)
+        if at < 0:
+            break
+        set pieces = list_push(pieces, text_slice(rest, at + len(sep), len(rest)))
+        set rest = text_slice(rest, 0, at)
+        set splits = splits + 1
+    set pieces = list_push(pieces, rest)
+    return list_reverse(pieces)
+
+fn slice_chars(chars: List[Text], start: Int, stop: Int) -> List[Text]:
+    var out: List[Text] = []
+    var at = start
+    while at < stop:
+        set out = list_push(out, chars[at])
+        set at = at + 1
+    return out
+
+fn list_reverse(values: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    var at = len(values) - 1
+    while at >= 0:
+        set out = list_push(out, values[at])
+        set at = at - 1
+    return out
+
+# The scalar position of the last occurrence of `needle` in `value`, or -1.
+fn last_find(value: Text, needle: Text) -> Int:
+    var best = -1
+    var from = 0
+    while true:
+        let at = text_find(value, needle, from)
+        if at < 0:
+            break
+        set best = at
+        set from = at + 1
+    return best
+
+# `str.split(sep, n)` as a `list` of text column: at most `limit` splits (a negative `limit` is
+# unlimited); an empty `sep` splits at white space. A missing row stays missing.
+pub fn column_split(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]:
+    return lists_entries(column, fn(entry: Text) -> Result[List[Text], StdError]: Ok(split_pieces(entry, sep, limit)))
+
+pub fn column_rsplit(column: Column, sep: Text, limit: Int) -> Result[Column, StdError]:
+    return lists_entries(column, fn(entry: Text) -> Result[List[Text], StdError]: Ok(rsplit_pieces(entry, sep, limit)))
+
+# `str.split(pat, n, regex=True)`: split at matches of a regular expression (`re.split`).
+pub fn column_split_pattern(column: Column, pattern: Text, limit: Int) -> Result[Column, StdError]:
+    return lists_entries(column, fn(entry: Text) -> Result[List[Text], StdError]: regex_split_one(pattern, entry, limit))
+
+fn regex_split_one(pattern: Text, entry: Text, limit: Int) -> Result[List[Text], StdError]:
+    var max = limit
+    if limit < 0:
+        set max = 0
+    match regex_split_limit(pattern, entry, max):
+        Ok(pieces):
+            return Ok(pieces)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+fn expand_lists(column: Column, lists: Column) -> Result[Frame, StdError]:
+    var width = 0
+    var row = 0
+    let offsets = column_offsets(lists)
+    while row < column_len(lists):
+        let size = array_get(offsets, row + 1) - array_get(offsets, row)
+        if size > width:
+            set width = size
+        set row = row + 1
+    let child = column_children(lists)[0]
+    var columns: List[Column] = []
+    var position = 0
+    while position < width:
+        var values: List[Option[Text]] = []
+        set row = 0
+        while row < column_len(lists):
+            let start = array_get(offsets, row)
+            let size = array_get(offsets, row + 1) - start
+            if array_get(column_valid(lists), row) and position < size:
+                set values = list_push(values, Some(column_cell_text(child, start + position)))
+            else:
+                set values = list_push(values, None)
+            set row = row + 1
+        set columns = list_push(columns, column_text_opt(int_to_text(position), values))
+        set position = position + 1
+    if len(columns) == 0:
+        return frame_new([column_text_opt("0", [])])
+    return frame_new(columns)
+
+# `str.split(sep, n, expand=True)`: a frame of text columns `0`, `1`, ...; a row with fewer pieces
+# is missing past its last piece.
+pub fn column_split_expand(column: Column, sep: Text, limit: Int) -> Result[Frame, StdError]:
+    return expand_lists(column, column_split(column, sep, limit)?)
+
+pub fn column_rsplit_expand(column: Column, sep: Text, limit: Int) -> Result[Frame, StdError]:
+    return expand_lists(column, column_rsplit(column, sep, limit)?)
+
+fn partition_frame(column: Column, sep: Text, from_right: Bool) -> Result[Frame, StdError]:
+    let checked = require_text_like(column)?
+    if sep == "":
+        return Err(value_error("empty separator"))
+    var heads: List[Option[Text]] = []
+    var mids: List[Option[Text]] = []
+    var tails: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        if not array_get(column_valid(column), row):
+            set heads = list_push(heads, None)
+            set mids = list_push(mids, None)
+            set tails = list_push(tails, None)
+        else:
+            let entry = column_cell_text(column, row)
+            var at = text_find(entry, sep, 0)
+            if from_right:
+                set at = last_find(entry, sep)
+            if at < 0 and from_right:
+                set heads = list_push(heads, Some(""))
+                set mids = list_push(mids, Some(""))
+                set tails = list_push(tails, Some(entry))
+            else if at < 0:
+                set heads = list_push(heads, Some(entry))
+                set mids = list_push(mids, Some(""))
+                set tails = list_push(tails, Some(""))
+            else:
+                set heads = list_push(heads, Some(text_slice(entry, 0, at)))
+                set mids = list_push(mids, Some(sep))
+                set tails = list_push(tails, Some(text_slice(entry, at + len(sep), len(entry))))
+        set row = row + 1
+    return frame_new([column_text_opt("0", heads), column_text_opt("1", mids), column_text_opt("2", tails)])
+
+# `str.partition(sep)` and `str.rpartition(sep)`: three text columns (before, the separator, after);
+# no separator gives the whole text in the first (last for `rpartition`) column.
+pub fn column_partition(column: Column, sep: Text) -> Result[Frame, StdError]:
+    return partition_frame(column, sep, false)
+
+pub fn column_rpartition(column: Column, sep: Text) -> Result[Frame, StdError]:
+    return partition_frame(column, sep, true)
+
+# ---- TEXT-05: extract, findall, count --------------------------------------------------------------
+
+fn group_labels(pattern: Text) -> Result[List[Text], StdError]:
+    match regex_group_names(pattern):
+        Ok(names):
+            var labels: List[Text] = []
+            var at = 0
+            while at < len(names):
+                if names[at] == "":
+                    set labels = list_push(labels, int_to_text(at))
+                else:
+                    set labels = list_push(labels, names[at])
+                set at = at + 1
+            return Ok(labels)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+fn push_cell(cells: List[List[Option[Text]]], at: Int, value: Option[Text]) -> List[List[Option[Text]]]:
+    var out: List[List[Option[Text]]] = []
+    var index = 0
+    while index < len(cells):
+        if index == at:
+            set out = list_push(out, list_push(cells[index], value))
+        else:
+            set out = list_push(out, cells[index])
+        set index = index + 1
+    return out
+
+fn group_text(found: RegexMatch, index: Int) -> Option[Text]:
+    if index >= len(found.groups):
+        return None
+    match found.groups[index]:
+        Some(group):
+            return Some(group.text)
+        None:
+            return None
+
+# `str.extract(pat)`: one text column per group (named groups give their names, the others `0`, `1`,
+# ...) from the first match in each row; no match is missing. A pattern without a group gives the whole
+# match in a column `0`.
+pub fn column_extract(column: Column, pattern: Text) -> Result[Frame, StdError]:
+    let checked = require_text_like(column)?
+    let labels = group_labels(pattern)?
+    var width = len(labels)
+    var whole = false
+    if width == 0:
+        set width = 1
+        set whole = true
+    var cells: List[List[Option[Text]]] = []
+    var g = 0
+    while g < width:
+        set cells = list_push(cells, [])
+        set g = g + 1
+    var table: List[Option[RegexMatch]] = []
+    for entry in column_dictionary(column):
+        match regex_find_match(pattern, entry):
+            Ok(found):
+                set table = list_push(table, found)
+            Err(problem):
+                return Err(regex_failure(problem))
+    var row = 0
+    while row < column_len(column):
+        var hit: Option[RegexMatch] = None
+        if array_get(column_valid(column), row):
+            set hit = table[array_get(column_codes(column), row)]
+        set g = 0
+        while g < width:
+            match hit:
+                Some(found):
+                    if whole:
+                        set cells = push_cell(cells, g, Some(found.text))
+                    else:
+                        set cells = push_cell(cells, g, group_text(found, g))
+                None:
+                    set cells = push_cell(cells, g, None)
+            set g = g + 1
+        set row = row + 1
+    var columns: List[Column] = []
+    set g = 0
+    while g < width:
+        var label = "0"
+        if not whole:
+            set label = labels[g]
+        set columns = list_push(columns, column_text_opt(label, cells[g]))
+        set g = g + 1
+    return frame_new(columns)
+
+# `str.extractall(pat)`: every match of every row, as a frame with `row` and `match` (the position of
+# the match within the row; the frame's index) and the group columns.
+pub fn column_extract_all(column: Column, pattern: Text) -> Result[Frame, StdError]:
+    let checked = require_text_like(column)?
+    let labels = group_labels(pattern)?
+    var width = len(labels)
+    var whole = false
+    if width == 0:
+        set width = 1
+        set whole = true
+    var rows: List[Int] = []
+    var numbers: List[Int] = []
+    var cells: List[List[Option[Text]]] = []
+    var g = 0
+    while g < width:
+        set cells = list_push(cells, [])
+        set g = g + 1
+    var table: List[List[RegexMatch]] = []
+    for entry in column_dictionary(column):
+        match regex_find_all_matches(pattern, entry):
+            Ok(found):
+                set table = list_push(table, found)
+            Err(problem):
+                return Err(regex_failure(problem))
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            var number = 0
+            for found in table[array_get(column_codes(column), row)]:
+                set rows = list_push(rows, row)
+                set numbers = list_push(numbers, number)
+                set g = 0
+                while g < width:
+                    if whole:
+                        set cells = push_cell(cells, g, Some(found.text))
+                    else:
+                        set cells = push_cell(cells, g, group_text(found, g))
+                    set g = g + 1
+                set number = number + 1
+        set row = row + 1
+    var columns: List[Column] = [column_i64("row", rows), column_i64("match", numbers)]
+    set g = 0
+    while g < width:
+        var label = "0"
+        if not whole:
+            set label = labels[g]
+        set columns = list_push(columns, column_text_opt(label, cells[g]))
+        set g = g + 1
+    let frame = frame_new(columns)?
+    return frame_with_index(frame, ["row", "match"])
+
+# `str.findall(pat)`: the matches of each row as a `list` of text column (the first group of each match
+# when the pattern has one group, as Python's `re.findall`).
+pub fn column_findall(column: Column, pattern: Text) -> Result[Column, StdError]:
+    let labels = group_labels(pattern)?
+    return lists_entries(column, fn(entry: Text) -> Result[List[Text], StdError]: findall_one(pattern, entry, len(labels)))
+
+fn findall_one(pattern: Text, entry: Text, groups: Int) -> Result[List[Text], StdError]:
+    match regex_find_all_matches(pattern, entry):
+        Ok(found):
+            var out: List[Text] = []
+            for hit in found:
+                if groups == 0:
+                    set out = list_push(out, hit.text)
+                else if groups == 1:
+                    match group_text(hit, 0):
+                        Some(text):
+                            set out = list_push(out, text)
+                        None:
+                            set out = list_push(out, "")
+                else:
+                    set out = list_push(out, hit.text)
+            return Ok(out)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# `str.count(pat)`: the number of non-overlapping matches of a regular expression in each row.
+pub fn column_count_pattern(column: Column, pattern: Text) -> Result[Column, StdError]:
+    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: count_one(pattern, entry))
+
+fn count_one(pattern: Text, entry: Text) -> Result[Option[Int], StdError]:
+    match regex_find_all_matches(pattern, entry):
+        Ok(found):
+            return Ok(Some(len(found)))
+        Err(problem):
+            return Err(regex_failure(problem))
+
+# ---- TEXT-06, TEXT-07: positions, length, slicing -------------------------------------------------------
+
+fn clamp_range(size: Int, start: Option[Int], stop: Option[Int]) -> List[Int]:
+    var low = 0
+    var high = size
+    match start:
+        Some(value):
+            set low = value
+            if low < 0:
+                set low = low + size
+                if low < 0:
+                    set low = 0
+            if low > size:
+                set low = size
+        None:
+            let nothing = 0
+    match stop:
+        Some(value):
+            set high = value
+            if high < 0:
+                set high = high + size
+                if high < 0:
+                    set high = 0
+            if high > size:
+                set high = size
+        None:
+            let nothing = 0
+    return [low, high]
+
+fn find_one(entry: Text, sub: Text, start: Option[Int], stop: Option[Int], from_right: Bool) -> Int:
+    let range = clamp_range(len(entry), start, stop)
+    if range[0] > range[1]:
+        return -1
+    let window = text_slice(entry, range[0], range[1])
+    var at = text_find(window, sub, 0)
+    if from_right:
+        set at = last_find(window, sub)
+    if at < 0:
+        return -1
+    return at + range[0]
+
+# `str.find(sub, start, end)`: the position in scalars of the first occurrence of `sub` within
+# `[start, end)` (Python indices), -1 when absent. `column_rfind` finds the last.
+pub fn column_find(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: Ok(Some(find_one(entry, sub, start, stop, false))))
+
+pub fn column_rfind(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: Ok(Some(find_one(entry, sub, start, stop, true))))
+
+fn index_one(entry: Text, sub: Text, start: Option[Int], stop: Option[Int], from_right: Bool) -> Result[Option[Int], StdError]:
+    let at = find_one(entry, sub, start, stop, from_right)
+    if at < 0:
+        return Err(value_error("substring `" + sub + "` not found in `" + entry + "`"))
+    return Ok(Some(at))
+
+# `str.index` and `str.rindex`: like `find`, but a row without `sub` is `E_FRAME_VALUE`.
+pub fn column_index_of(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: index_one(entry, sub, start, stop, false))
+
+pub fn column_rindex_of(column: Column, sub: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    return ints_entries(column, fn(entry: Text) -> Result[Option[Int], StdError]: index_one(entry, sub, start, stop, true))
+
+# `str.len()`: the number of Unicode scalars of each row.
+pub fn column_text_len(column: Column) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    return Ok(column_of_entry_ints(column, native_text_entry_ints(column_dictionary(column), 0)))
+
+fn step_slice(entry: Text, start: Option[Int], stop: Option[Int], step: Int) -> Text:
+    let chars = text_chars(entry)
+    let size = len(chars)
+    var out = ""
+    if step > 0:
+        let range = clamp_range(size, start, stop)
+        var at = range[0]
+        while at < range[1]:
+            set out = out + chars[at]
+            set at = at + step
+        return out
+    # negative step: Python's defaults run from the end to the start
+    var from = size - 1
+    var to = -1
+    match start:
+        Some(value):
+            set from = value
+            if from < 0:
+                set from = from + size
+            if from >= size:
+                set from = size - 1
+        None:
+            let nothing = 0
+    match stop:
+        Some(value):
+            set to = value
+            if to < 0:
+                set to = to + size
+                if to < -1:
+                    set to = -1
+        None:
+            let nothing = 0
+    var at = from
+    while at > to and at >= 0:
+        set out = out + chars[at]
+        set at = at + step
+    return out
+
+# `str.slice(start, stop, step)` with Python's negative indices; `step` is not 0.
+pub fn column_slice_text(column: Column, start: Option[Int], stop: Option[Int], step: Int) -> Result[Column, StdError]:
+    if step == 0:
+        return Err(value_error("slice step cannot be zero"))
+    let checked = require_text_like(column)?
+    var bounds = [0, 0, 0, 0, step]
+    match start:
+        Some(value):
+            set bounds = list_set(bounds, 0, 1)
+            set bounds = list_set(bounds, 1, value)
+        None:
+            let nothing = 0
+    match stop:
+        Some(value):
+            set bounds = list_set(bounds, 2, 1)
+            set bounds = list_set(bounds, 3, value)
+        None:
+            let nothing = 0
+    return column_of_mapped(column, native_text_entry_map(column_dictionary(column), 1, "", "", bounds))
+
+# `str.get(i)` / `str[i]`: the scalar at `index` (negative counts from the end); missing when out of range.
+pub fn column_char_at(column: Column, index: Int) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    var table: List[Option[Text]] = []
+    for entry in column_dictionary(column):
+        var at = index
+        if at < 0:
+            set at = at + len(entry)
+        if at < 0 or at >= len(entry):
+            set table = list_push(table, None)
+        else:
+            set table = list_push(table, Some(text_chars(entry)[at]))
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set out = list_push(out, table[array_get(column_codes(column), row)])
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+# `str.slice_replace(start, stop, repl)`: the scalars in `[start, stop)` replaced by `repl`.
+pub fn column_slice_replace(column: Column, start: Option[Int], stop: Option[Int], repl: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: slice_replace_one(entry, start, stop, repl))
+
+fn slice_replace_one(entry: Text, start: Option[Int], stop: Option[Int], repl: Text) -> Text:
+    let range = clamp_range(len(entry), start, stop)
+    var high = range[1]
+    if high < range[0]:
+        set high = range[0]
+    return text_slice(entry, 0, range[0]) + repl + text_slice(entry, high, len(entry))
+
+# ---- TEXT-08: strip variants and prefixes --------------------------------------------------------------
+
+fn strip_one(entry: Text, chars: Option[Text], left: Bool, right: Bool) -> Text:
+    let scalars = text_chars(entry)
+    var low = 0
+    var high = len(scalars)
+    var members: List[Text] = []
+    var has_members = false
+    match chars:
+        Some(value):
+            set members = text_chars(value)
+            set has_members = true
+        None:
+            let nothing = 0
+    if left:
+        while low < high and strips(scalars[low], members, has_members):
+            set low = low + 1
+    if right:
+        while high > low and strips(scalars[high - 1], members, has_members):
+            set high = high - 1
+    return text_slice(entry, low, high)
+
+fn strips(c: Text, members: List[Text], has_members: Bool) -> Bool:
+    if not has_members:
+        return is_space_char(c)
+    for member in members:
+        if member == c:
+            return true
+    return false
+
+# `str.strip()`, `lstrip()`, `rstrip()`: Python's white space (`str.isspace`) from the ends.
+pub fn column_lstrip(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: strip_one(entry, None, true, false))
+
+pub fn column_rstrip(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: strip_one(entry, None, false, true))
+
+# `str.strip(to_strip)`, `lstrip(to_strip)`, `rstrip(to_strip)`: any of the scalars of `chars` from the ends.
+pub fn column_strip_chars(column: Column, chars: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: strip_one(entry, Some(chars), true, true))
+
+pub fn column_lstrip_chars(column: Column, chars: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: strip_one(entry, Some(chars), true, false))
+
+pub fn column_rstrip_chars(column: Column, chars: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: strip_one(entry, Some(chars), false, true))
+
+# `str.removeprefix(prefix)` and `str.removesuffix(suffix)`.
+pub fn column_remove_prefix(column: Column, prefix: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: remove_prefix_one(entry, prefix))
+
+pub fn column_remove_suffix(column: Column, suffix: Text) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: remove_suffix_one(entry, suffix))
+
+fn remove_prefix_one(entry: Text, prefix: Text) -> Text:
+    if prefix != "" and text_starts_with(entry, prefix):
+        return text_slice(entry, len(prefix), len(entry))
+    return entry
+
+fn remove_suffix_one(entry: Text, suffix: Text) -> Text:
+    if suffix != "" and text_ends_with(entry, suffix):
+        return text_slice(entry, 0, len(entry) - len(suffix))
+    return entry
+
+# ---- TEXT-09: case --------------------------------------------------------------------------------------
+
+fn title_char(c: Text) -> Text:
+    return unicode_title(c)
+
+# Python's lowercase of the scalar at `at`: capital sigma becomes final sigma at the end of a word.
+fn lower_at(chars: List[Text], codes: List[Int], at: Int) -> Text:
+    if codes[at] != 931:
+        return text_lower(chars[at])
+    var before = at - 1
+    while before >= 0 and prop(codes[before], "case_ignorable"):
+        set before = before - 1
+    var after = at + 1
+    while after < len(chars) and prop(codes[after], "case_ignorable"):
+        set after = after + 1
+    let cased_before = before >= 0 and prop(codes[before], "cased")
+    let cased_after = after < len(chars) and prop(codes[after], "cased")
+    if cased_before and not cased_after:
+        return "\u{3c2}"
+    return text_lower(chars[at])
+
+fn title_one(entry: Text) -> Text:
+    let chars = text_chars(entry)
+    let codes = code_points(entry)
+    var out = ""
+    var previous_cased = false
+    var at = 0
+    while at < len(chars):
+        if previous_cased:
+            set out = out + lower_at(chars, codes, at)
+        else:
+            set out = out + title_char(chars[at])
+        set previous_cased = prop(codes[at], "cased")
+        set at = at + 1
+    return out
+
+fn capitalize_one(entry: Text) -> Text:
+    let chars = text_chars(entry)
+    let codes = code_points(entry)
+    var out = ""
+    var at = 0
+    while at < len(chars):
+        if at == 0:
+            set out = title_char(chars[0])
+        else:
+            set out = out + lower_at(chars, codes, at)
+        set at = at + 1
+    return out
+
+fn swapcase_one(entry: Text) -> Text:
+    let chars = text_chars(entry)
+    let codes = code_points(entry)
+    var out = ""
+    var at = 0
+    while at < len(chars):
+        if prop(codes[at], "uppercase"):
+            set out = out + lower_at(chars, codes, at)
+        else if prop(codes[at], "lowercase"):
+            set out = out + text_upper(chars[at])
+        else:
+            set out = out + chars[at]
+        set at = at + 1
+    return out
+
+# `str.title()`, `str.capitalize()`, `str.swapcase()` and `str.casefold()` by Python's rules
+# (`title` capitalises after every uncased scalar, `capitalize` lowers the rest).
+pub fn column_title(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, title_one)
+
+pub fn column_capitalize(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, capitalize_one)
+
+pub fn column_swapcase(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, swapcase_one)
+
+pub fn column_casefold(column: Column) -> Result[Column, StdError]:
+    return map_entries_plain(column, unicode_casefold)
+
+# ---- TEXT-10: padding -------------------------------------------------------------------------------------
+
+fn repeat_text(piece: Text, times: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < times:
+        set out = out + piece
+        set at = at + 1
+    return out
+
+# `side` is `left` (pad on the left, `rjust`), `right` (`ljust`) or `both` (`center`).
+fn pad_one(entry: Text, width: Int, side: Text, fill: Text) -> Text:
+    let size = len(entry)
+    if size >= width:
+        return entry
+    let extra = width - size
+    if side == "left":
+        return repeat_text(fill, extra) + entry
+    if side == "right":
+        return entry + repeat_text(fill, extra)
+    # Python's center: the extra scalar goes to the left when the margin and width are both odd.
+    var left = extra // 2 + (extra % width) % 2 * (width % 2)
+    set left = extra // 2 + (extra % 2) * (width % 2)
+    return repeat_text(fill, left) + entry + repeat_text(fill, extra - left)
+
+fn pad_checked(column: Column, width: Int, side: Text, fill: Text) -> Result[Column, StdError]:
+    if len(fill) != 1:
+        return Err(value_error("the fill character must be exactly one scalar, got `" + fill + "`"))
+    if side != "left" and side != "right" and side != "both":
+        return Err(value_error("side is `left`, `right` or `both`, got `" + side + "`"))
+    return map_entries_plain(column, fn(entry: Text) -> Text: pad_one(entry, width, side, fill))
+
+# `str.pad(width, side, fillchar)`: pad to `width` scalars on the `left`, `right` or `both` sides.
+pub fn column_pad(column: Column, width: Int, side: Text, fill: Text) -> Result[Column, StdError]:
+    return pad_checked(column, width, side, fill)
+
+pub fn column_center(column: Column, width: Int, fill: Text) -> Result[Column, StdError]:
+    return pad_checked(column, width, "both", fill)
+
+pub fn column_ljust(column: Column, width: Int, fill: Text) -> Result[Column, StdError]:
+    return pad_checked(column, width, "right", fill)
+
+pub fn column_rjust(column: Column, width: Int, fill: Text) -> Result[Column, StdError]:
+    return pad_checked(column, width, "left", fill)
+
+fn zfill_one(entry: Text, width: Int) -> Text:
+    let size = len(entry)
+    if size >= width:
+        return entry
+    let chars = text_chars(entry)
+    let zeros = repeat_text("0", width - size)
+    if size > 0 and (chars[0] == "+" or chars[0] == "-"):
+        return chars[0] + zeros + text_slice(entry, 1, size)
+    return zeros + entry
+
+# `str.zfill(width)`: zeros on the left, after a leading sign.
+pub fn column_zfill(column: Column, width: Int) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: zfill_one(entry, width))
+
+# ---- TEXT-11: predicates -----------------------------------------------------------------------------------
+
+fn class_of(entry: Text, class: Text) -> Bool:
+    let codes = code_points(entry)
+    if class == "isascii":
+        for code in codes:
+            if code >= 128:
+                return false
+        return true
+    if len(codes) == 0:
+        return false
+    if class == "islower" or class == "isupper" or class == "istitle":
+        return case_class(codes, class)
+    for code in codes:
+        if class == "isspace":
+            if not is_space_code(code):
+                return false
+        else if class == "isalpha":
+            if not is_letter(code):
+                return false
+        else if class == "isdecimal":
+            if numeric_type(code) != "Decimal":
+                return false
+        else if class == "isdigit":
+            let kind = numeric_type(code)
+            if kind != "Decimal" and kind != "Digit":
+                return false
+        else if class == "isnumeric":
+            let kind = numeric_type(code)
+            if kind != "Decimal" and kind != "Digit" and kind != "Numeric":
+                return false
+        else:
+            # isalnum
+            let kind = numeric_type(code)
+            if not is_letter(code) and kind != "Decimal" and kind != "Digit" and kind != "Numeric":
+                return false
+    return true
+
+fn case_class(codes: List[Int], class: Text) -> Bool:
+    var cased = false
+    var previous = false
+    for code in codes:
+        let upper = prop(code, "uppercase")
+        let lower = prop(code, "lowercase")
+        let title = category_of(code) == "Lt"
+        if class == "isupper":
+            if lower or title:
+                return false
+            if upper:
+                set cased = true
+        else if class == "islower":
+            if upper or title:
+                return false
+            if lower:
+                set cased = true
+        else:
+            if upper or title:
+                if previous:
+                    return false
+                set previous = true
+                set cased = true
+            else if lower:
+                if not previous:
+                    return false
+                set previous = true
+                set cased = true
+            else:
+                set previous = false
+    return cased
+
+# `str.isalnum`, `isalpha`, `isdigit`, `isspace`, `islower`, `isupper`, `istitle`, `isnumeric`,
+# `isdecimal` and `isascii` by Python's definitions (an empty text is false except for `isascii`).
+# `class` is one of those ten names; a missing row is false.
+pub fn column_is_text_class(column: Column, class: Text) -> Result[Array[bool], StdError]:
+    if not (class == "isalnum" or class == "isalpha" or class == "isdigit" or class == "isspace" or class == "islower" or class == "isupper" or class == "istitle" or class == "isnumeric" or class == "isdecimal" or class == "isascii"):
+        return Err(value_error("`" + class + "` is not one of isalnum isalpha isdigit isspace islower isupper istitle isnumeric isdecimal isascii"))
+    return mask_entries(column, false, fn(entry: Text) -> Result[Bool, StdError]: Ok(class_of(entry, class)))
+
+# ---- TEXT-12: cat, join, repeat -----------------------------------------------------------------------------
+
+# `str.cat(others, sep, na_rep)`: the columns joined row by row with `sep`. A row with a missing part is
+# missing unless `na_rep` gives the text to use for it.
+pub fn column_concat_text(columns: List[Column], sep: Text, na_rep: Option[Text]) -> Result[Column, StdError]:
+    if len(columns) == 0:
+        return Err(shape_failure("column_concat_text needs at least one column"))
+    let rows = column_len(columns[0])
+    for column in columns:
+        let checked = require_text_like(column)?
+        if column_len(column) != rows:
+            return Err(shape_failure("column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, expected " + int_to_text(rows)))
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < rows:
+        var parts: List[Text] = []
+        var missing = false
+        for column in columns:
+            if array_get(column_valid(column), row):
+                set parts = list_push(parts, column_cell_text(column, row))
+            else:
+                match na_rep:
+                    Some(replacement):
+                        set parts = list_push(parts, replacement)
+                    None:
+                        set missing = true
+        if missing:
+            set out = list_push(out, None)
+        else:
+            set out = list_push(out, Some(text_join(parts, sep)))
+        set row = row + 1
+    return Ok(column_text_opt(column_name(columns[0]), out))
+
+# `str.cat(sep=sep)`: the whole column joined into one text; missing rows are left out.
+pub fn column_cat_all(column: Column, sep: Text) -> Result[Text, StdError]:
+    let checked = require_text_like(column)?
+    var parts: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set parts = list_push(parts, column_cell_text(column, row))
+        set row = row + 1
+    return Ok(text_join(parts, sep))
+
+# `str.join(sep)` on a `list` of text column: each row's elements joined with `sep`.
+pub fn column_list_join(column: Column, sep: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "list":
+        return Err(kind_failure(column, "list of text"))
+    let child = column_children(column)[0]
+    let offsets = column_offsets(column)
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            var parts: List[Text] = []
+            var at = array_get(offsets, row)
+            while at < array_get(offsets, row + 1):
+                set parts = list_push(parts, column_cell_text(child, at))
+                set at = at + 1
+            set out = list_push(out, Some(text_join(parts, sep)))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+# `str.repeat(n)`: each text `n` times.
+pub fn column_repeat(column: Column, times: Int) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: repeat_text(entry, times))
+
+# ---- TEXT-13: encode, decode --------------------------------------------------------------------------------
+
+fn encode_one(entry: Text, encoding: Text, errors: Text) -> Result[Bytes, StdError]:
+    if encoding == "utf-8" or encoding == "utf8" or encoding == "UTF-8":
+        return Ok(encoding_utf8_encode(entry))
+    var limit = 0
+    if encoding == "ascii" or encoding == "us-ascii":
+        set limit = 128
+    else if encoding == "latin-1" or encoding == "latin1" or encoding == "iso-8859-1":
+        set limit = 256
+    else:
+        return Err(value_error("unknown encoding `" + encoding + "` (utf-8, ascii and latin-1 can encode)"))
+    var codes: List[Int] = []
+    for code in code_points(entry):
+        if code < limit:
+            set codes = list_push(codes, code)
+        else if errors == "replace":
+            set codes = list_push(codes, 63)
+        else if errors == "ignore":
+            let skip = 0
+        else:
+            return Err(value_error("`" + entry + "` cannot be encoded as " + encoding))
+    return Ok(bytes_from_ints(codes))
+
+fn bytes_from_ints(values: List[Int]) -> Bytes:
+    return array_to_bytes(array_u8_from_ints(values))
+
+fn array_u8_from_ints(values: List[Int]) -> Array[u8]:
+    return array_to_u8(array_i64(values))
+
+# `str.encode(encoding, errors)`: a `bytes` column; `utf-8`, `ascii` and `latin-1` encode, and `errors` is
+# `strict`, `replace` or `ignore`.
+pub fn column_encode(column: Column, encoding: Text, errors: Text) -> Result[Column, StdError]:
+    let checked = require_text_like(column)?
+    var out: List[Option[Bytes]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            set out = list_push(out, Some(encode_one(column_cell_text(column, row), encoding, errors)?))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_bytes_opt(column_name(column), out))
+
+# `bytes.decode(encoding, errors)`: a text column from a `bytes` column (`strict` raises on invalid input).
+pub fn column_decode(column: Column, encoding: Text, errors: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "bytes":
+        return Err(kind_failure(column, "bytes"))
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            let data = unwrap(column_get_bytes(column, row))
+            if errors == "strict":
+                match encoding_decode_strict(data, encoding):
+                    Ok(text):
+                        set out = list_push(out, Some(text))
+                    Err(problem):
+                        return Err(value_error("row " + int_to_text(row) + ": " + problem.message))
+            else:
+                match encoding_decode(data, encoding):
+                    Ok(text):
+                        if errors == "ignore":
+                            set out = list_push(out, Some(text_replace(text, "\u{fffd}", "")))
+                        else:
+                            set out = list_push(out, Some(text))
+                    Err(problem):
+                        return Err(value_error("row " + int_to_text(row) + ": " + problem.message))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+# ---- TEXT-14: normalize, translate, wrap -----------------------------------------------------------------------
+
+# `str.normalize(form)`: `NFC`, `NFD`, `NFKC` or `NFKD`.
+pub fn column_normalize(column: Column, form: Text) -> Result[Column, StdError]:
+    return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: normalize_one(entry, form))
+
+fn normalize_one(entry: Text, form: Text) -> Result[Text, StdError]:
+    match unicode_normalize(entry, form):
+        Ok(done):
+            return Ok(done)
+        Err(problem):
+            return Err(value_error(problem.message))
+
+# `str.translate(table)`: each scalar that is a key of `table` becomes its value (`""` deletes it).
+pub fn column_translate(column: Column, table: Map[Text, Text]) -> Result[Column, StdError]:
+    return map_entries_plain(column, fn(entry: Text) -> Text: translate_one(entry, table))
+
+fn translate_one(entry: Text, table: Map[Text, Text]) -> Text:
+    var out = ""
+    for c in text_chars(entry):
+        match map_get(table, c):
+            Some(replacement):
+                set out = out + replacement
+            None:
+                set out = out + c
+    return out
+
+fn is_wrap_space(c: Text) -> Bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\u{b}" or c == "\u{c}" or c == "\r"
+
+# Python's `textwrap` word separator: runs of white space, hyphenated words and em dashes.
+fn wrap_chunks(entry: Text) -> Result[List[Text], StdError]:
+    var expanded = ""
+    var column_at = 0
+    for c in text_chars(entry):
+        if c == "\t":
+            let fill = 8 - column_at % 8
+            set expanded = expanded + repeat_text(" ", fill)
+            set column_at = column_at + fill
+        else if c == "\n" or c == "\r":
+            set expanded = expanded + " "
+            set column_at = 0
+        else if c == "\u{b}" or c == "\u{c}":
+            set expanded = expanded + " "
+            set column_at = column_at + 1
+        else:
+            set expanded = expanded + c
+            set column_at = column_at + 1
+    let pattern = "([\\t\\n\\x0b\\x0c\\r ]+|(?<=[\\w!\"'&.,?])-{2,}(?=\\w)|[^\\t\\n\\x0b\\x0c\\r ]+?(?:-(?:(?<=[^\\d\\W]{2}-)|(?<=[^\\d\\W]-[^\\d\\W]-))(?=[^\\d\\W]-?[^\\d\\W])|(?=[\\t\\n\\x0b\\x0c\\r ]|\\Z)|(?<=[\\w!\"'&.,?])(?=-{2,}\\w)))"
+    match regex_find_all_matches(pattern, expanded):
+        Ok(found):
+            var out: List[Text] = []
+            for hit in found:
+                set out = list_push(out, hit.text)
+            return Ok(out)
+        Err(problem):
+            return Err(regex_failure(problem))
+
+fn all_space(chunk: Text) -> Bool:
+    for c in text_chars(chunk):
+        if not is_wrap_space(c):
+            return false
+    return len(chunk) > 0
+
+fn wrap_one(entry: Text, width: Int) -> Result[List[Text], StdError]:
+    let chunks = wrap_chunks(entry)?
+    var lines: List[Text] = []
+    var pending: List[Text] = []
+    var at = 0
+    var rest: List[Text] = []
+    var index = len(chunks) - 1
+    while index >= 0:
+        set rest = list_push(rest, chunks[index])
+        set index = index - 1
+    while len(rest) > 0:
+        var current: List[Text] = []
+        var current_len = 0
+        if len(lines) > 0 and all_space(rest[len(rest) - 1]):
+            set rest = list_pop_last(rest)
+            continue
+        while len(rest) > 0:
+            let chunk = rest[len(rest) - 1]
+            if current_len + len(chunk) <= width:
+                set current = list_push(current, chunk)
+                set current_len = current_len + len(chunk)
+                set rest = list_pop_last(rest)
+            else:
+                break
+        if len(rest) > 0 and len(rest[len(rest) - 1]) > width:
+            let room = width - current_len
+            if room > 0 or len(current) == 0:
+                var take = room
+                if take < 1:
+                    set take = 1
+                let chunk = rest[len(rest) - 1]
+                set current = list_push(current, text_slice(chunk, 0, take))
+                set rest = list_pop_last(rest)
+                set rest = list_push(rest, text_slice(chunk, take, len(chunk)))
+        while len(current) > 0 and all_space(current[len(current) - 1]):
+            set current = list_pop_last(current)
+        if len(current) > 0:
+            set lines = list_push(lines, text_join(current, ""))
+    return Ok(lines)
+
+fn list_pop_last(values: List[Text]) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    while at < len(values) - 1:
+        set out = list_push(out, values[at])
+        set at = at + 1
+    return out
+
+# `str.wrap(width)`: Python's `textwrap.fill`: breaks at white space and after hyphens, splits words longer
+# than `width`, drops the white space at the line ends and joins the lines with a line feed.
+pub fn column_wrap(column: Column, width: Int) -> Result[Column, StdError]:
+    if width < 1:
+        return Err(value_error("width must be at least 1"))
+    return map_entries(column, fn(entry: Text) -> Result[Text, StdError]: wrap_joined(entry, width))
+
+fn wrap_joined(entry: Text, width: Int) -> Result[Text, StdError]:
+    return Ok(text_join(wrap_one(entry, width)?, "\n"))
+
+# ---- TEXT-15: get_dummies ------------------------------------------------------------------------------------
+
+# `str.get_dummies(sep)`: one 0/1 `i64` column per distinct piece (sorted), named by the piece.
+pub fn column_text_dummies(column: Column, sep: Text) -> Result[Frame, StdError]:
+    let checked = require_text_like(column)?
+    var names: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    var per_row: List[List[Text]] = []
+    var row = 0
+    while row < column_len(column):
+        var pieces: List[Text] = []
+        if array_get(column_valid(column), row):
+            set pieces = split_pieces(column_cell_text(column, row), sep, -1)
+        set per_row = list_push(per_row, pieces)
+        for piece in pieces:
+            if not map_has(seen, piece):
+                set seen = map_set(seen, piece, 1)
+                set names = list_push(names, piece)
+        set row = row + 1
+    let ordered = sort(names)
+    var columns: List[Column] = []
+    for name in ordered:
+        var flags: List[Int] = []
+        for pieces in per_row:
+            var present = 0
+            for piece in pieces:
+                if piece == name:
+                    set present = 1
+            set flags = list_push(flags, present)
+        set columns = list_push(columns, column_i64(name, flags))
+    if len(columns) == 0:
+        return frame_new([])
+    return frame_new(columns)

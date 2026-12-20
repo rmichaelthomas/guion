@@ -1,0 +1,72 @@
+fn f0(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_set(ws, 0, 7)
+    var v0: List[Int] = [len(xs), n]
+    var v1 = ws
+    set v0 = list_push(v0, n + 2)
+    var v3 = f0(v0, v0, n - 1)
+    return f1(ws, v3, n - 1)
+
+fn f1(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return xs
+    var v0: List[Int] = [len(xs), n]
+    var v1: List[Int] = [len(v0), n]
+    var v2 = v1
+    for y in v0:
+        if len(v2) < 9:
+            set v2 = list_push(v2, y)
+    var v4 = f1(v0, v0, n - 1)
+    set v0 = v0
+    return f2(v1, v2, n - 1)
+
+fn f2(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_push(ws, n)
+    var v0 = ws
+    var v1 = xs
+    if n % 2 == 0:
+        set v1 = f0(v1, ws, n - 1)
+    set v1 = list_push(v1, n + 3)
+    set v1 = list_set(v1, 0, n * 4)
+    for y in ws:
+        if len(v0) < 9:
+            set v0 = list_push(v0, y)
+    return f1(xs, v1, n - 1)
+
+fn show(xs: List[Int]) -> Text:
+    var t = ""
+    for x in xs:
+        set t = t + int_to_text(x) + ","
+    return t
+
+fn main() -> Unit:
+    let a = [1, 2, 3]
+    var b = [4, 5]
+    print(show(f0(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    let c = a
+    let z = f0(b, b, 3)
+    print(show(c) + show(b) + show(z))

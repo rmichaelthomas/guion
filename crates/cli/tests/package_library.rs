@@ -242,6 +242,54 @@ fn widening_host_entries_needs_approval_like_the_other_list_entries() {
 }
 
 #[test]
+fn a_wildcard_network_entry_is_shown_as_any_host_and_a_named_approval_does_not_cover_it() {
+    let dir = scratch("lib-network-any");
+    let library = dir.join("fetcher");
+    let project = dir.join("app");
+    write_library(
+        &library,
+        "\n[capabilities]\nnetwork = [\"*\"]\n",
+        CALLS_A_HOST_FUNCTION,
+    );
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("guion.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.gu\"\n\n[approved-capabilities.fetcher]\nnetwork = [\"a.example\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main.gu"),
+        "fn main() -> Int:\n    return 0\n",
+    )
+    .unwrap();
+    let refused = guion(
+        &project,
+        &["add", "fetcher", "--path", library.to_str().unwrap()],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused).contains("network: +hosts [any host]")
+            && text(&refused).contains("--approve-capabilities"),
+        "{}",
+        text(&refused)
+    );
+    let approved = guion(
+        &project,
+        &[
+            "add",
+            "fetcher",
+            "--path",
+            library.to_str().unwrap(),
+            "--approve-capabilities",
+        ],
+    );
+    assert!(approved.status.success(), "{}", text(&approved));
+    let manifest = std::fs::read_to_string(project.join("guion.toml")).unwrap();
+    assert!(manifest.contains('*'), "{manifest}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_package_that_reaches_a_host_call_beyond_its_approval_stops_the_program() {
     let dir = scratch("lib-host-approved");
     let library = dir.join("fetcher");

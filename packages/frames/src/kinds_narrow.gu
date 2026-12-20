@@ -1,0 +1,122 @@
+# The narrow numeric kinds (`int8`/`int16`/`int32`, `uint8`/`uint16`/`uint32`/`uint64`, `float32`):
+# `i8 i16 i32 u8 u16 u32 u64 f32`. A column keeps its values as little-endian bytes of the real
+# width in `data`, so a million `i8` take a million bytes. Compute widens them (`narrow_ints`,
+# `narrow_floats`); arithmetic follows numpy's promotion (`kind_common`) and a result that does not
+# fit its kind is `E_FRAME_VALUE`.
+
+import "column.gu"
+import "common.gu"
+
+fn names() -> List[Text]:
+    return ["i8", "i16", "i32", "u8", "u16", "u32", "u64"]
+
+fn is_narrow_int(kind: Text) -> Bool:
+    return kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64"
+
+# A column of `kind` (`i8`, `i16`, `i32`, `u8`, `u16`, `u32`) from integers; a value outside the
+# kind's range is `E_FRAME_VALUE`. (`u64` takes values up to 9223372036854775807 here; larger
+# ones come from `column_from_u64_bits`.)
+pub fn column_narrow(name: Text, kind: Text, values: List[Int]) -> Result[Column, StdError]:
+    return column_from_narrow(name, kind, array_i64(values), array_bool_zeros([0]))
+
+pub fn column_narrow_opt(name: Text, kind: Text, values: List[Option[Int]]) -> Result[Column, StdError]:
+    var items: List[Int] = []
+    var valid: List[Bool] = []
+    for value in values:
+        match value:
+            Some(item):
+                set items = list_push(items, item)
+                set valid = list_push(valid, true)
+            None:
+                set items = list_push(items, 0)
+                set valid = list_push(valid, false)
+    return column_from_narrow(name, kind, array_i64(items), array_bool(valid))
+
+pub fn column_f32(name: Text, values: List[Float64]) -> Column:
+    return column_from_f32(name, array_f64(values), array_bool_zeros([0]))
+
+# The integer at `row` of a narrow integer column (a `u64` above 9223372036854775807 as its exact
+# value).
+pub fn column_get_narrow(column: Column, row: Int) -> Option[Int]:
+    if not is_narrow_int(column_kind(column)) or not array_get(column_valid(column), row):
+        return None
+    let value = array_get(narrow_ints(column), row)
+    if column_kind(column) == "u64" and value < 0:
+        return Some(value + 18446744073709551616)
+    return Some(value)
+
+pub fn column_get_f32(column: Column, row: Int) -> Option[Float64]:
+    if column_kind(column) != "f32" or not array_get(column_valid(column), row):
+        return None
+    return Some(array_get(narrow_floats(column), row))
+
+# The column as `i64` (or `f64` for `f32`), as the `widen` option of Parquet reading does.
+pub fn column_widen(column: Column) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    if kind == "f32":
+        return Ok(column_from_f64(column_name(column), narrow_floats(column), column_valid(column)))
+    if kind == "u64":
+        if column_len(column) > 0 and array_min(narrow_ints(column)) < 0:
+            return Err(value_error("column `" + column_name(column) + "` has a u64 value above the i64 range"))
+    if not is_narrow_int(kind):
+        return Err(kind_failure(column, "a narrow kind"))
+    return Ok(column_from_i64(column_name(column), narrow_ints(column), column_valid(column)))
+
+fn fits(low: Int, high: Int, smallest: Int, largest: Int) -> Bool:
+    return low >= smallest and high <= largest
+
+# `pd.to_numeric(downcast=)`: the narrowest kind that holds every value. `integer` and `signed` try
+# `i8`, `i16`, `i32`, then keep `i64`; `unsigned` tries `u8`, `u16`, `u32`, `u64` (a column with a
+# negative value stays as it is); `float` turns an `f64` column into `f32` when every value survives
+# the round trip. An `f64` column of whole numbers downcasts to an integer kind. Any other
+# `downcast` is `E_FRAME_VALUE`; a column that is not numeric is returned unchanged.
+pub fn column_downcast(column: Column, downcast: Text) -> Result[Column, StdError]:
+    if downcast == "":
+        return Ok(column)
+    if downcast != "integer" and downcast != "signed" and downcast != "unsigned" and downcast != "float":
+        return Err(value_error("downcast must be integer, signed, unsigned or float, not `" + downcast + "`"))
+    let kind = column_kind(column)
+    if kind != "i64" and kind != "f64":
+        return Ok(column)
+    let present = column_present_floats(column)
+    if column_count(column) == 0:
+        return Ok(column)
+    if downcast == "float":
+        if kind == "i64":
+            return Ok(column)
+        let narrowed = array_to_f32(present)
+        if array_equal(array_to_f64(narrowed), present):
+            return Ok(column_from_f32(column_name(column), column_float_view(column), column_valid(column)))
+        return Ok(column)
+    var whole = true
+    if kind == "f64":
+        set whole = array_equal(array_floor(present), present) and array_max(present) < 9223372036854775807.0 and array_min(present) > -9223372036854775807.0
+    if not whole:
+        return Ok(column)
+    var values = column_int_view(column)
+    if kind == "f64":
+        set values = array_to_i64(column_float_view(column))
+    let low = array_min(array_filter(values, column_valid(column)))
+    let high = array_max(array_filter(values, column_valid(column)))
+    var target = "i64"
+    if downcast == "unsigned":
+        if low < 0:
+            return Ok(column)
+        if high <= 255:
+            set target = "u8"
+        else if high <= 65535:
+            set target = "u16"
+        else if high <= 4294967295:
+            set target = "u32"
+        else:
+            set target = "u64"
+    else:
+        if fits(low, high, -128, 127):
+            set target = "i8"
+        else if fits(low, high, -32768, 32767):
+            set target = "i16"
+        else if fits(low, high, -2147483648, 2147483647):
+            set target = "i32"
+    if target == "i64":
+        return Ok(column_from_i64(column_name(column), values, column_valid(column)))
+    return column_from_narrow(column_name(column), target, values, column_valid(column))

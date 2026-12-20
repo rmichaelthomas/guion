@@ -32,6 +32,7 @@ use std::{
 };
 mod compress;
 mod entry_work;
+mod frames_ops;
 mod fs_ops;
 mod grants;
 mod tar;
@@ -826,35 +827,133 @@ impl Runtime {
         self.runtime_profile_sampled = true;
         self
     }
-    pub fn load(
+    /// Make a fresh instance of the program `prototype` was loaded from, with its own state,
+    /// limits and tape, that shares the prototype's verified and register-compiled artifact and
+    /// its machine code. Loading verifies and compiles the whole program, which costs far more
+    /// than running one small test, so a test runner loads once, calls
+    /// [`Instance::prepare_native`], and forks an instance per test. The policy must have the
+    /// same limits as the prototype's (machine code is built for them).
+    pub fn fork(
         &self,
-        artifact: Artifact,
+        prototype: &Prototype,
         mut policy: HostPolicy,
     ) -> Result<Instance, RuntimeError> {
-        verify(&artifact)?;
+        let prototype = &prototype.0;
+        let artifact = Arc::clone(&prototype.artifact);
         let tape = match &self.tape {
             Some(mode) => Some(Arc::new(tape::Tape::open(
                 mode,
-                &artifact,
+                prototype.program_hash.as_ref().clone(),
                 &self.tape_redact,
             )?)),
             None => None,
         };
-        if let Some(metadata) = &artifact.build_metadata {
-            let limits = &metadata.resource_limits;
-            policy.instruction_limit = policy.instruction_limit.min(limits.instruction_limit);
-            policy.allocation_limit_bytes = policy
-                .allocation_limit_bytes
-                .min(limits.allocation_limit_bytes);
-            policy.call_depth_limit = policy.call_depth_limit.min(limits.call_depth_limit);
-            policy.output_limit_bytes = policy.output_limit_bytes.min(limits.output_limit_bytes);
-            policy.max_integer_digits = policy.max_integer_digits.min(limits.max_integer_digits);
-            policy.max_text_bytes = policy.max_text_bytes.min(limits.max_text_bytes);
-            policy.max_collection_items =
-                policy.max_collection_items.min(limits.max_collection_items);
-            policy.max_parallelism = policy.max_parallelism.min(limits.max_parallelism);
-            policy.max_file_bytes = policy.max_file_bytes.min(limits.max_file_bytes);
+        apply_build_limits(&artifact, &mut policy);
+        let mut database_roots = Vec::with_capacity(
+            1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
+        );
+        if let Some(root) = &policy.file_root {
+            database_roots.push(root.clone());
         }
+        database_roots.extend(policy.additional_file_roots.iter().cloned());
+        database_roots.extend(policy.file_root_aliases.values().cloned());
+        Ok(Instance {
+            program_hash: Arc::clone(&prototype.program_hash),
+            host_functions: HostFunctionTable::default(),
+            tape,
+            tape_lane: String::new(),
+            parallel_calls: 0,
+            parallel_effects: BTreeMap::new(),
+            artifact,
+            native_constants: Arc::clone(&prototype.native_constants),
+            registers: Arc::clone(&prototype.registers),
+            native: None,
+            native_code: prototype.native_code.clone(),
+            native_enabled: self.native_enabled,
+            native_whole_program_entry: self.native_whole_program_entry,
+            native_compile_attempted: prototype.native_compile_attempted,
+            runtime_profile_enabled: self.runtime_profile_enabled,
+            runtime_profile_sampled: self.runtime_profile_sampled,
+            runtime_profile_metrics: None,
+            native_calls: Arc::new(AtomicUsize::new(0)),
+            native_deoptimizations: Arc::new(AtomicUsize::new(0)),
+            native_deoptimization_sites: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            native_compilations: Arc::new(AtomicUsize::new(0)),
+            native_entry_copy_dominated: Vec::new(),
+            entry_plans: Vec::new(),
+            native_declined: Vec::new(),
+            native_entry_work: Vec::new(),
+            recent_results: Vec::new(),
+            readers: stdlib_data::FileReaderRegistry::new(usize::MAX, policy.max_file_bytes),
+            sockets: net_ops::SocketTable::default(),
+            databases: stdlib_services::DatabaseRegistry::with_roots(
+                database_roots,
+                policy.max_file_bytes,
+                policy.max_collection_items,
+                stdlib_services::SQLITE_BUSY_DEADLINE_MS,
+            ),
+            http: None,
+            toml_documents: stdlib_services::TomlRegistry::new(policy.max_text_bytes),
+            xml_documents: guion_vm_core::xml_host::XmlRegistry::new(),
+            policy,
+            output: String::new(),
+            program_stderr: String::new(),
+            streamed_bytes: 0,
+            replay_skip_stdout: replay_skip::ReplaySkip::default(),
+            replay_skip_stderr: replay_skip::ReplaySkip::default(),
+            closed: false,
+            steps_used: 0,
+            worker_threads: HashSet::new(),
+            cancelled: None,
+            #[cfg(feature = "python-interop")]
+            python_bridge: None,
+            host_stderr: String::new(),
+            effect_report: Vec::new(),
+            omitted_effects: 0,
+            python_native_image_observation: "not_used".into(),
+            python_native_images: Vec::new(),
+            together: tasks::Together::default(),
+            channels: Arc::new(tasks::ChannelTable::default()),
+            processes: background::ProcessTable::default(),
+        })
+    }
+
+    pub fn load(&self, artifact: Artifact, policy: HostPolicy) -> Result<Instance, RuntimeError> {
+        self.load_keeping_hash(artifact, policy, false)
+    }
+
+    /// Load a program to fork instances from (see [`Runtime::fork`]). The program is verified
+    /// and prepared once here; each fork skips that work.
+    pub fn load_prototype(
+        &self,
+        artifact: Artifact,
+        policy: HostPolicy,
+    ) -> Result<Prototype, RuntimeError> {
+        self.load_keeping_hash(artifact, policy, true)
+            .map(Prototype)
+    }
+
+    fn load_keeping_hash(
+        &self,
+        artifact: Artifact,
+        mut policy: HostPolicy,
+        keep_hash: bool,
+    ) -> Result<Instance, RuntimeError> {
+        verify(&artifact)?;
+        let program_hash = if keep_hash || self.tape.is_some() {
+            tape::program_hash(&artifact)
+        } else {
+            String::new()
+        };
+        let tape = match &self.tape {
+            Some(mode) => Some(Arc::new(tape::Tape::open(
+                mode,
+                program_hash.clone(),
+                &self.tape_redact,
+            )?)),
+            None => None,
+        };
+        apply_build_limits(&artifact, &mut policy);
         let mut database_roots = Vec::with_capacity(
             1 + policy.additional_file_roots.len() + policy.file_root_aliases.len(),
         );
@@ -869,6 +968,7 @@ impl Runtime {
         let native_constants = native_constant_table(&artifact);
         let artifact = share_artifact(artifact);
         Ok(Instance {
+            program_hash: Arc::new(program_hash),
             host_functions: HostFunctionTable::default(),
             tape,
             tape_lane: String::new(),
@@ -926,6 +1026,46 @@ impl Runtime {
             channels: Arc::new(tasks::ChannelTable::default()),
             processes: background::ProcessTable::default(),
         })
+    }
+}
+
+/// Lower a policy's limits to the ones the artifact was built with.
+fn apply_build_limits(artifact: &Artifact, policy: &mut HostPolicy) {
+    if let Some(metadata) = &artifact.build_metadata {
+        let limits = &metadata.resource_limits;
+        policy.instruction_limit = policy.instruction_limit.min(limits.instruction_limit);
+        policy.allocation_limit_bytes = policy
+            .allocation_limit_bytes
+            .min(limits.allocation_limit_bytes);
+        policy.call_depth_limit = policy.call_depth_limit.min(limits.call_depth_limit);
+        policy.output_limit_bytes = policy.output_limit_bytes.min(limits.output_limit_bytes);
+        policy.max_integer_digits = policy.max_integer_digits.min(limits.max_integer_digits);
+        policy.max_text_bytes = policy.max_text_bytes.min(limits.max_text_bytes);
+        policy.max_collection_items = policy.max_collection_items.min(limits.max_collection_items);
+        policy.max_parallelism = policy.max_parallelism.min(limits.max_parallelism);
+        policy.max_file_bytes = policy.max_file_bytes.min(limits.max_file_bytes);
+    }
+}
+
+/// A program loaded once to make many instances from (see [`Runtime::fork`]). It is only read
+/// after it is prepared, so it may be shared between threads: the pieces forks take from it are
+/// the same shared, immutable program, register forms and machine code that `parallel_map`
+/// workers already share across threads.
+pub struct Prototype(Instance);
+
+// SAFETY: a prototype is never run. Forking only clones its `Arc`s, which are what worker
+// threads of one instance already share.
+unsafe impl Send for Prototype {}
+unsafe impl Sync for Prototype {}
+
+impl Prototype {
+    /// Get the program ready to share: compile it to machine code now (when machine code is
+    /// on), and switch the reference counts of its constants to atomic ones, as `parallel_map`
+    /// does before it starts workers. Call this before [`Runtime::fork`].
+    pub fn prepare(&mut self) {
+        self.0.ensure_native(0, false);
+        self.0.artifact.share_across_threads();
+        self.0.registers.share_across_threads();
     }
 }
 
@@ -1631,6 +1771,8 @@ fn fill_record_arguments(
 pub struct Instance {
     /// Functions the embedder registered; shared with `parallel_map` workers, where calls are
     /// serialized by the lock.
+    /// The program's hash for tapes; empty unless a tape or a prototype needed it.
+    program_hash: Arc<String>,
     host_functions: HostFunctionTable,
     tape: Option<Arc<tape::Tape>>,
     /// The `parallel_map` item this instance runs, as a tape lane name; empty for the program.
@@ -1710,6 +1852,120 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Compile the artifact to machine code once, when machine code is on.
+    fn ensure_native(&mut self, index: usize, profiled: bool) {
+        if !(self.native_enabled && !self.native_compile_attempted) {
+            return;
+        }
+        self.native_compile_attempted = true;
+        self.native = NativeBackend::compile(
+            &self.artifact,
+            NativeSymbols {
+                reserve_fuel: native_reserve_fuel as *const () as *const u8,
+                release_fuel: native_release_fuel as *const () as *const u8,
+                poll_cancellation: native_poll_cancellation as *const () as *const u8,
+                make_list: native_make_list as *const () as *const u8,
+                list_set_float_copy: native_list_set_float_copy as *const () as *const u8,
+                list_set_int_copy: native_list_set_int_copy as *const () as *const u8,
+                list_set_bool_copy: native_list_set_bool_copy as *const () as *const u8,
+                list_set_float_local: native_list_set_float_local as *const () as *const u8,
+                list_set_int_local: native_list_set_int_local as *const () as *const u8,
+                list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
+                list_push: native_list_push as *const () as *const u8,
+                list_push_value: native_list_push_value as *const () as *const u8,
+                list_push_local_counted: native_list_push_local_counted as *const () as *const u8,
+                list_set_value: native_list_set_value as *const () as *const u8,
+                array_f64_target: native_array_f64_target as *const () as *const u8,
+                array_f64_raise: native_array_f64_raise as *const () as *const u8,
+                array_release: native_array_release as *const () as *const u8,
+                array_sum_f64: native_array_sum_f64 as *const () as *const u8,
+                list_argsort: native_list_argsort as *const () as *const u8,
+                charge_record: native_charge_record as *const () as *const u8,
+                make_function: native_make_function as *const () as *const u8,
+                resolve_function: native_resolve_function as *const () as *const u8,
+                higher_order: native_higher_order as *const () as *const u8,
+                charge_value_clone: native_charge_value_clone as *const () as *const u8,
+                make_tagged_value: native_make_tagged_value as *const () as *const u8,
+                math: native_math as *const () as *const u8,
+                print: native_print as *const () as *const u8,
+                direct_operations: [
+                    native_direct_json_parse as *const () as *const u8,
+                    native_direct_json_try_text as *const () as *const u8,
+                    native_direct_json_try_get as *const () as *const u8,
+                    native_direct_json_try_int as *const () as *const u8,
+                    native_direct_file_next_line as *const () as *const u8,
+                    native_direct_get_field as *const () as *const u8,
+                    native_direct_args as *const () as *const u8,
+                    native_direct_text_equal as *const () as *const u8,
+                    native_direct_print_err as *const () as *const u8,
+                    native_direct_make_typed_map as *const () as *const u8,
+                    native_direct_json_array as *const () as *const u8,
+                    native_direct_map_keys as *const () as *const u8,
+                    native_direct_json_index as *const () as *const u8,
+                    native_direct_text_chars as *const () as *const u8,
+                    native_direct_json_get as *const () as *const u8,
+                    native_direct_json_stringify as *const () as *const u8,
+                    native_direct_text_concat as *const () as *const u8,
+                    native_direct_json_object as *const () as *const u8,
+                    native_direct_map_index as *const () as *const u8,
+                    native_direct_map_set as *const () as *const u8,
+                    native_direct_json_int as *const () as *const u8,
+                    native_direct_map_has as *const () as *const u8,
+                    native_direct_json_text as *const () as *const u8,
+                    native_direct_file_open_lines as *const () as *const u8,
+                    native_direct_file_close as *const () as *const u8,
+                    native_direct_text_collapse_whitespace as *const () as *const u8,
+                    native_direct_time_parse_timestamp as *const () as *const u8,
+                    native_direct_time_format_utc as *const () as *const u8,
+                    native_direct_text_slice as *const () as *const u8,
+                    native_direct_json_set_local as *const () as *const u8,
+                    native_direct_json_push_local as *const () as *const u8,
+                    native_direct_text_find as *const () as *const u8,
+                    native_direct_text_split as *const () as *const u8,
+                    native_direct_text_replace as *const () as *const u8,
+                    native_direct_text_trim as *const () as *const u8,
+                    native_direct_text_join as *const () as *const u8,
+                    native_direct_text_length as *const () as *const u8,
+                    native_direct_array_1 as *const () as *const u8,
+                    native_direct_array_2 as *const () as *const u8,
+                    native_direct_array_3 as *const () as *const u8,
+                    native_direct_list_1 as *const () as *const u8,
+                    native_direct_list_2 as *const () as *const u8,
+                    native_direct_list_3 as *const () as *const u8,
+                    native_direct_number_to_text as *const () as *const u8,
+                    native_direct_text_lower as *const () as *const u8,
+                    native_direct_text_upper as *const () as *const u8,
+                    native_direct_frames_1 as *const () as *const u8,
+                    native_direct_frames_2 as *const () as *const u8,
+                    native_direct_frames_3 as *const () as *const u8,
+                    native_direct_frames_4 as *const () as *const u8,
+                    native_direct_frames_5 as *const () as *const u8,
+                    native_direct_frames_6 as *const () as *const u8,
+                    native_direct_frames_7 as *const () as *const u8,
+                    native_direct_frames_8 as *const () as *const u8,
+                ],
+                make_record: native_direct_make_record as *const () as *const u8,
+                capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
+                capture_vm_continuation_fixed: native_capture_vm_continuation_fixed as *const ()
+                    as *const u8,
+                capture_vm_continuation_int2: native_capture_vm_continuation_int2 as *const ()
+                    as *const u8,
+                count_guest_branch: native_count_guest_branch as *const () as *const u8,
+                loop_safepoint: native_loop_safepoint as *const () as *const u8,
+                frame_mark: native_frame_mark as *const () as *const u8,
+                flush_tick: native_flush_tick as *const () as *const u8,
+            },
+            profiled,
+            self.native_whole_program_entry.then_some(index),
+            self.policy.call_depth_limit,
+            self.policy.max_integer_digits,
+        );
+        if let Some(native) = self.native.as_ref() {
+            self.native_code = Some(native.shared_code());
+            self.native_compilations.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Instructions the latest invocation consumed, including one that failed. The browser
     /// module reports the same count for the same program.
     pub fn steps_used(&self) -> u64 {
@@ -2026,11 +2282,15 @@ enum ParquetOutcome {
     Cancelled,
 }
 
+/// A file read that needs more memory than the run's allocation limit allows is a typed `Err` the program
+/// can handle (`reading`), like a Feather file of the same size: the file asked for it, not the program.
+/// A write that runs out stays the limit's fault.
 fn parquet_outcome(
     failure: parquet::Failure,
     label: &str,
     budget: &Budget,
     span: Span,
+    reading: bool,
 ) -> ParquetOutcome {
     match failure.labelled(label) {
         parquet::Failure::Code(code, message) => {
@@ -2044,6 +2304,16 @@ fn parquet_outcome(
             };
             ParquetOutcome::Returned(file_error_result(fs_ops::file_error(
                 &error, fallback, what, label, span,
+            )))
+        }
+        parquet::Failure::Allocation(bytes) if reading => {
+            ParquetOutcome::Returned(file_error_result(RuntimeError::new(
+                "E_PARQUET_LIMIT",
+                format!(
+                    "`{label}` needs {bytes} more bytes than the run's allocation limit of {} allows (raise `allocation_limit_bytes` under `[runtime]` in guion.toml)",
+                    budget.allocation.limit()
+                ),
+                span,
             )))
         }
         parquet::Failure::Allocation(bytes) => {
@@ -3061,7 +3331,8 @@ impl Instance {
                 artifact: &self.artifact,
                 toml: &mut self.toml_documents,
                 xml: &mut self.xml_documents,
-                decompress_ceiling: self.policy.decompress_limit_bytes as u64,
+                decompress_ceiling: budget
+                    .decompress_ceiling(self.policy.decompress_limit_bytes as u64),
                 max_workers: Some(self.policy.max_parallelism),
             },
         )? {
@@ -3970,6 +4241,9 @@ impl Instance {
                     }
                 }
             }
+            Op::Frames(function) if function.needs_host() => {
+                self.frames_host_op(function, instruction, stack, budget)?;
+            }
             Op::ParquetSchema
             | Op::ParquetRows
             | Op::Parquet(
@@ -4057,7 +4331,13 @@ impl Instance {
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
-                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &path,
+                            budget.as_ref(),
+                            instruction.span,
+                            true,
+                        ) {
                             ParquetOutcome::Returned(value) => push_stack!(value),
                             ParquetOutcome::Fault(error) => return Err(error),
                             ParquetOutcome::Cancelled => return Ok(()),
@@ -4192,7 +4472,13 @@ impl Instance {
                         push_stack!(result);
                     }
                     Err(failure) => {
-                        match parquet_outcome(failure, &label, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &label,
+                            budget.as_ref(),
+                            instruction.span,
+                            true,
+                        ) {
                             ParquetOutcome::Returned(value) => {
                                 if let Some(effect) = effect {
                                     self.finish_effect(effect, EffectOutcome::ReturnedError);
@@ -4288,7 +4574,13 @@ impl Instance {
                     }
                     Err(failure) => {
                         self.finish_effect(effect, EffectOutcome::ReturnedError);
-                        match parquet_outcome(failure, &path, budget.as_ref(), instruction.span) {
+                        match parquet_outcome(
+                            failure,
+                            &path,
+                            budget.as_ref(),
+                            instruction.span,
+                            false,
+                        ) {
                             ParquetOutcome::Returned(value) => push_stack!(value),
                             ParquetOutcome::Fault(error) => return Err(error),
                             ParquetOutcome::Cancelled => return Ok(()),
@@ -4468,7 +4760,16 @@ impl Instance {
                     },
                     operands[0].as_str(),
                 );
-                let outcome = fs_ops::run(&self.policy, function, &operands, instruction.span);
+                let outcome = if matches!(function, guion_model::FsFunction::ZipReadEntry) {
+                    // The entry is read into memory: it stops where the run's allowance would.
+                    let mut policy = self.policy.clone();
+                    policy.decompress_limit_bytes = budget
+                        .decompress_ceiling(self.policy.decompress_limit_bytes as u64)
+                        as usize;
+                    fs_ops::run(&policy, function, &operands, instruction.span)
+                } else {
+                    fs_ops::run(&self.policy, function, &operands, instruction.span)
+                };
                 self.finish_effect(
                     effect,
                     match &outcome {
@@ -5449,7 +5750,7 @@ impl Instance {
                     }
                 };
                 let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
-                if let Err(error) = fs::write(&resolved, content.as_slice()) {
+                if let Err(error) = atomic_replace_bytes(&resolved, content.as_slice()) {
                     self.finish_effect(effect, EffectOutcome::ReturnedError);
                     push_stack!(file_error_result(RuntimeError::new(
                         "R_FILE_WRITE",
@@ -5842,109 +6143,7 @@ impl Instance {
             cancellation,
             runtime_profile.clone(),
         ));
-        if self.native_enabled && !self.native_compile_attempted {
-            self.native_compile_attempted = true;
-            self.native = NativeBackend::compile(
-                &self.artifact,
-                NativeSymbols {
-                    reserve_fuel: native_reserve_fuel as *const () as *const u8,
-                    release_fuel: native_release_fuel as *const () as *const u8,
-                    poll_cancellation: native_poll_cancellation as *const () as *const u8,
-                    make_list: native_make_list as *const () as *const u8,
-                    list_set_float_copy: native_list_set_float_copy as *const () as *const u8,
-                    list_set_int_copy: native_list_set_int_copy as *const () as *const u8,
-                    list_set_bool_copy: native_list_set_bool_copy as *const () as *const u8,
-                    list_set_float_local: native_list_set_float_local as *const () as *const u8,
-                    list_set_int_local: native_list_set_int_local as *const () as *const u8,
-                    list_set_bool_local: native_list_set_bool_local as *const () as *const u8,
-                    list_push: native_list_push as *const () as *const u8,
-                    list_push_value: native_list_push_value as *const () as *const u8,
-                    list_push_local_counted: native_list_push_local_counted as *const ()
-                        as *const u8,
-                    list_set_value: native_list_set_value as *const () as *const u8,
-                    array_f64_target: native_array_f64_target as *const () as *const u8,
-                    array_f64_raise: native_array_f64_raise as *const () as *const u8,
-                    array_release: native_array_release as *const () as *const u8,
-                    array_sum_f64: native_array_sum_f64 as *const () as *const u8,
-                    list_argsort: native_list_argsort as *const () as *const u8,
-                    charge_record: native_charge_record as *const () as *const u8,
-                    make_function: native_make_function as *const () as *const u8,
-                    resolve_function: native_resolve_function as *const () as *const u8,
-                    higher_order: native_higher_order as *const () as *const u8,
-                    charge_value_clone: native_charge_value_clone as *const () as *const u8,
-                    make_tagged_value: native_make_tagged_value as *const () as *const u8,
-                    math: native_math as *const () as *const u8,
-                    print: native_print as *const () as *const u8,
-                    direct_operations: [
-                        native_direct_json_parse as *const () as *const u8,
-                        native_direct_json_try_text as *const () as *const u8,
-                        native_direct_json_try_get as *const () as *const u8,
-                        native_direct_json_try_int as *const () as *const u8,
-                        native_direct_file_next_line as *const () as *const u8,
-                        native_direct_get_field as *const () as *const u8,
-                        native_direct_args as *const () as *const u8,
-                        native_direct_text_equal as *const () as *const u8,
-                        native_direct_print_err as *const () as *const u8,
-                        native_direct_make_typed_map as *const () as *const u8,
-                        native_direct_json_array as *const () as *const u8,
-                        native_direct_map_keys as *const () as *const u8,
-                        native_direct_json_index as *const () as *const u8,
-                        native_direct_text_chars as *const () as *const u8,
-                        native_direct_json_get as *const () as *const u8,
-                        native_direct_json_stringify as *const () as *const u8,
-                        native_direct_text_concat as *const () as *const u8,
-                        native_direct_json_object as *const () as *const u8,
-                        native_direct_map_index as *const () as *const u8,
-                        native_direct_map_set as *const () as *const u8,
-                        native_direct_json_int as *const () as *const u8,
-                        native_direct_map_has as *const () as *const u8,
-                        native_direct_json_text as *const () as *const u8,
-                        native_direct_file_open_lines as *const () as *const u8,
-                        native_direct_file_close as *const () as *const u8,
-                        native_direct_text_collapse_whitespace as *const () as *const u8,
-                        native_direct_time_parse_timestamp as *const () as *const u8,
-                        native_direct_time_format_utc as *const () as *const u8,
-                        native_direct_text_slice as *const () as *const u8,
-                        native_direct_json_set_local as *const () as *const u8,
-                        native_direct_json_push_local as *const () as *const u8,
-                        native_direct_text_find as *const () as *const u8,
-                        native_direct_text_split as *const () as *const u8,
-                        native_direct_text_replace as *const () as *const u8,
-                        native_direct_text_trim as *const () as *const u8,
-                        native_direct_text_join as *const () as *const u8,
-                        native_direct_text_length as *const () as *const u8,
-                        native_direct_array_1 as *const () as *const u8,
-                        native_direct_array_2 as *const () as *const u8,
-                        native_direct_array_3 as *const () as *const u8,
-                        native_direct_list_1 as *const () as *const u8,
-                        native_direct_list_2 as *const () as *const u8,
-                        native_direct_list_3 as *const () as *const u8,
-                        native_direct_number_to_text as *const () as *const u8,
-                        native_direct_text_lower as *const () as *const u8,
-                        native_direct_text_upper as *const () as *const u8,
-                    ],
-                    make_record: native_direct_make_record as *const () as *const u8,
-                    capture_vm_continuation: native_capture_vm_continuation as *const ()
-                        as *const u8,
-                    capture_vm_continuation_fixed: native_capture_vm_continuation_fixed as *const ()
-                        as *const u8,
-                    capture_vm_continuation_int2: native_capture_vm_continuation_int2 as *const ()
-                        as *const u8,
-                    count_guest_branch: native_count_guest_branch as *const () as *const u8,
-                    loop_safepoint: native_loop_safepoint as *const () as *const u8,
-                    frame_mark: native_frame_mark as *const () as *const u8,
-                    flush_tick: native_flush_tick as *const () as *const u8,
-                },
-                runtime_profile.is_some(),
-                self.native_whole_program_entry.then_some(index),
-                self.policy.call_depth_limit,
-                self.policy.max_integer_digits,
-            );
-            if let Some(native) = self.native.as_ref() {
-                self.native_code = Some(native.shared_code());
-                self.native_compilations.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        self.ensure_native(index, runtime_profile.is_some());
         for (value, ty) in args.iter().zip(&self.artifact.functions[index].parameters) {
             if let Some(at) = self
                 .recent_results
@@ -9511,6 +9710,16 @@ impl Instance {
             allocation_limit: budget.allocation.limit(),
             floor,
             effectful,
+            // Items that can reach an outside effect cannot be run again, so they cannot be given a
+            // share and judged afterwards: they draw on one counted pool, as `start` tasks do.
+            shared_pool: (effectful && !exact).then(|| {
+                let pool = guion_vm_core::AllocationPool::with_remaining(
+                    budget.allocation.limit(),
+                    started_alloc,
+                );
+                pool.begin_sharing();
+                Arc::new(pool)
+            }),
             entry,
         };
         let len = items.values.len();
@@ -9552,7 +9761,15 @@ impl Instance {
                     } else {
                         (started_alloc, step_allowance)
                     };
-                    let mut run = items.run(index, alloc, steps, &flag, None);
+                    // Workers that run at once share one allowance: each gets its share, so together they stay
+                    // inside the limit. An item refused on its share runs again, in order, against what is
+                    // left (see `capped_out`), as a sequential run would have given it.
+                    let cap = if exact || items.effectful {
+                        usize::MAX
+                    } else {
+                        (started_alloc / worker_count.max(1)).max(1)
+                    };
+                    let mut run = items.run(index, alloc, steps, cap, &flag, None);
                     running[worker_id].store(usize::MAX, Ordering::SeqCst);
                     if exact {
                         items.settle(&mut run, index, owed_alloc, owed_steps);
@@ -9561,6 +9778,7 @@ impl Instance {
                     }
                     // A fault stops the items above it; with per-item results nothing does.
                     let fails = !try_mode
+                        && !run.capped_out
                         && matches!(&run.result, Err(error) if error.code != "R_CANCELLED");
                     if fails {
                         failed_at.fetch_min(index, Ordering::SeqCst);
@@ -9617,7 +9835,14 @@ impl Instance {
                     };
                     let again = items.duplicate();
                     let run = thread::spawn(move || {
-                        again.run(index, alloc, steps, &Arc::new(AtomicBool::new(false)), None)
+                        again.run(
+                            index,
+                            alloc,
+                            steps,
+                            usize::MAX,
+                            &Arc::new(AtomicBool::new(false)),
+                            None,
+                        )
                     })
                     .join()
                     .unwrap_or_else(|_| ItemRun::lost(span, alloc, steps));
@@ -9644,6 +9869,7 @@ impl Instance {
                         index,
                         alloc,
                         steps,
+                        usize::MAX,
                         &Arc::new(AtomicBool::new(false)),
                         Some(all_left),
                     )
@@ -9659,6 +9885,11 @@ impl Instance {
             if stops {
                 break;
             }
+        }
+        if let Some(shared) = &items.shared_pool {
+            committed.alloc = started_alloc.saturating_sub(shared.remaining());
+            committed.peak = started_alloc.saturating_sub(shared.low_water());
+            committed.refused |= shared.was_refused();
         }
         // What the call used goes to the budget it ran under, all at once.
         budget.allocation.commit_parallel(
@@ -9807,6 +10038,9 @@ struct ItemRun {
     effectful: bool,
     /// When it began.
     started: std::time::Instant,
+    /// Whether it was refused while running on a share of the allowance smaller than it is owed: the
+    /// refusal says nothing about the run, so the item runs again against what the lower items left.
+    capped_out: bool,
 }
 
 impl ItemRun {
@@ -9830,6 +10064,7 @@ impl ItemRun {
             nested: false,
             effectful: false,
             started: std::time::Instant::now(),
+            capped_out: false,
         }
     }
 
@@ -9845,6 +10080,9 @@ impl ItemRun {
     /// `steps`. An item that made a parallel call of its own needs a block of instructions to
     /// spare as well, as the fuel its inner call sees is held in blocks.
     fn admitted(&self, alloc: usize, steps: u64, floor: usize) -> bool {
+        if self.capped_out {
+            return false;
+        }
         // An item that can reach an outside effect is never run again (its effects would happen
         // twice); `settle` judges it by what it used instead.
         if self.effectful || (self.start_alloc == alloc && self.start_steps == steps) {
@@ -9925,6 +10163,8 @@ struct ParallelItems {
     floor: usize,
     /// Whether the item function can reach an outside effect.
     effectful: bool,
+    /// The one counted pool that items which can reach an outside effect draw on together.
+    shared_pool: Option<Arc<guion_vm_core::AllocationPool>>,
     /// Where the item function begins, for the trace of an item-level failure.
     entry: Span,
 }
@@ -10015,6 +10255,7 @@ impl ParallelItems {
             allocation_limit: self.allocation_limit,
             floor: self.floor,
             effectful: self.effectful,
+            shared_pool: self.shared_pool.clone(),
             entry: self.entry,
         }
     }
@@ -10087,6 +10328,7 @@ impl ParallelItems {
         index: usize,
         alloc: usize,
         steps: u64,
+        cap: usize,
         cancel: &Arc<AtomicBool>,
         redo: Option<Option<Duration>>,
     ) -> ItemRun {
@@ -10112,6 +10354,7 @@ impl ParallelItems {
                 nested: false,
                 effectful: self.effectful,
                 started,
+                capped_out: false,
             };
         if redo.is_none()
             && all_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -10127,13 +10370,23 @@ impl ParallelItems {
                 String::new(),
             );
         }
+        let pool = match &self.shared_pool {
+            Some(shared) => shared.clone(),
+            None => {
+                let pool = guion_vm_core::AllocationPool::with_remaining(
+                    self.allocation_limit,
+                    alloc.min(cap),
+                );
+                if cap < alloc {
+                    pool.limit_to_share();
+                }
+                Arc::new(pool)
+            }
+        };
         let budget = Arc::new(Budget {
             remaining: guion_vm_core::CachePadded::new(AtomicU64::new(steps)),
             instruction_limit: self.instruction_limit,
-            allocation: Arc::new(guion_vm_core::AllocationPool::with_remaining(
-                self.allocation_limit,
-                alloc,
-            )),
+            allocation: pool,
             allocation_floor: self.floor,
             cancellation: self.cancellation.clone(),
             local_cancellation: Some(cancel.clone()),
@@ -10161,6 +10414,7 @@ impl ParallelItems {
         };
         let lane_name = lane.clone();
         let mut worker = Instance {
+            program_hash: Arc::new(String::new()),
             host_functions: Arc::clone(&self.host_functions),
             tape: self.tape.clone(),
             tape_lane: lane,
@@ -10283,6 +10537,29 @@ impl ParallelItems {
             &result,
             Err(error) if error.code == "R_STEP_LIMIT" || error.code == "R_ALLOCATION_LIMIT"
         );
+        // An item that ran on a smaller share than it is owed reports as if it had run on all of it.
+        let shrunk = alloc.saturating_sub(alloc.min(cap));
+        if self.shared_pool.is_some() {
+            // What the items hold is counted in the shared pool, not per item; the call charges it
+            // once, when they have all finished.
+            return ItemRun {
+                result,
+                output,
+                errors,
+                thread_id: thread_id.clone(),
+                start_alloc: alloc,
+                start_steps: steps,
+                low: alloc,
+                end_alloc: alloc,
+                steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
+                refused: limit_fault,
+                nested: false,
+                effectful: self.effectful,
+                started,
+                capped_out: false,
+            };
+        }
+        let refused = pool.was_refused() || limit_fault;
         ItemRun {
             result,
             output,
@@ -10290,13 +10567,14 @@ impl ParallelItems {
             thread_id: thread_id.clone(),
             start_alloc: alloc,
             start_steps: steps,
-            low: pool.low_water(),
-            end_alloc: pool.remaining(),
+            low: pool.low_water().saturating_add(shrunk),
+            end_alloc: pool.remaining().saturating_add(shrunk),
             steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
-            refused: pool.was_refused() || limit_fault,
+            refused,
             nested: pool.had_nested(),
             effectful: self.effectful,
             started,
+            capped_out: refused && shrunk > 0,
         }
     }
 }
@@ -13877,14 +14155,29 @@ unsafe fn native_direct_operation_impl(
     fourth_tag: i64,
     fifth: i64,
     fifth_tag: i64,
+    sixth: i64,
+    sixth_tag: i64,
+    seventh: i64,
+    seventh_tag: i64,
+    eighth: i64,
+    eighth_tag: i64,
     result_tag: i64,
     output: *mut i64,
 ) -> i32 {
-    if arena.is_null() || output.is_null() || argument_count > 5 {
+    if arena.is_null() || output.is_null() || argument_count > 8 {
         return 0;
     }
-    let values = [first, second, third, fourth, fifth];
-    let tags = [first_tag, second_tag, third_tag, fourth_tag, fifth_tag];
+    let values = [first, second, third, fourth, fifth, sixth, seventh, eighth];
+    let tags = [
+        first_tag,
+        second_tag,
+        third_tag,
+        fourth_tag,
+        fifth_tag,
+        sixth_tag,
+        seventh_tag,
+        eighth_tag,
+    ];
     // SAFETY: these pointers are supplied by the active JIT invocation.
     let arena = unsafe { &mut *arena };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -13928,6 +14221,12 @@ macro_rules! native_direct_operation_entry {
             fourth_tag: i64,
             fifth: i64,
             fifth_tag: i64,
+            sixth: i64,
+            sixth_tag: i64,
+            seventh: i64,
+            seventh_tag: i64,
+            eighth: i64,
+            eighth_tag: i64,
             result_tag: i64,
             output: *mut i64,
         ) -> i32 {
@@ -13949,6 +14248,12 @@ macro_rules! native_direct_operation_entry {
                     fourth_tag,
                     fifth,
                     fifth_tag,
+                    sixth,
+                    sixth_tag,
+                    seventh,
+                    seventh_tag,
+                    eighth,
+                    eighth_tag,
                     result_tag,
                     output,
                 )
@@ -14147,6 +14452,46 @@ native_direct_operation_entry!(
     native_direct_array_3,
     native_backend::NATIVE_BRIDGE_ARRAY,
     3
+);
+native_direct_operation_entry!(
+    native_direct_frames_1,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    1
+);
+native_direct_operation_entry!(
+    native_direct_frames_2,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    2
+);
+native_direct_operation_entry!(
+    native_direct_frames_3,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    3
+);
+native_direct_operation_entry!(
+    native_direct_frames_4,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    4
+);
+native_direct_operation_entry!(
+    native_direct_frames_5,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    5
+);
+native_direct_operation_entry!(
+    native_direct_frames_6,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    6
+);
+native_direct_operation_entry!(
+    native_direct_frames_7,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    7
+);
+native_direct_operation_entry!(
+    native_direct_frames_8,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    8
 );
 native_direct_operation_entry!(native_direct_list_1, native_backend::NATIVE_BRIDGE_LIST, 1);
 native_direct_operation_entry!(native_direct_list_2, native_backend::NATIVE_BRIDGE_LIST, 2);
@@ -14837,6 +15182,30 @@ mod function_cache_tests {
 }
 
 fn atomic_replace_text(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_replace_bytes(path, content.as_bytes())
+}
+
+/// Writes `content` to a temporary file next to `path` and renames it over `path`, so a full disk
+/// or a crash leaves the old file whole. The file keeps its permissions; a symbolic link is
+/// followed, so the link stays a link and its target is the file replaced.
+fn atomic_replace_bytes(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let followed;
+    let path = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            followed = match fs::canonicalize(path) {
+                Ok(target) => target,
+                Err(_) => {
+                    let link = fs::read_link(path)?;
+                    match path.parent() {
+                        Some(parent) => parent.join(link),
+                        None => link,
+                    }
+                }
+            };
+            followed.as_path()
+        }
+        _ => path,
+    };
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
@@ -14861,7 +15230,7 @@ fn atomic_replace_text(path: &Path, content: &str) -> std::io::Result<()> {
         };
 
         let replacement = (|| {
-            file.write_all(content.as_bytes())?;
+            file.write_all(content)?;
             if let Some(permissions) = &permissions {
                 fs::set_permissions(&temporary, permissions.clone())?;
             }
@@ -15453,4 +15822,71 @@ fn reenters_vm(op: &Op) -> bool {
             | Op::SortByIntKey(_)
             | Op::MergeSortedByIntKey(_)
     )
+}
+
+#[cfg(test)]
+mod atomic_replace_bytes_tests {
+    use super::atomic_replace_bytes;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("guion-atomic-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn replaces_whole_and_leaves_no_temporary_file() {
+        let dir = scratch("whole");
+        let path = dir.join("book.bin");
+        fs::write(&path, b"old old old").unwrap();
+        atomic_replace_bytes(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_permissions_and_follows_a_symbolic_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = scratch("link");
+        let target = dir.join("real.bin");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("link.bin");
+        symlink(&target, &link).unwrap();
+        atomic_replace_bytes(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file() {
+        let dir = scratch("fail");
+        let path = dir.join("book.bin");
+        fs::write(&path, b"old").unwrap();
+        // The destination is a directory, so the rename fails after the temporary file was written.
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(atomic_replace_bytes(&blocked, b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

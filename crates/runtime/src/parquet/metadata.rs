@@ -269,6 +269,8 @@ pub struct FileMetaData {
     pub schema: Vec<SchemaElement>,
     pub num_rows: i64,
     pub row_groups: Vec<RowGroup>,
+    /// The file's key-value metadata (`pandas` and `ARROW:schema` are the ones writers add).
+    pub key_value: Vec<(String, String)>,
     pub created_by: Option<String>,
     /// The algorithm the footer names (a file with a plaintext footer that has encrypted columns).
     pub encryption: Option<EncryptionAlgorithm>,
@@ -317,6 +319,20 @@ fn read_list<'a, T>(
         items.push(element(reader)?);
     }
     Ok(items)
+}
+
+fn read_key_value(reader: &mut Reader<'_>) -> Result<(String, String)> {
+    let mut key = String::new();
+    let mut value = String::new();
+    read_struct(reader, |reader, id, _| {
+        match id {
+            1 => key = reader.string()?,
+            2 => value = reader.string()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    Ok((key, value))
 }
 
 fn read_time_unit(reader: &mut Reader<'_>) -> Result<TimeUnit> {
@@ -646,6 +662,7 @@ pub fn read_file_metadata(data: &[u8]) -> Result<FileMetaData> {
                 meta.row_groups = read_list(reader, kind, "row_groups", read_row_group)?;
                 seen[3] = true;
             }
+            5 => meta.key_value = read_list(reader, kind, "key_value_metadata", read_key_value)?,
             6 => meta.created_by = Some(reader.string()?),
             9 => meta.footer_key_metadata = reader.binary()?.to_vec(),
             8 => {
@@ -823,8 +840,12 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
                 writer.field_struct(1);
                 writer.end_struct();
             }
-            LogicalType::Timestamp { utc, unit } => {
-                writer.field_struct(8);
+            LogicalType::Timestamp { utc, unit } | LogicalType::Time { utc, unit } => {
+                writer.field_struct(if matches!(logical, LogicalType::Time { .. }) {
+                    7
+                } else {
+                    8
+                });
                 writer.field_bool(1, *utc);
                 writer.field_struct(2);
                 writer.field_struct(match unit {
@@ -844,7 +865,7 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
                 writer.field_struct(2);
                 writer.end_struct();
             }
-            // The writer produces only the four above; every other value is for completeness.
+            // The writer produces only the five above; every other value is for completeness.
             _ => {}
         }
         writer.end_struct();
@@ -971,6 +992,15 @@ pub fn write_file_metadata(meta: &FileMetaData, leaf_columns: usize) -> Vec<u8> 
         }
         writer.end_struct();
     }
+    if !meta.key_value.is_empty() {
+        writer.field_list(5, thrift::T_STRUCT, meta.key_value.len());
+        for (key, value) in &meta.key_value {
+            writer.begin_struct();
+            writer.field_binary(1, key.as_bytes());
+            writer.field_binary(2, value.as_bytes());
+            writer.end_struct();
+        }
+    }
     if let Some(created_by) = &meta.created_by {
         writer.field_binary(6, created_by.as_bytes());
     }
@@ -1085,6 +1115,7 @@ mod tests {
                 num_rows: 3,
                 ordinal: None,
             }],
+            key_value: vec![("pandas".into(), "{\"columns\": []}".into())],
             created_by: Some("guion".into()),
             ..FileMetaData::default()
         };
@@ -1095,6 +1126,7 @@ mod tests {
         assert_eq!(read.schema, meta.schema);
         assert_eq!(read.row_groups, meta.row_groups);
         assert_eq!(read.created_by.as_deref(), Some("guion"));
+        assert_eq!(read.key_value, meta.key_value);
     }
 
     #[test]

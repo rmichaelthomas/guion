@@ -1,0 +1,1144 @@
+# Arithmetic, comparison and element-wise math on columns of every numeric kind and on the kinds
+# that count time. Python's rules throughout: `//` rounds down, `%` takes the sign of the divisor,
+# `**` of two integers is an integer. A missing row is missing in the result (`fill` forms replace a
+# missing value by a number first). Where pandas gives `inf` or `NaN`, which a `Float64` column
+# cannot hold, the function is `E_FRAME_VALUE` naming the row, or missing under `_or_missing`.
+#
+# Result kinds follow numpy: `i8 + i8` is `i8` (a result that does not fit is `E_FRAME_VALUE`),
+# `i8 + i64` is `i64`, an integer and a float `f64`, `f32 + f32` and `f32 + i16` stay `f32`,
+# `i8 / i8` is `f64`.
+
+import "std:math"
+import "std:text"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "frame.gu"
+import "kinds.gu"
+import "kinds_decimal.gu"
+import "kinds_units.gu"
+import "scalar.gu"
+
+fn is_operator(op: Text) -> Bool:
+    return op == "+" or op == "-" or op == "*" or op == "/" or op == "//" or op == "%" or op == "**"
+
+fn same_rows(a: Column, b: Column) -> Result[Bool, StdError]:
+    if column_len(a) != column_len(b):
+        return Err(shape_failure("column `" + column_name(a) + "` has " + int_to_text(column_len(a)) + " rows, column `" + column_name(b) + "` has " + int_to_text(column_len(b))))
+    return Ok(true)
+
+fn cannot(op: Text, a: Column, b: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "cannot compute `" + op + "` of " + column_kind(a) + " column `" + column_name(a) + "` and " + column_kind(b) + " column `" + column_name(b) + "`")
+
+fn zero_at(row: Int, op: Text) -> StdError:
+    return value_error("division by zero in `" + op + "` at row " + int_to_text(row) + "; a Float64 column cannot hold infinity or NaN")
+
+fn pack_int(name: Text, kind: Text, values: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    if kind == "i64":
+        return Ok(column_from_i64(name, values, valid))
+    return column_from_narrow(name, kind, values, valid)
+
+fn pack_float(name: Text, kind: Text, values: Array[f64], valid: Array[bool]) -> Column:
+    if kind == "f32":
+        return column_from_f32(name, values, valid)
+    return column_from_f64(name, values, valid)
+
+fn ones_where(values: Array[i64], zero: Array[bool]) -> Array[i64]:
+    return array_where(zero, array_i64_full([array_size(values)], 1), values)
+
+fn first_true(mask: Array[bool]) -> Int:
+    return array_argmax(array_to_i64(mask))
+
+fn int_power(base: Int, exponent: Int) -> Int:
+    var result = 1
+    var step = 0
+    while step < exponent:
+        set result = result * base
+        set step = step + 1
+    return result
+
+# The numeric kind two operands share for `op` (`kind_common`; `/` of integers is `f64`).
+fn numeric_kind(a: Column, b: Column, op: Text) -> Result[Text, StdError]:
+    let common = kind_common(kind_base(column_kind(a)), kind_base(column_kind(b)))?
+    if common == "json":
+        return Err(cannot(op, a, b))
+    if op == "/" and kind_is_integral(common):
+        return Ok("f64")
+    return Ok(common)
+
+# The operation on integer arrays; `valid` says which rows count (a zero divisor in a missing row is
+# harmless).
+fn int_operation(x: Array[i64], y: Array[i64], op: Text, valid: Array[bool]) -> Result[Array[i64], StdError]:
+    if op == "+":
+        return Ok(array_add(x, y))
+    if op == "-":
+        return Ok(array_sub(x, y))
+    if op == "*":
+        return Ok(array_mul(x, y))
+    if op == "**":
+        var out: List[Int] = []
+        var at = 0
+        while at < array_size(x):
+            let exponent = array_get(y, at)
+            if exponent < 0 and (array_size(valid) == 0 or array_get(valid, at)):
+                return Err(value_error("integers to negative integer powers are not allowed (row " + int_to_text(at) + ")"))
+            if exponent < 0:
+                set out = list_push(out, 0)
+            else:
+                set out = list_push(out, int_power(array_get(x, at), exponent))
+            set at = at + 1
+        return Ok(array_i64(out))
+    var zero = array_eq_scalar(y, 0)
+    if array_size(valid) != 0:
+        set zero = array_and(zero, valid)
+    if array_any(zero):
+        return Err(zero_at(first_true(zero), op))
+    let safe = ones_where(y, array_eq_scalar(y, 0))
+    let quotient = array_div(x, safe)
+    if op == "//":
+        return Ok(quotient)
+    return Ok(array_sub(x, array_mul(quotient, safe)))
+
+fn float_operation(x: Array[f64], y: Array[f64], op: Text, valid: Array[bool]) -> Result[Array[f64], StdError]:
+    if op == "+":
+        return Ok(array_add(x, y))
+    if op == "-":
+        return Ok(array_sub(x, y))
+    if op == "*":
+        return Ok(array_mul(x, y))
+    if op == "**":
+        var out: List[Float64] = []
+        var at = 0
+        while at < array_size(x):
+            if array_size(valid) != 0 and not array_get(valid, at):
+                set out = list_push(out, 0.0)
+            else:
+                let base = array_get(x, at)
+                let exponent = array_get(y, at)
+                if base == 0.0 and exponent < 0.0:
+                    return Err(zero_at(at, op))
+                if base < 0.0 and exponent != array_get(array_floor(array_f64([exponent])), 0):
+                    return Err(value_error("a negative number to a fractional power at row " + int_to_text(at) + " is not a real number"))
+                set out = list_push(out, math_pow(base, exponent))
+            set at = at + 1
+        return Ok(array_f64(out))
+    var zero = array_eq_scalar(y, 0.0)
+    if array_size(valid) != 0:
+        set zero = array_and(zero, valid)
+    if array_any(zero):
+        return Err(zero_at(first_true(zero), op))
+    let safe = array_where(array_eq_scalar(y, 0.0), array_f64_full([array_size(y)], 1.0), y)
+    if op == "/":
+        return Ok(array_div(x, safe))
+    let floored = array_floor(array_div(x, safe))
+    if op == "//":
+        return Ok(floored)
+    return Ok(array_sub(x, array_mul(floored, safe)))
+
+# The operands as numbers with the missing values of `fill` replaced: a row missing in one operand
+# only takes `fill`; a row missing in both stays missing.
+fn numeric_binary(a: Column, b: Column, op: Text, fill: Option[Scalar]) -> Result[Column, StdError]:
+    let kind = numeric_kind(a, b, op)?
+    var left = a
+    var right = b
+    var valid = joint_valid(a, b)
+    match fill:
+        Some(scalar):
+            if scalar.kind != "i64" and scalar.kind != "f64":
+                return Err(frame_error("E_FRAME_KIND", "a " + scalar.kind + " fill value does not fit a numeric operation"))
+            let either = array_or(column_valid(a), column_valid(b))
+            set left = filled(a, scalar, either)
+            set right = filled(b, scalar, either)
+            set valid = either
+            if array_all(either):
+                set valid = array_bool_zeros([0])
+        None:
+            let nothing = 0
+    var result_kind = kind
+    if kind_is_integral(kind) and (column_kind(left) == "f64" or column_kind(right) == "f64"):
+        set result_kind = "f64"
+    if kind_is_integral(result_kind):
+        let x = column_int_view(left)
+        let y = column_int_view(right)
+        if result_kind == "u64" and ((column_len(a) > 0 and array_min(x) < 0) or (column_len(a) > 0 and array_min(y) < 0)):
+            return Err(value_error("u64 values above the i64 range are not supported in arithmetic"))
+        let done = int_operation(x, y, op, valid)?
+        return pack_int(column_name(a), result_kind, done, valid)
+    let x = column_float_view(left)
+    let y = column_float_view(right)
+    let done = float_operation(x, y, op, valid)?
+    return Ok(pack_float(column_name(a), result_kind, done, valid))
+
+# The column as numbers with `scalar` where it is missing but `either` says some operand has a value.
+fn filled(column: Column, scalar: Scalar, either: Array[bool]) -> Column:
+    if column_missing(column) == 0:
+        return column
+    if scalar.kind == "i64" and column_kind(column) == "i64":
+        return column_from_i64(column_name(column), array_where(column_valid(column), column_ints(column), array_i64_full([column_len(column)], scalar.int)), either)
+    var fill = scalar.float
+    if scalar.kind == "i64":
+        set fill = int_to_float(scalar.int)
+    return column_from_f64(column_name(column), array_where(column_valid(column), column_float_view(column), array_f64_full([column_len(column)], fill)), either)
+
+fn is_counting(kind: Text) -> Bool:
+    return kind == "timestamp" or kind == "duration" or kind == "date" or kind == "time" or kind == "period"
+
+fn truncating_divide(x: Array[i64], y: Array[i64]) -> Array[i64]:
+    let safe = ones_where(y, array_eq_scalar(y, 0))
+    let quotient = array_div(x, safe)
+    let remainder = array_sub(x, array_mul(quotient, safe))
+    let inexact = array_ne_scalar(remainder, 0)
+    let opposite = array_ne(array_lt_scalar(x, 0), array_lt_scalar(safe, 0))
+    return array_where(array_and(inexact, opposite), array_add_scalar(quotient, 1), quotient)
+
+# Two columns of a time kind brought to one unit (the finer): timestamps with timestamps, durations
+# with durations, or one of each.
+fn same_unit(a: Column, b: Column) -> Result[List[Column], StdError]:
+    let ua = column_unit(a)
+    let ub = column_unit(b)
+    var target = ua
+    if cal_unit_per_second(ub) > cal_unit_per_second(ua):
+        set target = ub
+    return Ok([column_as_unit(a, target)?, column_as_unit(b, target)?])
+
+fn duration_of(name: Text, values: Array[i64], valid: Array[bool], unit: Text) -> Column:
+    let made = column_from_ints_kind(name, "duration", values, valid)
+    if unit == "us":
+        return made
+    return column_with_meta(made, "unit", unit)
+
+fn temporal_binary(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
+    let ka = column_kind(a)
+    let kb = column_kind(b)
+    let valid = joint_valid(a, b)
+    let name = column_name(a)
+    let x0 = column_int_view(a)
+    let y0 = column_int_view(b)
+    if (ka == "timestamp" and kb == "timestamp") and op == "-":
+        let _zones = column_zones_check(a, b, "subtract")?
+        let pair = same_unit(a, b)?
+        return Ok(duration_of(name, array_sub(column_ints(pair[0]), column_ints(pair[1])), valid, column_unit(pair[0])))
+    if (ka == "timestamp" and kb == "duration") or (ka == "duration" and kb == "timestamp"):
+        if op == "+" or (op == "-" and ka == "timestamp"):
+            let pair = same_unit(a, b)?
+            var moved = array_add(column_int_view(pair[0]), column_int_view(pair[1]))
+            if op == "-":
+                set moved = array_sub(column_int_view(pair[0]), column_int_view(pair[1]))
+            var stamp = a
+            if ka == "duration":
+                set stamp = b
+            let made = column_from_timestamp(name, moved, valid)
+            return Ok(column_with_meta_map(made, column_meta(column_as_unit(stamp, column_unit(pair[0]))?)))
+    if ka == "duration" and kb == "duration":
+        let pair = same_unit(a, b)?
+        let x = column_int_view(pair[0])
+        let y = column_int_view(pair[1])
+        if op == "+":
+            return Ok(duration_of(name, array_add(x, y), valid, column_unit(pair[0])))
+        if op == "-":
+            return Ok(duration_of(name, array_sub(x, y), valid, column_unit(pair[0])))
+        if op == "/":
+            var zero = array_eq_scalar(y, 0)
+            if array_size(valid) != 0:
+                set zero = array_and(zero, valid)
+            if array_any(zero):
+                return Err(zero_at(first_true(zero), op))
+            return Ok(column_from_f64(name, array_div(array_to_f64(x), array_to_f64(ones_where(y, array_eq_scalar(y, 0)))), valid))
+        if op == "//":
+            var zero = array_eq_scalar(y, 0)
+            if array_size(valid) != 0:
+                set zero = array_and(zero, valid)
+            if array_any(zero):
+                return Err(zero_at(first_true(zero), op))
+            return Ok(column_from_i64(name, array_div(x, ones_where(y, array_eq_scalar(y, 0))), valid))
+    if ka == "duration" and (kind_is_integral(kb) or kind_is_floating(kb)):
+        if op == "*":
+            if kind_is_integral(kb):
+                return Ok(duration_of(name, array_mul(x0, y0), valid, column_unit(a)))
+            return Ok(duration_of(name, array_to_i64(array_mul(array_to_f64(x0), column_float_view(b))), valid, column_unit(a)))
+        if op == "/" or op == "//":
+            if kind_is_integral(kb):
+                var zero = array_eq_scalar(y0, 0)
+                if array_size(valid) != 0:
+                    set zero = array_and(zero, valid)
+                if array_any(zero):
+                    return Err(zero_at(first_true(zero), op))
+                return Ok(duration_of(name, truncating_divide(x0, y0), valid, column_unit(a)))
+            let ys = column_float_view(b)
+            var zero = array_eq_scalar(ys, 0.0)
+            if array_size(valid) != 0:
+                set zero = array_and(zero, valid)
+            if array_any(zero):
+                return Err(zero_at(first_true(zero), op))
+            let safe = array_where(array_eq_scalar(ys, 0.0), array_f64_full([array_size(ys)], 1.0), ys)
+            return Ok(duration_of(name, array_to_i64(array_div(array_to_f64(x0), safe)), valid, column_unit(a)))
+    if (kind_is_integral(ka) or kind_is_floating(ka)) and kb == "duration" and op == "*":
+        return temporal_binary(b, a, op)
+    if ka == "date" and kb == "date" and op == "-":
+        return Ok(duration_of(name, array_mul_scalar(array_sub(x0, y0), 86400000000), valid, "us"))
+    if ka == "date" and kb == "duration" and (op == "+" or op == "-"):
+        let micros = column_micros_view(b)
+        if column_len(b) > 0 and array_any(array_ne_scalar(ints_mod_scalar(micros, 86400000000), 0)):
+            return Err(value_error("a date moves by whole days only; a duration here is not a multiple of one day"))
+        let days = array_div_scalar(micros, 86400000000)
+        if op == "+":
+            return Ok(column_from_ints_kind(name, "date", array_add(x0, days), valid))
+        return Ok(column_from_ints_kind(name, "date", array_sub(x0, days), valid))
+    if ka == "time" and kb == "time" and op == "-":
+        let pair = same_unit(a, b)?
+        return Ok(duration_of(name, array_sub(column_ints(pair[0]), column_ints(pair[1])), valid, column_unit(pair[0])))
+    if ka == "period" and kind_is_integral(kb) and (op == "+" or op == "-"):
+        var moved = array_add(x0, y0)
+        if op == "-":
+            set moved = array_sub(x0, y0)
+        return Ok(column_with_meta_map(column_from_ints_kind(name, "period", moved, valid), column_meta(a)))
+    if ka == "period" and kb == "period" and op == "-":
+        if map_get(column_meta(a), "freq") != map_get(column_meta(b), "freq"):
+            return Err(frame_error("E_FRAME_KIND", "periods of different frequencies cannot be subtracted"))
+        return Ok(column_from_i64(name, array_sub(x0, y0), valid))
+    return Err(cannot(op, a, b))
+
+fn column_micros_view(column: Column) -> Array[i64]:
+    let unit = column_unit(column)
+    let values = column_int_view(column)
+    if unit == "s":
+        return array_mul_scalar(values, 1000000)
+    if unit == "ms":
+        return array_mul_scalar(values, 1000)
+    if unit == "ns":
+        return array_div_scalar(values, 1000)
+    return values
+
+# ---- Decimals -----------------------------------------------------------------------------------
+
+fn decimal_binary(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
+    var left = a
+    var right = b
+    if column_kind(a) == "f64" or column_kind(a) == "f32" or column_kind(b) == "f64" or column_kind(b) == "f32":
+        # pyarrow turns the decimal into a float next to a float.
+        let fa = column_decimal_or_float(a)
+        let fb = column_decimal_or_float(b)
+        return numeric_binary(fa, fb, op, None)
+    if column_kind(a) != "decimal":
+        set left = integer_as_decimal(a)?
+    if column_kind(b) != "decimal":
+        set right = integer_as_decimal(b)?
+    if op != "+" and op != "-" and op != "*" and op != "/":
+        return Err(cannot(op, a, b))
+    let pa = column_decimal_precision(left)
+    let pb = column_decimal_precision(right)
+    let sa = decimal_scale(left)
+    let sb = decimal_scale(right)
+    var scale = sa
+    if sb > scale:
+        set scale = sb
+    var precision = 0
+    if op == "+" or op == "-":
+        var whole = pa - sa
+        if pb - sb > whole:
+            set whole = pb - sb
+        set precision = whole + scale + 1
+    else if op == "*":
+        set scale = sa + sb
+        set precision = pa + pb + 1
+    else:
+        set scale = sa + pb - sb + 1
+        set precision = pa - sa + sb + scale
+    if precision > 76 or (precision > 38 and (pa <= 38 and pb <= 38)):
+        return Err(value_error("a decimal result of precision " + int_to_text(precision) + " is out of range [1, 38]"))
+    let valid = joint_valid(left, right)
+    let xs = decimal_unscaled_values(left)
+    let ys = decimal_unscaled_values(right)
+    var out: List[Option[Int]] = []
+    var at = 0
+    while at < len(xs):
+        if array_size(valid) != 0 and not array_get(valid, at):
+            set out = list_push(out, None)
+        else:
+            if op == "+":
+                set out = list_push(out, Some(decimal_rescale(xs[at], sa, scale) + decimal_rescale(ys[at], sb, scale)))
+            else if op == "-":
+                set out = list_push(out, Some(decimal_rescale(xs[at], sa, scale) - decimal_rescale(ys[at], sb, scale)))
+            else if op == "*":
+                set out = list_push(out, Some(xs[at] * ys[at]))
+            else:
+                if ys[at] == 0:
+                    return Err(zero_at(at, op))
+                # a / b at `scale` digits: truncate toward zero, as pyarrow.
+                let numerator = xs[at] * decimal_pow10(scale + sb - sa)
+                var quotient = numerator // ys[at]
+                if quotient < 0 and quotient * ys[at] != numerator:
+                    set quotient = quotient + 1
+                set out = list_push(out, Some(quotient))
+        set at = at + 1
+    return column_decimal_unscaled(column_name(a), out, precision, scale)
+
+fn column_decimal_or_float(column: Column) -> Column:
+    if column_kind(column) == "decimal":
+        return column_decimal_to_f64(column)
+    return column
+
+fn integer_as_decimal(column: Column) -> Result[Column, StdError]:
+    if not kind_is_integral(column_kind(column)):
+        return Err(kind_failure(column, "a number or decimal"))
+    let values = column_int_view(column)
+    var items: List[Option[Int]] = []
+    var at = 0
+    while at < column_len(column):
+        if array_get(column_valid(column), at):
+            set items = list_push(items, Some(array_get(values, at)))
+        else:
+            set items = list_push(items, None)
+        set at = at + 1
+    return column_decimal_unscaled(column_name(column), items, 19, 0)
+
+# ---- The operators --------------------------------------------------------------------------------
+
+# `a op b` for `op` one of `+ - * / // % **`, element by element. The result takes the left column's
+# name.
+pub fn column_binary(a: Column, op: Text, b: Column) -> Result[Column, StdError]:
+    return binary_with(a, op, b, None)
+
+# `s.add(t, fill_value=...)` and the other methods: a row missing in one operand only is computed
+# with `fill`; a row missing in both stays missing.
+pub fn column_binary_fill(a: Column, op: Text, b: Column, fill: Scalar) -> Result[Column, StdError]:
+    return binary_with(a, op, b, Some(fill))
+
+fn binary_with(a: Column, op: Text, b: Column, fill: Option[Scalar]) -> Result[Column, StdError]:
+    if not is_operator(op):
+        return Err(value_error("`" + op + "` is not an operator (use + - * / // % **)"))
+    let same = same_rows(a, b)?
+    let ka = column_kind(a)
+    let kb = column_kind(b)
+    if ka == "sparse":
+        return binary_with(sparse_dense(a), op, b, fill)
+    if kb == "sparse":
+        return binary_with(a, op, sparse_dense(b), fill)
+    if is_counting(ka) or is_counting(kb):
+        return temporal_binary(a, b, op)
+    if ka == "decimal" or kb == "decimal":
+        return decimal_binary(a, b, op)
+    if column_is_numeric_value(a) and column_is_numeric_value(b):
+        return numeric_binary(a, b, op, fill)
+    return Err(cannot(op, a, b))
+
+# The same, but a division by zero (and a power that is not a real number) is missing instead of
+# `E_FRAME_VALUE`.
+pub fn column_binary_or_missing(a: Column, op: Text, b: Column) -> Result[Column, StdError]:
+    var zeros = array_bool_zeros([0])
+    if op == "/" or op == "//" or op == "%":
+        set zeros = array_eq_scalar(column_float_view(b), 0.0)
+    if array_size(zeros) == 0 or not array_any(zeros):
+        return column_binary(a, op, b)
+    let kept = array_not(zeros)
+    let result = column_binary(column_with_valid(a, array_and(column_valid(a), kept)), op, column_with_valid(b, array_and(column_valid(b), kept)))?
+    return Ok(result)
+
+pub fn column_floordiv(a: Column, b: Column) -> Result[Column, StdError]:
+    return column_binary(a, "//", b)
+
+pub fn column_mod(a: Column, b: Column) -> Result[Column, StdError]:
+    return column_binary(a, "%", b)
+
+pub fn column_pow(a: Column, b: Column) -> Result[Column, StdError]:
+    return column_binary(a, "**", b)
+
+# A column the length of `column` holding `value` as the kind a scalar next to `column` takes:
+# an integer next to a narrow integer column takes its kind, a float next to `f32` is `f32`.
+fn constant_like(column: Column, scalar: Scalar) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    let rows = column_len(column)
+    if scalar.kind == "i64":
+        if kind_is_integral(kind):
+            return pack_int(column_name(column), kind, array_i64_full([rows], scalar.int), array_bool_zeros([0]))
+        if kind == "f32":
+            return Ok(column_from_f32(column_name(column), array_f64_full([rows], int_to_float(scalar.int)), array_bool_zeros([0])))
+        return Ok(column_from_f64(column_name(column), array_f64_full([rows], int_to_float(scalar.int)), array_bool_zeros([0])))
+    if scalar.kind == "f64":
+        if kind == "f32":
+            return Ok(column_from_f32(column_name(column), array_f64_full([rows], scalar.float), array_bool_zeros([0])))
+        return Ok(column_from_f64(column_name(column), array_f64_full([rows], scalar.float), array_bool_zeros([0])))
+    return Err(frame_error("E_FRAME_KIND", "a " + scalar.kind + " scalar is not a number"))
+
+fn with_scalar(column: Column, op: Text, scalar: Scalar, reversed: Bool) -> Result[Column, StdError]:
+    let constant = constant_like(column, scalar)?
+    if column_kind(column) == "duration" and (op == "*" or op == "/" or op == "//") and not reversed:
+        return column_binary(column, op, constant)
+    if reversed:
+        return Ok(column_rename(column_binary(constant, op, column)?, column_name(column)))
+    return column_binary(column, op, constant)
+
+# Scalar forms for the operators with no form in `math.gu`: `column_floordiv_i64`, `column_mod_f64`,
+# `column_pow_i64` and the like, and the reversed forms `column_rsub_i64` (`value - column`),
+# `column_rdiv_*`, `column_rfloordiv_*`, `column_rmod_*`, `column_rpow_*`.
+pub fn column_floordiv_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "//", scalar_i64(value), false)
+
+pub fn column_floordiv_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "//", scalar_f64(value), false)
+
+pub fn column_mod_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "%", scalar_i64(value), false)
+
+pub fn column_mod_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "%", scalar_f64(value), false)
+
+pub fn column_pow_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "**", scalar_i64(value), false)
+
+pub fn column_pow_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "**", scalar_f64(value), false)
+
+pub fn column_rsub_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "-", scalar_i64(value), true)
+
+pub fn column_rsub_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "-", scalar_f64(value), true)
+
+pub fn column_rdiv_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "/", scalar_i64(value), true)
+
+pub fn column_rdiv_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "/", scalar_f64(value), true)
+
+pub fn column_rfloordiv_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "//", scalar_i64(value), true)
+
+pub fn column_rfloordiv_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "//", scalar_f64(value), true)
+
+pub fn column_rmod_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "%", scalar_i64(value), true)
+
+pub fn column_rmod_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "%", scalar_f64(value), true)
+
+pub fn column_rpow_i64(column: Column, value: Int) -> Result[Column, StdError]:
+    return with_scalar(column, "**", scalar_i64(value), true)
+
+pub fn column_rpow_f64(column: Column, value: Float64) -> Result[Column, StdError]:
+    return with_scalar(column, "**", scalar_f64(value), true)
+
+# `+ - * /` of a narrow or other non-`i64`/`f64` numeric column and a number: the scalar takes the
+# column's kind. (`math.gu` sends the kinds it does not run itself here.)
+pub fn column_scalar_operation(column: Column, op: Text, scalar: Scalar) -> Result[Column, StdError]:
+    return with_scalar(column, op, scalar, false)
+
+# ---- Comparison -----------------------------------------------------------------------------------
+
+fn compare_ints(x: Array[i64], op: Text, y: Array[i64]) -> Result[Array[bool], StdError]:
+    if op == "<":
+        return Ok(array_lt(x, y))
+    if op == "<=":
+        return Ok(array_le(x, y))
+    if op == ">":
+        return Ok(array_gt(x, y))
+    if op == ">=":
+        return Ok(array_ge(x, y))
+    if op == "==":
+        return Ok(array_eq(x, y))
+    if op == "!=":
+        return Ok(array_ne(x, y))
+    return Err(frame_error("E_FRAME_KIND", "unknown comparison `" + op + "`"))
+
+fn compare_floats(x: Array[f64], op: Text, y: Array[f64]) -> Result[Array[bool], StdError]:
+    if op == "<":
+        return Ok(array_lt(x, y))
+    if op == "<=":
+        return Ok(array_le(x, y))
+    if op == ">":
+        return Ok(array_gt(x, y))
+    if op == ">=":
+        return Ok(array_ge(x, y))
+    if op == "==":
+        return Ok(array_eq(x, y))
+    if op == "!=":
+        return Ok(array_ne(x, y))
+    return Err(frame_error("E_FRAME_KIND", "unknown comparison `" + op + "`"))
+
+# The rank of each dictionary entry of the two columns among all their entries, in Unicode scalar
+# order, so texts of two columns with different dictionaries compare.
+fn text_ranks(a: Column, b: Column) -> List[Array[i64]]:
+    var all: List[Text] = []
+    var seen: Map[Text, Int] = {}
+    for entry in column_dictionary(a):
+        if not map_has(seen, entry):
+            set seen = map_set(seen, entry, 1)
+            set all = list_push(all, entry)
+    for entry in column_dictionary(b):
+        if not map_has(seen, entry):
+            set seen = map_set(seen, entry, 1)
+            set all = list_push(all, entry)
+    let ordered = sort(all)
+    var rank: Map[Text, Int] = {}
+    var at = 0
+    while at < len(ordered):
+        set rank = map_set(rank, ordered[at], at)
+        set at = at + 1
+    var out: List[Array[i64]] = []
+    for source in [a, b]:
+        var mapped: List[Int] = []
+        for entry in column_dictionary(source):
+            set mapped = list_push(mapped, unwrap(map_get(rank, entry)))
+        if len(mapped) == 0:
+            set out = list_push(out, array_i64_zeros([column_len(source)]))
+        else:
+            set out = list_push(out, array_take(array_i64(mapped), column_codes(source)))
+    return out
+
+fn order_comparable(a: Column, b: Column) -> Result[Bool, StdError]:
+    let ka = column_kind(a)
+    let kb = column_kind(b)
+    if ka == "category" or kb == "category":
+        if ka != "category" or kb != "category" or column_dictionary(a) != column_dictionary(b):
+            return Err(frame_error("E_FRAME_KIND", "categoricals can only be compared when their categories are the same"))
+    return Ok(true)
+
+fn compare_mask(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]:
+    let ka = column_kind(a)
+    let kb = column_kind(b)
+    let same = same_rows(a, b)?
+    if ka == "sparse":
+        return compare_mask(sparse_dense(a), op, b)
+    if kb == "sparse":
+        return compare_mask(a, op, sparse_dense(b))
+    if column_is_numeric_value(a) and column_is_numeric_value(b):
+        if kind_is_integral(ka) and kind_is_integral(kb) and ka != "u64" and kb != "u64":
+            return compare_ints(column_int_view(a), op, column_int_view(b))
+        return compare_floats(column_float_view(a), op, column_float_view(b))
+    if (ka == "text" or ka == "category") and (kb == "text" or kb == "category"):
+        let both = order_comparable(a, b)?
+        if ka == "category" and kb == "category":
+            if (op != "==" and op != "!=") and not column_is_ordered_kind(a):
+                return Err(frame_error("E_FRAME_KIND", "an unordered categorical `" + column_name(a) + "` has no order for `" + op + "`"))
+            return compare_ints(column_codes(a), op, column_codes(b))
+        let ranks = text_ranks(a, b)
+        return compare_ints(ranks[0], op, ranks[1])
+    if ka == "bool" and kb == "bool":
+        return compare_ints(column_int_view(a), op, column_int_view(b))
+    if ka == kb and (ka == "timestamp" or ka == "duration"):
+        let _zones = column_zones_check(a, b, "compare")?
+        let pair = same_unit(a, b)?
+        return compare_ints(column_ints(pair[0]), op, column_ints(pair[1]))
+    if ka == "time" and kb == "time":
+        let pair = same_unit(a, b)?
+        return compare_ints(column_ints(pair[0]), op, column_ints(pair[1]))
+    if ka == kb and (ka == "date" or ka == "time" or ka == "period"):
+        if ka == "period" and map_get(column_meta(a), "freq") != map_get(column_meta(b), "freq"):
+            return Err(frame_error("E_FRAME_KIND", "periods of different frequencies cannot be compared"))
+        return compare_ints(column_ints(a), op, column_ints(b))
+    if ka == "decimal" or kb == "decimal":
+        if ka == "decimal" and kb == "decimal":
+            return compare_decimals(a, op, b)
+        if (ka == "decimal" and column_is_numeric_value(b)) or (kb == "decimal" and column_is_numeric_value(a)):
+            return compare_floats(column_float_view(column_decimal_or_float(a)), op, column_float_view(column_decimal_or_float(b)))
+    return Err(cannot(op, a, b))
+
+fn column_is_ordered_kind(column: Column) -> Bool:
+    return map_get(column_meta(column), "ordered") == Some("true")
+
+fn compare_decimals(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]:
+    let sa = decimal_scale(a)
+    let sb = decimal_scale(b)
+    var scale = sa
+    if sb > scale:
+        set scale = sb
+    let xs = decimal_unscaled_values(a)
+    let ys = decimal_unscaled_values(b)
+    var flags: List[Bool] = []
+    var at = 0
+    while at < len(xs):
+        let x = decimal_rescale(xs[at], sa, scale)
+        let y = decimal_rescale(ys[at], sb, scale)
+        if op == "<":
+            set flags = list_push(flags, x < y)
+        else if op == "<=":
+            set flags = list_push(flags, x <= y)
+        else if op == ">":
+            set flags = list_push(flags, x > y)
+        else if op == ">=":
+            set flags = list_push(flags, x >= y)
+        else if op == "==":
+            set flags = list_push(flags, x == y)
+        else:
+            set flags = list_push(flags, x != y)
+        set at = at + 1
+    return Ok(array_bool(flags))
+
+# A mask of rows where `a op b` holds (`op` one of `< <= > >= == !=`); a row missing in either
+# column is false. Works on every orderable kind: numbers (an integer next to a float compares as
+# numbers), text by Unicode scalar order, `bool`, `timestamp`, `date`, `time`, `duration`,
+# `period` and `decimal`, and categories with the same categories (ordered ones in category order).
+pub fn column_compare_columns(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]:
+    let mask = compare_mask(a, op, b)?
+    let valid = joint_valid(a, b)
+    if array_size(valid) == 0:
+        return Ok(mask)
+    return Ok(array_and(mask, valid))
+
+# `column_compare_columns` as a nullable `bool` column: a row missing in either column is missing.
+pub fn column_compare_columns_column(a: Column, op: Text, b: Column) -> Result[Column, StdError]:
+    let mask = compare_mask(a, op, b)?
+    return Ok(column_from_bool(column_name(a), mask, joint_valid(a, b)))
+
+# `column_compare` (a `Float64` against a number column) as a nullable `bool` column.
+pub fn column_compare_column(column: Column, op: Text, value: Float64) -> Result[Column, StdError]:
+    let mask = column_compare(column, op, value)?
+    return Ok(column_from_bool(column_name(column), mask, column_valid(column)))
+
+# A mask of rows whose text compares true against `value` by Unicode scalar order (`<`, `<=`, `>`,
+# `>=`, `==`, `!=`); a missing row is false. The column is `text` or a category of text.
+pub fn column_compare_text(column: Column, op: Text, value: Text) -> Result[Array[bool], StdError]:
+    let kind = column_kind(column)
+    if kind != "text" and kind != "category":
+        return Err(kind_failure(column, "text"))
+    if kind == "category" and not column_is_ordered_kind(column) and op != "==" and op != "!=":
+        return Err(frame_error("E_FRAME_KIND", "an unordered categorical `" + column_name(column) + "` has no order for `" + op + "`"))
+    var hits: List[Bool] = []
+    for entry in column_dictionary(column):
+        if op == "<":
+            set hits = list_push(hits, entry < value)
+        else if op == "<=":
+            set hits = list_push(hits, entry <= value)
+        else if op == ">":
+            set hits = list_push(hits, entry > value)
+        else if op == ">=":
+            set hits = list_push(hits, entry >= value)
+        else if op == "==":
+            set hits = list_push(hits, entry == value)
+        else if op == "!=":
+            set hits = list_push(hits, entry != value)
+        else:
+            return Err(frame_error("E_FRAME_KIND", "unknown comparison `" + op + "`"))
+    if len(hits) == 0:
+        return Ok(array_bool_zeros([column_len(column)]))
+    let found = array_take(array_bool(hits), column_codes(column))
+    return Ok(array_and(found, column_valid(column)))
+
+# ---- Element-wise math ----------------------------------------------------------------------------
+
+fn require_number(column: Column) -> Result[Bool, StdError]:
+    if not column_is_numeric_value(column):
+        return Err(kind_failure(column, "a number"))
+    return Ok(true)
+
+# `abs`: the same kind (the most negative integer of a kind has no absolute value there:
+# `E_FRAME_VALUE`).
+pub fn column_abs(column: Column) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    if kind == "duration":
+        return Ok(keep_unit(column_from_ints_kind(column_name(column), "duration", array_abs(column_int_view(column)), column_valid(column)), column))
+    if kind == "decimal":
+        var items: List[Option[Int]] = []
+        var at = 0
+        let values = decimal_unscaled_values(column)
+        while at < len(values):
+            if array_get(column_valid(column), at):
+                var magnitude = values[at]
+                if magnitude < 0:
+                    set magnitude = -magnitude
+                set items = list_push(items, Some(magnitude))
+            else:
+                set items = list_push(items, None)
+            set at = at + 1
+        return column_decimal_unscaled(column_name(column), items, column_decimal_precision(column), decimal_scale(column))
+    let checked = require_number(column)?
+    if kind_is_floating(kind):
+        return Ok(pack_float(column_name(column), kind, array_abs(column_float_view(column)), column_valid(column)))
+    let values = column_int_view(column)
+    if column_len(column) > 0 and array_min(values) == -9223372036854775808:
+        return Err(value_error("the absolute value of the smallest i64 does not fit"))
+    if kind == "u64" or kind == "u8" or kind == "u16" or kind == "u32":
+        return Ok(column)
+    return pack_int(column_name(column), kind, array_abs(values), column_valid(column))
+
+fn keep_unit(made: Column, source: Column) -> Column:
+    return column_with_meta_map(made, column_meta(source))
+
+fn rint(values: Array[f64]) -> Array[f64]:
+    let low = array_floor(values)
+    let gap = array_sub(values, low)
+    let half_of_low = array_floor(array_div_scalar(low, 2.0))
+    let odd = array_ne(array_sub(low, array_mul_scalar(half_of_low, 2.0)), array_f64_zeros([array_size(values)]))
+    let up = array_or(array_gt_scalar(gap, 0.5), array_and(array_eq_scalar(gap, 0.5), odd))
+    return array_where(up, array_add_scalar(low, 1.0), low)
+
+# A zero that came from a negative number keeps its minus sign, as numpy's `round`.
+fn keep_sign(before: Array[f64], after: Array[f64]) -> Array[f64]:
+    let negative_zero = array_and(array_lt_scalar(before, 0.0), array_eq_scalar(after, 0.0))
+    return array_where(negative_zero, array_neg(after), after)
+
+# `round(decimals)`: halves go to the even neighbour, as numpy. Negative `decimals` round integers
+# to tens, hundreds, and so on. A decimal column keeps its type.
+pub fn column_round(column: Column, decimals: Int) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    if kind == "decimal":
+        let scale = decimal_scale(column)
+        if decimals >= scale:
+            return Ok(column)
+        var items: List[Option[Int]] = []
+        var at = 0
+        let values = decimal_unscaled_values(column)
+        let divisor = decimal_pow10(scale - decimals)
+        while at < len(values):
+            if array_get(column_valid(column), at):
+                let q = values[at] // divisor
+                let r = values[at] - q * divisor
+                var kept = q
+                if r * 2 > divisor or (r * 2 == divisor and q % 2 != 0):
+                    set kept = q + 1
+                set items = list_push(items, Some(kept * divisor))
+            else:
+                set items = list_push(items, None)
+            set at = at + 1
+        return column_decimal_unscaled(column_name(column), items, column_decimal_precision(column), scale)
+    let checked = require_number(column)?
+    if kind_is_integral(kind):
+        if decimals >= 0:
+            return Ok(column)
+        let modulus = int_power(10, -decimals)
+        let values = column_int_view(column)
+        let q = array_div_scalar(values, modulus)
+        let r = array_sub(values, array_mul_scalar(q, modulus))
+        let doubled = array_mul_scalar(r, 2)
+        let odd = array_ne_scalar(ints_mod_scalar(q, 2), 0)
+        let up = array_or(array_gt_scalar(doubled, modulus), array_and(array_eq_scalar(doubled, modulus), odd))
+        let rounded = array_mul_scalar(array_where(up, array_add_scalar(q, 1), q), modulus)
+        return pack_int(column_name(column), kind, rounded, column_valid(column))
+    let values = column_float_view(column)
+    var scale = 1.0
+    var step = 0
+    while step < decimals and step < 300:
+        set scale = scale * 10.0
+        set step = step + 1
+    while step > decimals and step > -300 and decimals < 0:
+        set step = step - 1
+    if decimals >= 0:
+        return Ok(pack_float(column_name(column), kind, keep_sign(values, array_div_scalar(rint(array_mul_scalar(values, scale)), scale)), column_valid(column)))
+    var divisor = 1.0
+    var count = 0
+    while count < -decimals and count < 300:
+        set divisor = divisor * 10.0
+        set count = count + 1
+    return Ok(pack_float(column_name(column), kind, keep_sign(values, array_mul_scalar(rint(array_div_scalar(values, divisor)), divisor)), column_valid(column)))
+
+# `clip(lower, upper)`: an end of `None` is unbounded. An integer column with whole-number bounds stays
+# integer; otherwise the result is `f64`.
+pub fn column_clip(column: Column, low: Option[Float64], high: Option[Float64]) -> Result[Column, StdError]:
+    let checked = require_number(column)?
+    var lower = -1.0e300
+    var upper = 1.0e300
+    match low:
+        Some(value):
+            set lower = value
+        None:
+            let nothing = 0
+    match high:
+        Some(value):
+            set upper = value
+        None:
+            let nothing = 0
+    if lower > upper:
+        return Err(value_error("clip needs lower <= upper"))
+    let kind = column_kind(column)
+    var low_whole = lower <= -1.0e300
+    var high_whole = upper >= 1.0e300
+    if not low_whole:
+        set low_whole = array_get(array_floor(array_f64([lower])), 0) == lower and lower > -9.0e18
+    if not high_whole:
+        set high_whole = array_get(array_floor(array_f64([upper])), 0) == upper and upper < 9.0e18
+    if kind_is_integral(kind) and low_whole and high_whole:
+        var low_int = -9223372036854775808
+        var high_int = 9223372036854775807
+        if lower > -1.0e300:
+            set low_int = float_to_int(lower)
+        if upper < 1.0e300:
+            set high_int = float_to_int(upper)
+        return pack_int(column_name(column), kind, array_clip(column_int_view(column), low_int, high_int), column_valid(column))
+    return Ok(pack_float(column_name(column), kind_float_of(kind), array_clip(column_float_view(column), lower, upper), column_valid(column)))
+
+# `clip(lower, upper)` of a timestamp, duration or time column with bounds that are scalars of its kind (an end of `None` is
+# unbounded). The counts stay whole counts: a bound finer than the column's unit moves the column to that unit first (as pandas
+# does), a missing value stays missing, and a lower bound above the upper one is `E_FRAME_VALUE`.
+pub fn column_clip_counts(column: Column, low: Option[Scalar], high: Option[Scalar]) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    if kind != "timestamp" and kind != "duration" and kind != "time":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", expected a timestamp, duration or time"))
+    var finest = column_unit(column)
+    var rank_of = 0
+    if finest == "ms":
+        set rank_of = 1
+    else if finest == "us":
+        set rank_of = 2
+    else if finest == "ns":
+        set rank_of = 3
+    var bounds: List[Scalar] = []
+    match low:
+        Some(value):
+            set bounds = list_push(bounds, value)
+        None:
+            let nothing = 0
+    match high:
+        Some(value):
+            set bounds = list_push(bounds, value)
+        None:
+            let nothing = 0
+    for bound in bounds:
+        if bound.missing or bound.kind != kind:
+            return Err(frame_error("E_FRAME_KIND", "a bound is " + bound.kind + ", the column is " + kind))
+        var needs = 0
+        if bound.nanos != 0:
+            set needs = 3
+        else if bound.int % 1000 != 0:
+            set needs = 2
+        else if bound.int % 1000000 != 0:
+            set needs = 1
+        if needs > rank_of:
+            set rank_of = needs
+    var unit = "s"
+    if rank_of == 1:
+        set unit = "ms"
+    else if rank_of == 2:
+        set unit = "us"
+    else if rank_of == 3:
+        set unit = "ns"
+    if kind == "time" and unit != "ns":
+        set unit = "us"
+    let counted = column_as_unit(column, unit)?
+    var floor_count = -9223372036854775808
+    var ceil_count = 9223372036854775807
+    match low:
+        Some(value):
+            set floor_count = scalar_ticks(value, unit)
+        None:
+            let nothing = 0
+    match high:
+        Some(value):
+            set ceil_count = scalar_ticks(value, unit)
+        None:
+            let nothing = 0
+    if floor_count > ceil_count:
+        return Err(value_error("clip needs lower <= upper"))
+    let clipped = array_clip(column_ints(counted), floor_count, ceil_count)
+    return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), kind, clipped, column_valid(counted)), column_meta(counted)))
+
+fn kind_float_of(kind: Text) -> Text:
+    if kind == "f32":
+        return "f32"
+    return "f64"
+
+fn domain_problem(name: Text, values: Array[f64], valid: Array[bool], bad: Array[bool], what: Text) -> Result[Bool, StdError]:
+    var wrong = bad
+    if array_size(valid) != 0:
+        set wrong = array_and(bad, valid)
+    if array_any(wrong):
+        let row = first_true(wrong)
+        return Err(value_error(name + " row " + int_to_text(row) + ": " + float_cell(array_get(values, row)) + " is outside the domain of " + what))
+    return Ok(true)
+
+fn unary_values(column: Column, fname: Text) -> Result[Array[f64], StdError]:
+    let name = column_name(column)
+    let valid = column_valid(column)
+    let values = column_float_view(column)
+    let zero = array_f64_zeros([array_size(values)])
+    if fname == "sqrt":
+        let ok = domain_problem(name, values, valid, array_lt_scalar(values, 0.0), "sqrt")?
+        return Ok(array_sqrt(values))
+    if fname == "log" or fname == "log10" or fname == "log2":
+        let ok = domain_problem(name, values, valid, array_le_scalar(values, 0.0), fname)?
+        let safe = array_where(array_le_scalar(values, 0.0), array_f64_full([array_size(values)], 1.0), values)
+        if fname == "log":
+            return Ok(array_log(safe))
+        if fname == "log10":
+            return Ok(array_log10(safe))
+        return Ok(array_log2(safe))
+    if fname == "exp" or fname == "expm1":
+        let ok = domain_problem(name, values, valid, array_gt_scalar(values, 709.0), fname)?
+        let safe = array_where(array_gt_scalar(values, 709.0), zero, values)
+        if fname == "exp":
+            return Ok(array_exp(safe))
+        let small = array_lt_scalar(array_abs(safe), 0.00001)
+        let series = array_add(safe, array_add(array_div_scalar(array_mul(safe, safe), 2.0), array_div_scalar(array_mul(array_mul(safe, safe), safe), 6.0)))
+        return Ok(array_where(small, series, array_sub_scalar(array_exp(safe), 1.0)))
+    if fname == "log1p":
+        let ok = domain_problem(name, values, valid, array_le_scalar(values, -1.0), "log1p")?
+        let safe = array_where(array_le_scalar(values, -1.0), zero, values)
+        let small = array_lt_scalar(array_abs(safe), 0.00001)
+        let series = array_sub(safe, array_sub(array_div_scalar(array_mul(safe, safe), 2.0), array_div_scalar(array_mul(array_mul(safe, safe), safe), 3.0)))
+        return Ok(array_where(small, series, array_log(array_add_scalar(safe, 1.0))))
+    if fname == "asin" or fname == "acos":
+        let ok = domain_problem(name, values, valid, array_or(array_gt_scalar(values, 1.0), array_lt_scalar(values, -1.0)), fname)?
+        let safe = array_where(array_or(array_gt_scalar(values, 1.0), array_lt_scalar(values, -1.0)), zero, values)
+        if fname == "asin":
+            return Ok(array_asin(safe))
+        return Ok(array_acos(safe))
+    if fname == "sin":
+        return Ok(array_sin(values))
+    if fname == "cos":
+        return Ok(array_cos(values))
+    if fname == "tan":
+        return Ok(array_tan(values))
+    if fname == "atan":
+        return Ok(array_atan(values))
+    if fname == "sinh" or fname == "cosh":
+        let ok = domain_problem(name, values, valid, array_gt(array_abs(values), array_f64_full([array_size(values)], 709.0)), fname)?
+        if fname == "sinh":
+            return Ok(array_sinh(values))
+        return Ok(array_cosh(values))
+    if fname == "tanh":
+        return Ok(array_tanh(values))
+    if fname == "floor":
+        return Ok(array_floor(values))
+    if fname == "ceil":
+        return Ok(array_ceil(values))
+    if fname == "trunc":
+        return Ok(array_where(array_lt_scalar(values, 0.0), array_ceil(values), array_floor(values)))
+    if fname == "sign":
+        return Ok(array_sub(array_to_f64(array_gt_scalar(values, 0.0)), array_to_f64(array_lt_scalar(values, 0.0))))
+    if fname == "neg":
+        return Ok(array_neg(values))
+    return Err(value_error("`" + fname + "` is not a math function (sqrt exp expm1 log log10 log2 log1p sin cos tan asin acos atan sinh cosh tanh floor ceil trunc sign neg)"))
+
+# `np.<fname>(series)` for `sqrt exp expm1 log log10 log2 log1p sin cos tan asin acos atan sinh cosh
+# tanh floor ceil trunc sign neg`. The result is `f64` (`f32` for an `f32` column; `floor`, `ceil`,
+# `trunc`, `sign` and `neg` of an integer column stay integer). A value outside the function's
+# domain (a negative `sqrt`, `log(0)`) is `E_FRAME_VALUE` naming the row.
+pub fn column_math(column: Column, fname: Text) -> Result[Column, StdError]:
+    let checked = require_number(column)?
+    let kind = column_kind(column)
+    if kind_is_integral(kind) and (fname == "floor" or fname == "ceil" or fname == "trunc"):
+        return Ok(column)
+    if kind_is_integral(kind) and (fname == "sign" or fname == "neg") and kind != "u64":
+        let values = column_int_view(column)
+        if fname == "sign":
+            let signs = array_sub(array_to_i64(array_gt_scalar(values, 0)), array_to_i64(array_lt_scalar(values, 0)))
+            return pack_int(column_name(column), kind, signs, column_valid(column))
+        return pack_int(column_name(column), kind, array_neg(values), column_valid(column))
+    let done = unary_values(column, fname)?
+    return Ok(pack_float(column_name(column), kind_float_of(kind), done, column_valid(column)))
+
+# ---- Boolean logic --------------------------------------------------------------------------------
+
+# Exclusive or of two `bool` columns, three-valued: missing when either is missing.
+pub fn mask_xor(a: Column, b: Column) -> Result[Column, StdError]:
+    if column_kind(a) != "bool" or column_kind(b) != "bool":
+        return Err(frame_error("E_FRAME_KIND", "mask_xor needs two bool columns"))
+    let same = same_rows(a, b)?
+    return Ok(column_from_bool(column_name(a), array_ne(column_flags(a), column_flags(b)), joint_valid(a, b)))
+
+# `Series.any(skipna)` and `all`: for `bool` and number columns (nonzero is true). With `skipna` true a
+# missing value is left out; with it false a missing value gives `None` unless the answer is already
+# decided (`any` with a true value, `all` with a false one).
+pub fn column_any_with(column: Column, skipna: Bool) -> Result[Option[Bool], StdError]:
+    return truth(column, skipna, true)
+
+pub fn column_all_with(column: Column, skipna: Bool) -> Result[Option[Bool], StdError]:
+    return truth(column, skipna, false)
+
+fn truth(column: Column, skipna: Bool, any: Bool) -> Result[Option[Bool], StdError]:
+    var flags = array_bool_zeros([0])
+    if column_kind(column) == "bool":
+        set flags = column_flags(column)
+    else if column_is_numeric_value(column):
+        set flags = array_ne_scalar(column_float_view(column), 0.0)
+    else:
+        return Err(kind_failure(column, "bool or a number"))
+    let valid = column_valid(column)
+    let present = array_filter(flags, valid)
+    if any:
+        if array_size(present) > 0 and array_any(present):
+            return Ok(Some(true))
+        if column_missing(column) > 0 and not skipna:
+            return Ok(None)
+        return Ok(Some(false))
+    if array_size(present) > 0 and not array_all(present):
+        return Ok(Some(false))
+    if column_missing(column) > 0 and not skipna:
+        return Ok(None)
+    return Ok(Some(true))
+
+pub fn column_any(column: Column) -> Result[Bool, StdError]:
+    return Ok(unwrap_or_false(column_any_with(column, true)?))
+
+pub fn column_all(column: Column) -> Result[Bool, StdError]:
+    return Ok(unwrap_or_true(column_all_with(column, true)?))
+
+fn unwrap_or_false(value: Option[Bool]) -> Bool:
+    match value:
+        Some(flag):
+            return flag
+        None:
+            return false
+
+fn unwrap_or_true(value: Option[Bool]) -> Bool:
+    match value:
+        Some(flag):
+            return flag
+        None:
+            return true
+
+# ---- combine, case_when ---------------------------------------------------------------------------
+
+# `Series.combine(other, func)`: `f` on each pair of values, missing where either is missing.
+pub fn column_combine_f64(a: Column, b: Column, f: fn(Float64, Float64) -> Float64) -> Result[Column, StdError]:
+    let same = same_rows(a, b)?
+    if not column_is_numeric_value(a) or not column_is_numeric_value(b):
+        return Err(cannot("combine", a, b))
+    let xs = column_float_view(a)
+    let ys = column_float_view(b)
+    var out: List[Float64] = []
+    var at = 0
+    while at < array_size(xs):
+        set out = list_push(out, f(array_get(xs, at), array_get(ys, at)))
+        set at = at + 1
+    return Ok(column_from_f64(column_name(a), array_f64(out), joint_valid(a, b)))
+
+pub fn column_combine_i64(a: Column, b: Column, f: fn(Int, Int) -> Int) -> Result[Column, StdError]:
+    let same = same_rows(a, b)?
+    if column_kind(a) != "i64" or column_kind(b) != "i64":
+        return Err(cannot("combine", a, b))
+    let xs = column_ints(a)
+    let ys = column_ints(b)
+    var out: List[Int] = []
+    var at = 0
+    while at < array_size(xs):
+        set out = list_push(out, f(array_get(xs, at), array_get(ys, at)))
+        set at = at + 1
+    return Ok(column_from_i64(column_name(a), array_i64(out), joint_valid(a, b)))
+
+pub fn column_combine_text(a: Column, b: Column, f: fn(Text, Text) -> Text) -> Result[Column, StdError]:
+    let same = same_rows(a, b)?
+    if column_kind(a) != "text" or column_kind(b) != "text":
+        return Err(cannot("combine", a, b))
+    var out: List[Option[Text]] = []
+    var at = 0
+    while at < column_len(a):
+        if array_get(column_valid(a), at) and array_get(column_valid(b), at):
+            set out = list_push(out, Some(f(column_cell_text(a, at), column_cell_text(b, at))))
+        else:
+            set out = list_push(out, None)
+        set at = at + 1
+    return Ok(column_text_opt(column_name(a), out))
+
+# One case of `case_when`: where `mask` (a `bool` column) is true the row takes `value`.
+pub record CaseWhen:
+    mask: Column
+    value: Scalar
+
+# `Series.case_when(caselist)`: the rows of `column` replaced by the value of the first case whose
+# mask is true. A value of another kind than the column turns the column into `json` (pandas'
+# `object`), as `column_set` does.
+pub fn column_case_when(column: Column, cases: List[CaseWhen]) -> Result[Column, StdError]:
+    var result = column
+    var taken = array_bool_zeros([column_len(column)])
+    for one in cases:
+        if column_kind(one.mask) != "bool" or column_len(one.mask) != column_len(column):
+            return Err(shape_failure("a case mask is a bool column of " + int_to_text(column_len(column)) + " rows"))
+        let fresh = array_and(array_and(column_flags(one.mask), column_valid(one.mask)), array_not(taken))
+        set taken = array_or(taken, fresh)
+        var row = 0
+        while row < array_size(fresh):
+            if array_get(fresh, row):
+                set result = column_set(result, row, one.value)?
+            set row = row + 1
+    return Ok(result)

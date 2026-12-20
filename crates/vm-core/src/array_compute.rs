@@ -12,17 +12,17 @@ use crate::array::{float_value, with_element, ArrayError, Charge, Element, Relea
 use crate::matmul;
 use crate::parallel::{for_each_chunk_mut, threads_for_elements};
 
-fn error<T>(code: &'static str, message: impl Into<String>) -> Result<T, ArrayError> {
+pub(crate) fn error<T>(code: &'static str, message: impl Into<String>) -> Result<T, ArrayError> {
     Err((code, message.into()))
 }
 
-fn array_bytes(element: ElementType, rank: usize, size: usize) -> usize {
+pub(crate) fn array_bytes(element: ElementType, rank: usize, size: usize) -> usize {
     std::mem::size_of::<ArrayValue>()
         .saturating_add(rank.saturating_mul(std::mem::size_of::<usize>()))
         .saturating_add(size.saturating_mul(element.width()))
 }
 
-fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayError> {
+pub(crate) fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayError> {
     Ok(Value::Array(Shared::new(ArrayValue::new(
         shape,
         T::wrap(data),
@@ -32,7 +32,7 @@ fn finish<T: Element>(shape: Vec<usize>, data: Vec<T>) -> Result<Value, ArrayErr
 /// Builds a vector of `size` elements by letting `fill(offset, chunk)` write each disjoint
 /// chunk of its spare capacity on several threads. The length is set only once every chunk
 /// has succeeded, so an error never exposes an unwritten element.
-fn collect_chunks<T: Element, E: Send>(
+pub(crate) fn collect_chunks<T: Element, E: Send>(
     size: usize,
     threads: usize,
     fill: impl Fn(usize, &mut [std::mem::MaybeUninit<T>]) -> Result<(), E> + Sync,
@@ -103,7 +103,7 @@ fn fill_zipped<T: Numeric>(
     result
 }
 
-fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
+pub(crate) fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
     match &args[index] {
         Value::Array(array) => Ok(array),
         other => error(
@@ -113,7 +113,7 @@ fn array_arg(args: &[Value], index: usize) -> Result<&ArrayValue, ArrayError> {
     }
 }
 
-fn int_arg(args: &[Value], index: usize) -> Result<i128, ArrayError> {
+pub(crate) fn int_arg(args: &[Value], index: usize) -> Result<i128, ArrayError> {
     match &args[index] {
         Value::Int(value) => Ok(value
             .to_i64()
@@ -136,7 +136,7 @@ fn float_arg(args: &[Value], index: usize) -> Result<f64, ArrayError> {
 
 /// Arithmetic on one numeric element type. Integer results that leave the type's range and
 /// float results that are not finite are errors.
-trait Numeric: Element {
+pub(crate) trait Numeric: Element {
     fn add(self, other: Self) -> Result<Self, &'static str>;
     fn sub(self, other: Self) -> Result<Self, &'static str>;
     fn mul(self, other: Self) -> Result<Self, &'static str>;
@@ -177,7 +177,7 @@ trait Numeric: Element {
     fn radix_key(self) -> u64;
 }
 
-const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
+pub(crate) const OVERFLOW: &str = "R_ARRAY_OVERFLOW";
 pub(crate) const DIV_ZERO: &str = "R_DIV_ZERO";
 pub(crate) const NONFINITE: &str = "R_FLOAT_NONFINITE";
 
@@ -1123,7 +1123,7 @@ fn reduce_axis<T: Numeric>(
 
 /// Arrays at least this long are ordered with the radix sort; shorter ones keep the
 /// comparison sort.
-const RADIX_MIN_LEN: usize = 1024;
+pub(crate) const RADIX_MIN_LEN: usize = 1024;
 
 /// The byte positions (as shifts) at which the keys of `keys` differ, with each position's
 /// 256-bucket counts. A position whose byte is the same for every element is skipped.
@@ -1197,7 +1197,7 @@ fn radix_sort_stable<T: Numeric>(
 ///
 /// Types of at most four key bytes sort (key, position) packed in one `u64`, so no pass reads
 /// the elements; the rest sort the positions and read each key from the elements.
-fn radix_argsort_stable<T: Numeric>(
+pub(crate) fn radix_argsort_stable<T: Numeric>(
     items: &[T],
     charge: &mut Charge<'_>,
     held: &mut usize,
@@ -1718,7 +1718,11 @@ macro_rules! with_numeric {
 
 /// Charges a transient buffer and notes it in `held`, so `apply` can release it however the
 /// kernel ends.
-fn hold(charge: &mut Charge<'_>, held: &mut usize, bytes: usize) -> Result<(), ArrayError> {
+pub(crate) fn hold(
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+    bytes: usize,
+) -> Result<(), ArrayError> {
     charge(bytes)?;
     *held = held.saturating_add(bytes);
     Ok(())
@@ -1801,6 +1805,24 @@ fn apply_kernel(
             with_numeric!(element, T => reduce_by::<T>(function, args, charge))
         }
         JoinIndex => join_index(args, charge, held),
+        RollingMin | RollingMax | RollingQuantile => rolling(function, args, charge),
+        RollingMoments => rolling_moments(args, charge),
+        Ewm => ewm(args, charge),
+        Calendar => calendar(args, charge),
+        Select => select_ranks(args, charge, held),
+        FfillIndex | BfillIndex => crate::array_frames::fill_index(function, args, charge),
+        Rank => crate::array_frames::rank(args, charge, held),
+        Cummax | Cummin | Cumprod => {
+            with_numeric!(element, T => crate::array_frames::cumulative::<T>(function, args, charge))
+        }
+        GroupMedian => crate::array_frames::group_median(args, charge, held),
+        GroupNunique => {
+            with_numeric!(element, T => crate::array_frames::group_nunique::<T>(args, charge, held))
+        }
+        HashMix => crate::array_frames::hash_mix(args, charge),
+        MergeIndex => {
+            with_numeric!(element, T => crate::array_frames::merge_index::<T>(args, charge, held))
+        }
         _ => error(
             "R_TYPE_INVALID",
             format!(
@@ -1815,7 +1837,7 @@ fn apply_kernel(
 /// the default SipHash would dominate their cost. Keys are guest data, but the tables are
 /// per-call and bounded by the allocation budget, so collision flooding only slows one call.
 #[derive(Default)]
-struct KeyHasher(u64);
+pub(crate) struct KeyHasher(u64);
 
 impl std::hash::Hasher for KeyHasher {
     fn finish(&self) -> u64 {
@@ -1841,9 +1863,10 @@ impl std::hash::Hasher for KeyHasher {
     }
 }
 
-type KeyMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
+pub(crate) type KeyMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
-fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayError> {
+pub(crate) fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayError> {
     if array.shape.len() != 1 {
         return error(
             "R_ARRAY_SHAPE",
@@ -1856,7 +1879,7 @@ fn rank1<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a ArrayValue, ArrayE
     Ok(array)
 }
 
-fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayError> {
+pub(crate) fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayError> {
     let array = rank1(array, name)?;
     match &array.data {
         guion_model::ArrayData::I64(items) => Ok(items),
@@ -1864,7 +1887,7 @@ fn i64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [i64], ArrayEr
     }
 }
 
-fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayError> {
+pub(crate) fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayError> {
     let groups = int_arg(args, index)?;
     if groups < 0 || groups > i128::from(u32::MAX) {
         return error(
@@ -1879,7 +1902,7 @@ fn group_count(args: &[Value], index: usize, name: &str) -> Result<usize, ArrayE
 }
 
 /// Checks every code is a group index and returns them as positions.
-fn group_codes(codes: &[i64], groups: usize, name: &str) -> Result<(), ArrayError> {
+pub(crate) fn group_codes(codes: &[i64], groups: usize, name: &str) -> Result<(), ArrayError> {
     for (row, code) in codes.iter().enumerate() {
         if *code < 0 || *code as u64 >= groups as u64 {
             return error(
@@ -1896,29 +1919,40 @@ fn take<T: Element>(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, Ar
     let indices = i64_items(array_arg(args, 1)?, "array_take")?;
     let items = T::items(&source.data);
     charge(array_bytes(T::TYPE, 1, indices.len()))?;
-    let mut out = Vec::with_capacity(indices.len());
-    for (position, index) in indices.iter().enumerate() {
-        match usize::try_from(*index)
-            .ok()
-            .and_then(|index| items.get(index))
-        {
-            Some(item) => out.push(*item),
-            None => {
-                return error(
-                    "R_ARRAY_INDEX",
-                    format!(
-                        "array_take: index {index} at position {position} is outside 0..{}",
-                        items.len()
-                    ),
-                )
+    // Large gathers fill disjoint chunks on several threads; the failure reported is the first
+    // bad index, as in a single pass.
+    let out = collect_chunks::<T, (usize, i64)>(
+        indices.len(),
+        threads_for_elements(indices.len()),
+        |offset, chunk| {
+            for (at, (slot, index)) in chunk.iter_mut().zip(&indices[offset..]).enumerate() {
+                match usize::try_from(*index)
+                    .ok()
+                    .and_then(|index| items.get(index))
+                {
+                    Some(item) => {
+                        slot.write(*item);
+                    }
+                    None => return Err((offset + at, *index)),
+                }
             }
-        }
-    }
+            Ok(())
+        },
+    )
+    .map_err(|(position, index)| {
+        (
+            "R_ARRAY_INDEX",
+            format!(
+                "array_take: index {index} at position {position} is outside 0..{}",
+                items.len()
+            ),
+        )
+    })?;
     finish(vec![indices.len()], out)
 }
 
 /// The hash key of an element: floats by value with `-0.0` equal to `0.0`.
-fn element_key<T: Element>(item: T) -> i128 {
+pub(crate) fn element_key<T: Element>(item: T) -> i128 {
     match item.to_int() {
         Some(int) => int,
         None => i128::from((item.to_f64() + 0.0).to_bits()),
@@ -1933,21 +1967,7 @@ fn factorize<T: Element>(
     let source = rank1(array_arg(args, 0)?, "array_factorize")?;
     let items = T::items(&source.data);
     charge(array_bytes(ElementType::I64, 1, items.len()))?;
-    let mut codes: KeyMap<i128, i64> = KeyMap::default();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let next = codes.len() as i64;
-        // A new key is charged before it is inserted, so the table never outgrows its charge.
-        let code = match codes.entry(element_key(*item)) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                hold(charge, held, 48)?;
-                entry.insert(next);
-                next
-            }
-        };
-        out.push(code);
-    }
+    let out = crate::array_frames::factorize_keys(items, charge, held)?;
     finish(vec![items.len()], out)
 }
 
@@ -2068,6 +2088,628 @@ fn reduce_by<T: Numeric>(
             finish(vec![groups], out)
         }
     }
+}
+
+fn f64_items<'a>(array: &'a ArrayValue, name: &str) -> Result<&'a [f64], ArrayError> {
+    let array = rank1(array, name)?;
+    match &array.data {
+        guion_model::ArrayData::F64(items) => Ok(items),
+        _ => error("R_TYPE_INVALID", format!("{name} needs an Array[f64]")),
+    }
+}
+
+/// The value at quantile `q` of the sorted, non-empty `sorted`, as `quantile_sorted` in the frames
+/// package computes it; `how` is 0 linear, 1 lower, 2 higher, 3 midpoint, 4 nearest.
+fn quantile_of_sorted(sorted: &[f64], q: f64, how: i64) -> f64 {
+    let last = sorted.len() - 1;
+    let position = q * last as f64;
+    let below = position as usize;
+    let above = (below + 1).min(last);
+    let fraction = position - below as f64;
+    let low = sorted[below];
+    let high = sorted[above];
+    match how {
+        1 => low,
+        2 => {
+            if fraction > 0.0 {
+                high
+            } else {
+                low
+            }
+        }
+        3 => {
+            if fraction > 0.0 {
+                (low + high) / 2.0
+            } else {
+                low
+            }
+        }
+        4 => {
+            if fraction > 0.5 || (fraction == 0.5 && above.is_multiple_of(2)) {
+                high
+            } else {
+                low
+            }
+        }
+        _ => {
+            let gap = high - low;
+            if fraction >= 0.5 {
+                high - gap * (1.0 - fraction)
+            } else {
+                low + gap * fraction
+            }
+        }
+    }
+}
+
+/// `array_rolling_min`, `array_rolling_max` and `array_rolling_quantile`: `(values, bounds, params)`
+/// where `bounds` is the window starts, then the window ends, then 1 for each row that holds a
+/// value and 0 for a missing one (`3 * n` entries), and `params` is `[min_periods]` for min and
+/// max and `[min_periods, q, how]` for the quantile. The result has `2 * n` entries: the value of
+/// each window (0 where there is none), then 1 for each window that has one and 0 for the others.
+fn rolling(
+    function: ArrayFunction,
+    args: &[Value],
+    charge: &mut Charge<'_>,
+) -> Result<Value, ArrayError> {
+    use std::collections::VecDeque;
+    let name = function.static_guest_name();
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let bounds = i64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if bounds.len() != n.saturating_mul(3) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 3 bounds per value (starts, ends, present), got {} values and {} bounds",
+                n,
+                bounds.len()
+            ),
+        );
+    }
+    let quantile = function == ArrayFunction::RollingQuantile;
+    if params.len() != if quantile { 3 } else { 1 } {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs {} parameters, got {}",
+                if quantile { "3" } else { "1" },
+                params.len()
+            ),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(2)))?;
+    charge(n.saturating_mul(16).saturating_add(64))?;
+    let min_periods = params[0].max(0.0) as usize;
+    let q = if quantile { params[1] } else { 0.0 };
+    let how = if quantile { params[2] as i64 } else { 0 };
+    let clamp = |value: i64| value.clamp(0, n as i64) as usize;
+    let starts: Vec<usize> = bounds[..n].iter().map(|v| clamp(*v)).collect();
+    let ends: Vec<usize> = bounds[n..2 * n]
+        .iter()
+        .zip(&starts)
+        .map(|(e, s)| clamp(*e).max(*s))
+        .collect();
+    let present = &bounds[2 * n..];
+    // Windows that only move forward can be slid; any other set is rebuilt row by row.
+    let monotone = (1..n).all(|row| starts[row] >= starts[row - 1] && ends[row] >= ends[row - 1]);
+    let mut counts = Vec::with_capacity(n + 1);
+    counts.push(0usize);
+    for flag in present {
+        counts.push(counts.last().copied().unwrap_or(0) + usize::from(*flag != 0));
+    }
+    let mut out = vec![0.0f64; 2 * n];
+    let is_min = function == ArrayFunction::RollingMin;
+    if !quantile {
+        let better = |new: f64, old: f64| if is_min { new <= old } else { new >= old };
+        if monotone {
+            let mut deque: VecDeque<usize> = VecDeque::new();
+            let mut high = 0usize;
+            for row in 0..n {
+                while high < ends[row] {
+                    if present[high] != 0 {
+                        while let Some(back) = deque.back() {
+                            if better(values[high], values[*back]) {
+                                deque.pop_back();
+                            } else {
+                                break;
+                            }
+                        }
+                        deque.push_back(high);
+                    }
+                    high += 1;
+                }
+                while let Some(front) = deque.front() {
+                    if *front < starts[row] {
+                        deque.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                let seen = counts[ends[row]] - counts[starts[row]];
+                if seen > 0 && seen >= min_periods {
+                    if let Some(front) = deque.front() {
+                        out[row] = values[*front];
+                        out[n + row] = 1.0;
+                    }
+                }
+            }
+        } else {
+            for row in 0..n {
+                let seen = counts[ends[row]] - counts[starts[row]];
+                if seen == 0 || seen < min_periods {
+                    continue;
+                }
+                let mut best: Option<f64> = None;
+                for at in starts[row]..ends[row] {
+                    if present[at] != 0 {
+                        best = Some(match best {
+                            Some(old) if !better(values[at], old) => old,
+                            _ => values[at],
+                        });
+                    }
+                }
+                if let Some(value) = best {
+                    out[row] = value;
+                    out[n + row] = 1.0;
+                }
+            }
+        }
+    } else {
+        let mut sorted: Vec<f64> = Vec::new();
+        let mut low = 0usize;
+        let mut high = 0usize;
+        for row in 0..n {
+            if monotone {
+                while high < ends[row] {
+                    if present[high] != 0 {
+                        let value = values[high];
+                        let at = sorted.partition_point(|item| item.total_cmp(&value).is_lt());
+                        sorted.insert(at, value);
+                    }
+                    high += 1;
+                }
+                while low < starts[row] {
+                    if present[low] != 0 {
+                        let value = values[low];
+                        let at = sorted.partition_point(|item| item.total_cmp(&value).is_lt());
+                        sorted.remove(at);
+                    }
+                    low += 1;
+                }
+            } else {
+                sorted.clear();
+                for at in starts[row]..ends[row] {
+                    if present[at] != 0 {
+                        sorted.push(values[at]);
+                    }
+                }
+                sorted.sort_by(|a, b| a.total_cmp(b));
+            }
+            let seen = counts[ends[row]] - counts[starts[row]];
+            if seen > 0 && seen >= min_periods && !sorted.is_empty() {
+                out[row] = quantile_of_sorted(&sorted, q, how);
+                out[n + row] = 1.0;
+            }
+        }
+    }
+    finish(vec![2 * n], out)
+}
+
+/// `array_rolling_moments(values, bounds, params)`: the sum, mean, variance, standard deviation or
+/// standard error of every window in one pass, the way the frames package's prefix-sum version
+/// computed them (running sums centred on the mean of the present values, a window of one repeated
+/// value has variance exactly 0). `bounds` is the starts, the ends and 1 for each row holding a
+/// value; `params` is `[min_periods, mode, ddof]` with `mode` 0 sum, 1 mean, 2 var, 3 std, 4 sem.
+/// The result has the values of the windows then 1 for each window that has one: a window has a
+/// result when it holds `min_periods` values (and, for the mean, one value; for the spread, more
+/// than `ddof` values).
+fn rolling_moments(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_rolling_moments";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let bounds = i64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if bounds.len() != n.saturating_mul(3) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 3 bounds per value (starts, ends, present), got {} values and {} bounds",
+                n,
+                bounds.len()
+            ),
+        );
+    }
+    if params.len() != 3 {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs 3 parameters, got {}", params.len()),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(6)))?;
+    charge(n.saturating_mul(72).saturating_add(64))?;
+    let min_periods = params[0].max(0.0) as i64;
+    let mode = params[1] as i64;
+    let ddof = params[2];
+    if !(0..=4).contains(&mode) {
+        return error("R_ARRAY_SHAPE", format!("{name} has no mode {mode}"));
+    }
+    let clamp = |value: i64| value.clamp(0, n as i64) as usize;
+    let present = &bounds[2 * n..];
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (value, flag) in values.iter().zip(present) {
+        if *flag != 0 {
+            sum += *value;
+            count += 1;
+        }
+    }
+    let centre = if count == 0 { 0.0 } else { sum / count as f64 };
+    // Prefix sums of the centred values and their squares, of the present rows, and of the changes
+    // of value between one present row and the next.
+    let spread = mode >= 2;
+    let mut p1 = Vec::with_capacity(n + 1);
+    let mut p2 = Vec::with_capacity(if spread { n + 1 } else { 0 });
+    let mut counts = Vec::with_capacity(n + 1);
+    let mut breaks = Vec::with_capacity(if spread { n } else { 0 });
+    p1.push(0.0f64);
+    if spread {
+        p2.push(0.0f64);
+    }
+    counts.push(0i64);
+    let (mut run1, mut run2, mut seen, mut changes) = (0.0f64, 0.0f64, 0i64, 0i64);
+    let mut previous: Option<f64> = None;
+    for (value, flag) in values.iter().zip(present) {
+        if *flag != 0 {
+            let centred = *value - centre;
+            run1 += centred;
+            run2 += centred * centred;
+            seen += 1;
+            if let Some(before) = previous {
+                if before != *value {
+                    changes += 1;
+                }
+            }
+            previous = Some(*value);
+        }
+        p1.push(run1);
+        if spread {
+            p2.push(run2);
+            breaks.push(changes);
+        }
+        counts.push(seen);
+    }
+    // For each row, the first present row at or after it (n when none).
+    let mut next_present = Vec::new();
+    if spread {
+        next_present = vec![n; n + 1];
+        for row in (0..n).rev() {
+            next_present[row] = if present[row] != 0 {
+                row
+            } else {
+                next_present[row + 1]
+            };
+        }
+    }
+    let mut out = vec![0.0f64; 2 * n];
+    for row in 0..n {
+        let start = clamp(bounds[row]);
+        let end = clamp(bounds[n + row]).max(start);
+        let nobs = counts[end] - counts[start];
+        let enough = nobs >= min_periods;
+        let (value, has) = match mode {
+            0 => (p1[end] - p1[start] + nobs as f64 * centre, enough),
+            1 => (
+                (p1[end] - p1[start] + nobs as f64 * centre) / (nobs.max(1) as f64),
+                enough && nobs > 0,
+            ),
+            _ => {
+                let n_f = nobs.max(1) as f64;
+                let s1 = p1[end] - p1[start];
+                let s2 = p2[end] - p2[start];
+                let mut squares = s2 - s1 * s1 / n_f;
+                let first = next_present[start];
+                let flat = first < end && breaks[end - 1] - breaks[first] == 0;
+                if flat || squares < 0.0 {
+                    squares = 0.0;
+                }
+                let usable = nobs as f64 - ddof > 0.0;
+                let divisor = if usable { n_f - ddof } else { 1.0 };
+                let mut var = squares / divisor;
+                if mode >= 3 {
+                    var = var.sqrt();
+                }
+                if mode == 4 {
+                    var /= n_f.sqrt();
+                }
+                (var, enough && usable)
+            }
+        };
+        if has {
+            out[row] = value;
+            out[n + row] = 1.0;
+        }
+    }
+    finish(vec![2 * n], out)
+}
+
+/// `array_ewm(values, aux, params)`: the exponentially weighted mean, sum, variance or standard
+/// deviation of a column in one pass, with the recurrences of pandas' `ewm`. `aux` is 1 for each
+/// row that holds a value (n items), then the decay exponent from each row to the next (n items,
+/// read only with times); `params` is `[alpha, adjust, ignore_na, min_periods, mode, bias,
+/// use_times]` with `mode` 0 mean, 1 sum, 2 var, 3 std. The result has the values then 1 for each
+/// row that has one.
+fn ewm(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_ewm";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let aux = f64_items(array_arg(args, 1)?, name)?;
+    let params = f64_items(array_arg(args, 2)?, name)?;
+    let n = values.len();
+    if aux.len() != n.saturating_mul(2) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!(
+                "{name} needs 2 aux values per value (present, step), got {} values and {} aux",
+                n,
+                aux.len()
+            ),
+        );
+    }
+    if params.len() != 7 {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs 7 parameters, got {}", params.len()),
+        );
+    }
+    charge(array_bytes(ElementType::F64, 1, n.saturating_mul(2)))?;
+    charge(64)?;
+    let alpha = params[0];
+    let adjust = params[1] != 0.0;
+    let ignore_na = params[2] != 0.0;
+    let min_periods = params[3].max(0.0) as i64;
+    let mode = params[4] as i64;
+    let bias = params[5] != 0.0;
+    let use_times = params[6] != 0.0;
+    if !(0..=3).contains(&mode) {
+        return error("R_ARRAY_SHAPE", format!("{name} has no mode {mode}"));
+    }
+    let (ok, steps) = aux.split_at(n);
+    let old_factor = 1.0 - alpha;
+    let new_wt = if adjust { 1.0 } else { alpha };
+    let decay = |row: usize| {
+        if use_times {
+            old_factor.powf(steps[row])
+        } else {
+            old_factor
+        }
+    };
+    let mut out = vec![0.0f64; 2 * n];
+    let mut nobs = 0i64;
+    let mut have = false;
+    if mode <= 1 {
+        let normalize = mode == 0;
+        let mut weighted = 0.0f64;
+        let mut old_wt = 1.0f64;
+        for row in 0..n {
+            let seen = ok[row] != 0.0;
+            let current = values[row];
+            if seen {
+                nobs += 1;
+            }
+            if have {
+                if seen || !ignore_na {
+                    let factor = decay(row - 1);
+                    if normalize {
+                        old_wt *= factor;
+                    } else {
+                        weighted *= factor;
+                    }
+                    if seen {
+                        if normalize {
+                            let step_wt = if use_times && !adjust {
+                                1.0 - old_wt
+                            } else {
+                                new_wt
+                            };
+                            if weighted != current {
+                                weighted =
+                                    (old_wt * weighted + step_wt * current) / (old_wt + step_wt);
+                            }
+                            old_wt = if adjust { old_wt + new_wt } else { 1.0 };
+                        } else {
+                            weighted += current;
+                        }
+                    }
+                }
+            } else if seen {
+                weighted = current;
+                have = true;
+            }
+            out[row] = weighted;
+            if have && nobs >= min_periods {
+                out[n + row] = 1.0;
+            }
+        }
+    } else {
+        let mut mean = 0.0f64;
+        let mut cov = 0.0f64;
+        let mut sum_wt = 1.0f64;
+        let mut sum_wt2 = 1.0f64;
+        let mut old_wt = 1.0f64;
+        for row in 0..n {
+            let seen = ok[row] != 0.0;
+            let current = values[row];
+            if seen {
+                nobs += 1;
+            }
+            if row == 0 {
+                if seen {
+                    mean = current;
+                    have = true;
+                }
+            } else if have {
+                if seen || !ignore_na {
+                    sum_wt *= old_factor;
+                    sum_wt2 *= old_factor * old_factor;
+                    old_wt *= old_factor;
+                    if seen {
+                        let old_mean = mean;
+                        if mean != current {
+                            mean = (old_wt * old_mean + new_wt * current) / (old_wt + new_wt);
+                        }
+                        cov = (old_wt * (cov + (old_mean - mean) * (old_mean - mean))
+                            + new_wt * ((current - mean) * (current - mean)))
+                            / (old_wt + new_wt);
+                        sum_wt += new_wt;
+                        sum_wt2 += new_wt * new_wt;
+                        old_wt += new_wt;
+                        if !adjust {
+                            sum_wt /= old_wt;
+                            sum_wt2 /= old_wt * old_wt;
+                            old_wt = 1.0;
+                        }
+                    }
+                }
+            } else if seen {
+                mean = current;
+                have = true;
+            }
+            if have && nobs >= min_periods {
+                let mut shown = None;
+                if bias {
+                    shown = Some(cov);
+                } else {
+                    let numerator = sum_wt * sum_wt;
+                    let denominator = numerator - sum_wt2;
+                    if denominator > 0.0 {
+                        shown = Some(numerator / denominator * cov);
+                    }
+                }
+                if let Some(value) = shown {
+                    out[row] = if mode == 3 { value.sqrt() } else { value };
+                    out[n + row] = 1.0;
+                }
+            }
+        }
+    }
+    finish(vec![2 * n], out)
+}
+
+/// `array_calendar(micros, part)`: one calendar part of every instant (microseconds since
+/// 1970-01-01 on whatever clock the caller chose) in the proleptic Gregorian calendar: `part` 0
+/// year, 1 month, 2 day, 3 hour, 4 minute, 5 second (whole), 6 weekday (Monday is 0).
+fn calendar(args: &[Value], charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
+    let name = "array_calendar";
+    let micros = i64_items(array_arg(args, 0)?, name)?;
+    let part = int_arg(args, 1)?;
+    if !(0..=6).contains(&part) {
+        return error(
+            "R_ARRAY_SHAPE",
+            format!("{name} needs a part from 0 (year) to 6 (weekday), got {part}"),
+        );
+    }
+    let part = part as i64;
+    charge(array_bytes(ElementType::I64, 1, micros.len()))?;
+    const DAY: i64 = 86_400_000_000;
+    let civil = |days: i64| -> i64 {
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        match part {
+            0 => {
+                let month = if mp < 10 { mp + 3 } else { mp - 9 };
+                yoe + era * 400 + i64::from(month <= 2)
+            }
+            1 => {
+                if mp < 10 {
+                    mp + 3
+                } else {
+                    mp - 9
+                }
+            }
+            _ => doy - (153 * mp + 2) / 5 + 1,
+        }
+    };
+    let out: Vec<i64> = match part {
+        0..=2 => {
+            // Rows are usually in time order, so a run of rows on one day reuses the day's answer.
+            let mut last_days = i64::MIN;
+            let mut last_value = 0i64;
+            micros
+                .iter()
+                .map(|value| {
+                    let days = value.div_euclid(DAY);
+                    if days != last_days {
+                        last_days = days;
+                        last_value = civil(days);
+                    }
+                    last_value
+                })
+                .collect()
+        }
+        3 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 3_600_000_000)
+            .collect(),
+        4 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 60_000_000 % 60)
+            .collect(),
+        5 => micros
+            .iter()
+            .map(|v| v.rem_euclid(DAY) / 1_000_000 % 60)
+            .collect(),
+        _ => micros
+            .iter()
+            .map(|v| (v.div_euclid(DAY) + 3).rem_euclid(7))
+            .collect(),
+    };
+    finish(vec![out.len()], out)
+}
+
+/// `array_select(values, ranks)`: the values that would stand at each 0-based rank if `values`
+/// were sorted ascending, without sorting all of them (one selection per distinct rank).
+fn select_ranks(
+    args: &[Value],
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+) -> Result<Value, ArrayError> {
+    let name = "array_select";
+    let values = f64_items(array_arg(args, 0)?, name)?;
+    let ranks = i64_items(array_arg(args, 1)?, name)?;
+    if let Some(bad) = ranks
+        .iter()
+        .find(|r| **r < 0 || **r as usize >= values.len())
+    {
+        return error(
+            "R_ARRAY_INDEX",
+            format!("{name}: rank {bad} is outside 0..{}", values.len()),
+        );
+    }
+    hold(charge, held, array_bytes(ElementType::F64, 1, values.len()))?;
+    charge(array_bytes(ElementType::F64, 1, ranks.len()))?;
+    let mut buffer = values.to_vec();
+    let mut wanted: Vec<usize> = ranks.iter().map(|r| *r as usize).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    fn go(buffer: &mut [f64], base: usize, wanted: &[usize]) {
+        if wanted.is_empty() || buffer.is_empty() {
+            return;
+        }
+        let middle = wanted.len() / 2;
+        let rank = wanted[middle];
+        buffer.select_nth_unstable_by(rank - base, |a, b| a.total_cmp(b));
+        let (left, rest) = buffer.split_at_mut(rank - base);
+        go(left, base, &wanted[..middle]);
+        go(&mut rest[1..], rank + 1, &wanted[middle + 1..]);
+    }
+    go(&mut buffer, 0, &wanted);
+    let out: Vec<f64> = ranks.iter().map(|r| buffer[*r as usize]).collect();
+    finish(vec![out.len()], out)
 }
 
 fn join_index(

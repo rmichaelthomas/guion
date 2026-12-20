@@ -1,0 +1,418 @@
+# What kind a column is, and what kind two kinds share.
+#
+# A kind is named by text. The plain name is `column_kind`'s (`i64`, `f64`, `bool`, `text`,
+# `timestamp`, `bytes`, `list`, `struct`, `map`, `json`, and the kinds later stages add: `category`,
+# `date`, `time`, `duration`, `period`, `interval`, `decimal`, `i8`, `i16`, `i32`, `u8`, `u16`,
+# `u32`, `u64`, `f32`, `sparse`). The full name adds the column's parameters, as pandas shows a
+# dtype: `timestamp[us, Europe/Paris]`, `duration[ns]`, `category[ordered]`, `decimal(10,2)`,
+# `period[M]`, `interval[left]`. The `kind_is_*` functions take either form.
+
+import "std:text"
+import "column.gu"
+import "core_calendar.gu"
+import "frame.gu"
+
+fn known_kinds() -> List[Text]:
+    return ["i64", "f64", "bool", "text", "timestamp", "bytes", "list", "struct", "map", "json", "category", "date", "time", "duration", "period", "interval", "decimal", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32", "sparse"]
+
+# The plain name of a kind that may carry parameters: `timestamp[us, UTC]` is `timestamp`.
+pub fn kind_base(kind: Text) -> Text:
+    let bracket = text_find(kind, "[", 0)
+    let paren = text_find(kind, "(", 0)
+    var end = len(kind)
+    if bracket >= 0 and bracket < end:
+        set end = bracket
+    if paren >= 0 and paren < end:
+        set end = paren
+    return text_slice(kind, 0, end)
+
+# The parameters between the brackets or parentheses of a kind, split at commas and trimmed
+# (`timestamp[us, UTC]` gives `["us", "UTC"]`); empty for a plain name.
+pub fn kind_parameters(kind: Text) -> List[Text]:
+    var parts: List[Text] = []
+    let base = kind_base(kind)
+    if len(base) == len(kind):
+        return parts
+    let inner = text_slice(kind, len(base) + 1, len(kind) - 1)
+    for piece in text_split_native(inner, ","):
+        set parts = list_push(parts, text_trim_native(piece))
+    return parts
+
+# The full name of a column's kind, with its parameters as pandas shows a dtype.
+pub fn column_kind_text(column: Column) -> Text:
+    let kind = column_kind(column)
+    let meta = column_meta(column)
+    let unit = meta_or(meta, "unit", "")
+    let tz = meta_or(meta, "tz", "")
+    if kind == "timestamp":
+        if tz != "":
+            var shown = unit
+            if shown == "":
+                set shown = "us"
+            return "timestamp[" + shown + ", " + tz + "]"
+        if unit != "":
+            return "timestamp[" + unit + "]"
+        return "timestamp"
+    if kind == "duration":
+        if unit != "":
+            return "duration[" + unit + "]"
+        return "duration"
+    if kind == "category":
+        if meta_or(meta, "ordered", "false") == "true":
+            return "category[ordered]"
+        return "category"
+    if kind == "decimal":
+        return "decimal(" + meta_or(meta, "precision", "38") + "," + meta_or(meta, "scale", "0") + ")"
+    if kind == "period":
+        return "period[" + meta_or(meta, "freq", "D") + "]"
+    if kind == "interval":
+        return "interval[" + meta_or(meta, "closed", "right") + "]"
+    return kind
+
+fn meta_or(meta: Map[Text, Text], key: Text, fallback: Text) -> Text:
+    match map_get(meta, key):
+        Some(value):
+            return value
+        None:
+            return fallback
+
+# The kind of every column, by name, in the frame's column order (the same order as
+# `frame_names`; a `Map` lists its keys sorted, so use `frame_names` for the order). A kind is its
+# full name (`column_kind_text`).
+pub fn frame_kinds(frame: Frame) -> Map[Text, Text]:
+    var kinds: Map[Text, Text] = {}
+    for column in frame_columns(frame):
+        set kinds = map_set(kinds, column_name(column), column_kind_text(column))
+    return kinds
+
+fn in_list(items: List[Text], item: Text) -> Bool:
+    return list_contains(items, item)
+
+# `pd.api.types.is_numeric_dtype`: integers (every width), floats, decimals and booleans.
+pub fn kind_is_numeric(kind: Text) -> Bool:
+    let base = kind_base(kind)
+    return kind_is_number(base) or base == "bool"
+
+# Numbers that are not booleans: what `select_dtypes(include="number")` takes.
+pub fn kind_is_number(kind: Text) -> Bool:
+    let base = kind_base(kind)
+    return in_list(["i64", "f64", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32", "decimal"], base)
+
+pub fn kind_is_integer(kind: Text) -> Bool:
+    return in_list(["i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64"], kind_base(kind))
+
+pub fn kind_is_float(kind: Text) -> Bool:
+    return in_list(["f64", "f32"], kind_base(kind))
+
+# Points and spans of time: `timestamp`, `date`, `time`, `duration` and `period`.
+pub fn kind_is_temporal(kind: Text) -> Bool:
+    return in_list(["timestamp", "date", "time", "duration", "period"], kind_base(kind))
+
+# `text`. (`column_is_text_like` also takes a category of text.)
+pub fn kind_is_text_like(kind: Text) -> Bool:
+    return kind_base(kind) == "text"
+
+# `list`, `struct` and `map`.
+pub fn kind_is_nested(kind: Text) -> Bool:
+    return in_list(["list", "struct", "map"], kind_base(kind))
+
+# Whether the column is text or a category of text (categories in the dictionary, or a child column
+# of text), the columns the `str` methods of pandas read.
+pub fn column_is_text_like(column: Column) -> Bool:
+    if column_kind(column) == "text":
+        return true
+    if column_kind(column) == "category":
+        return len(column_children(column)) == 0 or column_kind(column_children(column)[0]) == "text"
+    return false
+
+fn group_matches(group: Text, kind: Text) -> Bool:
+    if group == "number":
+        return kind_is_number(kind)
+    if group == "numeric":
+        return kind_is_numeric(kind)
+    if group == "integer":
+        return kind_is_integer(kind)
+    if group == "float":
+        return kind_is_float(kind)
+    if group == "temporal" or group == "datetime":
+        return kind_is_temporal(kind)
+    if group == "text" or group == "str":
+        return kind_is_text_like(kind)
+    if group == "nested":
+        return kind_is_nested(kind)
+    return kind_base(group) == kind_base(kind)
+
+fn any_group(groups: List[Text], kind: Text) -> Bool:
+    for group in groups:
+        if group_matches(group, kind):
+            return true
+    return false
+
+# `DataFrame.select_dtypes`: the columns whose kind is in `include` (every column when it is
+# empty) and not in `exclude`. An entry is a kind name (`f64`, `category`) or a group: `number`,
+# `numeric`, `integer`, `float`, `temporal`, `text`, `nested`. Both lists empty, or an entry in
+# both, is `E_FRAME_VALUE`. The index columns are kept.
+pub fn frame_select_kinds(frame: Frame, include: List[Text], exclude: List[Text]) -> Result[Frame, StdError]:
+    if len(include) == 0 and len(exclude) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "select_kinds needs a kind to include or exclude"))
+    for item in include:
+        if in_list(exclude, item):
+            return Err(frame_error("E_FRAME_VALUE", "`" + item + "` is both included and excluded"))
+    var names: List[Text] = []
+    for column in frame_columns(frame):
+        let kind = column_kind(column)
+        var keep = true
+        if len(include) > 0:
+            set keep = any_group(include, kind)
+        if keep and any_group(exclude, kind):
+            set keep = false
+        if keep:
+            set names = list_push(names, column_name(column))
+    return frame_select(frame, names)
+
+fn unit_rank(unit: Text) -> Int:
+    if unit == "s":
+        return 0
+    if unit == "ms":
+        return 1
+    if unit == "ns":
+        return 3
+    return 2
+
+fn finer_unit(a: Text, b: Text) -> Text:
+    if unit_rank(a) >= unit_rank(b):
+        return a
+    return b
+
+fn param_or(kind: Text, at: Int, fallback: Text) -> Text:
+    let parts = kind_parameters(kind)
+    if at < len(parts):
+        return parts[at]
+    return fallback
+
+fn int_rank(base: Text) -> Int:
+    if base == "i8" or base == "u8":
+        return 1
+    if base == "i16" or base == "u16":
+        return 2
+    if base == "i32" or base == "u32":
+        return 4
+    return 8
+
+fn is_signed(base: Text) -> Bool:
+    return base == "i8" or base == "i16" or base == "i32" or base == "i64"
+
+fn signed_of(size: Int) -> Text:
+    if size <= 1:
+        return "i8"
+    if size == 2:
+        return "i16"
+    if size <= 4:
+        return "i32"
+    return "i64"
+
+fn unsigned_of(size: Int) -> Text:
+    if size <= 1:
+        return "u8"
+    if size == 2:
+        return "u16"
+    if size <= 4:
+        return "u32"
+    return "u64"
+
+# numpy's promotion of two integer kinds: same signedness takes the wider, a signed and an
+# unsigned take the signed type wide enough for both, and `u64` with a signed is `f64`.
+fn int_common(a: Text, b: Text) -> Text:
+    if is_signed(a) == is_signed(b):
+        if int_rank(a) >= int_rank(b):
+            return a
+        return b
+    var signed = a
+    var unsigned = b
+    if is_signed(b):
+        set signed = b
+        set unsigned = a
+    if unsigned == "u64":
+        return "f64"
+    if int_rank(signed) > int_rank(unsigned):
+        return signed
+    return signed_of(int_rank(unsigned) * 2)
+
+fn is_int_kind(base: Text) -> Bool:
+    return kind_is_integer(base)
+
+# The kind a value of kind `a` and a value of kind `b` share when pandas puts them in one column
+# (`concat`, `merge` keys, `combine_first`, `where`, `reindex`). The same kind gives itself;
+#   integers widen as numpy promotes them (`i32` and `i64` give `i64`, `i8` and `u8` give `i16`,
+#   `u64` and a signed integer give `f64`), an integer and `f64` give `f64`, `f32` and `f64` give
+#   `f64`, `f32` and an integer of 16 bits or fewer give `f32`, one of 32 or more `f64`;
+#   `timestamp` and `timestamp`: the finer unit, with the zone they share; two different zones, or
+#   an aware and a naive timestamp, give `json` (what `pd.concat` gives, an `object` column);
+#   `date` and `timestamp` give `timestamp`; two `duration` the finer unit; `period` the same
+#   frequency; `decimal` with `decimal` the precision and scale that hold both (`decimal` with an
+#   integer holds the integer's digits, with `f64` gives `f64`);
+#   `category` with `category` stays `category` (see `column_kind_common` for categories that
+#   differ, which give `text`); and anything else, a boolean with a number, text with a number,
+#   a nested kind with another, gives `json`, pandas' `object`. A name that is not a kind is
+#   `E_FRAME_KIND`.
+pub fn kind_common(a: Text, b: Text) -> Result[Text, StdError]:
+    let x = kind_base(a)
+    let y = kind_base(b)
+    if not in_list(known_kinds(), x):
+        return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + a + "`"))
+    if not in_list(known_kinds(), y):
+        return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + b + "`"))
+    if a == b:
+        return Ok(a)
+    if x == "json" or y == "json":
+        return Ok("json")
+    if x == y:
+        return Ok(same_base_common(x, a, b))
+    if is_int_kind(x) and is_int_kind(y):
+        return Ok(int_common(x, y))
+    if kind_is_float(x) and kind_is_float(y):
+        return Ok("f64")
+    if kind_is_float(x) and is_int_kind(y):
+        return Ok(float_with_int(x, y))
+    if kind_is_float(y) and is_int_kind(x):
+        return Ok(float_with_int(y, x))
+    if x == "decimal" and y == "decimal":
+        return Ok(same_base_common(x, a, b))
+    if x == "decimal" and is_int_kind(y):
+        return Ok(decimal_with_int(a))
+    if y == "decimal" and is_int_kind(x):
+        return Ok(decimal_with_int(b))
+    if (x == "decimal" and kind_is_float(y)) or (y == "decimal" and kind_is_float(x)):
+        return Ok("f64")
+    if (x == "date" and y == "timestamp"):
+        return Ok(b)
+    if (y == "date" and x == "timestamp"):
+        return Ok(a)
+    return Ok("json")
+
+fn float_with_int(float_kind: Text, int_kind: Text) -> Text:
+    if float_kind == "f32" and int_rank(int_kind) <= 2:
+        return "f32"
+    return "f64"
+
+fn decimal_with_int(decimal_kind: Text) -> Text:
+    let scale = param_or(decimal_kind, 1, "0")
+    var digits = text_parse_integer(param_or(decimal_kind, 0, "38"))
+    var precision = 38
+    match digits:
+        Ok(value):
+            set precision = value
+        Err(problem):
+            set precision = 38
+    var places = 0
+    match text_parse_integer(scale):
+        Ok(value):
+            set places = value
+        Err(problem):
+            set places = 0
+    var whole = precision - places
+    if whole < 19:
+        set whole = 19
+    return "decimal(" + int_to_text(whole + places) + "," + int_to_text(places) + ")"
+
+fn same_base_common(base: Text, a: Text, b: Text) -> Text:
+    if base == "timestamp":
+        let unit = finer_unit(param_or(a, 0, "us"), param_or(b, 0, "us"))
+        let zone_a = param_or(a, 1, "")
+        let zone_b = param_or(b, 1, "")
+        if zone_a == zone_b:
+            if zone_a == "":
+                if unit == "us":
+                    return "timestamp"
+                return "timestamp[" + unit + "]"
+            return "timestamp[" + unit + ", " + zone_a + "]"
+        return "json"
+    if base == "duration":
+        let unit = finer_unit(param_or(a, 0, "us"), param_or(b, 0, "us"))
+        if unit == "us":
+            return "duration"
+        return "duration[" + unit + "]"
+    if base == "decimal":
+        var scale_a = 0
+        var scale_b = 0
+        var precision_a = 38
+        var precision_b = 38
+        match text_parse_integer(param_or(a, 1, "0")):
+            Ok(value):
+                set scale_a = value
+            Err(problem):
+                set scale_a = 0
+        match text_parse_integer(param_or(b, 1, "0")):
+            Ok(value):
+                set scale_b = value
+            Err(problem):
+                set scale_b = 0
+        match text_parse_integer(param_or(a, 0, "38")):
+            Ok(value):
+                set precision_a = value
+            Err(problem):
+                set precision_a = 38
+        match text_parse_integer(param_or(b, 0, "38")):
+            Ok(value):
+                set precision_b = value
+            Err(problem):
+                set precision_b = 38
+        var places = scale_a
+        if scale_b > places:
+            set places = scale_b
+        var whole = precision_a - scale_a
+        if precision_b - scale_b > whole:
+            set whole = precision_b - scale_b
+        return "decimal(" + int_to_text(whole + places) + "," + int_to_text(places) + ")"
+    if base == "period" or base == "interval" or base == "sparse" or base == "category":
+        if a == b:
+            return a
+        if base == "category":
+            return "text"
+        return "json"
+    return base
+
+# `kind_common` for two columns: as it, and two `category` columns whose categories differ give
+# `text` (a category column with the same categories in the same order stays `category`).
+pub fn column_kind_common(a: Column, b: Column) -> Result[Text, StdError]:
+    if column_kind(a) == "category" and column_kind(b) == "category":
+        if column_dictionary(a) == column_dictionary(b) and column_kind_text(a) == column_kind_text(b):
+            return Ok(column_kind_text(a))
+        return Ok("text")
+    return kind_common(column_kind_text(a), column_kind_text(b))
+
+# The time zone of a timestamp column ("" for a naive one or any other kind).
+pub fn column_zone_name(column: Column) -> Text:
+    if column_kind(column) != "timestamp":
+        return ""
+    return meta_or(column_meta(column), "tz", "")
+
+# Two timestamp columns of which one has a time zone and the other has none: pandas does not mix them.
+pub fn column_zones_mixed(a: Column, b: Column) -> Bool:
+    if column_kind(a) != "timestamp" or column_kind(b) != "timestamp":
+        return false
+    return (column_zone_name(a) == "") != (column_zone_name(b) == "")
+
+# `E_FRAME_KIND` naming both columns' kinds when exactly one of two timestamp columns has a time zone (`what` says what was tried).
+pub fn column_zones_check(a: Column, b: Column, what: Text) -> Result[Unit, StdError]:
+    if column_zones_mixed(a, b):
+        return Err(frame_error("E_FRAME_KIND", "cannot " + what + " `" + column_name(a) + "` (" + column_kind_text(a) + ") and `" + column_name(b) + "` (" + column_kind_text(b) + "): one has a time zone and the other has none"))
+    return Ok(zones_fine())
+
+fn zones_fine() -> Unit:
+    let fine = 0
+
+# `other` read on the zone of `column` when both are timestamps with zones (the instants stay): a row put into a column takes its zone, as in pandas.
+pub fn column_in_zone_of(other: Column, column: Column) -> Column:
+    if column_zone_name(column) == "" or column_zone_name(other) == "" or column_zone_name(column) == column_zone_name(other):
+        return other
+    return column_with_meta(other, "tz", column_zone_name(column))
+
+# For putting the rows of one timestamp column among those of another (`where`, `mask`, `fillna`): the zones are not mixed, and two
+# different zones need a first column that is not in a coarser unit than the second (pandas gives `object` then, which has no result here).
+pub fn column_rows_zones_check(a: Column, b: Column, what: Text) -> Result[Unit, StdError]:
+    let _mixed = column_zones_check(a, b, what)?
+    if column_kind(a) == "timestamp" and column_kind(b) == "timestamp" and column_zone_name(a) != "" and column_zone_name(b) != "" and column_zone_name(a) != column_zone_name(b):
+        if cal_unit_per_second(column_unit(a)) < cal_unit_per_second(column_unit(b)) and column_missing(b) < column_len(b):
+            return Err(frame_error("E_FRAME_KIND", "cannot " + what + " `" + column_name(a) + "` (" + column_kind_text(a) + ") and `" + column_name(b) + "` (" + column_kind_text(b) + "): two time zones, the first in a coarser unit, would be an object column, which is not built; use one unit"))
+    return Ok(zones_fine())

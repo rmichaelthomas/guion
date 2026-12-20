@@ -39,8 +39,30 @@ pub import "std:http_types"
 #   a NaN or an infinity ........................... E_PARQUET_VALUE (a Guion Float64 is finite)
 #   TIMESTAMP (millis, micros, nanos), INT96 and DATE .... timestamp, in microseconds since the
 #                                                     epoch: nanoseconds are floored to a
-#                                                     microsecond, a DATE is midnight UTC
+#                                                     microsecond, a DATE is midnight UTC. The
+#                                                     unit of the file rides beside the values: a
+#                                                     timestamp column's `offsets` hold [1] for
+#                                                     milliseconds and [3] for nanoseconds (INT96
+#                                                     is nanoseconds; empty for microseconds), and
+#                                                     for nanoseconds `codes` hold the nanoseconds
+#                                                     below the microsecond of each row. A write
+#                                                     reads the same: `offsets` [1] writes
+#                                                     TIMESTAMP(MILLIS) (whole milliseconds of
+#                                                     `ints`), [3] writes TIMESTAMP(NANOS) of
+#                                                     `ints` * 1000 + `codes`
 #   TIME ........................................... i64 microseconds since midnight
+#   INT64 the file's Arrow schema (the `ARROW:schema` entry) calls a duration ... i64 whose `offsets` hold [20]
+#                                                     seconds, [21] milliseconds, [22] microseconds or
+#                                                     [23] nanoseconds (a leaf of a list, struct or map
+#                                                     too). A write of such a column adds the Arrow
+#                                                     schema, so pyarrow, pandas and polars read a duration
+#
+# Time zones. A timestamp column's `dictionary` holds its zone name when it has one, as one entry. On a read,
+# a TIMESTAMP the file says is adjusted to UTC has the zone the file's `pandas` metadata names for the column
+# (`Europe/Paris`, `UTC+05:30`), else the zone of the file's Arrow schema (`US/Pacific`), or `UTC` when neither names one; a TIMESTAMP that is not adjusted to UTC, an INT96
+# and a DATE have no zone (`dictionary` is empty). On a write, a timestamp column with an entry is written adjusted
+# to UTC and its zone is recorded in the `pandas` key-value metadata (as pandas and pyarrow record it, so they
+# read a timezone-aware column); one without is written not adjusted to UTC, as pandas writes a naive column.
 #
 # Codecs: UNCOMPRESSED, SNAPPY, GZIP, ZSTD, BROTLI, LZ4_RAW, the Hadoop-framed LZ4, and LZO (raw
 # LZO1X streams and Hadoop's block framing, both read). Encodings: PLAIN, RLE, dictionary,
@@ -77,6 +99,23 @@ pub import "std:http_types"
 # and per-chunk statistics; `created_by` names the running Guion. It is written to a sibling
 # temporary file and renamed into place, so a failed write leaves no partial file.
 
+# Row groups (artifact format 113). parquet_row_groups(path) reads only the footer and returns one
+# ParquetRowGroup for each row group of the file: its `index`, `rows`, `bytes` (the uncompressed
+# size the file records) and, for each top-level column, a ParquetColumnStats with the column's
+# `kind` (as parquet_schema says; empty when the column is nested, encrypted or has no kind), its
+# `nulls` count (-1 when the file does not give one) and its statistics. `has_range` is true when
+# the file gives both a minimum and a maximum that read as the column's kind, and then they are in
+# `min_int` and `max_int` (kinds i64, bool as 0 or 1, and timestamp in microseconds, a date being
+# midnight), `min_float` and `max_float` (f64) or `min_text` and `max_text` (text, only when both
+# are valid UTF-8); the fields of the other kinds are 0, 0.0 or empty. The bounds are bounds, as
+# writers may shorten a long text: every value in the group lies between them, and the group may
+# not hold the bound itself. A value of an unsigned or time type is compared as its type is, not as
+# bytes. parquet_read_columns_groups(path, columns, groups) reads the named columns (all when the
+# list is empty) of only the row groups listed, by `index`, in the order given and repeats
+# allowed, and gives their rows one after another; a group that is not in the file is
+# E_PARQUET_ARGUMENT. A text column's dictionary holds the values of those groups only. Both
+# functions have a `_with` form that takes a ParquetKeys.
+
 # One column of a Parquet file, in the layout of std:csv's CsvColumn. `kind` is "i64", "f64",
 # "bool", "text", "timestamp", "bytes", "list", "struct" or "map".
 pub record ParquetColumn:
@@ -105,6 +144,26 @@ pub record ParquetField:
     kind: Text
     optional: Bool
     nested: Bool
+
+# One top-level column's statistics in one row group; see the paragraph on row groups above.
+pub record ParquetColumnStats:
+    name: Text
+    kind: Text
+    nulls: Int
+    has_range: Bool
+    min_int: Int
+    max_int: Int
+    min_float: Float64
+    max_float: Float64
+    min_text: Text
+    max_text: Text
+
+# One row group of a file's footer.
+pub record ParquetRowGroup:
+    index: Int
+    rows: Int
+    bytes: Int
+    columns: List[ParquetColumnStats]
 
 # What a file is read with or encrypted with. To read: `footer_key` opens an encrypted footer (and
 # the columns encrypted with the footer key), `column_names` and `column_keys` are the keys of
@@ -218,5 +277,25 @@ pub fn parquet_write_columns_with(path: Text, columns: List[ParquetColumn], code
     match native_parquet_write_columns_keyed(path, columns, codec, keys):
         Ok(rows):
             return Ok(rows)
+        Err(problem):
+            return Err(parquet_problem(problem, path))
+
+pub fn parquet_row_groups(path: Text) -> Result[List[ParquetRowGroup], StdError]:
+    return parquet_row_groups_with(path, parquet_keys_none())
+
+pub fn parquet_row_groups_with(path: Text, keys: ParquetKeys) -> Result[List[ParquetRowGroup], StdError]:
+    match native_parquet_row_groups(path, keys):
+        Ok(groups):
+            return Ok(groups)
+        Err(problem):
+            return Err(parquet_problem(problem, path))
+
+pub fn parquet_read_columns_groups(path: Text, columns: List[Text], groups: List[Int]) -> Result[List[ParquetColumn], StdError]:
+    return parquet_read_columns_groups_with(path, columns, groups, parquet_keys_none())
+
+pub fn parquet_read_columns_groups_with(path: Text, columns: List[Text], groups: List[Int], keys: ParquetKeys) -> Result[List[ParquetColumn], StdError]:
+    match native_parquet_read_columns_groups(path, columns, groups, keys):
+        Ok(read):
+            return Ok(read)
         Err(problem):
             return Err(parquet_problem(problem, path))

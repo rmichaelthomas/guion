@@ -3,6 +3,15 @@
 import "std:text"
 import "std:time"
 import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "factorize.gu"
+import "kinds.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
+import "kinds_narrow.gu"
+import "kinds_period.gu"
+import "kinds_units.gu"
 
 fn fits_i64(value: Int) -> Bool:
     return value >= -9223372036854775808 and value <= 9223372036854775807
@@ -68,6 +77,15 @@ fn parse_entries(column: Column, how: Text, format: Text) -> Result[List[Int], S
     return Ok(parsed)
 
 fn text_to_i64(column: Column, how: Text, format: Text) -> Result[Column, StdError]:
+    if how == "time" and len(column_dictionary(column)) > 0:
+        # One native call reads every distinct text; a text that does not read falls back to the per-entry loop below, which
+        # words the error for the first bad row.
+        match time_parse_timestamps(column_dictionary(column), format):
+            Ok(batch):
+                if batch.first_error < 0:
+                    return Ok(column_from_timestamp(column_name(column), array_take(batch.micros, column_codes(column)), column_valid(column)))
+            Err(problem):
+                let nothing = 0
     let parsed = parse_entries(column, how, format)?
     var values = array_i64_zeros([column_len(column)])
     if len(parsed) > 0:
@@ -107,7 +125,30 @@ fn to_text(column: Column) -> Column:
     let built = column_text(column_name(column), texts)
     return unwrap(column_from_codes(column_name(column), column_codes(built), column_dictionary(built), column_valid(column)))
 
-# Changes the kind of `column` to `kind` (`i64`, `f64`, `bool` or `text`), keeping missing rows
+# The truthiness of one dictionary entry of a json column: false for `false`, `0`, `0.0`, `""`, `[]`
+# and `{}`, true for everything else.
+fn json_truthy(entry: Text) -> Bool:
+    return entry != "false" and entry != "0" and entry != "0.0" and entry != "\"\"" and entry != "[]" and entry != "{}"
+
+# A column of `bool` from a mask over its dictionary entries (`flags` per entry).
+fn flags_of_entries(column: Column, entry_flags: List[Bool]) -> Column:
+    if len(entry_flags) == 0:
+        return column_from_bool(column_name(column), array_bool_zeros([column_len(column)]), column_valid(column))
+    return column_from_bool(column_name(column), array_take(array_bool(entry_flags), column_codes(column)), column_valid(column))
+
+fn text_to_bool(column: Column) -> Column:
+    var entry_flags: List[Bool] = []
+    for entry in column_dictionary(column):
+        set entry_flags = list_push(entry_flags, entry != "")
+    return flags_of_entries(column, entry_flags)
+
+fn json_to_bool(column: Column) -> Column:
+    var entry_flags: List[Bool] = []
+    for entry in column_dictionary(column):
+        set entry_flags = list_push(entry_flags, json_truthy(entry))
+    return flags_of_entries(column, entry_flags)
+
+# Changes the kind of `column` to `kind` (`i64`, `f64`, `bool`, `text`, `timestamp` or `json`), keeping missing rows
 # missing. Supported:
 #   i64 to f64, and f64 to i64 (truncating toward zero, as pandas' `astype`; a value outside the
 #   64-bit range, or not finite, is `E_FRAME_VALUE` with the row);
@@ -118,18 +159,40 @@ fn to_text(column: Column) -> Column:
 #   timestamp to i64 (microseconds since 1970-01-01 UTC) and i64 to timestamp, timestamp to text
 #   (as `frame_show` writes the column, `2024-03-01 10:20:30`, the date only when every value is
 #   midnight, as pandas' `astype(str)`), and text to timestamp (RFC 3339, as an empty format of
-#   `column_parse_timestamp`).
-# Any other pair, such as text to bool or f64 to bool, is `E_FRAME_KIND`; the same kind returns
-# the column unchanged.
-pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
+#   `column_parse_timestamp`);
+#   text to bool as pandas' `astype(bool)` on strings: an empty text is false and any other text,
+#   `"false"` and `"0"` too, is true; f64 to bool (nonzero is true) and bool to f64 (0.0 or 1.0);
+#   any kind to `json` (every cell as a JSON value: numbers, booleans, strings, a timestamp as ISO
+#   8601 text, a list, struct or map as an array or an object), and `json` to `text` (a string as
+#   itself, any other value as its JSON text), to `i64`, `f64` and `timestamp` (through the text, a
+#   value that does not read being `E_FRAME_VALUE`) and to `bool` (false for `false`, `0`, `""`,
+#   `[]` and `{}`, true otherwise, as Python's truthiness).
+# Any other pair is `E_FRAME_KIND`; the same kind returns the column unchanged. A missing row stays
+# missing in every cast (pandas turns a missing value into `True` in `astype(bool)`; frames keeps
+# it missing).
+fn cast_base(column: Column, kind: Text) -> Result[Column, StdError]:
     let from = column_kind(column)
     let name = column_name(column)
-    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text" and kind != "timestamp":
+    if kind != "i64" and kind != "f64" and kind != "bool" and kind != "text" and kind != "timestamp" and kind != "json":
         return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + kind + "`"))
     if from == kind:
         return Ok(column)
+    if kind == "json":
+        return Ok(column_to_json(column))
+    if from == "json":
+        if kind == "text":
+            return Ok(column_json_to_text(column))
+        if kind == "bool":
+            return Ok(json_to_bool(column))
+        return column_cast(column_json_to_text(column), kind)
     if kind == "text":
         return Ok(to_text(column))
+    if from == "text" and kind == "bool":
+        return Ok(text_to_bool(column))
+    if from == "f64" and kind == "bool":
+        return Ok(column_from_bool(name, array_ne_scalar(column_floats(column), 0.0), column_valid(column)))
+    if from == "bool" and kind == "f64":
+        return Ok(column_from_f64(name, array_to_f64(array_to_i64(column_flags(column))), column_valid(column)))
     if from == "i64" and kind == "f64":
         return Ok(column_from_f64(name, array_to_f64(column_ints(column)), column_valid(column)))
     if from == "f64" and kind == "i64":
@@ -157,6 +220,371 @@ pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
     if from == "text" and kind == "f64":
         return text_to_f64(column)
     return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + from + ", which cannot be cast to " + kind))
+
+
+fn new_kind(kind: Text) -> Bool:
+    return kind == "date" or kind == "time" or kind == "duration" or kind == "category" or kind == "period" or kind == "decimal" or kind == "f32" or kind_is_integral(kind) and kind != "i64" or kind == "sparse"
+
+fn parse_number(text: Text) -> Option[Int]:
+    match text_parse_integer(text_trim(text)):
+        Ok(value):
+            return Some(value)
+        Err(problem):
+            return None
+
+# `YYYY-MM-DD` as a day number; `None` when it is not a date.
+fn parse_date_entry(text: Text) -> Option[Int]:
+    let parts = text_split_native(text_trim(text), "-")
+    if len(parts) != 3 or len(parts[0]) != 4 or len(parts[1]) > 2 or len(parts[2]) > 2:
+        return None
+    match parse_number(parts[0]):
+        Some(year):
+            match parse_number(parts[1]):
+                Some(month):
+                    match parse_number(parts[2]):
+                        Some(day):
+                            if month < 1 or month > 12 or day < 1 or day > cal_days_in_month(year, month):
+                                return None
+                            return Some(cal_days_from_civil(year, month, day))
+                        None:
+                            return None
+                None:
+                    return None
+        None:
+            return None
+
+# `HH:MM`, `HH:MM:SS` or `HH:MM:SS.ffffff` as microseconds since midnight.
+# A time of day read from `HH:MM[:SS[.fraction]]` (up to nine digits of fraction), as nanoseconds since midnight.
+fn parse_time_entry(text: Text) -> Option[Int]:
+    let parts = text_split_native(text_trim(text), ":")
+    if len(parts) < 2 or len(parts) > 3:
+        return None
+    var nanos = 0
+    match parse_number(parts[0]):
+        Some(hour):
+            if hour < 0 or hour > 23:
+                return None
+            set nanos = hour * 3600000000000
+        None:
+            return None
+    match parse_number(parts[1]):
+        Some(minute):
+            if minute < 0 or minute > 59:
+                return None
+            set nanos = nanos + minute * 60000000000
+        None:
+            return None
+    if len(parts) == 3:
+        let pieces = text_split_native(parts[2], ".")
+        match parse_number(pieces[0]):
+            Some(second):
+                if second < 0 or second > 59:
+                    return None
+                set nanos = nanos + second * 1000000000
+            None:
+                return None
+        if len(pieces) == 2:
+            if len(pieces[1]) == 0 or len(pieces[1]) > 9:
+                return None
+            match parse_number(text_slice(pieces[1] + "000000000", 0, 9)):
+                Some(fraction):
+                    set nanos = nanos + fraction
+                None:
+                    return None
+        if len(pieces) > 2:
+            return None
+    return Some(nanos)
+
+fn text_to_counted(column: Column, kind: Text) -> Result[Column, StdError]:
+    var values: List[Int] = []
+    var failed: List[Bool] = []
+    for entry in column_dictionary(column):
+        var found: Option[Int] = None
+        if kind == "date":
+            set found = parse_date_entry(entry)
+        else:
+            set found = parse_time_entry(entry)
+        match found:
+            Some(value):
+                set values = list_push(values, value)
+                set failed = list_push(failed, false)
+            None:
+                set values = list_push(values, 0)
+                set failed = list_push(failed, true)
+    if len(values) == 0:
+        return Ok(column_from_ints_kind(column_name(column), kind, array_i64_zeros([column_len(column)]), column_valid(column)))
+    let row = first_row(column, array_take(array_bool(failed), column_codes(column)))
+    if row >= 0:
+        return Err(cast_error(column, row, "`" + column_cell_text(column, row) + "` is not a " + kind))
+    if kind == "time":
+        # a time of day counts nanoseconds only when some text has digits below the microsecond
+        var fine = false
+        for value in values:
+            if value % 1000 != 0:
+                set fine = true
+        if fine:
+            return Ok(column_with_meta(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(column)), column_valid(column)), "unit", "ns"))
+        var micros: List[Int] = []
+        for value in values:
+            set micros = list_push(micros, value // 1000)
+        return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(micros), column_codes(column)), column_valid(column)))
+    return Ok(column_from_ints_kind(column_name(column), kind, array_take(array_i64(values), column_codes(column)), column_valid(column)))
+
+fn cast_decimal(column: Column, params: List[Text]) -> Result[Column, StdError]:
+    var precision = 38
+    var scale = 0
+    if len(params) == 2:
+        match parse_number(params[0]):
+            Some(value):
+                set precision = value
+            None:
+                return Err(value_error("decimal needs a precision and a scale, as decimal(10,2)"))
+        match parse_number(params[1]):
+            Some(value):
+                set scale = value
+            None:
+                return Err(value_error("decimal needs a precision and a scale, as decimal(10,2)"))
+    let from = column_kind(column)
+    var items: List[Option[Int]] = []
+    let factor = decimal_pow10(scale)
+    if from == "decimal":
+        var row = 0
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                set items = list_push(items, Some(decimal_rescale(decimal_unscaled(column, row), decimal_scale(column), scale)))
+            else:
+                set items = list_push(items, None)
+            set row = row + 1
+    else if from == "f64" or from == "f32":
+        let floats = column_float_view(column)
+        var row = 0
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                let scaled = array_get(floats, row) * int_to_float(factor)
+                var rounded = float_to_int(scaled + 0.5)
+                if scaled < 0.0:
+                    set rounded = float_to_int(scaled - 0.5)
+                set items = list_push(items, Some(rounded))
+            else:
+                set items = list_push(items, None)
+            set row = row + 1
+    else if column_has_int_view(column) and from != "bool":
+        let ints = column_int_view(column)
+        var row = 0
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                set items = list_push(items, Some(array_get(ints, row) * factor))
+            else:
+                set items = list_push(items, None)
+            set row = row + 1
+    else if from == "text":
+        for entry in column_dictionary(column):
+            let ignored = entry
+        var row = 0
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                let shown = text_trim(column_cell_text(column, row))
+                let dot = text_find(shown, ".", 0)
+                var whole = shown
+                var fraction = ""
+                if dot >= 0:
+                    set whole = text_slice(shown, 0, dot)
+                    set fraction = text_slice(shown, dot + 1, len(shown))
+                if len(fraction) > scale:
+                    return Err(cast_error(column, row, "`" + shown + "` has more than " + int_to_text(scale) + " digits after the point"))
+                while len(fraction) < scale:
+                    set fraction = fraction + "0"
+                match text_parse_integer(whole + fraction):
+                    Ok(value):
+                        var signed = value
+                        if text_slice(whole, 0, 1) == "-" and value > 0:
+                            set signed = -value
+                        set items = list_push(items, Some(signed))
+                    Err(problem):
+                        return Err(cast_error(column, row, "`" + shown + "` is not a decimal"))
+            else:
+                set items = list_push(items, None)
+            set row = row + 1
+    else:
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + from + ", which cannot be cast to decimal"))
+    return column_decimal_unscaled(column_name(column), items, precision, scale)
+
+fn decimal_to(column: Column, kind: Text) -> Result[Column, StdError]:
+    if kind == "f64":
+        return Ok(column_decimal_to_f64(column))
+    if kind == "i64":
+        var values: List[Int] = []
+        var row = 0
+        let divisor = decimal_pow10(decimal_scale(column))
+        while row < column_len(column):
+            if array_get(column_valid(column), row):
+                let unscaled = decimal_unscaled(column, row)
+                if unscaled % divisor != 0:
+                    return Err(cast_error(column, row, column_cell_text(column, row) + " is not a whole number"))
+                set values = list_push(values, unscaled // divisor)
+            else:
+                set values = list_push(values, 0)
+            set row = row + 1
+        return Ok(column_from_i64(column_name(column), array_i64(values), column_valid(column)))
+    return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is decimal, which cannot be cast to " + kind))
+
+fn is_unit(text: Text) -> Bool:
+    return text == "s" or text == "ms" or text == "us" or text == "ns"
+
+# Casts that involve the kinds added after the first five: `date`, `time`, `duration`, `category`,
+# `period`, `decimal`, the narrow kinds and `sparse`. `kind` is the plain name and `params` the
+# parameters of the full name (`decimal(10,2)`, `duration[ms]`, `timestamp[ns]`, `period[M]`).
+fn cast_extended(column: Column, kind: Text, params: List[Text]) -> Result[Column, StdError]:
+    let from = column_kind(column)
+    let name = column_name(column)
+    if from == "sparse":
+        return column_cast_full(sparse_dense(column), kind, params)
+    if kind == "category":
+        return column_as_category(column)
+    if from == "category":
+        return column_cast_full(column_category_values(column), kind, params)
+    if kind == "decimal":
+        return cast_decimal(column, params)
+    if from == "decimal":
+        return decimal_to(column, kind)
+    if kind == "date":
+        if from == "timestamp":
+            return Ok(column_from_ints_kind(name, "date", array_div_scalar(ts_micros_array(column), 86400000000), column_valid(column)))
+        if from == "text":
+            return text_to_counted(column, "date")
+        if from == "i64":
+            return Ok(column_from_ints_kind(name, "date", column_ints(column), column_valid(column)))
+        if from == "json":
+            return column_cast_full(column_json_to_text(column), "date", params)
+    if kind == "time":
+        if from == "timestamp":
+            if column_unit(column) == "ns":
+                # a time of day keeps the nanoseconds
+                let nanos = column_ints(column)
+                let day = array_sub(nanos, array_mul_scalar(array_div_scalar(nanos, 86400000000000), 86400000000000))
+                return Ok(column_with_meta(column_from_ints_kind(name, "time", day, column_valid(column)), "unit", "ns"))
+            let micros = ts_micros_array(column)
+            return Ok(column_from_ints_kind(name, "time", array_sub(micros, array_mul_scalar(array_div_scalar(micros, 86400000000), 86400000000)), column_valid(column)))
+        if from == "text":
+            return text_to_counted(column, "time")
+        if from == "i64":
+            return column_from_micros_of_day_cast(column)
+    if from == "date":
+        if kind == "i64":
+            return Ok(column_from_i64(name, column_ints(column), column_valid(column)))
+        if kind == "timestamp":
+            return Ok(column_from_timestamp(name, array_mul_scalar(column_ints(column), 86400000000), column_valid(column)))
+        if kind == "text":
+            return Ok(to_text(column))
+        if kind == "json":
+            return Ok(column_to_json(column))
+    if from == "time":
+        if kind == "i64":
+            return Ok(column_from_i64(name, column_ints(column), column_valid(column)))
+        if kind == "text":
+            return Ok(to_text(column))
+        if kind == "json":
+            return Ok(column_to_json(column))
+    if kind == "duration":
+        var unit = "us"
+        if len(params) > 0 and is_unit(params[0]):
+            set unit = params[0]
+        if from == "i64":
+            return column_duration_cast(column, unit)
+        if from == "f64":
+            let counts = array_to_i64(column_floats(column))
+            return column_duration_cast(column_from_i64(name, counts, column_valid(column)), unit)
+    if from == "duration":
+        if kind == "i64":
+            return Ok(column_from_i64(name, column_ints(column), column_valid(column)))
+        if kind == "f64":
+            return Ok(column_from_f64(name, array_to_f64(column_ints(column)), column_valid(column)))
+        if kind == "text":
+            return Ok(to_text(column))
+        if kind == "json":
+            return Ok(column_to_json(column))
+    if kind == "period":
+        if len(params) == 0:
+            return Err(value_error("period needs a frequency, as period[M]"))
+        return column_to_period(column, params[0])
+    if from == "period":
+        if kind == "i64":
+            return Ok(column_from_i64(name, column_ints(column), column_valid(column)))
+        if kind == "text":
+            return Ok(to_text(column))
+        if kind == "json":
+            return Ok(column_to_json(column))
+    if kind_is_integral(kind) and kind != "i64":
+        if from == "i64" or column_has_int_view(column) and from != "timestamp" and from != "bool":
+            return column_from_narrow(name, kind, column_int_view(column), column_valid(column))
+        if from == "bool":
+            return column_from_narrow(name, kind, column_int_view(column), column_valid(column))
+        if from == "f64" or from == "f32":
+            let floats = column_float_view(column)
+            if column_len(column) > 0 and (array_max(floats) >= 9.2e18 or array_min(floats) <= -9.2e18):
+                return Err(value_error("column `" + name + "` has a value outside the " + kind + " range"))
+            return column_from_narrow(name, kind, array_to_i64(floats), column_valid(column))
+        if from == "text":
+            let wide = text_to_i64(column, "int", "")?
+            return column_from_narrow(name, kind, column_ints(wide), column_valid(column))
+    if kind == "f32":
+        if column_is_numeric_value(column) or from == "bool":
+            return Ok(column_from_f32(name, column_float_view(column), column_valid(column)))
+        if from == "text":
+            let wide = text_to_f64(column)?
+            return Ok(column_from_f32(name, column_floats(wide), column_valid(column)))
+    if kind_is_numeric_value(from) and from != "i64" and from != "f64":
+        if kind == "i64":
+            return column_widen(column)
+        if kind == "f64":
+            return Ok(column_from_f64(name, column_float_view(column), column_valid(column)))
+        if kind == "bool":
+            return Ok(column_from_bool(name, array_ne_scalar(column_float_view(column), 0.0), column_valid(column)))
+        if kind == "text":
+            return Ok(to_text(column))
+        if kind == "json":
+            return Ok(column_to_json(column))
+    if (from == "f32" or from == "decimal") and kind == "text":
+        return Ok(to_text(column))
+    return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + from + ", which cannot be cast to " + kind))
+
+fn column_from_micros_of_day_cast(column: Column) -> Result[Column, StdError]:
+    var safe = column_ints(column)
+    if column_missing(column) > 0:
+        set safe = array_where(column_valid(column), safe, array_i64_zeros([column_len(column)]))
+    if column_len(column) > 0 and (array_min(safe) < 0 or array_max(safe) >= 86400000000):
+        return Err(value_error("column `" + column_name(column) + "` has a value that is not a time of day (0 up to 86,400,000,000 microseconds)"))
+    return Ok(column_from_ints_kind(column_name(column), "time", column_ints(column), column_valid(column)))
+
+fn column_duration_cast(column: Column, unit: Text) -> Result[Column, StdError]:
+    let made = column_from_ints_kind(column_name(column), "duration", column_ints(column), column_valid(column))
+    if unit == "us":
+        return Ok(made)
+    return Ok(column_with_meta(made, "unit", unit))
+
+# `column_cast` with the full name of a kind, parameters included.
+fn column_cast_full(column: Column, kind: Text, params: List[Text]) -> Result[Column, StdError]:
+    if (kind == "timestamp" or kind == "duration") and column_kind(column) == kind and len(params) > 0:
+        return column_as_unit(column, params[0])
+    if kind == "timestamp" and len(params) > 0 and column_kind(column) == "i64":
+        let made = column_from_timestamp(column_name(column), column_ints(column), column_valid(column))
+        if params[0] == "us":
+            return Ok(made)
+        return Ok(column_with_meta(made, "unit", params[0]))
+    if new_kind(kind) or new_kind(column_kind(column)):
+        if column_kind(column) == kind and kind != "decimal" and kind != "duration" and kind != "period":
+            return Ok(column)
+        return cast_extended(column, kind, params)
+    return cast_base(column, kind)
+
+pub fn column_cast(column: Column, kind: Text) -> Result[Column, StdError]:
+    let base = kind_base(kind)
+    let params = kind_parameters(kind)
+    if base != kind and base != "decimal" and base != "timestamp" and base != "duration" and base != "period" and base != "category":
+        return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + kind + "`"))
+    if base == "json" or base == "i64" or base == "f64" or base == "bool" or base == "text" or base == "timestamp" or new_kind(base):
+        return column_cast_full(column, base, params)
+    return Err(frame_error("E_FRAME_KIND", "unknown column kind `" + kind + "`"))
 
 # Reads a text column as timestamps: a `timestamp` column (microseconds since 1970-01-01 UTC).
 # `format` is

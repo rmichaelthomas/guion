@@ -1,0 +1,1847 @@
+# SPSS `.sav` and `.zsav` files, read. Both byte orders, no compression, bytecode compression and zlib blocks, long variable names,
+# very long strings, value labels of numbers and of strings, every kind of user-missing definition, the date formats, code pages.
+#
+# The values of a case are 8-byte slots. A column is gathered from the rows with `native_bytes_gather` and decoded with array
+# calls (numbers) or `native_bytes_text_column` (text), so a column is read with a few calls, not one call per value. A compressed
+# file is expanded with array calls too: the compression is a stream of blocks of eight commands, each followed by the 8-byte values
+# its commands ask for, and the places of the command blocks are found in one pass over the blocks. Every count, offset and
+# length of the file is checked against the bytes that are there before it is used: a damaged or hostile file is an `Err`
+# (`E_FRAME_PARSE`, `E_FRAME_FORMAT` for a file that is not SPSS's or an encoding this reader does not have).
+
+import "std:text"
+import "std:math"
+import "std:fs"
+import "std:json"
+import "std:compress"
+import "column.gu"
+import "frame.gu"
+import "source.gu"
+import "docio.gu"
+import "convert.gu"
+import "factorize.gu"
+import "core_calendar.gu"
+import "kinds_category.gu"
+import "kinds_date.gu"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Errors and small helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn sp_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "SPSS: " + message, "", 0, 0)
+
+fn sp_format(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "SPSS: " + message, "", 0, 0)
+
+fn sp_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn sp_no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn sp_no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn sp_no_floats() -> List[Float64]:
+    let none: List[Float64] = []
+    return none
+
+fn sp_pow256(count: Int) -> Int:
+    var value = 1
+    var at = 0
+    while at < count:
+        set value = value * 256
+        set at = at + 1
+    return value
+
+# An integer of `width` bytes at `at` in the file's byte order.
+fn sp_int(data: Bytes, at: Int, width: Int, big: Bool, signed: Bool) -> Result[Int, StdError]:
+    if at < 0 or width < 1 or width > 8 or at > len(data) - width:
+        return Err(sp_fail("the file ends inside a record (" + int_to_text(len(data)) + " bytes)"))
+    let parts = bytes_to_ints(bytes_slice(data, at, at + width))
+    var value = 0
+    var index = 0
+    while index < width:
+        if big:
+            set value = value * 256 + parts[index]
+        else:
+            set value = value * 256 + parts[width - 1 - index]
+        set index = index + 1
+    if signed:
+        let half = sp_pow256(width) // 2
+        if value >= half:
+            set value = value - half * 2
+    return Ok(value)
+
+# A double of the file at `at`; a NaN or an infinity there is an error (the headers hold none).
+fn sp_double(data: Bytes, at: Int, big: Bool) -> Result[Float64, StdError]:
+    if at < 0 or at > len(data) - 8:
+        return Err(sp_fail("the file ends inside a record"))
+    var raw = bytes_slice(data, at, at + 8)
+    if big:
+        match native_bytes_gather(raw, 0, 8, 8, 1, true):
+            Ok(swapped):
+                set raw = swapped
+            Err(problem):
+                return Err(sp_fail(problem.message))
+    let bits = array_get(array_i64_from_bytes(raw), 0)
+    if (bits >= 9218868437227405312) or (bits < 0 and bits >= -4503599627370496):
+        return Err(sp_fail("a header holds a number that is not finite"))
+    return Ok(array_get(array_f64_from_bytes(raw), 0))
+
+# Fixed-width text fields, each cut at its first NUL after trailing spaces are dropped, decoded in `encoding`.
+fn sp_decode_block(block: Bytes, offsets: Array[i64], encoding: Text, trim: Int) -> Result[TextMapping, StdError]:
+    match native_bytes_text_column(block, offsets, encoding, trim):
+        Ok(mapped):
+            return Ok(mapped)
+        Err(problem):
+            if encoding == "utf-8":
+                # a string that SPSS cut in the middle of a character (a fixed width in bytes): the part character is left off, as ReadStat does
+                let cut = sp_cut_partial(block, offsets)
+                match native_bytes_text_column(cut.block, cut.offsets, encoding, trim):
+                    Ok(mapped):
+                        return Ok(mapped)
+                    Err(again):
+                        return Err(sp_fail(problem.message))
+            return Err(sp_fail(problem.message))
+
+record SpCut:
+    block: Bytes
+    offsets: Array[i64]
+
+# The values of a block with an incomplete UTF-8 character at the end of each (after the spaces and NULs that pad it) left off.
+fn sp_cut_partial(block: Bytes, offsets: Array[i64]) -> SpCut:
+    let rows = array_size(offsets) - 1
+    var pieces: List[Bytes] = []
+    var ends: List[Int] = [0]
+    var total = 0
+    var row = 0
+    while row < rows:
+        let lo = array_get(offsets, row)
+        var hi = array_get(offsets, row + 1)
+        var stop = lo
+        while stop < hi and block[stop] != 0:
+            set stop = stop + 1
+        set hi = stop
+        while hi > lo and block[hi - 1] == 32:
+            set hi = hi - 1
+        var back = hi - 1
+        var steps = 0
+        while back >= lo and steps < 3 and block[back] >= 128 and block[back] < 192:
+            set back = back - 1
+            set steps = steps + 1
+        if back >= lo and block[back] >= 192:
+            var need = 2
+            if block[back] >= 240:
+                set need = 4
+            else if block[back] >= 224:
+                set need = 3
+            if hi - back < need:
+                set hi = back
+        set pieces = list_push(pieces, bytes_slice(block, lo, hi))
+        set total = total + (hi - lo)
+        set ends = list_push(ends, total)
+        set row = row + 1
+    return SpCut(bytes_join(pieces), array_i64(ends))
+
+# The texts of a list of byte strings (names, labels), trailing spaces and NULs dropped.
+fn sp_texts(items: List[Bytes], encoding: Text) -> Result[List[Text], StdError]:
+    if len(items) == 0:
+        return Ok(sp_no_texts())
+    var offsets: List[Int] = [0]
+    var at = 0
+    for item in items:
+        set at = at + len(item)
+        set offsets = list_push(offsets, at)
+    let mapped = sp_decode_block(bytes_join(items), array_i64(offsets), encoding, 2)?
+    var out: List[Text] = []
+    var row = 0
+    while row < len(items):
+        set out = list_push(out, mapped.unique[array_get(mapped.codes, row)])
+        set row = row + 1
+    return Ok(out)
+
+fn sp_lower(text: Text) -> Text:
+    return text_lower(text)
+
+# The name of an encoding as `native_bytes_text_column` knows it, from the name in the file or its code page number.
+fn sp_encoding_label(name: Text, code: Int) -> Result[Text, StdError]:
+    var label = sp_lower(name)
+    if label == "utf-8" or label == "utf8":
+        return Ok("utf-8")
+    if label == "us-ascii" or label == "ascii" or text_starts_with(label, "ansi_x3.4"):
+        return Ok("ascii")
+    if label == "iso-8859-1" or label == "latin1" or label == "iso_8859-1":
+        return Ok("latin-1")
+    if text_starts_with(label, "cp") or text_starts_with(label, "ibm"):
+        var digits = text_slice(label, 2, len(label))
+        if text_starts_with(label, "ibm"):
+            set digits = text_slice(label, 3, len(label))
+        match text_parse_integer(digits):
+            Ok(number):
+                if number == 866:
+                    return Ok("ibm866")
+                if number >= 874:
+                    match sp_encoding_label("", number):
+                        Ok(found):
+                            return Ok(found)
+                        Err(problem):
+                            set digits = digits
+            Err(problem):
+                set digits = digits
+    if label != "":
+        match native_bytes_text_column(bytes_from_text("a"), array_i64([0, 1]), label, 0):
+            Ok(known):
+                return Ok(label)
+            Err(problem):
+                if text_starts_with(label, "ibm") or text_starts_with(label, "cp") or text_starts_with(label, "ebcdic") or text_starts_with(label, "mac"):
+                    return Err(sp_format("the encoding " + name + " is not supported"))
+    if code == 65001:
+        return Ok("utf-8")
+    if code == 20127 or code == 367:
+        return Ok("ascii")
+    if code == 28591:
+        return Ok("latin-1")
+    if code >= 1250 and code <= 1258:
+        return Ok("windows-" + int_to_text(code))
+    if code >= 28592 and code <= 28599:
+        return Ok("iso-8859-" + int_to_text(code - 28590))
+    if code == 932:
+        return Ok("shift_jis")
+    if code == 936:
+        return Ok("gbk")
+    if code == 949:
+        return Ok("euc-kr")
+    if code == 950:
+        return Ok("big5")
+    if code == 51932:
+        return Ok("euc-jp")
+    if code == 874:
+        return Ok("windows-874")
+    if code == 0 or code == 1252:
+        return Ok("windows-1252")
+    return Err(sp_format("the code page " + int_to_text(code) + " is not supported"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The dictionary
+# ---------------------------------------------------------------------------------------------------------------
+
+# A user-missing definition: `discrete` (up to three values), `range` (low and high) or `range+discrete`; strings use `texts`.
+pub record SpssMissing:
+    kind: Text
+    numbers: List[Float64]
+    texts: List[Text]
+
+pub record SpssVariable:
+    name: Text
+    short_name: Text
+    width: Int
+    first_slot: Int
+    slots: Int
+    segments: List[Int]
+    label: Text
+    print_format: Text
+    write_format: Text
+    format_type: Int
+    print_code: Int
+    missing: SpssMissing
+    measure: Int
+    display_width: Int
+    alignment: Int
+    label_set: Int
+    base_name: Text
+
+# A table of value labels: for a numeric variable `numbers` holds the values, for a string variable `keys` holds them.
+pub record SpssLabelSet:
+    numbers: List[Float64]
+    keys: List[Text]
+    labels: List[Text]
+    is_string: Bool
+    variables: List[Int]
+
+record SpRawVar:
+    typ: Int
+    label: Bytes
+    nmiss: Int
+    miss: List[Bytes]
+    print: Int
+    write: Int
+    name: Bytes
+    slot: Int
+
+record SpRawLabels:
+    values: List[Bytes]
+    labels: List[Bytes]
+    variables: List[Int]
+
+pub record SpssReader:
+    data: Bytes
+    big: Bool
+    compression: Int
+    slots: Int
+    rows: Int
+    weight: Text
+    bias: Float64
+    sysmis: Float64
+    highest: Float64
+    lowest: Float64
+    encoding: Text
+    encoding_name: Text
+    file_label: Text
+    product: Text
+    created: Text
+    variables: List[SpssVariable]
+    label_sets: List[SpssLabelSet]
+    documents: List[Text]
+    mr_records: List[Bytes]
+    data_at: Int
+
+fn sp_format_name(code: Int) -> Text:
+    let names = ["", "A", "AHEX", "COMMA", "DOLLAR", "F", "IB", "PIBHEX", "P", "PIB", "PK", "RB", "RBHEX", "", "", "Z", "N", "E", "", "", "DATE", "TIME", "DATETIME", "ADATE", "JDATE", "DTIME", "WKDAY", "MONTH", "MOYR", "QYR", "WKYR", "PCT", "DOT", "CCA", "CCB", "CCC", "CCD", "CCE", "EDATE", "SDATE", "MTIME", "YMDHMS"]
+    if code >= 0 and code < len(names):
+        return names[code]
+    return ""
+
+# `F8.2`, `A10`, `DATETIME20`: the format a code stands for.
+fn sp_format_text(code: Int) -> Text:
+    let kind = (code // 65536) % 256
+    let width = (code // 256) % 256
+    let decimals = code % 256
+    let name = sp_format_name(kind)
+    if name == "":
+        return ""
+    if decimals > 0 or kind == 5:
+        return name + int_to_text(width) + "." + int_to_text(decimals)
+    return name + int_to_text(width)
+
+fn sp_empty_missing() -> SpssMissing:
+    return SpssMissing("", sp_no_floats(), sp_no_texts())
+
+fn sp_split(text: Text, separator: Text) -> List[Text]:
+    return text_split(text, separator)
+
+record SpExt:
+    subtype: Int
+    size: Int
+    count: Int
+    data: Bytes
+
+fn sp_ints_of(data: Bytes, big: Bool, width: Int) -> Result[List[Int], StdError]:
+    var out: List[Int] = []
+    var at = 0
+    while at + width <= len(data):
+        set out = list_push(out, sp_int(data, at, width, big, true)?)
+        set at = at + width
+    return Ok(out)
+
+fn sp_trim_bytes_text(text: Text) -> Text:
+    var out = text
+    while len(out) > 0 and (text_slice(out, len(out) - 1, len(out)) == " " or text_slice(out, len(out) - 1, len(out)) == "\u{0}"):
+        set out = text_slice(out, 0, len(out) - 1)
+    return out
+
+fn sp_text_of(data: Bytes, encoding: Text) -> Result[Text, StdError]:
+    if len(data) == 0:
+        return Ok("")
+    let found = sp_texts([data], encoding)?
+    return Ok(found[0])
+
+# The key of an 8-byte string value of a label set or a missing value: its text without trailing spaces.
+fn sp_key_text(raw: Bytes, encoding: Text) -> Result[Text, StdError]:
+    return sp_text_of(raw, encoding)
+
+fn sp_double_value(raw: Bytes, big: Bool) -> Result[Float64, StdError]:
+    var bytes = raw
+    if big:
+        match native_bytes_gather(raw, 0, 8, 8, 1, true):
+            Ok(swapped):
+                set bytes = swapped
+            Err(problem):
+                return Err(sp_fail(problem.message))
+    let bits = array_get(array_i64_from_bytes(bytes), 0)
+    if (bits >= 9218868437227405312) or (bits < 0 and bits >= -4503599627370496):
+        return Ok(0.0)
+    return Ok(array_get(array_f64_from_bytes(bytes), 0))
+
+pub fn spss_reader_from_bytes(data: Bytes) -> Result[SpssReader, StdError]:
+    return spss_reader_from_bytes_with(data, "")
+
+# The encoding a caller names for the texts instead of the file's own.
+fn sp_override_label(name: Text) -> Result[Text, StdError]:
+    let label = sp_lower(name)
+    if label == "utf-8" or label == "utf8":
+        return Ok("utf-8")
+    if label == "us-ascii" or label == "ascii":
+        return Ok("ascii")
+    if label == "iso-8859-1" or label == "latin1" or label == "latin-1" or label == "iso_8859-1":
+        return Ok("latin-1")
+    match native_bytes_text_column(bytes_from_text("a"), array_i64([0, 1]), label, 0):
+        Ok(known):
+            return Ok(label)
+        Err(problem):
+            return Err(sp_format("the encoding " + name + " is not one this reader knows"))
+
+# `encoding` (when not empty) replaces the encoding the file names.
+pub fn spss_reader_from_bytes_with(data: Bytes, override: Text) -> Result[SpssReader, StdError]:
+    if len(data) < 176:
+        if len(data) >= 4 and (bytes_slice(data, 0, 4) == bytes_from_text("$FL2") or bytes_slice(data, 0, 4) == bytes_from_text("$FL3")):
+            return Err(sp_fail("the file ends inside the header (" + int_to_text(len(data)) + " bytes)"))
+        return Err(sp_format("not an SPSS .sav file (it does not start with $FL2 or $FL3)"))
+    let magic = bytes_slice(data, 0, 4)
+    var zsav = false
+    if magic == bytes_from_text("$FL3"):
+        set zsav = true
+    else if magic != bytes_from_text("$FL2"):
+        return Err(sp_format("not an SPSS .sav file (it does not start with $FL2 or $FL3)"))
+    var big = false
+    let layout_little = sp_int(data, 64, 4, false, true)?
+    if layout_little != 2 and layout_little != 3:
+        let layout_big = sp_int(data, 64, 4, true, true)?
+        if layout_big != 2 and layout_big != 3:
+            return Err(sp_format("the layout code " + int_to_text(layout_little) + " is not one an SPSS file has"))
+        set big = true
+    let nominal = sp_int(data, 68, 4, big, true)?
+    let compression = sp_int(data, 72, 4, big, true)?
+    if compression < 0 or compression > 2 or (zsav and compression != 2) or (compression == 2 and not zsav):
+        return Err(sp_format("the compression code " + int_to_text(compression) + " is not one this reader has (0, 1 or 2 with a $FL3 file)"))
+    let weight_slot = sp_int(data, 76, 4, big, true)?
+    let header_cases = sp_int(data, 80, 4, big, true)?
+    let bias = sp_double(data, 84, big)?
+    let product_raw = bytes_slice(data, 4, 64)
+    let date_raw = bytes_slice(data, 92, 109)
+    let label_raw = bytes_slice(data, 109, 173)
+    # the records
+    var at = 176
+    var raws: List[SpRawVar] = []
+    var raw_sets: List[SpRawLabels] = []
+    var documents: List[Bytes] = []
+    var exts: List[SpExt] = []
+    var slot = 0
+    var finished = false
+    var data_at = 0
+    while not finished:
+        let kind = sp_int(data, at, 4, big, true)?
+        if kind == 2:
+            if at > len(data) - 32:
+                return Err(sp_fail("the file ends inside a variable record"))
+            let typ = sp_int(data, at + 4, 4, big, true)?
+            let has_label = sp_int(data, at + 8, 4, big, true)?
+            let nmiss = sp_int(data, at + 12, 4, big, true)?
+            let print = sp_int(data, at + 16, 4, big, true)?
+            let write = sp_int(data, at + 20, 4, big, true)?
+            let name = bytes_slice(data, at + 24, at + 32)
+            set at = at + 32
+            if typ < -1 or typ > 255:
+                return Err(sp_fail("a variable has the type " + int_to_text(typ)))
+            if has_label != 0 and has_label != 1:
+                return Err(sp_fail("a variable record has the label flag " + int_to_text(has_label)))
+            var label = bytes_from_ints([])
+            if has_label == 1:
+                let size = sp_int(data, at, 4, big, true)?
+                if size < 0 or size > len(data) - at - 4:
+                    return Err(sp_fail("a variable label of " + int_to_text(size) + " bytes does not fit in the file"))
+                set label = bytes_slice(data, at + 4, at + 4 + size)
+                set at = at + 4 + ((size + 3) // 4) * 4
+            var count = 0
+            if nmiss > 0 and nmiss <= 3:
+                set count = nmiss
+            else if nmiss == -2:
+                set count = 2
+            else if nmiss == -3:
+                set count = 3
+            else if nmiss != 0:
+                return Err(sp_fail("a variable has " + int_to_text(nmiss) + " missing values"))
+            if count > (len(data) - at) // 8 and count > 0:
+                return Err(sp_fail("the file ends inside the missing values of a variable"))
+            var miss: List[Bytes] = []
+            var taken = 0
+            while taken < count:
+                set miss = list_push(miss, bytes_slice(data, at + taken * 8, at + taken * 8 + 8))
+                set taken = taken + 1
+            set at = at + count * 8
+            if typ == -1:
+                if len(raws) == 0:
+                    return Err(sp_fail("a continuation record comes before any variable"))
+            else:
+                set raws = list_push(raws, SpRawVar(typ, label, nmiss, miss, print, write, name, slot))
+            set slot = slot + 1
+        else if kind == 3:
+            let n = sp_int(data, at + 4, 4, big, true)?
+            set at = at + 8
+            if n < 0 or n > (len(data) - at) // 9:
+                return Err(sp_fail("a value-label record claims " + int_to_text(n) + " labels, more than fit in the file"))
+            var values: List[Bytes] = []
+            var labels: List[Bytes] = []
+            var done = 0
+            while done < n:
+                if at > len(data) - 9:
+                    return Err(sp_fail("the file ends inside a value-label record"))
+                let size = array_get(array_u8_from_bytes(bytes_slice(data, at + 8, at + 9)), 0)
+                let total = 8 + ((1 + size + 7) // 8) * 8
+                if total > len(data) - at:
+                    return Err(sp_fail("the file ends inside a value label"))
+                set values = list_push(values, bytes_slice(data, at, at + 8))
+                set labels = list_push(labels, bytes_slice(data, at + 9, at + 9 + size))
+                set at = at + total
+                set done = done + 1
+            let next = sp_int(data, at, 4, big, true)?
+            if next != 4:
+                return Err(sp_fail("a value-label record is not followed by the record of its variables"))
+            let nvars = sp_int(data, at + 4, 4, big, true)?
+            set at = at + 8
+            if nvars < 0 or nvars > (len(data) - at) // 4:
+                return Err(sp_fail("a value-label record names " + int_to_text(nvars) + " variables, more than fit in the file"))
+            var indexes: List[Int] = []
+            var seen = 0
+            while seen < nvars:
+                set indexes = list_push(indexes, sp_int(data, at + seen * 4, 4, big, true)?)
+                set seen = seen + 1
+            set at = at + nvars * 4
+            set raw_sets = list_push(raw_sets, SpRawLabels(values, labels, indexes))
+        else if kind == 6:
+            let n = sp_int(data, at + 4, 4, big, true)?
+            set at = at + 8
+            if n < 0 or n > (len(data) - at) // 80:
+                return Err(sp_fail("a documents record claims " + int_to_text(n) + " lines, more than fit in the file"))
+            var line = 0
+            while line < n:
+                set documents = list_push(documents, bytes_slice(data, at + line * 80, at + line * 80 + 80))
+                set line = line + 1
+            set at = at + n * 80
+        else if kind == 7:
+            let subtype = sp_int(data, at + 4, 4, big, true)?
+            let size = sp_int(data, at + 8, 4, big, true)?
+            let count = sp_int(data, at + 12, 4, big, true)?
+            set at = at + 16
+            if size < 0 or count < 0 or (size > 0 and count > (len(data) - at) // size):
+                return Err(sp_fail("an extension record of " + int_to_text(count) + " items of " + int_to_text(size) + " bytes does not fit in the file"))
+            set exts = list_push(exts, SpExt(subtype, size, count, bytes_slice(data, at, at + size * count)))
+            set at = at + size * count
+        else if kind == 999:
+            set data_at = at + 8
+            if data_at > len(data):
+                return Err(sp_fail("the file ends inside the end-of-dictionary record"))
+            set finished = true
+        else:
+            return Err(sp_fail("a record of type " + int_to_text(kind) + " is not one an SPSS file has"))
+    # extension records
+    var code_page = 0
+    var encoding_name = ""
+    var sysmis = -1.7976931348623157e308
+    var highest = 1.7976931348623157e308
+    var lowest = -1.7976931348623157e308
+    var ext_cases = -1
+    var long_names_raw = bytes_from_ints([])
+    var very_long_raw = bytes_from_ints([])
+    var display: List[Int] = []
+    var long_labels: List[Bytes] = []
+    var long_missing: List[Bytes] = []
+    var mr_records: List[Bytes] = []
+    for item in exts:
+        if item.subtype == 3 and item.size == 4 and item.count == 8:
+            let ints = sp_ints_of(item.data, big, 4)?
+            set code_page = ints[7]
+        else if item.subtype == 4 and item.size == 8 and item.count == 3:
+            set sysmis = sp_double_value(bytes_slice(item.data, 0, 8), big)?
+            set highest = sp_double_value(bytes_slice(item.data, 8, 16), big)?
+            set lowest = sp_double_value(bytes_slice(item.data, 16, 24), big)?
+        else if item.subtype == 11 and item.size == 4:
+            set display = sp_ints_of(item.data, big, 4)?
+        else if item.subtype == 13:
+            set long_names_raw = item.data
+        else if item.subtype == 14:
+            set very_long_raw = item.data
+        else if item.subtype == 16 and item.size == 8 and item.count >= 2:
+            set ext_cases = sp_int(item.data, 8, 8, big, true)?
+        else if item.subtype == 20:
+            set encoding_name = text_from_bytes_lossy(item.data)
+        else if item.subtype == 21:
+            set long_labels = list_push(long_labels, item.data)
+        else if item.subtype == 22:
+            set long_missing = list_push(long_missing, item.data)
+        else if item.subtype == 7 or item.subtype == 19:
+            set mr_records = list_push(mr_records, item.data)
+    var encoding = sp_encoding_label(encoding_name, code_page)?
+    if override != "":
+        set encoding = sp_override_label(override)?
+    # the names and labels, decoded
+    var names_raw: List[Bytes] = []
+    var labels_raw: List[Bytes] = []
+    for raw in raws:
+        set names_raw = list_push(names_raw, raw.name)
+        set labels_raw = list_push(labels_raw, raw.label)
+    let short_names = sp_texts(names_raw, encoding)?
+    let var_labels = sp_texts(labels_raw, encoding)?
+    var long_of: Map[Text, Text] = {}
+    if len(long_names_raw) > 0:
+        # split as bytes: the short name before the `=` may end in a part of a character (it is eight bytes long)
+        var keys_raw: List[Bytes] = []
+        var longs_raw: List[Bytes] = []
+        let tab = bytes_from_ints([9])
+        let equals = bytes_from_ints([61])
+        var from = 0
+        let total = len(long_names_raw)
+        while from < total:
+            var stop = bytes_find(long_names_raw, tab, from)
+            if stop < 0:
+                set stop = total
+            let entry = bytes_slice(long_names_raw, from, stop)
+            let place = bytes_find(entry, equals, 0)
+            if place >= 0:
+                set keys_raw = list_push(keys_raw, bytes_slice(entry, 0, place))
+                set longs_raw = list_push(longs_raw, bytes_slice(entry, place + 1, len(entry)))
+            set from = stop + 1
+        let keys = sp_texts(keys_raw, encoding)?
+        let longs = sp_texts(longs_raw, encoding)?
+        var pair = 0
+        while pair < len(keys):
+            set long_of = map_set(long_of, keys[pair], longs[pair])
+            set pair = pair + 1
+    var width_of: Map[Text, Int] = {}
+    if len(very_long_raw) > 0:
+        let text = sp_text_of(very_long_raw, encoding)?
+        for entry in text_split(text, "\t"):
+            let clean = sp_trim_bytes_text(entry)
+            match text_index_of(clean, "="):
+                Some(place):
+                    match text_parse_integer(sp_trim_bytes_text(text_slice(clean, place + 1, len(clean)))):
+                        Ok(width):
+                            set width_of = map_set(width_of, text_slice(clean, 0, place), width)
+                        Err(problem):
+                            return Err(sp_fail("a very long string has the width `" + text_slice(clean, place + 1, len(clean)) + "`"))
+                None:
+                    set width_of = width_of
+    let print_names = sp_no_texts()
+    var shown_encoding_name = encoding_name
+    if override != "":
+        set shown_encoding_name = override
+    return spss_assemble(data, big, compression, slot, header_cases, ext_cases, weight_slot, bias, sysmis, highest, lowest, encoding, shown_encoding_name, product_raw, date_raw, label_raw, raws, short_names, var_labels, long_of, width_of, raw_sets, documents, display, long_labels, long_missing, mr_records, data_at)
+
+fn sp_find_var(variables: List[SpssVariable], short: Text) -> Int:
+    var at = 0
+    while at < len(variables):
+        if variables[at].short_name == short:
+            return at
+        set at = at + 1
+    return -1
+
+fn sp_missing_of(raw: SpRawVar, width: Int, big: Bool, encoding: Text) -> Result[SpssMissing, StdError]:
+    if raw.nmiss == 0:
+        return Ok(sp_empty_missing())
+    var kind = "discrete"
+    if raw.nmiss == -2:
+        set kind = "range"
+    else if raw.nmiss == -3:
+        set kind = "range+discrete"
+    var numbers: List[Float64] = []
+    var texts: List[Text] = []
+    if width == 0:
+        for item in raw.miss:
+            set numbers = list_push(numbers, sp_double_value(item, big)?)
+    else:
+        if raw.nmiss < 0:
+            return Err(sp_fail("a string variable has a range of missing values"))
+        for item in raw.miss:
+            set texts = list_push(texts, sp_key_text(item, encoding)?)
+    return Ok(SpssMissing(kind, numbers, texts))
+
+fn sp_with_set(old: SpssVariable, place: Int) -> SpssVariable:
+    return SpssVariable(old.name, old.short_name, old.width, old.first_slot, old.slots, old.segments, old.label, old.print_format, old.write_format, old.format_type, old.print_code, old.missing, old.measure, old.display_width, old.alignment, place, old.base_name)
+
+fn sp_with_missing(old: SpssVariable, missing: SpssMissing) -> SpssVariable:
+    return SpssVariable(old.name, old.short_name, old.width, old.first_slot, old.slots, old.segments, old.label, old.print_format, old.write_format, old.format_type, old.print_code, missing, old.measure, old.display_width, old.alignment, old.label_set, old.base_name)
+
+fn spss_assemble(data: Bytes, big: Bool, compression: Int, slots: Int, header_cases: Int, ext_cases: Int, weight_slot: Int, bias: Float64, sysmis: Float64, highest: Float64, lowest: Float64, encoding: Text, encoding_name: Text, product_raw: Bytes, date_raw: Bytes, label_raw: Bytes, raws: List[SpRawVar], short_names: List[Text], var_labels: List[Text], long_of: Map[Text, Text], width_of: Map[Text, Int], raw_sets: List[SpRawLabels], documents: List[Bytes], display: List[Int], long_labels: List[Bytes], long_missing: List[Bytes], mr_records: List[Bytes], data_at: Int) -> Result[SpssReader, StdError]:
+    var variables: List[SpssVariable] = []
+    var raw_at = 0
+    var used_names: Map[Text, Int] = {}
+    while raw_at < len(raws):
+        let raw = raws[raw_at]
+        let short = short_names[raw_at]
+        var width = raw.typ
+        var segments: List[Int] = []
+        var take = 1
+        # the slots of a variable: its record and the continuation records after it
+        var next_slot = slots
+        if raw_at + 1 < len(raws):
+            set next_slot = raws[raw_at + 1].slot
+        var total_slots = next_slot - raw.slot
+        if raw.typ == 255 and map_has(width_of, short):
+            let full = unwrap(map_get(width_of, short))
+            if full < 256 or full > 32767:
+                return Err(sp_fail("a very long string has the width " + int_to_text(full)))
+            let pieces = (full + 251) // 252
+            if raw_at + pieces > len(raws):
+                return Err(sp_fail("a very long string of " + int_to_text(full) + " bytes lacks its segments"))
+            set width = full
+            set segments = [raw.typ]
+            var piece = 1
+            while piece < pieces:
+                let part = raws[raw_at + piece]
+                if part.typ < 1:
+                    return Err(sp_fail("a segment of a very long string is not a string"))
+                set segments = list_push(segments, part.typ)
+                set piece = piece + 1
+            set take = pieces
+            let last = raw_at + pieces
+            var after = slots
+            if last < len(raws):
+                set after = raws[last].slot
+            set total_slots = after - raw.slot
+        var name = short
+        if map_has(long_of, short):
+            set name = unwrap(map_get(long_of, short))
+        if name == "":
+            return Err(sp_fail("a variable has no name"))
+        var unique = name
+        var again = 1
+        while map_has(used_names, unique):
+            set unique = name + "_duplicated" + int_to_text(again)
+            set again = again + 1
+        set used_names = map_set(used_names, unique, 1)
+        let missing = sp_missing_of(raw, width, big, encoding)?
+        var measure = 0
+        var display_width = 0
+        var alignment = 0
+        if len(display) == 3 * len(raws):
+            set measure = display[3 * raw_at]
+            set display_width = display[3 * raw_at + 1]
+            set alignment = display[3 * raw_at + 2]
+        set variables = list_push(variables, SpssVariable(unique, short, width, raw.slot, total_slots, segments, var_labels[raw_at], sp_format_text(raw.print), sp_format_text(raw.write), (raw.print // 65536) % 256, raw.print, missing, measure, display_width, alignment, -1, name))
+        set raw_at = raw_at + take
+    # value labels of numbers and of short strings
+    var sets: List[SpssLabelSet] = []
+    for entry in raw_sets:
+        var holders: List[Int] = []
+        for index in entry.variables:
+            var at = 0
+            var found = -1
+            while at < len(variables):
+                if variables[at].first_slot == index - 1:
+                    set found = at
+                set at = at + 1
+            if found < 0:
+                return Err(sp_fail("a value-label record names the variable " + int_to_text(index) + ", which does not start a variable"))
+            set holders = list_push(holders, found)
+        var is_string = false
+        if len(holders) > 0 and variables[holders[0]].width > 0:
+            set is_string = true
+        for holder in holders:
+            if (variables[holder].width > 0) != is_string:
+                return Err(sp_fail("a value-label record names both numbers and strings"))
+        var numbers: List[Float64] = []
+        var keys: List[Text] = []
+        if is_string:
+            for raw_value in entry.values:
+                set keys = list_push(keys, sp_key_text(raw_value, encoding)?)
+        else:
+            for raw_value in entry.values:
+                set numbers = list_push(numbers, sp_double_value(raw_value, big)?)
+        let texts = sp_texts(entry.labels, encoding)?
+        let place = len(sets)
+        set sets = list_push(sets, SpssLabelSet(numbers, keys, texts, is_string, holders))
+        for holder in holders:
+            set variables = list_set(variables, holder, sp_with_set(variables[holder], place))
+    # value labels of long strings (extension 21) and their missing values (extension 22)
+    for block in long_labels:
+        var at = 0
+        while at < len(block):
+            let name_size = sp_int(block, at, 4, big, true)?
+            if name_size < 0 or name_size > len(block) - at - 12:
+                return Err(sp_fail("a long-string value-label record is cut short"))
+            let name = sp_text_of(bytes_slice(block, at + 4, at + 4 + name_size), encoding)?
+            set at = at + 4 + name_size
+            let n = sp_int(block, at + 4, 4, big, true)?
+            set at = at + 8
+            if n < 0 or n > (len(block) - at) // 8:
+                return Err(sp_fail("a long-string value-label record claims " + int_to_text(n) + " labels"))
+            var keys: List[Text] = []
+            var labels: List[Text] = []
+            var done = 0
+            while done < n:
+                let key_size = sp_int(block, at, 4, big, true)?
+                if key_size < 0 or key_size > len(block) - at - 8:
+                    return Err(sp_fail("a long-string value label is cut short"))
+                let key = sp_text_of(bytes_slice(block, at + 4, at + 4 + key_size), encoding)?
+                set at = at + 4 + key_size
+                let label_size = sp_int(block, at, 4, big, true)?
+                if label_size < 0 or label_size > len(block) - at - 4:
+                    return Err(sp_fail("a long-string value label is cut short"))
+                let label = sp_text_of(bytes_slice(block, at + 4, at + 4 + label_size), encoding)?
+                set at = at + 4 + label_size
+                set keys = list_push(keys, sp_trim_bytes_text(key))
+                set labels = list_push(labels, label)
+                set done = done + 1
+            let holder = sp_find_var(variables, name)
+            if holder >= 0:
+                let place = len(sets)
+                set sets = list_push(sets, SpssLabelSet(sp_no_floats(), keys, labels, true, [holder]))
+                set variables = list_set(variables, holder, sp_with_set(variables[holder], place))
+    for block in long_missing:
+        var at = 0
+        while at < len(block):
+            let name_size = sp_int(block, at, 4, big, true)?
+            if name_size < 0 or name_size > len(block) - at - 9:
+                return Err(sp_fail("a long-string missing-value record is cut short"))
+            let name = sp_text_of(bytes_slice(block, at + 4, at + 4 + name_size), encoding)?
+            set at = at + 4 + name_size
+            let count = array_get(array_u8_from_bytes(bytes_slice(block, at, at + 1)), 0)
+            let value_size = sp_int(block, at + 1, 4, big, true)?
+            set at = at + 5
+            if value_size < 0 or count * value_size > len(block) - at:
+                return Err(sp_fail("a long-string missing-value record is cut short"))
+            var texts: List[Text] = []
+            var done = 0
+            while done < count:
+                set texts = list_push(texts, sp_key_text(bytes_slice(block, at + done * value_size, at + done * value_size + value_size), encoding)?)
+                set done = done + 1
+            set at = at + count * value_size
+            let holder = sp_find_var(variables, name)
+            if holder >= 0:
+                set variables = list_set(variables, holder, sp_with_missing(variables[holder], SpssMissing("discrete", sp_no_floats(), texts)))
+    var weight = ""
+    if weight_slot > 0:
+        var at = 0
+        while at < len(variables):
+            if variables[at].first_slot == weight_slot - 1:
+                set weight = variables[at].name
+            set at = at + 1
+    var notes: List[Text] = []
+    if len(documents) > 0:
+        set notes = sp_texts(documents, encoding)?
+    let product = sp_texts([product_raw], "latin-1")?
+    let created = sp_texts([date_raw], "latin-1")?
+    let file_label = sp_texts([label_raw], encoding)?
+    var rows = header_cases
+    if rows < 0:
+        set rows = ext_cases
+    return Ok(SpssReader(data, big, compression, slots, rows, weight, bias, sysmis, highest, lowest, encoding, encoding_name, file_label[0], product[0], created[0], variables, sets, notes, mr_records, data_at))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The data: expanding compressed cases
+# ---------------------------------------------------------------------------------------------------------------
+
+fn sp_swap_blocks(raw: Bytes, count: Int, big: Bool) -> Result[Bytes, StdError]:
+    if not big or count == 0:
+        return Ok(raw)
+    match native_bytes_gather(raw, 0, 8, 8, count, true):
+        Ok(swapped):
+            return Ok(swapped)
+        Err(problem):
+            return Err(sp_fail(problem.message))
+
+# The 8-byte values (as the bits of an `i64` read from the bytes in the file's order) of the codes 0 to 255 of the bytecode: 1 to 251
+# a number (the code less the bias), 254 eight spaces, 255 the system-missing value; 0, 252 and 253 are not values.
+fn sp_code_table(reader: SpssReader) -> Result[Array[i64], StdError]:
+    var numbers: List[Float64] = []
+    var code = 0
+    while code < 256:
+        if code >= 1 and code <= 251:
+            set numbers = list_push(numbers, int_to_float(code) - reader.bias)
+        else if code == 255:
+            set numbers = list_push(numbers, reader.sysmis)
+        else:
+            set numbers = list_push(numbers, 0.0)
+        set code = code + 1
+    let raw = sp_swap_blocks(array_to_bytes(array_f64(numbers)), 256, reader.big)?
+    let bits = array_i64_from_bytes(raw)
+    let at = array_i64_range(0, 256, 1)
+    return Ok(array_where(array_eq_scalar(at, 254), array_i64_full([256], 2314885530818453536), bits))
+
+# The 8-byte values of a bytecode stream, in order. The stream is blocks of 8 bytes: a block of eight commands, then one block for
+# each of its commands that is 253 (the value itself); the places of the command blocks follow one another, each found from the
+# count of 253 in the one before. Then the commands of all the command blocks are turned into values at once.
+fn sp_expand(reader: SpssReader, stream: Bytes) -> Result[Bytes, StdError]:
+    let n8 = len(stream) // 8
+    if n8 == 0:
+        return Ok(bytes_from_ints([]))
+    let body = bytes_slice(stream, 0, n8 * 8)
+    let blocks = array_i64_from_bytes(body)
+    let flat = array_u8_from_bytes(body)
+    let c253 = array_sum_axis(array_reshape(array_to_i64(array_eq_scalar(flat, 253)), [n8, 8]), 1)
+    let c252 = array_sum_axis(array_reshape(array_to_i64(array_eq_scalar(flat, 252)), [n8, 8]), 1)
+    var starts: List[Int] = []
+    var at = 0
+    var ended = false
+    while at < n8 and not ended:
+        set starts = list_push(starts, at)
+        if array_get(c252, at) > 0:
+            set ended = true
+        set at = at + 1 + array_get(c253, at)
+    if at > n8:
+        return Err(sp_fail("the compressed data ends inside a block of values"))
+    let first = array_i64(starts)
+    let k = len(starts)
+    if k * 64 > docio_limit("allocation_bytes"):
+        return Err(StdError("E_FRAME_VALUE", "SPSS: the compressed cases expand to more than " + int_to_text(docio_limit("allocation_bytes")) + " bytes, over the run's allocation limit", "", 0, 0))
+    let t = array_i64_range(0, 8 * k, 1)
+    let which = array_div_scalar(t, 8)
+    let position = array_add(array_take(array_mul_scalar(first, 8), which), array_sub(t, array_mul_scalar(which, 8)))
+    let commands = array_to_i64(array_take(flat, position))
+    let is_literal = array_eq_scalar(commands, 253)
+    let literal_flags = array_to_i64(is_literal)
+    let before = array_sub(array_cumsum(literal_flags), literal_flags)
+    let within = array_sub(before, array_take(before, array_mul_scalar(which, 8)))
+    let place = array_add(array_add(array_take(first, which), within), array_i64_full([8 * k], 1))
+    if array_any(array_and(is_literal, array_ge_scalar(place, n8))):
+        return Err(sp_fail("the compressed data ends inside a block of values"))
+    let table = sp_code_table(reader)?
+    let combined = array_concat([table, blocks])
+    let safe_place = array_clip(place, 0, n8 - 1)
+    let chosen = array_where(is_literal, array_add_scalar(safe_place, 256), commands)
+    let keep = array_and(array_ne_scalar(commands, 0), array_ne_scalar(commands, 252))
+    let values = array_filter(array_take(combined, chosen), keep)
+    return Ok(array_to_bytes(values))
+
+# The zlib blocks of a `.zsav` file's data: the header (where the trailer is), the trailer (the blocks' sizes), then each block
+# inflated, to at most the size the trailer says, and all of them joined.
+fn sp_inflate(reader: SpssReader) -> Result[Bytes, StdError]:
+    let data = reader.data
+    let big = reader.big
+    let at = reader.data_at
+    let trailer_at = sp_int(data, at + 8, 8, big, true)?
+    let trailer_len = sp_int(data, at + 16, 8, big, true)?
+    if trailer_at < at + 24 or trailer_len < 24 or trailer_at > len(data) - trailer_len:
+        return Err(sp_fail("the zlib trailer lies outside the file"))
+    let block_size = sp_int(data, trailer_at + 16, 4, big, true)?
+    let blocks = sp_int(data, trailer_at + 20, 4, big, true)?
+    if blocks < 0 or blocks * 24 + 24 != trailer_len or block_size < 0:
+        return Err(sp_fail("the zlib trailer says " + int_to_text(blocks) + " blocks in " + int_to_text(trailer_len) + " bytes"))
+    var parts: List[Bytes] = []
+    var total = 0
+    var index = 0
+    while index < blocks:
+        let entry = trailer_at + 24 + index * 24
+        let packed_at = sp_int(data, entry + 8, 8, big, true)?
+        let size = sp_int(data, entry + 16, 4, big, true)?
+        let packed = sp_int(data, entry + 20, 4, big, true)?
+        if size < 0 or packed < 0 or packed_at < at + 24 or packed_at > len(data) - packed:
+            return Err(sp_fail("a zlib block lies outside the file"))
+        set total = total + size
+        if total > source_max_output():
+            return Err(StdError("E_FRAME_VALUE", "SPSS: the data inflates to more than " + int_to_text(source_max_output()) + " bytes, over the run's limit", "", 0, 0))
+        match zlib_decompress(bytes_slice(data, packed_at, packed_at + packed), size):
+            Ok(inflated):
+                if len(inflated) != size:
+                    return Err(sp_fail("a zlib block inflates to " + int_to_text(len(inflated)) + " bytes, not the " + int_to_text(size) + " the trailer says"))
+                set parts = list_push(parts, inflated)
+            Err(problem):
+                return Err(sp_fail("a zlib block does not inflate: " + problem.message))
+        set index = index + 1
+    return Ok(bytes_join(parts))
+
+# The cases as 8-byte values, row after row, and how many of them there are.
+record SpRows:
+    raw: Bytes
+    rows: Int
+
+fn sp_cases(reader: SpssReader) -> Result[SpRows, StdError]:
+    let row_bytes = reader.slots * 8
+    if reader.slots == 0:
+        var none_rows = reader.rows
+        if none_rows < 0:
+            set none_rows = 0
+        return Ok(SpRows(bytes_from_ints([]), none_rows))
+    var raw = bytes_from_ints([])
+    if reader.compression == 0:
+        set raw = bytes_slice(reader.data, reader.data_at, len(reader.data))
+    else if reader.compression == 1:
+        set raw = sp_expand(reader, bytes_slice(reader.data, reader.data_at, len(reader.data)))?
+    else:
+        set raw = sp_expand(reader, sp_inflate(reader)?)?
+    if len(raw) > docio_limit("allocation_bytes"):
+        return Err(StdError("E_FRAME_VALUE", "SPSS: the cases take " + int_to_text(len(raw)) + " bytes, over the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes)", "", 0, 0))
+    let available = len(raw) // row_bytes
+    var rows = reader.rows
+    if rows < 0:
+        set rows = available
+    else if rows > available:
+        return Err(sp_fail("the file says " + int_to_text(rows) + " cases and holds " + int_to_text(available)))
+    return Ok(SpRows(raw, rows))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The columns
+# ---------------------------------------------------------------------------------------------------------------
+
+# `convert_categoricals` is pandas' (value labels become categories), `user_missing` is pyreadstat's (a user-defined missing value
+# is kept as the value it is, not read as missing), `convert_dates` is the opposite of its `disable_datetime_conversion`;
+# `columns` is `usecols`; `row_offset` and `row_limit` are pyreadstat's (a limit of 0 means every row). `as_category` is its
+# `formats_as_category` (false: a labelled column holds the labels as text, and the values with no label as numbers, a `json` column),
+# `ordered` its `formats_as_ordered_category` (the categories in the order of the label values; a column with a value that has no
+# label, or a missing value, is an `E_FRAME_VALUE` error, as pyreadstat raises), `pandas_dates` its `dates_as_pandas_datetime` (a date
+# is a timestamp), `metadata_only` its `metadataonly` (no rows, every column a `f64` as pyreadstat gives them), and `extra_dates`,
+# `extra_datetimes` and `extra_times` its `extra_date_formats`, `extra_datetime_formats` and `extra_time_formats` (format names such as
+# `MOYR`, without the width, read as dates, datetimes and times).
+pub record SpssReadOptions:
+    convert_categoricals: Bool
+    user_missing: Bool
+    convert_dates: Bool
+    columns: List[Text]
+    row_offset: Int
+    row_limit: Int
+    encoding: Text
+    metadata: Bool
+    as_category: Bool
+    ordered: Bool
+    pandas_dates: Bool
+    metadata_only: Bool
+    extra_dates: List[Text]
+    extra_datetimes: List[Text]
+    extra_times: List[Text]
+
+pub fn spss_read_options() -> SpssReadOptions:
+    return SpssReadOptions(true, false, true, sp_no_texts(), 0, 0, "", true, true, false, false, false, sp_no_texts(), sp_no_texts(), sp_no_texts())
+
+pub fn spss_read_with_categoricals(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(value, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+pub fn spss_read_with_user_missing(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, value, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+pub fn spss_read_with_dates(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, value, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+pub fn spss_read_with_columns(options: SpssReadOptions, names: List[Text]) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, names, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# The encoding the texts are read in, as pyreadstat's `encoding`: a name (`utf-8`, `latin-1`, `windows-1252`, `shift_jis`, any label of the Encoding
+# Standard); empty (the default) is the file's own.
+pub fn spss_read_with_encoding(options: SpssReadOptions, encoding: Text) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# Whether the frame carries the file's metadata in its notes (`frame_attrs`), as `pandas.read_spss` sets `df.attrs`; on by default.
+pub fn spss_read_with_metadata(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, value, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+pub fn spss_read_with_rows(options: SpssReadOptions, offset: Int, limit: Int) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, offset, limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `formats_as_category` of pyreadstat.
+pub fn spss_read_with_as_category(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, value, options.ordered, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `formats_as_ordered_category` of pyreadstat.
+pub fn spss_read_with_ordered(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, value, options.pandas_dates, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `dates_as_pandas_datetime` of pyreadstat: a date is a timestamp column, not a date column.
+pub fn spss_read_with_pandas_dates(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, value, options.metadata_only, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `metadataonly` of pyreadstat.
+pub fn spss_read_with_metadata_only(options: SpssReadOptions, value: Bool) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, value, options.extra_dates, options.extra_datetimes, options.extra_times)
+
+# `extra_date_formats`, `extra_datetime_formats` and `extra_time_formats` of pyreadstat: format names (`MOYR`, `WKYR`, ...) read as dates, datetimes and times.
+pub fn spss_read_with_extra_formats(options: SpssReadOptions, dates: List[Text], datetimes: List[Text], times: List[Text]) -> SpssReadOptions:
+    return SpssReadOptions(options.convert_categoricals, options.user_missing, options.convert_dates, options.columns, options.row_offset, options.row_limit, options.encoding, options.metadata, options.as_category, options.ordered, options.pandas_dates, options.metadata_only, dates, datetimes, times)
+
+fn sp_date_class(format_type: Int) -> Int:
+    if format_type == 20 or format_type == 23 or format_type == 24 or format_type == 38 or format_type == 39:
+        return 1
+    if format_type == 22 or format_type == 41:
+        return 2
+    if format_type == 21 or format_type == 25:
+        return 3
+    return 0
+
+# The class of a variable's format as the options read it: the format's own (1 date, 2 datetime, 3 time, 0 none), or the class of the
+# extra list that names it (`extra_date_formats`: `MOYR`, case as written, a width or decimals after the name are ignored).
+fn sp_class(variable: SpssVariable, options: SpssReadOptions) -> Int:
+    let own = sp_date_class(variable.format_type)
+    let kind = variable.format_type
+    let name = sp_format_name(kind)
+    # pyreadstat's order: the extra date formats first (they take over a datetime or time format too), then the formats read as dates,
+    # then the extra datetime formats and the formats read as datetimes, last the extra time formats and the times
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_dates, name):
+        return finish_class(1, options)
+    if own == 1:
+        return finish_class(1, options)
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_datetimes, name):
+        return 2
+    if own == 2:
+        return 2
+    if name != "" and sp_date_like_name(name) and sp_listed(options.extra_times, name):
+        return 3
+    return own
+
+# With `pandas_dates` a date is read as a timestamp (the whole seconds of its value).
+fn finish_class(class: Int, options: SpssReadOptions) -> Int:
+    if class == 1 and options.pandas_dates:
+        return 4
+    return class
+
+fn sp_date_like_name(name: Text) -> Bool:
+    return list_contains(["DATE", "TIME", "DATETIME", "ADATE", "JDATE", "DTIME", "WKDAY", "MONTH", "MOYR", "QYR", "WKYR", "EDATE", "SDATE", "MTIME", "YMDHMS"], name)
+
+fn sp_listed(names: List[Text], name: Text) -> Bool:
+    for item in names:
+        var cut = len(item)
+        while cut > 0 and (text_slice(item, cut - 1, cut) == "." or (text_slice(item, cut - 1, cut) >= "0" and text_slice(item, cut - 1, cut) <= "9")):
+            set cut = cut - 1
+        if text_slice(item, 0, cut) == name:
+            return true
+    return false
+
+fn sp_in_range(floats: Array[f64], low: Float64, high: Float64) -> Array[bool]:
+    return array_and(array_ge_scalar(floats, low), array_le_scalar(floats, high))
+
+# The system-missing values, the highest and lowest numbers, and (unless asked for) the user-defined missing values.
+fn sp_missing_mask(reader: SpssReader, variable: SpssVariable, floats: Array[f64], user_missing: Bool) -> Array[bool]:
+    let count = array_size(floats)
+    var miss = array_or(array_eq_scalar(floats, reader.sysmis), array_or(array_eq_scalar(floats, reader.highest), array_eq_scalar(floats, reader.lowest)))
+    if not user_missing and variable.missing.kind != "":
+        let numbers = variable.missing.numbers
+        if variable.missing.kind == "discrete":
+            for number in numbers:
+                set miss = array_or(miss, array_eq_scalar(floats, number))
+        else if variable.missing.kind == "range" and len(numbers) == 2:
+            set miss = array_or(miss, sp_in_range(floats, numbers[0], numbers[1]))
+        else if len(numbers) == 3:
+            set miss = array_or(miss, array_or(sp_in_range(floats, numbers[0], numbers[1]), array_eq_scalar(floats, numbers[2])))
+    return miss
+
+record SpNumbers:
+    floats: Array[f64]
+    valid: Array[bool]
+
+fn sp_numbers(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, user_missing: Bool) -> Result[SpNumbers, StdError]:
+    let row_bytes = reader.slots * 8
+    var gathered = bytes_from_ints([])
+    match native_bytes_gather(raw, start * row_bytes + variable.first_slot * 8, row_bytes, 8, count, reader.big):
+        Ok(found):
+            set gathered = found
+        Err(problem):
+            return Err(sp_fail(problem.message))
+    let bits = array_i64_from_bytes(gathered)
+    let bad = array_or(array_ge_scalar(bits, 9218868437227405312), array_and(array_ge_scalar(bits, -4503599627370496), array_lt_scalar(bits, 0)))
+    if array_any(bad):
+        let infinite = array_or(array_eq_scalar(bits, 9218868437227405312), array_eq_scalar(bits, -4503599627370496))
+        if array_any(infinite):
+            return Err(sp_fail("column `" + variable.name + "` row " + int_to_text(start + array_argmax(array_to_i64(infinite))) + " holds an infinity, which a frame cannot hold"))
+    let clean = array_where(bad, array_i64_zeros([count]), bits)
+    let floats = array_f64_from_bytes(array_to_bytes(clean))
+    let miss = array_or(bad, sp_missing_mask(reader, variable, floats, user_missing))
+    return Ok(SpNumbers(array_where(miss, array_f64_zeros([count]), floats), array_not(miss)))
+
+fn sp_float_key(value: Float64) -> Text:
+    return float_to_text(value)
+
+# A column of numbers that has value labels: a category column. The labels name the values; a value with no label stays as its
+# number (as text), and the categories are those numbers in order, then the label texts in order, as pandas orders them.
+fn sp_labelled_numbers(variable: SpssVariable, lset: SpssLabelSet, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
+    var places: Map[Text, Int] = {}
+    var at = 0
+    # a date or time is not matched with its labels (pyreadstat looks the labels up after it has made the date)
+    while at < len(lset.numbers) and class == 0:
+        set places = map_set(places, sp_float_key(lset.numbers[at]), at)
+        set at = at + 1
+    let base = column_from_f64(variable.name, found.floats, found.valid)
+    let uniq = column_factorize(base, true)?
+    let codes = column_ints(uniq.codes)
+    let uniques = column_floats(uniq.uniques)
+    let n = array_size(uniques)
+    var shown = uniq.uniques
+    if class > 0 and n > 0:
+        set shown = sp_date_column(variable, SpNumbers(uniques, array_bool_full([n], true)), n, class)?
+    var bare_texts: List[Text] = []
+    var bare_of: List[Int] = []
+    var named_texts: List[Text] = []
+    var named_of: List[Int] = []
+    var index = 0
+    while index < n:
+        match map_get(places, sp_float_key(array_get(uniques, index))):
+            Some(place):
+                set named_texts = list_push(named_texts, lset.labels[place])
+                set named_of = list_push(named_of, index)
+            None:
+                set bare_texts = list_push(bare_texts, column_cell_text(shown, index))
+                set bare_of = list_push(bare_of, index)
+        set index = index + 1
+    let named = column_factorize(column_text(variable.name, named_texts), true)?
+    let named_codes = column_ints(named.codes)
+    var final_of: List[Int] = []
+    var fill = 0
+    while fill < n:
+        set final_of = list_push(final_of, -1)
+        set fill = fill + 1
+    var rank = 0
+    while rank < len(bare_of):
+        set final_of = list_set(final_of, bare_of[rank], rank)
+        set rank = rank + 1
+    set rank = 0
+    while rank < len(named_of):
+        set final_of = list_set(final_of, named_of[rank], len(bare_of) + array_get(named_codes, rank))
+        set rank = rank + 1
+    var category_texts = bare_texts
+    for text in column_texts_of(named.uniques):
+        set category_texts = list_push(category_texts, text)
+    var rows_codes = codes
+    if n > 0 and count > 0:
+        set rows_codes = array_where(found.valid, array_take(array_i64(final_of), array_clip(codes, 0, n - 1)), array_i64_full([count], -1))
+    else:
+        set rows_codes = array_i64_full([count], -1)
+    return column_category_from_codes_with(variable.name, rows_codes, column_text(variable.name, category_texts), false)
+
+fn column_texts_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+# Dates: SPSS counts seconds from 1582-10-14.
+fn sp_epoch_days() -> Int:
+    return 141428
+
+fn sp_date_column(variable: SpssVariable, found: SpNumbers, count: Int, kind: Int) -> Result[Column, StdError]:
+    # kind 4 is a date read as a timestamp (`dates_as_pandas_datetime`): the whole seconds of the value, as a datetime
+    var class = kind
+    var seen = found
+    if kind == 4:
+        set class = 2
+        set seen = SpNumbers(array_floor(found.floats), found.valid)
+    return sp_date_column_of(variable, seen, count, class)
+
+fn sp_date_column_of(variable: SpssVariable, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
+    if count > 0 and array_any(array_gt_scalar(array_abs(found.floats), 9.0e12)):
+        return Err(sp_fail("column `" + variable.name + "` holds a date or time too far from 1970 for a frame (more than 9e12 seconds)"))
+    let whole = array_to_i64(array_floor(found.floats))
+    if class == 1:
+        let days = array_sub_scalar(array_div_scalar(whole, 86400), sp_epoch_days())
+        return Ok(column_from_days(variable.name, days, found.valid))
+    let fraction = array_sub(found.floats, array_floor(found.floats))
+    let micros = array_to_i64(array_round(array_mul_scalar(fraction, 1000000.0)))
+    if class == 2:
+        let stamp = array_add(array_mul_scalar(array_sub_scalar(whole, sp_epoch_days() * 86400), 1000000), micros)
+        return Ok(column_from_timestamp(variable.name, stamp, found.valid))
+    let seconds = array_sub(whole, array_mul_scalar(array_div_scalar(whole, 86400), 86400))
+    let of_day = array_add(array_mul_scalar(seconds, 1000000), micros)
+    let wrapped = array_sub(of_day, array_mul_scalar(array_div_scalar(of_day, 86400000000), 86400000000))
+    return column_from_micros_of_day(variable.name, wrapped, found.valid)
+
+fn sp_number_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
+    let found = sp_numbers(reader, raw, variable, start, count, options.user_missing)?
+    let class = sp_class(variable, options)
+    if options.convert_categoricals and variable.label_set >= 0:
+        let lset = reader.label_sets[variable.label_set]
+        if not lset.is_string:
+            var shown_class = 0
+            if options.convert_dates:
+                set shown_class = class
+            if options.ordered:
+                return sp_ordered_numbers(variable, lset, found, count, shown_class)
+            if not options.as_category:
+                if shown_class == 0:
+                    return sp_labelled_text(variable, lset, found, count)
+                return sp_date_or_stamp(variable, found, count, shown_class, options)
+            return sp_labelled_numbers(variable, lset, found, count, shown_class)
+    if class > 0 and options.convert_dates:
+        return sp_date_or_stamp(variable, found, count, class, options)
+    return Ok(column_from_f64(variable.name, found.floats, found.valid))
+
+# A date column; with `pandas_dates` a date (not a time) is a timestamp column.
+fn sp_date_or_stamp(variable: SpssVariable, found: SpNumbers, count: Int, class: Int, options: SpssReadOptions) -> Result[Column, StdError]:
+    return sp_date_column(variable, found, count, class)
+
+# `formats_as_category=False`: the label of each value that has one, the number of each that has none (a `json` column when both
+# are there, a text column when every value has a label).
+fn sp_labelled_text(variable: SpssVariable, lset: SpssLabelSet, found: SpNumbers, count: Int) -> Result[Column, StdError]:
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(lset.numbers):
+        set places = map_set(places, sp_float_key(lset.numbers[at]), at)
+        set at = at + 1
+    var cells: List[Option[Json]] = []
+    var texts: List[Text] = []
+    var flags: List[Bool] = []
+    var bare = false
+    var row = 0
+    while row < count:
+        if not array_get(found.valid, row):
+            set cells = list_push(cells, None)
+            set texts = list_push(texts, "")
+            set flags = list_push(flags, false)
+        else:
+            let value = array_get(found.floats, row)
+            set flags = list_push(flags, true)
+            match map_get(places, sp_float_key(value)):
+                Some(place):
+                    set cells = list_push(cells, Some(json_text(lset.labels[place])))
+                    set texts = list_push(texts, lset.labels[place])
+                None:
+                    set bare = true
+                    set cells = list_push(cells, Some(json_float(value)))
+                    set texts = list_push(texts, "")
+        set row = row + 1
+    if bare:
+        return Ok(column_json_opt(variable.name, cells))
+    let uniq = column_factorize(column_text(variable.name, texts), false)?
+    return column_from_codes(variable.name, column_ints(uniq.codes), column_texts_of(uniq.uniques), array_bool(flags))
+
+# `formats_as_ordered_category=True`: the categories are the labels and the values with no label, in the order of the values; a missing
+# value is an error (as in pyreadstat), and a date or time cannot be ordered with its labels.
+fn sp_ordered_numbers(variable: SpssVariable, lset: SpssLabelSet, found: SpNumbers, count: Int, class: Int) -> Result[Column, StdError]:
+    if class > 0:
+        return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` is a date with value labels, which cannot be made an ordered category", "", 0, 0))
+    if count > 0 and not array_all(found.valid):
+        return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` has missing values, and the categories of an ordered category cannot be null", "", 0, 0))
+    var places: Map[Text, Int] = {}
+    var at = 0
+    while at < len(lset.numbers):
+        set places = map_set(places, sp_float_key(lset.numbers[at]), at)
+        set at = at + 1
+    let present = column_factorize(column_from_f64(variable.name, found.floats, found.valid), true)?
+    let codes = column_ints(present.codes)
+    let seen = column_floats(present.uniques)
+    let every = column_factorize(column_from_f64(variable.name, array_concat([array_f64(lset.numbers), seen]), array_bool_full([len(lset.numbers) + array_size(seen)], true)), true)?
+    let keys = column_floats(every.uniques)
+    var category_of_key: Map[Text, Int] = {}
+    var category_texts: List[Text] = []
+    var text_places: Map[Text, Int] = {}
+    var index = 0
+    while index < array_size(keys):
+        let key = array_get(keys, index)
+        var shown = column_cell_text(every.uniques, index)
+        match map_get(places, sp_float_key(key)):
+            Some(place):
+                set shown = lset.labels[place]
+            None:
+                let nothing = 0
+        match map_get(text_places, shown):
+            Some(existing):
+                set category_of_key = map_set(category_of_key, sp_float_key(key), existing)
+            None:
+                set text_places = map_set(text_places, shown, len(category_texts))
+                set category_of_key = map_set(category_of_key, sp_float_key(key), len(category_texts))
+                set category_texts = list_push(category_texts, shown)
+        set index = index + 1
+    var final_of: List[Int] = []
+    var each = 0
+    while each < array_size(seen):
+        set final_of = list_push(final_of, unwrap(map_get(category_of_key, sp_float_key(array_get(seen, each)))))
+        set each = each + 1
+    if count == 0:
+        return column_category_from_codes_with(variable.name, array_i64_full([0], -1), column_text(variable.name, category_texts), true)
+    return column_category_from_codes_with(variable.name, array_take(array_i64(final_of), codes), column_text(variable.name, category_texts), true)
+
+# The bytes of a string variable in every row: a very long string is joined from its segments (each but the last holds 255 bytes).
+fn sp_string_bytes(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int) -> Result[Bytes, StdError]:
+    let row_bytes = reader.slots * 8
+    if len(variable.segments) == 0:
+        match native_bytes_gather(raw, start * row_bytes + variable.first_slot * 8, row_bytes, variable.width, count, false):
+            Ok(found):
+                return Ok(found)
+            Err(problem):
+                return Err(sp_fail(problem.message))
+    var parts: List[Bytes] = []
+    var slot = variable.first_slot
+    var seen = 0
+    let last = len(variable.segments) - 1
+    while seen <= last:
+        var take = 255
+        if seen == last:
+            set take = variable.width - 255 * last
+        match native_bytes_gather(raw, start * row_bytes + slot * 8, row_bytes, take, count, false):
+            Ok(found):
+                set parts = list_push(parts, found)
+            Err(problem):
+                return Err(sp_fail(problem.message))
+        set slot = slot + (variable.segments[seen] + 7) // 8
+        set seen = seen + 1
+    var joined: List[Bytes] = []
+    var row = 0
+    while row < count:
+        var pieces: List[Bytes] = []
+        var segment = 0
+        while segment <= last:
+            var size = 255
+            if segment == last:
+                set size = variable.width - 255 * last
+            set pieces = list_push(pieces, bytes_slice(parts[segment], row * size, row * size + size))
+            set segment = segment + 1
+        set joined = list_push(joined, bytes_join(pieces))
+        set row = row + 1
+    return Ok(bytes_join(joined))
+
+fn sp_string_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
+    if count == 0:
+        if options.convert_categoricals and variable.label_set >= 0 and options.as_category:
+            return column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)
+        return column_from_codes(variable.name, sp_no_ints(), sp_no_texts(), sp_no_flags())
+    let cells = sp_string_bytes(reader, raw, variable, start, count)?
+    var size = variable.width
+    let offsets = array_mul_scalar(array_i64_range(0, count + 1, 1), size)
+    let mapped = sp_decode_block(cells, offsets, reader.encoding, 2)?
+    # a NUL inside a text is dropped, as readstat drops it
+    var uniques: List[Text] = []
+    var codes = mapped.codes
+    var changed = false
+    for text in mapped.unique:
+        let cleaned = text_replace(text, "\u{0}", "")
+        if cleaned != text:
+            set changed = true
+        set uniques = list_push(uniques, cleaned)
+    if changed:
+        let again = column_factorize(column_text(variable.name, uniques), false)?
+        set codes = array_take(column_ints(again.codes), mapped.codes)
+        set uniques = column_texts_of(again.uniques)
+    var valid = sp_no_flags()
+    if not options.user_missing and len(variable.missing.texts) > 0:
+        var flags: List[Bool] = []
+        for text in uniques:
+            set flags = list_push(flags, not list_contains(variable.missing.texts, sp_trim_bytes_text(text)))
+        set valid = array_take(array_bool(flags), codes)
+    if options.convert_categoricals and variable.label_set >= 0:
+        let lset = reader.label_sets[variable.label_set]
+        var places: Map[Text, Int] = {}
+        var at = 0
+        while at < len(lset.keys):
+            set places = map_set(places, lset.keys[at], at)
+            set at = at + 1
+        var named: List[Text] = []
+        for text in uniques:
+            match map_get(places, sp_trim_bytes_text(text)):
+                Some(place):
+                    set named = list_push(named, lset.labels[place])
+                None:
+                    set named = list_push(named, text)
+        if not options.as_category and not options.ordered:
+            let shown = column_factorize(column_text(variable.name, named), false)?
+            return column_from_codes(variable.name, array_take(column_ints(shown.codes), codes), column_texts_of(shown.uniques), valid)
+        if options.ordered:
+            if array_size(valid) > 0 and not array_all(valid):
+                return Err(StdError("E_FRAME_VALUE", "SPSS: column `" + variable.name + "` has missing values, and the categories of an ordered category cannot be null", "", 0, 0))
+            # the categories in the order of the values (the keys of the labels and the values with no label, as text)
+            var keys: List[Text] = []
+            for key in lset.keys:
+                set keys = list_push(keys, key)
+            for text in uniques:
+                set keys = list_push(keys, sp_trim_bytes_text(text))
+            let ordered_keys = column_texts_of(column_factorize(column_text(variable.name, keys), true)?.uniques)
+            var category_texts: List[Text] = []
+            var category_of: Map[Text, Int] = {}
+            var by_text: Map[Text, Int] = {}
+            for key in ordered_keys:
+                var shown_text = key
+                match map_get(places, key):
+                    Some(place):
+                        set shown_text = lset.labels[place]
+                    None:
+                        let nothing = 0
+                match map_get(by_text, shown_text):
+                    Some(existing):
+                        set category_of = map_set(category_of, key, existing)
+                    None:
+                        set by_text = map_set(by_text, shown_text, len(category_texts))
+                        set category_of = map_set(category_of, key, len(category_texts))
+                        set category_texts = list_push(category_texts, shown_text)
+            var of_unique: List[Int] = []
+            for text in uniques:
+                set of_unique = list_push(of_unique, unwrap(map_get(category_of, sp_trim_bytes_text(text))))
+            return column_category_from_codes_with(variable.name, array_take(array_i64(of_unique), codes), column_text(variable.name, category_texts), true)
+        let sorted = column_factorize(column_text(variable.name, named), true)?
+        var final_codes = array_take(column_ints(sorted.codes), codes)
+        if array_size(valid) > 0:
+            set final_codes = array_where(valid, final_codes, array_i64_full([count], -1))
+        return column_category_from_codes_with(variable.name, final_codes, sorted.uniques, false)
+    return column_from_codes(variable.name, codes, uniques, valid)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Metadata (what pyreadstat puts in `metadata`, and `pandas.read_spss` in `df.attrs`)
+# ---------------------------------------------------------------------------------------------------------------
+
+fn sp_json_texts(items: List[Text]) -> Json:
+    var out = json_array()
+    for item in items:
+        set out = json_push(out, json_text(item))
+    return out
+
+# A label, or null when empty (as pyreadstat).
+fn sp_json_label(text: Text) -> Json:
+    if text == "":
+        return json_null()
+    return json_text(text)
+
+fn sp_measure_name(code: Int) -> Text:
+    if code == 1:
+        return "nominal"
+    if code == 2:
+        return "ordinal"
+    if code == 3:
+        return "scale"
+    return "unknown"
+
+fn sp_alignment_name(code: Int) -> Text:
+    if code == 0:
+        return "left"
+    if code == 1:
+        return "right"
+    if code == 2:
+        return "center"
+    return "unknown"
+
+fn sp_month_number(name: Text) -> Int:
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    match list_index_of(months, sp_lower(name)):
+        Some(at):
+            return at + 1
+        None:
+            return 0
+
+fn sp_two(value: Int) -> Text:
+    if value < 10:
+        return "0" + int_to_text(value)
+    return int_to_text(value)
+
+# The header's creation date and time (`01 Jan 2010:11:12`: day, month, two-digit year, then the time) as `2020-01-01T10:11:12`; empty when the
+# header's text is not one. A year before 70 is 20yy, else 19yy.
+fn sp_creation_text(created: Text) -> Text:
+    if len(created) < 17:
+        return ""
+    let day = text_parse_integer(text_slice(created, 0, 2))
+    let year = text_parse_integer(text_slice(created, 7, 9))
+    let month = sp_month_number(text_slice(created, 3, 6))
+    match day:
+        Ok(d):
+            match year:
+                Ok(y):
+                    if month == 0:
+                        return ""
+                    var full = 1900 + y
+                    if y < 70:
+                        set full = 2000 + y
+                    return int_to_text(full) + "-" + sp_two(month) + "-" + sp_two(d) + "T" + text_slice(created, 9, 17)
+                Err(problem):
+                    return ""
+        Err(problem):
+            return ""
+
+# The labels of a set as a JSON object: a number key is Python's text of the float (`1.0`).
+fn sp_json_label_set(lset: SpssLabelSet) -> Json:
+    var out = json_object()
+    var at = 0
+    while at < len(lset.labels):
+        if lset.is_string:
+            set out = json_set(out, lset.keys[at], json_text(lset.labels[at]))
+        else:
+            set out = json_set(out, float_cell(lset.numbers[at]), json_text(lset.labels[at]))
+        set at = at + 1
+    return out
+
+fn sp_missing_entries(variable: SpssVariable) -> Json:
+    var out = json_array()
+    let missing = variable.missing
+    if variable.width > 0:
+        for text in missing.texts:
+            var entry = json_object()
+            set entry = json_set(entry, "lo", json_text(text))
+            set entry = json_set(entry, "hi", json_text(text))
+            set out = json_push(out, entry)
+        return out
+    var at = 0
+    var first_single = 0
+    if missing.kind == "range" or missing.kind == "range+discrete":
+        var entry = json_object()
+        set entry = json_set(entry, "lo", json_float(missing.numbers[0]))
+        set entry = json_set(entry, "hi", json_float(missing.numbers[1]))
+        set out = json_push(out, entry)
+        set first_single = 2
+    set at = first_single
+    while at < len(missing.numbers):
+        var entry = json_object()
+        set entry = json_set(entry, "lo", json_float(missing.numbers[at]))
+        set entry = json_set(entry, "hi", json_float(missing.numbers[at]))
+        set out = json_push(out, entry)
+        set at = at + 1
+    return out
+
+fn sp_kept(reader: SpssReader, options: SpssReadOptions) -> List[SpssVariable]:
+    var kept: List[SpssVariable] = []
+    var wanted: Map[Text, Int] = {}
+    for name in options.columns:
+        set wanted = map_set(wanted, name, 1)
+    for variable in reader.variables:
+        if len(options.columns) == 0 or map_has(wanted, variable.name) or map_has(wanted, variable.base_name):
+            set kept = list_push(kept, variable)
+    return kept
+
+# The file's metadata as pyreadstat names it, each value as JSON text: `column_names`, `column_labels`, `column_names_to_labels`, `file_encoding`,
+# `file_label`, `number_columns`, `number_rows`, `variable_value_labels`, `value_labels` (the sets, `labels0`, `labels1`, ...), `variable_to_label`,
+# `notes`, `original_variable_types`, `readstat_variable_types`, `table_name`, `missing_ranges` (only when user-defined missing values are kept),
+# `missing_user_values`, `variable_storage_width`, `variable_display_width`, `variable_alignment`, `variable_measure`, `creation_time`,
+# `modification_time`, `mr_sets` and `file_format`. Only the variables kept by `options.columns` are listed.
+pub fn spss_metadata(reader: SpssReader, options: SpssReadOptions, rows: Int) -> Map[Text, Text]:
+    let kept = sp_kept(reader, options)
+    var names = json_array()
+    var labels = json_array()
+    var to_labels = json_object()
+    var types = json_object()
+    var readstat = json_object()
+    var storage = json_object()
+    var display = json_object()
+    var alignment = json_object()
+    var measure = json_object()
+    var value_labels = json_object()
+    var variable_to_label = json_object()
+    var used_sets = json_object()
+    var ranges = json_object()
+    for variable in kept:
+        set names = json_push(names, json_text(variable.name))
+        set labels = json_push(labels, sp_json_label(variable.label))
+        set to_labels = json_set(to_labels, variable.name, sp_json_label(variable.label))
+        var shown_format = variable.print_format
+        if variable.width > 255:
+            # a very long string: its format has the whole width
+            set shown_format = "A" + int_to_text(variable.width)
+        set types = json_set(types, variable.name, json_text(shown_format))
+        if variable.width > 0:
+            set readstat = json_set(readstat, variable.name, json_text("string"))
+            set storage = json_set(storage, variable.name, json_int(variable.width))
+        else:
+            set readstat = json_set(readstat, variable.name, json_text("double"))
+            set storage = json_set(storage, variable.name, json_int(8))
+        var shown_width = variable.display_width
+        var shown_alignment = sp_alignment_name(variable.alignment)
+        if variable.measure == 0 and variable.display_width == 0:
+            # no display record: the width of the format (of the variable for a string), and no alignment
+            set shown_alignment = "unknown"
+            if variable.width > 0:
+                set shown_width = variable.width
+            else:
+                set shown_width = (variable.print_code // 256) % 256
+        set display = json_set(display, variable.name, json_int(shown_width))
+        set alignment = json_set(alignment, variable.name, json_text(shown_alignment))
+        set measure = json_set(measure, variable.name, json_text(sp_measure_name(variable.measure)))
+        if variable.label_set >= 0:
+            let lset = reader.label_sets[variable.label_set]
+            set value_labels = json_set(value_labels, variable.name, sp_json_label_set(lset))
+            set variable_to_label = json_set(variable_to_label, variable.name, json_text("labels" + int_to_text(variable.label_set)))
+        if options.user_missing and variable.missing.kind != "":
+            set ranges = json_set(ranges, variable.name, sp_missing_entries(variable))
+    var set_at = 0
+    while set_at < len(reader.label_sets):
+        set used_sets = json_set(used_sets, "labels" + int_to_text(set_at), sp_json_label_set(reader.label_sets[set_at]))
+        set set_at = set_at + 1
+    var meta: Map[Text, Text] = {}
+    set meta = map_set(meta, "column_names", json_stringify(names))
+    set meta = map_set(meta, "column_labels", json_stringify(labels))
+    set meta = map_set(meta, "column_names_to_labels", json_stringify(to_labels))
+    var encoding_name = reader.encoding_name
+    if encoding_name == "":
+        set encoding_name = text_upper(reader.encoding)
+    set meta = map_set(meta, "file_encoding", json_stringify(json_text(encoding_name)))
+    set meta = map_set(meta, "file_label", json_stringify(sp_json_label(reader.file_label)))
+    set meta = map_set(meta, "number_columns", json_stringify(json_int(len(kept))))
+    set meta = map_set(meta, "number_rows", json_stringify(json_int(rows)))
+    set meta = map_set(meta, "variable_value_labels", json_stringify(value_labels))
+    set meta = map_set(meta, "value_labels", json_stringify(used_sets))
+    set meta = map_set(meta, "variable_to_label", json_stringify(variable_to_label))
+    set meta = map_set(meta, "notes", json_stringify(sp_json_texts(reader.documents)))
+    set meta = map_set(meta, "original_variable_types", json_stringify(types))
+    set meta = map_set(meta, "readstat_variable_types", json_stringify(readstat))
+    set meta = map_set(meta, "table_name", json_stringify(json_null()))
+    set meta = map_set(meta, "missing_ranges", json_stringify(ranges))
+    set meta = map_set(meta, "missing_user_values", json_stringify(json_object()))
+    set meta = map_set(meta, "variable_storage_width", json_stringify(storage))
+    set meta = map_set(meta, "variable_display_width", json_stringify(display))
+    set meta = map_set(meta, "variable_alignment", json_stringify(alignment))
+    set meta = map_set(meta, "variable_measure", json_stringify(measure))
+    let created = sp_creation_text(reader.created)
+    set meta = map_set(meta, "creation_time", json_stringify(json_text(created)))
+    set meta = map_set(meta, "modification_time", json_stringify(json_text(created)))
+    set meta = map_set(meta, "mr_sets", json_stringify(sp_mr_sets_json(reader)))
+    set meta = map_set(meta, "file_format", json_stringify(json_text("sav/zsav")))
+    return meta
+
+fn sp_int_text(text: Text) -> Result[Int, StdError]:
+    match text_parse_integer(text):
+        Ok(number):
+            return Ok(number)
+        Err(problem):
+            return Err(sp_fail("not a number"))
+
+# The index of `needle` in `text` at or after `from`, or -1.
+fn sp_find_from(text: Text, needle: Text, from: Int) -> Int:
+    let rest = text_slice(text, from, len(text))
+    match text_index_of(rest, needle):
+        Some(at):
+            return from + at
+        None:
+            return -1
+
+fn sp_digits_only(text: Text) -> Bool:
+    if len(text) == 0:
+        return false
+    for ch in text_chars(text):
+        if ch < "0" or ch > "9":
+            return false
+    return true
+
+record SpMrSet:
+    name: Text
+    kind: Text
+    counted: Json
+    label: Text
+    variables: List[Text]
+
+# One line of a multiple-response record (`$name=C 0  A B`, `$name=D1 1 5 label A B`), as readstat parses it: the bytes are read as
+# one byte a character so the label's length counts bytes. Err when the line is not one it reads (the caller then stops).
+fn sp_mr_line(line: Bytes, encoding: Text, names: Map[Text, Text]) -> Result[SpMrSet, StdError]:
+    let t = sp_texts([line], "latin-1")?[0]
+    let n = len(t)
+    if n < 4 or text_slice(t, 0, 1) != "$":
+        return Err(sp_fail("not a set"))
+    let eq = sp_find_from(t, "=", 1)
+    if eq < 2 or eq + 2 >= n:
+        return Err(sp_fail("not a set"))
+    let name = text_slice(t, 1, eq)
+    let kind = text_slice(t, eq + 1, eq + 2)
+    var at = eq + 2
+    var counted = json_null()
+    var is_d = false
+    if kind == "D":
+        set is_d = true
+        let gap = sp_find_from(t, " ", at)
+        if gap < 0:
+            return Err(sp_fail("not a set"))
+        let size = sp_int_text(text_slice(t, at, gap))?
+        if size < 0 or gap + 1 + size > n:
+            return Err(sp_fail("not a set"))
+        let value = text_slice(t, gap + 1, gap + 1 + size)
+        if sp_digits_only(value):
+            match text_parse_integer(value):
+                Ok(number):
+                    set counted = json_int(number)
+                Err(problem):
+                    set counted = json_null()
+        set at = gap + 1 + size
+    else if kind != "C":
+        return Err(sp_fail("not a set"))
+    if text_slice(t, at, at + 1) != " ":
+        return Err(sp_fail("not a set"))
+    set at = at + 1
+    let gap = sp_find_from(t, " ", at)
+    if gap < 0:
+        return Err(sp_fail("not a set"))
+    let size = sp_int_text(text_slice(t, at, gap))?
+    if size < 0 or gap + 1 + size > n:
+        return Err(sp_fail("not a set"))
+    var label = ""
+    if size > 0:
+        set label = sp_texts([bytes_slice(line, gap + 1, gap + 1 + size)], encoding)?[0]
+    var members: List[Text] = []
+    for word in text_split(text_slice(t, gap + 1 + size, n), " "):
+        let trimmed = text_trim(word)
+        if trimmed != "":
+            let known = map_get(names, text_lower(trimmed))
+            match known:
+                Some(real):
+                    set members = list_push(members, real)
+                None:
+                    set members = list_push(members, trimmed)
+    return Ok(SpMrSet(name, kind, counted, label, members))
+
+# `mr_sets`: the multiple-response sets, as pyreadstat reads them. A line it cannot read ends the sets read so far.
+fn sp_mr_sets_json(reader: SpssReader) -> Json:
+    var names: Map[Text, Text] = {}
+    for variable in reader.variables:
+        set names = map_set(names, text_lower(variable.short_name), variable.name)
+    for variable in reader.variables:
+        set names = map_set(names, text_lower(variable.name), variable.name)
+    var out = json_object()
+    for record in reader.mr_records:
+        var from = 0
+        let size = len(record)
+        while from < size:
+            var stop = bytes_find(record, bytes_from_ints([10]), from)
+            if stop < 0:
+                set stop = size
+            var line_end = stop
+            while line_end > from and (bytes_slice(record, line_end - 1, line_end) == bytes_from_ints([13])):
+                set line_end = line_end - 1
+            if line_end > from:
+                match sp_mr_line(bytes_slice(record, from, line_end), reader.encoding, names):
+                    Ok(found_set):
+                        var entry = json_object()
+                        set entry = json_set(entry, "type", json_text(found_set.kind))
+                        set entry = json_set(entry, "is_dichotomy", json_bool(found_set.kind == "D"))
+                        set entry = json_set(entry, "counted_value", found_set.counted)
+                        set entry = json_set(entry, "label", json_text(found_set.label))
+                        set entry = json_set(entry, "variable_list", sp_json_texts(found_set.variables))
+                        set out = json_set(out, found_set.name, entry)
+                    Err(problem):
+                        return out
+            set from = stop + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------------------------
+
+pub fn spss_reader_open(path: Text) -> Result[SpssReader, StdError]:
+    return spss_reader_open_with(path, "")
+
+pub fn spss_reader_open_with(path: Text, encoding: Text) -> Result[SpssReader, StdError]:
+    match source_read_bytes(path, "infer"):
+        Ok(data):
+            return spss_reader_from_bytes_with(data, encoding)
+        Err(problem):
+            return Err(problem)
+
+# The cases `[row_offset, row_offset + row_limit)` of the variables the options keep, as a frame.
+pub fn spss_read_rows(reader: SpssReader, options: SpssReadOptions) -> Result[Frame, StdError]:
+    let cases = sp_cases(reader)?
+    var start = options.row_offset
+    if start < 0:
+        return Err(StdError("E_FRAME_VALUE", "SPSS: row_offset is " + int_to_text(start), "", 0, 0))
+    if start > cases.rows:
+        set start = cases.rows
+    var count = cases.rows - start
+    if options.row_limit > 0 and options.row_limit < count:
+        set count = options.row_limit
+    var wanted: Map[Text, Int] = {}
+    for name in options.columns:
+        set wanted = map_set(wanted, name, 1)
+    for name in options.columns:
+        var known = false
+        for variable in reader.variables:
+            if variable.name == name or variable.base_name == name:
+                set known = true
+        if not known:
+            return Err(StdError("E_FRAME_COLUMN", "SPSS: the file has no column `" + name + "`", "", 0, 0))
+    var columns: List[Column] = []
+    for variable in reader.variables:
+        if len(options.columns) == 0 or map_has(wanted, variable.name) or map_has(wanted, variable.base_name):
+            if options.metadata_only:
+                if options.convert_categoricals and variable.label_set >= 0 and (options.as_category or options.ordered):
+                    set columns = list_push(columns, column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)?)
+                else:
+                    set columns = list_push(columns, column_from_f64(variable.name, array_f64_zeros([0]), array_bool_full([0], true)))
+            else if variable.width == 0:
+                set columns = list_push(columns, sp_number_column(reader, cases.raw, variable, start, count, options)?)
+            else:
+                set columns = list_push(columns, sp_string_column(reader, cases.raw, variable, start, count, options)?)
+    let frame = frame_new(columns)?
+    if options.metadata:
+        return Ok(frame_with_attrs(frame, spss_metadata(reader, options, count)))
+    return Ok(frame)
+
+pub fn spss_read_all(reader: SpssReader, options: SpssReadOptions) -> Result[Frame, StdError]:
+    return spss_read_rows(reader, options)
+
+pub fn frame_read_spss_bytes_with(data: Bytes, options: SpssReadOptions) -> Result[Frame, StdError]:
+    let reader = spss_reader_from_bytes_with(data, options.encoding)?
+    return spss_read_rows(reader, options)
+
+pub fn frame_read_spss_bytes(data: Bytes) -> Result[Frame, StdError]:
+    return frame_read_spss_bytes_with(data, spss_read_options())
+
+pub fn frame_read_spss_with(path: Text, options: SpssReadOptions) -> Result[Frame, StdError]:
+    let reader = spss_reader_open_with(path, options.encoding)?
+    return spss_read_rows(reader, options)
+
+pub fn frame_read_spss(path: Text) -> Result[Frame, StdError]:
+    return frame_read_spss_with(path, spss_read_options())

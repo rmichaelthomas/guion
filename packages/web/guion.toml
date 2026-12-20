@@ -16,3 +16,7 @@ clock = true
 # the clock itself, in its own guion.toml.
 [clock]
 enabled = true
+
+# The tests share one database file and one scratch folder, so they run one at a time.
+[test]
+parallel = false

@@ -381,11 +381,10 @@ pub(crate) fn program_hash(artifact: &guion_model::Artifact) -> String {
 impl Tape {
     pub(crate) fn open(
         mode: &TapeMode,
-        artifact: &guion_model::Artifact,
+        hash: String,
         redact: &[String],
     ) -> Result<Tape, RuntimeError> {
         let fail = |message: String| RuntimeError::new("R_TAPE", message, Span::default());
-        let hash = program_hash(artifact);
         let (state, notice) = match mode {
             TapeMode::Record(path) => (
                 TapeState::Recording {
@@ -881,6 +880,16 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
             | Op::ParquetReadColumns
             | Op::ParquetWriteColumns
             | Op::Parquet(_)
+            | Op::Frames(
+                guion_model::FramesFunction::CsvReadColumnsWith
+                    | guion_model::FramesFunction::CsvOpenColumns
+                    | guion_model::FramesFunction::CsvNextColumns
+                    | guion_model::FramesFunction::ParquetRowGroups
+                    | guion_model::FramesFunction::ParquetReadColumnsGroups
+                    | guion_model::FramesFunction::FileWriteBytes
+                    | guion_model::FramesFunction::SqliteQueryColumns
+                    | guion_model::FramesFunction::SqliteInsertColumns,
+            )
             | Op::CsvOpen
             | Op::CsvNext
             | Op::CsvReadColumns

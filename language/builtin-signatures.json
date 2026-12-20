@@ -1348,6 +1348,167 @@
       "operation": "ArrayJoinIndex.i64"
     },
     {
+      "name": "array_rolling_min",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMin.f64"
+    },
+    {
+      "name": "array_rolling_max",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMax.f64"
+    },
+    {
+      "name": "array_rolling_quantile",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingQuantile.f64"
+    },
+    {
+      "name": "array_rolling_moments",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRollingMoments.f64"
+    },
+    {
+      "name": "array_ewm",
+      "parameters": [
+        "Array[f64]",
+        "Array[f64]",
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayEwm.f64"
+    },
+    {
+      "name": "array_calendar",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayCalendar.i64"
+    },
+    {
+      "name": "array_select",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArraySelect.f64"
+    },
+    {
+      "name": "array_ffill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayFfillIndex.bool"
+    },
+    {
+      "name": "array_bfill_index",
+      "parameters": [
+        "Array[bool]",
+        "Int",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayBfillIndex.bool"
+    },
+    {
+      "name": "array_rank",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayRank.f64"
+    },
+    {
+      "name": "array_cummax",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummax"
+    },
+    {
+      "name": "array_cummin",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCummin"
+    },
+    {
+      "name": "array_cumprod",
+      "parameters": [
+        "Array[$N]"
+      ],
+      "result": "Array[$N]",
+      "operation": "ArrayCumprod"
+    },
+    {
+      "name": "array_group_median",
+      "parameters": [
+        "Array[f64]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[f64]",
+      "operation": "ArrayGroupMedian.f64"
+    },
+    {
+      "name": "array_group_nunique",
+      "parameters": [
+        "Array[$N]",
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayGroupNunique"
+    },
+    {
+      "name": "array_hash_mix",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayHashMix.i64"
+    },
+    {
+      "name": "array_merge_index",
+      "parameters": [
+        "Array[$N]",
+        "Array[$N]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "ArrayMergeIndex"
+    },
+    {
       "name": "bytes_from_ints",
       "parameters": [
         "List[Int]"
@@ -5553,6 +5714,353 @@
       ],
       "result": "Bytes",
       "operation": "QuotedPrintableEncode"
+    },
+    {
+      "name": "native_time_local_datetime",
+      "parameters": [
+        "Record[Instant]",
+        "Text"
+      ],
+      "result": "Result[Record[LocalDateTime], Record[TimeError]]",
+      "operation": "TimeLocalDatetime"
+    },
+    {
+      "name": "native_time_zone_offset",
+      "parameters": [
+        "Record[Instant]",
+        "Text"
+      ],
+      "result": "Result[Int, Record[TimeError]]",
+      "operation": "TimeZoneOffset"
+    },
+    {
+      "name": "native_time_parse_timestamps",
+      "parameters": [
+        "List[Text]",
+        "Text"
+      ],
+      "result": "Result[Record[TimestampBatch], Record[TimeError]]",
+      "operation": "TimeParseTimestamps"
+    },
+    {
+      "name": "native_time_parse_timestamp_with",
+      "parameters": [
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Record[Instant], Record[TimeError]]",
+      "operation": "TimeParseTimestampWith"
+    },
+    {
+      "name": "native_text_entry_ints",
+      "parameters": [
+        "List[Text]",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "TextEntryInts"
+    },
+    {
+      "name": "native_text_entry_map",
+      "parameters": [
+        "List[Text]",
+        "Int",
+        "Text",
+        "Text",
+        "List[Int]"
+      ],
+      "result": "Record[TextMapping]",
+      "operation": "TextEntryMap"
+    },
+    {
+      "name": "native_text_entry_mask",
+      "parameters": [
+        "List[Text]",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Array[bool], Text]",
+      "operation": "TextEntryMask"
+    },
+    {
+      "name": "native_text_dictionary",
+      "parameters": [
+        "List[Text]"
+      ],
+      "result": "Record[TextMapping]",
+      "operation": "TextDictionary"
+    },
+    {
+      "name": "native_format_instants",
+      "parameters": [
+        "Array[i64]",
+        "Text"
+      ],
+      "result": "Option[Record[TextMapping]]",
+      "operation": "FormatInstants"
+    },
+    {
+      "name": "native_json_read_columns",
+      "parameters": [
+        "Bytes",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "JsonReadColumns"
+    },
+    {
+      "name": "native_render_rows",
+      "parameters": [
+        "List[Array[i64]]",
+        "List[Array[f64]]",
+        "List[Array[bool]]",
+        "List[List[Text]]",
+        "List[Text]"
+      ],
+      "result": "Text",
+      "operation": "RenderRows"
+    },
+    {
+      "name": "native_lz4_frame_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "Lz4FrameCompress"
+    },
+    {
+      "name": "native_lz4_frame_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "Lz4FrameDecompress"
+    },
+    {
+      "name": "native_csv_read_columns_with",
+      "parameters": [
+        "Text",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "CsvReadColumnsWith"
+    },
+    {
+      "name": "native_csv_read_columns_bytes",
+      "parameters": [
+        "Bytes",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "CsvReadColumnsBytes"
+    },
+    {
+      "name": "native_csv_open_columns",
+      "parameters": [
+        "Text",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[FileReader, FileError]",
+      "operation": "CsvOpenColumns"
+    },
+    {
+      "name": "native_csv_next_columns",
+      "parameters": [
+        "FileReader",
+        "Int"
+      ],
+      "result": "Result[Option[List[Record[CsvColumn]]], FileError]",
+      "operation": "CsvNextColumns"
+    },
+    {
+      "name": "native_parquet_row_groups",
+      "parameters": [
+        "Text",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetRowGroup]], FileError]",
+      "operation": "ParquetRowGroups"
+    },
+    {
+      "name": "native_parquet_read_columns_groups",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "List[Int]",
+        "Record[ParquetKeys]"
+      ],
+      "result": "Result[List[Record[ParquetColumn]], FileError]",
+      "operation": "ParquetReadColumnsGroups"
+    },
+    {
+      "name": "native_file_write_bytes",
+      "parameters": [
+        "FileWriter",
+        "Bytes"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileWriteBytes"
+    },
+    {
+      "name": "native_sqlite_query_columns",
+      "parameters": [
+        "Transaction",
+        "Text",
+        "List[Record[SqlValue]]"
+      ],
+      "result": "Result[List[Record[SqlColumn]], Record[StdError]]",
+      "operation": "SqliteQueryColumns"
+    },
+    {
+      "name": "native_sqlite_insert_columns",
+      "parameters": [
+        "Transaction",
+        "Text",
+        "List[Record[SqlColumn]]",
+        "Int"
+      ],
+      "result": "Result[Int, Record[StdError]]",
+      "operation": "SqliteInsertColumns"
+    },
+    {
+      "name": "native_text_parse_column",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "Map[Text, Text]"
+      ],
+      "result": "Result[List[Record[CsvColumn]], FileError]",
+      "operation": "TextParseColumn"
+    },
+    {
+      "name": "native_html_parse",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[HtmlNodes], Record[StdError]]",
+      "operation": "HtmlParse"
+    },
+    {
+      "name": "native_runtime_limit",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Int",
+      "operation": "RuntimeLimit"
+    },
+    {
+      "name": "native_bytes_gather",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Bool"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BytesGather"
+    },
+    {
+      "name": "native_bytes_text_column",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Text",
+        "Int"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "BytesTextColumn"
+    },
+    {
+      "name": "native_sas_expand",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "SasExpand"
+    },
+    {
+      "name": "native_sas_pages",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Array[i64], Record[StdError]]",
+      "operation": "SasPages"
+    },
+    {
+      "name": "native_f64_nonfinite_rows",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "NonfiniteRows"
+    },
+    {
+      "name": "native_f64_blank",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Bytes",
+      "operation": "F64Blank"
+    },
+    {
+      "name": "native_f64_infinite_rows",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[i64]",
+      "operation": "InfiniteRows"
+    },
+    {
+      "name": "native_f64_finite_flags",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[bool]",
+      "operation": "FiniteFlags"
+    },
+    {
+      "name": "native_bits_unpack",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Array[bool]",
+      "operation": "BitsUnpack"
+    },
+    {
+      "name": "native_bits_pack",
+      "parameters": [
+        "Array[bool]"
+      ],
+      "result": "Bytes",
+      "operation": "BitsPack"
+    },
+    {
+      "name": "native_bytes_expand",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Array[i64]"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BytesExpand"
     }
   ]
 }

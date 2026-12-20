@@ -126,10 +126,10 @@ mod tests {
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FsFunction, Function, Instruction, JsonErrorValue,
-        ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction, ProcessFunction,
-        RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value, XmlFunction,
-        XzFunction, ZstdFunction,
+        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, Instruction,
+        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction,
+        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
+        XmlFunction, XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1879,6 +1879,23 @@ mod tests {
                 assert_gated(Op::Parquet(function), 112);
             }
         }
+    }
+
+    #[test]
+    fn the_frames_operations_are_gated_on_format_113() {
+        let mut seen = 0;
+        for code in 0..=u8::MAX {
+            if let Some(function) = FramesFunction::from_code(code) {
+                assert_eq!(
+                    FramesFunction::from_op_name(function.op_name()),
+                    Some(function)
+                );
+                assert_eq!(function.code(), code);
+                assert_gated(Op::Frames(function), function.min_format());
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, FramesFunction::ALL.len());
     }
 
     #[test]
@@ -6990,6 +7007,543 @@ impl ParquetFunction {
     }
 }
 
+/// Runtime support for the frames package (artifact format 113, written in group 17 of tag 254):
+/// time zone lookup, batch timestamp parsing, the LZ4 frame format, CSV into columns with options,
+/// Parquet row groups and a byte-stream file writer. Codes are append-only. The first five and
+/// `CsvReadColumnsBytes` are pure and run in the browser VM too; the rest read or write files and
+/// are native only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramesFunction {
+    /// `(instant: Record[Instant], zone: Text)` -> `Result[Record[LocalDateTime], Record[TimeError]]`.
+    TimeLocalDatetime,
+    /// `(instant: Record[Instant], zone: Text)` -> `Result[Int, Record[TimeError]]`: seconds east of UTC.
+    TimeZoneOffset,
+    /// `(texts: List[Text], format: Text)` -> `Result[Record[TimestampBatch], Record[TimeError]]`.
+    TimeParseTimestamps,
+    /// `(data: Bytes)` -> `Bytes`.
+    Lz4FrameCompress,
+    /// `(data: Bytes, max_output: Int)` -> `Result[Bytes, Record[StdError]]`.
+    Lz4FrameDecompress,
+    /// `(path: Text, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`.
+    CsvReadColumnsWith,
+    /// `(data: Bytes, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`.
+    CsvReadColumnsBytes,
+    /// `(path: Text, options: Map[Text, Text])` -> `Result[FileReader, FileError]`.
+    CsvOpenColumns,
+    /// `(reader: FileReader, rows: Int)` -> `Result[Option[List[Record[CsvColumn]]], FileError]`.
+    CsvNextColumns,
+    /// `(path: Text, keys: Record[ParquetKeys])` -> `Result[List[Record[ParquetRowGroup]], FileError]`.
+    ParquetRowGroups,
+    /// `(path: Text, columns: List[Text], groups: List[Int], keys: Record[ParquetKeys])` ->
+    /// `Result[List[Record[ParquetColumn]], FileError]`.
+    ParquetReadColumnsGroups,
+    /// `(writer: FileWriter, data: Bytes)` -> `Result[Unit, FileError]`.
+    FileWriteBytes,
+    /// `(text: Text, format: Text)` -> `Result[Record[Instant], Record[TimeError]]`: the one-value form
+    /// of `TimeParseTimestamps`, which gives the same result for a list of one.
+    TimeParseTimestampWith,
+    /// `(entries: List[Text], op: Int)` -> `Array[i64]` (format 114): per entry, op 0 its length in
+    /// scalars, op 1 the row hash of its UTF-8 bytes (SipHash-2-4 under the pandas key, then the
+    /// integer mixer, as a signed 64-bit integer).
+    TextEntryInts,
+    /// `(entries: List[Text], op: Int, first: Text, second: Text, ints: List[Int])` ->
+    /// `Record[TextMapping]` (format 114): the distinct results (`unique`, in order of first
+    /// appearance) and the result each entry has (`codes` into `unique`). Op 0 replaces `first` by `second` (`ints` is `[count]`, a
+    /// negative count meaning all); op 1 is `str.slice` (`ints` is `[has_start, start, has_stop,
+    /// stop, step]`).
+    TextEntryMap,
+    /// `(entries: List[Text], pattern: Text, flags: Int)` -> `Result[Array[bool], Text]` (format
+    /// 114): whether the regular expression matches anywhere in each entry.
+    TextEntryMask,
+    /// `(entries: List[Text])` -> `Record[TextMapping]` (format 114): the distinct entries in order
+    /// of first appearance and the code of each entry among them.
+    TextDictionary,
+    /// `(micros: Array[i64], format: Text)` -> `Option[Record[TextMapping]]` (format 114): each
+    /// instant written by a `strftime` format of the directives that need no zone; `None` when the
+    /// format uses another directive or an instant lies outside the years 0 to 9999.
+    FormatInstants,
+    /// `(data: Bytes, options: Map[Text, Text])` -> `Result[List[Record[CsvColumn]], FileError]`
+    /// (format 115): a JSON array of objects, or JSON lines (`lines` `true`), as columns; a column
+    /// of nested or mixed values is kind `json`, with the JSON text of each value in its dictionary.
+    JsonReadColumns,
+    /// `(ints: List[Array[i64]], floats: List[Array[f64]], flags: List[Array[bool]], entries:
+    /// List[List[Text]], texts: List[Text])` -> `Text` (format 115): rows of cells written as
+    /// text, for `to_json` and `to_csv`. `ints[0]` is a control array.
+    RenderRows,
+    /// `(transaction: Transaction, sql: Text, values: List[Record[SqlValue]])` ->
+    /// `Result[List[Record[SqlColumn]], Record[StdError]]` (format 115): runs a query and returns
+    /// its columns as typed arrays (`i64`, `f64` or `text` with a dictionary and codes; NULL is
+    /// not valid), as `SqliteQuery` would give the rows. A column of any other mix of values is
+    /// `E_SQLITE_COLUMNS`, and the caller reads the rows instead. Native only.
+    SqliteQueryColumns,
+    /// `(transaction: Transaction, prefix: Text, columns: List[Record[SqlColumn]], per_statement:
+    /// Int)` -> `Result[Int, Record[StdError]]` (format 115): inserts the columns' rows with
+    /// multi-row statements `prefix (?, ...), (?, ...)` of at most `per_statement` rows each, every
+    /// value bound as a parameter, and gives the number of rows. Native only.
+    SqliteInsertColumns,
+    /// `(name: Text, cells: List[Text], options: Map[Text, Text])` ->
+    /// `Result[List[Record[CsvColumn]], FileError]` (format 115): one column from text cells that
+    /// are already in memory, read with the delimited-file reader's own rules (`na_values`,
+    /// `keep_default_na`, `na_filter`, `true_values`, `false_values`, `thousands`, `decimal`; the
+    /// kind is the first of `i64`, `f64`, `bool` and `text` that holds every present cell; a
+    /// column with no present cell is `f64`). Pure.
+    TextParseColumn,
+    /// `(page: Bytes)` -> `Result[Record[HtmlNodes], Record[StdError]]` (format 115): a tolerant
+    /// HTML page as a tree of parallel lists (the tag, text, parent, first, last and next node of
+    /// each node, and the attributes of each); the `Err` is a limit (more than 20,000,000 nodes, or
+    /// elements nested deeper than 512). Pure.
+    HtmlParse,
+    /// `(name: Text)` -> `Int` (format 115): one of the run's limits, so that a reader can refuse input too big for
+    /// it with an `Err` instead of meeting the limit as a fault: `collection_items` (the most items in a
+    /// list, map or set), `file_bytes`, `text_bytes` and `allocation_bytes`; `-1` for another name. Pure.
+    RuntimeLimit,
+    /// `(data: Bytes, start: Int, stride: Int, width: Int, rows: Int, reverse: Bool)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 115): the `width` bytes at `start + i * stride` of
+    /// each row `i`, one after another (with `reverse`, the bytes of each value in the opposite
+    /// order, to read big-endian numbers with `array_*_from_bytes`). A negative number, a range
+    /// outside `data`, an overflow or a result over the allocation limit is an `Err`. Pure.
+    BytesGather,
+    /// `(data: Bytes, offsets: Array[i64], encoding: Text, trim: Int)` ->
+    /// `Result[Record[TextMapping], Record[StdError]]` (format 115): the text between successive
+    /// offsets (`rows = len(offsets) - 1`, each pair within `data` and not decreasing) read in the
+    /// encoding (UTF-8 is checked, `latin-1`, `ascii` and the labels of the Encoding Standard such
+    /// as `cp1252`), as a dictionary and the code of each row. `trim`: 0 none, 1 trailing NULs,
+    /// 2 trailing spaces and NULs, 3 everything from the first NUL on. A byte the encoding
+    /// cannot read is an `Err`. Pure.
+    BytesTextColumn,
+    /// `(data: Bytes, ats: Array[i64], sls: Array[i64], row_length: Int, how: Int)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 115): the rows of a SAS data set held in data
+    /// subheaders (subheader `i` is `sls[i]` bytes at `ats[i]`; one as long as a row is the row),
+    /// expanded to `row_length` bytes each, one after another; `how` 1 is SASYZCRL (run-length), 2
+    /// SASYZCR2 (Ross Data Compression). A place outside `data`, a command cut short, a copy
+    /// from before the row's start, a row that expands to more or fewer bytes than `row_length`
+    /// or a result over the allocation limit is an `Err`. Pure.
+    SasExpand,
+    /// `(data: Bytes, header_length: Int, page_length: Int, bit_offset: Int, int_len: Int, ptr_len: Int,
+    /// flags: Int)` -> `Result[Array[i64], Record[StdError]]` (format 115): the page walk of a
+    /// `.sas7bdat` file (`flags` bit 0 little-endian, bit 1 64-bit). Five numbers for each whole
+    /// page (type word, block count, subheader count, metadata subheaders, data subheaders), then
+    /// page after page the metadata subheaders (place, length, kind 0 to 7) and the places and
+    /// then the lengths of the data subheaders. A pointer or subheader outside its page, a subheader count
+    /// that does not fit in its page or a subheader of no known kind is an `Err`. Pure.
+    SasPages,
+    /// `(data: Bytes, width: Int)` -> `Array[i64]` (format 115): the rows (0-based) of 4-byte
+    /// (`width` 4) or 8-byte (`width` 8) little-endian floats in `data` that hold a NaN or an
+    /// infinity, in order; any other width, or bytes that are not a whole number of values, give an
+    /// empty array. One pass over the bytes. Pure.
+    NonfiniteRows,
+    /// `(data: Bytes, count: Int)` -> `Array[bool]` (format 115): the first `count` bits of `data`
+    /// (least significant bit of each byte first), as flags. A `count` that is negative or more
+    /// than the bits there are gives an empty array. Pure.
+    BitsUnpack,
+    /// `(flags: Array[bool])` -> `Bytes` (format 115): the flags packed into bytes, least
+    /// significant bit first, padded with zero bits to a whole number of bytes. Pure.
+    BitsPack,
+    /// `(data: Bytes, offsets: Array[i64], codes: Array[i64])` -> `Result[Bytes, Record[StdError]]`
+    /// (format 115): the bytes `data[offsets[c]..offsets[c + 1]]` of each code `c`, one after
+    /// another (a dictionary of texts expanded to the rows that use it). A code outside
+    /// `0..len(offsets) - 1`, offsets that decrease or lie outside `data`, or a result over the
+    /// allocation limit is an `Err`. Pure.
+    BytesExpand,
+    /// `(data: Bytes, width: Int)` -> `Bytes` (format 115): the bytes with every NaN and every
+    /// infinity of 4-byte (`width` 4) or 8-byte (`width` 8) little-endian floats set to zero; any
+    /// other width, or bytes that are not a whole number of values, give the bytes as they are.
+    /// Pure.
+    F64Blank,
+    /// `(data: Bytes, width: Int)` -> `Array[i64]` (format 115): the rows (0-based) of 4-byte
+    /// (`width` 4) or 8-byte (`width` 8) little-endian floats in `data` that hold an infinity (a NaN
+    /// is not one), in order; any other width, or bytes that are not a whole number of values, give
+    /// an empty array. Pure.
+    InfiniteRows,
+    /// `(data: Bytes, width: Int)` -> `Array[bool]` (format 115): for each 4-byte (`width` 4) or
+    /// 8-byte (`width` 8) little-endian float in `data`, whether it is finite (not a NaN, not an
+    /// infinity); any other width, or bytes that are not a whole number of values, give an empty
+    /// array. Pure.
+    FiniteFlags,
+}
+
+impl FramesFunction {
+    pub const FIRST_FORMAT: u32 = 113;
+    /// The first format of the text and `strftime` functions.
+    pub const TEXT_FIRST_FORMAT: u32 = 114;
+    /// The first format of the JSON reader, the row writer, the SQLite column functions, the text
+    /// cell reader and the HTML reader.
+    pub const IO_FIRST_FORMAT: u32 = 115;
+
+    /// The first artifact format that has the function.
+    pub fn min_format(self) -> u32 {
+        match self {
+            FramesFunction::TextEntryInts
+            | FramesFunction::TextEntryMap
+            | FramesFunction::TextEntryMask
+            | FramesFunction::TextDictionary
+            | FramesFunction::FormatInstants => Self::TEXT_FIRST_FORMAT,
+            FramesFunction::JsonReadColumns
+            | FramesFunction::RenderRows
+            | FramesFunction::SqliteQueryColumns
+            | FramesFunction::SqliteInsertColumns
+            | FramesFunction::TextParseColumn
+            | FramesFunction::HtmlParse
+            | FramesFunction::RuntimeLimit
+            | FramesFunction::BytesGather
+            | FramesFunction::BytesTextColumn
+            | FramesFunction::SasExpand
+            | FramesFunction::SasPages
+            | FramesFunction::NonfiniteRows
+            | FramesFunction::BitsUnpack
+            | FramesFunction::BitsPack
+            | FramesFunction::BytesExpand
+            | FramesFunction::F64Blank
+            | FramesFunction::InfiniteRows
+            | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
+            _ => Self::FIRST_FORMAT,
+        }
+    }
+
+    pub const ALL: [FramesFunction; 36] = [
+        FramesFunction::TimeLocalDatetime,
+        FramesFunction::TimeZoneOffset,
+        FramesFunction::TimeParseTimestamps,
+        FramesFunction::Lz4FrameCompress,
+        FramesFunction::Lz4FrameDecompress,
+        FramesFunction::CsvReadColumnsWith,
+        FramesFunction::CsvReadColumnsBytes,
+        FramesFunction::CsvOpenColumns,
+        FramesFunction::CsvNextColumns,
+        FramesFunction::ParquetRowGroups,
+        FramesFunction::ParquetReadColumnsGroups,
+        FramesFunction::FileWriteBytes,
+        FramesFunction::TimeParseTimestampWith,
+        FramesFunction::TextEntryInts,
+        FramesFunction::TextEntryMap,
+        FramesFunction::TextEntryMask,
+        FramesFunction::TextDictionary,
+        FramesFunction::FormatInstants,
+        FramesFunction::JsonReadColumns,
+        FramesFunction::RenderRows,
+        FramesFunction::SqliteQueryColumns,
+        FramesFunction::SqliteInsertColumns,
+        FramesFunction::TextParseColumn,
+        FramesFunction::HtmlParse,
+        FramesFunction::RuntimeLimit,
+        FramesFunction::BytesGather,
+        FramesFunction::BytesTextColumn,
+        FramesFunction::SasExpand,
+        FramesFunction::SasPages,
+        FramesFunction::NonfiniteRows,
+        FramesFunction::BitsUnpack,
+        FramesFunction::BitsPack,
+        FramesFunction::BytesExpand,
+        FramesFunction::F64Blank,
+        FramesFunction::InfiniteRows,
+        FramesFunction::FiniteFlags,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every frames function has a code") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            FramesFunction::TimeLocalDatetime => "TimeLocalDatetime",
+            FramesFunction::TimeZoneOffset => "TimeZoneOffset",
+            FramesFunction::TimeParseTimestamps => "TimeParseTimestamps",
+            FramesFunction::Lz4FrameCompress => "Lz4FrameCompress",
+            FramesFunction::Lz4FrameDecompress => "Lz4FrameDecompress",
+            FramesFunction::CsvReadColumnsWith => "CsvReadColumnsWith",
+            FramesFunction::CsvReadColumnsBytes => "CsvReadColumnsBytes",
+            FramesFunction::CsvOpenColumns => "CsvOpenColumns",
+            FramesFunction::CsvNextColumns => "CsvNextColumns",
+            FramesFunction::ParquetRowGroups => "ParquetRowGroups",
+            FramesFunction::ParquetReadColumnsGroups => "ParquetReadColumnsGroups",
+            FramesFunction::FileWriteBytes => "FileWriteBytes",
+            FramesFunction::TimeParseTimestampWith => "TimeParseTimestampWith",
+            FramesFunction::TextEntryInts => "TextEntryInts",
+            FramesFunction::TextEntryMap => "TextEntryMap",
+            FramesFunction::TextEntryMask => "TextEntryMask",
+            FramesFunction::TextDictionary => "TextDictionary",
+            FramesFunction::FormatInstants => "FormatInstants",
+            FramesFunction::JsonReadColumns => "JsonReadColumns",
+            FramesFunction::RenderRows => "RenderRows",
+            FramesFunction::SqliteQueryColumns => "SqliteQueryColumns",
+            FramesFunction::SqliteInsertColumns => "SqliteInsertColumns",
+            FramesFunction::TextParseColumn => "TextParseColumn",
+            FramesFunction::HtmlParse => "HtmlParse",
+            FramesFunction::RuntimeLimit => "RuntimeLimit",
+            FramesFunction::BytesGather => "BytesGather",
+            FramesFunction::NonfiniteRows => "NonfiniteRows",
+            FramesFunction::BitsUnpack => "BitsUnpack",
+            FramesFunction::BitsPack => "BitsPack",
+            FramesFunction::BytesExpand => "BytesExpand",
+            FramesFunction::F64Blank => "F64Blank",
+            FramesFunction::InfiniteRows => "InfiniteRows",
+            FramesFunction::FiniteFlags => "FiniteFlags",
+            FramesFunction::BytesTextColumn => "BytesTextColumn",
+            FramesFunction::SasExpand => "SasExpand",
+            FramesFunction::SasPages => "SasPages",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    /// Whether the function touches the host's files (and so needs a grant, and is refused by the
+    /// browser VM) rather than being a pure function of its operands.
+    pub fn needs_host(self) -> bool {
+        !matches!(
+            self,
+            FramesFunction::TimeLocalDatetime
+                | FramesFunction::TimeZoneOffset
+                | FramesFunction::TimeParseTimestamps
+                | FramesFunction::TimeParseTimestampWith
+                | FramesFunction::Lz4FrameCompress
+                | FramesFunction::Lz4FrameDecompress
+                | FramesFunction::CsvReadColumnsBytes
+                | FramesFunction::TextEntryInts
+                | FramesFunction::TextEntryMap
+                | FramesFunction::TextEntryMask
+                | FramesFunction::TextDictionary
+                | FramesFunction::FormatInstants
+                | FramesFunction::JsonReadColumns
+                | FramesFunction::RenderRows
+                | FramesFunction::TextParseColumn
+                | FramesFunction::HtmlParse
+                | FramesFunction::RuntimeLimit
+                | FramesFunction::BytesGather
+                | FramesFunction::BytesTextColumn
+                | FramesFunction::SasExpand
+                | FramesFunction::SasPages
+                | FramesFunction::NonfiniteRows
+                | FramesFunction::BitsUnpack
+                | FramesFunction::BitsPack
+                | FramesFunction::BytesExpand
+                | FramesFunction::F64Blank
+                | FramesFunction::InfiniteRows
+                | FramesFunction::FiniteFlags
+        )
+    }
+
+    pub fn operand_types(self) -> Vec<Type> {
+        let instant = Type::Record("Instant".into());
+        let options = Type::Map(Box::new(Type::Text));
+        let reader = Type::NativeResource("FileReader".into());
+        let keys = Type::Record("ParquetKeys".into());
+        match self {
+            FramesFunction::TimeLocalDatetime | FramesFunction::TimeZoneOffset => {
+                vec![instant, Type::Text]
+            }
+            FramesFunction::TimeParseTimestamps => {
+                vec![Type::List(Box::new(Type::Text)), Type::Text]
+            }
+            FramesFunction::TimeParseTimestampWith => vec![Type::Text, Type::Text],
+            FramesFunction::TextEntryInts => vec![Type::List(Box::new(Type::Text)), Type::Int],
+            FramesFunction::TextEntryMap => vec![
+                Type::List(Box::new(Type::Text)),
+                Type::Int,
+                Type::Text,
+                Type::Text,
+                Type::List(Box::new(Type::Int)),
+            ],
+            FramesFunction::TextEntryMask => {
+                vec![Type::List(Box::new(Type::Text)), Type::Text, Type::Int]
+            }
+            FramesFunction::TextDictionary => vec![Type::List(Box::new(Type::Text))],
+            FramesFunction::FormatInstants => {
+                vec![Type::Array(ElementType::I64), Type::Text]
+            }
+            FramesFunction::Lz4FrameCompress => vec![Type::Bytes],
+            FramesFunction::Lz4FrameDecompress => vec![Type::Bytes, Type::Int],
+            FramesFunction::CsvReadColumnsWith | FramesFunction::CsvOpenColumns => {
+                vec![Type::Text, options]
+            }
+            FramesFunction::CsvReadColumnsBytes | FramesFunction::JsonReadColumns => {
+                vec![Type::Bytes, options]
+            }
+            FramesFunction::RenderRows => {
+                let list = |inner: Type| Type::List(Box::new(inner));
+                vec![
+                    list(Type::Array(ElementType::I64)),
+                    list(Type::Array(ElementType::F64)),
+                    list(Type::Array(ElementType::Bool)),
+                    list(list(Type::Text)),
+                    list(Type::Text),
+                ]
+            }
+            FramesFunction::CsvNextColumns => vec![reader, Type::Int],
+            FramesFunction::ParquetRowGroups => vec![Type::Text, keys],
+            FramesFunction::ParquetReadColumnsGroups => vec![
+                Type::Text,
+                Type::List(Box::new(Type::Text)),
+                Type::List(Box::new(Type::Int)),
+                keys,
+            ],
+            FramesFunction::FileWriteBytes => {
+                vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
+            }
+            FramesFunction::TextParseColumn => {
+                vec![Type::Text, Type::List(Box::new(Type::Text)), options]
+            }
+            FramesFunction::HtmlParse => vec![Type::Bytes],
+            FramesFunction::RuntimeLimit => vec![Type::Text],
+            FramesFunction::BytesGather => vec![
+                Type::Bytes,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Bool,
+            ],
+            FramesFunction::NonfiniteRows => vec![Type::Bytes, Type::Int],
+            FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
+            FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
+            FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
+            FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
+            FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
+            FramesFunction::BytesExpand => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+            ],
+            FramesFunction::BytesTextColumn => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Text,
+                Type::Int,
+            ],
+            FramesFunction::SasExpand => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::SasPages => vec![
+                Type::Bytes,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::SqliteQueryColumns => vec![
+                Type::NativeResource("Transaction".into()),
+                Type::Text,
+                Type::List(Box::new(Type::Record("SqlValue".into()))),
+            ],
+            FramesFunction::SqliteInsertColumns => vec![
+                Type::NativeResource("Transaction".into()),
+                Type::Text,
+                Type::List(Box::new(Type::Record("SqlColumn".into()))),
+                Type::Int,
+            ],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    pub fn result_type(self) -> Type {
+        let time_error = || Box::new(Type::Record("TimeError".into()));
+        let file = |ok: Type| Type::Result(Box::new(ok), Box::new(Type::FileError));
+        let columns = || Type::List(Box::new(Type::Record("CsvColumn".into())));
+        match self {
+            FramesFunction::TimeLocalDatetime => {
+                Type::Result(Box::new(Type::Record("LocalDateTime".into())), time_error())
+            }
+            FramesFunction::TimeZoneOffset => Type::Result(Box::new(Type::Int), time_error()),
+            FramesFunction::TimeParseTimestamps => Type::Result(
+                Box::new(Type::Record("TimestampBatch".into())),
+                time_error(),
+            ),
+            FramesFunction::TimeParseTimestampWith => {
+                Type::Result(Box::new(Type::Record("Instant".into())), time_error())
+            }
+            FramesFunction::TextEntryInts => Type::Array(ElementType::I64),
+            FramesFunction::TextEntryMap | FramesFunction::TextDictionary => {
+                Type::Record("TextMapping".into())
+            }
+            FramesFunction::TextEntryMask => Type::Result(
+                Box::new(Type::Array(ElementType::Bool)),
+                Box::new(Type::Text),
+            ),
+            FramesFunction::FormatInstants => {
+                Type::Option(Box::new(Type::Record("TextMapping".into())))
+            }
+            FramesFunction::Lz4FrameCompress => Type::Bytes,
+            FramesFunction::Lz4FrameDecompress => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::CsvReadColumnsWith
+            | FramesFunction::CsvReadColumnsBytes
+            | FramesFunction::TextParseColumn
+            | FramesFunction::JsonReadColumns => file(columns()),
+            FramesFunction::RenderRows => Type::Text,
+            FramesFunction::CsvOpenColumns => file(Type::NativeResource("FileReader".into())),
+            FramesFunction::CsvNextColumns => file(Type::Option(Box::new(columns()))),
+            FramesFunction::ParquetRowGroups => {
+                file(Type::List(Box::new(Type::Record("ParquetRowGroup".into()))))
+            }
+            FramesFunction::ParquetReadColumnsGroups => {
+                file(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
+            }
+            FramesFunction::FileWriteBytes => file(Type::Unit),
+            FramesFunction::SqliteQueryColumns => Type::Result(
+                Box::new(Type::List(Box::new(Type::Record("SqlColumn".into())))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SqliteInsertColumns => Type::Result(
+                Box::new(Type::Int),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::HtmlParse => Type::Result(
+                Box::new(Type::Record("HtmlNodes".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::RuntimeLimit => Type::Int,
+            FramesFunction::BytesGather => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::NonfiniteRows => Type::Array(ElementType::I64),
+            FramesFunction::BitsUnpack => Type::Array(ElementType::Bool),
+            FramesFunction::BitsPack => Type::Bytes,
+            FramesFunction::F64Blank => Type::Bytes,
+            FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
+            FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
+            FramesFunction::BytesExpand => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::BytesTextColumn => Type::Result(
+                Box::new(Type::Record("TextMapping".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SasExpand => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::SasPages => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+        }
+    }
+}
+
 /// Subprocess and signal operations behind `Op::Process`. `run` needs the host's command grant;
 /// codes are part of artifact format 56.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7353,6 +7907,8 @@ pub enum Op {
     Charset(CharsetFunction),
     /// `std:parquet` with keys and nested columns (format 112).
     Parquet(ParquetFunction),
+    /// Runtime support for the frames package (format 113).
+    Frames(FramesFunction),
     Zstd(ZstdFunction),
     Brotli(BrotliFunction),
     Deflate(DeflateFunction),
@@ -7673,7 +8229,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 112;
+    pub const CURRENT_VERSION: u32 = 115;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -7963,6 +8519,12 @@ impl Artifact {
                 "grouping and joining array instructions require artifact format 63",
             ));
         }
+        if self.format_version < 114 && artifact_uses_format_114_arrays(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's array kernels (rolling min, max, quantile and moments, ewm, calendar, select, fill index, rank, running extremes and product, group median and distinct count, hash mixer, merge index) require artifact format 114",
+            ));
+        }
         if self.format_version < 64 && artifact_uses_csv_read_columns(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -8080,6 +8642,26 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "data labels on record fields (`labelled`) require artifact format 106",
+            ));
+        }
+        if self.format_version < FramesFunction::FIRST_FORMAT && artifact_uses_frames(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's JSON, row, SQLite column, text cell and HTML functions require artifact format 115",
+            ));
+        }
+        if self.format_version < FramesFunction::TEXT_FIRST_FORMAT
+            && artifact_uses_frames_text(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's text and strftime kernels require artifact format 114",
             ));
         }
         if self.format_version < ParquetFunction::FIRST_FORMAT && artifact_uses_parquet_keyed(self)
@@ -8595,6 +9177,11 @@ impl Artifact {
                     Op::Parquet(function) => {
                         w.u8(254);
                         w.u8(16);
+                        w.u8(function.code());
+                    }
+                    Op::Frames(function) => {
+                        w.u8(254);
+                        w.u8(17);
                         w.u8(function.code());
                     }
                     Op::Regex(function) if function.is_group5() => {
@@ -9856,6 +10443,35 @@ impl Artifact {
                                     PARQUET_KEYED_REQUIRES_112,
                                 ));
                             }
+                            17 if format_version >= FramesFunction::FIRST_FORMAT => {
+                                match FramesFunction::from_code(code) {
+                                    Some(function) if function.min_format() > format_version => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_VERSION",
+                                            format!(
+                                                "the frames package's kernel `{}` requires artifact format {}",
+                                                function.op_name(),
+                                                function.min_format()
+                                            ),
+                                        ));
+                                    }
+                                    Some(function) => Op::Frames(function),
+                                    None => {
+                                        return Err(ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            format!(
+                                                "frames instruction has unknown function code {code}"
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            17 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    FRAMES_REQUIRES_113,
+                                ));
+                            }
                             _ => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_ENCODING",
@@ -10674,6 +11290,14 @@ fn artifact_uses_format_63_arrays(artifact: &Artifact) -> bool {
     })
 }
 
+fn artifact_uses_format_114_arrays(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(instruction.op, Op::Array(array_function, _) if array_function.min_format() >= 114)
+        })
+    })
+}
+
 fn artifact_uses_general_sort(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function
@@ -10979,6 +11603,33 @@ fn artifact_uses_toml_lists(artifact: &Artifact) -> bool {
             .code
             .iter()
             .any(|instruction| matches!(instruction.op, Op::TomlGetTextList | Op::TomlKeys))
+    })
+}
+
+const FRAMES_REQUIRES_113: &str = "time zone lookup, batch timestamp parsing, the LZ4 frame format, CSV reading with options, Parquet row groups and byte writers require artifact format 113";
+
+fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::TEXT_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::IO_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| matches!(instruction.op, Op::Frames(_)))
     })
 }
 
@@ -11817,6 +12468,16 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                         | Op::ParquetReadColumns
                         | Op::ParquetWriteColumns
                         | Op::Parquet(_)
+                        | Op::Frames(
+                            FramesFunction::CsvReadColumnsWith
+                            | FramesFunction::CsvOpenColumns
+                            | FramesFunction::CsvNextColumns
+                            | FramesFunction::ParquetRowGroups
+                            | FramesFunction::ParquetReadColumnsGroups
+                            | FramesFunction::FileWriteBytes
+                            | FramesFunction::SqliteQueryColumns
+                            | FramesFunction::SqliteInsertColumns,
+                        )
                         | Op::CsvOpen
                         | Op::CsvNext
                         | Op::CsvReadColumns
@@ -12578,6 +13239,8 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteTextAtomic
         | Op::WriteBytes
         | Op::ParquetWriteColumns
+        | Op::Parquet(ParquetFunction::WriteColumns)
+        | Op::Frames(FramesFunction::FileWriteBytes)
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
         | Op::HostCall(..)

@@ -1,0 +1,853 @@
+# Statistics of one column: reductions with options (skipna, min_count, ddof), quantiles, mode, distinct values
+# and their counts, minimum, maximum, sum and mean of every kind that has them, `between`, duplicates, and shifted
+# and differenced columns.
+#
+# A reduction that gives a number returns `Result[Option[Float64], StdError]`: `None` where pandas gives `NaN`
+# (no values, too few values, a missing value with `skipna` false), `E_FRAME_KIND` for a column that is not
+# `i64`, `f64`, `bool` or a narrow number kind, `E_FRAME_VALUE` for a bad option. The reductions that keep the
+# column's kind (minimum, sum, mean of a duration or timestamp or decimal) are the `_scalar` functions.
+
+import "std:text"
+import "std:math"
+import "arith.gu"
+import "column.gu"
+import "common.gu"
+import "convert.gu"
+import "factorize.gu"
+import "frame.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
+import "kinds_interval.gu"
+import "missing.gu"
+import "options.gu"
+import "rank.gu"
+import "kinds_duration.gu"
+import "reduce.gu"
+import "scalar.gu"
+
+fn err_kind(column: Column, wanted: Text) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected " + wanted)
+
+# ---- NA-11, STAT-01, STAT-02: reductions with options -------------------------------------------------------------
+
+fn numeric_stat(column: Column, func: Text, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    if not column_is_numeric_value(column) and column_kind(column) != "bool":
+        return Err(err_kind(column, "a number kind or bool"))
+    let rows = column_len(column)
+    var values = column_float_view(column)
+    if column_missing(column) > 0:
+        set values = array_filter(values, column_valid(column))
+    return reduce_values(values, column_missing(column) > 0, func, options)
+
+# The reduction `func` (`sum prod mean median min max std var sem skew kurt count nunique`) with the options of
+# `ReduceOptions` (`skipna`, `min_count`, `ddof`), as pandas'.
+pub fn column_stat_with(column: Column, func: Text, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, func, options)
+
+pub fn column_sum_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "sum", options)
+
+pub fn column_prod_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "prod", options)
+
+pub fn column_mean_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "mean", options)
+
+pub fn column_median_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "median", options)
+
+pub fn column_min_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "min", options)
+
+pub fn column_max_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "max", options)
+
+pub fn column_std_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "std", options)
+
+pub fn column_var_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "var", options)
+
+pub fn column_sem_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "sem", options)
+
+pub fn column_skew_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "skew", options)
+
+pub fn column_kurt_with(column: Column, options: ReduceOptions) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "kurt", options)
+
+# `prod(min_count)`: the product of the present values (1.0 for none unless `min_count` asks for more).
+pub fn column_prod(column: Column, min_count: Int) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "prod", reduce_with_min_count(reduce_options(), min_count))
+
+# `sem(ddof)`, `skew()`, `kurt()`: the standard error of the mean, and the bias-corrected skewness and excess
+# kurtosis (pandas' formulas).
+pub fn column_sem(column: Column, ddof: Int) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "sem", reduce_with_ddof(reduce_options(), ddof))
+
+pub fn column_skew(column: Column) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "skew", reduce_options())
+
+pub fn column_kurt(column: Column) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "kurt", reduce_options())
+
+# `std(ddof)` and `var(ddof)`.
+pub fn column_std_ddof(column: Column, ddof: Int) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "std", reduce_with_ddof(reduce_options(), ddof))
+
+pub fn column_var_ddof(column: Column, ddof: Int) -> Result[Option[Float64], StdError]:
+    return numeric_stat(column, "var", reduce_with_ddof(reduce_options(), ddof))
+
+# ---- dense codes for every kind ------------------------------------------------------------------------------------
+
+# Codes over the rows where `valid` is true, numbering the distinct `keys` in order of first appearance; -1 for the
+# other rows.
+fn codes_over_valid(keys: Array[i64], valid: Array[bool]) -> Array[i64]:
+    let rows = array_size(keys)
+    if rows == 0:
+        return keys
+    let found = array_factorize(array_filter(keys, valid))
+    if array_size(found) == 0:
+        return array_i64_full([rows], -1)
+    let index = array_clip(array_sub_scalar(array_cumsum(array_to_i64(valid)), 1), 0, array_size(found) - 1)
+    return array_where(valid, array_take(found, index), array_i64_full([rows], -1))
+
+fn text_codes(values: List[Text], valid: Array[bool]) -> Array[i64]:
+    var table: Map[Text, Int] = {}
+    var codes: List[Int] = []
+    var row = 0
+    var next = 0
+    while row < len(values):
+        if array_get(valid, row):
+            match map_get(table, values[row]):
+                Some(code):
+                    set codes = list_push(codes, code)
+                None:
+                    set table = map_set(table, values[row], next)
+                    set codes = list_push(codes, next)
+                    set next = next + 1
+        else:
+            set codes = list_push(codes, -1)
+        set row = row + 1
+    return array_i64(codes)
+
+# One code per row, equal for equal values, numbered by first appearance; -1 for a missing value. Every kind with
+# equality works (`json` by its text, `decimal` by value, `interval` by both ends); `list`, `struct`, `map` and
+# `bytes` are `E_FRAME_KIND`, as pandas and pyarrow refuse them.
+pub fn column_dense_codes(column: Column) -> Result[Array[i64], StdError]:
+    let kind = column_kind(column)
+    if kind == "list" or kind == "struct" or kind == "map" or kind == "bytes":
+        return Err(err_kind(column, "a kind with equality (not " + kind + ")"))
+    if kind == "sparse":
+        return column_dense_codes(sparse_dense(column))
+    let valid = column_valid(column)
+    if kind == "decimal":
+        var keys: List[Text] = []
+        for value in decimal_unscaled_values(column):
+            set keys = list_push(keys, int_to_text(value))
+        return Ok(text_codes(keys, valid))
+    if kind == "interval":
+        let left = column_dense_codes(column_interval_left(column)?)?
+        let right = column_dense_codes(column_interval_right(column)?)?
+        var width = 1
+        if array_size(right) > 0:
+            set width = array_max(right) + 2
+        let composite = array_add(array_mul_scalar(array_add_scalar(left, 1), width), array_add_scalar(right, 1))
+        return Ok(codes_over_valid(composite, valid))
+    let done = column_factorize(column, false)?
+    return Ok(column_ints(done.codes))
+
+fn group_total(codes: Array[i64]) -> Int:
+    if array_size(codes) == 0:
+        return 0
+    let top = array_max(codes)
+    if top < 0:
+        return 0
+    return top + 1
+
+# ---- STAT-07: nunique ---------------------------------------------------------------------------------------
+
+# `Series.nunique(dropna)`: how many distinct values; with `dropna` false a missing value counts as one.
+pub fn column_nunique(column: Column, dropna: Bool) -> Result[Int, StdError]:
+    let codes = column_dense_codes(column)?
+    var count = group_total(codes)
+    if not dropna and column_missing(column) > 0:
+        set count = count + 1
+    return Ok(count)
+
+# `DataFrame.nunique()`: a frame of `column` and `nunique`.
+pub fn frame_nunique(frame: Frame) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    var counts: List[Int] = []
+    for column in frame_columns(frame):
+        set names = list_push(names, column_name(column))
+        set counts = list_push(counts, column_nunique(column, true)?)
+    return frame_new([column_text("column", names), column_i64("nunique", counts)])
+
+# ---- STAT-04: mode --------------------------------------------------------------------------------------------------
+
+# `Series.mode(dropna)`: every most frequent value, in ascending order, as a column of the same kind. With
+# `dropna` false a missing value counts, and is listed (last) when it is among the most frequent.
+pub fn column_mode(column: Column, dropna: Bool) -> Result[Column, StdError]:
+    let codes = column_dense_codes(column)?
+    let groups = group_total(codes)
+    let rows = column_len(column)
+    let counts = array_count_by(array_filter(codes, array_ge_scalar(codes, 0)), groups)
+    let first = array_first_index(array_filter(codes, array_ge_scalar(codes, 0)), groups)
+    let present_rows = array_filter(array_i64_range(0, rows, 1), array_ge_scalar(codes, 0))
+    let missing = column_missing(column)
+    var best = 0
+    if groups > 0:
+        set best = array_max(counts)
+    var include_missing = false
+    if not dropna and missing > 0 and missing >= best:
+        set include_missing = true
+        set best = missing
+    if best == 0:
+        return Ok(column_take(column, array_i64_zeros([0])))
+    var picks = array_take(present_rows, array_filter(first, array_eq_scalar(counts, best)))
+    if groups == 0:
+        set picks = array_i64_zeros([0])
+    let chosen = column_take(column, picks)
+    var sorted = chosen
+    if column_len(chosen) > 1:
+        set sorted = column_sort(chosen, true, false)?
+    if include_missing:
+        let gap = column_take_or_missing(column, array_i64_full([1], -1))
+        set sorted = column_concat([sorted, gap])?
+    return Ok(sorted)
+
+# `DataFrame.mode()`: a frame with each named column's modes (all columns when `names` is empty); shorter columns
+# are missing at the end.
+pub fn frame_mode(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    var modes: List[Column] = []
+    var height = 0
+    for name in chosen:
+        let one = column_mode(frame_column(frame, name)?, true)?
+        if column_len(one) > height:
+            set height = column_len(one)
+        set modes = list_push(modes, one)
+    var columns: List[Column] = []
+    for one in modes:
+        let picks = array_where(array_lt_scalar(array_i64_range(0, height, 1), column_len(one)), array_i64_range(0, height, 1), array_i64_full([height], -1))
+        set columns = list_push(columns, column_take_or_missing(one, picks))
+    return frame_new(columns)
+
+# ---- STAT-03: quantiles ---------------------------------------------------------------------------------------------
+
+fn quantile_input(column: Column) -> Result[Array[f64], StdError]:
+    let kind = column_kind(column)
+    if column_is_numeric_value(column) or kind_is_counting(kind):
+        let all = column_float_view(column)
+        if column_missing(column) > 0:
+            return Ok(array_filter(all, column_valid(column)))
+        return Ok(all)
+    return Err(err_kind(column, "a number, timestamp, date, time or duration"))
+
+fn kind_is_counting(kind: Text) -> Bool:
+    return kind == "timestamp" or kind == "date" or kind == "time" or kind == "duration"
+
+fn round_to_int(value: Float64) -> Int:
+    let low = float_to_int(math_floor(value))
+    let gap = value - int_to_float(low)
+    if gap > 0.5:
+        return low + 1
+    if gap < 0.5:
+        return low
+    if low % 2 == 0:
+        return low
+    return low + 1
+
+# `Series.quantile(q)` for several `q`: a column named like the input, one row a quantile. `interpolation` is
+# `linear`, `lower`, `higher`, `midpoint` or `nearest`. A timestamp, date, time or duration column gives the same
+# kind. A `q` outside 0 to 1 is `E_FRAME_VALUE`; a column with no values gives missing results.
+
+pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) -> Result[Column, StdError]:
+    if kind_is_counting(column_kind(column)):
+        if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
+            return Err(frame_error("E_FRAME_VALUE", "interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+        var raw = column_ints(column)
+        if column_missing(column) > 0:
+            set raw = array_filter(raw, column_valid(column))
+        let sorted = array_sort(raw)
+        var exact: List[Int] = []
+        var there: List[Bool] = []
+        for q in qs:
+            if q < 0.0 or q > 1.0:
+                return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
+            if array_size(sorted) == 0:
+                set exact = list_push(exact, 0)
+                set there = list_push(there, false)
+            else:
+                set exact = list_push(exact, quantile_of_ticks_like_pandas(sorted, q, interpolation))
+                set there = list_push(there, true)
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), array_i64(exact), array_bool(there)), column_meta(column)))
+    let values = quantile_input(column)?
+    var results: List[Float64] = []
+    var present: List[Bool] = []
+    for q in qs:
+        if q < 0.0 or q > 1.0:
+            return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
+        if array_size(values) == 0:
+            set results = list_push(results, 0.0)
+            set present = list_push(present, false)
+        else:
+            set results = list_push(results, reduce_quantile(values, q, interpolation)?)
+            set present = list_push(present, true)
+    let kind = column_kind(column)
+    if kind_is_counting(kind):
+        var ticks: List[Int] = []
+        for value in results:
+            set ticks = list_push(ticks, round_to_int(value))
+        let made = column_from_ints_kind(column_name(column), kind, array_i64(ticks), array_bool(present))
+        return Ok(column_with_meta_map(made, column_meta(column)))
+    return Ok(column_from_f64(column_name(column), array_f64(results), array_bool(present)))
+
+# `DataFrame.quantile(q)`: a frame with a `quantile` column holding `qs` and one column per named number or
+# temporal column (all of them when `names` is empty).
+pub fn frame_quantile(frame: Frame, names: List[Text], qs: List[Float64], interpolation: Text) -> Result[Frame, StdError]:
+    var columns: List[Column] = [column_f64("quantile", qs)]
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame_columns(frame):
+            if (column_is_numeric_value(column) and column_kind(column) != "bool") or kind_is_counting(column_kind(column)):
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        set columns = list_push(columns, column_quantiles(frame_column(frame, name)?, qs, interpolation)?)
+    return frame_new(columns)
+
+# ---- STAT-06: value counts -------------------------------------------------------------------------------------------
+
+fn around(value: Float64, digits: Int) -> Float64:
+    let factor = pow10(digits)
+    return int_to_float(round_to_int(value * factor)) / factor
+
+fn pow10(digits: Int) -> Float64:
+    var result = 1.0
+    var left = digits
+    if digits < 0:
+        set left = -digits
+    while left > 0:
+        set result = result * 10.0
+        set left = left - 1
+    if digits < 0:
+        return 1.0 / result
+    return result
+
+# pandas' `_round_frac`: round to `precision` significant places beyond the leading zeros of the fraction.
+fn round_frac(value: Float64, precision: Int) -> Float64:
+    if value == 0.0:
+        return value
+    let whole = float_to_int(value)
+    var digits = precision
+    if whole == 0:
+        let fraction = abs_float(value - int_to_float(whole))
+        var zeros = 0
+        var scaled = fraction
+        while scaled < 0.1:
+            set scaled = scaled * 10.0
+            set zeros = zeros + 1
+        set digits = zeros + precision
+    return around(value, digits)
+
+fn abs_float(value: Float64) -> Float64:
+    if value < 0.0:
+        return -value
+    return value
+
+# The edges `pd.cut(x, bins)` cuts at for `bins` equal-width bins (the first one lowered by 0.1% of the range), and
+# the labels pandas shows for them: each edge rounded to the fewest digits (at least three) that keeps the edges
+# apart, the first label lowered by one unit of the last digit (the first bin includes its lower edge).
+record Cuts:
+    edges: List[Float64]
+    labels: List[Float64]
+
+fn cut_edges(low: Float64, high: Float64, bins: Int) -> Cuts:
+    var mn = low
+    var mx = high
+    if mn == mx:
+        var shift = 0.001 * abs_float(mn)
+        if mn == 0.0:
+            set shift = 0.001
+        set mn = mn - shift
+        set mx = mx + shift
+    var edges: List[Float64] = []
+    var at = 0
+    while at <= bins:
+        set edges = list_push(edges, mn + (mx - mn) * int_to_float(at) / int_to_float(bins))
+        set at = at + 1
+    if low != high:
+        set edges = list_set(edges, 0, edges[0] - (high - low) * 0.001)
+    var precision = 3
+    var rounded: List[Float64] = edges
+    var settled = false
+    while not settled and precision < 20:
+        set rounded = []
+        for edge in edges:
+            set rounded = list_push(rounded, round_frac(edge, precision))
+        set settled = true
+        var step = 1
+        while step < len(rounded):
+            if rounded[step] <= rounded[step - 1]:
+                set settled = false
+            set step = step + 1
+        if not settled:
+            set precision = precision + 1
+    if precision >= 20:
+        set precision = 3
+        set rounded = []
+        for edge in edges:
+            set rounded = list_push(rounded, round_frac(edge, precision))
+    set rounded = list_set(rounded, 0, rounded[0] - pow10(-precision))
+    return Cuts(edges, rounded)
+
+# `value_counts` of a category column: every category is listed in category order (an unused one with 0), then the
+# rows are ordered by count (stable, so equal counts keep category order). `dropna` false adds the missing rows last.
+fn category_value_counts(column: Column, options: ValueCountsOptions) -> Result[Frame, StdError]:
+    let cats = column_categories(column)?
+    let total = column_len(cats)
+    let codes = array_filter(column_codes(column), column_valid(column))
+    var counts = array_count_by(codes, total)
+    var picks = array_i64_range(0, total, 1)
+    let gaps = column_missing(column)
+    if not options.dropna and gaps > 0:
+        set counts = array_concat([counts, array_i64([gaps])])
+        set picks = array_concat([picks, array_i64([-1])])
+    var order = array_i64_range(0, array_size(counts), 1)
+    if options.sort:
+        if options.ascending:
+            set order = array_argsort(counts)
+        else:
+            set order = array_argsort(array_neg(counts))
+    let ordered_picks = array_take(picks, order)
+    let ordered_counts = array_take(counts, order)
+    let shown = column_category_from_codes_with("value", ordered_picks, cats, column_is_ordered(column))?
+    var tally = column_from_i64("count", ordered_counts, array_bool_zeros([0]))
+    if options.normalize:
+        let size = array_sum(counts)
+        set tally = column_from_f64("proportion", array_div_scalar(array_to_f64(ordered_counts), int_to_float(size)), array_bool_zeros([0]))
+    return frame_new([shown, tally])
+
+# `Series.value_counts(...)` with its options. The result has `value` and `count` columns (`proportion` instead of
+# `count` with `normalize`), most frequent first (ties in order of first appearance; `ascending` reverses the
+# order of counts); `sort` false keeps the order of first appearance (of the bins with `bins`). `dropna` false
+# counts the missing values as a row. `bins` of 1 or more cuts a number column into that many equal-width bins
+# first (right-closed intervals, as `pd.cut`), listing every bin including empty ones.
+pub fn column_value_counts_with(column: Column, options: ValueCountsOptions) -> Result[Frame, StdError]:
+    if column_kind(column) == "category" and options.bins == 0:
+        return category_value_counts(column, options)
+    var value_column = column
+    var codes = array_i64_zeros([0])
+    var groups = 0
+    if options.bins > 0:
+        if not column_is_numeric_value(column) or column_kind(column) == "bool":
+            return Err(err_kind(column, "a number kind (for bins)"))
+        let present = array_filter(column_float_view(column), column_valid(column))
+        if array_size(present) == 0:
+            return Err(frame_error("E_FRAME_VALUE", "cannot cut a column with no values into bins"))
+        let cuts = cut_edges(array_min(present), array_max(present), options.bins)
+        let edges = cuts.edges
+        let lows = array_f64(list_slice(cuts.labels, 0, options.bins))
+        let highs = array_f64(list_slice(cuts.labels, 1, options.bins + 1))
+        set value_column = column_interval(column_name(column), column_from_f64("left", lows, array_bool_zeros([0])), column_from_f64("right", highs, array_bool_zeros([0])), "right")?
+        var bin_codes: List[Int] = []
+        let values = column_float_view(column)
+        let valid = column_valid(column)
+        var row = 0
+        while row < column_len(column):
+            var found = -1
+            if array_get(valid, row):
+                var at = 0
+                while found < 0 and at < options.bins:
+                    if array_get(values, row) > edges[at] and array_get(values, row) <= edges[at + 1]:
+                        set found = at
+                    set at = at + 1
+            set bin_codes = list_push(bin_codes, found)
+            set row = row + 1
+        set codes = array_i64(bin_codes)
+        set groups = options.bins
+    else:
+        set codes = column_dense_codes(column)?
+        set groups = group_total(codes)
+    let present_rows = array_filter(array_i64_range(0, column_len(column), 1), array_ge_scalar(codes, 0))
+    let present_codes = array_filter(codes, array_ge_scalar(codes, 0))
+    var counts = array_i64_zeros([0])
+    var picks = array_i64_zeros([0])
+    if options.bins > 0:
+        set counts = array_count_by(present_codes, groups)
+        set picks = array_i64_range(0, groups, 1)
+    else:
+        set counts = array_count_by(present_codes, groups)
+        set picks = array_take(present_rows, array_first_index(present_codes, groups))
+    let gaps = column_missing(column)
+    var firsts = picks
+    var totals = counts
+    if not options.dropna and gaps > 0:
+        let first_gap = array_argmax(array_to_i64(array_not(column_valid(column))))
+        set totals = array_concat([counts, array_i64([gaps])])
+        if options.bins > 0:
+            set firsts = array_concat([picks, array_i64([-1])])
+        else:
+            set firsts = array_concat([picks, array_i64([first_gap])])
+    var order = array_i64_range(0, array_size(totals), 1)
+    if not options.dropna and gaps > 0 and options.bins == 0:
+        set order = array_argsort(firsts)
+    if options.sort:
+        let by_start = array_take(totals, order)
+        var within = array_i64_zeros([0])
+        if options.ascending:
+            set within = array_argsort(by_start)
+        else:
+            set within = array_argsort(array_neg(by_start))
+        set order = array_take(order, within)
+    let ordered_picks = array_take(firsts, order)
+    var values_out = column_take_or_missing(value_column, ordered_picks)
+    if not options.dropna and gaps > 0 and options.bins == 0:
+        set values_out = column_take(value_column, ordered_picks)
+    let ordered_counts = array_take(totals, order)
+    var tally = column_from_i64("count", ordered_counts, array_bool_zeros([0]))
+    if options.normalize:
+        let size = array_sum(totals)
+        set tally = column_from_f64("proportion", array_div_scalar(array_to_f64(ordered_counts), int_to_float(size)), array_bool_zeros([0]))
+    return frame_new([column_rename(values_out, "value"), tally])
+
+# ---- STAT-12 and STAT-13: minimum, maximum, sum, mean of every kind ---------------------------------------------------
+
+fn ordered_only(column: Column) -> Result[Bool, StdError]:
+    if column_kind(column) == "category" and not column_is_ordered(column):
+        return Err(err_kind(column, "an ordered category"))
+    return Ok(true)
+
+# `Series.min()` / `max()` (skipna) as a scalar of the column's kind: numbers, text (by Unicode scalar value), bool,
+# date, time, timestamp, duration, period, decimal, ordered category, interval. No value gives a missing scalar.
+pub fn column_min_scalar(column: Column) -> Result[Scalar, StdError]:
+    let checked = ordered_only(column)?
+    match column_argmin(column)?:
+        Some(at):
+            return Ok(column_get(column, at))
+        None:
+            return Ok(scalar_missing())
+
+pub fn column_max_scalar(column: Column) -> Result[Scalar, StdError]:
+    let checked = ordered_only(column)?
+    match column_argmax(column)?:
+        Some(at):
+            return Ok(column_get(column, at))
+        None:
+            return Ok(scalar_missing())
+
+fn one_of_kind(column: Column, ticks: Int) -> Scalar:
+    let made = column_from_ints_kind(column_name(column), column_kind(column), array_i64([ticks]), array_bool_zeros([0]))
+    return column_get(column_with_meta_map(made, column_meta(column)), 0)
+
+# numpy's float64 sum of a block of values: under 8 values one by one; up to 128 with eight running sums (value `i` goes to sum `i % 8`)
+# joined as ((0 + 1) + (2 + 3)) + ((4 + 5) + (6 + 7)), then the tail one by one; more than that in two halves, the first a multiple of 8.
+fn np_block_sum(values: Array[f64], start: Int, n: Int) -> Float64:
+    if n < 8:
+        var total = 0.0
+        var at = 0
+        while at < n:
+            set total = total + array_get(values, start + at)
+            set at = at + 1
+        return total
+    if n <= 128:
+        var r0 = array_get(values, start)
+        var r1 = array_get(values, start + 1)
+        var r2 = array_get(values, start + 2)
+        var r3 = array_get(values, start + 3)
+        var r4 = array_get(values, start + 4)
+        var r5 = array_get(values, start + 5)
+        var r6 = array_get(values, start + 6)
+        var r7 = array_get(values, start + 7)
+        var at = 8
+        let stop = n - n % 8
+        while at < stop:
+            set r0 = r0 + array_get(values, start + at)
+            set r1 = r1 + array_get(values, start + at + 1)
+            set r2 = r2 + array_get(values, start + at + 2)
+            set r3 = r3 + array_get(values, start + at + 3)
+            set r4 = r4 + array_get(values, start + at + 4)
+            set r5 = r5 + array_get(values, start + at + 5)
+            set r6 = r6 + array_get(values, start + at + 6)
+            set r7 = r7 + array_get(values, start + at + 7)
+            set at = at + 8
+        var total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+        while at < n:
+            set total = total + array_get(values, start + at)
+            set at = at + 1
+        return total
+    var half = n // 2
+    set half = half - half % 8
+    return np_block_sum(values, start, half) + np_block_sum(values, start + half, n - half)
+
+# `np.sum(ints, dtype=float64)`: blocks of 8192 values summed as above and added in order.
+fn np_sum_f64(values: Array[f64]) -> Float64:
+    var total = 0.0
+    var at = 0
+    let n = array_size(values)
+    while at < n:
+        var size = n - at
+        if size > 8192:
+            set size = 8192
+        set total = total + np_block_sum(values, at, size)
+        set at = at + size
+    return total
+
+# The mean of the whole counts of a timestamp or duration column as pandas takes it: the counts (a missing one as 0) summed in float64 the way
+# numpy sums them, divided by the number present in float64, and cut toward zero to a whole count. Where every partial sum is exact in a
+# float64 this is the exact mean cut toward zero; beyond 2^53 it carries pandas' own rounding, to the last count.
+fn ticks_mean_like_pandas(column: Column) -> Int:
+    let present = present_ints(column)
+    let count = array_size(present)
+    var whole = column_int_view(column)
+    if column_missing(column) > 0:
+        set whole = array_where(column_valid(column), whole, array_i64_zeros([column_len(column)]))
+    let rows = array_size(whole)
+    var sum = 0.0
+    let bound = 9007199254740992 // rows
+    if array_max(whole) <= bound and array_min(whole) >= 0 - bound:
+        set sum = int_to_float(exact_sum(whole))
+    else:
+        set sum = np_sum_f64(array_to_f64(whole))
+    return float_to_int(sum / int_to_float(count))
+
+fn exact_sum(values: Array[i64]) -> Int:
+    var total = 0
+    var at = 0
+    while at < array_size(values):
+        set total = total + array_get(values, at)
+        set at = at + 1
+    return total
+
+fn present_ints(column: Column) -> Array[i64]:
+    let all = column_int_view(column)
+    if column_missing(column) > 0:
+        return array_filter(all, column_valid(column))
+    return all
+
+# Half-even division of `numerator` by a positive `divisor`.
+fn divide_even(numerator: Int, divisor: Int) -> Int:
+    let low = numerator // divisor
+    let rest = numerator - low * divisor
+    if rest * 2 > divisor:
+        return low + 1
+    if rest * 2 < divisor:
+        return low
+    if low % 2 == 0:
+        return low
+    return low + 1
+
+fn decimal_text(unscaled: Int, scale: Int) -> Text:
+    var negative = unscaled < 0
+    var digits = int_to_text(unscaled)
+    if negative:
+        set digits = text_slice(digits, 1, len(digits))
+    while len(digits) <= scale:
+        set digits = "0" + digits
+    var out = digits
+    if scale > 0:
+        set out = text_slice(digits, 0, len(digits) - scale) + "." + text_slice(digits, len(digits) - scale, len(digits))
+    if negative:
+        return "-" + out
+    return out
+
+# `Series.sum()` (skipna) as a scalar: `i64` and the narrow integers give an exact `i64` sum, `f64` an `f64`, `bool`
+# the number of true values, `duration` a duration, `decimal` the exact decimal sum. No present value gives 0 (the
+# zero of the kind); another kind is `E_FRAME_KIND`.
+pub fn column_sum_scalar(column: Column) -> Result[Scalar, StdError]:
+    let kind = column_kind(column)
+    if kind == "f64" or kind == "f32":
+        return Ok(scalar_f64(array_sum(column_present_floats(column))))
+    if kind == "bool" or kind == "i64" or kind_is_integral(kind):
+        return Ok(scalar_i64(exact_sum(present_ints(column))))
+    if kind == "duration":
+        return Ok(one_of_kind(column, exact_sum(present_ints(column))))
+    if kind == "decimal":
+        var total = 0
+        var row = 0
+        let values = decimal_unscaled_values(column)
+        while row < len(values):
+            if array_get(column_valid(column), row):
+                set total = total + values[row]
+            set row = row + 1
+        return Ok(scalar_decimal(decimal_text(total, decimal_scale(column))))
+    return Err(err_kind(column, "a number, bool, duration or decimal"))
+
+# `Series.mean()` (skipna) as a scalar: numbers and bool give an `f64`; `duration` and `timestamp` give their own
+# kind (rounded to the unit); `decimal` gives a decimal of the same scale (half to even). No present value gives a
+# missing scalar.
+pub fn column_mean_scalar(column: Column) -> Result[Scalar, StdError]:
+    let kind = column_kind(column)
+    if column_count(column) == 0:
+        if column_is_numeric_value(column) or kind_is_counting(kind) or kind == "decimal":
+            return Ok(scalar_missing())
+        return Err(err_kind(column, "a number, bool, duration, timestamp or decimal"))
+    if column_is_numeric_value(column):
+        return Ok(scalar_f64(array_mean(column_present_floats(column))))
+    if kind == "bool":
+        return Ok(scalar_f64(array_mean(array_filter(column_float_view(column), column_valid(column)))))
+    if kind == "duration" or kind == "timestamp":
+        return Ok(one_of_kind(column, ticks_mean_like_pandas(column)))
+    if kind == "decimal":
+        var total = 0
+        var row = 0
+        let values = decimal_unscaled_values(column)
+        while row < len(values):
+            if array_get(column_valid(column), row):
+                set total = total + values[row]
+            set row = row + 1
+        return Ok(scalar_decimal(decimal_text(divide_even(total, column_count(column)), decimal_scale(column))))
+    return Err(err_kind(column, "a number, bool, duration, timestamp or decimal"))
+
+# `Series.std()` (skipna, ddof 1) as a scalar: numbers and bool give an `f64`; a `timestamp` or `duration` column gives a duration in
+# its unit, cut toward zero as pandas does; fewer than two present values give a missing scalar. `var` and `sem` of a timestamp or a
+# duration are errors in pandas and are `E_FRAME_KIND` here.
+pub fn column_std_scalar(column: Column) -> Result[Scalar, StdError]:
+    let kind = column_kind(column)
+    if kind == "timestamp" or kind == "duration":
+        let values = present_ints(column)
+        if array_size(values) < 2:
+            return Ok(scalar_missing())
+        let made = column_duration_units(column_name(column), array_i64([ticks_std(values)]), array_bool_zeros([0]), column_unit(column))?
+        return Ok(column_get(made, 0))
+    match numeric_stat(column, "std", reduce_options())?:
+        Some(value):
+            return Ok(scalar_f64(value))
+        None:
+            return Ok(scalar_missing())
+
+# `Series.median()` of a timestamp, date, time or duration column (the midpoint of the two middle values, rounded
+# to the unit), or of a number column as an `f64`; missing for no value.
+pub fn column_median_scalar(column: Column) -> Result[Scalar, StdError]:
+    let kind = column_kind(column)
+    if column_count(column) == 0:
+        if column_is_numeric_value(column) or kind_is_counting(kind):
+            return Ok(scalar_missing())
+        return Err(err_kind(column, "a number, timestamp, date, time or duration"))
+    if column_is_numeric_value(column):
+        match reduce_median(column_present_floats(column)):
+            Some(value):
+                return Ok(scalar_f64(value))
+            None:
+                return Ok(scalar_missing())
+    if kind_is_counting(kind):
+        let sorted = array_sort(present_ints(column))
+        let count = array_size(sorted)
+        if count % 2 == 1:
+            return Ok(one_of_kind(column, array_get(sorted, count // 2)))
+        return Ok(one_of_kind(column, divide_even(array_get(sorted, count // 2 - 1) + array_get(sorted, count // 2), 2)))
+    return Err(err_kind(column, "a number, timestamp, date, time or duration"))
+
+# ---- STAT-16: between ---------------------------------------------------------------------------------------------------
+
+# `Series.between(left, right, inclusive)`: whether each value lies between `low` and `high`; `inclusive` is
+# `both`, `neither`, `left` or `right`. Works on every kind that compares (numbers, text, timestamp, date,
+# duration, decimal, ordered category); a missing value gives a missing result.
+pub fn column_between_with(column: Column, low: Scalar, high: Scalar, inclusive: Text) -> Result[Column, StdError]:
+    if inclusive != "both" and inclusive != "neither" and inclusive != "left" and inclusive != "right":
+        return Err(frame_error("E_FRAME_VALUE", "inclusive must be both, neither, left or right, not `" + inclusive + "`"))
+    var low_op = ">"
+    if inclusive == "both" or inclusive == "left":
+        set low_op = ">="
+    var high_op = "<"
+    if inclusive == "both" or inclusive == "right":
+        set high_op = "<="
+    let rows = column_len(column)
+    let lower = column_compare_columns(column, low_op, column_full(column_name(column), low, rows)?)?
+    let upper = column_compare_columns(column, high_op, column_full(column_name(column), high, rows)?)?
+    return Ok(column_from_bool(column_name(column), array_and(lower, upper), column_valid(column)))
+
+# ---- DUP-01 .. DUP-03: duplicates of a column ------------------------------------------------------------------------------
+
+fn check_keep(keep: Text) -> Result[Bool, StdError]:
+    if keep != "first" and keep != "last" and keep != "none":
+        return Err(frame_error("E_FRAME_VALUE", "keep must be first, last or none, not `" + keep + "`"))
+    return Ok(true)
+
+# `Series.duplicated(keep)`: which rows repeat an earlier value (`keep` `first`), a later one (`last`), or any other
+# row (`none`, pandas' `keep=False`). A missing value is equal to another missing value. Every kind with equality
+# works; `list`, `struct`, `map` and `bytes` are `E_FRAME_KIND`.
+pub fn column_duplicated(column: Column, keep: Text) -> Result[Array[bool], StdError]:
+    let checked = check_keep(keep)?
+    let rows = column_len(column)
+    if rows == 0:
+        return Ok(array_bool_zeros([0]))
+    let codes = array_add_scalar(column_dense_codes(column)?, 1)
+    let groups = array_max(codes) + 1
+    if keep == "none":
+        return Ok(array_gt_scalar(array_take(array_count_by(codes, groups), codes), 1))
+    if keep == "first":
+        return Ok(array_ne(array_i64_range(0, rows, 1), array_take(array_first_index(codes, groups), codes)))
+    let reversed = array_take(codes, array_i64_range(rows - 1, -1, -1))
+    let marks = array_ne(array_i64_range(0, rows, 1), array_take(array_first_index(reversed, groups), reversed))
+    return Ok(array_take(marks, array_i64_range(rows - 1, -1, -1)))
+
+# `Series.drop_duplicates(keep)`: the column without the rows `column_duplicated` marks.
+pub fn column_drop_duplicates(column: Column, keep: Text) -> Result[Column, StdError]:
+    let marks = column_duplicated(column, keep)?
+    if column_len(column) == 0:
+        return Ok(column)
+    return Ok(column_filter(column, array_not(marks)))
+
+# ---- STAT-11: shift, diff, pct_change ------------------------------------------------------------------------------------------
+
+# `Series.shift(periods, fill_value)`: the values moved down by `periods` rows (up when negative); the rows moved in
+# are missing, or `fill` when given. The kind is kept.
+pub fn column_shift(column: Column, periods: Int, fill: Option[Scalar]) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    let at = array_i64_range(0, rows, 1)
+    let source = array_sub_scalar(at, periods)
+    let inside = array_and(array_ge_scalar(source, 0), array_lt_scalar(source, rows))
+    let shifted = column_take_or_missing(column, array_where(inside, source, array_i64_full([rows], -1)))
+    match fill:
+        Some(value):
+            let constant = column_with_valid(constant_of(column, value, rows)?, array_not(inside))
+            return Ok(column_rename(column_fill_column(shifted, constant)?, column_name(column)))
+        None:
+            return Ok(shifted)
+
+# `Series.diff(periods)`: each value minus the one `periods` rows before (a timestamp gives a duration; a `bool`
+# column gives whether the value differs from that one). The rows with no earlier value are missing.
+pub fn column_diff(column: Column, periods: Int) -> Result[Column, StdError]:
+    let earlier = column_shift(column, periods, None)?
+    if column_kind(column) == "bool":
+        return mask_xor(column, earlier)
+    return column_binary(column, "-", earlier)
+
+# `Series.pct_change(periods)`: the change relative to the value `periods` rows before, `value / earlier - 1` (no
+# fill of missing values, as pandas 3). A zero earlier value gives a missing result.
+pub fn column_pct_change(column: Column, periods: Int) -> Result[Column, StdError]:
+    if not column_is_numeric_value(column) or column_kind(column) == "bool":
+        return Err(err_kind(column, "a number kind"))
+    let earlier = column_shift(column, periods, None)?
+    let ratio = column_binary_or_missing(column, "/", earlier)?
+    return column_scalar_operation(ratio, "-", scalar_f64(1.0))
+
+# `DataFrame.shift(periods)` of the named columns (all columns when `names` is empty); the other columns are kept.
+pub fn frame_shift(frame: Frame, names: List[Text], periods: Int) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    var columns: List[Column] = []
+    for column in frame_columns(frame):
+        var moved = column
+        for name in chosen:
+            if name == column_name(column):
+                set moved = column_shift(column, periods, None)?
+        set columns = list_push(columns, moved)
+    let made = frame_new(columns)?
+    return frame_with_index(made, frame_index_names(frame))
+
+# `Series.shift(periods=[...])` (pandas 2.1+): a frame with the column shifted by each of `periods`, named
+# `<name>_<periods>`.
+pub fn frame_shift_many(frame: Frame, name: Text, periods: List[Int]) -> Result[Frame, StdError]:
+    let column = frame_column(frame, name)?
+    var columns: List[Column] = []
+    for step in periods:
+        set columns = list_push(columns, column_rename(column_shift(column, step, None)?, name + "_" + int_to_text(step)))
+    return frame_new(columns)

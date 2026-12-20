@@ -1,0 +1,87 @@
+fn f0(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return xs
+    var v0 = f3(ws, ws, n - 1)
+    var v1: List[Int] = [len(xs), n]
+    set v0 = list_push(v0, n + 2)
+    set v1 = list_push(v1, n + 3)
+    set v1 = list_set(v1, 0, n * 4)
+    var v5 = v0
+    return f1(xs, v5, n - 1)
+
+fn f1(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return xs
+    var v0: List[Int] = [len(ws), n]
+    var v1 = xs
+    return f3(xs, xs, n - 1)
+
+fn f2(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_set(ws, 0, 7)
+    var v0: List[Int] = [len(xs), n]
+    var v1 = f0(xs, ws, n - 1)
+    var v2 = f1(ws, v1, n - 1)
+    var v3 = v2
+    for y in v1:
+        if len(v0) < 9:
+            set v0 = list_push(v0, y)
+    for y in v2:
+        if len(v0) < 9:
+            set v0 = list_push(v0, y)
+    for y in v0:
+        if len(v3) < 9:
+            set v3 = list_push(v3, y)
+    return f0(v2, ws, n - 1)
+
+fn f3(xs: List[Int], ws: List[Int], n: Int) -> List[Int]:
+    if n <= 0:
+        return list_push(xs, n)
+    var v0: List[Int] = [len(ws), n]
+    var v1 = v0
+    return f2(ws, v1, n - 1)
+
+fn show(xs: List[Int]) -> Text:
+    var t = ""
+    for x in xs:
+        set t = t + int_to_text(x) + ","
+    return t
+
+fn main() -> Unit:
+    let a = [1, 2, 3]
+    var b = [4, 5]
+    print(show(f0(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f3(a, b, 0)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f3(a, b, 1)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f3(a, b, 2)))
+    print(show(a) + "/" + show(b))
+    print(show(f0(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f1(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f2(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    print(show(f3(a, b, 3)))
+    print(show(a) + "/" + show(b))
+    let c = a
+    let z = f0(b, b, 3)
+    print(show(c) + show(b) + show(z))

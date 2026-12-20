@@ -1,0 +1,813 @@
+# Query and eval: expressions over the columns of a frame.
+#
+# The language follows pandas' `DataFrame.query` and `DataFrame.eval`: column names (any name in
+# backticks), numbers, quoted text, `True` and `False`, `@name` for a variable given by the caller,
+# the operators `+ - * / // % **`, comparisons and chains (`a < b < c`), `and or not` (and `& | ~`,
+# which mean the same, as in pandas), `in` and `not in`, `index`, method calls on a column
+# (`.str.contains`, `.str.startswith`, `.str.endswith`, `.str.len`, `.str.lower`, `.str.upper`,
+# `.isin`, `.isna`, `.notna`, `.abs`) and the math functions `abs sqrt exp log log10 log2 log1p
+# expm1 sin cos tan sinh cosh tanh arcsin arccos arctan floor ceil`. A syntax error, an unknown
+# name or a type mismatch is `E_FRAME_EXPR` and names the position in the text.
+#
+# Comparisons and boolean operators use three-valued logic as the nullable kinds do (a comparison
+# with a missing value is missing), so a row whose condition is missing is not kept by a query. The
+# text tests `.str.contains`, `.str.startswith` and `.str.endswith` give false for a missing text, as
+# pandas 3's `str` kind does.
+
+import "std:text"
+import "column.gu"
+import "frame.gu"
+import "common.gu"
+import "scalar.gu"
+import "arith.gu"
+import "math.gu"
+import "text.gu"
+import "index.gu"
+import "group.gu"
+import "timestamp.gu"
+import "timestamp_parse.gu"
+
+# A lexical token: `kind` is `num`, `str`, `name`, `var` (an `@name`), `op` or `end`.
+record Token:
+    kind: Text
+    text: Text
+    pos: Int
+
+# The value of an expression: a column, a scalar or a list of scalars.
+record Val:
+    kind: Text
+    column: Column
+    scalar: Scalar
+    items: List[Scalar]
+
+# What the expression can see: the frame, further frames by name (`frames_eval`), the variables.
+pub record QueryVars:
+    scalars: Map[Text, Scalar]
+    lists: Map[Text, List[Scalar]]
+    columns: Map[Text, Column]
+
+record Ctx:
+    frame: Frame
+    frames: Map[Text, Frame]
+    vars: QueryVars
+
+record Parsed:
+    val: Val
+    pos: Int
+
+fn expr_error(message: Text, pos: Int) -> StdError:
+    return frame_error("E_FRAME_EXPR", message + " (at position " + int_to_text(pos) + ")")
+
+# ---------------------------------------------------------------------------------------------
+# Lexer
+# ---------------------------------------------------------------------------------------------
+
+fn is_digit(c: Text) -> Bool:
+    return c >= "0" and c <= "9"
+
+fn is_name_start(c: Text) -> Bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+
+fn is_name_part(c: Text) -> Bool:
+    return is_name_start(c) or is_digit(c)
+
+fn char_at(text: Text, at: Int) -> Text:
+    if at >= len(text):
+        return ""
+    return text_slice(text, at, at + 1)
+
+fn tokenize(text: Text) -> Result[List[Token], StdError]:
+    var out: List[Token] = []
+    var at = 0
+    let count = len(text)
+    while at < count:
+        let c = char_at(text, at)
+        if c == " " or c == "\t" or c == "\n" or c == "\r":
+            set at = at + 1
+        else if is_digit(c) or (c == "." and is_digit(char_at(text, at + 1))):
+            var stop = at
+            while is_digit(char_at(text, stop)):
+                set stop = stop + 1
+            if char_at(text, stop) == ".":
+                set stop = stop + 1
+                while is_digit(char_at(text, stop)):
+                    set stop = stop + 1
+            if char_at(text, stop) == "e" or char_at(text, stop) == "E":
+                var probe = stop + 1
+                if char_at(text, probe) == "+" or char_at(text, probe) == "-":
+                    set probe = probe + 1
+                if is_digit(char_at(text, probe)):
+                    set stop = probe
+                    while is_digit(char_at(text, stop)):
+                        set stop = stop + 1
+            set out = list_push(out, Token("num", text_slice(text, at, stop), at))
+            set at = stop
+        else if is_name_start(c):
+            var stop = at
+            while is_name_part(char_at(text, stop)):
+                set stop = stop + 1
+            set out = list_push(out, Token("name", text_slice(text, at, stop), at))
+            set at = stop
+        else if c == "`":
+            var stop = at + 1
+            while stop < count and char_at(text, stop) != "`":
+                set stop = stop + 1
+            if stop >= count:
+                return Err(expr_error("a backtick name is never closed", at))
+            set out = list_push(out, Token("name", text_slice(text, at + 1, stop), at))
+            set at = stop + 1
+        else if c == "\"" or c == "'":
+            var stop = at + 1
+            var shown = ""
+            var closed = false
+            while stop < count and not closed:
+                let d = char_at(text, stop)
+                if d == "\\":
+                    let e = char_at(text, stop + 1)
+                    if e == "n":
+                        set shown = shown + "\n"
+                    else if e == "t":
+                        set shown = shown + "\t"
+                    else:
+                        set shown = shown + e
+                    set stop = stop + 2
+                else if d == c:
+                    set closed = true
+                    set stop = stop + 1
+                else:
+                    set shown = shown + d
+                    set stop = stop + 1
+            if not closed:
+                return Err(expr_error("a string is never closed", at))
+            set out = list_push(out, Token("str", shown, at))
+            set at = stop
+        else if c == "@":
+            var stop = at + 1
+            while is_name_part(char_at(text, stop)):
+                set stop = stop + 1
+            if stop == at + 1:
+                return Err(expr_error("`@` needs a variable name", at))
+            set out = list_push(out, Token("var", text_slice(text, at + 1, stop), at))
+            set at = stop
+        else:
+            var two = ""
+            if at + 2 <= count:
+                set two = text_slice(text, at, at + 2)
+            if two == "**" or two == "//" or two == "==" or two == "!=" or two == "<=" or two == ">=":
+                set out = list_push(out, Token("op", two, at))
+                set at = at + 2
+            else if c == "+" or c == "-" or c == "*" or c == "/" or c == "%" or c == "<" or c == ">" or c == "(" or c == ")" or c == "[" or c == "]" or c == "," or c == "." or c == "&" or c == "|" or c == "~" or c == "=":
+                set out = list_push(out, Token("op", c, at))
+                set at = at + 1
+            else:
+                return Err(expr_error("unexpected character `" + c + "`", at))
+    set out = list_push(out, Token("end", "", count))
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------
+# Values
+# ---------------------------------------------------------------------------------------------
+
+fn no_items() -> List[Scalar]:
+    let none: List[Scalar] = []
+    return none
+
+fn empty_column() -> Column:
+    return column_from_i64("", array_i64_zeros([0]), array_bool_zeros([0]))
+
+fn column_val(column: Column) -> Val:
+    return Val("column", column, scalar_missing(), no_items())
+
+fn scalar_val(scalar: Scalar) -> Val:
+    return Val("scalar", empty_column(), scalar, no_items())
+
+fn list_val(items: List[Scalar]) -> Val:
+    return Val("list", empty_column(), scalar_missing(), items)
+
+fn rows_of(ctx: Ctx) -> Int:
+    return frame_rows(ctx.frame)
+
+# The value as a column of `rows` rows (a scalar repeats).
+fn as_column(ctx: Ctx, val: Val, pos: Int) -> Result[Column, StdError]:
+    if val.kind == "column":
+        return Ok(val.column)
+    if val.kind == "scalar":
+        return column_full("value", val.scalar, rows_of(ctx))
+    return Err(expr_error("a list cannot be used here", pos))
+
+fn describe(val: Val) -> Text:
+    if val.kind == "column":
+        return "column " + column_kind(val.column)
+    if val.kind == "scalar":
+        return val.scalar.kind
+    return "list"
+
+fn wrap(result: Result[Column, StdError], pos: Int) -> Result[Val, StdError]:
+    match result:
+        Ok(column):
+            return Ok(column_val(column))
+        Err(problem):
+            return Err(expr_error(problem.message, pos))
+
+fn is_op(token: Token, text: Text) -> Bool:
+    return token.kind == "op" and token.text == text
+
+fn is_word(token: Token, text: Text) -> Bool:
+    return token.kind == "name" and token.text == text
+
+# ---------------------------------------------------------------------------------------------
+# Operations on values
+# ---------------------------------------------------------------------------------------------
+
+fn scalar_of_column(column: Column) -> Scalar:
+    return column_get(column, 0)
+
+# `a op b` for an arithmetic operator.
+fn arith_values(ctx: Ctx, a: Val, op: Text, b: Val, pos: Int) -> Result[Val, StdError]:
+    if a.kind == "list" or b.kind == "list":
+        return Err(expr_error("a list cannot be used with `" + op + "`", pos))
+    if a.kind == "scalar" and b.kind == "scalar":
+        let left = column_full("a", a.scalar, 1)?
+        let right = column_full("b", b.scalar, 1)?
+        match column_binary(left, op, right):
+            Ok(made):
+                return Ok(scalar_val(scalar_of_column(made)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    let left = as_column(ctx, a, pos)?
+    let right = as_column(ctx, b, pos)?
+    return wrap(column_binary(left, op, right), pos)
+
+# A quoted date next to a timestamp column is read as a timestamp (on the clock of the column's zone), as pandas does:
+# `t > '2020-01-01 00:00:01.5'`. Any other pairing is left as it is.
+fn quoted_time(ctx: Ctx, val: Val, other: Val, pos: Int) -> Result[Val, StdError]:
+    if val.kind != "scalar" or val.scalar.kind != "text" or other.kind != "column" or column_kind(other.column) != "timestamp":
+        return Ok(val)
+    var parsed = column_to_datetime(column_text("v", [val.scalar.text]))
+    match parsed:
+        Err(problem):
+            return Err(expr_error("`" + val.scalar.text + "` is not a date: " + problem.message, pos))
+        Ok(made):
+            var one = made
+            match map_get(column_meta(other.column), "tz"):
+                Some(zone):
+                    if zone != "" and column_tz_text(made) == "":
+                        match column_tz_localize(made, zone, "raise", "raise"):
+                            Ok(placed):
+                                set one = placed
+                            Err(problem):
+                                return Err(expr_error(problem.message, pos))
+                None:
+                    let nothing = 0
+            return Ok(column_val(column_take(one, array_i64_zeros([rows_of(ctx)]))))
+
+fn column_tz_text(column: Column) -> Text:
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+fn compare_values(ctx: Ctx, a0: Val, op: Text, b0: Val, pos: Int) -> Result[Val, StdError]:
+    let a = quoted_time(ctx, a0, b0, pos)?
+    let b = quoted_time(ctx, b0, a0, pos)?
+    if a.kind == "list" or b.kind == "list":
+        return Err(expr_error("a list cannot be compared with `" + op + "`", pos))
+    if a.kind == "scalar" and b.kind == "scalar":
+        let left = column_full("a", a.scalar, 1)?
+        let right = column_full("b", b.scalar, 1)?
+        match column_compare_columns_column(left, op, right):
+            Ok(made):
+                return Ok(scalar_val(scalar_of_column(made)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    let left = as_column(ctx, a, pos)?
+    let right = as_column(ctx, b, pos)?
+    return wrap(column_compare_columns_column(left, op, right), pos)
+
+fn bool_column(ctx: Ctx, val: Val, pos: Int) -> Result[Column, StdError]:
+    let column = as_column(ctx, val, pos)?
+    if column_kind(column) != "bool":
+        return Err(expr_error("`and`, `or` and `not` need boolean values, got " + describe(val), pos))
+    return Ok(column)
+
+fn logic_values(ctx: Ctx, a: Val, op: Text, b: Val, pos: Int) -> Result[Val, StdError]:
+    let left = bool_column(ctx, a, pos)?
+    let right = bool_column(ctx, b, pos)?
+    if op == "and":
+        return wrap(mask_and(left, right), pos)
+    return wrap(mask_or(left, right), pos)
+
+fn membership(ctx: Ctx, a: Val, b: Val, negate: Bool, pos: Int) -> Result[Val, StdError]:
+    let left = as_column(ctx, a, pos)?
+    var hits = array_bool_zeros([0])
+    if b.kind == "list":
+        match column_isin(left, b.items):
+            Ok(found):
+                set hits = found
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    else if b.kind == "column":
+        match column_isin_column(left, b.column):
+            Ok(found):
+                set hits = found
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    else:
+        match column_isin(left, [b.scalar]):
+            Ok(found):
+                set hits = found
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    if negate:
+        set hits = array_not(hits)
+    return Ok(column_val(column_from_bool(column_name(left), hits, array_bool_zeros([0]))))
+
+fn math_function(name: Text) -> Text:
+    if name == "arcsin":
+        return "asin"
+    if name == "arccos":
+        return "acos"
+    if name == "arctan":
+        return "atan"
+    return name
+
+fn is_math(name: Text) -> Bool:
+    return list_contains(["sqrt", "exp", "expm1", "log", "log10", "log2", "log1p", "sin", "cos", "tan", "sinh", "cosh", "tanh", "arcsin", "arccos", "arctan", "floor", "ceil"], name)
+
+fn text_arg(args: List[Val], at: Int, method: Text, pos: Int) -> Result[Text, StdError]:
+    if len(args) <= at or args[at].kind != "scalar" or args[at].scalar.kind != "text":
+        return Err(expr_error("`" + method + "` needs a quoted text argument", pos))
+    return Ok(args[at].scalar.text)
+
+# The test of a text method as a column: a missing text is false, as pandas 3's `str` kind (not missing).
+fn mask_column(column: Column, hits: Array[bool]) -> Column:
+    return column_from_bool(column_name(column), array_and(hits, column_valid(column)), array_bool_zeros([0]))
+
+fn call_method(ctx: Ctx, target: Val, path: List[Text], args: List[Val], pos: Int) -> Result[Val, StdError]:
+    let column = as_column(ctx, target, pos)?
+    let label = join_path(path)
+    if label == "str.contains":
+        let needle = text_arg(args, 0, label, pos)?
+        match column_contains(column, needle):
+            Ok(hits):
+                return Ok(column_val(mask_column(column, hits)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    if label == "str.startswith":
+        let needle = text_arg(args, 0, label, pos)?
+        match column_starts_with(column, needle):
+            Ok(hits):
+                return Ok(column_val(mask_column(column, hits)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    if label == "str.endswith":
+        let needle = text_arg(args, 0, label, pos)?
+        match column_ends_with(column, needle):
+            Ok(hits):
+                return Ok(column_val(mask_column(column, hits)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    if label == "str.len":
+        return wrap(column_text_len(column), pos)
+    if label == "str.lower":
+        return wrap(column_lower(column), pos)
+    if label == "str.upper":
+        return wrap(column_upper(column), pos)
+    if label == "isin":
+        if len(args) != 1:
+            return Err(expr_error("`isin` needs one list", pos))
+        return membership(ctx, target, args[0], false, pos)
+    if label == "isna":
+        return Ok(column_val(column_from_bool(column_name(column), array_not(column_valid(column)), array_bool_zeros([0]))))
+    if label == "notna":
+        return Ok(column_val(column_from_bool(column_name(column), column_valid(column), array_bool_zeros([0]))))
+    if label == "abs":
+        return wrap(column_abs(column), pos)
+    return Err(expr_error("`" + label + "` is not a method a query can call", pos))
+
+fn join_path(path: List[Text]) -> Text:
+    var out = ""
+    var at = 0
+    while at < len(path):
+        if at > 0:
+            set out = out + "."
+        set out = out + path[at]
+        set at = at + 1
+    return out
+
+# ---------------------------------------------------------------------------------------------
+# Parser and evaluator (precedence climbing; every rule returns the value and the next position)
+# ---------------------------------------------------------------------------------------------
+
+fn parse_or(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var left = parse_and(ctx, toks, pos)?
+    while is_word(toks[left.pos], "or") or is_op(toks[left.pos], "|"):
+        let at = toks[left.pos].pos
+        let right = parse_and(ctx, toks, left.pos + 1)?
+        set left = Parsed(logic_values(ctx, left.val, "or", right.val, at)?, right.pos)
+    return Ok(left)
+
+fn parse_and(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var left = parse_not(ctx, toks, pos)?
+    while is_word(toks[left.pos], "and") or is_op(toks[left.pos], "&"):
+        let at = toks[left.pos].pos
+        let right = parse_not(ctx, toks, left.pos + 1)?
+        set left = Parsed(logic_values(ctx, left.val, "and", right.val, at)?, right.pos)
+    return Ok(left)
+
+fn parse_not(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    if is_word(toks[pos], "not"):
+        let at = toks[pos].pos
+        let inner = parse_not(ctx, toks, pos + 1)?
+        let column = bool_column(ctx, inner.val, at)?
+        return Ok(Parsed(wrap(mask_not(column), at)?, inner.pos))
+    return parse_compare(ctx, toks, pos)
+
+fn compare_op(toks: List[Token], pos: Int) -> Text:
+    let token = toks[pos]
+    if token.kind == "op" and (token.text == "<" or token.text == ">" or token.text == "<=" or token.text == ">=" or token.text == "==" or token.text == "!="):
+        return token.text
+    return ""
+
+fn parse_compare(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var left = parse_sum(ctx, toks, pos)?
+    var chain: Option[Val] = None
+    var previous = left.val
+    var current = left.pos
+    var seen = false
+    while true:
+        let op = compare_op(toks, current)
+        var negate = false
+        var is_in = false
+        var step = 1
+        if is_word(toks[current], "in"):
+            set is_in = true
+        else if is_word(toks[current], "not") and is_word(toks[current + 1], "in"):
+            set is_in = true
+            set negate = true
+            set step = 2
+        if op == "" and not is_in:
+            return Ok(Parsed(unwrap_chain(chain, left.val), current))
+        let at = toks[current].pos
+        let right = parse_sum(ctx, toks, current + step)?
+        var made = previous
+        if is_in:
+            set made = membership(ctx, previous, right.val, negate, at)?
+        else:
+            set made = compare_values(ctx, previous, op, right.val, at)?
+        match chain:
+            Some(earlier):
+                set chain = Some(logic_values(ctx, earlier, "and", made, at)?)
+            None:
+                set chain = Some(made)
+        set seen = true
+        set previous = right.val
+        set current = right.pos
+    return Ok(left)
+
+fn unwrap_chain(chain: Option[Val], fallback: Val) -> Val:
+    match chain:
+        Some(value):
+            return value
+        None:
+            return fallback
+
+fn parse_sum(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var left = parse_term(ctx, toks, pos)?
+    while is_op(toks[left.pos], "+") or is_op(toks[left.pos], "-"):
+        let op = toks[left.pos].text
+        let at = toks[left.pos].pos
+        let right = parse_term(ctx, toks, left.pos + 1)?
+        set left = Parsed(arith_values(ctx, left.val, op, right.val, at)?, right.pos)
+    return Ok(left)
+
+fn parse_term(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var left = parse_unary(ctx, toks, pos)?
+    while is_op(toks[left.pos], "*") or is_op(toks[left.pos], "/") or is_op(toks[left.pos], "//") or is_op(toks[left.pos], "%"):
+        let op = toks[left.pos].text
+        let at = toks[left.pos].pos
+        let right = parse_unary(ctx, toks, left.pos + 1)?
+        set left = Parsed(arith_values(ctx, left.val, op, right.val, at)?, right.pos)
+    return Ok(left)
+
+fn negate_value(ctx: Ctx, val: Val, pos: Int) -> Result[Val, StdError]:
+    if val.kind == "scalar":
+        let made = column_full("a", val.scalar, 1)?
+        match column_math(made, "neg"):
+            Ok(column):
+                return Ok(scalar_val(scalar_of_column(column)))
+            Err(problem):
+                return Err(expr_error(problem.message, pos))
+    let column = as_column(ctx, val, pos)?
+    return wrap(column_math(column, "neg"), pos)
+
+fn parse_unary(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    if is_op(toks[pos], "-"):
+        let at = toks[pos].pos
+        let inner = parse_unary(ctx, toks, pos + 1)?
+        return Ok(Parsed(negate_value(ctx, inner.val, at)?, inner.pos))
+    if is_op(toks[pos], "+"):
+        return parse_unary(ctx, toks, pos + 1)
+    if is_op(toks[pos], "~"):
+        let at = toks[pos].pos
+        let inner = parse_unary(ctx, toks, pos + 1)?
+        let column = bool_column(ctx, inner.val, at)?
+        return Ok(Parsed(wrap(mask_not(column), at)?, inner.pos))
+    return parse_power(ctx, toks, pos)
+
+fn parse_power(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    let base = parse_postfix(ctx, toks, pos)?
+    if is_op(toks[base.pos], "**"):
+        let at = toks[base.pos].pos
+        let exponent = parse_unary(ctx, toks, base.pos + 1)?
+        return Ok(Parsed(arith_values(ctx, base.val, "**", exponent.val, at)?, exponent.pos))
+    return Ok(base)
+
+fn parse_args(ctx: Ctx, toks: List[Token], start: Int) -> Result[List[Parsed], StdError]:
+    var out: List[Parsed] = []
+    var pos = start
+    if is_op(toks[pos], ")"):
+        return Ok(out)
+    while true:
+        let next = parse_or(ctx, toks, pos)?
+        set out = list_push(out, next)
+        set pos = next.pos
+        if is_op(toks[pos], ","):
+            set pos = pos + 1
+        else:
+            return Ok(out)
+    return Ok(out)
+
+fn values_of(parsed: List[Parsed]) -> List[Val]:
+    var out: List[Val] = []
+    for item in parsed:
+        set out = list_push(out, item.val)
+    return out
+
+fn parse_postfix(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    var current = parse_atom(ctx, toks, pos)?
+    while is_op(toks[current.pos], "."):
+        let at = toks[current.pos].pos
+        if toks[current.pos + 1].kind != "name":
+            return Err(expr_error("a method name must follow `.`", at))
+        var path: List[Text] = [toks[current.pos + 1].text]
+        var next = current.pos + 2
+        if path[0] == "str" and is_op(toks[next], "."):
+            if toks[next + 1].kind != "name":
+                return Err(expr_error("a method name must follow `.str.`", toks[next].pos))
+            set path = list_push(path, toks[next + 1].text)
+            set next = next + 2
+        if not is_op(toks[next], "("):
+            return Err(expr_error("`" + join_path(path) + "` must be called, as `" + join_path(path) + "(...)`", at))
+        let args = parse_args(ctx, toks, next + 1)?
+        var after = next + 1
+        if len(args) > 0:
+            set after = args[len(args) - 1].pos
+        if not is_op(toks[after], ")"):
+            return Err(expr_error("expected `)`", toks[after].pos))
+        set current = Parsed(call_method(ctx, current.val, path, values_of(args), at)?, after + 1)
+    return Ok(current)
+
+fn number_value(token: Token) -> Result[Val, StdError]:
+    if text_find(token.text, ".", 0) < 0 and text_find(token.text, "e", 0) < 0 and text_find(token.text, "E", 0) < 0:
+        match text_parse_integer(token.text):
+            Ok(value):
+                return Ok(scalar_val(scalar_i64(value)))
+            Err(problem):
+                return Err(expr_error("`" + token.text + "` is not a number", token.pos))
+    match text_parse_decimal(token.text):
+        Ok(value):
+            return Ok(scalar_val(scalar_f64(value)))
+        Err(problem):
+            return Err(expr_error("`" + token.text + "` is not a number", token.pos))
+
+fn lookup_name(ctx: Ctx, token: Token) -> Result[Val, StdError]:
+    let name = token.text
+    if frame_has(ctx.frame, name):
+        return Ok(column_val(frame_column(ctx.frame, name)?))
+    if name == "index":
+        let labels = frame_index_columns(ctx.frame)
+        if len(labels) == 1:
+            return Ok(column_val(labels[0]))
+        return Ok(column_val(column_from_i64("index", array_i64_range(0, frame_rows(ctx.frame), 1), array_bool_zeros([0]))))
+    return Err(expr_error("`" + name + "` is not a column of the frame", token.pos))
+
+fn lookup_var(ctx: Ctx, token: Token) -> Result[Val, StdError]:
+    match map_get(ctx.vars.scalars, token.text):
+        Some(value):
+            return Ok(scalar_val(value))
+        None:
+            match map_get(ctx.vars.lists, token.text):
+                Some(items):
+                    return Ok(list_val(items))
+                None:
+                    match map_get(ctx.vars.columns, token.text):
+                        Some(column):
+                            return Ok(column_val(column))
+                        None:
+                            return Err(expr_error("the variable `@" + token.text + "` was not given", token.pos))
+
+fn parse_atom(ctx: Ctx, toks: List[Token], pos: Int) -> Result[Parsed, StdError]:
+    let token = toks[pos]
+    if token.kind == "num":
+        return Ok(Parsed(number_value(token)?, pos + 1))
+    if token.kind == "str":
+        return Ok(Parsed(scalar_val(scalar_text(token.text)), pos + 1))
+    if token.kind == "var":
+        return Ok(Parsed(lookup_var(ctx, token)?, pos + 1))
+    if is_op(token, "("):
+        let inner = parse_or(ctx, toks, pos + 1)?
+        if not is_op(toks[inner.pos], ")"):
+            return Err(expr_error("expected `)`", toks[inner.pos].pos))
+        return Ok(Parsed(inner.val, inner.pos + 1))
+    if is_op(token, "["):
+        var items: List[Scalar] = []
+        var at = pos + 1
+        while not is_op(toks[at], "]"):
+            let item = parse_or(ctx, toks, at)?
+            if item.val.kind != "scalar":
+                return Err(expr_error("a list holds only numbers, text and True or False", toks[at].pos))
+            set items = list_push(items, item.val.scalar)
+            set at = item.pos
+            if is_op(toks[at], ","):
+                set at = at + 1
+            else if not is_op(toks[at], "]"):
+                return Err(expr_error("expected `,` or `]`", toks[at].pos))
+        return Ok(Parsed(list_val(items), at + 1))
+    if token.kind == "name":
+        if token.text == "True":
+            return Ok(Parsed(scalar_val(scalar_bool(true)), pos + 1))
+        if token.text == "False":
+            return Ok(Parsed(scalar_val(scalar_bool(false)), pos + 1))
+        if is_op(toks[pos + 1], "(") and (is_math(token.text) or token.text == "abs") and not frame_has(ctx.frame, token.text):
+            let args = parse_args(ctx, toks, pos + 2)?
+            var after = pos + 2
+            if len(args) > 0:
+                set after = args[len(args) - 1].pos
+            if not is_op(toks[after], ")"):
+                return Err(expr_error("expected `)`", toks[after].pos))
+            if len(args) != 1:
+                return Err(expr_error("`" + token.text + "` takes one argument", token.pos))
+            return Ok(Parsed(apply_function(ctx, token, args[0].val)?, after + 1))
+        if is_op(toks[pos + 1], ".") and map_has(ctx.frames, token.text) and toks[pos + 2].kind == "name":
+            match map_get(ctx.frames, token.text):
+                Some(other):
+                    let column = frame_column(other, toks[pos + 2].text)?
+                    return Ok(Parsed(column_val(column), pos + 3))
+                None:
+                    return Err(expr_error("unknown frame `" + token.text + "`", token.pos))
+        return Ok(Parsed(lookup_name(ctx, token)?, pos + 1))
+    if token.kind == "end":
+        return Err(expr_error("the expression ends too soon", token.pos))
+    return Err(expr_error("unexpected `" + token.text + "`", token.pos))
+
+fn apply_function(ctx: Ctx, token: Token, arg: Val) -> Result[Val, StdError]:
+    if arg.kind == "scalar":
+        let made = column_full("a", arg.scalar, 1)?
+        var result = column_abs(made)
+        if token.text != "abs":
+            set result = column_math(made, math_function(token.text))
+        match result:
+            Ok(column):
+                return Ok(scalar_val(scalar_of_column(column)))
+            Err(problem):
+                return Err(expr_error(problem.message, token.pos))
+    let column = as_column(ctx, arg, token.pos)?
+    if token.text == "abs":
+        return wrap(column_abs(column), token.pos)
+    return wrap(column_math(column, math_function(token.text)), token.pos)
+
+# ---------------------------------------------------------------------------------------------
+# The public functions
+# ---------------------------------------------------------------------------------------------
+
+pub fn query_vars() -> QueryVars:
+    var scalars: Map[Text, Scalar] = {}
+    var lists: Map[Text, List[Scalar]] = {}
+    var columns: Map[Text, Column] = {}
+    return QueryVars(scalars, lists, columns)
+
+pub fn query_vars_scalar(vars: QueryVars, name: Text, value: Scalar) -> QueryVars:
+    return QueryVars(map_set(vars.scalars, name, value), vars.lists, vars.columns)
+
+pub fn query_vars_list(vars: QueryVars, name: Text, items: List[Scalar]) -> QueryVars:
+    return QueryVars(vars.scalars, map_set(vars.lists, name, items), vars.columns)
+
+pub fn query_vars_column(vars: QueryVars, name: Text, column: Column) -> QueryVars:
+    return QueryVars(vars.scalars, vars.lists, map_set(vars.columns, name, column))
+
+fn evaluate(ctx: Ctx, text: Text) -> Result[Val, StdError]:
+    let toks = tokenize(text)?
+    let parsed = parse_or(ctx, toks, 0)?
+    if toks[parsed.pos].kind != "end":
+        return Err(expr_error("unexpected `" + toks[parsed.pos].text + "`", toks[parsed.pos].pos))
+    return Ok(parsed.val)
+
+fn make_ctx(frame: Frame, vars: QueryVars) -> Ctx:
+    var frames: Map[Text, Frame] = {}
+    return Ctx(frame, frames, vars)
+
+fn result_column(ctx: Ctx, val: Val) -> Result[Column, StdError]:
+    if val.kind == "list":
+        return Err(expr_error("the expression is a list, not a column", 0))
+    return as_column(ctx, val, 0)
+
+# `DataFrame.query(expr)`: the rows where the boolean expression holds. A row whose condition is
+# missing is dropped. An expression that is not boolean is `E_FRAME_EXPR`.
+pub fn frame_query(frame: Frame, expr: Text) -> Result[Frame, StdError]:
+    return frame_query_vars(frame, expr, query_vars())
+
+# `query` with `@name` variables: numbers and text (`vars`).
+pub fn frame_query_with(frame: Frame, expr: Text, vars: Map[Text, Scalar]) -> Result[Frame, StdError]:
+    return frame_query_vars(frame, expr, QueryVars(vars, query_vars().lists, query_vars().columns))
+
+# `query` with scalar, list and column variables.
+pub fn frame_query_vars(frame: Frame, expr: Text, vars: QueryVars) -> Result[Frame, StdError]:
+    let ctx = make_ctx(frame, vars)
+    let mask = result_column(ctx, evaluate(ctx, expr)?)?
+    if column_kind(mask) != "bool":
+        return Err(expr_error("a query must be a boolean expression, got " + column_kind(mask), 0))
+    var keep = column_flags(mask)
+    if column_missing(mask) > 0:
+        set keep = array_and(keep, column_valid(mask))
+    return frame_filter(frame, keep)
+
+# `DataFrame.eval(expr)`: the expression as a column (a scalar repeats for every row), named `result`.
+pub fn frame_eval(frame: Frame, expr: Text) -> Result[Column, StdError]:
+    return frame_eval_vars(frame, expr, query_vars())
+
+pub fn frame_eval_vars(frame: Frame, expr: Text, vars: QueryVars) -> Result[Column, StdError]:
+    let ctx = make_ctx(frame, vars)
+    let made = result_column(ctx, evaluate(ctx, expr)?)?
+    return Ok(column_rename(made, "result"))
+
+fn split_assignment(line: Text) -> Result[List[Text], StdError]:
+    let toks = tokenize(line)?
+    if len(toks) >= 3 and toks[0].kind == "name" and is_op(toks[1], "="):
+        return Ok([toks[0].text, text_slice(line, toks[1].pos + 1, len(line))])
+    return Ok(text_list())
+
+fn text_list() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+# `DataFrame.eval("c = a + b")`: each line assigns an expression to a column (added at the end or
+# replacing the column of that name), later lines seeing earlier ones. A string may hold several
+# lines, and the list several strings; a line with no assignment is `E_FRAME_EXPR`.
+pub fn frame_eval_assign(frame: Frame, exprs: List[Text]) -> Result[Frame, StdError]:
+    return frame_eval_assign_vars(frame, exprs, query_vars())
+
+pub fn frame_eval_assign_vars(frame: Frame, exprs: List[Text], vars: QueryVars) -> Result[Frame, StdError]:
+    var current = frame
+    for block in exprs:
+        for line in text_lines(block):
+            if text_trim_all(line) != "":
+                let parts = split_assignment(line)?
+                if len(parts) != 2:
+                    return Err(expr_error("`" + text_trim_all(line) + "` is not an assignment `name = expression`", 0))
+                let ctx = make_ctx(current, vars)
+                let made = result_column(ctx, evaluate(ctx, parts[1])?)?
+                set current = frame_with_column(current, column_rename(made, parts[0]))?
+    return Ok(current)
+
+fn text_trim_all(text: Text) -> Text:
+    var start = 0
+    var stop = len(text)
+    while start < stop and (char_at(text, start) == " " or char_at(text, start) == "\t" or char_at(text, start) == "\r"):
+        set start = start + 1
+    while stop > start and (char_at(text, stop - 1) == " " or char_at(text, stop - 1) == "\t" or char_at(text, stop - 1) == "\r"):
+        set stop = stop - 1
+    return text_slice(text, start, stop)
+
+fn text_lines(text: Text) -> List[Text]:
+    var out: List[Text] = []
+    var start = 0
+    var at = 0
+    while at < len(text):
+        if char_at(text, at) == "\n":
+            set out = list_push(out, text_slice(text, start, at))
+            set start = at + 1
+        set at = at + 1
+    set out = list_push(out, text_slice(text, start, len(text)))
+    return out
+
+# `pd.eval(expr)` over several frames: `name.column` reads a column of the frame called `name`
+# (the keys of `frames`); the columns must all have the same number of rows (`E_FRAME_SHAPE`). The
+# result is a column named `result`.
+pub fn frames_eval(frames: Map[Text, Frame], expr: Text) -> Result[Column, StdError]:
+    var rows = -1
+    var first = frame_empty()
+    for name in frames:
+        match map_get(frames, name):
+            Some(frame):
+                if rows < 0:
+                    set rows = frame_rows(frame)
+                    set first = frame
+                if frame_rows(frame) != rows:
+                    return Err(frame_error("E_FRAME_SHAPE", "frames `" + name + "` has " + int_to_text(frame_rows(frame)) + " rows, the others " + int_to_text(rows)))
+            None:
+                let skip = 0
+    let ctx = Ctx(first, frames, query_vars())
+    let made = result_column(ctx, evaluate(ctx, expr)?)?
+    return Ok(column_rename(made, "result"))

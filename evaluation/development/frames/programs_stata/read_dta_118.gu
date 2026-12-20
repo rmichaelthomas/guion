@@ -1,0 +1,19 @@
+import "pkg:frames/src/lib.gu"
+
+fn main() -> Unit:
+    var frame = unwrap(frame_read_stata("data/rows118.dta"))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        set frame = unwrap(frame_read_stata("data/rows118.dta"))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let x = unwrap(frame_column(frame, "x"))
+    print(frame_rows(frame))
+    print(column_sum(x))
+    print(column_count(x))
+    let id = unwrap(frame_column(frame, "id"))
+    if column_kind(id) == "i64":
+        print(array_sum(column_ints(id)))
+    else:
+        print(array_sum(narrow_ints(id)))

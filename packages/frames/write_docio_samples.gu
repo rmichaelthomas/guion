@@ -1,0 +1,56 @@
+# Writes the files verify_docio.py reads with pandas, openpyxl, odfpy and sqlite3: run it from packages/frames
+# (`guion run write_docio_samples.gu`); the files go to fixtures/docio/out.
+import "src/lib.gu"
+import "std:sqlite"
+import "std:fs"
+import "std:text"
+
+fn sample() -> Frame:
+    return unwrap(frame_new([column_i64("i", [1, 2, 3, 4]), column_f64_opt("f", [Some(1.5), None, Some(3.25), Some(-4.0)]), column_text_opt("s", [Some("a"), Some("b c"), None, Some("=SUM(1)")]), column_bool("b", [true, false, true, true]), column_from_timestamp("d", array_i64([1577836800000000, 1623760200000000, 1672531199000000, 951782400000000]), array_bool_zeros([0]))]))
+
+fn run() -> Result[Int, StdError]:
+    let frame = sample()
+    let cleared = fs_remove_all("fixtures/docio/out")
+    let made = fs_make_dir("fixtures/docio/out")
+    let o = excel_write_options()
+    let a = frame_write_excel_with(frame, "fixtures/docio/out/basic.xlsx", "Data", excel_write_with_index(o, false, []))?
+    let b = frame_write_excel_with(frame, "fixtures/docio/out/index.xlsx", "Data", o)?
+    let c = frame_write_excel_with(frame, "fixtures/docio/out/formulas.xlsx", "Data", excel_write_with_formulas(excel_write_with_index(o, false, []), true))?
+    let d = frame_write_excel_with(frame, "fixtures/docio/out/layout.xlsx", "Data", excel_write_with_freeze(excel_write_with_start(excel_write_with_na_rep(excel_write_with_index(o, false, []), "-", "%.1f"), 2, 1), 3, 1))?
+    let e = frame_write_excel_with(frame, "fixtures/docio/out/mac.xlsx", "Data", excel_write_with_date1904(excel_write_with_index(o, false, []), true))?
+    let styled = excel_cell_styles_none()
+    let st = ExcelCellStyles([excel_style_with_fill(excel_style_with_font(excel_style(), "Arial", 12.0, true, false, false, false, "FF0000"), "FFFF00"), excel_style_with_number_format(excel_style_with_border(excel_style(), "thin", "000000"), "0.000")], array_i64([1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 1, 0)
+    let f = frame_write_excel_with(frame, "fixtures/docio/out/styled.xlsx", "Data", excel_write_with_styles(excel_write_with_index(o, false, []), st))?
+    let w = excel_writer_open("fixtures/docio/out/multi.xlsx", "w", "error")?
+    let w2 = excel_writer_add(w, frame, "One", excel_write_with_index(o, false, []))?
+    let w3 = excel_writer_add(w2, frame, "Two", excel_write_with_index(o, false, []))?
+    let g = excel_writer_close(w3)?
+    # append: add a sheet to the workbook above, replace "One", overlay "Two"
+    let ap = excel_writer_open("fixtures/docio/out/multi.xlsx", "a", "replace")?
+    let small = unwrap(frame_new([column_text("z", ["new"])]))
+    let ap2 = excel_writer_add(ap, small, "One", excel_write_with_index(o, false, []))?
+    let ap3 = excel_writer_add(ap2, small, "Three", excel_write_with_index(o, false, []))?
+    let h = excel_writer_close(ap3)?
+    let ov = excel_writer_open("fixtures/docio/out/multi.xlsx", "a", "overlay")?
+    let ov2 = excel_writer_add(ov, small, "Two", excel_write_with_start(excel_write_with_index(o, false, []), 1, 1))?
+    let i = excel_writer_close(ov2)?
+    let j = frame_write_ods_with(frame, "fixtures/docio/out/basic.ods", "Data", excel_write_with_index(o, false, []))?
+    let x = frame_write_xml(frame, "fixtures/docio/out/rows.xml")?
+    let k = frame_write_xml_with(frame, "fixtures/docio/out/rows_attr.xml", xml_write_with_columns(xml_write_with_index(xml_write_options(), false), ["i", "s"], ["f"]))?
+    let db = sqlite_open("fixtures/docio/out/written.sqlite")?
+    let n = frame_write_sql(frame, db, "t", sql_write_with_index(sql_write_options(), false, []))?
+    let n2 = frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "append"))?
+    let n3 = frame_write_sql(frame, db, "ix", sql_write_with_index(sql_write_options(), true, ["rowid2"]))?
+    let cats = unwrap(frame_new([column_i64("n", [1, 2, 3, 4]), unwrap(column_category(column_text("c", ["b", "a", "b", "z"]), ["b", "a", "z", "unused"], true))]))
+    let p1 = frame_write_parquet_options(cats, "fixtures/docio/out/cats.parquet", parquet_write_options())?
+    let p2 = frame_write_parquet_options(frame, "fixtures/docio/out/plain.parquet", parquet_write_with_index(parquet_write_options(), "true"))?
+    let p3 = frame_write_parquet_partitioned(frame, "fixtures/docio/out/dataset", ["b"], "snappy")?
+    return Ok(0)
+
+fn main() -> Int:
+    match run():
+        Ok(n):
+            print("written")
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+    return 0

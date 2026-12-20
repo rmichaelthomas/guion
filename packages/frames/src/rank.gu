@@ -1,0 +1,434 @@
+# Ordering a column: sort, argsort, rank, searchsorted, monotonic and unique tests, and the position of the
+# smallest and largest value.
+#
+# Every orderable kind sorts: numbers by value, text by Unicode scalar value, `bool` false before true,
+# `timestamp`/`date`/`time`/`duration`/`period` by their ticks, `decimal` by value, a category by the order of
+# its categories (ordered or not, as pandas' `sort_values`), an interval by its left end and then its right end.
+# A missing value is last (`na_first` true: first). `json`, `list`, `struct` and `map` have no order
+# (`E_FRAME_KIND`). Ties keep their order of appearance.
+
+import "std:text"
+import "column.gu"
+import "common.gu"
+import "convert.gu"
+import "factorize.gu"
+import "frame.gu"
+import "kinds_category.gu"
+import "kinds_decimal.gu"
+import "kinds_interval.gu"
+import "kinds.gu"
+import "kinds_units.gu"
+import "core_calendar.gu"
+import "options.gu"
+import "reduce.gu"
+import "scalar.gu"
+
+fn no_order(column: Column) -> StdError:
+    return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", which has no order")
+
+fn is_float_kind(kind: Text) -> Bool:
+    return kind == "f64" or kind == "f32"
+
+# A number per row that orders the rows like the values, equal for equal values, and which rows are present.
+# Floats come as floats, everything else as integers (codes among the sorted distinct values where there is no
+# machine number).
+pub record OrderKey:
+    floats: Array[f64]
+    ints: Array[i64]
+    is_float: Bool
+
+fn decimal_codes(column: Column) -> Array[i64]:
+    let values = decimal_unscaled_values(column)
+    let distinct = sort(unique_ints(values))
+    var table: Map[Int, Int] = {}
+    var at = 0
+    for value in distinct:
+        set table = map_set(table, value, at)
+        set at = at + 1
+    var out: List[Int] = []
+    for value in values:
+        set out = list_push(out, unwrap(map_get(table, value)))
+    return array_i64(out)
+
+fn unique_ints(values: List[Int]) -> List[Int]:
+    var seen: Map[Int, Int] = {}
+    var out: List[Int] = []
+    for value in values:
+        if not map_has(seen, value):
+            set seen = map_set(seen, value, 1)
+            set out = list_push(out, value)
+    return out
+
+pub fn order_key(column: Column) -> Result[OrderKey, StdError]:
+    let kind = column_kind(column)
+    let rows = column_len(column)
+    if kind == "sparse":
+        return order_key(sparse_dense(column))
+    if is_float_kind(kind):
+        return Ok(OrderKey(column_float_view(column), array_i64_zeros([0]), true))
+    if kind == "u64":
+        return Ok(OrderKey(column_float_view(column), array_i64_zeros([0]), true))
+    if kind == "decimal":
+        return Ok(OrderKey(array_f64_zeros([0]), decimal_codes(column), false))
+    if kind == "interval":
+        let left = column_interval_left(column)?
+        let right = column_interval_right(column)?
+        let a = column_factorize(left, true)?
+        let b = column_factorize(right, true)?
+        let width = column_len(b.uniques) + 1
+        let composite = array_add(array_mul_scalar(column_ints_of(a.codes), width), column_ints_of(b.codes))
+        return Ok(OrderKey(array_f64_zeros([0]), composite, false))
+    if kind == "bool":
+        return Ok(OrderKey(array_f64_zeros([0]), array_to_i64(column_flags(column)), false))
+    if column_has_int_view(column) and kind != "category":
+        return Ok(OrderKey(array_f64_zeros([0]), column_int_view(column), false))
+    if kind == "text" or kind == "category":
+        let done = column_factorize(column, true)?
+        return Ok(OrderKey(array_f64_zeros([0]), column_ints_of(done.codes), false))
+    return Err(no_order(column))
+
+fn column_ints_of(column: Column) -> Array[i64]:
+    return column_int_view(column)
+
+# The row positions in order: present rows sorted by value (ties by position), missing rows after them (before
+# when `na_first`).
+pub fn column_sort_order(column: Column, ascending: Bool, na_first: Bool) -> Result[Array[i64], StdError]:
+    let key = order_key(column)?
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    let positions = array_i64_range(0, rows, 1)
+    var present = positions
+    var missing = array_i64_zeros([0])
+    var floats = key.floats
+    var ints = key.ints
+    if column_missing(column) > 0:
+        set present = array_filter(positions, valid)
+        set missing = array_filter(positions, array_not(valid))
+        if key.is_float:
+            set floats = array_filter(floats, valid)
+        else:
+            set ints = array_filter(ints, valid)
+    var order = array_i64_zeros([0])
+    if key.is_float:
+        if ascending:
+            set order = array_argsort(floats)
+        else:
+            set order = array_argsort(array_neg(floats))
+    else:
+        if ascending:
+            set order = array_argsort(ints)
+        else:
+            set order = array_argsort(array_neg(ints))
+    let sorted = array_take(present, order)
+    if array_size(missing) == 0:
+        return Ok(sorted)
+    if na_first:
+        return Ok(array_concat([missing, sorted]))
+    return Ok(array_concat([sorted, missing]))
+
+# `Series.sort_values(ascending, na_position)`: the column in order.
+pub fn column_sort(column: Column, ascending: Bool, na_first: Bool) -> Result[Column, StdError]:
+    return Ok(column_take(column, column_sort_order(column, ascending, na_first)?))
+
+# `Series.argsort()`: the row positions in sorted order, ties by position, missing rows last (pandas 3.1;
+# `ascending` false gives the descending order, the missing rows still last).
+pub fn column_argsort(column: Column, ascending: Bool) -> Result[Array[i64], StdError]:
+    return column_sort_order(column, ascending, false)
+
+# ---- SORT-05: rank --------------------------------------------------------------------------------------------
+
+fn rank_keys(column: Column) -> Result[Array[f64], StdError]:
+    if column_kind(column) == "category" and not column_is_ordered(column):
+        return Err(frame_error("E_FRAME_KIND", "an unordered category `" + column_name(column) + "` cannot be ranked"))
+    let key = order_key(column)?
+    if key.is_float:
+        return Ok(key.floats)
+    # Counts past 2^53 (nanosecond stamps and spans, large integers) are not told apart by a float: rank their order, which a float of
+    # the dense position keeps exactly.
+    if array_size(key.ints) > 1 and (array_max(key.ints) > 9007199254740992 or array_min(key.ints) < -9007199254740992):
+        let order = array_argsort(key.ints)
+        let sorted = array_take(key.ints, order)
+        let rows = array_size(sorted)
+        let changes = array_to_i64(array_ne(array_slice(sorted, 1, rows), array_slice(sorted, 0, rows - 1)))
+        let steps = array_cumsum(array_concat([array_i64_zeros([1]), changes]))
+        return Ok(array_to_f64(array_take(steps, array_argsort(order))))
+    return Ok(array_to_f64(key.ints))
+
+# `Series.rank(method, ascending, na_option, pct)` as an `f64` column (a missing value is missing under
+# `na_option` `keep`).
+pub fn column_rank(column: Column, options: RankOptions) -> Result[Column, StdError]:
+    let keys = rank_keys(column)?
+    let ranked = rank_values(keys, column_valid(column), options)?
+    return Ok(column_from_f64(column_name(column), ranked.ranks, ranked.valid))
+
+# `DataFrame.rank(...)` of the named columns (all when `names` is empty; with `numeric_only` the non-numeric ones
+# are left out, otherwise every column must have an order).
+pub fn frame_rank(frame: Frame, names: List[Text], options: RankOptions) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = frame_names(frame)
+    var columns: List[Column] = []
+    for name in chosen:
+        let column = frame_column(frame, name)?
+        if options.numeric_only and not column_is_numeric_value(column):
+            let skip = 0
+        else:
+            set columns = list_push(columns, column_rank(column, options)?)
+    return frame_new(columns)
+
+# ---- SORT-06: searchsorted ------------------------------------------------------------------------------------
+
+fn same_family(a: Column, b: Column) -> Bool:
+    return (column_is_numeric_value(a) and column_is_numeric_value(b)) or column_kind(a) == column_kind(b)
+
+# `Series.searchsorted(values, side)`: where each of `values` would go in the sorted `column` to keep it
+# sorted, before (`left`) or after (`right`) equal values. The column is not checked for order; a missing value
+# in either is `E_FRAME_VALUE`.
+pub fn column_searchsorted(column: Column, values: Column, side: Text) -> Result[Array[i64], StdError]:
+    if side != "left" and side != "right":
+        return Err(value_error("side is `left` or `right`, got `" + side + "`"))
+    if column_missing(column) > 0 or column_missing(values) > 0:
+        return Err(value_error("searchsorted needs columns without missing values"))
+    if not same_family(column, values):
+        return Err(frame_error("E_FRAME_KIND", "cannot search " + column_kind(values) + " values in a " + column_kind(column) + " column"))
+    let _zones = column_zones_check(column, values, "search")?
+    var out: List[Int] = []
+    let kind = column_kind(column)
+    if kind == "text" or kind == "category":
+        var haystack: List[Text] = []
+        var row = 0
+        while row < column_len(column):
+            set haystack = list_push(haystack, column_cell_text(column, row))
+            set row = row + 1
+        set row = 0
+        while row < column_len(values):
+            set out = list_push(out, search_text(haystack, column_cell_text(values, row), side == "right"))
+            set row = row + 1
+        return Ok(array_i64(out))
+    var left = column
+    var right = values
+    if (kind == "timestamp" or kind == "duration" or kind == "time") and column_unit(column) != column_unit(values):
+        # times counted in different units are compared in the finer one
+        var finer = column_unit(column)
+        if cal_unit_per_second(column_unit(values)) > cal_unit_per_second(finer):
+            set finer = column_unit(values)
+        set left = column_as_unit(column, finer)?
+        set right = column_as_unit(values, finer)?
+    let a = order_key(left)?
+    let b = order_key(right)?
+    if column_is_numeric_value(column) and (a.is_float or b.is_float or kind != column_kind(values)):
+        let hay = column_float_view(column)
+        let needles = column_float_view(values)
+        var row = 0
+        while row < array_size(needles):
+            set out = list_push(out, search_floats(hay, array_get(needles, row), side == "right"))
+            set row = row + 1
+        return Ok(array_i64(out))
+    var hay = a.ints
+    var needles = b.ints
+    if kind == "decimal":
+        set hay = decimal_scaled_to_common(column, values)[0]
+        set needles = decimal_scaled_to_common(column, values)[1]
+    var row = 0
+    while row < array_size(needles):
+        set out = list_push(out, search_ints(hay, array_get(needles, row), side == "right"))
+        set row = row + 1
+    return Ok(array_i64(out))
+
+fn decimal_scaled_to_common(a: Column, b: Column) -> List[Array[i64]]:
+    # both as codes among the joint sorted values
+    var all = decimal_unscaled_scaled(a)
+    for value in decimal_unscaled_scaled(b):
+        set all = list_push(all, value)
+    let distinct = sort(unique_ints(all))
+    var table: Map[Int, Int] = {}
+    var at = 0
+    for value in distinct:
+        set table = map_set(table, value, at)
+        set at = at + 1
+    return [codes_for(decimal_unscaled_scaled(a), table), codes_for(decimal_unscaled_scaled(b), table)]
+
+fn decimal_unscaled_scaled(column: Column) -> List[Int]:
+    # unscaled values at scale 38, so columns of different scales compare
+    var out: List[Int] = []
+    let scale = decimal_scale(column)
+    for value in decimal_unscaled_values(column):
+        set out = list_push(out, decimal_rescale(value, scale, 38))
+    return out
+
+fn codes_for(values: List[Int], table: Map[Int, Int]) -> Array[i64]:
+    var out: List[Int] = []
+    for value in values:
+        set out = list_push(out, unwrap(map_get(table, value)))
+    return array_i64(out)
+
+fn search_ints(hay: Array[i64], needle: Int, right: Bool) -> Int:
+    var low = 0
+    var high = array_size(hay)
+    while low < high:
+        let mid = (low + high) // 2
+        let here = array_get(hay, mid)
+        if here < needle or (right and here == needle):
+            set low = mid + 1
+        else:
+            set high = mid
+    return low
+
+fn search_floats(hay: Array[f64], needle: Float64, right: Bool) -> Int:
+    var low = 0
+    var high = array_size(hay)
+    while low < high:
+        let mid = (low + high) // 2
+        let here = array_get(hay, mid)
+        if here < needle or (right and here == needle):
+            set low = mid + 1
+        else:
+            set high = mid
+    return low
+
+fn search_text(hay: List[Text], needle: Text, right: Bool) -> Int:
+    var low = 0
+    var high = len(hay)
+    while low < high:
+        let mid = (low + high) // 2
+        let here = hay[mid]
+        if here < needle or (right and here == needle):
+            set low = mid + 1
+        else:
+            set high = mid
+    return low
+
+# ---- SORT-07: monotonic and unique ---------------------------------------------------------------------------------
+
+# `is_monotonic_increasing` / `is_monotonic_decreasing`, and with `strict` the same without equal neighbours
+# (`is_unique` as well when sorted). A column with a missing value is not monotonic; an empty or one-row
+# column is.
+pub fn column_is_monotonic(column: Column, increasing: Bool, strict: Bool) -> Result[Bool, StdError]:
+    let key = order_key(column)?
+    if column_missing(column) > 0:
+        return Ok(false)
+    let rows = column_len(column)
+    if rows < 2:
+        return Ok(true)
+    var before = array_i64_zeros([0])
+    var after = array_i64_zeros([0])
+    var flags = array_bool_zeros([0])
+    if key.is_float:
+        let a = array_slice(key.floats, 0, rows - 1)
+        let b = array_slice(key.floats, 1, rows)
+        if increasing and strict:
+            set flags = array_lt(a, b)
+        else if increasing:
+            set flags = array_le(a, b)
+        else if strict:
+            set flags = array_gt(a, b)
+        else:
+            set flags = array_ge(a, b)
+    else:
+        let a = array_slice(key.ints, 0, rows - 1)
+        let b = array_slice(key.ints, 1, rows)
+        if increasing and strict:
+            set flags = array_lt(a, b)
+        else if increasing:
+            set flags = array_le(a, b)
+        else if strict:
+            set flags = array_gt(a, b)
+        else:
+            set flags = array_ge(a, b)
+    return Ok(array_all(flags))
+
+# `Series.is_unique`: no value appears twice (a missing value counts as a value).
+pub fn column_is_unique(column: Column) -> Result[Bool, StdError]:
+    let key = order_key(column)?
+    let rows = column_len(column)
+    if rows < 2:
+        return Ok(true)
+    if column_missing(column) > 1:
+        return Ok(false)
+    let valid = column_valid(column)
+    var present = array_i64_zeros([0])
+    var sorted_present = array_i64_zeros([0])
+    if key.is_float:
+        let sorted = array_sort(array_filter(key.floats, valid))
+        let n = array_size(sorted)
+        if n < 2:
+            return Ok(true)
+        return Ok( not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
+    let sorted = array_sort(array_filter(key.ints, valid))
+    let n = array_size(sorted)
+    if n < 2:
+        return Ok(true)
+    return Ok( not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
+
+# ---- SORT-08: argmin, argmax, idxmin, idxmax ----------------------------------------------------------------------------
+
+fn extreme(column: Column, smallest: Bool) -> Result[Option[Int], StdError]:
+    let key = order_key(column)?
+    let rows = column_len(column)
+    if column_missing(column) == rows:
+        return Ok(None)
+    let valid = column_valid(column)
+    let positions = array_filter(array_i64_range(0, rows, 1), valid)
+    var at = 0
+    if key.is_float:
+        let present = array_filter(key.floats, valid)
+        if smallest:
+            set at = array_argmin(present)
+        else:
+            set at = array_argmax(present)
+    else:
+        let present = array_filter(key.ints, valid)
+        if smallest:
+            set at = array_argmin(present)
+        else:
+            set at = array_argmax(present)
+    return Ok(Some(array_get(positions, at)))
+
+# `Series.argmin()` / `argmax()` (skipna): the position of the first smallest (largest) present value, `None`
+# when there is none.
+pub fn column_argmin(column: Column) -> Result[Option[Int], StdError]:
+    return extreme(column, true)
+
+pub fn column_argmax(column: Column) -> Result[Option[Int], StdError]:
+    return extreme(column, false)
+
+# `Series.idxmin()` / `idxmax()`: the label of that row, taken from `index` (a column of as many rows, such as
+# an index column of a frame); a missing result is a missing scalar.
+pub fn column_idxmin(column: Column, index: Column) -> Result[Scalar, StdError]:
+    return label_of(column, index, true)
+
+pub fn column_idxmax(column: Column, index: Column) -> Result[Scalar, StdError]:
+    return label_of(column, index, false)
+
+fn label_of(column: Column, index: Column, smallest: Bool) -> Result[Scalar, StdError]:
+    if column_len(index) != column_len(column):
+        return Err(frame_error("E_FRAME_SHAPE", "index has " + int_to_text(column_len(index)) + " rows, column `" + column_name(column) + "` has " + int_to_text(column_len(column))))
+    let found = extreme(column, smallest)?
+    match found:
+        Some(at):
+            return Ok(column_get(index, at))
+        None:
+            return Ok(scalar_missing())
+
+fn frame_extreme(frame: Frame, names: List[Text], smallest: Bool) -> Result[Frame, StdError]:
+    var chosen = names
+    if len(names) == 0:
+        set chosen = []
+        for column in frame.columns:
+            if column_has_int_view(column) or column_is_numeric_value(column) or column_kind(column) == "bool":
+                set chosen = list_push(chosen, column_name(column))
+    var labels: List[Text] = []
+    var positions: List[Option[Int]] = []
+    for name in chosen:
+        let column = frame_column(frame, name)?
+        set labels = list_push(labels, name)
+        set positions = list_push(positions, extreme(column, smallest)?)
+    return frame_new([column_text("column", labels), column_i64_opt("position", positions)])
+
+# `DataFrame.idxmin()` / `idxmax()`: a frame of `column` and the `position` of the row (missing for a column
+# with no value).
+pub fn frame_idxmin(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_extreme(frame, names, true)
+
+pub fn frame_idxmax(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_extreme(frame, names, false)

@@ -1,0 +1,1208 @@
+# Row labels: the index of a frame, label-based selection, reindexing and where/mask.
+#
+# The index is a list of column names of the frame (`frame_index_names`): none (rows are their
+# positions), one (an Index) or several (a MultiIndex). The index columns are ordinary columns, kept
+# in front of the others by every function here, so a function that reads columns keeps working.
+# A function that says a label is missing returns `E_FRAME_INDEX`.
+
+import "std:text"
+import "std:regex"
+import "std:json"
+import "std:random"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "common.gu"
+import "scalar.gu"
+import "options.gu"
+import "kinds.gu"
+import "kinds_units.gu"
+import "rank.gu"
+import "convert.gu"
+import "core_calendar.gu"
+import "group.gu"
+
+fn index_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_INDEX", message)
+
+fn no_names() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+# The names of the columns that are not part of the index, in order.
+fn data_names(frame: Frame) -> List[Text]:
+    var out: List[Text] = []
+    for name in frame_names(frame):
+        if not list_contains(frame_index_names(frame), name):
+            set out = list_push(out, name)
+    return out
+
+# Moves the columns named `index` to the front, in that order, and makes them the index.
+fn with_index_first(frame: Frame, index: List[Text]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    for name in index:
+        set columns = list_push(columns, frame_column(frame, name)?)
+    for column in frame_columns(frame):
+        if not list_contains(index, column_name(column)):
+            set columns = list_push(columns, column)
+    return frame_with_index(frame_new(columns)?, index)
+
+# The labels of the rows as a column per level.
+fn index_columns_of(frame: Frame) -> List[Column]:
+    return frame_index_columns(frame)
+
+# `DataFrame.set_index(names)`: the columns `names` become the index (in front of the others).
+pub fn frame_set_index(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    return frame_set_index_with(frame, names, false, false)
+
+# `set_index(names, append, verify_integrity)`: `append` keeps the current index levels and adds
+# `names`; `verify` makes a duplicate label `E_FRAME_INDEX`.
+pub fn frame_set_index_with(frame: Frame, names: List[Text], append: Bool, verify: Bool) -> Result[Frame, StdError]:
+    if len(names) == 0:
+        return Err(index_error("set_index needs at least one column"))
+    var wanted = names
+    if append:
+        set wanted = list_concat(frame_index_names(frame), names)
+    let made = with_index_first(frame, wanted)?
+    if verify:
+        let codes = columns_key_codes(frame_index_columns(made), frame_rows(made))?
+        if frame_rows(made) > 0 and array_max(codes) + 1 < frame_rows(made):
+            return Err(index_error("the index has duplicate labels"))
+    return Ok(made)
+
+# `reset_index()`: the index levels become ordinary columns, the rows are positions again. A frame
+# with no index gets an `index` column of 0..n (`level_0` when `index` is taken).
+pub fn frame_reset_index(frame: Frame) -> Result[Frame, StdError]:
+    return frame_reset_index_with(frame, no_names(), false)
+
+# `reset_index(drop=True)` of the levels `levels` (every level when empty): the columns go.
+pub fn frame_reset_index_drop(frame: Frame, levels: List[Text]) -> Result[Frame, StdError]:
+    return frame_reset_index_with(frame, levels, true)
+
+# `reset_index(level=levels, drop=drop)`: the named levels (all when empty) leave the index; with
+# `drop` their columns are removed, otherwise they stay as columns. Levels left stay the index.
+pub fn frame_reset_index_with(frame: Frame, levels: List[Text], drop: Bool) -> Result[Frame, StdError]:
+    var chosen = levels
+    if len(levels) == 0:
+        set chosen = frame_index_names(frame)
+    if len(frame_index_names(frame)) == 0:
+        if drop:
+            return Ok(frame)
+        var name = "index"
+        if frame_has(frame, "index"):
+            set name = "level_0"
+        let position = column_from_i64(name, array_i64_range(0, frame_rows(frame), 1), array_bool_zeros([0]))
+        var columns: List[Column] = [position]
+        for column in frame_columns(frame):
+            set columns = list_push(columns, column)
+        return frame_new(columns)
+    for name in chosen:
+        if not list_contains(frame_index_names(frame), name):
+            return Err(index_error("`" + name + "` is not an index level"))
+    var left: List[Text] = []
+    for name in frame_index_names(frame):
+        if not list_contains(chosen, name):
+            set left = list_push(left, name)
+    var made = frame
+    if drop:
+        set made = frame_drop(frame, chosen)?
+    return frame_with_index(made, left)
+
+# The number of index levels.
+pub fn frame_index_levels(frame: Frame) -> Int:
+    return len(frame_index_names(frame))
+
+fn level_name(frame: Frame, level: Text) -> Result[Text, StdError]:
+    if level == "" and len(frame_index_names(frame)) > 0:
+        return Ok(frame_index_names(frame)[0])
+    if not list_contains(frame_index_names(frame), level):
+        return Err(index_error("`" + level + "` is not an index level"))
+    return Ok(level)
+
+# `get_level_values(level)`: the labels of one level as a column (the first level for "").
+pub fn frame_index_level(frame: Frame, level: Text) -> Result[Column, StdError]:
+    return frame_column(frame, level_name(frame, level)?)
+
+# `droplevel(level)`: removes the level (and its column) from the index.
+pub fn frame_drop_level(frame: Frame, level: Text) -> Result[Frame, StdError]:
+    let name = level_name(frame, level)?
+    if len(frame_index_names(frame)) == 1:
+        return Err(index_error("cannot drop the only level of the index"))
+    return frame_drop(frame, [name])
+
+# `reorder_levels(order)`: the index levels in the order given (every level exactly once).
+pub fn frame_reorder_levels(frame: Frame, order: List[Text]) -> Result[Frame, StdError]:
+    if len(order) != len(frame_index_names(frame)):
+        return Err(index_error("reorder_levels needs every one of the " + int_to_text(len(frame_index_names(frame))) + " levels"))
+    for name in order:
+        let found = level_name(frame, name)?
+    return with_index_first(frame, order)
+
+# `swaplevel(a, b)`: two index levels trade places.
+pub fn frame_swap_levels(frame: Frame, a: Text, b: Text) -> Result[Frame, StdError]:
+    let one = level_name(frame, a)?
+    let two = level_name(frame, b)?
+    var order: List[Text] = []
+    for name in frame_index_names(frame):
+        if name == one:
+            set order = list_push(order, two)
+        else if name == two:
+            set order = list_push(order, one)
+        else:
+            set order = list_push(order, name)
+    return with_index_first(frame, order)
+
+# `rename_axis` / `Index.set_names`: renames one level (or any column).
+pub fn frame_rename_index(frame: Frame, old: Text, new: Text) -> Result[Frame, StdError]:
+    return frame_rename(frame, old, new)
+
+# `MultiIndex.from_product`: every combination of the columns' values, the first column varying
+# slowest, as a frame whose index is those columns.
+pub fn frame_from_product(columns: List[Column]) -> Result[Frame, StdError]:
+    var total = 1
+    for column in columns:
+        set total = total * column_len(column)
+    var out: List[Column] = []
+    var names: List[Text] = []
+    var stride = total
+    for column in columns:
+        let size = column_len(column)
+        if size > 0:
+            set stride = stride // size
+        var positions = array_i64_zeros([0])
+        if size > 0:
+            set positions = ints_mod_scalar(array_div_scalar(array_i64_range(0, total, 1), stride), size)
+        set out = list_push(out, column_take(column, positions))
+        set names = list_push(names, column_name(column))
+    return frame_with_index(frame_new(out)?, names)
+
+# `sort_index(ascending)`: sorts by the index levels, one direction each (missing labels last).
+pub fn frame_sort_index(frame: Frame, ascending: List[Bool]) -> Result[Frame, StdError]:
+    return frame_sort_index_with(frame, ascending, sort_options())
+
+pub fn frame_sort_index_with(frame: Frame, ascending: List[Bool], options: SortOptions) -> Result[Frame, StdError]:
+    if len(frame_index_names(frame)) == 0:
+        return Err(index_error("the frame has no index to sort by"))
+    var directions = ascending
+    if len(ascending) == 1 and len(frame_index_names(frame)) > 1:
+        set directions = []
+        for name in frame_index_names(frame):
+            set directions = list_push(directions, ascending[0])
+    return frame_sort_with(frame, frame_index_names(frame), directions, options)
+
+# ---------------------------------------------------------------------------------------------
+# Selection by label and by position
+# ---------------------------------------------------------------------------------------------
+
+fn single_index(frame: Frame) -> Result[Column, StdError]:
+    if len(frame_index_names(frame)) == 0:
+        return Err(index_error("the frame has no index"))
+    return frame_column(frame, frame_index_names(frame)[0])
+
+# `df.loc[[labels]]` on the first index level: for each label in turn, every row with it (in row
+# order); an absent label is `E_FRAME_INDEX`.
+pub fn frame_loc(frame: Frame, labels: List[Scalar]) -> Result[Frame, StdError]:
+    let level = single_index(frame)?
+    var rows: List[Array[i64]] = []
+    for label in labels:
+        let mask = column_scalar_mask(level, label)?
+        if array_count(mask) == 0:
+            return Err(index_error("the label " + scalar_text_of(label) + " is not in the index"))
+        set rows = list_push(rows, array_filter(array_i64_range(0, frame_rows(frame), 1), mask))
+    if len(rows) == 0:
+        return Ok(frame_take(frame, array_i64_zeros([0])))
+    return Ok(frame_take(frame, array_concat(rows)))
+
+# `df.loc[a, b, ...]` on a MultiIndex: the rows whose leading levels equal `labels` (a partial
+# key gives every row under it).
+pub fn frame_loc_tuple(frame: Frame, labels: List[Scalar]) -> Result[Frame, StdError]:
+    let levels = frame_index_columns(frame)
+    if len(labels) > len(levels) or len(labels) == 0:
+        return Err(index_error("a key of " + int_to_text(len(labels)) + " labels does not fit an index of " + int_to_text(len(levels)) + " levels"))
+    var mask = array_bool_full([frame_rows(frame)], true)
+    var at = 0
+    while at < len(labels):
+        set mask = array_and(mask, column_scalar_mask(levels[at], labels[at])?)
+        set at = at + 1
+    if array_count(mask) == 0:
+        return Err(index_error("the key is not in the index"))
+    return frame_filter(frame, mask)
+
+fn label_column(frame: Frame, scalar: Scalar) -> Result[Column, StdError]:
+    return column_full("label", scalar, 1)
+
+# `df.loc[low:high]` on a sorted first index level: the rows from the first label not below `low` to
+# the last not above `high`, both ends included. A missing `low` or `high` leaves that end open.
+# An unsorted index with a bound not in it is `E_FRAME_INDEX`.
+pub fn frame_loc_range(frame: Frame, low: Scalar, high: Scalar) -> Result[Frame, StdError]:
+    let level = single_index(frame)?
+    let rows = frame_rows(frame)
+    if not column_is_sorted(level)?:
+        for bound in [low, high]:
+            if bound.kind != "missing" and array_count(column_scalar_mask(level, bound)?) == 0:
+                return Err(index_error("the index is not sorted and " + scalar_text_of(bound) + " is not a label in it"))
+    var start = 0
+    var stop = rows
+    if low.kind != "missing":
+        set start = array_get(column_searchsorted(level, label_column(frame, low)?, "left")?, 0)
+    if high.kind != "missing":
+        set stop = array_get(column_searchsorted(level, label_column(frame, high)?, "right")?, 0)
+    return Ok(frame_slice(frame, start, stop))
+
+fn column_is_sorted(column: Column) -> Result[Bool, StdError]:
+    return column_is_monotonic(column, true, false)
+
+fn digits_of(text: Text) -> Result[Int, StdError]:
+    match text_parse_integer(text):
+        Ok(value):
+            return Ok(value)
+        Err(problem):
+            return Err(frame_error("E_FRAME_PARSE", "`" + text + "` is not a number"))
+
+# `df.loc["2024-03"]` on a timestamp index: the rows whose label falls in the year, month, day,
+# hour or minute named by a partial date (`2024`, `2024-03`, `2024-03-05`, `2024-03-05T10`,
+# `2024-03-05T10:30`).
+pub fn frame_loc_date(frame: Frame, text: Text) -> Result[Frame, StdError]:
+    let level = single_index(frame)?
+    if column_kind(level) != "timestamp":
+        return Err(frame_error("E_FRAME_KIND", "the index is " + column_kind(level) + ", partial dates need a timestamp index"))
+    let day_parts = text_split_native(text_replace_native(text, " ", "T"), "T")
+    let date_parts = text_split_native(day_parts[0], "-")
+    let year = digits_of(date_parts[0])?
+    var month = 1
+    var day = 1
+    var width = "year"
+    if len(date_parts) > 1:
+        set month = digits_of(date_parts[1])?
+        set width = "month"
+    if len(date_parts) > 2:
+        set day = digits_of(date_parts[2])?
+        set width = "day"
+    var hour = 0
+    var minute = 0
+    if len(day_parts) > 1:
+        let clock = text_split_native(day_parts[1], ":")
+        set hour = digits_of(clock[0])?
+        set width = "hour"
+        if len(clock) > 1:
+            set minute = digits_of(clock[1])?
+            set width = "minute"
+    if month < 1 or month > 12 or day < 1 or day > 31:
+        return Err(frame_error("E_FRAME_PARSE", "`" + text + "` is not a partial date"))
+    let first_day = cal_days_from_civil(year, month, day)
+    var start = first_day * 86400000000 + hour * 3600000000 + minute * 60000000
+    var stop = start
+    if width == "year":
+        set stop = cal_days_from_civil(year + 1, 1, 1) * 86400000000
+    else if width == "month":
+        var next_year = year
+        var next_month = month + 1
+        if next_month > 12:
+            set next_month = 1
+            set next_year = year + 1
+        set stop = cal_days_from_civil(next_year, next_month, 1) * 86400000000
+    else if width == "day":
+        set stop = start + 86400000000
+    else if width == "hour":
+        set stop = start + 3600000000
+    else:
+        set stop = start + 60000000
+    let micros = ts_micros_array(level)
+    var mask = array_and(array_ge_scalar(micros, start), array_lt_scalar(micros, stop))
+    if column_missing(level) > 0:
+        set mask = array_and(mask, column_valid(level))
+    if array_count(mask) == 0:
+        return Err(index_error("no row falls in " + text))
+    return frame_filter(frame, mask)
+
+# `df.iloc[[rows]]`: rows by position, in the order given; a negative position counts from the end,
+# one out of range is `E_FRAME_INDEX`.
+pub fn frame_iloc(frame: Frame, rows: List[Int]) -> Result[Frame, StdError]:
+    var positions: List[Int] = []
+    for row in rows:
+        var at = row
+        if at < 0:
+            set at = at + frame_rows(frame)
+        if at < 0 or at >= frame_rows(frame):
+            return Err(index_error("position " + int_to_text(row) + " is outside the frame's " + int_to_text(frame_rows(frame)) + " rows"))
+        set positions = list_push(positions, at)
+    return Ok(frame_take(frame, array_i64(positions)))
+
+fn clamp_bound(value: Int, size: Int, step: Int, is_start: Bool) -> Int:
+    var at = value
+    if at < 0:
+        set at = at + size
+    if step > 0:
+        if at < 0:
+            return 0
+        if at > size:
+            return size
+        return at
+    if at < 0:
+        return -1
+    if at >= size:
+        return size - 1
+    return at
+
+# `df.iloc[start:end:step]` with Python's slice rules: negative bounds count from the end, bounds
+# are clamped, a negative step walks backwards (use `-1` and `-(rows + 1)` to open both ends). A
+# step of 0 is `E_FRAME_VALUE`.
+pub fn frame_slice_step(frame: Frame, start: Int, end: Int, step: Int) -> Result[Frame, StdError]:
+    if step == 0:
+        return Err(frame_error("E_FRAME_VALUE", "slice step cannot be zero"))
+    let size = frame_rows(frame)
+    let from = clamp_bound(start, size, step, true)
+    let to = clamp_bound(end, size, step, false)
+    if step > 0:
+        return Ok(frame_take(frame, array_i64_range(from, to, step)))
+    return Ok(frame_take(frame, array_i64_range(from, to, step)))
+
+# `df.iloc[start:end:step]` with open ends: `None` leaves an end open.
+pub fn frame_slice_open(frame: Frame, start: Option[Int], end: Option[Int], step: Int) -> Result[Frame, StdError]:
+    if step == 0:
+        return Err(frame_error("E_FRAME_VALUE", "slice step cannot be zero"))
+    let size = frame_rows(frame)
+    var from = 0
+    var to = size
+    if step < 0:
+        set from = size - 1
+        set to = -1
+    match start:
+        Some(value):
+            set from = clamp_bound(value, size, step, true)
+        None:
+            let kept = 0
+    match end:
+        Some(value):
+            set to = clamp_bound(value, size, step, false)
+        None:
+            let kept = 0
+    return Ok(frame_take(frame, array_i64_range(from, to, step)))
+
+# `df[mask]` where `mask` is a nullable `bool` column: a missing entry selects nothing.
+pub fn frame_filter_column(frame: Frame, mask: Column) -> Result[Frame, StdError]:
+    if column_kind(mask) != "bool":
+        return Err(frame_error("E_FRAME_KIND", "the mask is " + column_kind(mask) + ", expected bool"))
+    if column_len(mask) != frame_rows(frame):
+        return Err(frame_error("E_FRAME_SHAPE", "the mask has " + int_to_text(column_len(mask)) + " rows, the frame has " + int_to_text(frame_rows(frame))))
+    var flags = column_flags(mask)
+    if column_missing(mask) > 0:
+        set flags = array_and(flags, column_valid(mask))
+    return frame_filter(frame, flags)
+
+# `df.xs(key, level, drop_level)`: the rows whose index level `level` ("" for the first) is
+# `key`; `drop` removes that level from the index (and the column).
+pub fn frame_xs(frame: Frame, key: Scalar, level: Text, drop: Bool) -> Result[Frame, StdError]:
+    let name = level_name(frame, level)?
+    let mask = column_scalar_mask(unwrap(frame_column(frame, name)), key)?
+    if array_count(mask) == 0:
+        return Err(index_error("the key " + scalar_text_of(key) + " is not in level `" + name + "`"))
+    let rows = frame_filter(frame, mask)?
+    if drop and len(frame_index_names(frame)) > 1:
+        return frame_drop(rows, [name])
+    return Ok(rows)
+
+# ---------------------------------------------------------------------------------------------
+# Index set operations and lookup
+# ---------------------------------------------------------------------------------------------
+
+fn same_kind_pair(a: Column, b: Column) -> Result[List[Column], StdError]:
+    if column_kind(a) == column_kind(b):
+        return Ok([a, b])
+    if column_is_numeric_value(a) and column_is_numeric_value(b) and kind_is_integral(column_kind(a)) != kind_is_integral(column_kind(b)):
+        return Ok([float_column_of(a), float_column_of(b)])
+    return Err(frame_error("E_FRAME_KIND", "columns `" + column_name(a) + "` (" + column_kind(a) + ") and `" + column_name(b) + "` (" + column_kind(b) + ") do not share a kind"))
+
+fn float_column_of(column: Column) -> Column:
+    return column_from_f64(column_name(column), column_float_view(column), column_valid(column))
+
+# The two columns' values together: codes of every row (first-seen dense) and the row of the
+# first occurrence of each code.
+record Joint:
+    both: Column
+    codes: Array[i64]
+    count_a: Int
+    firsts: Array[i64]
+
+fn joint_of(a: Column, b: Column) -> Result[Joint, StdError]:
+    let pair = same_kind_pair(a, b)?
+    let both = column_concat([pair[0], column_rename(pair[1], column_name(pair[0]))])?
+    let codes = column_key_codes(both)?
+    let groups = array_max(codes) + 1
+    if column_len(both) == 0:
+        return Ok(Joint(both, codes, 0, array_i64_zeros([0])))
+    return Ok(Joint(both, codes, column_len(a), array_first_index(codes, groups)))
+
+fn sorted_unique(column: Column) -> Result[Column, StdError]:
+    return column_sort(column, true, false)
+
+# `Index.union(other)`: the values of both, sorted; a value repeated in one of them is repeated
+# as often as it is in the one with more (pandas' multiset union).
+pub fn column_union(a: Column, b: Column) -> Result[Column, StdError]:
+    let joint = joint_of(a, b)?
+    if column_len(joint.both) == 0:
+        return Ok(a)
+    let groups = array_size(joint.firsts)
+    let in_a = array_count_by(array_slice(joint.codes, 0, joint.count_a), groups)
+    let in_b = array_count_by(array_slice(joint.codes, joint.count_a, array_size(joint.codes)), groups)
+    let most = array_where(array_gt(in_a, in_b), in_a, in_b)
+    let uniques = column_take(joint.both, joint.firsts)
+    let order = column_sort_order(uniques, true, false)?
+    let ordered = array_take(order, array_i64_range(0, groups, 1))
+    var rows: List[Int] = []
+    var at = 0
+    while at < groups:
+        let slot = array_get(ordered, at)
+        var copies = array_get(most, slot)
+        while copies > 0:
+            set rows = list_push(rows, array_get(joint.firsts, slot))
+            set copies = copies - 1
+        set at = at + 1
+    return Ok(column_take(joint.both, array_i64(rows)))
+
+# `Index.intersection(other)`: the distinct values of `a` that are also in `b`, in `a`'s order.
+pub fn column_intersection(a: Column, b: Column) -> Result[Column, StdError]:
+    let joint = joint_of(a, b)?
+    if column_len(joint.both) == 0:
+        return Ok(a)
+    let groups = array_size(joint.firsts)
+    let in_b = array_gt_scalar(array_count_by(array_slice(joint.codes, joint.count_a, array_size(joint.codes)), groups), 0)
+    let in_a = array_gt_scalar(array_count_by(array_slice(joint.codes, 0, joint.count_a), groups), 0)
+    let keep = array_and(in_a, in_b)
+    return Ok(column_take(joint.both, array_filter(joint.firsts, keep)))
+
+fn only_in(joint: Joint, first: Bool) -> Array[i64]:
+    let groups = array_size(joint.firsts)
+    let in_b = array_gt_scalar(array_count_by(array_slice(joint.codes, joint.count_a, array_size(joint.codes)), groups), 0)
+    let in_a = array_gt_scalar(array_count_by(array_slice(joint.codes, 0, joint.count_a), groups), 0)
+    if first:
+        return array_filter(joint.firsts, array_and(in_a, array_not(in_b)))
+    return array_filter(joint.firsts, array_and(in_b, array_not(in_a)))
+
+# `Index.difference(other)`: the distinct values of `a` not in `b`, sorted.
+pub fn column_difference(a: Column, b: Column) -> Result[Column, StdError]:
+    let joint = joint_of(a, b)?
+    if column_len(joint.both) == 0:
+        return Ok(a)
+    return sorted_unique(column_take(joint.both, only_in(joint, true)))
+
+# `Index.symmetric_difference(other)`: the values in exactly one of the two, sorted.
+pub fn column_symmetric_difference(a: Column, b: Column) -> Result[Column, StdError]:
+    let joint = joint_of(a, b)?
+    if column_len(joint.both) == 0:
+        return Ok(a)
+    return sorted_unique(column_take(joint.both, array_concat([only_in(joint, true), only_in(joint, false)])))
+
+# `Index.get_indexer(targets)`: the position in `column` of each target, -1 for one that is absent.
+# `column` must have no duplicate values (`E_FRAME_INDEX`).
+pub fn column_get_indexer(column: Column, targets: Column) -> Result[Array[i64], StdError]:
+    let codes = column_key_codes(column)?
+    if column_len(column) > 0 and array_max(codes) + 1 < column_len(column):
+        return Err(index_error("cannot look up in an index with duplicate labels"))
+    let pair = same_kind_pair(column, targets)?
+    return Ok(column_lookup(pair[1], pair[0]))
+
+# `Index.get_loc(label)`: the position of the label, `None` when absent (the first when repeated).
+pub fn column_position(column: Column, label: Scalar) -> Result[Option[Int], StdError]:
+    let mask = column_scalar_mask(column, label)?
+    if array_count(mask) == 0:
+        return Ok(None)
+    return Ok(Some(array_get(array_filter(array_i64_range(0, column_len(column), 1), mask), 0)))
+
+# `first_valid_index` and `last_valid_index`: the position of the first and last present value.
+pub fn column_first_valid(column: Column) -> Option[Int]:
+    var row = 0
+    while row < column_len(column):
+        if array_get(column_valid(column), row):
+            return Some(row)
+        set row = row + 1
+    return None
+
+pub fn column_last_valid(column: Column) -> Option[Int]:
+    var row = column_len(column) - 1
+    while row >= 0:
+        if array_get(column_valid(column), row):
+            return Some(row)
+        set row = row - 1
+    return None
+
+# `df.truncate(before, after)` on a sorted first index level; a missing bound leaves that end open.
+pub fn frame_truncate(frame: Frame, before: Scalar, after: Scalar) -> Result[Frame, StdError]:
+    let level = single_index(frame)?
+    if not column_is_sorted(level)?:
+        return Err(index_error("truncate needs a sorted index"))
+    return frame_loc_range(frame, before, after)
+
+# ---------------------------------------------------------------------------------------------
+# Reindex and align
+# ---------------------------------------------------------------------------------------------
+
+# How `frame_reindex_with` fills a label the index lacks: `method` is "" (leave missing), `ffill`
+# (the previous label's row), `bfill` (the next) or `nearest`; `fill_value` replaces what is
+# still missing when `has_fill`; `limit` caps the rows filled in a row from one source row
+# (-1 for none); `tolerance` caps the distance of a fill when `has_tolerance`.
+pub record ReindexOptions:
+    method: Text
+    has_fill: Bool
+    fill_value: Scalar
+    limit: Int
+    has_tolerance: Bool
+    tolerance: Float64
+
+pub fn reindex_options() -> ReindexOptions:
+    return ReindexOptions("", false, scalar_missing(), -1, false, 0.0)
+
+pub fn reindex_with_method(options: ReindexOptions, value: Text) -> ReindexOptions:
+    return ReindexOptions(value, options.has_fill, options.fill_value, options.limit, options.has_tolerance, options.tolerance)
+
+pub fn reindex_with_fill_value(options: ReindexOptions, value: Scalar) -> ReindexOptions:
+    return ReindexOptions(options.method, true, value, options.limit, options.has_tolerance, options.tolerance)
+
+pub fn reindex_with_limit(options: ReindexOptions, value: Int) -> ReindexOptions:
+    return ReindexOptions(options.method, options.has_fill, options.fill_value, value, options.has_tolerance, options.tolerance)
+
+pub fn reindex_with_tolerance(options: ReindexOptions, value: Float64) -> ReindexOptions:
+    return ReindexOptions(options.method, options.has_fill, options.fill_value, options.limit, true, value)
+
+fn distance_values(column: Column) -> Array[f64]:
+    if column_kind(column) == "timestamp" or column_kind(column) == "date" or column_kind(column) == "duration":
+        return array_to_f64(column_ints(column))
+    return column_float_view(column)
+
+# The source row for each label, by the method.
+fn reindex_positions(level: Column, labels: Column, options: ReindexOptions) -> Result[Array[i64], StdError]:
+    let pair = same_kind_pair(level, labels)?
+    let rows = column_len(level)
+    let exact = column_lookup(pair[1], pair[0])
+    if options.method == "":
+        return Ok(exact)
+    if options.method != "ffill" and options.method != "bfill" and options.method != "nearest":
+        return Err(frame_error("E_FRAME_VALUE", "reindex method must be ffill, bfill or nearest, not `" + options.method + "`"))
+    if not column_is_sorted(pair[0])?:
+        return Err(index_error("filling a reindex needs a sorted index"))
+    if rows == 0:
+        return Ok(exact)
+    let after = column_searchsorted(pair[0], pair[1], "right")?
+    let before = column_searchsorted(pair[0], pair[1], "left")?
+    var picked: List[Int] = []
+    var run_source = -2
+    var run_length = 0
+    var at = 0
+    while at < column_len(labels):
+        var source = array_get(exact, at)
+        if source < 0:
+            let low = array_get(after, at) - 1
+            let high = array_get(before, at)
+            if options.method == "ffill":
+                if low >= 0:
+                    set source = low
+            else if options.method == "bfill":
+                if high < rows:
+                    set source = high
+            else:
+                var here = 0.0
+                var gap_low = 0.0
+                var gap_high = 0.0
+                if low >= 0 or high < rows:
+                    let values = distance_values(pair[0])
+                    let wanted = array_get(distance_values(pair[1]), at)
+                    if low >= 0 and high < rows:
+                        set gap_low = wanted - array_get(values, low)
+                        set gap_high = array_get(values, high) - wanted
+                        if gap_low < gap_high:
+                            set source = low
+                        else:
+                            set source = high
+                    else if low >= 0:
+                        set source = low
+                    else:
+                        set source = high
+            if source >= 0 and options.has_tolerance:
+                let values = distance_values(pair[0])
+                let wanted = array_get(distance_values(pair[1]), at)
+                var gap = wanted - array_get(values, source)
+                if gap < 0.0:
+                    set gap = -gap
+                # a timestamp or duration tolerance is in microseconds; the pair counts the unit of the labels
+                var allowed = options.tolerance
+                if column_kind(pair[0]) == "timestamp" or column_kind(pair[0]) == "duration":
+                    set allowed = allowed * int_to_float(cal_unit_per_second(column_unit(pair[0]))) / 1000000.0
+                if gap > allowed:
+                    set source = -1
+            if source >= 0:
+                if source == run_source:
+                    set run_length = run_length + 1
+                else:
+                    set run_source = source
+                    set run_length = 1
+                if options.limit >= 0 and run_length > options.limit:
+                    set source = -1
+            else:
+                set run_source = -2
+        else:
+            set run_source = -2
+        set picked = list_push(picked, source)
+        set at = at + 1
+    return Ok(array_i64(picked))
+
+fn fill_missing_rows(column: Column, taken: Array[i64], fill: Scalar) -> Result[Column, StdError]:
+    let hole = array_lt_scalar(taken, 0)
+    if not array_any(hole):
+        return Ok(column_take_or_missing(column, taken))
+    let base = column_take_or_missing(column, taken)
+    return column_where_scalar(base, array_not(hole), fill, true)
+
+# `df.reindex(labels)` on a single-level index: the rows whose label is in `labels`, in that order;
+# a label the index lacks gives a row of missing values. A repeated label in the index is
+# `E_FRAME_INDEX`.
+pub fn frame_reindex(frame: Frame, labels: Column) -> Result[Frame, StdError]:
+    return frame_reindex_with(frame, labels, reindex_options())
+
+pub fn frame_reindex_with(frame: Frame, labels: Column, options: ReindexOptions) -> Result[Frame, StdError]:
+    let level = single_index(frame)?
+    if len(frame_index_names(frame)) != 1:
+        return Err(index_error("reindex needs a single-level index"))
+    let codes = column_key_codes(level)?
+    if frame_rows(frame) > 0 and array_max(codes) + 1 < frame_rows(frame):
+        return Err(index_error("cannot reindex on an axis with duplicate labels"))
+    let taken = reindex_positions(level, labels, options)?
+    let name = column_name(level)
+    var out: List[Column] = [column_rename(labels, name)]
+    for column in frame_columns(frame):
+        if column_name(column) != name:
+            if options.has_fill:
+                set out = list_push(out, fill_missing_rows(column, taken, options.fill_value)?)
+            else:
+                set out = list_push(out, column_take_or_missing(column, taken))
+    return frame_with_index(frame_new(out)?, [name])
+
+# `df.reindex_like(other)`: reindexes to the labels of the other frame's index.
+pub fn frame_reindex_like(frame: Frame, other: Frame) -> Result[Frame, StdError]:
+    return frame_reindex(frame, single_index(other)?)
+
+# `df.reindex(columns=names)`: exactly these columns in this order (the index kept); a name the
+# frame lacks is an all-missing `f64` column.
+pub fn frame_reindex_columns(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    var out: List[Column] = frame_index_columns(frame)
+    for name in names:
+        if frame_has(frame, name) and not list_contains(frame_index_names(frame), name):
+            set out = list_push(out, unwrap(frame_column(frame, name)))
+        else:
+            set out = list_push(out, column_from_f64(name, array_f64_zeros([frame_rows(frame)]), array_bool_zeros([frame_rows(frame)])))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# The two frames aligned on index and columns.
+pub record Aligned:
+    left: Frame
+    right: Frame
+
+fn union_names(a: List[Text], b: List[Text]) -> List[Text]:
+    var out = a
+    for name in b:
+        if not list_contains(out, name):
+            set out = list_push(out, name)
+    return out
+
+fn align_names(a: List[Text], b: List[Text], join: Text) -> List[Text]:
+    if a == b:
+        return a
+    var out: List[Text] = []
+    if join == "left":
+        return a
+    if join == "right":
+        return b
+    if join == "inner":
+        for name in a:
+            if list_contains(b, name):
+                set out = list_push(out, name)
+        return out
+    return union_names(a, b)
+
+# `df.align(other, join)` with `join` `outer`, `inner`, `left` or `right`: both frames get the same
+# index (the union, intersection, or one side's labels; sorted when they differ) and the same
+# columns; a row or column one lacks is missing.
+pub fn frame_align(a: Frame, b: Frame, join: Text) -> Result[Aligned, StdError]:
+    if join != "outer" and join != "inner" and join != "left" and join != "right":
+        return Err(frame_error("E_FRAME_VALUE", "join must be outer, inner, left or right, not `" + join + "`"))
+    let one = single_index(a)?
+    let two = single_index(b)?
+    var labels = one
+    if join == "left":
+        set labels = one
+    else if join == "right":
+        set labels = two
+    else if join == "inner":
+        if column_equal(one, two):
+            set labels = one
+        else:
+            set labels = column_intersection(one, two)?
+    else:
+        if column_equal(one, two):
+            set labels = one
+        else:
+            set labels = column_union(one, two)?
+    let names = align_names(data_names(a), data_names(b), join)
+    var left = frame_reindex(a, labels)?
+    var right = frame_reindex(b, column_rename(labels, column_name(two)))?
+    set left = frame_reindex_columns(left, names)?
+    set right = frame_reindex_columns(right, names)?
+    return Ok(Aligned(left, right))
+
+# ---------------------------------------------------------------------------------------------
+# Column selection by pattern, insert, pop, rename
+# ---------------------------------------------------------------------------------------------
+
+# `df.filter(like=text, axis=1)`: the columns whose name contains `text` (the index kept).
+pub fn frame_select_like(frame: Frame, text: Text) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    for name in data_names(frame):
+        if text_find(name, text, 0) >= 0:
+            set names = list_push(names, name)
+    return frame_select(frame, names)
+
+# `df.filter(regex=pattern, axis=1)`: the columns whose name matches the regular expression.
+pub fn frame_select_regex(frame: Frame, pattern: Text) -> Result[Frame, StdError]:
+    var names: List[Text] = []
+    for name in data_names(frame):
+        if regex_is_match(pattern, name)?:
+            set names = list_push(names, name)
+    return frame_select(frame, names)
+
+fn label_texts(level: Column) -> List[Text]:
+    return column_keys(level)
+
+# `df.filter(like=text, axis=0)`: the rows whose (first-level) index label contains `text`.
+pub fn frame_filter_index_like(frame: Frame, text: Text) -> Result[Frame, StdError]:
+    var flags: List[Bool] = []
+    for label in label_texts(single_index(frame)?):
+        set flags = list_push(flags, text_find(label, text, 0) >= 0)
+    return frame_filter(frame, array_bool(flags))
+
+# `df.filter(regex=pattern, axis=0)`: the rows whose index label matches.
+pub fn frame_filter_index_regex(frame: Frame, pattern: Text) -> Result[Frame, StdError]:
+    var flags: List[Bool] = []
+    for label in label_texts(single_index(frame)?):
+        set flags = list_push(flags, regex_is_match(pattern, label)?)
+    return frame_filter(frame, array_bool(flags))
+
+# `df.insert(loc, column)`: the column at `position` among the data columns (after the index).
+pub fn frame_insert(frame: Frame, position: Int, column: Column) -> Result[Frame, StdError]:
+    if frame_has(frame, column_name(column)):
+        return Err(frame_error("E_FRAME_COLUMN", "a column named `" + column_name(column) + "` already exists"))
+    if column_len(column) != frame_rows(frame) and len(frame_columns(frame)) > 0:
+        return Err(frame_error("E_FRAME_SHAPE", "column `" + column_name(column) + "` has " + int_to_text(column_len(column)) + " rows, the frame has " + int_to_text(frame_rows(frame))))
+    let data = data_names(frame)
+    if position < 0 or position > len(data):
+        return Err(index_error("position " + int_to_text(position) + " is outside the " + int_to_text(len(data)) + " columns"))
+    var out: List[Column] = frame_index_columns(frame)
+    var at = 0
+    while at <= len(data):
+        if at == position:
+            set out = list_push(out, column)
+        if at < len(data):
+            set out = list_push(out, unwrap(frame_column(frame, data[at])))
+        set at = at + 1
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+pub record Popped:
+    frame: Frame
+    column: Column
+
+# `df.pop(name)`: the frame without the column, and the column.
+pub fn frame_pop(frame: Frame, name: Text) -> Result[Popped, StdError]:
+    if list_contains(frame_index_names(frame), name):
+        return Err(frame_error("E_FRAME_COLUMN", "`" + name + "` is an index level, not a data column"))
+    return Ok(Popped(frame_drop(frame, [name])?, frame_column(frame, name)?))
+
+fn renamed_frame(frame: Frame, new_names: List[Text]) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    var index: List[Text] = []
+    var at = 0
+    while at < len(frame_columns(frame)):
+        let column = frame_columns(frame)[at]
+        set out = list_push(out, column_rename(column, new_names[at]))
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set index = list_push(index, new_names[at])
+        set at = at + 1
+    return frame_with_index(frame_new(out)?, index)
+
+fn mapped_names(frame: Frame, change: fn(Text) -> Text) -> List[Text]:
+    var out: List[Text] = []
+    for name in frame_names(frame):
+        if list_contains(frame_index_names(frame), name):
+            set out = list_push(out, name)
+        else:
+            set out = list_push(out, change(name))
+    return out
+
+fn prefixed(text: Text) -> fn(Text) -> Text:
+    return fn(name: Text) -> Text: text + name
+
+fn suffixed(text: Text) -> fn(Text) -> Text:
+    return fn(name: Text) -> Text: name + text
+
+# `add_prefix(text)`: every data column's name gets the prefix (index levels keep theirs).
+pub fn frame_add_prefix(frame: Frame, text: Text) -> Result[Frame, StdError]:
+    return renamed_frame(frame, mapped_names(frame, prefixed(text)))
+
+pub fn frame_add_suffix(frame: Frame, text: Text) -> Result[Frame, StdError]:
+    return renamed_frame(frame, mapped_names(frame, suffixed(text)))
+
+# `rename(columns=function)`: each data column's name through `f`.
+pub fn frame_rename_with(frame: Frame, f: fn(Text) -> Text) -> Result[Frame, StdError]:
+    return renamed_frame(frame, mapped_names(frame, f))
+
+fn mapping_function(mapping: Map[Text, Text]) -> fn(Text) -> Text:
+    return fn(name: Text) -> Text: unwrap_or_text(map_get(mapping, name), name)
+
+fn unwrap_or_text(value: Option[Text], otherwise: Text) -> Text:
+    match value:
+        Some(found):
+            return found
+        None:
+            return otherwise
+
+# `rename(columns=mapping)`: names in the mapping change, others stay; a clash is `E_FRAME_COLUMN`.
+pub fn frame_rename_map(frame: Frame, mapping: Map[Text, Text]) -> Result[Frame, StdError]:
+    return frame_rename_with(frame, mapping_function(mapping))
+
+# `set_axis(names, axis=1)`: new names for the data columns, by position.
+pub fn frame_set_names(frame: Frame, names: List[Text]) -> Result[Frame, StdError]:
+    let data = data_names(frame)
+    if len(names) != len(data):
+        return Err(frame_error("E_FRAME_SHAPE", "set_names needs " + int_to_text(len(data)) + " names, got " + int_to_text(len(names))))
+    var all: List[Text] = []
+    var at = 0
+    for name in frame_names(frame):
+        if list_contains(frame_index_names(frame), name):
+            set all = list_push(all, name)
+        else:
+            set all = list_push(all, names[at])
+            set at = at + 1
+    return renamed_frame(frame, all)
+
+# ---------------------------------------------------------------------------------------------
+# where, mask and cell assignment
+# ---------------------------------------------------------------------------------------------
+
+# Two columns made to share a kind for putting rows of one among the other: equal kinds stay; `i64`
+# with `f64` widens; anything else both read as `json` (pandas' object).
+fn promoted_pair(a: Column, b: Column) -> Result[List[Column], StdError]:
+    if column_kind(a) == column_kind(b):
+        return Ok([a, b])
+    if column_is_numeric_value(a) and column_is_numeric_value(b) and (column_kind(a) == "f64" or column_kind(b) == "f64") and kind_is_integral(column_kind(a)) != kind_is_integral(column_kind(b)):
+        return Ok([float_column_of(a), float_column_of(b)])
+    return Ok([column_to_json(a), column_to_json(b)])
+
+# Rows of `column` where `replace` is false and the matching rows of `other` (one row repeats)
+# where it is true.
+fn column_replace_rows(column: Column, replace: Array[bool], other: Column) -> Result[Column, StdError]:
+    let rows = column_len(column)
+    if not array_any(replace):
+        return Ok(column)
+    if column_len(other) != rows and column_len(other) != 1:
+        return Err(frame_error("E_FRAME_SHAPE", "the replacement has " + int_to_text(column_len(other)) + " rows, expected " + int_to_text(rows)))
+    if column_len(other) == 0:
+        return Ok(column)
+    var source = array_i64_range(0, rows, 1)
+    var stage = array_i64_range(rows, 2 * rows, 1)
+    if column_len(other) == 1:
+        set stage = array_i64_full([rows], rows)
+    let positions = array_where(replace, stage, source)
+    if column_missing(other) == column_len(other) and column_kind(other) == "f64":
+        let holes = array_where(replace, array_i64_full([rows], -1), source)
+        return Ok(column_take_or_missing(column, holes))
+    let pair = promoted_pair(column, column_rename(other, column_name(column)))?
+    let _zones = column_rows_zones_check(column, other, "replace rows of")?
+    let joined = column_concat([pair[0], column_in_unit_of(column_in_zone_of(pair[1], pair[0]), pair[0])])?
+    return Ok(column_rename(column_take(joined, positions), column_name(column)))
+
+fn column_replace_scalar(column: Column, replace: Array[bool], other: Scalar) -> Result[Column, StdError]:
+    if not array_any(replace):
+        return Ok(column)
+    if other.kind == "missing":
+        return column_replace_rows(column, replace, column_from_f64(column_name(column), array_f64_zeros([1]), array_bool_zeros([1])))
+    return column_replace_rows(column, replace, column_full(column_name(column), other, 1)?)
+
+fn column_where_scalar(column: Column, keep: Array[bool], other: Scalar, unused: Bool) -> Result[Column, StdError]:
+    return column_replace_scalar(column, array_not(keep), other)
+
+# A `bool` mask column as flags; a missing entry counts as false.
+fn mask_flags(column: Column, rows: Int) -> Result[Array[bool], StdError]:
+    if column_kind(column) != "bool":
+        return Err(frame_error("E_FRAME_KIND", "the mask is " + column_kind(column) + ", expected bool"))
+    if column_len(column) != rows:
+        return Err(frame_error("E_FRAME_SHAPE", "the mask has " + int_to_text(column_len(column)) + " rows, expected " + int_to_text(rows)))
+    if column_missing(column) == 0:
+        return Ok(column_flags(column))
+    return Ok(array_and(column_flags(column), column_valid(column)))
+
+# `Series.where(cond, other)`: keeps the values where `mask` is true and puts `other` where it is
+# false or missing. The result takes the common kind (`i64` with an `f64` gives `f64`; unrelated
+# kinds give `json`).
+pub fn column_where(column: Column, mask: Column, other: Scalar) -> Result[Column, StdError]:
+    return column_replace_scalar(column, array_not(mask_flags(mask, column_len(column))?), other)
+
+# `where` with a column of replacements (the same length).
+pub fn column_where_column(column: Column, mask: Column, other: Column) -> Result[Column, StdError]:
+    return column_replace_rows(column, array_not(mask_flags(mask, column_len(column))?), other)
+
+# `Series.mask(cond, other)`: puts `other` where `mask` is true, keeps the values elsewhere.
+pub fn column_mask(column: Column, mask: Column, other: Scalar) -> Result[Column, StdError]:
+    return column_replace_scalar(column, mask_flags(mask, column_len(column))?, other)
+
+pub fn column_mask_column(column: Column, mask: Column, other: Column) -> Result[Column, StdError]:
+    return column_replace_rows(column, mask_flags(mask, column_len(column))?, other)
+
+fn frame_conditional(frame: Frame, masks: Frame, other: Scalar, invert: Bool) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)) or not frame_has(masks, column_name(column)):
+            set out = list_push(out, column)
+        else:
+            let mask = unwrap(frame_column(masks, column_name(column)))
+            if invert:
+                set out = list_push(out, column_mask(column, mask, other)?)
+            else:
+                set out = list_push(out, column_where(column, mask, other)?)
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# `DataFrame.where(cond, other)`: `masks` has a `bool` column for each data column (same names);
+# a column with no mask column is unchanged.
+pub fn frame_where(frame: Frame, masks: Frame, other: Scalar) -> Result[Frame, StdError]:
+    return frame_conditional(frame, masks, other, false)
+
+pub fn frame_mask(frame: Frame, masks: Frame, other: Scalar) -> Result[Frame, StdError]:
+    return frame_conditional(frame, masks, other, true)
+
+fn strict_mask(mask: Column, rows: Int) -> Result[Array[bool], StdError]:
+    if column_missing(mask) > 0:
+        return Err(frame_error("E_FRAME_VALUE", "cannot assign with a mask that has missing values"))
+    return mask_flags(mask, rows)
+
+fn column_or_empty(frame: Frame, name: Text) -> Column:
+    match frame_column(frame, name):
+        Ok(column):
+            return column
+        Err(problem):
+            return column_from_f64(name, array_f64_zeros([frame_rows(frame)]), array_bool_zeros([frame_rows(frame)]))
+
+# `df.loc[mask, name] = value`: the column with `value` where `mask` is true (a missing mask entry
+# is `E_FRAME_VALUE`). A column that does not exist is created, missing elsewhere.
+pub fn frame_set_where(frame: Frame, mask: Column, name: Text, value: Scalar) -> Result[Frame, StdError]:
+    let flags = strict_mask(mask, frame_rows(frame))?
+    var base = column_or_empty(frame, name)
+    if not frame_has(frame, name) and value.kind != "missing":
+        set base = column_take_or_missing(column_full(name, value, 1)?, array_i64_full([frame_rows(frame)], -1))
+    return frame_with_column(frame, column_replace_scalar(base, flags, value)?)
+
+# `df.loc[mask, name] = values`: `values` has one row for every row of the frame (its value is used
+# where `mask` is true) or one row for every true entry of the mask, in order.
+pub fn frame_assign_column_where(frame: Frame, mask: Column, name: Text, values: Column) -> Result[Frame, StdError]:
+    let flags = strict_mask(mask, frame_rows(frame))?
+    var aligned = values
+    if column_len(values) != frame_rows(frame):
+        if column_len(values) != array_count(flags):
+            return Err(frame_error("E_FRAME_SHAPE", "the values have " + int_to_text(column_len(values)) + " rows, the mask selects " + int_to_text(array_count(flags))))
+        let place = array_sub_scalar(array_cumsum(array_to_i64(flags)), 1)
+        set aligned = column_take_or_missing(values, array_where(flags, place, array_i64_full([frame_rows(frame)], -1)))
+    var base = column_or_empty(frame, name)
+    if not frame_has(frame, name):
+        set base = column_take_or_missing(column_rename(aligned, name), array_i64_full([frame_rows(frame)], -1))
+    return frame_with_column(frame, column_rename(column_replace_rows(base, flags, aligned)?, name))
+
+# ---------------------------------------------------------------------------------------------
+# isin
+# ---------------------------------------------------------------------------------------------
+
+# `Series.isin(values)` for every kind: true for a row equal to one of the values (a missing
+# value in the list matches the missing rows).
+pub fn column_isin(column: Column, values: List[Scalar]) -> Result[Array[bool], StdError]:
+    var wanted_missing = false
+    var present: List[Scalar] = []
+    for item in values:
+        if item.kind == "missing":
+            set wanted_missing = true
+        else:
+            set present = list_push(present, item)
+    var hit = array_bool_zeros([column_len(column)])
+    if len(present) > 0:
+        let keys = column_from_scalars(column_name(column), present)?
+        set hit = column_isin_present(column, keys)?
+    if wanted_missing:
+        return Ok(array_or(hit, array_not(column_valid(column))))
+    return Ok(hit)
+
+fn column_isin_present(column: Column, keys: Column) -> Result[Array[bool], StdError]:
+    var left = column
+    var right = keys
+    if column_zones_mixed(column, keys):
+        # a naive time is never equal to an aware one (pandas: all false)
+        return Ok(array_bool_zeros([column_len(column)]))
+    if column_is_numeric_value(column) and column_is_numeric_value(keys) and column_kind(column) != column_kind(keys):
+        set left = float_column_of(column)
+        set right = float_column_of(keys)
+    else if column_kind(column) != column_kind(keys) and column_kind(column) != "category" and column_kind(column) != "text":
+        return Ok(array_bool_zeros([column_len(column)]))
+    else if (column_kind(column) == "timestamp" or column_kind(column) == "duration" or column_kind(column) == "time") and column_kind(column) == column_kind(keys) and column_unit(column) != column_unit(keys):
+        # times counted in different units are compared in the finer one
+        var finer = column_unit(column)
+        if cal_unit_per_second(column_unit(keys)) > cal_unit_per_second(finer):
+            set finer = column_unit(keys)
+        set left = column_as_unit(column, finer)?
+        set right = column_as_unit(keys, finer)?
+    return Ok(array_ge_scalar(column_lookup(left, right), 0))
+
+# `Series.isin(other_column)`.
+pub fn column_isin_column(column: Column, values: Column) -> Result[Array[bool], StdError]:
+    if column_zones_mixed(column, values):
+        return Ok(array_bool_zeros([column_len(column)]))
+    if column_kind(values) == "timestamp" or column_kind(values) == "duration" or column_kind(values) == "time":
+        # the values stay a column, so a time keeps every digit of its unit (a scalar holds microseconds)
+        var hit = array_bool_zeros([column_len(column)])
+        let present = column_filter(values, column_valid(values))
+        if column_len(present) > 0:
+            set hit = column_isin_present(column, present)?
+        if column_missing(values) > 0:
+            return Ok(array_or(hit, array_not(column_valid(column))))
+        return Ok(hit)
+    return column_isin(column, column_scalars(values))
+
+# `DataFrame.isin(dict)`: a `bool` column for every column of the frame; a column not in the map is
+# all false. The index columns are kept.
+pub fn frame_isin(frame: Frame, values: Map[Text, List[Scalar]]) -> Result[Frame, StdError]:
+    var out: List[Column] = []
+    for column in frame_columns(frame):
+        if list_contains(frame_index_names(frame), column_name(column)):
+            set out = list_push(out, column)
+        else:
+            match map_get(values, column_name(column)):
+                Some(items):
+                    set out = list_push(out, column_from_bool(column_name(column), column_isin(column, items)?, array_bool_zeros([0])))
+                None:
+                    set out = list_push(out, column_from_bool(column_name(column), array_bool_zeros([frame_rows(frame)]), array_bool_zeros([0])))
+    return frame_with_index(frame_new(out)?, frame_index_names(frame))
+
+# ---------------------------------------------------------------------------------------------
+# sample
+# ---------------------------------------------------------------------------------------------
+
+# `DataFrame.sample` options: `n` rows or the fraction `frac` of them (-1 and -1.0 leave one
+# unset; exactly one must be set), `replace`, `weights` the name of a column of weights ("" for
+# equal), `seed`, `ignore_index`.
+pub record SampleOptions:
+    n: Int
+    frac: Float64
+    replace: Bool
+    weights: Text
+    seed: Int
+    ignore_index: Bool
+
+pub fn sample_options() -> SampleOptions:
+    return SampleOptions(-1, -1.0, false, "", 0, false)
+
+pub fn sample_with_n(options: SampleOptions, value: Int) -> SampleOptions:
+    return SampleOptions(value, options.frac, options.replace, options.weights, options.seed, options.ignore_index)
+
+pub fn sample_with_frac(options: SampleOptions, value: Float64) -> SampleOptions:
+    return SampleOptions(options.n, value, options.replace, options.weights, options.seed, options.ignore_index)
+
+pub fn sample_with_replace(options: SampleOptions, value: Bool) -> SampleOptions:
+    return SampleOptions(options.n, options.frac, value, options.weights, options.seed, options.ignore_index)
+
+pub fn sample_with_weights(options: SampleOptions, value: Text) -> SampleOptions:
+    return SampleOptions(options.n, options.frac, options.replace, value, options.seed, options.ignore_index)
+
+pub fn sample_with_seed(options: SampleOptions, value: Int) -> SampleOptions:
+    return SampleOptions(options.n, options.frac, options.replace, options.weights, value, options.ignore_index)
+
+pub fn sample_with_ignore_index(options: SampleOptions, value: Bool) -> SampleOptions:
+    return SampleOptions(options.n, options.frac, options.replace, options.weights, options.seed, value)
+
+# `df.sample(n=n, random_state=seed)`: `n` rows without replacement, in a random order. The
+# generator is SplitMix64, so the rows differ from numpy's.
+pub fn frame_sample(frame: Frame, n: Int, seed: Int) -> Result[Frame, StdError]:
+    return frame_sample_with(frame, sample_with_seed(sample_with_n(sample_options(), n), seed))
+
+fn weighted_positions(weights: Array[f64], n: Int, replace: Bool, seed: Int) -> Result[Array[i64], StdError]:
+    let count = array_size(weights)
+    if array_any(array_lt_scalar(weights, 0.0)):
+        return Err(frame_error("E_FRAME_VALUE", "weights cannot be negative"))
+    let total = array_sum(weights)
+    if total <= 0.0:
+        return Err(frame_error("E_FRAME_VALUE", "weights must sum to more than zero"))
+    var rng = random_new(seed)
+    var picked: List[Int] = []
+    if replace:
+        let cumulative = array_cumsum(array_div_scalar(weights, total))
+        var at = 0
+        while at < n:
+            let draw = random_next_float(rng)
+            set rng = draw.rng
+            var place = 0
+            while place < count - 1 and array_get(cumulative, place) <= draw.value:
+                set place = place + 1
+            set picked = list_push(picked, place)
+            set at = at + 1
+        return Ok(array_i64(picked))
+    let positive = array_count(array_gt_scalar(weights, 0.0))
+    if n > positive:
+        return Err(frame_error("E_FRAME_VALUE", "cannot take a sample of " + int_to_text(n) + " rows with only " + int_to_text(positive) + " of positive weight"))
+    var keys: List[Float64] = []
+    var at = 0
+    while at < count:
+        let draw = random_next_float(rng)
+        set rng = draw.rng
+        var key = -1.0
+        if array_get(weights, at) > 0.0:
+            set key = math_exp(math_ln(draw.value + 1.0e-300) / array_get(weights, at))
+        set keys = list_push(keys, key)
+        set at = at + 1
+    let order = array_argsort(array_neg(array_f64(keys)))
+    return Ok(array_slice(order, 0, n))
+
+# `df.sample(...)` with options. Unweighted draws are returned in the order drawn.
+pub fn frame_sample_with(frame: Frame, options: SampleOptions) -> Result[Frame, StdError]:
+    var n = options.n
+    if (options.n >= 0) == (options.frac >= 0.0):
+        return Err(frame_error("E_FRAME_VALUE", "sample needs exactly one of n and frac"))
+    if options.frac >= 0.0:
+        set n = float_to_int(round_half_even(options.frac * int_to_float(frame_rows(frame))))
+    var rows = array_i64_zeros([0])
+    if options.weights == "":
+        if n > frame_rows(frame) and not options.replace:
+            return Err(frame_error("E_FRAME_VALUE", "cannot take a sample of " + int_to_text(n) + " rows from " + int_to_text(frame_rows(frame)) + " without replacement"))
+        let base = sample_positions(frame_rows(frame), n, options.replace, options.seed)?
+        set rows = shuffled(base, options.seed + 1)
+    else:
+        let weights = float_column_of(frame_column(frame, options.weights)?)
+        if column_missing(weights) > 0:
+            return Err(frame_error("E_FRAME_VALUE", "weights have missing values"))
+        set rows = weighted_positions(column_floats(weights), n, options.replace, options.seed)?
+    let taken = frame_take(frame, rows)
+    if options.ignore_index:
+        return frame_with_index(taken, no_names())
+    return Ok(taken)
+
+fn round_half_even(value: Float64) -> Float64:
+    let low = math_floor(value)
+    let gap = value - low
+    if gap > 0.5:
+        return low + 1.0
+    if gap < 0.5:
+        return low
+    if float_to_int(low) % 2 == 0:
+        return low
+    return low + 1.0
+
+fn shuffled(rows: Array[i64], seed: Int) -> Array[i64]:
+    var rng = random_new(seed)
+    var pool = rows
+    var at = array_size(pool) - 1
+    while at > 0:
+        let draw = random_next_range(rng, 0, at + 1)
+        set rng = draw.rng
+        let held = array_get(pool, draw.value)
+        set pool = array_set(array_set(pool, draw.value, array_get(pool, at)), at, held)
+        set at = at - 1
+    return pool

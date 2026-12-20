@@ -2,7 +2,7 @@
 //! the inspector, the data-terms surface and the flow analysis, so a kind cannot be reported in
 //! one place and unknown in another. The `terms` package keeps the same list; a test compares them.
 
-use guion_model::{HigherOrderKind, Op, ParquetFunction, ProcessFunction};
+use guion_model::{FramesFunction, HigherOrderKind, Op, ParquetFunction, ProcessFunction};
 
 /// Every effect string an instruction can have, sorted.
 #[cfg(test)]
@@ -44,6 +44,13 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::ParquetReadColumns
         | Op::Parquet(
             ParquetFunction::Schema | ParquetFunction::Rows | ParquetFunction::ReadColumns,
+        )
+        | Op::Frames(
+            FramesFunction::CsvReadColumnsWith
+            | FramesFunction::CsvOpenColumns
+            | FramesFunction::ParquetRowGroups
+            | FramesFunction::ParquetReadColumnsGroups
+            | FramesFunction::SqliteQueryColumns,
         ) => &["filesystem.read"],
         Op::Fs(function) => match (function.writes(), function.also_reads()) {
             (true, true) => &["filesystem.read", "filesystem.write"],
@@ -57,7 +64,10 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::FileWrite
         | Op::FileCloseWriter
         | Op::ParquetWriteColumns
-        | Op::Parquet(ParquetFunction::WriteColumns) => &["filesystem.write"],
+        | Op::Parquet(ParquetFunction::WriteColumns)
+        | Op::Frames(FramesFunction::FileWriteBytes | FramesFunction::SqliteInsertColumns) => {
+            &["filesystem.write"]
+        }
         Op::Net(_) | Op::Tls(_) => &["network.socket"],
         Op::Process(ProcessFunction::Run | ProcessFunction::Start) => &["process.spawn"],
         Op::Process(ProcessFunction::SignalPoll | ProcessFunction::StopRequested) => {

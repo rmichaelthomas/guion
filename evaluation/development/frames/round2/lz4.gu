@@ -1,0 +1,21 @@
+import "std:fs"
+import "std:compress"
+
+fn main() -> Unit:
+    # Compress the raw files named in lz4_in.txt (one per line), decompress the frames named in lz4_frames.txt
+    let names = text_split_native(unwrap(fs_read_text("lz4_in.txt")), "\n")
+    var i = 0
+    while i < len(names):
+        if len(names[i]) > 0:
+            let data = unwrap(read_bytes("lz4/" + names[i] + ".raw"))
+            unwrap(write_bytes("lz4/" + names[i] + ".guion.lz4", lz4_frame_compress(data)))
+            match read_bytes("lz4/" + names[i] + ".pa.lz4"):
+                Ok(frame):
+                    match lz4_frame_decompress(frame, 1000000000):
+                        Ok(plain):
+                            unwrap(write_bytes("lz4/" + names[i] + ".dec", plain))
+                        Err(e):
+                            unwrap(write_text("lz4/" + names[i] + ".dec.err", e.code + ": " + e.message))
+                Err(e):
+                    print("no pyarrow frame for " + names[i])
+        set i = i + 1

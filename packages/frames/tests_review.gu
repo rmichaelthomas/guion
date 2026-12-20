@@ -1,0 +1,585 @@
+import "src/lib.gu"
+import "src/source.gu"
+import "src/numfmt.gu"
+import "std:text"
+
+# Reading what is malformed: a document that does not have the shape its orient needs is an error (`E_FRAME_PARSE`), never a
+# fault that stops the program. Each orient is read from its documents with a character deleted, replaced or cut off.
+
+fn main() -> Int:
+    return 0
+
+fn read_orient(text: Text, orient: Text) -> Bool:
+    # Ok or Err are both fine; a fault never gets here.
+    match frame_read_json_text(text, orient):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn failure_code(text: Text, orient: Text) -> Text:
+    match frame_read_json_text(text, orient):
+        Ok(frame):
+            return "ok"
+        Err(problem):
+            return problem.code
+
+fn documents() -> List[Text]:
+    let all = ["columns", "{\"a\":{\"0\":1,\"1\":2},\"b\":{\"0\":\"x\",\"1\":\"y\"}}", "index", "{\"r1\":{\"a\":1,\"b\":\"x\"},\"r2\":{\"a\":2,\"b\":\"y\"}}", "records", "[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]", "split", "{\"columns\":[\"a\",\"b\"],\"index\":[0,1],\"data\":[[1,\"x\"],[2,\"y\"]]}", "values", "[[1,\"x\"],[2,\"y\"]]", "table", "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"a\":1},{\"index\":1,\"a\":2}]}"]
+    return all
+
+fn test_review_malformed_shapes_are_errors() -> Unit:
+    let bad = ["columns", "[1,2]", "columns", "5", "columns", "{\"a\":5}", "columns", "null", "index", "[1]", "index", "{\"0\":5}", "index", "5", "split", "{\"data\":[[1]]}", "split", "[1]", "split", "{\"columns\":[\"a\",\"b\"],\"data\":[[1]]}", "split", "{\"columns\":[\"a\"],\"data\":[[1,2]]}", "split", "{\"columns\":[\"a\"],\"data\":5}", "split", "{\"columns\":[\"a\"],\"data\":[[1]],\"index\":[1,2]}", "split", "{\"columns\":5,\"data\":[]}", "split", "{\"columns\":[\"a\"],\"data\":[5]}", "values", "[5]", "values", "{\"a\":1}", "values", "7", "records", "[1]", "records", "{\"a\":1}", "table", "{\"data\":[]}", "table", "[1]", "table", "{\"schema\":5,\"data\":[]}", "table", "{\"schema\":{},\"data\":[]}", "table", "{\"schema\":{\"fields\":[1]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":5,\"type\":\"integer\"}]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\"}]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":[\"zz\"]},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}],\"primaryKey\":5},\"data\":[]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}]},\"data\":[5]}", "table", "{\"schema\":{\"fields\":[{\"name\":\"a\",\"type\":\"integer\"}]},\"data\":5}"]
+    var at = 0
+    while at < len(bad):
+        assert(failure_code(bad[at + 1], bad[at]) == "E_FRAME_PARSE")
+        set at = at + 2
+
+fn test_review_mutated_documents_never_fault() -> Unit:
+    let docs = documents()
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "1.5", "true"]
+    var read = 0
+    var at = 0
+    while at < len(docs):
+        let orient = docs[at]
+        let text = docs[at + 1]
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            # cut off, character deleted, character replaced
+            assert(read_orient(text_slice(text, 0, cut), orient))
+            assert(read_orient(text_slice(text, 0, cut) + text_slice(text, cut + 1, size), orient))
+            for swap in swaps:
+                assert(read_orient(text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size), orient))
+                set read = read + 1
+            set cut = cut + 1
+        set at = at + 2
+    assert(read > 2000)
+
+fn test_review_mutated_documents_of_the_other_orients_never_fault() -> Unit:
+    # Every document read under every orient, so that the shape of one meets the checks of the others.
+    let docs = documents()
+    var at = 0
+    while at < len(docs):
+        var other = 0
+        while other < len(docs):
+            assert(read_orient(docs[at + 1], docs[other]))
+            set other = other + 2
+        set at = at + 2
+
+fn test_review_columns_orient_reads_arrays_as_pandas_does() -> Unit:
+    let frame = unwrap(frame_read_json_text("{\"a\":[1,2],\"b\":{\"1\":5}}", "columns"))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
+    assert(column_missing(unwrap(frame_column(frame, "b"))) == 1)
+
+fn test_review_split_extra_values_are_an_error() -> Unit:
+    assert(failure_code("{\"columns\":[\"a\"],\"data\":[[1,2]]}", "split") == "E_FRAME_PARSE")
+
+fn test_review_split_text_labels_stay_text_and_dates_convert() -> Unit:
+    let frame = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[\"01\",\"2\"]}", "split"))
+    assert(frame_index_names(frame) == ["index"])
+    assert(column_kind(unwrap(frame_column(frame, "index"))) == "text")
+    let numbers = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[5,6]}", "split"))
+    assert(column_kind(unwrap(frame_column(numbers, "index"))) == "i64")
+    let dates = unwrap(frame_read_json_text("{\"columns\":[\"a\"],\"data\":[[1],[2]],\"index\":[\"2020-01-01\",\"2020-01-02\"]}", "split"))
+    assert(column_kind(unwrap(frame_column(dates, "index"))) == "timestamp")
+    let keys = unwrap(frame_read_json_text("{\"01\":{\"a\":1},\"2\":{\"a\":2}}", "index"))
+    assert(column_kind(unwrap(frame_column(keys, "index"))) == "i64")
+
+fn test_review_small_numbers_in_a_date_column_stay_numbers() -> Unit:
+    for text in ["{\"date\":{\"0\":5,\"1\":6},\"a\":{\"0\":1,\"1\":2}}", "{\"a_time\":[12,13]}", "{\"timestamp\":[31536000,2]}"]:
+        let frame = unwrap(frame_read_json_text(text, "columns"))
+        for name in frame_names(frame):
+            assert(column_kind(unwrap(frame_column(frame, name))) == "i64")
+
+fn normalize_reads(text: Text, paths: Bool) -> Bool:
+    var o = normalize_options()
+    if paths:
+        set o = normalize_with_meta(normalize_with_record_path(o, ["c"]), ["id"])
+    match frame_json_normalize_text(text, o):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn test_review_mutated_normalize_documents_never_fault() -> Unit:
+    let docs = ["[{\"id\":1,\"n\":{\"a\":2,\"b\":{\"z\":3}},\"c\":[{\"x\":1},{\"x\":2}]},{\"id\":2,\"n\":{\"a\":4},\"c\":[]}]", "{\"id\":1,\"n\":{\"a\":2},\"c\":[{\"x\":1}]}", "[1,2]", "5", "[{\"c\":5}]", "[{\"c\":[1,2],\"id\":1}]", "[{\"c\":[{\"x\":1}]}]", "[{\"c\":null,\"id\":1}]"]
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "true"]
+    for text in docs:
+        assert(normalize_reads(text, true))
+        assert(normalize_reads(text, false))
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            assert(normalize_reads(text_slice(text, 0, cut), true))
+            assert(normalize_reads(text_slice(text, 0, cut) + text_slice(text, cut + 1, size), true))
+            for swap in swaps:
+                let changed = text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size)
+                assert(normalize_reads(changed, true))
+                assert(normalize_reads(changed, false))
+            set cut = cut + 1
+
+fn nested_reads(text: Text, lines: Bool) -> Bool:
+    var o = json_read_with_nested(json_read_options(), true)
+    if lines:
+        set o = json_read_with_orient(o, "lines")
+    match frame_read_json_text_with(text, o):
+        Ok(frame):
+            return true
+        Err(problem):
+            return true
+
+fn test_review_mutated_nested_json_never_faults() -> Unit:
+    let docs = ["[{\"a\":[1,2],\"b\":{\"x\":1,\"y\":[true,null]}},{\"a\":[3],\"b\":{\"x\":2}},{\"a\":null,\"b\":null}]", "[{\"a\":[[1],[2,3]]},{\"a\":[]}]", "[{\"a\":[{\"p\":1},{\"p\":\"s\"}]}]"]
+    let swaps = ["[", "{", "5", "\"", "null", ",", "]", "}", ":", "true"]
+    for text in docs:
+        let size = len(text)
+        var cut = 0
+        while cut < size:
+            assert(nested_reads(text_slice(text, 0, cut), false))
+            for swap in swaps:
+                assert(nested_reads(text_slice(text, 0, cut) + swap + text_slice(text, cut + 1, size), false))
+            set cut = cut + 1
+
+# ---- Styler: what is written is escaped by one rule (review H7, M1, M2, M3) -----------------------------------------------
+
+fn untrusted_text(value: Scalar) -> Text:
+    return "<img src=x onerror=alert(1)>"
+
+fn special_text(value: Scalar) -> Text:
+    return "50% & a_b"
+
+fn css_for(value: Scalar) -> Text:
+    if value.int == 1:
+        return "color: red /*"
+    return "color: rgb(0, 128, 0)"
+
+fn small_frame() -> Frame:
+    return unwrap(frame_new([column_text("t", ["a<b", "http://a.b/c.d?x=1&y=2 end"]), column_i64("n", [1, 2])]))
+
+fn test_review_style_selector_cannot_close_the_style_element() -> Unit:
+    let style = style_set_table_styles(style_with_uuid(frame_style(small_frame()), "u"), [style_rule("td</style><script>window.zz=1</script>", "color: red"), style_rule("td", "color: blue"), style_rule("a { } body", "color: red"), style_rule("b /* x", "color: red")], false)
+    let html = unwrap(style_to_html(style))
+    assert(not text_contains(html, "<script"))
+    assert(not text_contains(html, "</style><"))
+    assert(text_contains(html, "#T_u td {"))
+    assert(not text_contains(html, "a { }"))
+    assert(not text_contains(html, "/*"))
+
+fn test_review_style_na_rep_and_format_map_are_escaped() -> Unit:
+    let frame = unwrap(frame_new([column_f64_opt("x", [Some(1.5), None])]))
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "<script>alert(1)</script>", true, -1, ".", "", "html", "", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(frame), "u"), f))))
+    assert(not text_contains(html, "<script"))
+    assert(text_contains(html, "&lt;script&gt;"))
+    let mapped = unwrap(style_to_html(unwrap(style_format_map(style_with_uuid(frame_style(small_frame()), "u"), ["t"], untrusted_text))))
+    assert(not text_contains(mapped, "<img"))
+    assert(text_contains(mapped, "&lt;img"))
+    let raw = unwrap(style_to_html(unwrap(style_format_map_with(style_with_uuid(frame_style(small_frame()), "u"), ["t"], untrusted_text, ""))))
+    assert(text_contains(raw, "<img src=x"))
+    let latex = unwrap(style_to_latex(unwrap(style_format_map(style_with_uuid(frame_style(frame_new_text_for_latex()), "u"), ["t"], special_text))))
+    assert(text_contains(latex, "50\\% \\& a\\_b"))
+
+fn frame_new_text_for_latex() -> Frame:
+    return unwrap(frame_new([column_text("t", ["a&b", "c_d"])]))
+
+fn test_review_style_css_values_cannot_swallow_other_cells() -> Unit:
+    let style = unwrap(style_map(style_with_uuid(frame_style(small_frame()), "u"), ["n"], css_for))
+    let html = unwrap(style_to_html(style))
+    assert(not text_contains(html, "/*"))
+    assert(text_contains(html, "rgb(0, 128, 0)"))
+    assert(len(style_properties("color: red /*")) == 0)
+    assert(len(style_properties("background: url(")) == 0)
+    assert(len(style_properties("color: (")) == 0)
+    assert(len(style_properties("color: [")) == 0)
+    assert(len(style_properties("color: )")) == 0)
+    assert(len(style_properties("color: \"open")) == 0)
+    assert(len(style_properties("background: url(http://a.b/x.png)")) == 1)
+    assert(len(style_properties("font-family: \"a, (b\"")) == 1)
+
+fn test_review_style_latex_colours_cannot_hold_commands() -> Unit:
+    let frame = unwrap(frame_new([column_i64("n", [1, 2])]))
+    let evil = unwrap(style_set_properties(style_with_uuid(frame_style(frame), "u"), ["n"], "color: red \\input /etc/hosts"))
+    let latex = unwrap(style_to_latex_with(evil, style_latex_with_convert_css(style_latex_options(), true)))
+    assert(not text_contains(latex, "input"))
+    let green = unwrap(style_set_properties(style_with_uuid(frame_style(frame), "u"), ["n"], "color: rgb(0, 128, 0); background-color: #abc"))
+    let converted = unwrap(style_to_latex_with(green, style_latex_with_convert_css(style_latex_options(), true)))
+    assert(text_contains(converted, "\\color[rgb]{0.000, 0.502, 0.000}"))
+    assert(text_contains(converted, "\\cellcolor[HTML]{AABBCC}"))
+
+fn test_review_style_links_keep_their_address() -> Unit:
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "", false, -1, ".", "", "html", "html", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(html, "<a href=\"http://a.b/c.d?x=1&amp;y=2\" target=\"_blank\">http://a.b/c.d?x=1&amp;y=2</a> end"))
+    assert(not text_contains(html, "&amp;amp;"))
+    set f = StyleFormat([], [], "", "", false, -1, ",", "", "html", "html", [])
+    let decimal = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(decimal, "http://a.b/c.d?x=1&amp;y=2"))
+    assert(not text_contains(decimal, "a.b/c,d"))
+    set f = StyleFormat([], [], "", "", false, -1, ".", "", "html", "latex", [])
+    let latex = unwrap(style_to_latex(unwrap(style_format_with(style_with_uuid(frame_style(small_frame()), "u"), f))))
+    assert(text_contains(latex, "\\href{http://a.b/c.d?x=1&y=2}{http://a.b/c.d?x=1\\&y=2}"))
+
+fn test_review_style_decimal_marks_are_for_numbers_only() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["1.5, 2.5"]), column_f64("x", [1234.5])]))
+    var f = style_format_options()
+    set f = StyleFormat([], [], "", "", false, 1, ",", ".", "html", "", [])
+    let html = unwrap(style_to_html(unwrap(style_format_with(style_with_uuid(frame_style(frame), "u"), f))))
+    assert(text_contains(html, ">1.5, 2.5<"))
+    assert(text_contains(html, "1.234,5"))
+
+# ---- Markdown: a cell with line ends takes a line of the table for each, as tabulate writes it (review Low 12) ------------
+
+fn multiline_frame() -> Frame:
+    return unwrap(frame_new([column_text("a", ["x|y", "l1\nl2\nl3", "ok"]), column_i64("b", [1, 2, 3]), column_f64("c", [1.5, 2.25, 3.0])]))
+
+fn test_review_markdown_multiline_pipe() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "pipe")) == "|    | a   |   b |    c |\n|---:|:----|----:|-----:|\n|  0 | x|y |   1 | 1.5  |\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n|  2 | ok  |   3 | 3    |")
+
+fn test_review_markdown_multiline_github() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "github")) == "|    | a   |   b |    c |\n|----|-----|-----|------|\n|  0 | x|y |   1 | 1.5  |\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n|  2 | ok  |   3 | 3    |")
+
+fn test_review_markdown_multiline_grid() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "grid")) == "+----+-----+-----+------+\n|    | a   |   b |    c |\n+====+=====+=====+======+\n|  0 | x|y |   1 | 1.5  |\n+----+-----+-----+------+\n|  1 | l1  |   2 | 2.25 |\n|    | l2  |     |      |\n|    | l3  |     |      |\n+----+-----+-----+------+\n|  2 | ok  |   3 | 3    |\n+----+-----+-----+------+")
+
+fn test_review_markdown_multiline_simple() -> Unit:
+    assert(unwrap(frame_to_markdown(multiline_frame(), "simple")) == "    a      b     c\n--  ---  ---  ----\n 0  x|y    1  1.5\n 1  l1     2  2.25\n    l2\n    l3\n 2  ok     3  3")
+
+
+# ---- parse_dates reads a column in one layout (review H5) -----------------------------------------------------------------
+
+fn dated(cells: List[Text]) -> Column:
+    var rules = cell_rules()
+    set rules = cell_rules_with_parse_dates(rules, ["a"])
+    return unwrap(cells_column("a", cells, rules))
+
+fn test_review_parse_dates_takes_the_layout_from_the_first_value() -> Unit:
+    # month first from the first value, so the second does not fit: text
+    assert(column_kind(dated(["01/02/2020", "13/02/2020"])) == "text")
+    # day first from the first value (13 is a day)
+    let day_first = dated(["13/02/2020", "01/02/2020"])
+    assert(column_kind(day_first) == "timestamp")
+    assert(column_cell_text(day_first, 1) == "2020-02-01 00:00:00" or column_cell_text(day_first, 1) == "2020-02-01")
+    # one layout, two shapes
+    assert(column_kind(dated(["2020-01-01 10:00", "2020-01-02"])) == "text")
+    assert(column_kind(dated(["2020-01-01", "2020-01-02"])) == "timestamp")
+    assert(column_kind(dated(["1/2/2020", "01/02/2020"])) == "timestamp")
+    # two offsets
+    assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+02:00"])) == "text")
+    assert(column_kind(dated(["2020-01-01 10:00+01:00", "2020-01-02 10:00+01:00"])) == "timestamp")
+    assert(column_kind(dated(["2020-01-01T10:00Z", "2020-01-02T10:00+00:00"])) == "timestamp")
+
+# ---- to_csv with an escape character writes what csv.writer writes (review H6) ---------------------------------------------
+
+fn escape_frame() -> Frame:
+    return unwrap(frame_new([column_text("t", ["x,y\\", "p\\\"q", "plain", "a\\b", "x\ny", "a,b", "q\"r", "a,\"b", "", "z\rw"]), column_i64("n", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])]))
+
+fn written(o: CsvWriteOptions) -> Text:
+    return unwrap(frame_to_csv_text(escape_frame(), csv_write_with_index(o, false)))
+
+fn escape_options() -> CsvWriteOptions:
+    return csv_write_with_escapechar(csv_write_options(), "\\")
+
+fn test_review_to_csv_escapechar_min() -> Unit:
+    assert(written(escape_options()) == "t,n\n\"x,y\\\\\",0\n\"p\\\\\"\"q\",1\nplain,2\na\\\\b,3\n\"x\ny\",4\n\"a,b\",5\n\"q\"\"r\",6\n\"a,\"\"b\",7\n,8\n\"z\rw\",9\n")
+
+fn test_review_to_csv_escapechar_none() -> Unit:
+    assert(written(csv_write_with_quoting(escape_options(), "none")) == "t,n\nx\\,y\\\\,0\np\\\\\\\"q,1\nplain,2\na\\\\b,3\nx\\\ny,4\na\\,b,5\nq\\\"r,6\na\\,\\\"b,7\n,8\nz\\\rw,9\n")
+
+fn test_review_to_csv_escapechar_nodouble() -> Unit:
+    assert(written(csv_write_with_doublequote(escape_options(), false)) == "t,n\n\"x,y\\\\\",0\np\\\\\\\"q,1\nplain,2\na\\\\b,3\n\"x\ny\",4\n\"a,b\",5\nq\\\"r,6\n\"a,\\\"b\",7\n,8\n\"z\rw\",9\n")
+
+fn test_review_to_csv_escapechar_all() -> Unit:
+    assert(written(csv_write_with_quoting(escape_options(), "all")) == "\"t\",\"n\"\n\"x,y\\\\\",\"0\"\n\"p\\\\\"\"q\",\"1\"\n\"plain\",\"2\"\n\"a\\\\b\",\"3\"\n\"x\ny\",\"4\"\n\"a,b\",\"5\"\n\"q\"\"r\",\"6\"\n\"a,\"\"b\",\"7\"\n\"\",\"8\"\n\"z\rw\",\"9\"\n")
+
+fn test_review_to_csv_escapechar_nonnum() -> Unit:
+    assert(written(csv_write_with_doublequote(csv_write_with_quoting(escape_options(), "nonnumeric"), false)) == "\"t\",\"n\"\n\"x,y\\\\\",0\n\"p\\\\\\\"q\",1\n\"plain\",2\n\"a\\\\b\",3\n\"x\ny\",4\n\"a,b\",5\n\"q\\\"r\",6\n\"a,\\\"b\",7\n\"\",8\n\"z\rw\",9\n")
+
+
+# ---- Repeated header names are made unique as pandas does (review Low 7) ----------------------------------------------------
+
+fn test_review_repeated_header_names_match_pandas() -> Unit:
+    let read1 = unwrap(frame_read_csv_text("a.2,,c,b.1,a,b\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read1) == ["a.2", "Unnamed: 1", "c", "b.1", "a", "b"])
+    let read2 = unwrap(frame_read_csv_text("c,a,a\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read2) == ["c", "a", "a.1"])
+    let read3 = unwrap(frame_read_csv_text(",b\n1,1\n", csv_read_options()))
+    assert(frame_names(read3) == ["Unnamed: 0", "b"])
+    let read4 = unwrap(frame_read_csv_text(",b.1,a\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read4) == ["Unnamed: 0", "b.1", "a"])
+    let read5 = unwrap(frame_read_csv_text("a.1,a,a.1,,a.2,a\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read5) == ["a.1", "a", "a.1.1", "Unnamed: 3", "a.2", "a.3"])
+    let read6 = unwrap(frame_read_csv_text("a,a,a,a.1.1,a.1.1\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read6) == ["a", "a.1", "a.2", "a.1.1", "a.1.1.1"])
+    let read7 = unwrap(frame_read_csv_text("a,a,a,a,a.1\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read7) == ["a", "a.2", "a.3", "a.4", "a.1"])
+    let read8 = unwrap(frame_read_csv_text("a,a,a.2\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read8) == ["a", "a.1", "a.2"])
+    let read9 = unwrap(frame_read_csv_text("a.1,b.1,c,c\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read9) == ["a.1", "b.1", "c", "c.1"])
+    let read10 = unwrap(frame_read_csv_text("a,a.1,\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read10) == ["a", "a.1", "Unnamed: 2"])
+    let read11 = unwrap(frame_read_csv_text("a,,,a\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read11) == ["a", "Unnamed: 1", "Unnamed: 2", "a.1"])
+    let read12 = unwrap(frame_read_csv_text("a.2,a,\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read12) == ["a.2", "a", "Unnamed: 2"])
+    let read13 = unwrap(frame_read_csv_text("a.1.1,a.1.1,a,a.1.1\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read13) == ["a.1.1", "a.1.1.1", "a", "a.1.1.2"])
+    let read14 = unwrap(frame_read_csv_text(",a,a.2,,a.2,b,\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read14) == ["Unnamed: 0", "a", "a.2", "Unnamed: 3", "a.2.1", "b", "Unnamed: 6"])
+    let read15 = unwrap(frame_read_csv_text("b,b,a\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read15) == ["b", "b.1", "a"])
+    let read16 = unwrap(frame_read_csv_text("a.2,a\n1,1\n", csv_read_options()))
+    assert(frame_names(read16) == ["a.2", "a"])
+    let read17 = unwrap(frame_read_csv_text(",,a,b.1,,,\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read17) == ["Unnamed: 0", "Unnamed: 1", "a", "b.1", "Unnamed: 4", "Unnamed: 5", "Unnamed: 6"])
+    let read18 = unwrap(frame_read_csv_text("a,b,a,a,a.1.1,a.1\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read18) == ["a", "b", "a.2", "a.3", "a.1.1", "a.1"])
+    let read19 = unwrap(frame_read_csv_text("a.1,b\n1,1\n", csv_read_options()))
+    assert(frame_names(read19) == ["a.1", "b"])
+    let read20 = unwrap(frame_read_csv_text("b.1,,b.1,a.2\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read20) == ["b.1", "Unnamed: 1", "b.1.1", "a.2"])
+    let read21 = unwrap(frame_read_csv_text("a,a.1.1,,a.2,a\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read21) == ["a", "a.1.1", "Unnamed: 2", "a.2", "a.1"])
+    let read22 = unwrap(frame_read_csv_text("a,a.1,,b.1,a.1.1\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read22) == ["a", "a.1", "Unnamed: 2", "b.1", "a.1.1"])
+    let read23 = unwrap(frame_read_csv_text("a,,a.2,b.1\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read23) == ["a", "Unnamed: 1", "a.2", "b.1"])
+    let read24 = unwrap(frame_read_csv_text("a.2,c\n1,1\n", csv_read_options()))
+    assert(frame_names(read24) == ["a.2", "c"])
+    let read25 = unwrap(frame_read_csv_text("a.2,a,a,c\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read25) == ["a.2", "a", "a.1", "c"])
+    let read26 = unwrap(frame_read_csv_text("a.2,b,a\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read26) == ["a.2", "b", "a"])
+    let read27 = unwrap(frame_read_csv_text("a,a,a.1.1,b.1,,a,a.1\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read27) == ["a", "a.2", "a.1.1", "b.1", "Unnamed: 4", "a.3", "a.1"])
+    let read28 = unwrap(frame_read_csv_text("a.1.1,,a.2,b,c,,a\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read28) == ["a.1.1", "Unnamed: 1", "a.2", "b", "c", "Unnamed: 5", "a"])
+    let read29 = unwrap(frame_read_csv_text("c,a\n1,1\n", csv_read_options()))
+    assert(frame_names(read29) == ["c", "a"])
+    let read30 = unwrap(frame_read_csv_text(",a.1,a,a.1.1,a\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read30) == ["Unnamed: 0", "a.1", "a", "a.1.1", "a.2"])
+    let read31 = unwrap(frame_read_csv_text(",a,a,,,a,a\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read31) == ["Unnamed: 0", "a", "a.1", "Unnamed: 3", "Unnamed: 4", "a.2", "a.3"])
+    let read32 = unwrap(frame_read_csv_text("a.2,a,b,a.1.1,a\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read32) == ["a.2", "a", "b", "a.1.1", "a.1"])
+    let read33 = unwrap(frame_read_csv_text("b,b,,b,a.2,a.2\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read33) == ["b", "b.1", "Unnamed: 2", "b.2", "a.2", "a.2.1"])
+    let read34 = unwrap(frame_read_csv_text(",a,a,,b.1\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read34) == ["Unnamed: 0", "a", "a.1", "Unnamed: 3", "b.1"])
+    let read35 = unwrap(frame_read_csv_text("c,b,\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read35) == ["c", "b", "Unnamed: 2"])
+    let read36 = unwrap(frame_read_csv_text("a,b,a.2\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read36) == ["a", "b", "a.2"])
+    let read37 = unwrap(frame_read_csv_text("b.1,b.1,,a,,a.1.1\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read37) == ["b.1", "b.1.1", "Unnamed: 2", "a", "Unnamed: 4", "a.1.1"])
+    let read38 = unwrap(frame_read_csv_text("a,a.2,,b.1,c,a.2,b\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read38) == ["a", "a.2", "Unnamed: 2", "b.1", "c", "a.2.1", "b"])
+    let read39 = unwrap(frame_read_csv_text("a.2,,c,a\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read39) == ["a.2", "Unnamed: 1", "c", "a"])
+    let read40 = unwrap(frame_read_csv_text("a,b,b.1,a.2,,c\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read40) == ["a", "b", "b.1", "a.2", "Unnamed: 4", "c"])
+    let read41 = unwrap(frame_read_csv_text("b,a.2,b.1,c\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read41) == ["b", "a.2", "b.1", "c"])
+    let read42 = unwrap(frame_read_csv_text(",,a.2,c,,,\n1,1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read42) == ["Unnamed: 0", "Unnamed: 1", "a.2", "c", "Unnamed: 4", "Unnamed: 5", "Unnamed: 6"])
+    let read43 = unwrap(frame_read_csv_text("b,,\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read43) == ["b", "Unnamed: 1", "Unnamed: 2"])
+    let read44 = unwrap(frame_read_csv_text("a,b.1,a,a.1,,b\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read44) == ["a", "b.1", "a.2", "a.1", "Unnamed: 4", "b"])
+    let read45 = unwrap(frame_read_csv_text("a,c,,a\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read45) == ["a", "c", "Unnamed: 2", "a.1"])
+    let read46 = unwrap(frame_read_csv_text("a.1.1,b.1,c,,a.2,a.1.1\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read46) == ["a.1.1", "b.1", "c", "Unnamed: 3", "a.2", "a.1.1.1"])
+    let read47 = unwrap(frame_read_csv_text("c,a.2,a,a.1,a,a.1.1\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read47) == ["c", "a.2", "a", "a.1", "a.3", "a.1.1"])
+    let read48 = unwrap(frame_read_csv_text("a.1.1,c,a,a.1,c\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read48) == ["a.1.1", "c", "a", "a.1", "c.1"])
+    let read49 = unwrap(frame_read_csv_text("c,a,b\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read49) == ["c", "a", "b"])
+    let read50 = unwrap(frame_read_csv_text("a,a,a\n1,1,1\n", csv_read_options()))
+    assert(frame_names(read50) == ["a", "a.1", "a.2"])
+    let read51 = unwrap(frame_read_csv_text(",a\n1,1\n", csv_read_options()))
+    assert(frame_names(read51) == ["Unnamed: 0", "a"])
+    let read52 = unwrap(frame_read_csv_text("a.1,b.1,a,,b\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read52) == ["a.1", "b.1", "a", "Unnamed: 3", "b"])
+    let read53 = unwrap(frame_read_csv_text(",c,a.1.1,a\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read53) == ["Unnamed: 0", "c", "a.1.1", "a"])
+    let read54 = unwrap(frame_read_csv_text("a.1,a.1,,a,,\n1,1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read54) == ["a.1", "a.1.1", "Unnamed: 2", "a", "Unnamed: 4", "Unnamed: 5"])
+    let read55 = unwrap(frame_read_csv_text(",a,b.1,\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read55) == ["Unnamed: 0", "a", "b.1", "Unnamed: 3"])
+    let read56 = unwrap(frame_read_csv_text("b.1,a.1.1\n1,1\n", csv_read_options()))
+    assert(frame_names(read56) == ["b.1", "a.1.1"])
+    let read57 = unwrap(frame_read_csv_text("a,a.2,b.1,b.1\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read57) == ["a", "a.2", "b.1", "b.1.1"])
+    let read58 = unwrap(frame_read_csv_text("a.1.1,a.2,,a\n1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read58) == ["a.1.1", "a.2", "Unnamed: 2", "a"])
+    let read59 = unwrap(frame_read_csv_text(",a.1.1,c,b.1,\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read59) == ["Unnamed: 0", "a.1.1", "c", "b.1", "Unnamed: 4"])
+    let read60 = unwrap(frame_read_csv_text("a,a,a.1.1,,a.1.1\n1,1,1,1,1\n", csv_read_options()))
+    assert(frame_names(read60) == ["a", "a.1", "a.1.1", "Unnamed: 3", "a.1.1.1"])
+
+# ---- Lines of spaces and tabs are blank lines (review Low 2) -----------------------------------------------------------------
+
+fn rows_of(text: Text, o: CsvReadOptions) -> Int:
+    return frame_rows(unwrap(frame_read_csv_text(text, o)))
+
+fn test_review_lines_of_spaces_and_tabs_are_skipped() -> Unit:
+    let o = csv_read_options()
+    assert(rows_of("a,b\n  \n1,2\n", o) == 1)
+    assert(rows_of("a,b\n\t\n1,2\n", o) == 1)
+    assert(rows_of("a,b\n \r\n1,2\n", o) == 1)
+    assert(rows_of("a,b\n1,2\n   \n3,4\n", o) == 2)
+    assert(rows_of("a,b\n1,2\n   ", o) == 1)
+    assert(rows_of("a,b\n  ,\n1,2\n", o) == 2)
+    assert(rows_of("a,b\n\"  \"\n1,2\n", o) == 2)
+    assert(rows_of("a,b\n\u{a0}\n1,2\n", o) == 2)
+    assert(rows_of("a,b\n  \n1,2\n", csv_read_with_skip_blank_lines(o, false)) == 2)
+    assert(rows_of("a;;b\n1;;2\n  \n3;;4\n", csv_read_with_separator(o, ";;")) == 2)
+
+# ---- Number cells are read as pandas reads them, by both readers (review Low 5, 6, 8; inf and long integers) ----------------
+
+fn kind_of_cell(cell: Text, o: CsvReadOptions) -> Text:
+    let frame = unwrap(frame_read_csv_text("c\n\"" + cell + "\"\n1\n", o))
+    return column_kind(unwrap(frame_column(frame, "c")))
+
+fn test_review_number_cells_are_read_as_pandas_reads_them() -> Unit:
+    let o = csv_read_options()
+    let thousands = csv_read_with_thousands(o, ",")
+    # ASCII white space pads a number; other spaces make the cell text (Low 6)
+    assert(kind_of_cell(" 5 ", o) == "i64")
+    assert(kind_of_cell("\t5\u{0b}", o) == "i64")
+    assert(kind_of_cell("5\u{a0}", o) == "text")
+    assert(kind_of_cell("\u{a0}5", o) == "text")
+    assert(kind_of_cell("1.5\u{a0}", o) == "text")
+    assert(kind_of_cell("\u{3000}5", o) == "text")
+    # a thousands mark before the first digit is text (Low 8)
+    assert(kind_of_cell(",1", thousands) == "text")
+    assert(kind_of_cell("-,1", thousands) == "text")
+    assert(kind_of_cell("1,000", thousands) == "i64")
+    assert(kind_of_cell("1,", thousands) == "i64")
+    assert(kind_of_cell("1,0.5", thousands) == "f64")
+    # whole numbers: text beyond the integers pandas holds, f64 up to the greatest unsigned one (Low 5)
+    assert(kind_of_cell("9223372036854775807", o) == "i64")
+    assert(kind_of_cell("9223372036854775808", o) == "f64")
+    assert(kind_of_cell("18446744073709551615", o) == "f64")
+    assert(kind_of_cell("18446744073709551616", o) == "text")
+    assert(kind_of_cell("-9223372036854775808", o) == "i64")
+    assert(kind_of_cell("-9223372036854775809", o) == "text")
+    assert(kind_of_cell("1111111111111111111111111111111111111111111111111111111111111111111111", o) == "text")
+    assert(kind_of_cell("1111111111111111111111111111111111111111111111111111111111111111111111.5", o) == "f64")
+    # a float Frames cannot hold stays text
+    assert(kind_of_cell("1e400", o) == "text")
+    assert(kind_of_cell("inf", o) == "text")
+    assert(kind_of_cell("1e-400", o) == "f64")
+
+# ---- Appending (review Low 1, Unconfirmed 3, and appending to compressed files) -------------------------------------------------
+
+fn plain_write() -> CsvWriteOptions:
+    return csv_write_with_index(csv_write_options(), false)
+
+fn test_review_append_writes_one_byte_order_mark() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    let sig = csv_write_with_encoding(plain_write(), "utf-8-sig")
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig.csv", sig)) == 2)
+    let again = csv_write_with_header(csv_write_with_mode(sig, "a"), false)
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig.csv", again)) == 2)
+    let read = csv_read_with_encoding(csv_read_options(), "utf-8-sig")
+    let back = unwrap(frame_read_csv_opts("temp:sig.csv", read))
+    assert(frame_rows(back) == 4)
+    assert(column_kind(unwrap(frame_column(back, "a"))) == "i64")
+    let wide = csv_write_with_encoding(plain_write(), "utf-16")
+    assert(unwrap(frame_write_csv_opts(frame, "temp:w16.csv", wide)) == 2)
+    assert(unwrap(frame_write_csv_opts(frame, "temp:w16.csv", csv_write_with_header(csv_write_with_mode(wide, "a"), false))) == 2)
+    let back16 = unwrap(frame_read_csv_opts("temp:w16.csv", csv_read_with_encoding(csv_read_options(), "utf-16")))
+    assert(frame_rows(back16) == 4)
+    assert(column_kind(unwrap(frame_column(back16, "a"))) == "i64")
+    # an empty or missing file still gets its mark
+    assert(unwrap(frame_write_csv_opts(frame, "temp:sig_new.csv", csv_write_with_mode(sig, "a"))) == 2)
+    assert(len(unwrap(source_read_bytes("temp:sig_new.csv", "none"))) == 3 + len("a\n1\n2\n"))
+
+fn test_review_append_to_every_compression_reads_as_one_stream() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    for path in ["temp:ap.csv", "temp:ap.csv.gz", "temp:ap.csv.bz2", "temp:ap.csv.zst", "temp:ap.csv.xz"]:
+        assert(unwrap(frame_write_csv_opts(frame, path, plain_write())) == 2)
+        assert(unwrap(frame_write_csv_opts(frame, path, csv_write_with_header(csv_write_with_mode(plain_write(), "a"), false))) == 2)
+        let back = unwrap(frame_read_csv_opts(path, csv_read_options()))
+        assert(frame_rows(back) == 4)
+
+fn test_review_append_never_replaces_a_file_it_could_not_look_at() -> Unit:
+    # a path through a file: whatever `fs_exists` makes of it, the file that is there stays
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    assert(unwrap(frame_write_csv_opts(frame, "temp:keep.txt", plain_write())) == 2)
+    let through = csv_write_with_mode(plain_write(), "a")
+    let wrote = frame_write_csv_opts(frame, "temp:keep.txt/inside.csv", through)
+    assert(not is_ok(wrote))
+    assert(unwrap(source_read_utf8("temp:keep.txt")) == "a\n1\n2\n")
+
+# ---- Output byte for byte as pandas writes it (review Low 11, 4) ---------------------------------------------------------------
+
+fn test_review_json_writes_del_as_it_is_and_escapes_the_rest() -> Unit:
+    let frame = unwrap(frame_new([column_text("a", ["x\u{7f}y", "\u{1f}", "\u{2028}", "\u{e9}"])]))
+    let text = unwrap(frame_to_json_text(frame, json_write_with_orient(json_write_options(), "records")))
+    assert(text == "[{\"a\":\"x\u{7f}y\"},{\"a\":\"\\u001f\"},{\"a\":\"\\u2028\"},{\"a\":\"\\u00e9\"}]")
+
+fn test_review_years_below_1000_are_written_with_four_digits() -> Unit:
+    let stamps = column_from_ints_kind("t", "timestamp", array_i64([-62135596800000000, -59011541877000000, 0]), array_bool([true, true, true]))
+    let frame = unwrap(frame_new([stamps]))
+    let plain = csv_write_with_index(csv_write_options(), false)
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_date_format(plain, "%Y-%m-%d"))) == "t\n0001-01-01\n0099-12-31\n1970-01-01\n")
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_date_format(plain, "%Y|%y|%G|%C|%j|%e|%F"))) == "t\n0001|01|0001|00|001| 1|0001-01-01\n0099|99|0099|00|365|31|0099-12-31\n1970|70|1970|19|001| 1|1970-01-01\n")
+    # the package's own writer agrees with the native one for a column too long for the native writer's runs
+    assert(unwrap(frame_to_csv_text(frame, plain)) == "t\n0001-01-01 00:00:00\n0099-12-31 01:02:03\n1970-01-01 00:00:00\n")
+
+fn test_review_a_timestamp_column_with_every_value_present_is_written() -> Unit:
+    let stamps = unwrap(column_to_datetime_with(column_text("t", ["2020-01-01", "2021-05-06"]), datetime_options()))
+    let frame = unwrap(frame_new([stamps]))
+    assert(unwrap(frame_to_csv_text(frame, csv_write_with_index(csv_write_options(), false))) == "t\n2020-01-01\n2021-05-06\n")
+
+fn test_review_fixed_text_is_the_exact_value_as_c_printf_writes_it() -> Unit:
+    assert(fixed_text(9.35e49, 3) == "93500000000000004018456686300017770962494450302976.000")
+    assert(fixed_text(0.1, 20) == "0.10000000000000000555")
+    assert(fixed_text(1e22, 3) == "10000000000000000000000.000")
+    assert(fixed_text(123456789012345678.0, 3) == "123456789012345680.000")
+    assert(fixed_text(1e-7, 12) == "0.000000100000")
+    assert(fixed_text(2.5, 0) == "2")
+    assert(fixed_text(0.125, 2) == "0.12")
+    assert(fixed_text(2.675, 2) == "2.67")
+
+fn test_review_json_errors_carry_the_position_in_the_input() -> Unit:
+    match frame_read_json_text("[{\"a\":1},\n{\"a\":1e400}]", "records"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "line 2, column"))
+            assert(not text_contains(problem.message, "line 10"))
+    match frame_read_json_text("[{\"a\":\"x\"},\n{\"a\":\"y\\qz\"}]", "records"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "line 2, column"))
+
+# ---- Fixed-width files and regular-expression separators (review: not reached) -------------------------------------------------
+
+fn test_review_fixed_width_skips_blank_and_white_lines() -> Unit:
+    let o = csv_read_options()
+    let frame = unwrap(frame_read_fwf_text("a  b   c\n\n1  xx  2.5\n   \n22 y   3\n", [[0, 2], [3, 5], [7, 10]], o))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "i64")
+    assert(column_kind(unwrap(frame_column(frame, "c"))) == "f64")
+
+fn test_review_regular_expression_separators_read_as_pandas_reads_them() -> Unit:
+    let o = csv_read_options()
+    let blank = unwrap(frame_read_csv_text("a;;b\n1;;2\n3;;x\n\n  \n5;;6\n", csv_read_with_separator(o, ";;")))
+    assert(frame_rows(blank) == 3)
+    assert(column_kind(unwrap(frame_column(blank, "a"))) == "i64")
+    assert(column_kind(unwrap(frame_column(blank, "b"))) == "text")
+    let spaced = unwrap(frame_read_csv_text("a, b\n1,  2\n3,   4\n", csv_read_with_separator(o, ",\\s*")))
+    assert(frame_rows(spaced) == 2)
+    assert(column_kind(unwrap(frame_column(spaced, "b"))) == "i64")
+    let runs = unwrap(frame_read_csv_text("a  b\n1  2\n3  4\n", csv_read_with_separator(o, "\\s+")))
+    assert(frame_rows(runs) == 2)

@@ -746,7 +746,7 @@ pub(super) fn read_leaf_chunk(
                             }
                         }
                     }
-                    data.builder.append(out, None, present);
+                    data.builder.append(out, None, present)?;
                     data.builder.settle(meter)?;
                     if max_rep > 0 {
                         data.rep.extend_from_slice(&rep);
@@ -825,6 +825,29 @@ fn prepare(data: LeafData) -> Levels<'static> {
     }
 }
 
+/// The row of the top-level column that holds the `position`-th present value of a leaf: the rows start at the entries whose
+/// repetition level is 0, and the present values are the entries at the leaf's maximum definition level.
+fn top_row_of_value(leaf: &LeafData, position: usize) -> usize {
+    if leaf.def.is_empty() && leaf.rep.is_empty() {
+        return position;
+    }
+    let entries = leaf.def.len().max(leaf.rep.len());
+    let mut present = 0usize;
+    let mut row = 0usize;
+    for entry in 0..entries {
+        if leaf.rep.get(entry).copied().unwrap_or(0) == 0 && entry > 0 {
+            row += 1;
+        }
+        if leaf.def.get(entry).copied().unwrap_or(leaf.max_def) == leaf.max_def {
+            if present == position {
+                return row;
+            }
+            present += 1;
+        }
+    }
+    row
+}
+
 fn slots(levels: &Levels<'_>, r: u32, dr: u32) -> Vec<usize> {
     levels
         .rep
@@ -862,11 +885,15 @@ fn leaf_column(node: &Node, levels: &Levels<'_>) -> Column {
     let rows = slots(levels, node.r, node.dr);
     let values = &levels.values;
     let mut out = Column::empty(&node.name, values.kind);
+    let pick = |entry: &usize| levels.ranks[*entry] as usize;
+    // A value the reader made missing (a NaN) is missing here too.
     out.valid = rows
         .iter()
-        .map(|entry| levels.def[*entry] == levels.max_def)
+        .map(|entry| {
+            levels.def[*entry] == levels.max_def
+                && values.valid.get(pick(entry)).copied().unwrap_or(true)
+        })
         .collect();
-    let pick = |entry: &usize| levels.ranks[*entry] as usize;
     match values.kind {
         Kind::I64 | Kind::Timestamp => {
             out.ints = rows
@@ -874,6 +901,16 @@ fn leaf_column(node: &Node, levels: &Levels<'_>) -> Column {
                 .zip(&out.valid)
                 .map(|(entry, ok)| if *ok { values.ints[pick(entry)] } else { 0 })
                 .collect();
+            if matches!(values.kind, Kind::Timestamp | Kind::I64) {
+                out.offsets = values.offsets.clone();
+                if !values.codes.is_empty() {
+                    out.codes = rows
+                        .iter()
+                        .zip(&out.valid)
+                        .map(|(entry, ok)| if *ok { values.codes[pick(entry)] } else { 0 })
+                        .collect();
+                }
+            }
         }
         Kind::F64 => {
             out.floats = rows
@@ -1008,6 +1045,7 @@ pub fn read_top(
     layout: &Layout,
     crypto: Option<&FileCrypto>,
     top: &Top,
+    arrow: &std::collections::HashMap<String, Vec<super::arrow_schema::Hint>>,
     meter: &mut Meter<'_>,
 ) -> Result<Column, Failure> {
     let node = tree(&meta.schema, layout, top)?;
@@ -1030,7 +1068,21 @@ pub fn read_top(
         data[*leaf_index - base] = Some(LeafData {
             rep: Vec::new(),
             def: Vec::new(),
-            builder: Builder::new(&name, conv.kind(), 0),
+            builder: {
+                let mut builder = Builder::new(&name, conv.kind(), 0);
+                builder.unit = conv.unit_code();
+                if *conv == Conv::Signed64 {
+                    if let Some(unit) = arrow
+                        .get(top.name.as_str())
+                        .filter(|hints| hints.len() == top.leaves.len())
+                        .and_then(|hints| hints[*leaf_index - base].duration)
+                    {
+                        builder.unit = super::arrow_schema::DURATION_BASE + unit;
+                    }
+                }
+                builder.defer_infinity = true;
+                builder
+            },
             max_def: layout.leaves[*leaf_index].max_def,
             conv: *conv,
         });
@@ -1099,6 +1151,17 @@ pub fn read_top(
     }
     let mut prepared: Vec<Option<Levels<'static>>> = Vec::new();
     for slot in data {
+        if let Some(leaf) = &slot {
+            if let Some(position) = leaf.builder.first_infinity {
+                return Err(value_error(
+                    &top.name,
+                    format!(
+                        "row {} of the file (counting from 0) holds an infinity, which a float column cannot hold (read the other columns by naming them)",
+                        top_row_of_value(leaf, position)
+                    ),
+                ));
+            }
+        }
         prepared.push(slot.map(prepare));
     }
     let column = assemble(&node, &prepared, base);

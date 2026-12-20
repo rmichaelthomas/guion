@@ -1,6 +1,9 @@
 //! `fs_set_mode` and `fs_mode` in `std:fs` (artifact format 90): permission bits as an `Int` (`0o600`),
 //! resolved against the file root like every other file operation.
 
+#[path = "common/older_ops.rs"]
+mod older_ops;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -436,6 +439,7 @@ fn a_recording_replays_without_touching_the_file() {
 /// the older formats share, so only the instruction gate it tests can refuse it.
 fn before_labels(bytes: &[u8]) -> Vec<u8> {
     let mut artifact = guion_model::Artifact::from_bytes(bytes).expect("a current artifact");
+    older_ops::replace_newer_ops(&mut artifact);
     artifact.format_version = 105;
     artifact
         .to_bytes()

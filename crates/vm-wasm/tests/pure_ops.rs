@@ -1575,3 +1575,431 @@ fn main() -> Int:
         &["3|-1|3|4|2|-1|3|9|3|a-a-ab"],
     );
 }
+
+#[test]
+fn browser_frames_round_two_pure_operations_match_native() {
+    agree(
+        "frames-round-two",
+        r##"import "std:time"
+import "std:compress"
+import "std:csv"
+import "std:encoding"
+
+fn kinds(columns: List[CsvColumn]) -> Text:
+    var out = ""
+    for column in columns:
+        set out = out + column.name + ":" + column.kind + " "
+    return out
+
+fn transcript() -> Text:
+    let at = Instant(1710000000000000)
+    let paris = unwrap(time_local_datetime(at, "Europe/Paris"))
+    var out = int_to_text(paris.hour) + ":" + int_to_text(paris.minute) + "|" + int_to_text(unwrap(time_zone_offset(at, "Asia/Kolkata"))) + "|" + int_to_text(unwrap(time_zone_offset(at, "-08:00")))
+    set out = out + "|" + unwrap(format_instant_with(at, "%a %d %b %Y %I:%M %p %z %j", "Europe/Paris"))
+    match time_local_datetime(at, "Nowhere/Land"):
+        Ok(local):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    let batch = unwrap(time_parse_timestamps(["2024-03-10 14:30:05", "bad", "1999-12-31 23:59:59"], "%Y-%m-%d %H:%M:%S"))
+    set out = out + "|" + int_to_text(array_get(batch.micros, 0)) + "," + int_to_text(array_get(batch.micros, 2)) + "," + int_to_text(batch.first_error) + "," + batch.error_code
+    match time_parse_timestamps(["x"], "%Q"):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    set out = out + "|" + int_to_text(unwrap(parse_timestamp_with("1940528", "%Y%m%d")).unix_microseconds)
+    set out = out + "|" + int_to_text(unwrap(parse_timestamp_with("Mon, 3 JUN 24 9:05 pm", "%a, %d %b %y %I:%M %p")).unix_microseconds)
+    let frame = lz4_frame_compress(bytes_from_text("hello hello hello hello"))
+    set out = out + "|" + text_slice(hex_encode(frame), 0, 8) + "," + text_from_bytes_lossy(unwrap(lz4_frame_decompress(frame, 1000)))
+    match lz4_frame_decompress(frame, 5):
+        Ok(unused):
+            set out = out + ",ok"
+        Err(problem):
+            set out = out + "," + problem.code
+    match lz4_frame_decompress(bytes_from_text("not a frame"), 100):
+        Ok(unused):
+            set out = out + ",ok"
+        Err(problem):
+            set out = out + "," + problem.code
+    let options: Map[Text, Text] = {"sep": ";", "decimal": ","}
+    let columns = unwrap(csv_read_columns_bytes(bytes_from_text("a;b;c\n1,5;x;3\n2,25;NA;4\n"), options))
+    set out = out + "|" + kinds(columns) + float_to_text(array_get(columns[0].floats, 1))
+    match csv_read_columns_bytes(bytes_from_text("a\n1\n"), {"nope": "1"}):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "17:0|19800|-28800|Sat 09 Mar 2024 05:00 PM +0100 069|E_TIMEZONE_UNKNOWN|",
+            "1710081005000000,946684799000000,1,E_TIME_PARSE|E_TIME_FORMAT|",
+            "-933984000000000|1717448700000000|04224d18,hello hello hello hello,E_COMPRESS_LIMIT,E_COMPRESS_CORRUPT|",
+            "a:f64 b:text c:i64 2.25|E_CSV_OPTION",
+        ],
+    );
+}
+
+/// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
+/// the browser VM answers as native does.
+#[test]
+fn browser_text_parse_column_and_html_parse_match_native() {
+    agree(
+        "frames-text-parse-html",
+        r##"import "std:csv"
+import "std:types"
+
+fn describe(parts: List[CsvColumn]) -> Text:
+    let part = parts[0]
+    var out = part.name + ":" + part.kind
+    if part.kind == "i64":
+        set out = out + ":" + int_to_text(array_get(part.ints, 0)) + int_to_text(array_get(part.ints, 2))
+    if part.kind == "f64":
+        set out = out + ":" + float_to_text(array_get(part.floats, 0))
+    if part.kind == "text":
+        set out = out + ":" + part.dictionary[0]
+    set out = out + ":" + int_to_text(array_size(part.valid))
+    return out
+
+fn transcript() -> Text:
+    let none: Map[Text, Text] = {}
+    var out = describe(unwrap(native_text_parse_column("a", ["1", "NA", "3"], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("b", ["1.5", "2", ""], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("c", ["x", "y", "x"], none)))
+    set out = out + "|" + describe(unwrap(native_text_parse_column("d", ["1,5", "2,5"], {"decimal": ","})))
+    match native_text_parse_column("e", ["1"], {"nope": "1"}):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    let page = unwrap(native_html_parse(bytes_from_text("<table><tr><td>a&amp;b<td class=x>2</table>")))
+    set out = out + "|" + page.tag[0] + "," + page.tag[2] + "," + page.tag[4] + "," + page.text[5] + "," + int_to_text(len(page.tag)) + "," + page.attr_name[0] + page.attr_value[0]
+    var deep = ""
+    var at = 0
+    while at < 600:
+        set deep = deep + "<div>"
+        set at = at + 1
+    match native_html_parse(bytes_from_text(deep)):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["a:i64:13:3|b:f64:1.5:3|c:text:x:3|d:f64:1.5:2|E_CSV_OPTION|"],
+    );
+}
+
+/// `native_runtime_limit` gives a reader the run's own limits (code 24), and the HTML tree reads character references
+/// from the full table, windows-1252 for 128 to 159 and a leading `<` as text: the browser VM answers as native does.
+#[test]
+fn browser_runtime_limit_and_html_references_match_native() {
+    agree(
+        "frames-runtime-limit",
+        r##"import "std:text"
+import "std:types"
+
+fn transcript() -> Text:
+    # The browser VM runs with smaller limits than a native run, so only what holds in both is compared.
+    var out = int_to_text(native_runtime_limit("nothing"))
+    if native_runtime_limit("collection_items") > 0 and native_runtime_limit("file_bytes") > 0 and native_runtime_limit("allocation_bytes") > 0 and native_runtime_limit("text_bytes") > 0:
+        set out = out + "|positive"
+    let page = unwrap(native_html_parse(bytes_from_text("<p>&hearts; &#150; &AMP; &notit; &#x1F600;</p><p><5</p>")))
+    var texts: List[Text] = []
+    for text in page.text:
+        if text != "":
+            set texts = list_push(texts, text)
+    # libxml2's tree: no row implied for a td, a tr ends a td, a script's text is kept, CDATA is a comment, `</` at the end is text.
+    let lxml = unwrap(native_html_parse(bytes_from_text("<table><td>a<tr><td>b</table><script>s<t</script><![CDATA[c>d]]>e</")))
+    return out + "|" + text_join(texts, ",") + "|" + text_join(lxml.tag, ",") + "|" + text_join(lxml.text, ",")
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "-1|positive|",
+            "\u{2665} \u{2013} & \u{ac}it; \u{1f600}",
+            "<5",
+            "#document,table,td,#text,tr,td,#text,script,#text,#text|,,,a,,,b,,s<t,d]]>e</",
+        ],
+    );
+}
+
+/// `native_bytes_gather` and `native_bytes_text_column` (codes 25 and 26) read the rows of a binary table as the
+/// native runtime does: strided values, reversed for big-endian, text between offsets in an encoding with trimming,
+/// and an `Err` (never a fault) for a range or a byte that is not there.
+#[test]
+fn browser_bytes_gather_and_text_column_match_native() {
+    agree(
+        "frames-bytes-gather-text",
+        r##"import "std:text"
+import "std:types"
+
+record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
+fn sum_of(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(array_sum(array_i32_from_bytes(data)))
+        Err(problem):
+            return problem.code
+
+fn mapping(result: Result[TextMapping, StdError]) -> Text:
+    match result:
+        Ok(found):
+            return text_join(found.unique, ",") + "/" + int_to_text(array_get(found.codes, 0)) + int_to_text(array_get(found.codes, array_size(found.codes) - 1))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let table = bytes_from_ints([1, 0, 0, 0, 9, 9, 2, 0, 0, 0, 9, 9, 3, 0, 0, 0, 9, 9])
+    var out = sum_of(native_bytes_gather(table, 0, 6, 4, 3, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 4, 4, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0 - 1, 6, 4, 3, false))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 4, 9223372036854775807, false))
+    set out = out + "|" + sum_of(native_bytes_gather(bytes_from_ints([0, 0, 0, 1, 0, 0, 0, 2]), 0, 4, 4, 2, true))
+    set out = out + "|" + sum_of(native_bytes_gather(table, 0, 6, 0, 3, false))
+    let text = bytes_from_ints([97, 98, 32, 0, 0, 99, 100, 0, 97, 98, 233, 32])
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "latin-1", 2))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "utf-8", 2))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 12]), "cp1252", 3))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5, 8, 99]), "latin-1", 0))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 8, 5, 12]), "latin-1", 0))
+    set out = out + "|" + mapping(native_bytes_text_column(text, array_i64([0, 5]), "no-such", 0))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &[
+            "6|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|3|0|",
+            "ab,cd,abé/02",
+            "E_ENCODING_INVALID",
+        ],
+    );
+}
+
+/// `native_sas_expand` and `native_sas_pages` (codes 27 and 28) expand SAS rows and walk a data set's pages as the
+/// native runtime does, and answer an `Err` (never a fault) for a place, a copy or a page that is not what it says.
+#[test]
+fn browser_sas_expand_and_pages_match_native() {
+    agree(
+        "frames-sas-expand-pages",
+        r##"import "std:types"
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn pages(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(found):
+            return "n" + int_to_text(array_size(found))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    # SASYZCR2: three literals, then five bytes from three back; a run of eight x; a copy from before the row
+    let rdc = bytes_from_ints([16, 0, 97, 98, 99, 80, 0, 128, 0, 5, 120, 32, 0, 97, 98, 64, 0])
+    var out = shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 8, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([7]), array_i64([4]), 8, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([11]), array_i64([6]), 7, 2))
+    # a row as long as the row is a plain copy
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 7, 1))
+    # places outside the data, sizes that do not match, unknown methods
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([15]), array_i64([7]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0 - 1]), array_i64([7]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 9, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7, 1]), 7, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 0 - 1, 2))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 7, 3))
+    set out = out + "|" + shown(native_sas_expand(rdc, array_i64([0]), array_i64([7]), 9223372036854775807, 2))
+    # one 64-byte page after an 8-byte header with no subheaders; a pointer past the page; a layout that is nonsense
+    let blank = array_to_bytes(array_u8_zeros([72]))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 64, 16, 4, 12, 1))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 0, 16, 4, 12, 1))
+    set out = out + "|" + pages(native_sas_pages(blank, 8, 64, 16, 4, 12, 7))
+    set out = out + "|" + pages(native_sas_pages(blank, 100, 64, 16, 4, 12, 1))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["8:783|8:960|E_SAS_ROW|7:390|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_SAS_ROW|E_BYTES_LIMIT|n5|E_SAS_PAGE|n5|E_SAS_PAGE"],
+    );
+}
+
+/// `native_f64_nonfinite_rows`, `native_bits_unpack`, `native_bits_pack`, `native_bytes_expand`, `native_f64_blank`, `native_f64_infinite_rows` and `native_f64_finite_flags` (codes 29 to 35) give
+/// the browser VM the same answers as the native runtime, including the empty array for a width, a count or a size that
+/// is not valid and the `Err` of a code or an offset that is not there.
+#[test]
+fn browser_float_bit_and_expand_functions_match_native() {
+    agree(
+        "frames-float-bits-expand",
+        r##"import "std:types"
+
+fn rows(found: Array[i64]) -> Text:
+    var out = "r"
+    var at = 0
+    while at < array_size(found):
+        set out = out + "," + int_to_text(array_get(found, at))
+        set at = at + 1
+    return out
+
+fn flags(found: Array[bool]) -> Text:
+    var out = "b"
+    var at = 0
+    while at < array_size(found):
+        if array_get(found, at):
+            set out = out + "1"
+        else:
+            set out = out + "0"
+        set at = at + 1
+    return out
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let doubles = bytes_from_ints([0, 0, 0, 0, 0, 0, 248, 63, 0, 0, 0, 0, 0, 0, 248, 127, 0, 0, 0, 0, 0, 0, 4, 64, 0, 0, 0, 0, 0, 0, 240, 127, 0, 0, 0, 0, 0, 0, 240, 255])
+    var out = rows(native_f64_nonfinite_rows(doubles, 8))
+    let singles = bytes_from_ints([0, 0, 192, 63, 0, 0, 192, 127, 0, 0, 32, 64])
+    set out = out + "|" + rows(native_f64_nonfinite_rows(singles, 4))
+    set out = out + "|" + rows(native_f64_nonfinite_rows(doubles, 3))
+    set out = out + "|" + rows(native_f64_nonfinite_rows(bytes_from_ints([1, 2, 3]), 8))
+    let bits = bytes_from_ints([5, 1])
+    set out = out + "|" + flags(native_bits_unpack(bits, 9))
+    set out = out + "|" + flags(native_bits_unpack(bits, 17))
+    set out = out + "|" + flags(native_bits_unpack(bits, 0 - 1))
+    set out = out + "|" + int_to_text(len(native_bits_pack(native_bits_unpack(bits, 9)))) + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_bits_pack(native_bits_unpack(bits, 9))))))
+    let data = bytes_from_ints([97, 98, 99, 100, 101])
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([1, 0, 1])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([2])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 2, 5]), array_i64([0 - 1])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([0, 6]), array_i64([0])))
+    set out = out + "|" + shown(native_bytes_expand(data, array_i64([3, 2]), array_i64([0])))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 8)))))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(singles, 4)))))
+    set out = out + "|" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(native_f64_blank(doubles, 3)))))
+    set out = out + "|" + rows(native_f64_infinite_rows(doubles, 8))
+    set out = out + "|" + rows(native_f64_infinite_rows(singles, 4))
+    set out = out + "|" + rows(native_f64_infinite_rows(doubles, 3))
+    set out = out + "|" + flags(native_f64_finite_flags(doubles, 8))
+    set out = out + "|" + flags(native_f64_finite_flags(singles, 4))
+    set out = out + "|" + flags(native_f64_finite_flags(doubles, 3))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["r,1,3,4|r,1|r|r|b101000001|b|b|26|8:795|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|E_BYTES_RANGE|379|351|1616|r,3,4|r|r|b10100|b101|b"],
+    );
+}
+
+/// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
+#[test]
+fn frames_round_two_file_operations_are_unsupported_in_the_browser() {
+    for (name, body) in [
+        (
+            "csv-with",
+            "let value = csv_read_columns_with(\"a.csv\", {\"sep\": \",\"})",
+        ),
+        (
+            "csv-open",
+            "let value = csv_open_columns(\"a.csv\", {\"sep\": \",\"})",
+        ),
+        ("row-groups", "let value = parquet_row_groups(\"a\")"),
+        (
+            "sqlite-columns",
+            "let value = sqlite_query_columns(unwrap(sqlite_begin_read(unwrap(sqlite_open(\"a.db\")))), \"SELECT 1\", [])",
+        ),
+        (
+            "read-groups",
+            "let value = parquet_read_columns_groups(\"a\", [], [0])",
+        ),
+    ] {
+        let artifact = gub_project(
+            &format!("frames-file-{name}"),
+            &format!(
+                "import \"std:csv\"\nimport \"std:parquet\"\nimport \"std:sqlite\"\nfn run() -> Int:\n    {body}\n    return 0\nfn main() -> Int:\n    return 0\n"
+            ),
+        );
+        assert_eq!(
+            browser(&artifact, "run"),
+            Outcome::Error("R_HOST_UNSUPPORTED".to_owned()),
+            "{name}"
+        );
+    }
+    // The writer and the chunk reader need a handle a file operation made, so the browser VM
+    // never reaches them; the calls are refused the same way.
+    let artifact = gub_project(
+        "frames-file-write-bytes",
+        "import \"std:fs\"\nfn run() -> Int:\n    let writer = unwrap(fs_open_writer(\"a\"))\n    let value = fs_write_bytes(writer, bytes_from_text(\"x\"))\n    return 0\nfn main() -> Int:\n    return 0\n",
+    );
+    assert_eq!(
+        browser(&artifact, "run"),
+        Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
+    );
+}
+
+#[test]
+fn browser_frames_json_reader_and_row_writer_match_native() {
+    agree(
+        "frames-json",
+        r##"import "std:csv"
+
+fn kinds(columns: List[CsvColumn]) -> Text:
+    var out = ""
+    for column in columns:
+        set out = out + column.name + ":" + column.kind + " "
+    return out
+
+fn transcript() -> Text:
+    let empty: Map[Text, Text] = {}
+    let columns = unwrap(native_json_read_columns(bytes_from_text("[{\"a\":1,\"b\":\"x\",\"c\":1.5},{\"a\":null,\"b\":\"y\",\"c\":2,\"d\":[1]}]"), empty))
+    var out = kinds(columns) + int_to_text(array_size(columns[0].ints)) + "," + int_to_text(array_count(columns[0].valid))
+    let lines: Map[Text, Text] = {"lines": "true", "nrows": "1"}
+    let first = unwrap(native_json_read_columns(bytes_from_text("{\"k\":true}\n{\"k\":false}\n"), lines))
+    set out = out + "|" + kinds(first) + int_to_text(array_size(first[0].flags))
+    match native_json_read_columns(bytes_from_text("[{\"a\":1,\"a\":2}]"), empty):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    match native_json_read_columns(bytes_from_text("[1,"), empty):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + file_error_code(problem)
+    let rows = native_render_rows([array_i64([0, 2, -1, 3, 2, 1, -1, -1, -1, 0, 3, -1, 0, -1, -1, 1, 1, -1, -1, -1, 2, 2]), array_i64([7, 8]), array_i64([1, 0])], [array_f64([0.5, 2.0])], [array_bool([true, true]), array_bool([true, false]), array_bool_full([2], true)], [[], [], ["p", "q"]], ["[", "]", ",", ";", "NA", "", "", ""])
+    return out + "|" + rows
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["a:i64 b:text c:f64 d:json 2,1|k:bool 1|E_JSON_DUPLICATE|E_JSON_SHAPE|[7,0.5,q];[8,NA,p];"],
+    );
+}

@@ -357,7 +357,17 @@ fn effect_sweep(program: &Program, allocation: bool) {
         }
     }
     let edge = low;
-    for limit in limits_around(edge) {
+    let mut limits = limits_around(edge);
+    if allocation {
+        limits.push(edge * 8);
+        limits.push(edge * 16);
+    }
+    for limit in limits {
+        // Items that can reach an outside effect cannot be run twice, so under an allocation limit the
+        // workers draw on one counted pool: a limit that sequential items just fit may be used up when
+        // they overlap, and which item is refused then depends on timing. The result is the same for
+        // any worker count only when the limit holds every item at once (each needed at most `edge`).
+        let timing_dependent = allocation && limit < edge * 8;
         let (a, s) = make(limit);
         let (reference, reference_files) = run_in_folder(&vm, &artifacts[0].1, a, s);
         for (workers, artifact) in &artifacts {
@@ -369,14 +379,16 @@ fn effect_sweep(program: &Program, allocation: bool) {
                         program.name,
                         if allocation { "allocation" } else { "instruction" },
                     );
-                    assert_eq!(result, reference, "{what}");
+                    if !timing_dependent {
+                        assert_eq!(result, reference, "{what}");
+                    }
                     // No item's write ever happens twice.
                     for (name, content) in &files {
                         assert_eq!(content, "x", "{what}: {name} was written more than once");
                     }
                     // The items up to the failing one wrote, with any worker count; a worker
                     // count above one may also have run items after it, whose writes stay.
-                    for (name, _) in &reference_files {
+                    for (name, _) in reference_files.iter().filter(|_| !timing_dependent) {
                         assert!(
                             files.iter().any(|(other, _)| other == name),
                             "{what}: {name} is missing"

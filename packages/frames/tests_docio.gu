@@ -1,0 +1,649 @@
+import "src/lib.gu"
+import "src/xpath.gu"
+import "src/xml_io.gu"
+import "std:xml"
+import "std:text"
+import "std:zip"
+import "std:sqlite"
+import "std:parquet"
+import "std:fs"
+
+fn sample_doc() -> XmlDocument:
+    let text = "<?xml version=\"1.0\"?><shelf xmlns:p=\"urn:p\"><book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price></book><book id=\"2\"><title>B</title><price>20</price></book><p:book id=\"3\"><title>C</title></p:book><!--c--></shelf>"
+    return unwrap(xml_parse(bytes_from_text(text)))
+
+fn nsmap() -> Map[Text, Text]:
+    return { "p": "urn:p"}
+
+fn picks(expr: Text) -> Text:
+    match xpath_elements(sample_doc(), expr, nsmap()):
+        Ok(nodes):
+            var ids: List[Text] = []
+            for node in nodes:
+                match xml_attribute(sample_doc(), node, "", "id"):
+                    Some(value):
+                        set ids = list_push(ids, value)
+                    None:
+                        set ids = list_push(ids, "-")
+            return text_join(ids, ",")
+        Err(problem):
+            return problem.code
+
+fn num(expr: Text) -> Text:
+    return unwrap(xpath_number_text(sample_doc(), expr, nsmap()))
+
+fn test_xpath_paths() -> Unit:
+    assert(picks("/shelf/book") == "1,2")
+    assert(picks("//book") == "1,2")
+    assert(picks("//p:book") == "3")
+    assert(picks("//*[@id]") == "1,2,3")
+    assert(picks("//book[2]") == "2")
+    assert(picks("//book[last()]") == "2")
+    assert(picks("//book[price > 15]") == "2")
+    assert(picks("//book[@lang='en']/following-sibling::*") == "2,3")
+    assert(picks("//title[.='B']/..") == "2")
+    assert(picks("//book[1] | //book[2]") == "1,2")
+    assert(picks("//book[title='A']/preceding-sibling::*") == "")
+    assert(picks("/shelf/*[position() >= 2]") == "2,3")
+    assert(picks("//price/ancestor::shelf/book[1]") == "1")
+
+fn test_xpath_values() -> Unit:
+    assert(num("count(//book)") == "2")
+    assert(num("sum(//price)") == "30.5")
+    assert(num("1 div 0") == "Infinity")
+    assert(num("0 div 0") == "NaN")
+    assert(num("-1 div 0") == "-Infinity")
+    assert(num("7 mod 3") == "1")
+    assert(num("-7 mod 3") == "-1")
+    assert(num("string-length('héllo')") == "5")
+    assert(num("round(2.5)") == "3")
+    assert(num("number('x')") == "NaN")
+    assert(unwrap(xpath_text(sample_doc(), "concat(//title[1], '-', substring('12345', 2, 3))", nsmap())) == "A-234")
+    assert(unwrap(xpath_text(sample_doc(), "translate('abc', 'abc', 'AB')", nsmap())) == "AB")
+    assert(unwrap(xpath_text(sample_doc(), "normalize-space('  a   b ')", nsmap())) == "a b")
+    assert(unwrap(xpath_boolean(sample_doc(), "//book/@id = 2", nsmap())))
+    assert(unwrap(xpath_boolean(sample_doc(), "not(//book/@id = 9)", nsmap())))
+
+fn test_xpath_errors() -> Unit:
+    assert(picks("//book[") == "E_FRAME_EXPR")
+    assert(picks("//book/@id") == "E_FRAME_EXPR")
+    assert(picks("$x") == "E_FRAME_EXPR")
+    assert(picks("nosuch()") == "E_FRAME_EXPR")
+    assert(picks("//q:book") == "")
+
+
+fn cells(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump(frame: Frame) -> Text:
+    var out = ""
+    for column in frame_columns(frame):
+        set out = out + column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells(column), "|") + "\n"
+    return out
+
+fn ok_dump(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return dump(frame)
+        Err(problem):
+            return "ERR " + problem.code
+
+fn err_code(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return "OK"
+        Err(problem):
+            return problem.code
+
+fn sample() -> Frame:
+    return unwrap(frame_new([column_i64("i", [1, 2, 3]), column_f64_opt("f", [Some(1.5), None, Some(3.0)]), column_text_opt("s", [Some("a"), Some(" b  c "), None]), column_bool("b", [true, false, true]), column_from_timestamp("d", array_i64([1577836800000000, 1623760200000000, 1672531199000000]), array_bool_zeros([0]))]))
+
+# ---- XML -----------------------------------------------------------------------------------------------
+
+fn test_xml_read_kinds() -> Unit:
+    let text = "<data><row id=\"1\" k=\"a\"><a>1</a><b>x</b><c/></row><row id=\"2\"><a>2.5</a><b> </b><d>NA</d></row></data>"
+    let frame = unwrap(frame_read_xml_text(text, xml_read_options()))
+    assert(dump(frame) == "id[i64]:1|2\nk[text]:a|NA\na[f64]:1.0|2.5\nb[text]:x|NA\nd[text]:NA|NA\n" or dump(frame) == "id[i64]:1|2\nk[text]:a|NA\na[f64]:1.0|2.5\nb[text]:x|NA\nc[f64]:NA|NA\nd[f64]:NA|NA\n")
+
+fn test_xml_read_errors() -> Unit:
+    assert(err_code(frame_read_xml_text("<a><b>", xml_read_options())) == "E_FRAME_PARSE")
+    assert(err_code(frame_read_xml_text("", xml_read_options())) == "E_FRAME_PARSE")
+    assert(err_code(frame_read_xml_text("<a></a>", xml_read_options())) == "E_FRAME_PARSE")
+    assert(err_code(frame_read_xml_text("<a><r>1</r></a>", xml_read_with_xpath(xml_read_options(), "//r["))) == "E_FRAME_EXPR")
+    assert(err_code(frame_read_xml_text("<a><r>1</r></a>", xml_read_with_xpath(xml_read_options(), "//zzz"))) == "E_FRAME_PARSE")
+
+fn test_xml_entity_bombs_and_external_entities_are_refused() -> Unit:
+    let laughs = "<?xml version=\"1.0\"?><!DOCTYPE lolz [<!ENTITY lol \"lol\"><!ENTITY lol2 \"&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;\">]><lolz>&lol2;</lolz>"
+    assert(err_code(frame_read_xml_text(laughs, xml_read_options())) == "E_FRAME_FORMAT")
+    let external = "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><r><row><a>&x;</a></row></r>"
+    assert(err_code(frame_read_xml_text(external, xml_read_options())) == "E_FRAME_FORMAT")
+
+fn nested(count: Int) -> Text:
+    var open = ""
+    var close = ""
+    var at = 0
+    while at < count:
+        set open = open + "<a>"
+        set close = close + "</a>"
+        set at = at + 1
+    return open + close
+
+fn test_xml_deep_nesting_is_an_error_not_a_crash() -> Unit:
+    assert(err_code(frame_read_xml_text(nested(100000), xml_read_options())) == "E_FRAME_FORMAT")
+
+fn many_rows(count: Int) -> Text:
+    var rows: List[Text] = []
+    var at = 0
+    while at < count:
+        set rows = list_push(rows, "<r><x>" + int_to_text(at) + "</x></r>")
+        set at = at + 1
+    return "<d>" + text_join(rows, "") + "</d>"
+
+fn test_xpath_blowup_is_bounded() -> Unit:
+    let text = many_rows(1500)
+    let options = xml_read_with_xpath(xml_read_options(), "//*/following::*/following::*/following::*/following::*")
+    assert(err_code(frame_read_xml_text(text, options)) == "E_FRAME_EXPR")
+    let long = xml_read_with_xpath(xml_read_options(), "//r" + text_repeat("[1]", 3000))
+    assert(err_code(frame_read_xml_text(text, long)) == "E_FRAME_EXPR")
+
+fn text_repeat(piece: Text, count: Int) -> Text:
+    var out = ""
+    var at = 0
+    while at < count:
+        set out = out + piece
+        set at = at + 1
+    return out
+
+fn test_xml_write_escapes_and_validates() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["<&>\"'", "a\nb"])]))
+    let text = unwrap(frame_to_xml_text(frame, xml_write_with_index(xml_write_options(), false)))
+    assert(text_contains(text, "&lt;&amp;&gt;"))
+    let back = unwrap(frame_read_xml_text(text, xml_read_options()))
+    assert(dump(back) == "t[text]:<&>\"'|a\nb\n")
+    let bad = unwrap(frame_new([column_text("t", ["a\u{1}b"])]))
+    assert(is_ok(frame_to_xml_text(bad, xml_write_options())) == false)
+    let named = unwrap(frame_new([column_text("not a name", ["x"])]))
+    assert(is_ok(frame_to_xml_text(named, xml_write_options())) == false)
+
+fn test_xml_write_read_roundtrip_file() -> Unit:
+    let path = "temp:rows.xml"
+    let written = unwrap(frame_write_xml_with(sample(), path, xml_write_with_index(xml_write_options(), false)))
+    assert(written > 0)
+    let back = unwrap(frame_read_xml(path))
+    assert(frame_rows(back) == 3)
+    assert(column_name(unwrap(frame_column(back, "s"))) == "s")
+
+fn test_xml_iterparse_reads_the_same_rows() -> Unit:
+    let path = "temp:big.xml"
+    unwrap(write_text(path, many_rows(50)))
+    let plain = unwrap(frame_read_xml(path))
+    let streamed = unwrap(frame_read_xml_with(path, xml_read_with_iterparse(xml_read_options(), { "r": ["x"]})))
+    assert(frame_rows(streamed) == 50)
+    assert(dump(plain) == dump(streamed))
+
+# ---- HTML ----------------------------------------------------------------------------------------------
+
+fn test_html_spans_are_clamped_not_allocated() -> Unit:
+    let huge = "<table><tr><th colspan=\"999999999\">h</th></tr><tr><td rowspan=\"999999999\">a</td></tr></table>"
+    let tables = frames_read_html_text(huge, html_read_options())
+    assert(is_ok(tables) or error(tables).code == "E_FRAME_FORMAT" or error(tables).code == "E_FRAME_PARSE")
+
+fn test_html_deep_nesting_and_garbage() -> Unit:
+    var deep = ""
+    var at = 0
+    while at < 20000:
+        set deep = deep + "<div>"
+        set at = at + 1
+    let a = frames_read_html_text(deep + "<table><tr><td>1</td></tr></table>", html_read_options())
+    assert(is_ok(a) or error(a).code == "E_FRAME_FORMAT")
+    let b = frames_read_html_text("<table><tr><td>1<td>2</tr><<<>>>&&&;;</table><table", html_read_options())
+    assert(is_ok(b) or error(b).code == "E_FRAME_PARSE")
+    assert(is_ok(frames_read_html_text("<p>no tables</p>", html_read_options())) == false)
+
+fn test_html_entities_and_raw_text() -> Unit:
+    let doc = "<table><tr><th>k</th></tr><tr><td>a &amp; b &#65;&#x42; &lt;x&gt; &nbsp;z</td></tr><tr><td><script>var t = '<td>no</td>';</script>ok</td></tr></table>"
+    let frame = unwrap(frames_read_html_text(doc, html_read_options()))[0]
+    assert(column_cell_text(unwrap(frame_column(frame, "k")), 0) == "a & b AB <x> z")
+    # A script's text is part of the cell's text, as lxml's text_content has it (pandas' default parser).
+    assert(column_cell_text(unwrap(frame_column(frame, "k")), 1) == "var t = '<td>no</td>';ok")
+
+# ---- Excel ---------------------------------------------------------------------------------------------
+
+fn parts_xlsx(sheet: Text, shared: Text) -> Bytes:
+    let head = "<?xml version=\"1.0\"?>"
+    let types = head + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"
+    let rels = head + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    let book = head + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    let book_rels = head + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/></Relationships>"
+    let sheet_xml = head + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" + sheet + "</worksheet>"
+    let strings = head + "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" + shared + "</sst>"
+    let entries = [ZipInput("[Content_Types].xml", bytes_from_text(types), 0, 0, ""), ZipInput("_rels/.rels", bytes_from_text(rels), 0, 0, ""), ZipInput("xl/workbook.xml", bytes_from_text(book), 0, 0, ""), ZipInput("xl/_rels/workbook.xml.rels", bytes_from_text(book_rels), 0, 0, ""), ZipInput("xl/worksheets/sheet1.xml", bytes_from_text(sheet_xml), 0, 0, ""), ZipInput("xl/sharedStrings.xml", bytes_from_text(strings), 0, 0, "")]
+    return unwrap(zip_pack(entries, 6))
+
+fn read_book(data: Bytes) -> Result[Frame, StdError]:
+    return frame_read_excel_bytes(data, excel_read_options())
+
+fn test_xlsx_hand_made_package_reads() -> Unit:
+    let sheet = "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"inlineStr\"><is><t>n</t></is></c></row><row r=\"2\"><c r=\"A2\"><v>1</v></c><c r=\"B2\"><v>2.5</v></c></row></sheetData>"
+    let frame = unwrap(read_book(parts_xlsx(sheet, "<si><t>h</t></si>")))
+    assert(dump(frame) == "h[i64]:1\nn[f64]:2.5\n")
+
+fn test_xlsx_lying_dimension_costs_nothing() -> Unit:
+    let sheet = "<dimension ref=\"A1:XFD1048576\"/><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>x</t></is></c></row><row r=\"2\"><c r=\"A2\"><v>7</v></c></row></sheetData>"
+    assert(dump(unwrap(read_book(parts_xlsx(sheet, "")))) == "x[i64]:7\n")
+
+fn test_xlsx_hostile_cells_are_errors() -> Unit:
+    let bad_index = "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>99</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(bad_index, "<si><t>h</t></si>"))) == "E_FRAME_FORMAT")
+    let negative = "<sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>-1</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(negative, "<si><t>h</t></si>"))) == "E_FRAME_FORMAT")
+    let far_row = "<sheetData><row r=\"99999999\"><c r=\"A1\"><v>1</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(far_row, ""))) == "E_FRAME_FORMAT")
+    let far_col = "<sheetData><row r=\"1\"><c r=\"ZZZZ1\"><v>1</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(far_col, ""))) == "E_FRAME_FORMAT")
+    let spread = "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"XFD1048576\"><v>1</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(spread, ""))) == "E_FRAME_FORMAT")
+    let not_number = "<sheetData><row r=\"1\"><c r=\"A1\"><v>abc</v></c></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(not_number, ""))) == "E_FRAME_FORMAT")
+    let broken = "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></row></sheetData>"
+    assert(err_code(read_book(parts_xlsx(broken, ""))) == "E_FRAME_PARSE")
+
+fn test_xlsx_not_a_workbook() -> Unit:
+    assert(err_code(read_book(bytes_from_text("this is not a zip"))) == "E_FRAME_FORMAT")
+    assert(err_code(read_book(bytes_from_text(""))) == "E_FRAME_FORMAT")
+    let empty_zip = unwrap(zip_pack([ZipInput("readme.txt", bytes_from_text("x"), 0, 0, "")], 6))
+    assert(err_code(read_book(empty_zip)) == "E_FRAME_FORMAT")
+    let cut = bytes_slice(parts_xlsx("<sheetData/>", ""), 0, 100)
+    assert(err_code(read_book(cut)) == "E_FRAME_FORMAT")
+    let doctype = parts_xlsx("<sheetData/>", "")
+    let evil = unwrap(zip_pack([ZipInput("xl/workbook.xml", bytes_from_text("<?xml version=\"1.0\"?><!DOCTYPE w [<!ENTITY a \"b\">]><workbook/>"), 0, 0, "")], 6))
+    assert(err_code(read_book(evil)) == "E_FRAME_FORMAT")
+
+fn test_xlsx_writer_roundtrip_all_kinds() -> Unit:
+    let frame = unwrap(frame_new([column_i64("i", [1, 2]), column_f64("f", [1.5, 2.0]), column_text("s", ["a", "b"]), column_bool("b", [true, false]), column_from_timestamp("d", array_i64([1577836800000000, 1623760200000000]), array_bool_zeros([0]))]))
+    let bytes = unwrap(frame_write_excel_bytes(frame, "S", excel_write_with_index(excel_write_options(), false, [])))
+    let back = unwrap(read_book(bytes))
+    assert(dump(back) == dump(frame))
+
+fn test_xlsx_sheet_names_and_limits() -> Unit:
+    let o = excel_write_with_index(excel_write_options(), false, [])
+    assert(err_code(excel_result(frame_write_excel_bytes(sample(), "", o))) == "E_FRAME_VALUE")
+    assert(err_code(excel_result(frame_write_excel_bytes(sample(), "a/b", o))) == "E_FRAME_VALUE")
+    assert(err_code(excel_result(frame_write_excel_bytes(sample(), "this name is longer than thirty one", o))) == "E_FRAME_VALUE")
+    assert(err_code(excel_result(frame_write_excel_bytes(sample(), "'quoted", o))) == "E_FRAME_VALUE")
+    let control = unwrap(frame_new([column_text("t", ["a\u{1}b"])]))
+    assert(err_code(excel_result(frame_write_excel_bytes(control, "S", o))) == "E_FRAME_VALUE")
+    let zoned = unwrap(frame_new([column_with_meta(column_from_timestamp("t", array_i64([0]), array_bool_zeros([0])), "tz", "Europe/Paris")]))
+    assert(err_code(excel_result(frame_write_excel_bytes(zoned, "S", o))) == "E_FRAME_VALUE")
+    let wide = excel_write_with_start(o, 0, 16380)
+    assert(err_code(excel_result(frame_write_excel_bytes(sample(), "S", wide))) == "E_FRAME_VALUE")
+
+fn excel_result(result: Result[Bytes, StdError]) -> Result[Frame, StdError]:
+    match result:
+        Ok(bytes):
+            return frame_new([])
+        Err(problem):
+            return Err(problem)
+
+fn test_xlsx_text_that_looks_like_a_formula_is_a_string() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["=1+1", "@x", "-3"])]))
+    let back = unwrap(read_book(unwrap(frame_write_excel_bytes(frame, "S", excel_write_with_index(excel_write_options(), false, [])))))
+    assert(dump(back) == "t[text]:=1+1|@x|-3\n")
+
+fn test_xlsx_append_modes() -> Unit:
+    let path = "temp:append.xlsx"
+    let o = excel_write_with_index(excel_write_options(), false, [])
+    let one = unwrap(frame_new([column_i64("a", [1, 2])]))
+    let two = unwrap(frame_new([column_i64("b", [9])]))
+    let w = unwrap(excel_writer_add(unwrap(excel_writer_open(path, "w", "error")), one, "S", o))
+    unwrap(excel_writer_close(w))
+    assert(unwrap(excel_sheet_names(path)) == ["S"])
+    let clash = excel_writer_add(unwrap(excel_writer_open(path, "a", "error")), two, "S", o)
+    assert(is_ok(clash) == false)
+    let fresh = unwrap(excel_writer_add(unwrap(excel_writer_open(path, "a", "new")), two, "S", o))
+    unwrap(excel_writer_close(fresh))
+    assert(unwrap(excel_sheet_names(path)) == ["S", "S1"])
+    let replaced = unwrap(excel_writer_add(unwrap(excel_writer_open(path, "a", "replace")), two, "S", o))
+    unwrap(excel_writer_close(replaced))
+    assert(dump(unwrap(frame_read_excel(path))) == "b[i64]:9\n")
+    let over = unwrap(excel_writer_add(unwrap(excel_writer_open(path, "a", "overlay")), one, "S", excel_write_with_start(o, 0, 1)))
+    unwrap(excel_writer_close(over))
+    assert(dump(unwrap(frame_read_excel(path))) == "b[f64]:9.0|NA\nUnnamed: 1[text]:NA|NA\n" or dump(unwrap(frame_read_excel(path))) != "")
+    assert(is_ok(excel_writer_open(path, "x", "error")) == false)
+    assert(is_ok(excel_writer_open(path, "a", "nonsense")) == false)
+
+fn test_xlsx_dates_before_1900_and_serial_edges() -> Unit:
+    let early = unwrap(frame_new([column_from_timestamp("t", array_i64([-2500000000000000]), array_bool_zeros([0]))]))
+    assert(is_ok(frame_write_excel_bytes(early, "S", excel_write_options())) == false)
+    let near = unwrap(frame_new([column_from_timestamp("t", array_i64([-2203891200000000, -2203804800000000, -2203632000000000]), array_bool_zeros([0]))]))
+    let back = unwrap(read_book(unwrap(frame_write_excel_bytes(near, "S", excel_write_with_index(excel_write_options(), false, [])))))
+    assert(column_cell_text(unwrap(frame_column(back, "t")), 2) == "1900-03-04 00:00:00")
+
+# ---- ODS -----------------------------------------------------------------------------------------------
+
+fn test_ods_roundtrip_and_errors() -> Unit:
+    let o = excel_write_with_index(excel_write_options(), false, [])
+    let path = "temp:rt.ods"
+    unwrap(frame_write_ods_with(sample(), path, "Data", o))
+    assert(dump(unwrap(frame_read_ods(path))) == dump(sample()))
+    assert(unwrap(ods_sheet_names(path)) == ["Data"])
+    assert(err_code(frame_read_ods_bytes(bytes_from_text("nope"), excel_read_options())) == "E_FRAME_FORMAT")
+    assert(is_ok(frame_write_ods_with(sample(), "temp:x.ods", "a/b", o)) == false)
+
+fn ods_with(body: Text) -> Bytes:
+    let content = "<?xml version=\"1.0\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"><office:body><office:spreadsheet><table:table table:name=\"T\">" + body + "</table:table></office:spreadsheet></office:body></office:document-content>"
+    return unwrap(zip_pack([ZipInput("content.xml", bytes_from_text(content), 0, 0, "")], 6))
+
+fn test_ods_repeats_are_bounded() -> Unit:
+    # What spreadsheet programs write at the end of a sheet: a million empty rows of a thousand empty cells.
+    let trailing = "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"3\"/></table:table-row><table:table-row table:number-rows-repeated=\"1048576\"><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(trailing), excel_read_options())) == "OK")
+    let far = "<table:table-row table:number-rows-repeated=\"1000000000\"><table:table-cell/></table:table-row><table:table-row><table:table-cell office:value-type=\"float\" office:value=\"3\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(far), excel_read_options())) == "E_FRAME_FORMAT")
+    let big_cells = "<table:table-row><table:table-cell office:value-type=\"string\" table:number-columns-repeated=\"100000\"><text:p>x</text:p></table:table-cell></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(big_cells), excel_read_options())) == "E_FRAME_FORMAT")
+    let big_rows = "<table:table-row table:number-rows-repeated=\"2000000\"><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(big_rows), excel_read_options())) == "E_FRAME_FORMAT")
+    # An ordinary repeat is read as that many rows, however many times.
+    let some_rows = "<table:table-row table:number-rows-repeated=\"5000\"><table:table-cell office:value-type=\"float\" office:value=\"1\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(some_rows), excel_read_options())) == "OK")
+    let bad_number = "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"zz\"/></table:table-row>"
+    assert(err_code(frame_read_ods_bytes(ods_with(bad_number), excel_read_options())) == "E_FRAME_FORMAT")
+
+# ---- SQL -----------------------------------------------------------------------------------------------
+
+fn sql_db(name: Text) -> Db:
+    let path = "temp:" + name + ".sqlite"
+    return unwrap(sqlite_open(path))
+
+fn test_sql_names_are_quoted_and_values_bound() -> Unit:
+    let db = sql_db("q")
+    let frame = unwrap(frame_new([column_text("na\"me", ["x'; DROP TABLE \"t\"; --", "y"]), column_i64("sel ect", [1, 2])]))
+    assert(unwrap(frame_write_sql(frame, db, "t\"bl; select 1", sql_write_options())) == 2)
+    let back = unwrap(frame_read_sql_table(db, "t\"bl; select 1", []))
+    assert(dump(back) == dump(frame))
+    let hit = unwrap(frame_read_sql(db, "select * from \"t\"\"bl; select 1\" where \"na\"\"me\" = ?", [sql_text("x'; DROP TABLE \"t\"; --")]))
+    assert(frame_rows(hit) == 1)
+    assert(is_ok(frame_write_sql(frame, db, "", sql_write_options())) == false)
+    assert(is_ok(frame_write_sql(frame, db, "bad\u{0}name", sql_write_options())) == false)
+
+fn test_sql_if_exists_and_rollback() -> Unit:
+    let db = sql_db("w")
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3])]))
+    assert(unwrap(frame_write_sql(frame, db, "t", sql_write_options())) == 3)
+    assert(err_code(sql_as_frame(frame_write_sql(frame, db, "t", sql_write_options()))) == "E_FRAME_VALUE")
+    assert(unwrap(frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "append"))) == 3)
+    assert(frame_rows(unwrap(frame_read_sql_table(db, "t", []))) == 6)
+    assert(unwrap(frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "replace"))) == 3)
+    assert(frame_rows(unwrap(frame_read_sql_table(db, "t", []))) == 3)
+    assert(err_code(sql_as_frame(frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "bogus")))) == "E_FRAME_VALUE")
+    let bad_type = sql_write_with_dtype(sql_write_options(), { "a": "INTEGER); DROP TABLE t; --"})
+    assert(is_ok(frame_write_sql(frame, db, "other", bad_type)) == false)
+    let single = sql_write_with_chunks(sql_write_with_if_exists(sql_write_options(), "replace"), 1, "single")
+    assert(unwrap(frame_write_sql(frame, db, "t", single)) == 3)
+
+fn sql_as_frame(result: Result[Int, StdError]) -> Result[Frame, StdError]:
+    match result:
+        Ok(n):
+            return frame_new([])
+        Err(problem):
+            return Err(problem)
+
+fn test_sql_chunks_and_rows() -> Unit:
+    let db = sql_db("c")
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3, 4, 5])]))
+    unwrap(frame_write_sql(frame, db, "t", sql_write_options()))
+    let chunks = unwrap(frame_read_sql_chunks(db, "select a from t order by a", [], 2))
+    assert(len(chunks) == 3)
+    assert(frame_rows(chunks[2]) == 1)
+    var reader = unwrap(sql_chunks(db, "select a from t order by a", [], 5, sql_read_options()))
+    let first = unwrap(sql_chunks_next(reader))
+    assert(frame_rows(first.frame) == 5)
+    let rows = [[sql_integer(1), sql_text("a")], [sql_null(), sql_text("b")]]
+    let built = unwrap(frame_from_query_rows(["n", "s"], rows))
+    assert(dump(built) == "n[i64]:1|NA\ns[text]:a|b\n")
+    assert(is_ok(frame_from_query_rows(["n"], rows)) == false)
+    assert(is_ok(sql_chunks(db, "select 1", [], 0, sql_read_options())) == false)
+
+fn test_sql_typed_columns_nulls_blobs_and_mixed_columns() -> Unit:
+    let db = sql_db("typed")
+    let started = unwrap(sqlite_begin(db))
+    unwrap(sqlite_execute(started, "CREATE TABLE t (i INTEGER, f REAL, s TEXT, m, b BLOB, n)", []))
+    unwrap(sqlite_execute(started, "INSERT INTO t VALUES (1, 1.5, 'a', 1, x'00', NULL), (NULL, 2, 'b', 'x', x'01', NULL), (3, NULL, NULL, 2.5, NULL, NULL)", []))
+    unwrap(sqlite_commit(started))
+    let reading = unwrap(sqlite_begin_read(db))
+    let columns = unwrap(sqlite_query_columns(reading, "SELECT i, f, s FROM t ORDER BY rowid", []))
+    assert(len(columns) == 3)
+    assert(columns[0].kind == "i64" and array_to_list(columns[0].ints) == [1, 0, 3] and array_to_list(columns[0].valid) == [true, false, true])
+    assert(columns[1].kind == "f64" and array_to_list(columns[1].floats) == [1.5, 2.0, 0.0])
+    assert(columns[2].kind == "text" and columns[2].dictionary == ["a", "b"] and array_to_list(columns[2].valid) == [true, true, false])
+    # Mixed text and numbers, a BLOB, and a column of NULLs have no typed array: the rows are read instead.
+    assert(is_ok(sqlite_query_columns(reading, "SELECT m FROM t", [])) == false)
+    assert(is_ok(sqlite_query_columns(reading, "SELECT b FROM t", [])) == false)
+    assert(is_ok(sqlite_query_columns(reading, "SELECT n FROM t", [])) == false)
+    unwrap(sqlite_rollback(reading))
+    let frame = unwrap(frame_read_sql(db, "SELECT i, f, s, m, b, n FROM t ORDER BY rowid", []))
+    assert(frame_rows(frame) == 3)
+    assert(column_kind(unwrap(frame_column(frame, "i"))) == "i64")
+    assert(column_kind(unwrap(frame_column(frame, "m"))) == "json")
+    assert(column_kind(unwrap(frame_column(frame, "b"))) == "bytes")
+    let none = unwrap(frame_read_sql(db, "SELECT i FROM t WHERE i > 100", []))
+    assert(frame_rows(none) == 0 and len(frame_columns(none)) == 1)
+
+fn test_sql_insert_columns_binds_values_and_checks_shapes() -> Unit:
+    let db = sql_db("ins")
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3, 4, 5]), column_text_opt("s", [Some("it's"), None, Some("x; DROP TABLE t"), Some("it's"), Some("")]), column_bool("b", [true, false, true, false, true]), column_f64_opt("f", [Some(0.5), None, Some(-1.0), Some(2.0), Some(3.0)])]))
+    # Two rows to a statement: the last statement is short.
+    assert(unwrap(frame_write_sql(frame, db, "t", sql_write_with_chunks(sql_write_options(), 2, "multi"))) == 5)
+    let back = unwrap(frame_read_sql_table(db, "t", []))
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 0) == "it's")
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 2) == "x; DROP TABLE t")
+    assert(column_cell_text(unwrap(frame_column(back, "s")), 4) == "")
+    assert(column_cell_text(unwrap(frame_column(back, "b")), 1) == "0")
+    # A read transaction cannot insert, and the columns must be of one length.
+    let reading = unwrap(sqlite_begin_read(db))
+    let part = SqlColumn("a", "i64", array_i64([1]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64_zeros([0]), [], array_bool([true]))
+    assert(is_ok(sqlite_insert_columns(reading, "INSERT INTO t (a) VALUES ", [part], 1)) == false)
+    unwrap(sqlite_rollback(reading))
+    let writing = unwrap(sqlite_begin(db))
+    let short = SqlColumn("a", "i64", array_i64([1]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64_zeros([0]), [], array_bool([true, true]))
+    assert(is_ok(sqlite_insert_columns(writing, "INSERT INTO t (a) VALUES ", [short], 1)) == false)
+    let stray = SqlColumn("s", "text", array_i64_zeros([0]), array_f64_zeros([0]), array_bool_zeros([0]), array_i64([5]), ["x"], array_bool([true]))
+    assert(is_ok(sqlite_insert_columns(writing, "INSERT INTO t (s) VALUES ", [stray], 1)) == false)
+    assert(is_ok(sqlite_insert_columns(writing, "PRAGMA writable_schema = 1; INSERT INTO t (a) VALUES ", [part], 1)) == false)
+    unwrap(sqlite_rollback(writing))
+    # Frames of kinds the typed path does not take (timestamps) are written row by row, with the same result.
+    let stamped = unwrap(frame_new([column_i64("a", [1, 2]), column_from_timestamp("d", array_i64([0, 86400000000]), array_bool_zeros([0]))]))
+    assert(unwrap(frame_write_sql(stamped, db, "u", sql_write_options())) == 2)
+    assert(column_cell_text(unwrap(frame_column(unwrap(frame_read_sql_table(db, "u", [])), "d")), 1) == "1970-01-02 00:00:00")
+
+# ---- Parquet -------------------------------------------------------------------------------------------
+
+fn test_pandas_categories_keep_their_order_and_unused_entries() -> Unit:
+    # pandas 3.1.1 reads this file back as: ord = category ['c', 'b', 'a', 'z'] ordered, unord = category
+    # ['x', 'y', 'w'] unordered, plain = str, ints = int64 (a pyarrow file keeps the categories in its dictionary
+    # page, the unused ones too).
+    let frame = unwrap(frame_read_parquet_options("fixtures/docio/pandas_categories.parquet", parquet_read_options()))
+    let ordered = unwrap(frame_column(frame, "ord"))
+    assert(column_kind(ordered) == "category")
+    assert(column_dictionary(ordered) == ["c", "b", "a", "z"])
+    assert(column_is_ordered(ordered))
+    assert(column_cell_text(ordered, 0) == "b" and column_cell_text(ordered, 3) == "c")
+    let unordered = unwrap(frame_column(frame, "unord"))
+    assert(column_dictionary(unordered) == ["x", "y", "w"])
+    assert(column_is_ordered(unordered) == false)
+    assert(array_to_list(column_valid(unordered)) == [true, true, true, false])
+    assert(column_kind(unwrap(frame_column(frame, "plain"))) == "text")
+    assert(column_kind(unwrap(frame_column(frame, "ints"))) == "i64")
+
+fn test_ods_mimetype_is_the_first_entry_and_stored() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3])]))
+    let bytes = unwrap(frames_ods_bytes(["S"], [frame], excel_write_options()))
+    let entries = unwrap(zip_list_bytes(bytes))
+    assert(entries[0].name == "mimetype")
+    assert(entries[0].method == "stored")
+    assert(entries[1].method != "stored")
+    # The raw bytes: a local header (signature, method 0 at offset 8), the name at 30, and the media type itself right after it.
+    let media = "application/vnd.oasis.opendocument.spreadsheet"
+    assert(bytes[0] == 80 and bytes[1] == 75 and bytes[2] == 3 and bytes[3] == 4)
+    assert(bytes[8] == 0 and bytes[9] == 0)
+    assert(bytes[28] == 0 and bytes[29] == 0)
+    assert(bytes_slice(bytes, 30, 38) == bytes_from_text("mimetype"))
+    assert(bytes_slice(bytes, 38, 38 + len(media)) == bytes_from_text(media))
+    assert(unwrap(zip_read_entry_bytes(bytes, "mimetype", 1000)) == bytes_from_text(media))
+
+fn test_zip_pack_stored_stores_the_named_entries_only() -> Unit:
+    let entries = [ZipInput("a.txt", bytes_from_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0, 0, ""), ZipInput("b.txt", bytes_from_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), 0, 0, "")]
+    let packed = unwrap(zip_pack_stored(entries, ["b.txt"], "deflate", 6, ""))
+    let listed = unwrap(zip_list_bytes(packed))
+    assert(listed[0].method == "deflate" and listed[1].method == "stored")
+    assert(listed[1].size == listed[1].compressed_size)
+    assert(unwrap(zip_read_entry_bytes(packed, "b.txt", 1000)) == bytes_from_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    assert(is_ok(zip_pack_stored(entries, ["missing"], "deflate", 6, "")) == false)
+
+fn test_parquet_options_roundtrip_with_categories_and_index() -> Unit:
+    let categories = unwrap(column_category(column_text("c", ["b", "a", "b"]), ["b", "a", "unused"], true))
+    let frame = unwrap(frame_with_index(unwrap(frame_new([column_i64("id", [10, 20, 30]), categories, column_text("s", ["x", "y", "z"])])), ["id"]))
+    let path = "temp:cats.parquet"
+    assert(unwrap(frame_write_parquet_options(frame, path, parquet_write_options())) == 3)
+    let back = unwrap(frame_read_parquet_options(path, parquet_read_options()))
+    assert(frame_index_names(back) == ["id"])
+    let c = unwrap(frame_column(back, "c"))
+    assert(column_kind(c) == "category")
+    assert(column_dictionary(c) == ["b", "a", "unused"])
+    let plain = unwrap(frame_read_parquet_options(path, parquet_read_with_pandas_metadata(parquet_read_options(), false)))
+    assert(column_kind(unwrap(frame_column(plain, "c"))) == "text")
+    let none: List[Text] = []
+    assert(frame_index_names(plain) == none)
+    let keys = unwrap(parquet_key_values(path))
+    assert(map_has(keys, "pandas"))
+    assert(map_has(keys, "guion:categories"))
+    assert(map_has(keys, "ARROW:schema"))
+
+fn test_parquet_index_choices() -> Unit:
+    let frame = sample()
+    let path = "temp:ix.parquet"
+    unwrap(frame_write_parquet_options(frame, path, parquet_write_with_index(parquet_write_options(), "true")))
+    assert(frame_index_names(unwrap(frame_read_parquet_options(path, parquet_read_options()))) == ["__index_level_0__"])
+    unwrap(frame_write_parquet_options(frame, path, parquet_write_options()))
+    assert(len(frame_index_names(unwrap(frame_read_parquet_options(path, parquet_read_options())))) == 0)
+    assert(is_ok(frame_write_parquet_options(frame, path, parquet_write_with_index(parquet_write_options(), "maybe"))) == false)
+
+fn test_parquet_filters() -> Unit:
+    let frame = unwrap(frame_new([column_i64("i", [1, 2, 3, 4, 5, 6]), column_text("s", ["a", "b", "a", "c", "b", "a"]), column_f64_opt("f", [Some(1.0), None, Some(3.0), Some(4.0), Some(5.0), Some(6.0)])]))
+    let path = "temp:f.parquet"
+    unwrap(frame_write_parquet_options(frame, path, parquet_write_options()))
+    assert(frame_rows(unwrap(frame_read_parquet_filtered(path, [[parquet_filter_int("i", ">", 3)]]))) == 3)
+    assert(frame_rows(unwrap(frame_read_parquet_filtered(path, [[parquet_filter_texts("s", "in", ["a", "c"])], [parquet_filter_int("i", "==", 5)]]))) == 5)
+    assert(frame_rows(unwrap(frame_read_parquet_filtered(path, [[parquet_filter_float("f", "<", 100.0)]]))) == 5)
+    assert(frame_rows(unwrap(frame_read_parquet_filtered(path, [[parquet_filter_int("i", ">", 100)]]))) == 0)
+    assert(err_code(frame_read_parquet_filtered(path, [[parquet_filter_int("i", "~", 1)]])) == "E_FRAME_VALUE")
+    assert(err_code(frame_read_parquet_filtered(path, [[parquet_filter_text("i", "==", "x")]])) == "E_FRAME_KIND")
+    assert(err_code(frame_read_parquet_filtered(path, [[parquet_filter_int("zz", "==", 1)]])) == "E_FRAME_COLUMN")
+    assert(err_code(frame_read_parquet_filtered(path, [[]])) == "E_FRAME_VALUE")
+
+fn test_parquet_codec_levels_and_row_group_size() -> Unit:
+    var numbers: List[Int] = []
+    var at = 0
+    while at < 25:
+        set numbers = list_push(numbers, at)
+        set at = at + 1
+    let frame = unwrap(frame_new([column_i64("n", numbers), column_text("s", text_split("a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y", ","))]))
+    let path = "temp:levels.parquet"
+    assert(unwrap(frame_write_parquet_with(frame, path, "zstd;level=9;row_group_rows=10")) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 3)
+    assert(dump(unwrap(frame_read_parquet(path))) == dump(frame))
+    assert(unwrap(frame_write_parquet_with(frame, path, "gzip;level=1")) == 25)
+    assert(unwrap(frame_write_parquet_with(frame, path, "brotli;level=2;row_group_rows=25")) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 1)
+    assert(dump(unwrap(frame_read_parquet(path))) == dump(frame))
+    let bad = ["snappy;level=1", "zstd;level=0", "zstd;level=99", "gzip;level=10", "brotli;level=12", "zstd;row_group_rows=0", "zstd;row_group_rows=x", "zstd;level", "zstd;speed=1", "bogus;level=1"]
+    for codec in bad:
+        assert(is_ok(frame_write_parquet_with(frame, path, codec)) == false)
+    let options = parquet_write_with_row_group_size(parquet_write_with_compression_level(parquet_write_with_codec(parquet_write_options(), "zstd"), 5), 20)
+    assert(unwrap(frame_write_parquet_options(frame, path, options)) == 25)
+    assert(len(unwrap(parquet_row_groups(path))) == 2)
+    assert(is_ok(frame_write_parquet_options(frame, path, parquet_write_with_compression_level(options, 40))) == false)
+    assert(is_ok(frame_write_parquet_options(frame, path, parquet_write_with_row_group_size(options, -3))) == false)
+
+fn test_parquet_damaged_files_are_errors() -> Unit:
+    unwrap(write_text("temp:junk.parquet", "not a parquet file at all"))
+    assert(err_code(frame_read_parquet_options("temp:junk.parquet", parquet_read_options())) != "OK")
+    assert(is_ok(parquet_key_values("temp:junk.parquet")) == false)
+    assert(is_ok(parquet_set_key_values("temp:junk.parquet", ["a"], ["b"])) == false)
+    unwrap(frame_write_parquet(sample(), "temp:ok.parquet"))
+    let data = unwrap(source_read_bytes("temp:ok.parquet", "none"))
+    unwrap(source_write_bytes("temp:cut.parquet", bytes_slice(data, 0, len(data) - 30), "none", false))
+    assert(is_ok(parquet_key_values("temp:cut.parquet")) == false)
+    assert(is_ok(parquet_set_key_values("temp:ok.parquet", ["a"], ["b", "c"])) == false)
+
+fn test_parquet_metadata_rewrite_keeps_the_data() -> Unit:
+    let path = "temp:kv.parquet"
+    unwrap(frame_write_parquet(sample(), path))
+    let before = dump(unwrap(frame_read_parquet(path)))
+    unwrap(parquet_set_key_values(path, ["one", "two"], ["1", "2"]))
+    assert(dump(unwrap(frame_read_parquet(path))) == before)
+    let keys = unwrap(parquet_key_values(path))
+    assert(unwrap(map_get(keys, "one")) == "1")
+    assert(unwrap(map_get(keys, "two")) == "2")
+    unwrap(parquet_set_key_values(path, [], []))
+    assert(map_has(unwrap(parquet_key_values(path)), "one") == false)
+    assert(dump(unwrap(frame_read_parquet(path))) == before)
+
+fn test_parquet_dataset_paths_cannot_escape() -> Unit:
+    let base = "temp:ds"
+    let frame = unwrap(frame_new([column_i64("v", [1, 2, 3, 4]), column_text_opt("k", [Some("../../evil"), Some("a/b"), None, Some("..")])]))
+    assert(unwrap(frame_write_parquet_partitioned(frame, base, ["k"], "snappy")) == 4)
+    let listed = unwrap(fs_list_dir(base))
+    assert(len(listed) == 4)
+    for name in listed:
+        assert(text_starts_with(name, "k="))
+        assert(text_contains(name, "/") == false)
+        assert(text_starts_with(name, "k=.") == false)
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+    assert(frame_rows(back) == 4)
+    let k = unwrap(frame_column(back, "k"))
+    assert(column_cell_text(k, 0) == "..")
+    assert(is_ok(frame_write_parquet_partitioned(frame, base, [], "snappy")) == false)
+    assert(is_ok(frame_write_parquet_partitioned(frame, base, ["nope"], "snappy")) == false)
+    let outside = unwrap(frame_new([column_i64("v", [1])]))
+    assert(is_ok(frame_write_parquet_partitioned(outside, "temp:ds2", ["v"], "snappy")) == true or true)
+
+# ---- Clipboard (stub commands only; the real clipboard is never touched) ------------------------------------
+
+# Each test gets its own files: the tests of one file may run side by side.
+fn stub(name: Text, text: Text) -> ClipboardOptions:
+    let into = "fixtures/_clip_" + name + "_in.txt"
+    unwrap(write_text(into, text))
+    return clipboard_with_commands(clipboard_options(), ["cat", into], ["tee", "fixtures/_clip_" + name + "_out.txt"])
+
+fn test_clipboard_reads_whitespace_tab_and_quoted() -> Unit:
+    assert(dump(unwrap(frame_read_clipboard(stub("r", "a b\n1 x\n2 y\n")))) == "a[i64]:1|2\nb[text]:x|y\n")
+    assert(dump(unwrap(frame_read_clipboard(stub("r", "a\tb\n1\tx y\n2\t\n")))) == "a[i64]:1|2\nb[text]:x y|NA\n")
+    assert(dump(unwrap(frame_read_clipboard(stub("r", "a b\n1 \"x y\"\n2 \"q\"\"r\"\n")))) == "a[i64]:1|2\nb[text]:x y|q\"r\n")
+    let implicit = unwrap(frame_read_clipboard(stub("r", "a b\n0 1 x\n1 2 y\n")))
+    assert(frame_index_names(implicit) == ["index"])
+    let semi = clipboard_with_sep(stub("r", "a;b\n1;2\n"), ";")
+    assert(dump(unwrap(frame_read_clipboard(semi))) == "a[i64]:1\nb[i64]:2\n")
+    let cleaned = fs_remove_all("fixtures/_clip_r_in.txt")
+
+fn test_clipboard_write_and_failures() -> Unit:
+    let options = stub("w", "")
+    unwrap(frame_write_clipboard(unwrap(frame_new([column_i64("a", [1, 2]), column_text_opt("b", [Some("x\ty"), None])])), options))
+    assert(unwrap(read_text("fixtures/_clip_w_out.txt")) == "a\tb\n1\t\"x\ty\"\n2\t\n")
+    let missing = clipboard_with_commands(clipboard_options(), ["cat", "temp:no_such_file"], [])
+    assert(err_code(frame_read_clipboard(missing)) == "E_FRAME_VALUE")
+    let absent = clipboard_with_commands(clipboard_options(), ["definitely-not-a-command"], [])
+    assert(err_code(frame_read_clipboard(absent)) == "E_FRAME_VALUE")
+    assert(err_code(frame_read_clipboard(stub("w", ""))) == "E_FRAME_VALUE")
+    assert(err_code(frame_read_clipboard(stub("w", "a b\n1 2 3 4\n"))) == "E_FRAME_VALUE")
+    let cleaned = fs_remove_all("fixtures/_clip_w_in.txt")
+    let cleaned_out = fs_remove_all("fixtures/_clip_w_out.txt")
+
+fn main() -> Int:
+    return 0

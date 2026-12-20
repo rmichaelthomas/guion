@@ -5,8 +5,12 @@
 # values for one `Instant`, and the tests compare the two on every row of a wide spread; the array
 # arithmetic stays because a call per element is far slower (about 11 times for the year of a million rows: 141 ms against 13 ms measured on an Apple M1 Pro, `evaluation/development/frames/programs_map/timestamps.gu`).
 
+import "std:text"
 import "std:time"
 import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+import "frame.gu"
 
 fn timestamp_error(column: Column) -> StdError:
     return frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected timestamp")
@@ -28,32 +32,499 @@ fn civil_from_days(days: Array[i64]) -> List[Array[i64]]:
     let year = array_add(base, array_to_i64(array_le_scalar(month, 2)))
     return [year, month, day]
 
-# `what` is one of year, month, day, hour, minute, second or weekday.
-fn part(column: Column, what: Text) -> Result[Column, StdError]:
+# The value of a `timestamp` column in microseconds (whatever its unit), or of a `date` column at
+# midnight; another kind is `E_FRAME_KIND`.
+fn micros_view(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) == "timestamp":
+        return Ok(ts_micros_array(column))
+    if column_kind(column) == "date":
+        return Ok(array_mul_scalar(column_ints(column), 86400000000))
+    return Err(timestamp_error(column))
+
+# ---- K-06, DT-07: time zones ------------------------------------------------------------------------------------
+#
+# A `timestamp` column tagged `tz` (an IANA name such as `Europe/Paris`, `UTC`, or a fixed offset such as `+05:30`)
+# stores UTC microseconds as ever; the calendar parts, `strftime`, floor/ceil/round and the period functions read it
+# on the zone's wall clock. A column with no `tz` is naive: its values are read as they are.
+
+pub fn column_tz(column: Column) -> Option[Text]:
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            if zone == "":
+                return None
+            return Some(zone)
+        None:
+            return None
+
+fn zone_of(column: Column) -> Text:
+    match column_tz(column):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+fn is_utc_zone(zone: Text) -> Bool:
+    return zone == "" or zone == "UTC" or zone == "utc" or zone == "Z" or zone == "Etc/UTC" or zone == "GMT"
+
+fn zone_offset_at(micros: Int, zone: Text) -> Result[Int, StdError]:
+    match time_zone_offset(Instant(micros), zone):
+        Ok(seconds):
+            return Ok(seconds)
+        Err(problem):
+            return Err(value_error("time zone `" + zone + "`: " + problem.message))
+
+# The offset from UTC, in microseconds, of each instant in `zone` (0 for a row that is not `valid`). A run of rows
+# in one hour whose two ends have the same offset costs one lookup.
+pub fn zone_offsets(micros: Array[i64], valid: Array[bool], zone: Text) -> Result[Array[i64], StdError]:
+    let rows = array_size(micros)
+    if is_utc_zone(zone):
+        return Ok(array_i64_zeros([rows]))
+    var out: List[Int] = []
+    var last_hour = 0 - 999999999999
+    var stable = false
+    var last_offset = 0
+    var row = 0
+    while row < rows:
+        var offset = 0
+        if array_get(valid, row):
+            let moment = array_get(micros, row)
+            let hour = moment // 3600000000
+            if hour != last_hour:
+                let first = zone_offset_at(hour * 3600000000, zone)?
+                let last = zone_offset_at(hour * 3600000000 + 3599999999, zone)?
+                set last_hour = hour
+                set stable = first == last
+                set last_offset = first
+            if stable:
+                set offset = last_offset
+            else:
+                set offset = zone_offset_at(moment, zone)?
+        set out = list_push(out, offset * 1000000)
+        set row = row + 1
+    return Ok(array_i64(out))
+
+# The microseconds of each row on the wall clock of its zone (UTC for a naive column).
+fn local_view(column: Column) -> Result[Array[i64], StdError]:
+    let micros = micros_view(column)?
+    let zone = zone_of(column)
+    if column_kind(column) != "timestamp" or is_utc_zone(zone):
+        return Ok(micros)
+    let offsets = zone_offsets(micros, column_valid(column), zone)?
+    return Ok(array_add(micros, offsets))
+
+fn local_of(micros: Int) -> LocalDateTime:
+    let days = micros // 86400000000
+    let within = micros - days * 86400000000
+    let civil = cal_civil_from_days(days)
+    return LocalDateTime(civil[0], civil[1], civil[2], within // 3600000000, (within // 60000000) % 60, (within // 1000000) % 60, within % 1000000)
+
+fn wall_text(micros: Int) -> Text:
+    let local = local_of(micros)
+    return cal_date_text(micros // 86400000000) + " " + cal_time_text(micros - (micros // 86400000000) * 86400000000)
+
+# The nonexistent shift `1h`, `-30min`, `90s`, `2D`, `500ms`, `10us` as microseconds.
+fn shift_micros(text: Text) -> Result[Int, StdError]:
+    var body = text
+    var sign = 1
+    if text_starts_with(text, "-"):
+        set sign = -1
+        set body = text_slice(text, 1, len(text))
+    var digits = 0
+    let chars = text_chars(body)
+    while digits < len(chars) and chars[digits] >= "0" and chars[digits] <= "9":
+        set digits = digits + 1
+    if digits == 0 or digits == len(chars):
+        return Err(value_error("nonexistent must be `raise`, `shift_forward`, `shift_backward`, `NaT` or a shift such as `1h`, not `" + text + "`"))
+    let count = unwrap(text_parse_int(text_slice(body, 0, digits)))
+    let unit = text_slice(body, digits, len(body))
+    var base = 0
+    if unit == "D" or unit == "d":
+        set base = 86400000000
+    else if unit == "h" or unit == "H":
+        set base = 3600000000
+    else if unit == "min" or unit == "T":
+        set base = 60000000
+    else if unit == "s" or unit == "S":
+        set base = 1000000
+    else if unit == "ms" or unit == "L":
+        set base = 1000
+    else if unit == "us" or unit == "U":
+        set base = 1
+    else:
+        return Err(value_error("`" + text + "` is not a shift (a count then D, h, min, s, ms or us)"))
+    return Ok(sign * count * base)
+
+fn tz_error(message: Text) -> StdError:
+    return frame_error("E_FRAME_TZ", message)
+
+# The instant a gap's wall time `wall` is moved to by the clocks: the first instant after the transition.
+fn gap_transition(wall: Int, zone: Text) -> Result[Int, StdError]:
+    let before = zone_offset_at(wall - 86400000000, zone)?
+    let after = zone_offset_at(wall + 86400000000, zone)?
+    var low = wall - after * 1000000
+    var high = wall - before * 1000000
+    if low > high:
+        let spare = low
+        set low = high
+        set high = spare
+    while high - low > 1:
+        let middle = low + (high - low) // 2
+        if zone_offset_at(middle, zone)? == after:
+            set high = middle
+        else:
+            set low = middle
+    return Ok(high)
+
+# One wall time on `zone`'s clocks as an instant. `dst` is 1 or 0 when the caller says whether an ambiguous time is in
+# daylight saving (1: the first of the two instants), -1 when it does not; `second_pass` is true for the second of two
+# ambiguous readings of one wall time under `infer`. None is a missing result (`NaT` modes).
+fn resolve_wall(wall: Int, zone: Text, ambiguous: Text, nonexistent: Text, dst: Int, second_pass: Bool) -> Result[Option[Int], StdError]:
+    match resolve_local(local_of(wall), zone):
+        Err(problem):
+            return Err(value_error("time zone `" + zone + "`: " + problem.message))
+        Ok(found):
+            if found.kind == "exact":
+                return Ok(Some(found.instants[0].unix_microseconds))
+            if found.kind == "fold":
+                if dst == 1:
+                    return Ok(Some(found.instants[0].unix_microseconds))
+                if dst == 0:
+                    return Ok(Some(found.instants[1].unix_microseconds))
+                if ambiguous == "infer":
+                    if second_pass:
+                        return Ok(Some(found.instants[1].unix_microseconds))
+                    return Ok(Some(found.instants[0].unix_microseconds))
+                if ambiguous == "NaT":
+                    return Ok(None)
+                if ambiguous == "earliest":
+                    return Ok(Some(found.instants[0].unix_microseconds))
+                if ambiguous == "latest":
+                    return Ok(Some(found.instants[1].unix_microseconds))
+                return Err(tz_error("ambiguous time " + wall_text(wall) + " in " + zone + ": it happens twice; pass ambiguous `infer`, `NaT`, `earliest`, `latest` or a flag per row"))
+            if nonexistent == "NaT":
+                return Ok(None)
+            if nonexistent == "shift_forward":
+                return Ok(Some(gap_transition(wall, zone)?))
+            if nonexistent == "shift_backward":
+                return Ok(Some(gap_transition(wall, zone)? - 1))
+            if nonexistent == "raise":
+                return Err(tz_error("nonexistent time " + wall_text(wall) + " in " + zone + ": the clocks skip it; pass nonexistent `shift_forward`, `shift_backward`, `NaT` or a shift such as `1h`"))
+            let shifted = shift_micros(nonexistent)?
+            return resolve_wall(wall + shifted, zone, ambiguous, "raise", dst, second_pass)
+
+# Wall-clock microseconds to instants: a row clear of any transition costs two lookups, the others a full resolution.
+fn localize_micros(wall: Array[i64], valid: Array[bool], zone: Text, ambiguous: Text, nonexistent: Text, flags: Array[bool]) -> Result[Column, StdError]:
+    let rows = array_size(wall)
+    if ambiguous != "raise" and ambiguous != "NaT" and ambiguous != "infer" and ambiguous != "earliest" and ambiguous != "latest":
+        return Err(value_error("ambiguous must be `raise`, `NaT`, `infer`, `earliest` or `latest`, not `" + ambiguous + "`"))
+    if is_utc_zone(zone):
+        return Ok(column_from_i64("", wall, valid))
+    if nonexistent != "raise" and nonexistent != "NaT" and nonexistent != "shift_forward" and nonexistent != "shift_backward":
+        let checked = shift_micros(nonexistent)?
+    let before = zone_offsets(array_sub_scalar(wall, 86400000000), valid, zone)?
+    let after = zone_offsets(array_add_scalar(wall, 86400000000), valid, zone)?
+    let plain = array_eq(before, after)
+    var out: List[Int] = []
+    var ok: List[Bool] = []
+    var seen: Map[Int, Int] = {}
+    var row = 0
+    while row < rows:
+        if not array_get(valid, row):
+            set out = list_push(out, 0)
+            set ok = list_push(ok, false)
+        else if array_get(plain, row):
+            set out = list_push(out, array_get(wall, row) - array_get(before, row))
+            set ok = list_push(ok, true)
+        else:
+            let moment = array_get(wall, row)
+            var dst = -1
+            if array_size(flags) > 0:
+                set dst = 0
+                if array_get(flags, row):
+                    set dst = 1
+            var second = false
+            if ambiguous == "infer":
+                match map_get(seen, moment):
+                    Some(count):
+                        set second = true
+                        set seen = map_set(seen, moment, count + 1)
+                    None:
+                        set seen = map_set(seen, moment, 1)
+            let found = resolve_wall(moment, zone, ambiguous, nonexistent, dst, second)?
+            match found:
+                Some(instant):
+                    set out = list_push(out, instant)
+                    set ok = list_push(ok, true)
+                None:
+                    set out = list_push(out, 0)
+                    set ok = list_push(ok, false)
+        set row = row + 1
+    return Ok(column_from_i64("", array_i64(out), array_bool(ok)))
+
+fn tz_naive(column: Column) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(timestamp_error(column))
-    let micros = column_ints(column)
-    let days = day_of(micros)
-    var values = array_i64_zeros([0])
-    if what == "year":
-        set values = civil_from_days(days)[0]
-    else if what == "month":
-        set values = civil_from_days(days)[1]
-    else if what == "day":
-        set values = civil_from_days(days)[2]
-    else if what == "weekday":
-        let shifted = array_add_scalar(days, 3)
-        set values = array_sub(shifted, array_mul_scalar(array_div_scalar(shifted, 7), 7))
+    return Ok(column)
+
+# A copy of `column` (a timestamp) with these UTC microseconds, in the column's own unit, valid where `valid`, and `zone` as its zone.
+fn with_instants(column: Column, micros: Array[i64], valid: Array[bool], zone: Text) -> Column:
+    return with_instants_plus(column, micros, valid, zone, ts_nanos_array(column))
+
+# `with_instants` with the nanoseconds past each microsecond given (the rows need not be those of `column`).
+fn with_instants_plus(column: Column, micros: Array[i64], valid: Array[bool], zone: Text, nanos: Array[i64]) -> Column:
+    let unit = column_unit(column)
+    var ticks = micros
+    if unit == "s":
+        set ticks = array_div_scalar(micros, 1000000)
+    else if unit == "ms":
+        set ticks = array_div_scalar(micros, 1000)
+    else if unit == "ns":
+        set ticks = array_add(array_mul_scalar(micros, 1000), nanos)
+    var made = column_with_meta_map(column_from_ints_kind(column_name(column), "timestamp", ticks, valid), column_meta(column))
+    if zone == "":
+        set made = column_without_meta(made, "tz")
     else:
-        let seconds = array_div_scalar(micros, 1000000)
-        let into_day = array_sub(seconds, array_mul_scalar(days, 86400))
-        if what == "hour":
-            set values = array_div_scalar(into_day, 3600)
-        else if what == "minute":
-            set values = array_div_scalar(array_sub(into_day, array_mul_scalar(array_div_scalar(into_day, 3600), 3600)), 60)
+        set made = column_with_meta(made, "tz", zone)
+    return made
+
+fn check_zone(zone: Text) -> Result[Int, StdError]:
+    return zone_offset_at(0, zone)
+
+# `Series.dt.tz_localize(zone, ambiguous, nonexistent)`: reads the wall-clock values of a naive `timestamp` column as
+# times in `zone` (an IANA name or a fixed offset such as `+02:00`) and tags the column with it. A time the clocks
+# repeat (the end of daylight saving) follows `ambiguous`: `raise` (the default of pandas, `E_FRAME_TZ`), `NaT`
+# (missing), `infer` (the first of two readings is the earlier instant, the second the later), `earliest` or `latest`. A
+# time the clocks skip follows `nonexistent`: `raise` (`E_FRAME_TZ`), `shift_forward` (to the first instant after the
+# gap), `shift_backward` (one microsecond before it), `NaT`, or a shift such as `1h` added to the wall time. A `zone` of
+# `""` removes the zone and keeps the wall-clock values, as `tz_localize(None)`.
+pub fn column_tz_localize(column: Column, zone: Text, ambiguous: Text, nonexistent: Text) -> Result[Column, StdError]:
+    return localize_flags(column, zone, ambiguous, nonexistent, array_bool_zeros([0]))
+
+# `tz_localize` with `ambiguous` an array of flags, one per row: true is the first of two readings (daylight saving
+# time in zones that change the clock forward in spring), false the second.
+pub fn column_tz_localize_flags(column: Column, zone: Text, dst: Array[bool], nonexistent: Text) -> Result[Column, StdError]:
+    if array_size(dst) != column_len(column):
+        return Err(frame_error("E_FRAME_SHAPE", "ambiguous flags have " + int_to_text(array_size(dst)) + " entries, the column " + int_to_text(column_len(column))))
+    return localize_flags(column, zone, "raise", nonexistent, dst)
+
+fn localize_flags(column: Column, zone: Text, ambiguous: Text, nonexistent: Text, flags: Array[bool]) -> Result[Column, StdError]:
+    let source = tz_naive(column)?
+    let valid = column_valid(column)
+    match column_tz(column):
+        Some(current):
+            if zone == "":
+                return Ok(with_instants(column, local_view(column)?, valid, ""))
+            return Err(value_error("column `" + column_name(column) + "` is already in " + current + "; use column_tz_convert"))
+        None:
+            let nothing = 0
+    if zone == "":
+        return Ok(column)
+    let probe = check_zone(zone)?
+    let wall = ts_micros_array(column)
+    let found = localize_micros(wall, valid, zone, ambiguous, nonexistent, flags)?
+    return Ok(with_instants(column, column_ints(found), column_valid(found), zone))
+
+# `Series.dt.tz_convert(zone)`: the same instants on another zone's clocks. The column must already have a zone
+# (`E_FRAME_VALUE` otherwise, as pandas' TypeError); a `zone` of `""` gives naive UTC values.
+pub fn column_tz_convert(column: Column, zone: Text) -> Result[Column, StdError]:
+    let source = tz_naive(column)?
+    match column_tz(column):
+        Some(current):
+            let nothing = 0
+        None:
+            return Err(value_error("column `" + column_name(column) + "` has no time zone; use column_tz_localize first"))
+    if zone != "":
+        let probe = check_zone(zone)?
+    return Ok(with_instants(column, ts_micros_array(column), column_valid(column), zone))
+
+# The wall-clock microseconds of every row of a `timestamp` (or `date`) column: on the zone's clock for an aware column,
+# as stored for a naive one. For code that steps dates by calendar rules (offsets, resampling).
+pub fn column_wall_micros(column: Column) -> Result[Array[i64], StdError]:
+    return local_view(column)
+
+# A column like `like` (its unit and zone) whose rows read `wall` on the clock; rows where `valid` is false are missing.
+# `ambiguous` and `nonexistent` are as for `column_tz_localize`.
+pub fn column_from_wall_micros(like: Column, wall: Array[i64], valid: Array[bool], ambiguous: Text, nonexistent: Text) -> Result[Column, StdError]:
+    let zone = zone_of(like)
+    var instants = wall
+    var present = valid
+    if not is_utc_zone(zone):
+        let found = localize_micros(wall, valid, zone, ambiguous, nonexistent, array_bool_zeros([0]))?
+        set instants = column_ints(found)
+        set present = column_valid(found)
+    return Ok(with_instants(like, instants, present, zone))
+
+# `column_from_wall_micros` for new instants (bin labels, a range): the column `like` gives only the unit and the zone, and the
+# nanoseconds past each microsecond are none.
+pub fn column_from_wall_micros_fresh(like: Column, wall: Array[i64], valid: Array[bool], ambiguous: Text, nonexistent: Text) -> Result[Column, StdError]:
+    let zone = zone_of(like)
+    var instants = wall
+    var present = valid
+    if not is_utc_zone(zone):
+        let found = localize_micros(wall, valid, zone, ambiguous, nonexistent, array_bool_zeros([0]))?
+        set instants = column_ints(found)
+        set present = column_valid(found)
+    return Ok(with_instants_plus(like, instants, present, zone, array_i64_zeros([array_size(wall)])))
+
+fn frame_tz_apply(frame: Frame, names: List[Text], operate: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    var chosen = names
+    if len(names) == 0:
+        for column in frame_columns(frame):
+            if column_kind(column) == "timestamp":
+                set chosen = list_push(chosen, column_name(column))
+    for name in chosen:
+        let found = frame_column(frame, name)?
+    for column in frame_columns(frame):
+        var changed = column
+        if list_contains(chosen, column_name(column)):
+            set changed = operate(column)?
+        set columns = list_push(columns, changed)
+    let made = frame_new(columns)?
+    return Ok(frame_with_attrs(made, frame_attrs(frame)))
+
+# The frame forms: the named columns (every timestamp column when `names` is empty) localized or converted.
+pub fn frame_tz_localize(frame: Frame, names: List[Text], zone: Text) -> Result[Frame, StdError]:
+    return frame_tz_apply(frame, names, fn(column: Column) -> Result[Column, StdError]: column_tz_localize(column, zone, "raise", "raise"))
+
+pub fn frame_tz_convert(frame: Frame, names: List[Text], zone: Text) -> Result[Frame, StdError]:
+    return frame_tz_apply(frame, names, fn(column: Column) -> Result[Column, StdError]: column_tz_convert(column, zone))
+
+# The wall-clock text of every row in the column's zone with its offset (`2024-03-01 10:20:30+01:00`), as pandas
+# shows an aware column; a naive column shows without an offset. A missing row is `NA`.
+pub fn column_tz_texts(column: Column) -> Result[List[Text], StdError]:
+    let source = tz_naive(column)?
+    let zone = zone_of(column)
+    let valid = column_valid(column)
+    let local = local_view(column)?
+    var least = 0
+    if zone != "":
+        set least = 1
+    # a column of nanoseconds shows the three digits under the microsecond when any row has them
+    let nanos = ts_nanos_array(column)
+    var wide = false
+    if array_size(nanos) > 0 and array_any(array_ne_scalar(nanos, 0)):
+        set wide = true
+        set least = 3
+    var base = timestamp_wall_texts(local, valid, " ", least)
+    if wide:
+        var widened: List[Text] = []
+        var at = 0
+        while at < len(base):
+            if array_get(valid, at):
+                set widened = list_push(widened, base[at] + cal_zpad(array_get(nanos, at), 3))
+            else:
+                set widened = list_push(widened, base[at])
+            set at = at + 1
+        set base = widened
+    if zone == "":
+        return Ok(base)
+    let offsets = zone_offsets(micros_view(column)?, valid, zone)?
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        if not array_get(valid, row):
+            set out = list_push(out, "NA")
         else:
-            set values = array_sub(into_day, array_mul_scalar(array_div_scalar(into_day, 60), 60))
-    return Ok(column_from_i64(column_name(column), values, column_valid(column)))
+            let seconds = array_get(offsets, row) // 1000000
+            var magnitude = seconds
+            var sign = "+"
+            if seconds < 0:
+                set sign = "-"
+                set magnitude = 0 - seconds
+            set out = list_push(out, base[row] + sign + cal_zpad(magnitude // 3600, 2) + ":" + cal_zpad((magnitude // 60) % 60, 2))
+        set row = row + 1
+    return Ok(out)
+
+# A millisecond column counted in microseconds (pandas shows and writes such a column with six digits in a table or an XML file);
+# any other column is returned as it is.
+pub fn column_ms_widened(column: Column) -> Column:
+    if column_kind(column) != "timestamp" or column_unit(column) != "ms":
+        return column
+    var wide = column_from_ints_kind(column_name(column), "timestamp", ts_micros_array(column), column_valid(column))
+    match column_tz(column):
+        Some(zone):
+            set wide = column_with_meta(wide, "tz", zone)
+        None:
+            set wide = wide
+    return wide
+
+# `column_timestamp_display` for a table or an XML file: a millisecond column shows six digits of fraction (`.124000`), as pandas does.
+pub fn column_table_display(column: Column, joiner: Text) -> List[Text]:
+    let shown = column_timestamp_display(column_ms_widened(column), joiner)
+    if column_kind(column) != "timestamp" or column_unit(column) != "ms":
+        return shown
+    var out: List[Text] = []
+    for text in shown:
+        if len(text) > 23 and text_slice(text, 19, 20) == "." and (text_slice(text, 23, 24) == "+" or text_slice(text, 23, 24) == "-" or text_slice(text, 23, 24) == "Z"):
+            set out = list_push(out, text_slice(text, 0, 23) + "000" + text_slice(text, 23, len(text)))
+        else if len(text) == 23 and text_slice(text, 19, 20) == ".":
+            set out = list_push(out, text + "000")
+        else:
+            set out = list_push(out, text)
+    return out
+
+# The text of every row of a `timestamp` column for a file or a table: an aware column shows its wall clock with the
+# offset (`2024-03-01 11:20:30+01:00`, the time always, as pandas shows and writes it) when `joiner` is a space, and
+# its UTC instant with a `Z` (`2024-03-01T10:20:30.000Z`, as `to_json(date_format="iso")`) when it is `T`; a naive
+# column is `column_timestamp_texts`.
+pub fn column_timestamp_display(column: Column, joiner: Text) -> List[Text]:
+    match column_tz(column):
+        Some(zone):
+            if joiner == " ":
+                match column_tz_texts(column):
+                    Ok(texts):
+                        return texts
+                    Err(problem):
+                        return column_timestamp_texts(column, joiner)
+            let plain = column_timestamp_texts(column_with_meta(column, "tz", ""), joiner)
+            var out: List[Text] = []
+            for text in plain:
+                if text == "NA":
+                    set out = list_push(out, text)
+                else:
+                    set out = list_push(out, text + "Z")
+            return out
+        None:
+            return column_timestamp_texts(column, joiner)
+
+# `what` is one of year, month, day, hour, minute, second or weekday.
+# A part of a time of day (a `time` column counts microseconds, or nanoseconds with unit `ns`).
+fn time_part(column: Column, what: Text) -> Column:
+    var nanos = column_ints(column)
+    if column_unit(column) != "ns":
+        set nanos = array_mul_scalar(nanos, 1000)
+    var values = array_i64_zeros([column_len(column)])
+    if what == "hour":
+        set values = array_div_scalar(nanos, 3600000000000)
+    else if what == "minute":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 60000000000), 60)
+    else if what == "second":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 1000000000), 60)
+    else if what == "microsecond":
+        set values = ints_mod_scalar(array_div_scalar(nanos, 1000), 1000000)
+    else:
+        set values = ints_mod_scalar(nanos, 1000)
+    return column_from_i64(column_name(column), values, column_valid(column))
+
+fn part(column: Column, what: Text) -> Result[Column, StdError]:
+    if column_kind(column) == "time" and (what == "hour" or what == "minute" or what == "second"):
+        return Ok(time_part(column, what))
+    let micros = local_view(column)?
+    var code = 6
+    if what == "year":
+        set code = 0
+    else if what == "month":
+        set code = 1
+    else if what == "day":
+        set code = 2
+    else if what == "hour":
+        set code = 3
+    else if what == "minute":
+        set code = 4
+    else if what == "second":
+        set code = 5
+    return Ok(column_from_i64(column_name(column), array_calendar(micros, code), column_valid(column)))
 
 # Each part of a `timestamp` column in UTC, as an `i64` column named like the source (a missing
 # row stays missing): `column_year`, `column_month` (1 to 12), `column_day` (1 to 31),
@@ -87,12 +558,746 @@ pub fn column_min_instant(column: Column) -> Option[Instant]:
     if column_kind(column) != "timestamp" or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
-        return Some(Instant(array_min(column_ints(column))))
-    return Some(Instant(array_min(array_filter(column_ints(column), column_valid(column)))))
+        return Some(Instant(array_min(ts_micros_array(column))))
+    return Some(Instant(array_min(array_filter(ts_micros_array(column), column_valid(column)))))
 
 pub fn column_max_instant(column: Column) -> Option[Instant]:
     if column_kind(column) != "timestamp" or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
-        return Some(Instant(array_max(column_ints(column))))
-    return Some(Instant(array_max(array_filter(column_ints(column), column_valid(column)))))
+        return Some(Instant(array_max(ts_micros_array(column))))
+    return Some(Instant(array_max(array_filter(ts_micros_array(column), column_valid(column)))))
+
+# ---- DT-01, DT-02: more calendar parts -------------------------------------------------------------
+
+fn into_day_micros(micros: Array[i64]) -> Array[i64]:
+    return array_sub(micros, array_mul_scalar(day_of(micros), 86400000000))
+
+# The days since 1970-01-01 of January 1st of each year.
+fn first_of_year(year: Array[i64]) -> Array[i64]:
+    let y = array_sub_scalar(year, 1)
+    let era = array_div_scalar(y, 400)
+    let yoe = array_sub(y, array_mul_scalar(era, 400))
+    let doe = array_add_scalar(array_sub(array_add(array_mul_scalar(yoe, 365), array_div_scalar(yoe, 4)), array_div_scalar(yoe, 100)), 306)
+    return array_sub_scalar(array_add(array_mul_scalar(era, 146097), doe), 719468)
+
+fn leap_years(year: Array[i64]) -> Array[bool]:
+    let by4 = array_eq_scalar(array_sub(year, array_mul_scalar(array_div_scalar(year, 4), 4)), 0)
+    let by100 = array_eq_scalar(array_sub(year, array_mul_scalar(array_div_scalar(year, 100), 100)), 0)
+    let by400 = array_eq_scalar(array_sub(year, array_mul_scalar(array_div_scalar(year, 400), 400)), 0)
+    return array_and(by4, array_or(array_not(by100), by400))
+
+fn month_lengths(year: Array[i64], month: Array[i64]) -> Array[i64]:
+    let table = array_i64([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
+    let base = array_take(table, array_sub_scalar(month, 1))
+    let leap_february = array_and(leap_years(year), array_eq_scalar(month, 2))
+    return array_add(base, array_to_i64(leap_february))
+
+fn i64_part(column: Column, values: Array[i64]) -> Column:
+    return column_from_i64(column_name(column), values, column_valid(column))
+
+fn bool_part(column: Column, values: Array[bool]) -> Column:
+    return column_from_bool(column_name(column), values, column_valid(column))
+
+fn calendar(column: Column) -> Result[List[Array[i64]], StdError]:
+    let micros = local_view(column)?
+    return Ok(civil_from_days(day_of(micros)))
+
+# `dt.microsecond` (0 to 999999) and `dt.nanosecond` (0 to 999, nonzero only for a `ns` column).
+pub fn column_microsecond(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "time":
+        return Ok(time_part(column, "microsecond"))
+    let micros = local_view(column)?
+    let within = array_sub(into_day_micros(micros), array_mul_scalar(array_div_scalar(into_day_micros(micros), 1000000), 1000000))
+    return Ok(i64_part(column, within))
+
+pub fn column_nanosecond(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "time":
+        return Ok(time_part(column, "nanosecond"))
+    let micros = local_view(column)?
+    if column_kind(column) == "date":
+        return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
+    return Ok(i64_part(column, ts_nanos_array(column)))
+
+# `dt.dayofyear` / `day_of_year` (1 to 366), `dt.quarter`, `dt.days_in_month`, `dt.is_leap_year`.
+pub fn column_day_of_year(column: Column) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    let days = day_of(local_view(column)?)
+    return Ok(i64_part(column, array_add_scalar(array_sub(days, first_of_year(parts[0])), 1)))
+
+pub fn column_quarter(column: Column) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    return Ok(i64_part(column, array_add_scalar(array_div_scalar(array_sub_scalar(parts[1], 1), 3), 1)))
+
+pub fn column_days_in_month(column: Column) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    return Ok(i64_part(column, month_lengths(parts[0], parts[1])))
+
+pub fn column_is_leap_year(column: Column) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    return Ok(bool_part(column, leap_years(parts[0])))
+
+# `dt.dayofweek` under its other name (Monday is 0).
+pub fn column_day_of_week(column: Column) -> Result[Column, StdError]:
+    return part(column, "weekday")
+
+# `dt.isocalendar()`: a frame of `year`, `week` (1 to 53) and `day` (Monday is 1) by ISO 8601.
+pub fn column_isocalendar(column: Column) -> Result[Frame, StdError]:
+    let days = day_of(local_view(column)?)
+    let weekday = array_sub(array_add_scalar(days, 3), array_mul_scalar(array_div_scalar(array_add_scalar(days, 3), 7), 7))
+    let thursday = array_add(array_sub(days, weekday), array_i64_full([array_size(days)], 3))
+    let year = civil_from_days(thursday)[0]
+    let ordinal = array_add_scalar(array_sub(thursday, first_of_year(year)), 1)
+    let week = array_add_scalar(array_div_scalar(array_sub_scalar(ordinal, 1), 7), 1)
+    return frame_new([column_rename(i64_part(column, year), "year"), column_rename(i64_part(column, week), "week"), column_rename(i64_part(column, array_add_scalar(weekday, 1)), "day")])
+
+fn boundary(column: Column, what: Text) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    let month = parts[1]
+    let day = parts[2]
+    let last = month_lengths(parts[0], month)
+    let at_start = array_eq_scalar(day, 1)
+    let at_end = array_eq(day, last)
+    var flags = at_start
+    if what == "month_start":
+        set flags = at_start
+    else if what == "month_end":
+        set flags = at_end
+    else if what == "quarter_start":
+        set flags = array_and(at_start, array_eq_scalar(ints_mod_scalar(array_sub_scalar(month, 1), 3), 0))
+    else if what == "quarter_end":
+        set flags = array_and(at_end, array_eq_scalar(ints_mod_scalar(month, 3), 0))
+    else if what == "year_start":
+        set flags = array_and(at_start, array_eq_scalar(month, 1))
+    else:
+        set flags = array_and(at_end, array_eq_scalar(month, 12))
+    return Ok(bool_part(column, flags))
+
+pub fn column_is_month_start(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "month_start")
+
+pub fn column_is_month_end(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "month_end")
+
+pub fn column_is_quarter_start(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "quarter_start")
+
+pub fn column_is_quarter_end(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "quarter_end")
+
+pub fn column_is_year_start(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "year_start")
+
+pub fn column_is_year_end(column: Column) -> Result[Column, StdError]:
+    return boundary(column, "year_end")
+
+# ---- DT-03: names ------------------------------------------------------------------------------------
+
+fn english_days() -> List[Text]:
+    return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+fn english_months() -> List[Text]:
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn named(column: Column, codes: Array[i64], names: List[Text]) -> Result[Column, StdError]:
+    return column_from_codes(column_name(column), codes, names, column_valid(column))
+
+# `dt.day_name()` and `dt.month_name()` in English, pandas' default locale.
+pub fn column_day_name(column: Column) -> Result[Column, StdError]:
+    let days = day_of(local_view(column)?)
+    let weekday = array_sub(array_add_scalar(days, 3), array_mul_scalar(array_div_scalar(array_add_scalar(days, 3), 7), 7))
+    return named(column, weekday, english_days())
+
+pub fn column_month_name(column: Column) -> Result[Column, StdError]:
+    let parts = calendar(column)?
+    return named(column, array_sub_scalar(parts[1], 1), english_months())
+
+fn english_locale(locale: Text) -> Bool:
+    return locale == "en" or locale == "en_US" or locale == "en_US.UTF-8" or locale == "C" or locale == "POSIX" or locale == "en_GB" or locale == "" or locale == "en_GB.UTF-8" or locale == "C.UTF-8"
+
+# The language of a locale name: `fr_FR.UTF-8`, `fr-FR` and `fr` are all `fr`.
+fn locale_language(locale: Text) -> Text:
+    var cut = len(locale)
+    for mark in ["_", "-", ".", "@"]:
+        let at = text_find(locale, mark, 0)
+        if at >= 0 and at < cut:
+            set cut = at
+    return text_lower(text_slice(locale, 0, cut))
+
+# The weekday names (Monday first) and month names of a language, as pandas' `day_name(locale)` and
+# `month_name(locale)` give them (the platform's names with the first letter capital): fr, de, es, it, pt,
+# nl, ja, zh, ko, sv, da, ru, pl and tr. An empty list is a language without a table here.
+fn locale_names(language: Text) -> List[List[Text]]:
+    if language == "fr":
+        return [["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"], ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"]]
+    if language == "de":
+        return [["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"], ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]]
+    if language == "es":
+        return [["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"], ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]]
+    if language == "it":
+        return [["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"], ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"]]
+    if language == "pt":
+        return [["Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"], ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"]]
+    if language == "nl":
+        return [["Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrijdag", "Zaterdag", "Zondag"], ["Januari", "Februari", "Maart", "April", "Mei", "Juni", "Juli", "Augustus", "September", "Oktober", "November", "December"]]
+    if language == "ja":
+        return [["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"], ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]]
+    if language == "zh":
+        return [["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"], ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]]
+    if language == "ko":
+        return [["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"], ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"]]
+    if language == "sv":
+        return [["Måndag", "Tisdag", "Onsdag", "Torsdag", "Fredag", "Lördag", "Söndag"], ["Januari", "Februari", "Mars", "April", "Maj", "Juni", "Juli", "Augusti", "September", "Oktober", "November", "December"]]
+    if language == "da":
+        return [["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"], ["Januar", "Februar", "Marts", "April", "Maj", "Juni", "Juli", "August", "September", "Oktober", "November", "December"]]
+    if language == "ru":
+        return [["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"], ["Января", "Февраля", "Марта", "Апреля", "Мая", "Июня", "Июля", "Августа", "Сентября", "Октября", "Ноября", "Декабря"]]
+    if language == "pl":
+        return [["Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek", "Sobota", "Niedziela"], ["Stycznia", "Lutego", "Marca", "Kwietnia", "Maja", "Czerwca", "Lipca", "Sierpnia", "Września", "Października", "Listopada", "Grudnia"]]
+    if language == "tr":
+        return [["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"], ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]]
+
+    let none: List[List[Text]] = []
+    return none
+
+fn named_in(column: Column, locale: Text, months: Bool) -> Result[Column, StdError]:
+    if english_locale(locale):
+        if months:
+            return column_month_name(column)
+        return column_day_name(column)
+    let names = locale_names(locale_language(locale))
+    if len(names) == 0:
+        return Err(value_error("no day or month names for locale `" + locale + "`; built in: en, fr, de, es, it, pt, nl, ja, zh, ko, sv, da, ru, pl, tr"))
+    if months:
+        let parts = calendar(column)?
+        return named(column, array_sub_scalar(parts[1], 1), names[1])
+    let days = day_of(local_view(column)?)
+    let weekday = array_sub(array_add_scalar(days, 3), array_mul_scalar(array_div_scalar(array_add_scalar(days, 3), 7), 7))
+    return named(column, weekday, names[0])
+
+# `dt.day_name(locale)` and `dt.month_name(locale)`: the English locales (`en`, `en_US`, `en_GB`, `C`) and the
+# languages in `locale_names` (`fr_FR.UTF-8`, `de`, `ja_JP`, ...) give their names; another locale is `E_FRAME_VALUE`.
+pub fn column_day_name_in(column: Column, locale: Text) -> Result[Column, StdError]:
+    return named_in(column, locale, false)
+
+pub fn column_month_name_in(column: Column, locale: Text) -> Result[Column, StdError]:
+    return named_in(column, locale, true)
+
+# ---- DT-04: strftime ---------------------------------------------------------------------------------
+
+fn iso_parts(days: Int) -> List[Int]:
+    let civil = cal_civil_from_days(days)
+    let weekday = cal_weekday(days)
+    let thursday = days - weekday + 3
+    let year = cal_civil_from_days(thursday)[0]
+    let ordinal = thursday - cal_days_from_civil(year, 1, 1) + 1
+    return [year, (ordinal - 1) // 7 + 1, weekday + 1]
+
+fn short(name: Text) -> Text:
+    return text_slice(name, 0, 3)
+
+fn hour12(hour: Int) -> Int:
+    let h = hour % 12
+    if h == 0:
+        return 12
+    return h
+
+# One instant formatted with Python's `strftime` directives, in C-locale English. `zone` is the zone name
+# (`UTC` or empty) and `offset` the UTC offset in minutes.
+fn format_micros(micros: Int, format: Text, zone: Text, offset: Int) -> Result[Text, StdError]:
+    let days = micros // 86400000000
+    let within = micros - days * 86400000000
+    let civil = cal_civil_from_days(days)
+    let year = civil[0]
+    let month = civil[1]
+    let day = civil[2]
+    let hour = within // 3600000000
+    let minute = (within // 60000000) % 60
+    let second = (within // 1000000) % 60
+    let micro = within % 1000000
+    let weekday = cal_weekday(days)
+    let yday = days - cal_days_from_civil(year, 1, 1) + 1
+    let chars = text_chars(format)
+    var out = ""
+    var at = 0
+    while at < len(chars):
+        let c = chars[at]
+        if c != "%":
+            set out = out + c
+            set at = at + 1
+        else:
+            if at + 1 >= len(chars):
+                return Err(value_error("format `" + format + "` ends with a lone `%`"))
+            let d = chars[at + 1]
+            set at = at + 2
+            if d == "Y":
+                set out = out + cal_zpad(year, 4)
+            else if d == "y":
+                set out = out + cal_zpad(year % 100, 2)
+            else if d == "C":
+                set out = out + cal_zpad(year // 100, 2)
+            else if d == "m":
+                set out = out + cal_zpad(month, 2)
+            else if d == "d":
+                set out = out + cal_zpad(day, 2)
+            else if d == "e":
+                if day < 10:
+                    set out = out + " " + int_to_text(day)
+                else:
+                    set out = out + int_to_text(day)
+            else if d == "H":
+                set out = out + cal_zpad(hour, 2)
+            else if d == "I":
+                set out = out + cal_zpad(hour12(hour), 2)
+            else if d == "M":
+                set out = out + cal_zpad(minute, 2)
+            else if d == "S":
+                set out = out + cal_zpad(second, 2)
+            else if d == "f":
+                set out = out + cal_zpad(micro, 6)
+            else if d == "p":
+                if hour < 12:
+                    set out = out + "AM"
+                else:
+                    set out = out + "PM"
+            else if d == "a":
+                set out = out + short(english_days()[weekday])
+            else if d == "A":
+                set out = out + english_days()[weekday]
+            else if d == "b" or d == "h":
+                set out = out + short(english_months()[month - 1])
+            else if d == "B":
+                set out = out + english_months()[month - 1]
+            else if d == "j":
+                set out = out + cal_zpad(yday, 3)
+            else if d == "U":
+                set out = out + cal_zpad((yday - 1 + 7 - (weekday + 1) % 7) // 7, 2)
+            else if d == "W":
+                set out = out + cal_zpad((yday - 1 + 7 - weekday) // 7, 2)
+            else if d == "w":
+                set out = out + int_to_text((weekday + 1) % 7)
+            else if d == "u":
+                set out = out + int_to_text(weekday + 1)
+            else if d == "G":
+                set out = out + cal_zpad(iso_parts(days)[0], 4)
+            else if d == "g":
+                set out = out + cal_zpad(iso_parts(days)[0] % 100, 2)
+            else if d == "V":
+                set out = out + cal_zpad(iso_parts(days)[1], 2)
+            else if d == "z":
+                if zone != "":
+                    var sign = "+"
+                    var magnitude = offset
+                    if offset < 0:
+                        set sign = "-"
+                        set magnitude = -offset
+                    set out = out + sign + cal_zpad(magnitude // 60, 2) + cal_zpad(magnitude % 60, 2)
+            else if d == "Z":
+                set out = out + zone
+            else if d == "%":
+                set out = out + "%"
+            else if d == "n":
+                set out = out + "\n"
+            else if d == "t":
+                set out = out + "\t"
+            else if d == "F":
+                set out = out + format_micros(micros, "%Y-%m-%d", zone, offset)?
+            else if d == "D":
+                set out = out + format_micros(micros, "%m/%d/%y", zone, offset)?
+            else if d == "T" or d == "X":
+                set out = out + format_micros(micros, "%H:%M:%S", zone, offset)?
+            else if d == "R":
+                set out = out + format_micros(micros, "%H:%M", zone, offset)?
+            else if d == "x":
+                set out = out + format_micros(micros, "%m/%d/%y", zone, offset)?
+            else if d == "c":
+                set out = out + format_micros(micros, "%a %b %e %H:%M:%S %Y", zone, offset)?
+            else:
+                return Err(value_error("`%" + d + "` is not a strftime directive Guion formats"))
+    return Ok(out)
+
+fn directive_class(d: Text) -> Text:
+    if d == "Y" or d == "y" or d == "C" or d == "m" or d == "d" or d == "e" or d == "a" or d == "A" or d == "b" or d == "h" or d == "B" or d == "j" or d == "U" or d == "W" or d == "w" or d == "u" or d == "G" or d == "g" or d == "V" or d == "F" or d == "D" or d == "x":
+        return "date"
+    if d == "H" or d == "I" or d == "M" or d == "S" or d == "p" or d == "T" or d == "R" or d == "X":
+        return "time"
+    if d == "%" or d == "n" or d == "t":
+        return "literal"
+    return "other"
+
+# The format cut into runs of directives that depend only on the day (`date`) or only on the second of the day
+# (`time`); a literal stays with the run it follows. An empty list means the format needs the slow per-row path
+# (`%f`, `%z`, `%Z`, `%c`, an unknown directive, or a lone `%`).
+fn format_runs(format: Text) -> List[Text]:
+    let chars = text_chars(format)
+    var runs: List[Text] = []
+    var current = ""
+    var current_class = ""
+    var at = 0
+    while at < len(chars):
+        var piece = chars[at]
+        var kind = "literal"
+        if chars[at] == "%":
+            if at + 1 >= len(chars):
+                return []
+            set piece = "%" + chars[at + 1]
+            set kind = directive_class(chars[at + 1])
+            if kind == "other":
+                return []
+            set at = at + 1
+        set at = at + 1
+        if kind == "literal":
+            set current = current + piece
+        else if current_class == "" or current_class == kind:
+            set current = current + piece
+            set current_class = kind
+        else:
+            set runs = list_push(runs, current_class + ":" + current)
+            set current = piece
+            set current_class = kind
+    if current != "":
+        if current_class == "":
+            set current_class = "date"
+        set runs = list_push(runs, current_class + ":" + current)
+    return runs
+
+fn run_table(kind: Text, format: Text, low: Int, high: Int) -> Result[List[Text], StdError]:
+    var table: List[Text] = []
+    var key = low
+    while key <= high:
+        if kind == "date":
+            set table = list_push(table, format_micros(key * 86400000000, format, "", 0)?)
+        else:
+            set table = list_push(table, format_micros(key * 1000000, format, "", 0)?)
+        set key = key + 1
+    return Ok(table)
+
+# `dt.strftime(format)` with Python's directives (`%Y %y %C %m %d %e %H %I %M %S %f %p %a %A %b %B %h %j %U
+# %W %w %u %G %g %V %z %Z %% %n %t %F %D %T %R %c %x %X`; `%c %x %X` as the C locale). A `timestamp`
+# column is UTC unless its `tz` meta says otherwise: `%Z` gives the zone name and `%z` its offset only
+# for a column tagged `UTC`; a naive column gives empty text for both, as pandas. A long column with a format
+# of date and time directives is formatted once for each distinct day and second of the day.
+pub fn column_strftime(column: Column, format: Text) -> Result[Column, StdError]:
+    let micros = local_view(column)?
+    var zone = ""
+    match map_get(column_meta(column), "tz"):
+        Some(name):
+            set zone = name
+        None:
+            let nothing = 0
+    let rows = column_len(column)
+    let valid = column_valid(column)
+    # the directives that need no zone are written for every instant at once; any other format, or an instant
+    # outside the years 0 to 9999, takes the paths below
+    var present = micros
+    if column_missing(column) > 0:
+        set present = array_filter(micros, valid)
+    match native_format_instants(present, format):
+        Some(texts):
+            return Ok(column_text_present(column_name(column), texts, valid))
+        None:
+            let nothing = 0
+    var minutes = array_i64_zeros([rows])
+    if zone != "" and not is_utc_zone(zone):
+        set minutes = array_div_scalar(zone_offsets(micros_view(column)?, valid, zone)?, 60000000)
+    let runs = format_runs(format)
+    if rows >= 20000 and len(runs) > 0:
+        let day_array = array_div_scalar(micros, 86400000000)
+        let low = array_min(day_array)
+        let high = array_max(day_array)
+        if high - low <= 400000:
+            return strftime_by_runs(column, runs, micros, day_array, low, high)
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < rows:
+        if array_get(valid, row):
+            set out = list_push(out, Some(format_micros(array_get(micros, row), format, zone, array_get(minutes, row))?))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+fn strftime_by_runs(column: Column, runs: List[Text], micros: Array[i64], day_array: Array[i64], low: Int, high: Int) -> Result[Column, StdError]:
+    let valid = column_valid(column)
+    let rows = column_len(column)
+    let second_array = array_div_scalar(array_sub(micros, array_mul_scalar(day_array, 86400000000)), 1000000)
+    var tables: List[List[Text]] = []
+    var offsets: List[Array[i64]] = []
+    for run in runs:
+        let kind = text_slice(run, 0, 4)
+        let format = text_slice(run, 5, len(run))
+        if kind == "date":
+            set tables = list_push(tables, run_table("date", format, low, high)?)
+            set offsets = list_push(offsets, array_sub(day_array, array_i64_full([rows], low)))
+        else:
+            set tables = list_push(tables, run_table("time", format, 0, 86399)?)
+            set offsets = list_push(offsets, second_array)
+    let count = len(runs)
+    var out: List[Option[Text]] = []
+    var row = 0
+    while row < rows:
+        if array_get(valid, row):
+            var text = ""
+            var part = 0
+            while part < count:
+                set text = text + tables[part][array_get(offsets[part], row)]
+                set part = part + 1
+            set out = list_push(out, Some(text))
+        else:
+            set out = list_push(out, None)
+        set row = row + 1
+    return Ok(column_text_opt(column_name(column), out))
+
+# ---- DT-05: floor, ceil, round ---------------------------------------------------------------------------------
+
+# A fixed frequency as nanoseconds: an optional count and `D`, `h`/`H`, `min`/`T`, `s`/`S`, `ms`/`L`,
+# `us`/`U` or `ns`/`N`.
+fn freq_nanos(freq: Text) -> Result[Int, StdError]:
+    let chars = text_chars(freq)
+    var digits = ""
+    var at = 0
+    while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+        set digits = digits + chars[at]
+        set at = at + 1
+    let unit = text_slice(freq, at, len(freq))
+    var count = 1
+    if digits != "":
+        match text_parse_integer(digits):
+            Ok(value):
+                set count = value
+            Err(problem):
+                return Err(value_error("bad frequency `" + freq + "`"))
+    var base = 0
+    if unit == "D" or unit == "d":
+        set base = 86400000000000
+    else if unit == "h" or unit == "H":
+        set base = 3600000000000
+    else if unit == "min" or unit == "T":
+        set base = 60000000000
+    else if unit == "s" or unit == "S":
+        set base = 1000000000
+    else if unit == "ms" or unit == "L":
+        set base = 1000000
+    else if unit == "us" or unit == "U":
+        set base = 1000
+    else if unit == "ns" or unit == "N":
+        set base = 1
+    else:
+        return Err(value_error("`" + freq + "` is not a fixed frequency (D h min s ms us ns, with an optional count)"))
+    if count < 1:
+        return Err(value_error("frequency count must be at least 1"))
+    return Ok(count * base)
+
+fn nanos_per_tick(unit: Text) -> Int:
+    if unit == "s":
+        return 1000000000
+    if unit == "ms":
+        return 1000000
+    if unit == "ns":
+        return 1
+    return 1000
+
+# `how` is `floor`, `ceil`, `round` (halves to the even neighbour, as pandas) or `normalize`.
+fn snap(column: Column, freq: Text, how: Text) -> Result[Column, StdError]:
+    if column_kind(column) == "duration" and how != "normalize":
+        # a duration rounds to a multiple of the frequency of the span itself
+        return snap_ticks(column, freq, how)
+    if column_kind(column) != "timestamp":
+        return Err(timestamp_error(column))
+    let zone = zone_of(column)
+    if is_utc_zone(zone):
+        return snap_ticks(column, freq, how)
+    let wall = with_instants(column, local_view(column)?, column_valid(column), "")
+    let snapped = snap_ticks(wall, freq, how)?
+    return column_tz_localize(snapped, zone, "raise", "raise")
+
+fn snap_ticks(column: Column, freq: Text, how: Text) -> Result[Column, StdError]:
+    var step_nanos = 86400000000000
+    if how != "normalize":
+        set step_nanos = freq_nanos(freq)?
+    let tick = nanos_per_tick(column_unit(column))
+    if step_nanos < tick or step_nanos % tick != 0:
+        if step_nanos < tick:
+            return Ok(column)
+        return Err(value_error("frequency `" + freq + "` is not a whole number of the column's ticks"))
+    let step = step_nanos // tick
+    let values = column_ints(column)
+    let q = array_div_scalar(values, step)
+    let floor_value = array_mul_scalar(q, step)
+    let r = array_sub(values, floor_value)
+    var result = floor_value
+    if how == "ceil":
+        set result = array_where(array_ne_scalar(r, 0), array_add_scalar(floor_value, step), floor_value)
+    else if how == "round":
+        let doubled = array_mul_scalar(r, 2)
+        let odd = array_ne_scalar(ints_mod_scalar(q, 2), 0)
+        let up = array_or(array_gt_scalar(doubled, step), array_and(array_eq_scalar(doubled, step), odd))
+        set result = array_where(up, array_add_scalar(floor_value, step), floor_value)
+    return Ok(column_assemble_like(column, result))
+
+fn column_assemble_like(column: Column, values: Array[i64]) -> Column:
+    return column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), values, column_valid(column)), column_meta(column))
+
+# `dt.floor(freq)`, `dt.ceil(freq)`, `dt.round(freq)` for fixed frequencies from the Unix epoch, and
+# `dt.normalize()` (midnight of the same day). `round` sends a half to the even multiple.
+pub fn column_floor_time(column: Column, freq: Text) -> Result[Column, StdError]:
+    return snap(column, freq, "floor")
+
+pub fn column_ceil_time(column: Column, freq: Text) -> Result[Column, StdError]:
+    return snap(column, freq, "ceil")
+
+pub fn column_round_time(column: Column, freq: Text) -> Result[Column, StdError]:
+    return snap(column, freq, "round")
+
+pub fn column_normalize_time(column: Column) -> Result[Column, StdError]:
+    return snap(column, "D", "normalize")
+
+# ---- DT-06: date and time parts -------------------------------------------------------------------------------
+
+# `dt.date`: the day of each timestamp as a `date` column; `dt.time`: the time of day as a `time` column.
+pub fn column_date_part(column: Column) -> Result[Column, StdError]:
+    let micros = local_view(column)?
+    return Ok(column_from_ints_kind(column_name(column), "date", day_of(micros), column_valid(column)))
+
+pub fn column_time_part(column: Column) -> Result[Column, StdError]:
+    let micros = local_view(column)?
+    return Ok(column_from_ints_kind(column_name(column), "time", into_day_micros(micros), column_valid(column)))
+
+# ---- DT-08: duration parts -----------------------------------------------------------------------------------
+
+fn duration_ticks(column: Column) -> Result[Array[i64], StdError]:
+    if column_kind(column) != "duration":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected duration"))
+    return Ok(column_ints(column))
+
+fn per_second(column: Column) -> Int:
+    return cal_unit_per_second(column_unit(column))
+
+# `dt.days`, `dt.seconds` (0 to 86399), `dt.microseconds` (0 to 999999), `dt.nanoseconds` (0 to 999) of a
+# duration: a negative duration has a negative `days` and positive other parts, as pandas.
+pub fn column_duration_days(column: Column) -> Result[Column, StdError]:
+    let ticks = duration_ticks(column)?
+    return Ok(i64_part(column, array_div_scalar(ticks, per_second(column) * 86400)))
+
+pub fn column_duration_seconds(column: Column) -> Result[Column, StdError]:
+    let ticks = duration_ticks(column)?
+    let rate = per_second(column)
+    let into = array_sub(ticks, array_mul_scalar(array_div_scalar(ticks, rate * 86400), rate * 86400))
+    return Ok(i64_part(column, array_div_scalar(into, rate)))
+
+pub fn column_duration_microseconds(column: Column) -> Result[Column, StdError]:
+    let ticks = duration_ticks(column)?
+    let rate = per_second(column)
+    if rate < 1000000:
+        return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
+    let whole = array_mul_scalar(array_div_scalar(ticks, rate), rate // 2)
+    let into_second = array_sub(array_sub(ticks, whole), whole)
+    return Ok(i64_part(column, array_div_scalar(into_second, rate // 1000000)))
+
+pub fn column_duration_nanoseconds(column: Column) -> Result[Column, StdError]:
+    let ticks = duration_ticks(column)?
+    if per_second(column) < 1000000000:
+        return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
+    let whole = array_mul_scalar(array_div_scalar(ticks, 1000), 500)
+    return Ok(i64_part(column, array_sub(array_sub(ticks, whole), whole)))
+
+# `dt.components`: a frame of `days hours minutes seconds milliseconds microseconds nanoseconds`.
+pub fn column_duration_components(column: Column) -> Result[Frame, StdError]:
+    let ticks = duration_ticks(column)?
+    let rate = per_second(column)
+    let days = array_div_scalar(ticks, rate * 86400)
+    let into_day = array_sub(ticks, array_mul_scalar(days, rate * 86400))
+    let hours = array_div_scalar(into_day, rate * 3600)
+    let into_hour = array_sub(into_day, array_mul_scalar(hours, rate * 3600))
+    let minutes = array_div_scalar(into_hour, rate * 60)
+    let into_minute = array_sub(into_hour, array_mul_scalar(minutes, rate * 60))
+    let seconds = array_div_scalar(into_minute, rate)
+    let sub_second = array_sub(into_minute, array_mul_scalar(seconds, rate))
+    var millis = array_i64_zeros([column_len(column)])
+    var micros = array_i64_zeros([column_len(column)])
+    var nanos = array_i64_zeros([column_len(column)])
+    if rate >= 1000:
+        set millis = array_div_scalar(sub_second, rate // 1000)
+    if rate >= 1000000:
+        let into_milli = array_sub(sub_second, array_mul_scalar(millis, rate // 1000))
+        set micros = array_div_scalar(into_milli, rate // 1000000)
+        if rate >= 1000000000:
+            set nanos = array_sub(into_milli, array_mul_scalar(micros, rate // 1000000))
+    return frame_new([column_rename(i64_part(column, days), "days"), column_rename(i64_part(column, hours), "hours"), column_rename(i64_part(column, minutes), "minutes"), column_rename(i64_part(column, seconds), "seconds"), column_rename(i64_part(column, millis), "milliseconds"), column_rename(i64_part(column, micros), "microseconds"), column_rename(i64_part(column, nanos), "nanoseconds")])
+
+# `dt.total_seconds()`: the duration as an `f64` column of seconds.
+pub fn column_total_seconds(column: Column) -> Result[Column, StdError]:
+    let ticks = duration_ticks(column)?
+    return Ok(column_from_f64(column_name(column), array_div_scalar(array_to_f64(ticks), int_to_float(per_second(column))), column_valid(column)))
+
+# ---- DT-10: epoch conversions -----------------------------------------------------------------------------------
+
+fn epoch_divisor(unit: Text) -> Result[Int, StdError]:
+    if unit == "s":
+        return Ok(1)
+    if unit == "ms":
+        return Ok(1000)
+    if unit == "us":
+        return Ok(1000000)
+    if unit == "ns":
+        return Ok(1000000000)
+    return Err(value_error("epoch unit is `s`, `ms`, `us` or `ns`, got `" + unit + "`"))
+
+# The time since 1970-01-01 in `unit` (`s`, `ms`, `us`, `ns`), rounded down, as an `i64` column.
+pub fn column_epoch(column: Column, unit: Text) -> Result[Column, StdError]:
+    let rate = epoch_divisor(unit)?
+    if column_kind(column) == "timestamp" and column_unit(column) == "ns":
+        if unit == "ns":
+            return Ok(i64_part(column, column_ints(column)))
+        return Ok(i64_part(column, array_div_scalar(column_ints(column), 1000000000 // rate)))
+    let micros = micros_view(column)?
+    if rate >= 1000000:
+        return Ok(i64_part(column, array_mul_scalar(micros, rate // 1000000)))
+    return Ok(i64_part(column, array_div_scalar(micros, 1000000 // rate)))
+
+# `to_datetime(values, unit=...)`: a `timestamp` column from numbers of `unit` since 1970-01-01. A
+# fractional number is rounded to the microsecond; `ns` keeps nanoseconds (the column's unit is `ns`).
+pub fn column_from_epoch(column: Column, unit: Text) -> Result[Column, StdError]:
+    let rate = epoch_divisor(unit)?
+    if kind_is_integral(column_kind(column)):
+        let values = column_int_view(column)
+        if unit == "ns":
+            return Ok(column_with_meta(column_from_ints_kind(column_name(column), "timestamp", values, column_valid(column)), "unit", "ns"))
+        return Ok(column_from_ints_kind(column_name(column), "timestamp", array_mul_scalar(values, 1000000 // rate), column_valid(column)))
+    if kind_is_floating(column_kind(column)):
+        let values = column_float_view(column)
+        let micros = array_to_i64(array_floor(array_add_scalar(array_mul_scalar(values, 1000000.0 / int_to_float(rate)), 0.5)))
+        return Ok(column_from_ints_kind(column_name(column), "timestamp", micros, column_valid(column)))
+    return Err(kind_failure(column, "a number"))
+
+# ---- DT-11: business days --------------------------------------------------------------------------------------
+
+# Which weekdays count (Monday first) and which days do not (days since 1970-01-01), as numpy's
+# `busdaycalendar`.
+pub record BusinessCalendar:
+    weekmask: List[Bool]
+    holidays: List[Int]
+
+# Monday to Friday, no holidays.
+pub fn business_calendar() -> BusinessCalendar:
+    return BusinessCalendar([true, true, true, true, true, false, false], [])
+
+pub fn calendar_with_weekmask(calendar: BusinessCalendar, weekmask: List[Bool]) -> BusinessCalendar:
+    return BusinessCalendar(weekmask, calendar.holidays)
+
+pub fn calendar_with_holidays(calendar: BusinessCalendar, holidays: List[Int]) -> BusinessCalendar:
+    return BusinessCalendar(calendar.weekmask, holidays)
+
+# `np.is_busday` over a `timestamp` or `date` column: true on a counted weekday that is not a holiday.
+pub fn column_is_business_day(column: Column, calendar: BusinessCalendar) -> Result[Column, StdError]:
+    if len(calendar.weekmask) != 7:
+        return Err(value_error("a weekmask has seven entries, Monday first"))
+    let days = day_of(local_view(column)?)
+    let weekday = array_sub(array_add_scalar(days, 3), array_mul_scalar(array_div_scalar(array_add_scalar(days, 3), 7), 7))
+    var mask: List[Bool] = []
+    for flag in calendar.weekmask:
+        set mask = list_push(mask, flag)
+    var counted = array_take(array_bool(mask), weekday)
+    for holiday in calendar.holidays:
+        set counted = array_and(counted, array_ne_scalar(days, holiday))
+    return Ok(bool_part(column, counted))

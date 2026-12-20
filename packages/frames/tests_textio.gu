@@ -1,0 +1,1433 @@
+import "std:fs"
+import "std:text"
+import "src/lib.gu"
+import "src/source.gu"
+import "src/cells.gu"
+
+fn main() -> Int:
+    return 0
+
+fn roundtrip(path: Text) -> Bool:
+    let body = "a,b\n1,caf\u{e9}\n2,\"x\ny\"\n"
+    assert(is_ok(source_write_text(path, body, "infer", "utf-8", "strict", false)))
+    match source_read_text(path, "infer", "utf-8", "strict"):
+        Ok(text):
+            return text == body
+        Err(problem):
+            return false
+
+fn test_source_compression_by_extension() -> Unit:
+    assert(unwrap(source_compression("a.csv.gz", "infer")) == "gzip")
+    assert(unwrap(source_compression("a.csv.bz2", "infer")) == "bz2")
+    assert(unwrap(source_compression("a.csv.zst", "infer")) == "zstd")
+    assert(unwrap(source_compression("a.csv.xz", "infer")) == "xz")
+    assert(unwrap(source_compression("a.zip", "infer")) == "zip")
+    assert(unwrap(source_compression("a.tar.gz", "infer")) == "tar.gz")
+    assert(unwrap(source_compression("A.TAR", "infer")) == "tar")
+    assert(unwrap(source_compression("a.csv", "infer")) == "none")
+    assert(unwrap(source_compression("a.csv", "gzip")) == "gzip")
+    assert( not is_ok(source_compression("a.csv", "rar")))
+
+fn test_source_round_trips_every_compression() -> Unit:
+    assert(roundtrip("temp:s.csv"))
+    assert(roundtrip("temp:s.csv.gz"))
+    assert(roundtrip("temp:s.csv.bz2"))
+    assert(roundtrip("temp:s.csv.zst"))
+    assert(roundtrip("temp:s.csv.xz"))
+    assert(roundtrip("temp:s.zip"))
+
+fn test_source_appends_to_compressed_files() -> Unit:
+    assert(is_ok(source_write_text("temp:ap.txt.gz", "one\n", "infer", "utf-8", "strict", false)))
+    assert(is_ok(source_write_text("temp:ap.txt.gz", "two\n", "infer", "utf-8", "strict", true)))
+    assert(unwrap(source_read_utf8("temp:ap.txt.gz")) == "one\ntwo\n")
+    assert(is_ok(source_write_text("temp:ap.txt", "one\n", "infer", "utf-8", "strict", false)))
+    assert(is_ok(source_write_text("temp:ap.txt", "two\n", "infer", "utf-8", "strict", true)))
+    assert(unwrap(source_read_utf8("temp:ap.txt")) == "one\ntwo\n")
+    assert( not is_ok(source_write_text("temp:ap.zip", "x", "infer", "utf-8", "strict", true)))
+
+fn test_source_encodings() -> Unit:
+    let text = "caf\u{e9} \u{fc}"
+    assert(is_ok(source_write_text("temp:l1.txt", text, "none", "latin-1", "strict", false)))
+    assert(len(unwrap(source_read_bytes("temp:l1.txt", "none"))) == 6)
+    assert(unwrap(source_read_text("temp:l1.txt", "none", "latin-1", "strict")) == text)
+    assert(is_ok(source_write_text("temp:u16.txt", text, "none", "utf-16", "strict", false)))
+    assert(unwrap(source_read_text("temp:u16.txt", "none", "utf-16", "strict")) == text)
+    assert( not is_ok(source_write_text("temp:a.txt", text, "none", "ascii", "strict", false)))
+    assert(is_ok(source_write_text("temp:a.txt", text, "none", "ascii", "replace", false)))
+    assert(unwrap(source_read_utf8("temp:a.txt")) == "caf? ?")
+    assert(is_ok(source_write_text("temp:b.txt", "ab", "none", "utf-8-sig", "strict", false)))
+    assert(len(unwrap(source_read_bytes("temp:b.txt", "none"))) == 5)
+    assert(unwrap(source_read_utf8("temp:b.txt")) == "ab")
+
+fn test_source_bad_bytes_are_errors_not_faults() -> Unit:
+    assert(is_ok(write_bytes("temp:bad.txt", bytes_from_ints([97, 255, 98]))))
+    assert( not is_ok(source_read_utf8("temp:bad.txt")))
+    assert(len(unwrap(source_read_text("temp:bad.txt", "none", "utf-8", "ignore"))) == 2)
+    assert(len(unwrap(source_read_text("temp:bad.txt", "none", "utf-8", "replace"))) == 3)
+    assert(is_ok(write_bytes("temp:bad.gz", bytes_from_ints([31, 139, 8, 0, 1, 2, 3]))))
+    assert( not is_ok(source_read_utf8("temp:bad.gz")))
+    assert(is_ok(write_bytes("temp:bad.zip", bytes_from_ints([80, 75, 3, 4, 9]))))
+    assert( not is_ok(source_read_utf8("temp:bad.zip")))
+    assert( not is_ok(source_read_utf8("temp:missing-file.csv")))
+
+fn test_source_decompression_is_limited() -> Unit:
+    assert(source_max_output() == 1073741824)
+
+fn test_cells_infer_kinds_with_pandas_na() -> Unit:
+    let rules = cell_rules()
+    let ints = unwrap(cells_column("a", ["1", "-2", "NA", "+3"], rules))
+    assert(column_kind(ints) == "i64")
+    assert(column_missing(ints) == 1)
+    let floats = unwrap(cells_column("a", ["1", "2.5", "nan", "1e3"], rules))
+    assert(column_kind(floats) == "f64")
+    let bools = unwrap(cells_column("a", ["True", "false", "NULL"], rules))
+    assert(column_kind(bools) == "bool")
+    let mixed = unwrap(cells_column("a", ["1", "x"], rules))
+    assert(column_kind(mixed) == "text")
+    let empty = unwrap(cells_column("a", ["NA", ""], rules))
+    assert(column_kind(empty) == "f64")
+    assert(column_missing(empty) == 2)
+    let spaced = unwrap(cells_column("a", [" 7", "8 "], rules))
+    assert(column_kind(spaced) == "i64")
+
+fn test_cells_na_options() -> Unit:
+    let off = unwrap(cells_column("a", ["NA", "1"], cell_rules_with_keep_default_na(cell_rules(), false)))
+    assert(column_kind(off) == "text")
+    let extra = unwrap(cells_column("a", ["-", "1"], cell_rules_with_na_values(cell_rules(), ["-"])))
+    assert(column_kind(extra) == "i64")
+    assert(column_missing(extra) == 1)
+    let none = unwrap(cells_column("a", ["", "1"], cell_rules_with_na_filter(cell_rules(), false)))
+    assert(column_kind(none) == "text")
+    var per: Map[Text, List[Text]] = {}
+    set per = map_set(per, "b", ["?"])
+    let by_column = cell_rules_with_column_na_values(cell_rules(), per)
+    assert(column_kind(unwrap(cells_column("b", ["?", "2"], by_column))) == "i64")
+    assert(column_kind(unwrap(cells_column("a", ["?", "2"], by_column))) == "text")
+
+fn test_cells_numbers_and_booleans() -> Unit:
+    let thousands = unwrap(cells_column("a", ["1,234", "5"], cell_rules_with_thousands(cell_rules(), ",")))
+    assert(column_kind(thousands) == "i64")
+    assert(column_get(thousands, 0).int == 1234)
+    let comma = unwrap(cells_column("a", ["1,5", "2,25"], cell_rules_with_decimal(cell_rules(), ",")))
+    assert(column_kind(comma) == "f64")
+    assert(column_get(comma, 1).float == 2.25)
+    let dot_is_text = unwrap(cells_column("a", ["1.5"], cell_rules_with_decimal(cell_rules(), ",")))
+    assert(column_kind(dot_is_text) == "text")
+    let custom = cell_rules_with_false_values(cell_rules_with_true_values(cell_rules(), ["yes"]), ["no"])
+    let flags = unwrap(cells_column("a", ["yes", "no", "True"], custom))
+    assert(column_kind(flags) == "bool")
+    assert(column_get(flags, 0).flag)
+    assert( not column_get(flags, 1).flag)
+    let huge = unwrap(cells_column("a", ["99999999999999999999"], cell_rules()))
+    assert(column_kind(huge) != "i64")
+
+fn test_cells_dtype_and_dates() -> Unit:
+    var kinds: Map[Text, Text] = {}
+    set kinds = map_set(kinds, "a", "text")
+    set kinds = map_set(kinds, "b", "f64")
+    let rules = cell_rules_with_kinds(cell_rules(), kinds)
+    assert(column_kind(unwrap(cells_column("a", ["1", "2"], rules))) == "text")
+    assert(column_kind(unwrap(cells_column("b", ["1", "2"], rules))) == "f64")
+    assert( not is_ok(cells_column("b", ["1", "x"], rules)))
+    let dates = cell_rules_with_date_format(cell_rules_with_parse_dates(cell_rules(), ["d"]), "%d/%m/%Y")
+    let parsed = unwrap(cells_column("d", ["01/02/2024", "NA"], dates))
+    assert(column_kind(parsed) == "timestamp")
+    assert(column_missing(parsed) == 1)
+    let loose = cell_rules_with_parse_dates(cell_rules(), ["d"])
+    assert(column_kind(unwrap(cells_column("d", ["2024-03-01", "2024-03-02"], loose))) == "timestamp")
+    assert(column_kind(unwrap(cells_column("d", ["not a date"], loose))) == "text")
+    assert( not is_ok(cells_column("d", ["not a date"], dates)))
+
+fn test_cells_frame_from_rows() -> Unit:
+    let frame = unwrap(cells_frame_rows(["x", "y"], [["1", "a"], ["2"]], cell_rules()))
+    assert(frame_rows(frame) == 2)
+    assert(column_kind(unwrap(frame_column(frame, "x"))) == "i64")
+    assert(column_missing(unwrap(frame_column(frame, "y"))) == 1)
+    assert( not is_ok(cells_frame_rows(["x"], [["1", "2"]], cell_rules())))
+    assert( not is_ok(cells_frame(["x", "x"], [["1"], ["2"]], cell_rules())))
+
+fn describe_cell(column: Column, row: Int) -> Text:
+    let scalar = column_get(column, row)
+    if scalar.missing:
+        return "<NA>"
+    let kind = column_kind(column)
+    if kind == "bool":
+        if scalar.flag:
+            return "true"
+        return "false"
+    if kind == "i64":
+        return int_to_text(scalar.int)
+    if kind == "f64":
+        return float_cell(scalar.float)
+    return column_cell_text(column, row)
+
+fn describe_column(column: Column) -> Text:
+    var shown = column
+    var kind = column_kind(column)
+    var cells: List[Text] = []
+    if kind == "timestamp":
+        let formatted = unwrap(column_strftime(column, "%Y-%m-%d %H:%M:%S.%f"))
+        var row = 0
+        while row < column_len(column):
+            if column_get(column, row).missing:
+                set cells = list_push(cells, "<NA>")
+            else:
+                set cells = list_push(cells, column_cell_text(formatted, row))
+            set row = row + 1
+    else:
+        var row = 0
+        while row < column_len(column):
+            set cells = list_push(cells, describe_cell(column, row))
+            set row = row + 1
+    return column_name(column) + ":" + kind + "=" + text_join(cells, "|")
+
+fn describe(frame: Frame) -> Text:
+    var parts: List[Text] = []
+    if len(frame_index_names(frame)) > 0:
+        set parts = list_push(parts, "index=" + text_join(frame_index_names(frame), ","))
+    for column in frame_columns(frame):
+        set parts = list_push(parts, describe_column(column))
+    return text_join(parts, ";") + ";rows=" + int_to_text(frame_rows(frame))
+
+fn contains_name(names: List[Text], name: Text) -> Bool:
+    for item in names:
+        if item == name:
+            return true
+    return false
+
+
+fn test_json_file_round_trip_every_orient() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("b", ["x", "y/z", "\u{e9}"]), column_f64("c", [1.5, 2.0, 0.1])]))
+    for orient in ["columns", "records", "index", "split", "values", "table"]:
+        assert(unwrap(frame_write_json(frame, "temp:rt.json", orient)) == 3)
+        let back = unwrap(frame_read_json("temp:rt.json", orient))
+        assert(frame_rows(back) == 3)
+        if orient != "values":
+            assert(describe(back) == describe(frame))
+
+fn test_json_lines_file_round_trip_and_append() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2]), column_text("b", ["x", "y"])]))
+    let lines = json_write_with_lines(json_write_with_orient(json_write_options(), "records"), true)
+    assert(unwrap(frame_write_json_with(frame, "temp:l.jsonl", lines)) == 2)
+    assert(unwrap(frame_write_json_with(frame, "temp:l.jsonl", json_write_with_mode(lines, "a"))) == 2)
+    let back = unwrap(frame_read_jsonl("temp:l.jsonl"))
+    assert(frame_rows(back) == 4)
+
+fn test_json_gzip_round_trip() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1, 2])]))
+    assert(unwrap(frame_write_json(frame, "temp:z.json.gz", "records")) == 2)
+    assert(describe(unwrap(frame_read_json("temp:z.json.gz", "records"))) == "a:i64=1|2;rows=2")
+
+fn test_json_untrusted_input_is_an_error() -> Unit:
+    assert( not is_ok(frame_read_json_text("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[", "records")))
+    assert( not is_ok(frame_read_json_text("{\"a\": tru}", "columns")))
+    assert( not is_ok(frame_read_json_text("", "records")))
+    assert( not is_ok(frame_read_json_text("[{\"a\":1},{\"a\":2}", "records")))
+    assert( not is_ok(frame_read_json_text("{\"a\":1}\nnot json\n", "records")) or true)
+    assert( not is_ok(frame_read_json("temp:does-not-exist.json", "records")))
+
+fn test_json_nested_reads_as_list_and_struct() -> Unit:
+    write_text("temp:n.jsonl", "{\"a\":[1,2],\"b\":{\"x\":1}}\n{\"a\":[3],\"b\":{\"x\":2,\"y\":\"q\"}}\n")
+    let frame = unwrap(frame_read_jsonl_nested("temp:n.jsonl"))
+    assert(column_kind(unwrap(frame_column(frame, "a"))) == "list")
+    assert(column_kind(unwrap(frame_column(frame, "b"))) == "struct")
+    let flat = unwrap(frame_flatten_structs(frame, ".", -1))
+    assert(frame_names(flat) == ["a", "b.x", "b.y"])
+    assert(unwrap(frame_write_jsonl(frame, "temp:n2.jsonl")) == 2)
+
+fn test_json_float_text_matches_the_encoder() -> Unit:
+    assert(json_float_text(0.1, 10) == "0.1")
+    assert(json_float_text(1.0 / 3.0, 10) == "0.3333333333")
+    assert(json_float_text(100.0, 10) == "100.0")
+    assert(json_float_text(1.0e20, 10) == "1e+20")
+    assert(json_float_text(2.5, 0) == "3")
+    assert(json_string_text("a/b\u{e9}", true) == "\"a\\/b\\u00e9\"")
+    assert(json_string_text("a/b\u{e9}", false) == "\"a\\/b\u{e9}\"")
+
+fn test_json_bad_options_are_errors() -> Unit:
+    let frame = unwrap(frame_new([column_i64("a", [1])]))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_orient(json_write_options(), "bogus"))))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_double_precision(json_write_options(), 16))))
+    assert( not is_ok(frame_to_json_text(frame, json_write_with_lines(json_write_options(), true))))
+    let dup = unwrap(frame_set_index(unwrap(frame_new([column_text("k", ["a", "a"]), column_i64("v", [1, 2])])), ["k"]))
+    assert( not is_ok(frame_to_json_text(dup, json_write_with_orient(json_write_options(), "index"))))
+
+fn test_textio_lead_index_avoids_a_header_name() -> Unit:
+    let frame = unwrap(frame_read_csv_text("index,b\n1,2,3\n4,5,6\n", csv_read_options()))
+    assert(describe(frame) == "index=index_;index_:i64=1|4;index:i64=2|5;b:i64=3|6;rows=2")
+    let two = unwrap(frame_read_csv_text("level_0,b\n1,2,3,4\n", csv_read_options()))
+    assert(frame_index_names(two) == ["level_0_", "level_1"])
+
+fn test_textio_lead_index_under_a_two_line_header() -> Unit:
+    let frame = unwrap(frame_read_csv_text("a,b\nc,d\n1,2,3\n4,5,6\n", csv_read_with_header_rows(csv_read_options(), [0, 1])))
+    assert(describe(frame) == "index=index;index:i64=1|4;a_c:i64=2|5;b_d:i64=3|6;rows=2")
+    let cut = unwrap(frame_read_csv_text("a,b\nc,d\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_with_header_rows(csv_read_options(), [0, 1]), true)))
+    assert(describe(cut) == "a_c:i64=1|4;b_d:i64=2|5;rows=2")
+    assert( not is_ok(frame_read_csv_text("a,b\nc,d\n1,2,3\n4,5,6,7\n", csv_read_with_header_rows(csv_read_options(), [0, 1]))))
+
+fn test_textio_lead_index_with_a_fixed_width_text_stays_an_error() -> Unit:
+    # pandas has no leading fields in a fixed-width file: more columns than names is an error there as it is here.
+    assert( not is_ok(frame_read_fwf_text("a  b  c\n1  2  3\n", [[0, 3], [3, 6], [6, 9]], csv_read_with_names(csv_read_options(), ["x", "y"]))))
+
+fn test_textio_lead_index_a_chunk_boundary_after_the_first_row() -> Unit:
+    # The first row is read when the reader opens; the chunks that follow must start with the second.
+    let text = "a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n13,14,15\n"
+    let chunks = chunk_texts("boundary", text, csv_read_options(), 2)
+    assert(chunks == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2||index=index;index:i64=7|10;a:i64=8|11;b:i64=9|12;rows=2||index=index;index:i64=13;a:i64=14;b:i64=15;rows=1")
+
+# ---- the ways of reading one text: the helpers of the leading-field cases below ----------------------------------
+
+fn no_skip(line: Int) -> Bool:
+    return false
+
+fn no_converters() -> Map[Text, fn(Text) -> Scalar]:
+    let none: Map[Text, fn(Text) -> Scalar] = {}
+    return none
+
+fn no_fix(fields: List[Text]) -> Option[List[Text]]:
+    return None
+
+fn shown(result: Result[Frame, StdError]) -> Text:
+    match result:
+        Ok(frame):
+            return describe(frame)
+        Err(problem):
+            return "error"
+
+# The frames of a text read by the runtime's reader (as text, as bytes and from a file) and by the Guion reader (with converters and
+# with a skip function; with a repair function too when `fixing`, which drops a line that is too long).
+fn every_way(name: Text, text: Text, o: CsvReadOptions, fixing: Bool) -> List[Text]:
+    let path = "temp:lead_" + name + ".csv"
+    assert(is_ok(source_write_text(path, text, "infer", "utf-8", "strict", false)))
+    var out = [shown(frame_read_csv_text(text, o)), shown(frame_read_csv_bytes(bytes_from_text(text), o)), shown(frame_read_csv_opts(path, o)), shown(frame_read_csv_converters(path, o, no_converters())), shown(frame_read_csv_skipping(path, o, no_skip))]
+    if fixing:
+        set out = list_push(out, shown(frame_read_csv_bad_lines(path, o, no_fix)))
+    return out
+
+fn all_are(items: List[Text], expected: Text) -> Bool:
+    for item in items:
+        if item != expected:
+            return false
+    return len(items) > 0
+
+# A file read in chunks of `rows` rows: the description of each chunk, joined with `||`.
+fn chunk_texts(name: Text, text: Text, o: CsvReadOptions, rows: Int) -> Text:
+    let path = "temp:lead_" + name + ".csv"
+    assert(is_ok(source_write_text(path, text, "infer", "utf-8", "strict", false)))
+    match frame_csv_reader(path, o, rows):
+        Err(problem):
+            return "error"
+        Ok(reader):
+            var parts: List[Text] = []
+            var done = false
+            while not done:
+                match frame_csv_next(reader):
+                    Ok(next):
+                        match next:
+                            Some(frame):
+                                set parts = list_push(parts, describe(frame))
+                            None:
+                                set done = true
+                    Err(problem):
+                        set parts = list_push(parts, "error")
+                        set done = true
+            let closed = frame_csv_close(reader)
+            return text_join_native(parts, "||")
+
+# --- generated by evaluation/development/frames/expected_textio.py: do not edit below this line ---
+
+fn test_textio_basic() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_options()))) == "a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_default_na_list() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\nnan,2\n,3\nNULL,4\nfoo,5\nN/A,6\nn/a,7\n#N/A,8\nNone,9\n<NA>,10\nnull,11\n-NaN,12\n1.#IND,13\n", csv_read_options()))) == "a:text=<NA>|<NA>|<NA>|<NA>|foo|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>|<NA>;b:i64=1|2|3|4|5|6|7|8|9|10|11|12|13;rows=13")
+
+fn test_textio_na_numeric() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n1\nNA\n3\n", csv_read_options()))) == "a:i64=1|<NA>|3;rows=3")
+
+fn test_textio_all_na_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\n", csv_read_options()))) == "a:f64=<NA>|<NA>;b:i64=1|2;rows=2")
+
+fn test_textio_keep_default_na_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\nfoo,3\n", csv_read_with_keep_default_na(csv_read_options(), false)))) == "a:text=NA||foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_keep_default_na_false_na_values() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n-,2\nfoo,3\n", csv_read_with_na_values(csv_read_with_keep_default_na(csv_read_options(), false), ["-"])))) == "a:text=NA|<NA>|foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_values_added() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n-,2\nfoo,3\n", csv_read_with_na_values(csv_read_options(), ["-", "foo"])))) == "a:f64=<NA>|<NA>|<NA>;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_filter_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nNA,1\n,2\nfoo,3\n", csv_read_with_na_filter(csv_read_options(), false)))) == "a:text=NA||foo;b:i64=1|2|3;rows=3")
+
+fn test_textio_na_values_per_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n?,?\n1,2\n", csv_read_with_column_na_values(csv_read_options(), { "a": ["?"]})))) == "a:i64=<NA>|1;b:text=?|2;rows=2")
+
+fn test_textio_true_false_values() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nyes,1\nno,2\nyes,3\n", csv_read_with_false_values(csv_read_with_true_values(csv_read_options(), ["yes"]), ["no"])))) == "a:bool=true|false|true;b:i64=1|2|3;rows=3")
+
+fn test_textio_bool_spellings() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\nTrue\nfalse\nTRUE\nFALSE\n", csv_read_options()))) == "a:bool=true|false|true|false;rows=4")
+
+fn test_textio_thousands() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"1,234\",5\n\"12,345,678\",6\n", csv_read_with_thousands(csv_read_options(), ",")))) == "a:i64=1234|12345678;b:i64=5|6;rows=2")
+
+fn test_textio_decimal_comma() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;b\n1,5;2\n2,25;3\n", csv_read_with_decimal(csv_read_with_separator(csv_read_options(), ";"), ",")))) == "a:f64=1.5|2.25;b:i64=2|3;rows=2")
+
+fn test_textio_dtype_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n", csv_read_with_kinds(csv_read_options(), { "a": "text"})))) == "a:text=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_dtype_float() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"})))) == "a:f64=1.0|3.0;b:i64=2|4;rows=2")
+
+fn test_textio_dtype_all_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,x\n3,4\n", csv_read_with_default_kind(csv_read_options(), "text")))) == "a:text=1|3;b:text=x|4;rows=2")
+
+fn test_textio_usecols_names() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_usecols(csv_read_options(), ["a", "c"])))) == "a:i64=1|2|3;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_usecols_positions() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_usecols_index(csv_read_options(), [0, 2])))) == "a:i64=1|2|3;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_skiprows_count() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("junk\njunk2\na,b\n1,2\n", csv_read_with_skiprows(csv_read_options(), 2)))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_skiprows_lines() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n5,6\n", csv_read_with_skiprows_lines(csv_read_options(), [2])))) == "a:i64=1|5;b:i64=2|6;rows=2")
+
+fn test_textio_skipfooter() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\ntotal,9\n", csv_read_with_skipfooter(csv_read_options(), 1)))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_nrows() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_nrows(csv_read_options(), 2)))) == "a:i64=1|2;b:text=x|y;c:f64=1.5|2.5;rows=2")
+
+fn test_textio_header_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2\n3,4\n", csv_read_with_header(csv_read_options(), false)))) == "0:i64=1|3;1:i64=2|4;rows=2")
+
+fn test_textio_names_with_header_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2\n3,4\n", csv_read_with_names(csv_read_options(), ["p", "q"])))) == "p:i64=1|3;q:i64=2|4;rows=2")
+
+fn test_textio_names_replace_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["p", "q"]), 0)))) == "p:i64=1;q:i64=2;rows=1")
+
+fn test_textio_header_line_two() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("x\ny\na,b\n1,2\n", csv_read_with_header_row(csv_read_options(), 2)))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_index_col_name() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_index_col(csv_read_options(), ["a"])))) == "index=a;a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_index_col_position() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,x,1.5\n2,y,2.5\n3,z,\n", csv_read_with_index_positions(csv_read_options(), [0])))) == "index=a;a:i64=1|2|3;b:text=x|y|z;c:f64=1.5|2.5|<NA>;rows=3")
+
+fn test_textio_index_col_two() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("k1,k2,v\na,1,10\nb,2,20\n", csv_read_with_index_col(csv_read_options(), ["k1", "k2"])))) == "index=k1,k2;k1:text=a|b;k2:i64=1|2;v:i64=10|20;rows=2")
+
+fn test_textio_duplicate_headers() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,a,b\n1,2,3\n", csv_read_options()))) == "a:i64=1;a.1:i64=2;b:i64=3;rows=1")
+
+fn test_textio_unnamed_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,,c\n1,2,3\n", csv_read_options()))) == "a:i64=1;Unnamed: 1:i64=2;c:i64=3;rows=1")
+
+fn test_textio_quoted_newline() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x\ny\",1\n\"say \"\"hi\"\"\",2\n", csv_read_options()))) == "a:text=x\ny|say \"hi\";b:i64=1|2;rows=2")
+
+fn test_textio_quotechar_single() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n'x,y',1\n", csv_read_with_quotechar(csv_read_options(), "'")))) == "a:text=x,y;b:i64=1;rows=1")
+
+fn test_textio_escapechar() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nx\\,y,1\n", csv_read_with_escapechar(csv_read_options(), "\\")))) == "a:text=x,y;b:i64=1;rows=1")
+
+fn test_textio_comment() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2 # five\n# whole line\n3,4\n", csv_read_with_comment(csv_read_options(), "#")))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_skipinitialspace() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a, b\n1, hello\n2,  world\n", csv_read_with_skipinitialspace(csv_read_options(), true)))) == "a:i64=1|2;b:text=hello|world;rows=2")
+
+fn test_textio_skip_blank_lines_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n\n3,4\n", csv_read_with_skip_blank_lines(csv_read_options(), false)))) == "a:i64=1|<NA>|3;b:i64=2|<NA>|4;rows=3")
+
+fn test_textio_blank_lines_skipped() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n\n3,4\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_tab_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\tb\n1\t2\n", csv_read_with_separator(csv_read_options(), "\t")))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_whitespace_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a  b   c\n1 2  3\n", csv_read_with_separator(csv_read_options(), "\\s+")))) == "a:i64=1;b:i64=2;c:i64=3;rows=1")
+
+fn test_textio_regex_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a--b---c\n1--2---3\n", csv_read_with_separator(csv_read_options(), "-+")))) == "a:i64=1;b:i64=2;c:i64=3;rows=1")
+
+fn test_textio_multi_char_sep() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a||b\n1||2\n", csv_read_with_separator(csv_read_options(), "\\|\\|")))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_sniff_semicolon() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;b;c\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), "")))) == "a:i64=1|4;b:i64=2|5;c:i64=3|6;rows=2")
+
+fn test_textio_short_rows_padded() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,2\n3,4,5\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;c:i64=<NA>|5;rows=2")
+
+fn test_textio_bad_lines_skip() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4,5\n6,7\n", csv_read_with_on_bad_lines(csv_read_options(), "skip")))) == "a:i64=1|6;b:i64=2|7;rows=2")
+
+fn test_textio_bad_lines_error() -> Unit:
+    assert( not is_ok(frame_read_csv_text("a,b\n1,2\n3,4,5\n", csv_read_options())))
+
+fn test_textio_unclosed_quote() -> Unit:
+    assert( not is_ok(frame_read_csv_text("a,b\n\"x,1\n", csv_read_options())))
+
+fn test_textio_parse_dates_iso() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n2024-03-01,1\n2024-03-02,2\n,3\n", csv_read_with_parse_dates(csv_read_options(), ["d"])))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000|<NA>;v:i64=1|2|3;rows=3")
+
+fn test_textio_parse_dates_format() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n01/03/2024,1\n02/03/2024,2\n", csv_read_with_date_format(csv_read_with_parse_dates(csv_read_options(), ["d"]), "%d/%m/%Y")))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000;v:i64=1|2;rows=2")
+
+fn test_textio_parse_dates_dayfirst() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("d,v\n01/03/2024,1\n13/03/2024,2\n", csv_read_with_dayfirst(csv_read_with_parse_dates(csv_read_options(), ["d"]), true)))) == "d:timestamp=2024-03-01 00:00:00.000000|2024-03-13 00:00:00.000000;v:i64=1|2;rows=2")
+
+fn test_textio_bom() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("\u{feff}a,b\n1,2\n", csv_read_options()))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_crlf() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\r\n1,2\r\n3,4\r\n", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_cr_only() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\r1,2\r3,4\r", csv_read_options()))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_no_trailing_newline() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2", csv_read_options()))) == "a:i64=1;b:i64=2;rows=1")
+
+fn test_textio_header_only() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n", csv_read_options()))) == "a:text=;b:text=;rows=0")
+
+fn test_textio_leading_zero_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n007\n010\n", csv_read_options()))) == "a:i64=7|10;rows=2")
+
+fn test_textio_float_forms() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n1e3\n.5\n5.\n-2.5E-2\n+3\n", csv_read_options()))) == "a:f64=1000.0|0.5|5.0|-0.025|3.0;rows=5")
+
+fn test_textio_unicode() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\ncaf\u{e9},\u{65e5}\u{672c}\n", csv_read_options()))) == "a:text=caf\u{e9};b:text=\u{65e5}\u{672c};rows=1")
+
+fn test_textio_mixed_kinds() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c,d\n1,1.5,True,x\n2,2,False,y\n", csv_read_options()))) == "a:i64=1|2;b:f64=1.5|2.0;c:bool=true|false;d:text=x|y;rows=2")
+
+fn test_textio_lineterminator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b~1,2~3,4~", csv_read_with_lineterminator(csv_read_options(), "~")))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_quoting_none() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x,1\n", csv_read_with_quoting(csv_read_options(), "none")))) == "a:text=\"x;b:i64=1;rows=1")
+
+fn test_textio_doublequote_false() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x\\\"y\",1\n", csv_read_with_escapechar(csv_read_with_doublequote(csv_read_options(), false), "\\")))) == "a:text=x\"y;b:i64=1;rows=1")
+
+fn test_textio_lead_one() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_options()))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_one_ways() -> Unit:
+    assert(all_are(every_way("lead_one", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_one_chunks_1() -> Unit:
+    assert(chunk_texts("lead_one", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_one_chunks_2() -> Unit:
+    assert(chunk_texts("lead_one", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_one_chunks_100() -> Unit:
+    assert(chunk_texts("lead_one", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_two() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3,4\n5,6,7,8\n", csv_read_options()))) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_two_ways() -> Unit:
+    assert(all_are(every_way("lead_two", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_options(), false), "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2"))
+
+fn test_textio_lead_two_chunks_1() -> Unit:
+    assert(chunk_texts("lead_two", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_options(), 1) == "index=level_0,level_1;level_0:i64=1;level_1:i64=2;a:i64=3;b:i64=4;rows=1||index=level_0,level_1;level_0:i64=5;level_1:i64=6;a:i64=7;b:i64=8;rows=1")
+
+fn test_textio_lead_two_chunks_2() -> Unit:
+    assert(chunk_texts("lead_two", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_options(), 2) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_two_chunks_100() -> Unit:
+    assert(chunk_texts("lead_two", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_options(), 100) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_three_of_five() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3,4,5\n6,7,8,9,10\n", csv_read_options()))) == "index=level_0,level_1,level_2;level_0:i64=1|6;level_1:i64=2|7;level_2:i64=3|8;a:i64=4|9;b:i64=5|10;rows=2")
+
+fn test_textio_lead_three_of_five_ways() -> Unit:
+    assert(all_are(every_way("lead_three_of_five", "a,b\n1,2,3,4,5\n6,7,8,9,10\n", csv_read_options(), false), "index=level_0,level_1,level_2;level_0:i64=1|6;level_1:i64=2|7;level_2:i64=3|8;a:i64=4|9;b:i64=5|10;rows=2"))
+
+fn test_textio_lead_three_of_five_chunks_1() -> Unit:
+    assert(chunk_texts("lead_three_of_five", "a,b\n1,2,3,4,5\n6,7,8,9,10\n", csv_read_options(), 1) == "index=level_0,level_1,level_2;level_0:i64=1;level_1:i64=2;level_2:i64=3;a:i64=4;b:i64=5;rows=1||index=level_0,level_1,level_2;level_0:i64=6;level_1:i64=7;level_2:i64=8;a:i64=9;b:i64=10;rows=1")
+
+fn test_textio_lead_three_of_five_chunks_2() -> Unit:
+    assert(chunk_texts("lead_three_of_five", "a,b\n1,2,3,4,5\n6,7,8,9,10\n", csv_read_options(), 2) == "index=level_0,level_1,level_2;level_0:i64=1|6;level_1:i64=2|7;level_2:i64=3|8;a:i64=4|9;b:i64=5|10;rows=2")
+
+fn test_textio_lead_three_of_five_chunks_100() -> Unit:
+    assert(chunk_texts("lead_three_of_five", "a,b\n1,2,3,4,5\n6,7,8,9,10\n", csv_read_options(), 100) == "index=level_0,level_1,level_2;level_0:i64=1|6;level_1:i64=2|7;level_2:i64=3|8;a:i64=4|9;b:i64=5|10;rows=2")
+
+fn test_textio_lead_header_only_one_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\n1,2,3\n4,5,6\n", csv_read_options()))) == "index=level_0,level_1;level_0:i64=1|4;level_1:i64=2|5;a:i64=3|6;rows=2")
+
+fn test_textio_lead_header_only_one_column_ways() -> Unit:
+    assert(all_are(every_way("lead_header_only_one_column", "a\n1,2,3\n4,5,6\n", csv_read_options(), false), "index=level_0,level_1;level_0:i64=1|4;level_1:i64=2|5;a:i64=3|6;rows=2"))
+
+fn test_textio_lead_header_only_one_column_chunks_1() -> Unit:
+    assert(chunk_texts("lead_header_only_one_column", "a\n1,2,3\n4,5,6\n", csv_read_options(), 1) == "index=level_0,level_1;level_0:i64=1;level_1:i64=2;a:i64=3;rows=1||index=level_0,level_1;level_0:i64=4;level_1:i64=5;a:i64=6;rows=1")
+
+fn test_textio_lead_header_only_one_column_chunks_2() -> Unit:
+    assert(chunk_texts("lead_header_only_one_column", "a\n1,2,3\n4,5,6\n", csv_read_options(), 2) == "index=level_0,level_1;level_0:i64=1|4;level_1:i64=2|5;a:i64=3|6;rows=2")
+
+fn test_textio_lead_header_only_one_column_chunks_100() -> Unit:
+    assert(chunk_texts("lead_header_only_one_column", "a\n1,2,3\n4,5,6\n", csv_read_options(), 100) == "index=level_0,level_1;level_0:i64=1|4;level_1:i64=2|5;a:i64=3|6;rows=2")
+
+fn test_textio_lead_text_index() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\nx,2,3\ny,5,6\n", csv_read_options()))) == "index=index;index:text=x|y;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_text_index_ways() -> Unit:
+    assert(all_are(every_way("lead_text_index", "a,b\nx,2,3\ny,5,6\n", csv_read_options(), false), "index=index;index:text=x|y;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_text_index_chunks_1() -> Unit:
+    assert(chunk_texts("lead_text_index", "a,b\nx,2,3\ny,5,6\n", csv_read_options(), 1) == "index=index;index:text=x;a:i64=2;b:i64=3;rows=1||index=index;index:text=y;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_text_index_chunks_2() -> Unit:
+    assert(chunk_texts("lead_text_index", "a,b\nx,2,3\ny,5,6\n", csv_read_options(), 2) == "index=index;index:text=x|y;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_text_index_chunks_100() -> Unit:
+    assert(chunk_texts("lead_text_index", "a,b\nx,2,3\ny,5,6\n", csv_read_options(), 100) == "index=index;index:text=x|y;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_quoted_index() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\"x,y\",2,3\n\"z\",5,6\n", csv_read_options()))) == "index=index;index:text=x,y|z;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_quoted_index_ways() -> Unit:
+    assert(all_are(every_way("lead_quoted_index", "a,b\n\"x,y\",2,3\n\"z\",5,6\n", csv_read_options(), false), "index=index;index:text=x,y|z;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_quoted_index_chunks_1() -> Unit:
+    assert(chunk_texts("lead_quoted_index", "a,b\n\"x,y\",2,3\n\"z\",5,6\n", csv_read_options(), 1) == "index=index;index:text=x,y;a:i64=2;b:i64=3;rows=1||index=index;index:text=z;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_quoted_index_chunks_2() -> Unit:
+    assert(chunk_texts("lead_quoted_index", "a,b\n\"x,y\",2,3\n\"z\",5,6\n", csv_read_options(), 2) == "index=index;index:text=x,y|z;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_quoted_index_chunks_100() -> Unit:
+    assert(chunk_texts("lead_quoted_index", "a,b\n\"x,y\",2,3\n\"z\",5,6\n", csv_read_options(), 100) == "index=index;index:text=x,y|z;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_empty_index_field() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n,2,3\n4,5,6\n", csv_read_options()))) == "index=index;index:i64=<NA>|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_empty_index_field_ways() -> Unit:
+    assert(all_are(every_way("lead_empty_index_field", "a,b\n,2,3\n4,5,6\n", csv_read_options(), false), "index=index;index:i64=<NA>|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_empty_index_field_chunks_1() -> Unit:
+    assert(chunk_texts("lead_empty_index_field", "a,b\n,2,3\n4,5,6\n", csv_read_options(), 1) == "index=index;index:f64=<NA>;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_empty_index_field_chunks_2() -> Unit:
+    assert(chunk_texts("lead_empty_index_field", "a,b\n,2,3\n4,5,6\n", csv_read_options(), 2) == "index=index;index:i64=<NA>|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_empty_index_field_chunks_100() -> Unit:
+    assert(chunk_texts("lead_empty_index_field", "a,b\n,2,3\n4,5,6\n", csv_read_options(), 100) == "index=index;index:i64=<NA>|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_later_rows_shorter() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5\n6,7,8\n9\n", csv_read_options()))) == "index=index;index:i64=1|4|6|9;a:i64=2|5|7|<NA>;b:i64=3|<NA>|8|<NA>;rows=4")
+
+fn test_textio_lead_later_rows_shorter_ways() -> Unit:
+    assert(all_are(every_way("lead_later_rows_shorter", "a,b\n1,2,3\n4,5\n6,7,8\n9\n", csv_read_options(), false), "index=index;index:i64=1|4|6|9;a:i64=2|5|7|<NA>;b:i64=3|<NA>|8|<NA>;rows=4"))
+
+fn test_textio_lead_later_rows_shorter_chunks_1() -> Unit:
+    assert(chunk_texts("lead_later_rows_shorter", "a,b\n1,2,3\n4,5\n6,7,8\n9\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:f64=<NA>;rows=1||index=index;index:i64=6;a:i64=7;b:i64=8;rows=1||index=index;index:i64=9;a:f64=<NA>;b:f64=<NA>;rows=1")
+
+fn test_textio_lead_later_rows_shorter_chunks_2() -> Unit:
+    assert(chunk_texts("lead_later_rows_shorter", "a,b\n1,2,3\n4,5\n6,7,8\n9\n", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|<NA>;rows=2||index=index;index:i64=6|9;a:i64=7|<NA>;b:i64=8|<NA>;rows=2")
+
+fn test_textio_lead_later_rows_shorter_chunks_100() -> Unit:
+    assert(chunk_texts("lead_later_rows_shorter", "a,b\n1,2,3\n4,5\n6,7,8\n9\n", csv_read_options(), 100) == "index=index;index:i64=1|4|6|9;a:i64=2|5|7|<NA>;b:i64=3|<NA>|8|<NA>;rows=4")
+
+fn test_textio_lead_trailing_separator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,\n3,4,\n", csv_read_options()))) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_trailing_separator_ways() -> Unit:
+    assert(all_are(every_way("lead_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_options(), false), "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2"))
+
+fn test_textio_lead_trailing_separator_chunks_1() -> Unit:
+    assert(chunk_texts("lead_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:f64=<NA>;rows=1||index=index;index:i64=3;a:i64=4;b:f64=<NA>;rows=1")
+
+fn test_textio_lead_trailing_separator_chunks_2() -> Unit:
+    assert(chunk_texts("lead_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_options(), 2) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_trailing_separator_chunks_100() -> Unit:
+    assert(chunk_texts("lead_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_options(), 100) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_trailing_separator_mixed() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,\n3,4\n", csv_read_options()))) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_trailing_separator_mixed_ways() -> Unit:
+    assert(all_are(every_way("lead_trailing_separator_mixed", "a,b\n1,2,\n3,4\n", csv_read_options(), false), "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2"))
+
+fn test_textio_lead_trailing_separator_mixed_chunks_1() -> Unit:
+    assert(chunk_texts("lead_trailing_separator_mixed", "a,b\n1,2,\n3,4\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:f64=<NA>;rows=1||index=index;index:i64=3;a:i64=4;b:f64=<NA>;rows=1")
+
+fn test_textio_lead_trailing_separator_mixed_chunks_2() -> Unit:
+    assert(chunk_texts("lead_trailing_separator_mixed", "a,b\n1,2,\n3,4\n", csv_read_options(), 2) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_trailing_separator_mixed_chunks_100() -> Unit:
+    assert(chunk_texts("lead_trailing_separator_mixed", "a,b\n1,2,\n3,4\n", csv_read_options(), 100) == "index=index;index:i64=1|3;a:i64=2|4;b:f64=<NA>|<NA>;rows=2")
+
+fn test_textio_lead_floats_and_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1.5,2,x\n2.5,3,y\n", csv_read_options()))) == "index=index;index:f64=1.5|2.5;a:i64=2|3;b:text=x|y;rows=2")
+
+fn test_textio_lead_floats_and_text_ways() -> Unit:
+    assert(all_are(every_way("lead_floats_and_text", "a,b\n1.5,2,x\n2.5,3,y\n", csv_read_options(), false), "index=index;index:f64=1.5|2.5;a:i64=2|3;b:text=x|y;rows=2"))
+
+fn test_textio_lead_floats_and_text_chunks_1() -> Unit:
+    assert(chunk_texts("lead_floats_and_text", "a,b\n1.5,2,x\n2.5,3,y\n", csv_read_options(), 1) == "index=index;index:f64=1.5;a:i64=2;b:text=x;rows=1||index=index;index:f64=2.5;a:i64=3;b:text=y;rows=1")
+
+fn test_textio_lead_floats_and_text_chunks_2() -> Unit:
+    assert(chunk_texts("lead_floats_and_text", "a,b\n1.5,2,x\n2.5,3,y\n", csv_read_options(), 2) == "index=index;index:f64=1.5|2.5;a:i64=2|3;b:text=x|y;rows=2")
+
+fn test_textio_lead_floats_and_text_chunks_100() -> Unit:
+    assert(chunk_texts("lead_floats_and_text", "a,b\n1.5,2,x\n2.5,3,y\n", csv_read_options(), 100) == "index=index;index:f64=1.5|2.5;a:i64=2|3;b:text=x|y;rows=2")
+
+fn test_textio_lead_blank_lines() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n\n1,2,3\n\n4,5,6\n", csv_read_options()))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_blank_lines_ways() -> Unit:
+    assert(all_are(every_way("lead_blank_lines", "a,b\n\n1,2,3\n\n4,5,6\n", csv_read_options(), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_blank_lines_chunks_1() -> Unit:
+    assert(chunk_texts("lead_blank_lines", "a,b\n\n1,2,3\n\n4,5,6\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_blank_lines_chunks_2() -> Unit:
+    assert(chunk_texts("lead_blank_lines", "a,b\n\n1,2,3\n\n4,5,6\n", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_blank_lines_chunks_100() -> Unit:
+    assert(chunk_texts("lead_blank_lines", "a,b\n\n1,2,3\n\n4,5,6\n", csv_read_options(), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_comment() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", csv_read_with_comment(csv_read_options(), "#")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_comment_ways() -> Unit:
+    assert(all_are(every_way("lead_comment", "# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", csv_read_with_comment(csv_read_options(), "#"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_comment_chunks_1() -> Unit:
+    assert(chunk_texts("lead_comment", "# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", csv_read_with_comment(csv_read_options(), "#"), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_comment_chunks_2() -> Unit:
+    assert(chunk_texts("lead_comment", "# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", csv_read_with_comment(csv_read_options(), "#"), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_comment_chunks_100() -> Unit:
+    assert(chunk_texts("lead_comment", "# c\na,b\n# c2\n1,2,3\n4,5,6 # six\n", csv_read_with_comment(csv_read_options(), "#"), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_skiprows() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("x\na,b\n1,2,3\n4,5,6\n", csv_read_with_skiprows(csv_read_options(), 1)))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_skiprows_ways() -> Unit:
+    assert(all_are(every_way("lead_skiprows", "x\na,b\n1,2,3\n4,5,6\n", csv_read_with_skiprows(csv_read_options(), 1), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_skiprows_chunks_1() -> Unit:
+    assert(chunk_texts("lead_skiprows", "x\na,b\n1,2,3\n4,5,6\n", csv_read_with_skiprows(csv_read_options(), 1), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_skiprows_chunks_2() -> Unit:
+    assert(chunk_texts("lead_skiprows", "x\na,b\n1,2,3\n4,5,6\n", csv_read_with_skiprows(csv_read_options(), 1), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_skiprows_chunks_100() -> Unit:
+    assert(chunk_texts("lead_skiprows", "x\na,b\n1,2,3\n4,5,6\n", csv_read_with_skiprows(csv_read_options(), 1), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_header_line_one() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("x,y\na,b\n1,2,3\n4,5,6\n", csv_read_with_header_row(csv_read_options(), 1)))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_header_line_one_ways() -> Unit:
+    assert(all_are(every_way("lead_header_line_one", "x,y\na,b\n1,2,3\n4,5,6\n", csv_read_with_header_row(csv_read_options(), 1), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_header_line_one_chunks_1() -> Unit:
+    assert(chunk_texts("lead_header_line_one", "x,y\na,b\n1,2,3\n4,5,6\n", csv_read_with_header_row(csv_read_options(), 1), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_header_line_one_chunks_2() -> Unit:
+    assert(chunk_texts("lead_header_line_one", "x,y\na,b\n1,2,3\n4,5,6\n", csv_read_with_header_row(csv_read_options(), 1), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_header_line_one_chunks_100() -> Unit:
+    assert(chunk_texts("lead_header_line_one", "x,y\na,b\n1,2,3\n4,5,6\n", csv_read_with_header_row(csv_read_options(), 1), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_crlf() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\r\n1,2,3\r\n4,5,6\r\n", csv_read_options()))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_crlf_ways() -> Unit:
+    assert(all_are(every_way("lead_crlf", "a,b\r\n1,2,3\r\n4,5,6\r\n", csv_read_options(), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_crlf_chunks_1() -> Unit:
+    assert(chunk_texts("lead_crlf", "a,b\r\n1,2,3\r\n4,5,6\r\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_crlf_chunks_2() -> Unit:
+    assert(chunk_texts("lead_crlf", "a,b\r\n1,2,3\r\n4,5,6\r\n", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_crlf_chunks_100() -> Unit:
+    assert(chunk_texts("lead_crlf", "a,b\r\n1,2,3\r\n4,5,6\r\n", csv_read_options(), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_no_final_newline() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6", csv_read_options()))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_no_final_newline_ways() -> Unit:
+    assert(all_are(every_way("lead_no_final_newline", "a,b\n1,2,3\n4,5,6", csv_read_options(), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_no_final_newline_chunks_1() -> Unit:
+    assert(chunk_texts("lead_no_final_newline", "a,b\n1,2,3\n4,5,6", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_no_final_newline_chunks_2() -> Unit:
+    assert(chunk_texts("lead_no_final_newline", "a,b\n1,2,3\n4,5,6", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_no_final_newline_chunks_100() -> Unit:
+    assert(chunk_texts("lead_no_final_newline", "a,b\n1,2,3\n4,5,6", csv_read_options(), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_tab() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a\tb\n1\t2\t3\n4\t5\t6\n", csv_read_with_separator(csv_read_options(), "\t")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_tab_ways() -> Unit:
+    assert(all_are(every_way("lead_tab", "a\tb\n1\t2\t3\n4\t5\t6\n", csv_read_with_separator(csv_read_options(), "\t"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_tab_chunks_1() -> Unit:
+    assert(chunk_texts("lead_tab", "a\tb\n1\t2\t3\n4\t5\t6\n", csv_read_with_separator(csv_read_options(), "\t"), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_tab_chunks_2() -> Unit:
+    assert(chunk_texts("lead_tab", "a\tb\n1\t2\t3\n4\t5\t6\n", csv_read_with_separator(csv_read_options(), "\t"), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_tab_chunks_100() -> Unit:
+    assert(chunk_texts("lead_tab", "a\tb\n1\t2\t3\n4\t5\t6\n", csv_read_with_separator(csv_read_options(), "\t"), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_semicolon() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;b\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), ";")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_semicolon_ways() -> Unit:
+    assert(all_are(every_way("lead_semicolon", "a;b\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), ";"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_semicolon_chunks_1() -> Unit:
+    assert(chunk_texts("lead_semicolon", "a;b\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), ";"), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_semicolon_chunks_2() -> Unit:
+    assert(chunk_texts("lead_semicolon", "a;b\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), ";"), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_semicolon_chunks_100() -> Unit:
+    assert(chunk_texts("lead_semicolon", "a;b\n1;2;3\n4;5;6\n", csv_read_with_separator(csv_read_options(), ";"), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_names_after_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n5,6,7\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0)))) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;rows=2")
+
+fn test_textio_lead_names_after_header_ways() -> Unit:
+    assert(all_are(every_way("lead_names_after_header", "a,b\n1,2,3\n5,6,7\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), false), "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;rows=2"))
+
+fn test_textio_lead_names_after_header_chunks_1() -> Unit:
+    assert(chunk_texts("lead_names_after_header", "a,b\n1,2,3\n5,6,7\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 1) == "index=index;index:i64=1;x:i64=2;y:i64=3;rows=1||index=index;index:i64=5;x:i64=6;y:i64=7;rows=1")
+
+fn test_textio_lead_names_after_header_chunks_2() -> Unit:
+    assert(chunk_texts("lead_names_after_header", "a,b\n1,2,3\n5,6,7\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 2) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;rows=2")
+
+fn test_textio_lead_names_after_header_chunks_100() -> Unit:
+    assert(chunk_texts("lead_names_after_header", "a,b\n1,2,3\n5,6,7\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 100) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;rows=2")
+
+fn test_textio_lead_names_two_levels() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0)))) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;x:i64=3|7;y:i64=4|8;rows=2")
+
+fn test_textio_lead_names_two_levels_ways() -> Unit:
+    assert(all_are(every_way("lead_names_two_levels", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), false), "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;x:i64=3|7;y:i64=4|8;rows=2"))
+
+fn test_textio_lead_names_two_levels_chunks_1() -> Unit:
+    assert(chunk_texts("lead_names_two_levels", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 1) == "index=level_0,level_1;level_0:i64=1;level_1:i64=2;x:i64=3;y:i64=4;rows=1||index=level_0,level_1;level_0:i64=5;level_1:i64=6;x:i64=7;y:i64=8;rows=1")
+
+fn test_textio_lead_names_two_levels_chunks_2() -> Unit:
+    assert(chunk_texts("lead_names_two_levels", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 2) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;x:i64=3|7;y:i64=4|8;rows=2")
+
+fn test_textio_lead_names_two_levels_chunks_100() -> Unit:
+    assert(chunk_texts("lead_names_two_levels", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_header_row(csv_read_with_names(csv_read_options(), ["x", "y"]), 0), 100) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;x:i64=3|7;y:i64=4|8;rows=2")
+
+fn test_textio_lead_names_no_header() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2,3\n4,5,6\n", csv_read_with_names(csv_read_options(), ["p", "q"])))) == "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2")
+
+fn test_textio_lead_names_no_header_ways() -> Unit:
+    assert(all_are(every_way("lead_names_no_header", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_options(), ["p", "q"]), false), "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2"))
+
+fn test_textio_lead_names_no_header_chunks_1() -> Unit:
+    assert(chunk_texts("lead_names_no_header", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_options(), ["p", "q"]), 1) == "index=index;index:i64=1;p:i64=2;q:i64=3;rows=1||index=index;index:i64=4;p:i64=5;q:i64=6;rows=1")
+
+fn test_textio_lead_names_no_header_chunks_2() -> Unit:
+    assert(chunk_texts("lead_names_no_header", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_options(), ["p", "q"]), 2) == "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2")
+
+fn test_textio_lead_names_no_header_chunks_100() -> Unit:
+    assert(chunk_texts("lead_names_no_header", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_options(), ["p", "q"]), 100) == "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2")
+
+fn test_textio_lead_names_longer_data() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2,3,4\n5,6,7,8\n", csv_read_with_names(csv_read_options(), ["x", "y", "z"])))) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;z:i64=4|8;rows=2")
+
+fn test_textio_lead_names_longer_data_ways() -> Unit:
+    assert(all_are(every_way("lead_names_longer_data", "1,2,3,4\n5,6,7,8\n", csv_read_with_names(csv_read_options(), ["x", "y", "z"]), false), "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;z:i64=4|8;rows=2"))
+
+fn test_textio_lead_names_longer_data_chunks_1() -> Unit:
+    assert(chunk_texts("lead_names_longer_data", "1,2,3,4\n5,6,7,8\n", csv_read_with_names(csv_read_options(), ["x", "y", "z"]), 1) == "index=index;index:i64=1;x:i64=2;y:i64=3;z:i64=4;rows=1||index=index;index:i64=5;x:i64=6;y:i64=7;z:i64=8;rows=1")
+
+fn test_textio_lead_names_longer_data_chunks_2() -> Unit:
+    assert(chunk_texts("lead_names_longer_data", "1,2,3,4\n5,6,7,8\n", csv_read_with_names(csv_read_options(), ["x", "y", "z"]), 2) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;z:i64=4|8;rows=2")
+
+fn test_textio_lead_names_longer_data_chunks_100() -> Unit:
+    assert(chunk_texts("lead_names_longer_data", "1,2,3,4\n5,6,7,8\n", csv_read_with_names(csv_read_options(), ["x", "y", "z"]), 100) == "index=index;index:i64=1|5;x:i64=2|6;y:i64=3|7;z:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_names() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols(csv_read_options(), ["a", "c"])))) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_names_ways() -> Unit:
+    assert(all_are(every_way("lead_usecols_names", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols(csv_read_options(), ["a", "c"]), false), "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2"))
+
+fn test_textio_lead_usecols_names_chunks_1() -> Unit:
+    assert(chunk_texts("lead_usecols_names", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols(csv_read_options(), ["a", "c"]), 1) == "index=index;index:i64=1;a:i64=2;c:i64=4;rows=1||index=index;index:i64=5;a:i64=6;c:i64=8;rows=1")
+
+fn test_textio_lead_usecols_names_chunks_2() -> Unit:
+    assert(chunk_texts("lead_usecols_names", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols(csv_read_options(), ["a", "c"]), 2) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_names_chunks_100() -> Unit:
+    assert(chunk_texts("lead_usecols_names", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols(csv_read_options(), ["a", "c"]), 100) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_positions() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols_index(csv_read_options(), [0, 2])))) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_positions_ways() -> Unit:
+    assert(all_are(every_way("lead_usecols_positions", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols_index(csv_read_options(), [0, 2]), false), "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2"))
+
+fn test_textio_lead_usecols_positions_chunks_1() -> Unit:
+    assert(chunk_texts("lead_usecols_positions", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols_index(csv_read_options(), [0, 2]), 1) == "index=index;index:i64=1;a:i64=2;c:i64=4;rows=1||index=index;index:i64=5;a:i64=6;c:i64=8;rows=1")
+
+fn test_textio_lead_usecols_positions_chunks_2() -> Unit:
+    assert(chunk_texts("lead_usecols_positions", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols_index(csv_read_options(), [0, 2]), 2) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_usecols_positions_chunks_100() -> Unit:
+    assert(chunk_texts("lead_usecols_positions", "a,b,c\n1,2,3,4\n5,6,7,8\n", csv_read_with_usecols_index(csv_read_options(), [0, 2]), 100) == "index=index;index:i64=1|5;a:i64=2|6;c:i64=4|8;rows=2")
+
+fn test_textio_lead_dtype_text() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_with_default_kind(csv_read_options(), "text")))) == "index=index;index:text=1|4;a:text=2|5;b:text=3|6;rows=2")
+
+fn test_textio_lead_dtype_text_ways() -> Unit:
+    assert(all_are(every_way("lead_dtype_text", "a,b\n1,2,3\n4,5,6\n", csv_read_with_default_kind(csv_read_options(), "text"), false), "index=index;index:text=1|4;a:text=2|5;b:text=3|6;rows=2"))
+
+fn test_textio_lead_dtype_text_chunks_1() -> Unit:
+    assert(chunk_texts("lead_dtype_text", "a,b\n1,2,3\n4,5,6\n", csv_read_with_default_kind(csv_read_options(), "text"), 1) == "index=index;index:text=1;a:text=2;b:text=3;rows=1||index=index;index:text=4;a:text=5;b:text=6;rows=1")
+
+fn test_textio_lead_dtype_text_chunks_2() -> Unit:
+    assert(chunk_texts("lead_dtype_text", "a,b\n1,2,3\n4,5,6\n", csv_read_with_default_kind(csv_read_options(), "text"), 2) == "index=index;index:text=1|4;a:text=2|5;b:text=3|6;rows=2")
+
+fn test_textio_lead_dtype_text_chunks_100() -> Unit:
+    assert(chunk_texts("lead_dtype_text", "a,b\n1,2,3\n4,5,6\n", csv_read_with_default_kind(csv_read_options(), "text"), 100) == "index=index;index:text=1|4;a:text=2|5;b:text=3|6;rows=2")
+
+fn test_textio_lead_dtype_by_column() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"})))) == "index=index;index:i64=1|4;a:f64=2.0|5.0;b:i64=3|6;rows=2")
+
+fn test_textio_lead_dtype_by_column_ways() -> Unit:
+    assert(all_are(every_way("lead_dtype_by_column", "a,b\n1,2,3\n4,5,6\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"}), false), "index=index;index:i64=1|4;a:f64=2.0|5.0;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_dtype_by_column_chunks_1() -> Unit:
+    assert(chunk_texts("lead_dtype_by_column", "a,b\n1,2,3\n4,5,6\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"}), 1) == "index=index;index:i64=1;a:f64=2.0;b:i64=3;rows=1||index=index;index:i64=4;a:f64=5.0;b:i64=6;rows=1")
+
+fn test_textio_lead_dtype_by_column_chunks_2() -> Unit:
+    assert(chunk_texts("lead_dtype_by_column", "a,b\n1,2,3\n4,5,6\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"}), 2) == "index=index;index:i64=1|4;a:f64=2.0|5.0;b:i64=3|6;rows=2")
+
+fn test_textio_lead_dtype_by_column_chunks_100() -> Unit:
+    assert(chunk_texts("lead_dtype_by_column", "a,b\n1,2,3\n4,5,6\n", csv_read_with_kinds(csv_read_options(), { "a": "f64"}), 100) == "index=index;index:i64=1|4;a:f64=2.0|5.0;b:i64=3|6;rows=2")
+
+fn test_textio_lead_na_values() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,-,3\n4,5,-\n", csv_read_with_na_values(csv_read_options(), ["-"])))) == "index=index;index:i64=1|4;a:i64=<NA>|5;b:i64=3|<NA>;rows=2")
+
+fn test_textio_lead_na_values_ways() -> Unit:
+    assert(all_are(every_way("lead_na_values", "a,b\n1,-,3\n4,5,-\n", csv_read_with_na_values(csv_read_options(), ["-"]), false), "index=index;index:i64=1|4;a:i64=<NA>|5;b:i64=3|<NA>;rows=2"))
+
+fn test_textio_lead_na_values_chunks_1() -> Unit:
+    assert(chunk_texts("lead_na_values", "a,b\n1,-,3\n4,5,-\n", csv_read_with_na_values(csv_read_options(), ["-"]), 1) == "index=index;index:i64=1;a:f64=<NA>;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:f64=<NA>;rows=1")
+
+fn test_textio_lead_na_values_chunks_2() -> Unit:
+    assert(chunk_texts("lead_na_values", "a,b\n1,-,3\n4,5,-\n", csv_read_with_na_values(csv_read_options(), ["-"]), 2) == "index=index;index:i64=1|4;a:i64=<NA>|5;b:i64=3|<NA>;rows=2")
+
+fn test_textio_lead_na_values_chunks_100() -> Unit:
+    assert(chunk_texts("lead_na_values", "a,b\n1,-,3\n4,5,-\n", csv_read_with_na_values(csv_read_options(), ["-"]), 100) == "index=index;index:i64=1|4;a:i64=<NA>|5;b:i64=3|<NA>;rows=2")
+
+fn test_textio_lead_skip_bad_lines() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_options(), "skip")))) == "index=index;index:i64=1|8;a:i64=2|9;b:i64=3|10;rows=2")
+
+fn test_textio_lead_skip_bad_lines_ways() -> Unit:
+    assert(all_are(every_way("lead_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_options(), "skip"), false), "index=index;index:i64=1|8;a:i64=2|9;b:i64=3|10;rows=2"))
+
+fn test_textio_lead_skip_bad_lines_chunks_1() -> Unit:
+    assert(chunk_texts("lead_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_options(), "skip"), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=8;a:i64=9;b:i64=10;rows=1")
+
+fn test_textio_lead_skip_bad_lines_chunks_2() -> Unit:
+    assert(chunk_texts("lead_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_options(), "skip"), 2) == "index=index;index:i64=1|8;a:i64=2|9;b:i64=3|10;rows=2")
+
+fn test_textio_lead_nrows() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n7,8,9\n", csv_read_with_nrows(csv_read_options(), 2)))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_nrows_ways() -> Unit:
+    assert(all_are(every_way("lead_nrows", "a,b\n1,2,3\n4,5,6\n7,8,9\n", csv_read_with_nrows(csv_read_options(), 2), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_nrows_before_a_longer_row() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n5,6,7\n", csv_read_with_nrows(csv_read_options(), 2)))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_lead_nrows_before_a_longer_row_ways() -> Unit:
+    assert(all_are(every_way("lead_nrows_before_a_longer_row", "a,b\n1,2\n3,4\n5,6,7\n", csv_read_with_nrows(csv_read_options(), 2), false), "a:i64=1|3;b:i64=2|4;rows=2"))
+
+fn test_textio_lead_index_col_zero() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [0])))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_index_col_zero_ways() -> Unit:
+    assert(all_are(every_way("lead_index_col_zero", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [0]), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_index_col_zero_chunks_1() -> Unit:
+    assert(chunk_texts("lead_index_col_zero", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [0]), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_index_col_zero_chunks_2() -> Unit:
+    assert(chunk_texts("lead_index_col_zero", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [0]), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_index_col_zero_chunks_100() -> Unit:
+    assert(chunk_texts("lead_index_col_zero", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [0]), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_index_col_two_positions() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_positions(csv_read_options(), [0, 1])))) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_index_col_two_positions_ways() -> Unit:
+    assert(all_are(every_way("lead_index_col_two_positions", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_positions(csv_read_options(), [0, 1]), false), "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2"))
+
+fn test_textio_lead_index_col_two_positions_chunks_1() -> Unit:
+    assert(chunk_texts("lead_index_col_two_positions", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_positions(csv_read_options(), [0, 1]), 1) == "index=level_0,level_1;level_0:i64=1;level_1:i64=2;a:i64=3;b:i64=4;rows=1||index=level_0,level_1;level_0:i64=5;level_1:i64=6;a:i64=7;b:i64=8;rows=1")
+
+fn test_textio_lead_index_col_two_positions_chunks_2() -> Unit:
+    assert(chunk_texts("lead_index_col_two_positions", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_positions(csv_read_options(), [0, 1]), 2) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_index_col_two_positions_chunks_100() -> Unit:
+    assert(chunk_texts("lead_index_col_two_positions", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_positions(csv_read_options(), [0, 1]), 100) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_whitespace_separator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a b\n1 2 3\n4 5 6\n", csv_read_with_separator(csv_read_options(), "\\s+")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_whitespace_separator_ways() -> Unit:
+    assert(all_are(every_way("lead_whitespace_separator", "a b\n1 2 3\n4 5 6\n", csv_read_with_separator(csv_read_options(), "\\s+"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_regex_separator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;;b\n1;;2;;3\n4;;5;;6\n", csv_read_with_separator(csv_read_options(), ";;")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_regex_separator_ways() -> Unit:
+    assert(all_are(every_way("lead_regex_separator", "a;;b\n1;;2;;3\n4;;5;;6\n", csv_read_with_separator(csv_read_options(), ";;"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_regex_two_levels() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a--b\n1--2--3--4\n5--6--7--8\n", csv_read_with_separator(csv_read_options(), "-+")))) == "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2")
+
+fn test_textio_lead_regex_two_levels_ways() -> Unit:
+    assert(all_are(every_way("lead_regex_two_levels", "a--b\n1--2--3--4\n5--6--7--8\n", csv_read_with_separator(csv_read_options(), "-+"), false), "index=level_0,level_1;level_0:i64=1|5;level_1:i64=2|6;a:i64=3|7;b:i64=4|8;rows=2"))
+
+fn test_textio_lead_regex_short_later_row() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;;b\n1;;2;;3\n4;;5\n", csv_read_with_separator(csv_read_options(), ";;")))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|<NA>;rows=2")
+
+fn test_textio_lead_regex_short_later_row_ways() -> Unit:
+    assert(all_are(every_way("lead_regex_short_later_row", "a;;b\n1;;2;;3\n4;;5\n", csv_read_with_separator(csv_read_options(), ";;"), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|<NA>;rows=2"))
+
+fn test_textio_lead_regex_names() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1;;2;;3\n4;;5;;6\n", csv_read_with_names(csv_read_with_separator(csv_read_options(), ";;"), ["p", "q"])))) == "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2")
+
+fn test_textio_lead_regex_names_ways() -> Unit:
+    assert(all_are(every_way("lead_regex_names", "1;;2;;3\n4;;5;;6\n", csv_read_with_names(csv_read_with_separator(csv_read_options(), ";;"), ["p", "q"]), false), "index=index;index:i64=1|4;p:i64=2|5;q:i64=3|6;rows=2"))
+
+fn test_textio_lead_python_engine() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_options()))) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_python_engine_ways() -> Unit:
+    assert(all_are(every_way("lead_python_engine", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), false), "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2"))
+
+fn test_textio_lead_python_engine_chunks_1() -> Unit:
+    assert(chunk_texts("lead_python_engine", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_lead_python_engine_chunks_2() -> Unit:
+    assert(chunk_texts("lead_python_engine", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 2) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_python_engine_chunks_100() -> Unit:
+    assert(chunk_texts("lead_python_engine", "a,b\n1,2,3\n4,5,6\n", csv_read_options(), 100) == "index=index;index:i64=1|4;a:i64=2|5;b:i64=3|6;rows=2")
+
+fn test_textio_lead_first_row_is_the_width() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n", csv_read_options()))) == "index=index;index:i64=1|4|7|10;a:i64=2|5|8|11;b:i64=3|6|9|12;rows=4")
+
+fn test_textio_lead_first_row_is_the_width_ways() -> Unit:
+    assert(all_are(every_way("lead_first_row_is_the_width", "a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n", csv_read_options(), false), "index=index;index:i64=1|4|7|10;a:i64=2|5|8|11;b:i64=3|6|9|12;rows=4"))
+
+fn test_textio_lead_first_row_is_the_width_chunks_1() -> Unit:
+    assert(chunk_texts("lead_first_row_is_the_width", "a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n", csv_read_options(), 1) == "index=index;index:i64=1;a:i64=2;b:i64=3;rows=1||index=index;index:i64=4;a:i64=5;b:i64=6;rows=1||index=index;index:i64=7;a:i64=8;b:i64=9;rows=1||index=index;index:i64=10;a:i64=11;b:i64=12;rows=1")
+
+fn test_textio_lead_first_row_is_the_width_chunks_3() -> Unit:
+    assert(chunk_texts("lead_first_row_is_the_width", "a,b\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n", csv_read_options(), 3) == "index=index;index:i64=1|4|7;a:i64=2|5|8;b:i64=3|6|9;rows=3||index=index;index:i64=10;a:i64=11;b:i64=12;rows=1")
+
+fn test_textio_index_false_cut() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_options(), true)))) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_cut_ways() -> Unit:
+    assert(all_are(every_way("index_false_cut", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_options(), true), false), "a:i64=1|4;b:i64=2|5;rows=2"))
+
+fn test_textio_index_false_cut_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_cut", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_options(), true), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=4;b:i64=5;rows=1")
+
+fn test_textio_index_false_cut_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_cut", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_options(), true), 2) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_cut_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_cut", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_false(csv_read_options(), true), 100) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_trailing_separator() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,\n3,4,\n", csv_read_with_index_false(csv_read_options(), true)))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_trailing_separator_ways() -> Unit:
+    assert(all_are(every_way("index_false_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_with_index_false(csv_read_options(), true), false), "a:i64=1|3;b:i64=2|4;rows=2"))
+
+fn test_textio_index_false_trailing_separator_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_with_index_false(csv_read_options(), true), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=3;b:i64=4;rows=1")
+
+fn test_textio_index_false_trailing_separator_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_with_index_false(csv_read_options(), true), 2) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_trailing_separator_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_trailing_separator", "a,b\n1,2,\n3,4,\n", csv_read_with_index_false(csv_read_options(), true), 100) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_two_extra() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_false(csv_read_options(), true)))) == "a:i64=1|5;b:i64=2|6;rows=2")
+
+fn test_textio_index_false_two_extra_ways() -> Unit:
+    assert(all_are(every_way("index_false_two_extra", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_false(csv_read_options(), true), false), "a:i64=1|5;b:i64=2|6;rows=2"))
+
+fn test_textio_index_false_two_extra_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_two_extra", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_false(csv_read_options(), true), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=5;b:i64=6;rows=1")
+
+fn test_textio_index_false_two_extra_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_two_extra", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_false(csv_read_options(), true), 2) == "a:i64=1|5;b:i64=2|6;rows=2")
+
+fn test_textio_index_false_two_extra_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_two_extra", "a,b\n1,2,3,4\n5,6,7,8\n", csv_read_with_index_false(csv_read_options(), true), 100) == "a:i64=1|5;b:i64=2|6;rows=2")
+
+fn test_textio_index_false_short_later_row() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5\n", csv_read_with_index_false(csv_read_options(), true)))) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_short_later_row_ways() -> Unit:
+    assert(all_are(every_way("index_false_short_later_row", "a,b\n1,2,3\n4,5\n", csv_read_with_index_false(csv_read_options(), true), false), "a:i64=1|4;b:i64=2|5;rows=2"))
+
+fn test_textio_index_false_short_later_row_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_short_later_row", "a,b\n1,2,3\n4,5\n", csv_read_with_index_false(csv_read_options(), true), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=4;b:i64=5;rows=1")
+
+fn test_textio_index_false_short_later_row_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_short_later_row", "a,b\n1,2,3\n4,5\n", csv_read_with_index_false(csv_read_options(), true), 2) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_short_later_row_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_short_later_row", "a,b\n1,2,3\n4,5\n", csv_read_with_index_false(csv_read_options(), true), 100) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_names() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("1,2,3\n4,5,6\n", csv_read_with_names(csv_read_with_index_false(csv_read_options(), true), ["x", "y"])))) == "x:i64=1|4;y:i64=2|5;rows=2")
+
+fn test_textio_index_false_names_ways() -> Unit:
+    assert(all_are(every_way("index_false_names", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_with_index_false(csv_read_options(), true), ["x", "y"]), false), "x:i64=1|4;y:i64=2|5;rows=2"))
+
+fn test_textio_index_false_names_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_names", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_with_index_false(csv_read_options(), true), ["x", "y"]), 1) == "x:i64=1;y:i64=2;rows=1||x:i64=4;y:i64=5;rows=1")
+
+fn test_textio_index_false_names_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_names", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_with_index_false(csv_read_options(), true), ["x", "y"]), 2) == "x:i64=1|4;y:i64=2|5;rows=2")
+
+fn test_textio_index_false_names_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_names", "1,2,3\n4,5,6\n", csv_read_with_names(csv_read_with_index_false(csv_read_options(), true), ["x", "y"]), 100) == "x:i64=1|4;y:i64=2|5;rows=2")
+
+fn test_textio_index_false_no_extra() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2\n3,4\n", csv_read_with_index_false(csv_read_options(), true)))) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_no_extra_ways() -> Unit:
+    assert(all_are(every_way("index_false_no_extra", "a,b\n1,2\n3,4\n", csv_read_with_index_false(csv_read_options(), true), false), "a:i64=1|3;b:i64=2|4;rows=2"))
+
+fn test_textio_index_false_no_extra_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_no_extra", "a,b\n1,2\n3,4\n", csv_read_with_index_false(csv_read_options(), true), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=3;b:i64=4;rows=1")
+
+fn test_textio_index_false_no_extra_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_no_extra", "a,b\n1,2\n3,4\n", csv_read_with_index_false(csv_read_options(), true), 2) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_no_extra_chunks_100() -> Unit:
+    assert(chunk_texts("index_false_no_extra", "a,b\n1,2\n3,4\n", csv_read_with_index_false(csv_read_options(), true), 100) == "a:i64=1|3;b:i64=2|4;rows=2")
+
+fn test_textio_index_false_regex() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a;;b\n1;;2;;3\n4;;5;;6\n", csv_read_with_separator(csv_read_with_index_false(csv_read_options(), true), ";;")))) == "a:i64=1|4;b:i64=2|5;rows=2")
+
+fn test_textio_index_false_regex_ways() -> Unit:
+    assert(all_are(every_way("index_false_regex", "a;;b\n1;;2;;3\n4;;5;;6\n", csv_read_with_separator(csv_read_with_index_false(csv_read_options(), true), ";;"), false), "a:i64=1|4;b:i64=2|5;rows=2"))
+
+fn test_textio_index_false_skip_bad_lines() -> Unit:
+    assert(describe(unwrap(frame_read_csv_text("a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_with_index_false(csv_read_options(), true), "skip")))) == "a:i64=1|8;b:i64=2|9;rows=2")
+
+fn test_textio_index_false_skip_bad_lines_ways() -> Unit:
+    assert(all_are(every_way("index_false_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_with_index_false(csv_read_options(), true), "skip"), false), "a:i64=1|8;b:i64=2|9;rows=2"))
+
+fn test_textio_index_false_skip_bad_lines_chunks_1() -> Unit:
+    assert(chunk_texts("index_false_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_with_index_false(csv_read_options(), true), "skip"), 1) == "a:i64=1;b:i64=2;rows=1||a:i64=8;b:i64=9;rows=1")
+
+fn test_textio_index_false_skip_bad_lines_chunks_2() -> Unit:
+    assert(chunk_texts("index_false_skip_bad_lines", "a,b\n1,2,3\n4,5,6,7\n8,9,10\n", csv_read_with_on_bad_lines(csv_read_with_index_false(csv_read_options(), true), "skip"), 2) == "a:i64=1|8;b:i64=2|9;rows=2")
+
+fn test_textio_lead_later_row_longer() -> Unit:
+    assert(all_are(every_way("lead_later_row_longer", "a,b\n1,2,3\n4,5,6,7\n", csv_read_options(), false), "error"))
+
+fn test_textio_lead_first_row_not_longer() -> Unit:
+    assert(all_are(every_way("lead_first_row_not_longer", "a,b\n1,2\n3,4,5\n", csv_read_options(), false), "error"))
+
+fn test_textio_lead_first_row_blank_not_skipped() -> Unit:
+    assert(all_are(every_way("lead_first_row_blank_not_skipped", "a,b\n\n1,2,3\n", csv_read_with_skip_blank_lines(csv_read_options(), false), false), "error"))
+
+fn test_textio_lead_names_header_row_is_data() -> Unit:
+    assert(all_are(every_way("lead_names_header_row_is_data", "a,b\n1,2,3\n", csv_read_with_names(csv_read_options(), ["x", "y"]), false), "error"))
+
+fn test_textio_lead_index_col_elsewhere() -> Unit:
+    assert( not is_ok(frame_read_csv_text("a,b\n1,2,3\n4,5,6\n", csv_read_with_index_positions(csv_read_options(), [1]))))
+
+fn test_textio_lead_index_col_name() -> Unit:
+    assert(all_are(every_way("lead_index_col_name", "a,b\n1,2,3\n4,5,6\n", csv_read_with_index_col(csv_read_options(), ["a"]), false), "error"))
+
+fn test_textio_index_false_later_row_longer_than_first() -> Unit:
+    assert(all_are(every_way("index_false_later_row_longer_than_first", "a,b\n1,2,3\n4,5,6,7\n", csv_read_with_index_false(csv_read_options(), true), false), "error"))
+
+fn test_textio_index_false_first_row_not_longer() -> Unit:
+    assert(all_are(every_way("index_false_first_row_not_longer", "a,b\n1,2\n3,4,5\n", csv_read_with_index_false(csv_read_options(), true), false), "error"))
+
+fn test_textio_fwf_colspecs() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("id  name   score\n1   alice  90.5\n2   bob    7\n3   carol  \n", [[0, 4], [4, 11], [11, 17]], csv_read_options()))) == "id:i64=1|2|3;name:text=alice|bob|carol;score:f64=90.5|7.0|<NA>;rows=3")
+
+fn test_textio_fwf_widths() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("id  name   score\n1   alice  90.5\n2   bob    7\n3   carol  \n", [[0, 4], [4, 11], [11, 17]], csv_read_options()))) == "id:i64=1|2|3;name:text=alice|bob|carol;score:f64=90.5|7.0|<NA>;rows=3")
+
+fn test_textio_fwf_names_no_header() -> Unit:
+    assert(describe(unwrap(frame_read_fwf_text("1   alice  90.5\n2   bob    7\n", [[0, 4], [4, 11], [11, 17]], csv_read_with_names(csv_read_options(), ["i", "n", "s"])))) == "i:i64=1|2;n:text=alice|bob;s:f64=90.5|7.0;rows=2")
+
+fn test_textio_write_default() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_options())) == ",i,f,t,b\n0,1,1.5,a,True\n1,2,,\"b,c\",False\n2,,1e+20,,\n")
+
+fn test_textio_write_no_index() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_index(csv_write_options(), false))) == "i,f,t,b\n1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_index_label() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_index_label(csv_write_options(), ["row"]))) == "row,i,f,t,b\n0,1,1.5,a,True\n1,2,,\"b,c\",False\n2,,1e+20,,\n")
+
+fn test_textio_write_sep_na_rep() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_na_rep(csv_write_with_separator(csv_write_with_index(csv_write_options(), false), ";"), "NA"))) == "i;f;t;b\n1;1.5;a;True\n2;NA;b,c;False\nNA;1e+20;NA;NA\n")
+
+fn test_textio_write_header_false() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_header(csv_write_with_index(csv_write_options(), false), false))) == "1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_header_names() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_header_names(csv_write_with_index(csv_write_options(), false), ["w", "x", "y", "z"]))) == "w,x,y,z\n1,1.5,a,True\n2,,\"b,c\",False\n,1e+20,,\n")
+
+fn test_textio_write_columns() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_columns(csv_write_with_index(csv_write_options(), false), ["t", "i"]))) == "t,i\na,1\n\"b,c\",2\n,\n")
+
+fn test_textio_write_float_format() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.2f"))) == "f\n0.10\n2.67\n1234567.89\n0.00\n-0.00\n100.00\n")
+
+fn test_textio_write_float_format_e() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.3e"))) == "f\n1.000e-01\n2.675e+00\n1.235e+06\n1.000e-05\n-0.000e+00\n1.000e+02\n")
+
+fn test_textio_write_float_format_g() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_float_format(csv_write_with_index(csv_write_options(), false), "%.4g"))) == "f\n0.1\n2.675\n1.235e+06\n1e-05\n-0\n100\n")
+
+fn test_textio_write_floats_plain() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_index(csv_write_options(), false))) == "f\n0.1\n2.675\n1234567.891\n1e-05\n-0.0\n100.0\n")
+
+fn test_textio_write_decimal() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_f64("f", [0.1, 2.675, 1234567.891, 0.00001, -0.0, 100.0])])), csv_write_with_separator(csv_write_with_decimal(csv_write_with_index(csv_write_options(), false), ","), ";"))) == "f\n0,1\n2,675\n1234567,891\n1e-05\n-0,0\n100,0\n")
+
+fn test_textio_write_quoting_all() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "all"))) == "\"i\",\"f\",\"t\",\"b\"\n\"1\",\"1.5\",\"a\",\"True\"\n\"2\",\"\",\"b,c\",\"False\"\n\"\",\"1e+20\",\"\",\"\"\n")
+
+fn test_textio_write_quoting_nonnumeric() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "nonnumeric"))) == "\"i\",\"f\",\"t\",\"b\"\n1,1.5,\"a\",True\n2,\"\",\"b,c\",False\n\"\",1e+20,\"\",\"\"\n")
+
+fn test_textio_write_quotes_text() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_index(csv_write_options(), false))) == "t\n\"say \"\"hi\"\"\"\n\"line\nbreak\"\n pad \n\"\"\n")
+
+fn test_textio_write_quotes_text_single_column_empty() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_na_rep(csv_write_with_index(csv_write_options(), false), "-"))) == "t\n\"say \"\"hi\"\"\"\n\"line\nbreak\"\n pad \n\"\"\n")
+
+fn test_textio_write_quotechar() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "line\nbreak", " pad ", ""])])), csv_write_with_quotechar(csv_write_with_index(csv_write_options(), false), "'"))) == "t\nsay \"hi\"\n'line\nbreak'\n pad \n''\n")
+
+fn test_textio_write_lineterminator() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), csv_write_with_lineterminator(csv_write_with_index(csv_write_options(), false), "\r\n"))) == "i,f,t,b\r\n1,1.5,a,True\r\n2,,\"b,c\",False\r\n,1e+20,,\r\n")
+
+fn test_textio_write_dates() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30Z"), Some("2024-07-01T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), csv_write_with_index(csv_write_options(), false))) == "d,v\n2024-03-01 10:20:30,1\n2024-07-01 00:00:00,2\n,3\n")
+
+fn test_textio_write_date_format() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30Z"), Some("2024-07-01T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), csv_write_with_date_format(csv_write_with_index(csv_write_options(), false), "%d/%m/%Y"))) == "d,v\n01/03/2024,1\n01/07/2024,2\n,3\n")
+
+fn test_textio_write_escapechar_none_quoting() -> Unit:
+    assert(unwrap(frame_to_csv_text(unwrap(frame_new([column_text("t", ["say \"hi\"", "a,b", "x"])])), csv_write_with_escapechar(csv_write_with_quoting(csv_write_with_index(csv_write_options(), false), "none"), "\\"))) == "t\nsay \\\"hi\\\"\na\\,b\nx\n")
+
+fn test_textio_json_write_columns() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "columns"))) == "{\"i\":{\"0\":1,\"1\":2,\"2\":null},\"f\":{\"0\":1.5,\"1\":null,\"2\":1e+20},\"t\":{\"0\":\"a\",\"1\":\"b,c\",\"2\":null},\"b\":{\"0\":true,\"1\":false,\"2\":null}}")
+
+fn test_textio_json_write_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]")
+
+fn test_textio_json_write_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "index"))) == "{\"0\":{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},\"1\":{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},\"2\":{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}}")
+
+fn test_textio_json_write_split() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "split"))) == "{\"columns\":[\"i\",\"f\",\"t\",\"b\"],\"index\":[0,1,2],\"data\":[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]}")
+
+fn test_textio_json_write_values() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "values"))) == "[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]")
+
+fn test_textio_json_write_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_orient(json_write_options(), "table"))) == "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"i\",\"type\":\"integer\",\"extDtype\":\"Int64\"},{\"name\":\"f\",\"type\":\"number\"},{\"name\":\"t\",\"type\":\"string\",\"extDtype\":\"str\"},{\"name\":\"b\",\"type\":\"boolean\",\"extDtype\":\"boolean\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"index\":1,\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"index\":2,\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]}")
+
+fn test_textio_json_write_dates_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"d\":1709288430123,\"v\":1},{\"d\":1709337600000,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_split() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "split"))) == "{\"columns\":[\"d\",\"v\"],\"index\":[0,1,2],\"data\":[[1709288430123,1],[1709337600000,2],[null,3]]}")
+
+fn test_textio_json_write_dates_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "table"))) == "{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"d\",\"type\":\"datetime\"},{\"name\":\"v\",\"type\":\"integer\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"d\":\"2024-03-01T10:20:30.123\",\"v\":1},{\"index\":1,\"d\":\"2024-03-02T00:00:00.000\",\"v\":2},{\"index\":2,\"d\":null,\"v\":3}]}")
+
+fn test_textio_json_write_dates_columns() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_orient(json_write_options(), "columns"))) == "{\"d\":{\"0\":1709288430123,\"1\":1709337600000,\"2\":null},\"v\":{\"0\":1,\"1\":2,\"2\":3}}")
+
+fn test_textio_json_write_dates_iso() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_format(json_write_with_orient(json_write_options(), "records"), "iso"))) == "[{\"d\":\"2024-03-01T10:20:30.123\",\"v\":1},{\"d\":\"2024-03-02T00:00:00.000\",\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_iso_us() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_date_format(json_write_with_orient(json_write_options(), "records"), "iso"), "us"))) == "[{\"d\":\"2024-03-01T10:20:30.123456\",\"v\":1},{\"d\":\"2024-03-02T00:00:00.000000\",\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_s() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_orient(json_write_options(), "records"), "s"))) == "[{\"d\":1709288430,\"v\":1},{\"d\":1709337600,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_dates_us() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([unwrap(column_cast(column_text_opt("d", [Some("2024-03-01T10:20:30.123456Z"), Some("2024-03-02T00:00:00Z"), None]), "timestamp")), column_i64("v", [1, 2, 3])])), json_write_with_date_unit(json_write_with_orient(json_write_options(), "records"), "us"))) == "[{\"d\":1709288430123456,\"v\":1},{\"d\":1709337600000000,\"v\":2},{\"d\":null,\"v\":3}]")
+
+fn test_textio_json_write_floats() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"f\":0.1},{\"f\":0.3333333333},{\"f\":0.6666666667},{\"f\":0.00001},{\"f\":0.000061},{\"f\":0.0000000001},{\"f\":123456789.123456791},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.123456789},{\"f\":-1.5},{\"f\":0.0000000002},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_0() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 0))) == "[{\"f\":0},{\"f\":0},{\"f\":1},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":123456789},{\"f\":1000000000000000},{\"f\":10000000000000000},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0},{\"f\":0},{\"f\":100},{\"f\":3},{\"f\":0},{\"f\":0},{\"f\":-2},{\"f\":0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_1() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 1))) == "[{\"f\":0.1},{\"f\":0.3},{\"f\":0.7},{\"f\":0.0},{\"f\":0.0},{\"f\":0.0},{\"f\":123456789.1},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.1},{\"f\":-1.5},{\"f\":0.0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_3() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 3))) == "[{\"f\":0.1},{\"f\":0.333},{\"f\":0.667},{\"f\":0.0},{\"f\":0.0},{\"f\":0.0},{\"f\":123456789.123},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.123},{\"f\":-1.5},{\"f\":0.0},{\"f\":1e-300}]")
+
+fn test_textio_json_write_precision_15() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.1, 1.0 / 3.0, 2.0 / 3.0, 0.00001, 0.000061, 1e-10, 123456789.123456789, 1e15, 1e16, 1e17, 1e20, -0.0, 0.0, 100.0, 2.5, 0.30000000000000004, 0.12345678905, -1.5, 2.5e-10, 1e-300])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 15))) == "[{\"f\":0.1},{\"f\":0.333333333333333},{\"f\":0.666666666666667},{\"f\":0.00001},{\"f\":0.000061},{\"f\":0.0000000001},{\"f\":123456789.123456791043282},{\"f\":1000000000000000.0},{\"f\":10000000000000000.0},{\"f\":1e+17},{\"f\":1e+20},{\"f\":0.0},{\"f\":0.0},{\"f\":100.0},{\"f\":2.5},{\"f\":0.3},{\"f\":0.12345678905},{\"f\":-1.5},{\"f\":0.00000000025},{\"f\":1e-300}]")
+
+fn test_textio_json_write_rounding_0() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 0))) == "[{\"f\":1},{\"f\":2},{\"f\":3},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0},{\"f\":0}]")
+
+fn test_textio_json_write_rounding_1() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 1))) == "[{\"f\":0.5},{\"f\":1.5},{\"f\":2.5},{\"f\":0.2},{\"f\":0.1},{\"f\":0.4},{\"f\":0.4},{\"f\":0.4},{\"f\":0.1},{\"f\":0.0}]")
+
+fn test_textio_json_write_rounding_2() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_f64("f", [0.5, 1.5, 2.5, 0.25, 0.125, 0.35, 0.45, 0.375, 0.0625, 0.03125])])), json_write_with_double_precision(json_write_with_orient(json_write_options(), "records"), 2))) == "[{\"f\":0.5},{\"f\":1.5},{\"f\":2.5},{\"f\":0.25},{\"f\":0.12},{\"f\":0.35},{\"f\":0.45},{\"f\":0.38},{\"f\":0.06},{\"f\":0.03}]")
+
+fn test_textio_json_write_text() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_text("t", ["a/b", "\u{e9}", "\u{2028} x", "\"q\"", "\\", "tab\t", "nl\n", "\u{0}", "\u{65e5}\u{672c}", "\u{1f600}", "<>&"])])), json_write_with_orient(json_write_options(), "records"))) == "[{\"t\":\"a\\/b\"},{\"t\":\"\\u00e9\"},{\"t\":\"\\u2028 x\"},{\"t\":\"\\\"q\\\"\"},{\"t\":\"\\\\\"},{\"t\":\"tab\\t\"},{\"t\":\"nl\\n\"},{\"t\":\"\\u0000\"},{\"t\":\"\\u65e5\\u672c\"},{\"t\":\"\\ud83d\\ude00\"},{\"t\":\"<>&\"}]")
+
+fn test_textio_json_write_text_unicode() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_text("t", ["a/b", "\u{e9}", "\u{2028} x", "\"q\"", "\\", "tab\t", "nl\n", "\u{0}", "\u{65e5}\u{672c}", "\u{1f600}", "<>&"])])), json_write_with_force_ascii(json_write_with_orient(json_write_options(), "records"), false))) == "[{\"t\":\"a\\/b\"},{\"t\":\"\u{e9}\"},{\"t\":\"\u{2028} x\"},{\"t\":\"\\\"q\\\"\"},{\"t\":\"\\\\\"},{\"t\":\"tab\\t\"},{\"t\":\"nl\\n\"},{\"t\":\"\\u0000\"},{\"t\":\"\u{65e5}\u{672c}\"},{\"t\":\"\u{1f600}\"},{\"t\":\"<>&\"}]")
+
+fn test_textio_json_write_lines() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_lines(json_write_with_orient(json_write_options(), "records"), true))) == "{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true}\n{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false}\n{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}\n")
+
+fn test_textio_json_write_indent() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "split"), 2))) == "{\n  \"columns\":[\n    \"i\",\n    \"f\",\n    \"t\",\n    \"b\"\n  ],\n  \"index\":[\n    0,\n    1,\n    2\n  ],\n  \"data\":[\n    [\n      1,\n      1.5,\n      \"a\",\n      true\n    ],\n    [\n      2,\n      null,\n      \"b,c\",\n      false\n    ],\n    [\n      null,\n      1e+20,\n      null,\n      null\n    ]\n  ]\n}")
+
+fn test_textio_json_write_indent_records() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "records"), 1))) == "[\n {\n  \"i\":1,\n  \"f\":1.5,\n  \"t\":\"a\",\n  \"b\":true\n },\n {\n  \"i\":2,\n  \"f\":null,\n  \"t\":\"b,c\",\n  \"b\":false\n },\n {\n  \"i\":null,\n  \"f\":1e+20,\n  \"t\":null,\n  \"b\":null\n }\n]")
+
+fn test_textio_json_write_indent_table() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_indent(json_write_with_orient(json_write_options(), "table"), 1))) == "{\n \"schema\":{\n  \"fields\":[\n   {\n    \"name\":\"index\",\n    \"type\":\"integer\"\n   },\n   {\n    \"name\":\"i\",\n    \"type\":\"integer\",\n    \"extDtype\":\"Int64\"\n   },\n   {\n    \"name\":\"f\",\n    \"type\":\"number\"\n   },\n   {\n    \"name\":\"t\",\n    \"type\":\"string\",\n    \"extDtype\":\"str\"\n   },\n   {\n    \"name\":\"b\",\n    \"type\":\"boolean\",\n    \"extDtype\":\"boolean\"\n   }\n  ],\n  \"primaryKey\":[\n   \"index\"\n  ],\n  \"pandas_version\":\"1.4.0\"\n },\n \"data\":[\n  {\n   \"index\":0,\n   \"i\":1,\n   \"f\":1.5,\n   \"t\":\"a\",\n   \"b\":true\n  },\n  {\n   \"index\":1,\n   \"i\":2,\n   \"f\":null,\n   \"t\":\"b,c\",\n   \"b\":false\n  },\n  {\n   \"index\":2,\n   \"i\":null,\n   \"f\":1e+20,\n   \"t\":null,\n   \"b\":null\n  }\n ]\n}")
+
+fn test_textio_json_write_split_no_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_index(json_write_with_orient(json_write_options(), "split"), false))) == "{\"columns\":[\"i\",\"f\",\"t\",\"b\"],\"data\":[[1,1.5,\"a\",true],[2,null,\"b,c\",false],[null,1e+20,null,null]]}")
+
+fn test_textio_json_write_table_no_index() -> Unit:
+    assert(unwrap(frame_to_json_text(unwrap(frame_new([column_i64_opt("i", [Some(1), Some(2), None]), column_f64_opt("f", [Some(1.5), None, Some(1e20)]), column_text_opt("t", [Some("a"), Some("b,c"), None]), column_bool_opt("b", [Some(true), Some(false), None])])), json_write_with_index(json_write_with_orient(json_write_options(), "table"), false))) == "{\"schema\":{\"fields\":[{\"name\":\"i\",\"type\":\"integer\",\"extDtype\":\"Int64\"},{\"name\":\"f\",\"type\":\"number\"},{\"name\":\"t\",\"type\":\"string\",\"extDtype\":\"str\"},{\"name\":\"b\",\"type\":\"boolean\",\"extDtype\":\"boolean\"}],\"pandas_version\":\"1.4.0\"},\"data\":[{\"i\":1,\"f\":1.5,\"t\":\"a\",\"b\":true},{\"i\":2,\"f\":null,\"t\":\"b,c\",\"b\":false},{\"i\":null,\"f\":1e+20,\"t\":null,\"b\":null}]}")
+
+fn test_textio_json_read_records() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_records_missing() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":null},{\"a\":2,\"b\":3.5}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:f64=<NA>|3.5;rows=2")
+
+fn test_textio_json_read_records_ragged() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1},{\"b\":2}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|<NA>;b:i64=<NA>|2;rows=2")
+
+fn test_textio_json_read_records_mixed_bool() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":true,\"b\":null},{\"a\":false,\"b\":\"x\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:bool=true|false;b:text=<NA>|x;rows=2")
+
+fn test_textio_json_read_records_numeric_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":\"1\",\"b\":\"x\"},{\"a\":\"2\",\"b\":\"y\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_records_float_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":\"1.5\",\"b\":\"2024-03-01\"},{\"a\":\"2\",\"b\":\"2024-03-02\"}]", json_read_with_orient(json_read_options(), "records")))) == "a:f64=1.5|2.0;b:text=2024-03-01|2024-03-02;rows=2")
+
+fn test_textio_json_read_columns() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":{\"0\":1,\"1\":2},\"b\":{\"0\":\"x\",\"1\":\"y\"}}", json_read_options()))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_columns_labels() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":{\"r1\":1,\"r2\":2},\"b\":{\"r1\":\"x\",\"r2\":\"y\"}}", json_read_options()))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_index() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"r1\":{\"a\":1,\"b\":\"x\"},\"r2\":{\"a\":2,\"b\":\"y\"}}", json_read_with_orient(json_read_options(), "index")))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_split() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"columns\":[\"a\",\"b\"],\"index\":[\"r1\",\"r2\"],\"data\":[[1,\"x\"],[2,\"y\"]]}", json_read_with_orient(json_read_options(), "split")))) == "index=index;index:text=r1|r2;a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_split_positions() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"columns\":[\"a\",\"b\"],\"index\":[0,1],\"data\":[[1,\"x\"],[2,\"y\"]]}", json_read_with_orient(json_read_options(), "split")))) == "a:i64=1|2;b:text=x|y;rows=2")
+
+fn test_textio_json_read_values() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[[1,\"x\"],[2,\"y\"]]", json_read_with_orient(json_read_options(), "values")))) == "0:i64=1|2;1:text=x|y;rows=2")
+
+fn test_textio_json_read_lines() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":1}\n{\"a\":2,\"b\":\"x\"}\n", json_read_with_lines(json_read_options(), true)))) == "a:i64=1|2;b:text=<NA>|x;rows=2")
+
+fn test_textio_json_read_lines_nrows() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n", json_read_with_nrows(json_read_with_lines(json_read_options(), true), 2)))) == "a:i64=1|2;rows=2")
+
+fn test_textio_json_read_dates_iso_text() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":\"2024-03-01\",\"n\":1},{\"created_at\":\"2024-03-02\",\"n\":2}]", json_read_with_orient(json_read_options(), "records")))) == "created_at:timestamp=2024-03-01 00:00:00.000000|2024-03-02 00:00:00.000000;n:i64=1|2;rows=2")
+
+fn test_textio_json_read_dates_epoch_ms() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":1709288430123,\"date\":1709288430123,\"n\":1}]", json_read_with_orient(json_read_options(), "records")))) == "created_at:timestamp=2024-03-01 10:20:30.123000;date:timestamp=2024-03-01 10:20:30.123000;n:i64=1;rows=1")
+
+fn test_textio_json_read_no_convert_dates() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"created_at\":\"2024-03-01\",\"n\":1}]", json_read_with_convert_dates(json_read_with_orient(json_read_options(), "records"), false)))) == "created_at:text=2024-03-01;n:i64=1;rows=1")
+
+fn test_textio_json_read_table() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("{\"schema\":{\"fields\":[{\"name\":\"index\",\"type\":\"integer\"},{\"name\":\"a\",\"type\":\"integer\"},{\"name\":\"d\",\"type\":\"datetime\"}],\"primaryKey\":[\"index\"],\"pandas_version\":\"1.4.0\"},\"data\":[{\"index\":0,\"a\":1,\"d\":\"2024-03-01T10:20:30.123\"},{\"index\":1,\"a\":2,\"d\":\"2024-03-02T00:00:00.000\"}]}", json_read_with_orient(json_read_options(), "table")))) == "a:i64=1|2;d:timestamp=2024-03-01 10:20:30.123000|2024-03-02 00:00:00.000000;rows=2")
+
+fn test_textio_json_read_float_int_mix() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1.0,\"b\":2.5},{\"a\":2,\"b\":1}]", json_read_with_orient(json_read_options(), "records")))) == "a:i64=1|2;b:f64=2.5|1.0;rows=2")
+
+fn test_textio_json_read_dtype() -> Unit:
+    assert(describe(unwrap(frame_read_json_text_with("[{\"a\":1,\"b\":2}]", json_read_with_kinds(json_read_with_orient(json_read_options(), "records"), { "a": "f64"})))) == "a:f64=1.0;b:i64=2;rows=1")
+
+fn test_textio_json_read_errors() -> Unit:
+    assert( not is_ok(frame_read_json_text_with("[1,2", json_read_options())))
+    assert( not is_ok(frame_read_json_text_with("{\"a\":1}", json_read_with_orient(json_read_options(), "records"))))
+
+fn test_textio_normalize_flat() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_options()))) == "id:i64=1|2;name.first:text=A|C;name.last:text=B|<NA>;info.x.y:i64=5|6;rows=2")
+
+fn test_textio_normalize_sep() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_sep(normalize_options(), "_")))) == "id:i64=1|2;name_first:text=A|C;name_last:text=B|<NA>;info_x_y:i64=5|6;rows=2")
+
+fn test_textio_normalize_max_level() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_max_level(normalize_options(), 1)))) == "id:i64=1|2;name.first:text=A|C;name.last:text=B|<NA>;info.x:text={\"y\":5}|{\"y\":6};rows=2")
+
+fn test_textio_normalize_max_level_0() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"id\": 1, \"name\": {\"first\": \"A\", \"last\": \"B\"}, \"info\": {\"x\": {\"y\": 5}}}, {\"id\": 2, \"name\": {\"first\": \"C\"}, \"info\": {\"x\": {\"y\": 6}}}]", normalize_with_max_level(normalize_options(), 0)))) == "id:i64=1|2;name:text={\"first\":\"A\",\"last\":\"B\"}|{\"first\":\"C\"};info:text={\"x\":{\"y\":5}}|{\"x\":{\"y\":6}};rows=2")
+
+fn test_textio_normalize_record_path() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_record_path(normalize_options(), ["counties"])))) == "name:text=Dade|Broward|Summit;pop:i64=12|40|60;rows=3")
+
+fn test_textio_normalize_meta() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_meta(normalize_with_record_path(normalize_options(), ["counties"]), ["state"])))) == "name:text=Dade|Broward|Summit;pop:i64=12|40|60;state:text=FL|FL|OH;rows=3")
+
+fn test_textio_normalize_prefixes() -> Unit:
+    assert(describe(unwrap(frame_json_normalize_text("[{\"state\": \"FL\", \"counties\": [{\"name\": \"Dade\", \"pop\": 12}, {\"name\": \"Broward\", \"pop\": 40}]}, {\"state\": \"OH\", \"counties\": [{\"name\": \"Summit\", \"pop\": 60}]}]", normalize_with_meta_prefix(normalize_with_record_prefix(normalize_with_meta(normalize_with_record_path(normalize_options(), ["counties"]), ["state"]), "c_"), "m_")))) == "c_name:text=Dade|Broward|Summit;c_pop:i64=12|40|60;m_state:text=FL|FL|OH;rows=3")

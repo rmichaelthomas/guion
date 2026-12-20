@@ -3,10 +3,20 @@ files = [
     "read",
     "write",
 ]
+network = ["*"]
+processes = [
+    "pbcopy",
+    "pbpaste",
+    "xclip",
+    "xsel",
+    "wl-copy",
+    "wl-paste",
+    "powershell",
+]
 
 [dependencies.frames]
 path = "../../../../packages/frames"
-version = "0.2.0"
+version = "0.4.0"
 
 [environment]
 variables = ["LANE"]

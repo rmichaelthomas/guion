@@ -1,0 +1,91 @@
+# The `date` kind (days since 1970-01-01, pyarrow's `date32`) and the `time` kind (microseconds
+# since midnight, `time64[us]`). A date shows as `2024-03-01`, a time as `10:20:30` or
+# `10:20:30.500000`.
+
+import "std:time"
+import "column.gu"
+import "common.gu"
+import "core_calendar.gu"
+
+fn date_valid(date: Date) -> Bool:
+    return date.month >= 1 and date.month <= 12 and date.day >= 1 and date.day <= cal_days_in_month(date.year, date.month)
+
+# A `date` column from calendar dates; a date that is not on the calendar is `E_FRAME_VALUE`.
+pub fn column_date(name: Text, values: List[Date]) -> Result[Column, StdError]:
+    var days: List[Int] = []
+    for value in values:
+        if not date_valid(value):
+            return Err(value_error(int_to_text(value.year) + "-" + int_to_text(value.month) + "-" + int_to_text(value.day) + " is not a date"))
+        set days = list_push(days, cal_days_from_civil(value.year, value.month, value.day))
+    return Ok(column_from_ints_kind(name, "date", array_i64(days), array_bool_zeros([0])))
+
+pub fn column_date_opt(name: Text, values: List[Option[Date]]) -> Result[Column, StdError]:
+    var days: List[Int] = []
+    var valid: List[Bool] = []
+    for value in values:
+        match value:
+            Some(date):
+                if not date_valid(date):
+                    return Err(value_error(int_to_text(date.year) + "-" + int_to_text(date.month) + "-" + int_to_text(date.day) + " is not a date"))
+                set days = list_push(days, cal_days_from_civil(date.year, date.month, date.day))
+                set valid = list_push(valid, true)
+            None:
+                set days = list_push(days, 0)
+                set valid = list_push(valid, false)
+    return Ok(column_from_ints_kind(name, "date", array_i64(days), array_bool(valid)))
+
+# A `date` column from day numbers (days since 1970-01-01) and a mask.
+pub fn column_from_days(name: Text, days: Array[i64], valid: Array[bool]) -> Column:
+    return column_from_ints_kind(name, "date", days, valid)
+
+# The day numbers of a `date` column.
+pub fn column_days(column: Column) -> Array[i64]:
+    return column_ints(column)
+
+pub fn column_get_date(column: Column, row: Int) -> Option[Date]:
+    if column_kind(column) != "date" or not array_get(column_valid(column), row):
+        return None
+    let parts = cal_civil_from_days(array_get(column_ints(column), row))
+    return Some(Date(parts[0], parts[1], parts[2]))
+
+# A `time` column from microseconds since midnight (0 up to a day); a value outside is
+# `E_FRAME_VALUE`.
+pub fn column_time(name: Text, micros: List[Int]) -> Result[Column, StdError]:
+    for value in micros:
+        if value < 0 or value >= 86400000000:
+            return Err(value_error(int_to_text(value) + " microseconds is not a time of day"))
+    return Ok(column_from_ints_kind(name, "time", array_i64(micros), array_bool_zeros([0])))
+
+pub fn column_from_micros_of_day(name: Text, micros: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    var safe = micros
+    if array_size(valid) != 0:
+        set safe = array_where(valid, micros, array_i64_zeros([array_size(micros)]))
+    if array_size(safe) > 0 and (array_min(safe) < 0 or array_max(safe) >= 86400000000):
+        return Err(value_error("a time of day is 0 up to 86,400,000,000 microseconds"))
+    return Ok(column_from_ints_kind(name, "time", micros, valid))
+
+# A `time` column from nanoseconds since midnight (0 up to a day), with the unit `ns` (so it keeps every digit); a value outside is
+# `E_FRAME_VALUE`. A column of microseconds is the same without the unit.
+pub fn column_from_nanos_of_day(name: Text, nanos: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    var safe = nanos
+    if array_size(valid) != 0:
+        set safe = array_where(valid, nanos, array_i64_zeros([array_size(nanos)]))
+    if array_size(safe) > 0 and (array_min(safe) < 0 or array_max(safe) >= 86400000000000):
+        return Err(value_error("a time of day is 0 up to 86,400,000,000,000 nanoseconds"))
+    return Ok(column_with_meta(column_from_ints_kind(name, "time", nanos, valid), "unit", "ns"))
+
+# The microseconds since midnight of a time (rounded down for a column in nanoseconds).
+pub fn column_get_time(column: Column, row: Int) -> Option[Int]:
+    if column_kind(column) != "time" or not array_get(column_valid(column), row):
+        return None
+    if column_unit(column) == "ns":
+        return Some(array_get(column_ints(column), row) // 1000)
+    return Some(array_get(column_ints(column), row))
+
+# The nanoseconds since midnight of a time, whatever its unit.
+pub fn column_get_time_nanos(column: Column, row: Int) -> Option[Int]:
+    if column_kind(column) != "time" or not array_get(column_valid(column), row):
+        return None
+    if column_unit(column) == "ns":
+        return Some(array_get(column_ints(column), row))
+    return Some(array_get(column_ints(column), row) * 1000)

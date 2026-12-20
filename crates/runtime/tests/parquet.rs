@@ -1002,7 +1002,7 @@ fn a_guion_program_reads_writes_and_reports_typed_errors() {
 }
 
 #[test]
-fn a_program_over_the_allocation_limit_stops_with_the_limit_error() {
+fn a_read_over_the_allocation_limit_is_an_error_the_program_can_handle() {
     let root = std::env::temp_dir().join(format!("guion-parquet-limit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -1014,9 +1014,11 @@ fn a_program_over_the_allocation_limit_stops_with_the_limit_error() {
         allocation_limit_bytes: 50_000,
         ..HostPolicy::default()
     };
-    let error = run_guion(PROGRAM, policy, &root).unwrap_err();
+    let output = run_guion(PROGRAM, policy, &root).unwrap();
     let _ = std::fs::remove_dir_all(&root);
-    assert!(error.starts_with("R_ALLOCATION_LIMIT"), "{error}");
+    println!("{output}");
+    // a read that needs more than the allowance is a typed error the program handles, not a fault
+    assert!(output.contains("E_PARQUET_LIMIT"), "{output}");
 }
 
 #[test]
@@ -1123,4 +1125,179 @@ fn a_budget_too_small_for_read_ahead_still_reads_and_a_smaller_one_still_refuses
         "{refused:?}"
     );
     assert_eq!(left, 0);
+}
+
+#[test]
+fn a_pandas_file_gives_each_timestamp_its_zone() {
+    let columns = read_path("tz.pandas", &[]).unwrap();
+    let zone = |name: &str| column_of(&columns, name).dictionary.clone();
+    assert_eq!(zone("utc"), ["UTC"]);
+    assert_eq!(zone("ny"), ["America/New_York"]);
+    assert_eq!(zone("naive"), Vec::<String>::new());
+    assert_eq!(zone("fixed"), ["+05:30"]);
+    // The values are the instants: 2024-03-01 10:20:30 UTC and 2024-07-01 00:00:00 UTC.
+    for name in ["utc", "ny", "naive", "fixed"] {
+        let column = column_of(&columns, name);
+        assert_eq!(column.valid, [true, true, false], "{name}");
+        assert_eq!(
+            [column.ints[0], column.ints[1]],
+            [1_709_288_430_000_000, 1_719_792_000_000_000],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_timestamp_zone_is_written_and_read_back() {
+    let stamp = |name: &str, zone: Option<&str>| Column {
+        name: name.into(),
+        kind: Kind::Timestamp,
+        ints: vec![1_709_288_430_000_000, 0, 5],
+        floats: vec![],
+        flags: vec![],
+        codes: vec![],
+        dictionary: zone.map(String::from).into_iter().collect(),
+        valid: vec![true, false, true],
+        offsets: vec![],
+        data: vec![],
+        children: vec![],
+    };
+    let columns = vec![
+        stamp("paris", Some("Europe/Paris")),
+        stamp("utc", Some("UTC")),
+        stamp("naive", None),
+    ];
+    let path = std::env::temp_dir().join(format!("guion-tz-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "snappy").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(column_of(&back, "paris").dictionary, ["Europe/Paris"]);
+    assert_eq!(column_of(&back, "utc").dictionary, ["UTC"]);
+    assert!(column_of(&back, "naive").dictionary.is_empty());
+    for name in ["paris", "utc", "naive"] {
+        same_cells(column_of(&columns, name), column_of(&back, name));
+    }
+}
+
+/// The unit of a timestamp column rides in `offsets` (1 milliseconds, 3 nanoseconds), `ints` stay whole microseconds and `codes` hold the
+/// nanoseconds below them; a time of day is an `i64` column with `offsets` 12 or 13. Each unit is written and read as itself.
+#[test]
+fn timestamp_and_time_units_are_written_and_read_as_themselves() {
+    let column = |name: &str, kind: Kind, ints: Vec<i64>, codes: Vec<i64>, unit: i64| Column {
+        name: name.into(),
+        kind,
+        ints,
+        floats: vec![],
+        flags: vec![],
+        codes,
+        dictionary: vec![],
+        valid: vec![true, false, true, true],
+        offsets: vec![unit],
+        data: vec![],
+        children: vec![],
+    };
+    // 2020-01-01 00:00:00.123456789, nothing, the instant before the epoch (-1 ns), and a whole millisecond
+    let columns = vec![
+        column(
+            "ns",
+            Kind::Timestamp,
+            vec![1_577_836_800_123_456, 0, -1, 7_000],
+            vec![789, 0, 999, 0],
+            3,
+        ),
+        column(
+            "ms",
+            Kind::Timestamp,
+            vec![1_577_836_800_123_000, 0, -1_000, 7_000],
+            vec![],
+            1,
+        ),
+        column(
+            "tn",
+            Kind::I64,
+            vec![3_661_123_456, 0, 0, 86_399_999_999],
+            vec![789, 0, 1, 999],
+            13,
+        ),
+        column("tu", Kind::I64, vec![3_661_123_456, 0, 0, 5], vec![], 12),
+    ];
+    let path = std::env::temp_dir().join(format!("guion-units-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "snappy").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    for name in ["ns", "ms", "tn", "tu"] {
+        let (want, got) = (column_of(&columns, name), column_of(&back, name));
+        assert_eq!(got.ints, want.ints, "{name}");
+        assert_eq!(got.offsets, want.offsets, "{name}");
+        assert_eq!(got.codes, want.codes, "{name}");
+        assert_eq!(got.valid, want.valid, "{name}");
+    }
+}
+
+/// A duration is an `i64` column whose `offsets` are 20 (seconds) to 23 (nanoseconds), flat or inside a list; the file's Arrow schema carries
+/// the type, and the smallest nanosecond timestamp (whole microseconds -9223372036854776 and 192 nanoseconds) is written and read exactly.
+#[test]
+fn durations_ride_in_the_arrow_schema_and_the_smallest_nanosecond_timestamp_is_exact() {
+    let leaf = |name: &str, kind: Kind, ints: Vec<i64>, codes: Vec<i64>, unit: i64| Column {
+        name: name.into(),
+        kind,
+        ints,
+        floats: vec![],
+        flags: vec![],
+        codes,
+        dictionary: vec![],
+        valid: vec![true, false, true],
+        offsets: vec![unit],
+        data: vec![],
+        children: vec![],
+    };
+    let mut list = leaf("l", Kind::List, vec![], vec![], 0);
+    list.valid = vec![true, true, false];
+    list.offsets = vec![0, 2, 3, 3];
+    let mut element = leaf("element", Kind::I64, vec![5, -6, 7], vec![], 21);
+    element.valid = vec![true, true, true];
+    list.children = vec![element];
+    let columns = vec![
+        leaf("s", Kind::I64, vec![1, 0, i64::MIN], vec![], 20),
+        leaf("n", Kind::I64, vec![i64::MAX, 0, -3], vec![], 23),
+        leaf("plain", Kind::I64, vec![1, 0, 3], vec![], 0),
+        leaf(
+            "t",
+            Kind::Timestamp,
+            vec![-9_223_372_036_854_776, 0, 9_223_372_036_854_775],
+            vec![192, 0, 807],
+            3,
+        ),
+        list,
+    ];
+    let path = std::env::temp_dir().join(format!("guion-durations-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "none").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    for name in ["s", "n", "plain", "t"] {
+        let (want, got) = (column_of(&columns, name), column_of(&back, name));
+        assert_eq!(got.ints, want.ints, "{name}");
+        if name != "plain" {
+            assert_eq!(got.offsets, want.offsets, "{name}");
+        }
+        assert_eq!(got.codes, want.codes, "{name}");
+    }
+    let inner = &column_of(&back, "l").children[0];
+    assert_eq!(inner.offsets, vec![21]);
+    assert_eq!(inner.ints, vec![5, -6, 7]);
 }

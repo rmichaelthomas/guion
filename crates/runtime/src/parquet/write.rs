@@ -44,13 +44,116 @@ pub fn codec_code(name: &str) -> Result<i32, Failure> {
     })
 }
 
+/// What the `codec` text of a write asks for: the codec, `;level=N` (gzip 0 to 9, zstd 1 to 19,
+/// brotli 0 to 11) and `;row_group_rows=N` (rows in a row group, 1 to 1,073,741,824), as in
+/// `"zstd;level=9;row_group_rows=100000"`. A codec alone is what it always was.
+pub struct Settings {
+    /// The codec code with the level packed above its low byte (see `packed_level`).
+    pub codec: i32,
+    pub row_group_rows: usize,
+}
+
+const LEVEL_SHIFT: u32 = 8;
+/// A level is stored plus this, so the packed value is never zero for an explicit level.
+const LEVEL_BIAS: i32 = 64;
+
+fn codec_base(codec: i32) -> i32 {
+    codec & 0xff
+}
+
+fn packed_level(codec: i32) -> Option<i32> {
+    let high = codec >> LEVEL_SHIFT;
+    (high != 0).then_some(high - LEVEL_BIAS)
+}
+
+pub fn settings(text: &str) -> Result<Settings, Failure> {
+    let mut parts = text.split(';');
+    let name = parts.next().unwrap_or("");
+    let base = codec_code(name)?;
+    let mut level: Option<i32> = None;
+    let mut row_group_rows = ROW_GROUP_ROWS;
+    for part in parts {
+        let Some((key, value)) = part.split_once('=') else {
+            return Err(Failure::Code(
+                "E_PARQUET_ARGUMENT",
+                format!("codec option `{part}` is not `name=value`"),
+            ));
+        };
+        let number: i64 = value.trim().parse().map_err(|_| {
+            Failure::Code(
+                "E_PARQUET_ARGUMENT",
+                format!("codec option `{key}` is not a whole number"),
+            )
+        })?;
+        match key.trim() {
+            "level" => {
+                let (low, high) = match base {
+                    md::GZIP => (0, 9),
+                    md::ZSTD => (
+                        guion_vm_core::zstd::MIN_LEVEL as i64,
+                        guion_vm_core::zstd::MAX_LEVEL as i64,
+                    ),
+                    md::BROTLI => (0, 11),
+                    _ => {
+                        return Err(Failure::Code(
+                            "E_PARQUET_ARGUMENT",
+                            format!("the codec `{name}` has no compression level"),
+                        ))
+                    }
+                };
+                if number < low || number > high {
+                    return Err(Failure::Code(
+                        "E_PARQUET_ARGUMENT",
+                        format!("the level of `{name}` is {low} to {high}, not {number}"),
+                    ));
+                }
+                level = Some(number as i32);
+            }
+            "row_group_rows" => {
+                if !(1..=1_073_741_824).contains(&number) {
+                    return Err(Failure::Code(
+                        "E_PARQUET_ARGUMENT",
+                        format!("row_group_rows is 1 to 1073741824, not {number}"),
+                    ));
+                }
+                row_group_rows = number as usize;
+            }
+            other => {
+                return Err(Failure::Code(
+                    "E_PARQUET_ARGUMENT",
+                    format!("unknown codec option `{other}`: use `level` or `row_group_rows`"),
+                ))
+            }
+        }
+    }
+    let codec = match level {
+        Some(level) => base | ((level + LEVEL_BIAS) << LEVEL_SHIFT),
+        None => base,
+    };
+    Ok(Settings {
+        codec,
+        row_group_rows,
+    })
+}
+
 fn compress(codec: i32, data: &[u8]) -> Vec<u8> {
-    match codec {
+    let level = packed_level(codec);
+    match codec_base(codec) {
         md::SNAPPY => snappy::compress(data),
-        md::GZIP => gzip_compress(data),
-        md::ZSTD => zstd_compress(data),
+        md::GZIP => match level {
+            Some(level) => guion_vm_core::deflate::gzip_compress(data, level as u32),
+            None => gzip_compress(data),
+        },
+        md::ZSTD => match level {
+            Some(level) => guion_vm_core::zstd::compress(data, level),
+            None => zstd_compress(data),
+        },
         md::LZ4_RAW => lz4::compress(data),
-        md::BROTLI => guion_vm_core::brotli::compress(data, BROTLI_QUALITY, BROTLI_WINDOW_LOG),
+        md::BROTLI => guion_vm_core::brotli::compress(
+            data,
+            level.map_or(BROTLI_QUALITY, |level| level as u32),
+            BROTLI_WINDOW_LOG,
+        ),
         _ => data.to_vec(),
     }
 }
@@ -233,7 +336,26 @@ fn leaf_element(view: &Column<'_>, name: &str, repetition: i32) -> SchemaElement
         ..SchemaElement::default()
     };
     match view.kind {
-        Kind::I64 => element.physical = Some(md::INT64),
+        Kind::I64 => {
+            element.physical = Some(md::INT64);
+            // `offsets` 12 or 13 make the column a time of day (microseconds or nanoseconds), as the reader gives it.
+            match view.offsets.first() {
+                Some(12) => {
+                    element.converted = Some(md::CONVERTED_TIME_MICROS);
+                    element.logical = Some(LogicalType::Time {
+                        utc: false,
+                        unit: TimeUnit::Micros,
+                    });
+                }
+                Some(13) => {
+                    element.logical = Some(LogicalType::Time {
+                        utc: false,
+                        unit: TimeUnit::Nanos,
+                    });
+                }
+                _ => {}
+            }
+        }
         Kind::F64 => element.physical = Some(md::DOUBLE),
         Kind::Bool => element.physical = Some(md::BOOLEAN),
         Kind::Text => {
@@ -242,11 +364,24 @@ fn leaf_element(view: &Column<'_>, name: &str, repetition: i32) -> SchemaElement
             element.logical = Some(LogicalType::String);
         }
         Kind::Timestamp => {
+            // `offsets` of a timestamp column hold its unit: 1 milliseconds, 3 nanoseconds (microseconds when empty).
+            let unit = match view.offsets.first() {
+                Some(1) => TimeUnit::Millis,
+                Some(3) => TimeUnit::Nanos,
+                _ => TimeUnit::Micros,
+            };
             element.physical = Some(md::INT64);
-            element.converted = Some(md::CONVERTED_TIMESTAMP_MICROS);
+            element.converted = match unit {
+                TimeUnit::Millis => Some(md::CONVERTED_TIMESTAMP_MILLIS),
+                TimeUnit::Micros => Some(md::CONVERTED_TIMESTAMP_MICROS),
+                // The older converted types stop at microseconds: a nanosecond column has the logical type alone.
+                TimeUnit::Nanos => None,
+            };
+            // A column with a zone (its name is the one dictionary entry) is an instant, adjusted to
+            // UTC; one without is a wall-clock reading, as pandas writes a naive column.
             element.logical = Some(LogicalType::Timestamp {
-                utc: true,
-                unit: TimeUnit::Micros,
+                utc: !view.dictionary.is_empty(),
+                unit,
             });
         }
         // Bytes that need not be UTF-8: a BYTE_ARRAY with no annotation.
@@ -467,6 +602,19 @@ fn gather(source: &Column<'_>, shred: &Shred) -> Owned {
                     }
                 })
                 .collect();
+            if matches!(source.kind, Kind::Timestamp | Kind::I64) && !source.codes.is_empty() {
+                owned.codes = shred
+                    .pick
+                    .iter()
+                    .map(|pick| {
+                        if *pick == NO_ROW {
+                            0
+                        } else {
+                            source.codes[at(*pick)]
+                        }
+                    })
+                    .collect();
+            }
         }
         Kind::F64 => {
             owned.floats = shred
@@ -1055,7 +1203,7 @@ fn write_chunk<W: Write>(
         physical,
         encodings: chunk.encodings,
         path: spec.path.clone(),
-        codec,
+        codec: codec_base(codec),
         num_values: entries as i64,
         total_uncompressed_size: uncompressed,
         total_compressed_size: compressed,
@@ -1085,6 +1233,40 @@ fn leaf_key<'e>(encryption: &'e Encryption, path: &[String]) -> Option<LeafKey<'
     None
 }
 
+/// The `pandas` key-value entry that names the time zone of each top-level timestamp column that has
+/// one, as pandas and pyarrow write it, so a reader gives back a column in that zone. Empty when no
+/// column has a zone.
+fn pandas_metadata(columns: &[Column<'_>]) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for column in columns {
+        if column.kind == Kind::Timestamp {
+            if let Some(zone) = column.dictionary.first() {
+                entries.push(guion_json::json!({
+                    "name": column.name,
+                    "field_name": column.name,
+                    "pandas_type": "datetimetz",
+                    "numpy_type": "datetime64[ns]",
+                    "metadata": { "timezone": *zone },
+                }));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let document = guion_json::json!({
+        "index_columns": [],
+        "column_indexes": [],
+        "columns": entries,
+        "creator": { "library": "guion", "version": "1" },
+        "pandas_version": "3.0.0",
+    });
+    match guion_json::to_string(&document) {
+        Ok(text) => vec![("pandas".to_owned(), text)],
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Writes `columns` to `destination` through a sibling temporary file that is renamed into
 /// place on success; a failed write leaves nothing behind. Returns the number of rows.
 pub fn write_columns(
@@ -1096,7 +1278,10 @@ pub fn write_columns(
     encryption: Option<&Encryption>,
     entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), String>,
 ) -> Result<usize, Failure> {
-    let codec = codec_code(codec_name)?;
+    let Settings {
+        codec,
+        row_group_rows,
+    } = settings(codec_name)?;
     let rows = validate(columns)?;
     // The schema, the leaves and how each column's values reach them.
     let mut schema = vec![SchemaElement {
@@ -1179,6 +1364,48 @@ pub fn write_columns(
     for (index, shred) in shreds.iter().enumerate() {
         owned.push(nested_leaf[index].then(|| gather(sources[index], shred)));
     }
+    // A timestamp in milliseconds or nanoseconds is written in that unit: its values come as whole microseconds and,
+    // for nanoseconds, the nanoseconds below them in `codes`.
+    let mut converted: Vec<Option<Vec<i64>>> = Vec::with_capacity(leaves.len());
+    for index in 0..leaves.len() {
+        let source = sources[index];
+        let (ints, codes, valid): (&[i64], &[i64], &[bool]) = match &owned[index] {
+            None => (source.ints, source.codes, source.valid),
+            Some(values) => (&values.ints, &values.codes, &values.valid),
+        };
+        let unit = source.offsets.first().copied().unwrap_or(0);
+        // 1 and 3 are a timestamp in milliseconds and nanoseconds, 13 a time of day in nanoseconds.
+        let wanted = match source.kind {
+            Kind::Timestamp => unit == 1 || unit == 3,
+            Kind::I64 => unit == 13,
+            _ => false,
+        };
+        if !wanted {
+            converted.push(None);
+            continue;
+        }
+        let mut out = Vec::with_capacity(ints.len());
+        for (at, value) in ints.iter().enumerate() {
+            if !valid.get(at).copied().unwrap_or(true) {
+                out.push(0);
+            } else if unit == 1 && source.kind == Kind::Timestamp {
+                out.push(value.div_euclid(1000));
+            } else {
+                let rem = codes.get(at).copied().unwrap_or(0);
+                // the whole-microsecond count of the smallest nanosecond count is below it, so the sum is taken wide
+                match i64::try_from(i128::from(*value) * 1000 + i128::from(rem)) {
+                    Ok(nanos) if (0..1000).contains(&rem) => out.push(nanos),
+                    _ => {
+                        return Err(Failure::value(format!(
+                        "column `{}`: a timestamp is outside the range of nanoseconds in 64 bits",
+                        source.name
+                    )))
+                    }
+                }
+            }
+        }
+        converted.push(Some(out));
+    }
     let mut specs: Vec<LeafSpec<'_>> = Vec::with_capacity(leaves.len());
     for (index, info) in leaves.iter().enumerate() {
         match &owned[index] {
@@ -1186,7 +1413,7 @@ pub fn write_columns(
                 view: Column {
                     name: sources[index].name,
                     kind: sources[index].kind,
-                    ints: sources[index].ints,
+                    ints: converted[index].as_deref().unwrap_or(sources[index].ints),
                     floats: sources[index].floats,
                     flags: sources[index].flags,
                     codes: sources[index].codes,
@@ -1207,7 +1434,7 @@ pub fn write_columns(
                 view: Column {
                     name: sources[index].name,
                     kind: sources[index].kind,
-                    ints: &values.ints,
+                    ints: converted[index].as_deref().unwrap_or(&values.ints),
                     floats: &values.floats,
                     flags: &values.flags,
                     codes: &values.codes,
@@ -1281,7 +1508,7 @@ pub fn write_columns(
     let mut row_groups = Vec::new();
     let mut lo = 0usize;
     while lo < rows {
-        let hi = (lo + ROW_GROUP_ROWS).min(rows);
+        let hi = (lo + row_group_rows).min(rows);
         let ordinal = row_groups.len() as i16;
         let mut group = md::RowGroup {
             num_rows: (hi - lo) as i64,
@@ -1360,6 +1587,11 @@ pub fn write_columns(
         schema,
         num_rows: rows as i64,
         row_groups,
+        key_value: {
+            let mut entries = pandas_metadata(columns);
+            entries.extend(super::arrow_schema::schema_entry(columns));
+            entries
+        },
         created_by: Some(created_by.to_owned()),
         encryption: if encryption.is_some_and(|e| e.plaintext_footer) {
             algorithm.clone()

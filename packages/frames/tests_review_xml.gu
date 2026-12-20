@@ -1,0 +1,79 @@
+import "src/lib.gu"
+import "src/xpath.gu"
+import "src/xml_io.gu"
+import "std:xml"
+import "std:text"
+
+# Findings of the independent review of the XML reader (numbers 4, 17 and 41).
+
+fn cp_doc() -> XmlDocument:
+    let text = "<r><g><c id=\"1\"><x/></c><c id=\"22\"><x/><x/></c><c id=\"3\"/></g><g><c id=\"4\"/><c id=\"5\"><x/><x/></c><c id=\"66\"><x/></c></g></r>"
+    return unwrap(xml_parse(bytes_from_text(text)))
+
+fn ids(expr: Text) -> Text:
+    match xpath_elements(cp_doc(), expr, {}):
+        Ok(nodes):
+            var out: List[Text] = []
+            for node in nodes:
+                set out = list_push(out, unwrap(xml_attribute(cp_doc(), node, "", "id")))
+            return text_join(out, ",")
+        Err(problem):
+            return problem.code
+
+fn text_of(expr: Text) -> Text:
+    return unwrap(xpath_text(cp_doc(), expr, {}))
+
+# Expected values are lxml's own answers on the same document.
+fn test_a_predicate_that_gives_a_number_is_a_position_under_double_slash() -> Unit:
+    assert(ids("//c[count(*)]") == "1,22,5")
+    assert(ids("//c[string-length(@id)]") == "1,22,4")
+    assert(ids("//c[number(@id)]") == "1,3")
+    assert(ids("//c[position()=count(*)]") == "1,22,5")
+    assert(ids("//c[floor(1.5)]") == "1,4")
+    assert(ids("//c[ceiling(1.2)]") == "22,5")
+    assert(ids("//c[round(1.5)]") == "22,5")
+    assert(ids("//c[count(x)=1]") == "1,66")
+    assert(ids("//c[count(*) > 1]") == "22,5")
+
+fn test_a_number_is_written_with_fifteen_digits_as_libxml_does() -> Unit:
+    assert(text_of("string(1 div 3)") == "0.333333333333333")
+    assert(text_of("string(2 div 3)") == "0.666666666666667")
+    assert(text_of("string(100 div 3)") == "33.3333333333333")
+    assert(text_of("string(0.1 + 0.2)") == "0.3")
+    assert(text_of("string(1 div 8)") == "0.125")
+    assert(text_of("string(12345678901234567890)") == "12345678901234600000")
+
+fn test_round_keeps_the_sign_of_zero() -> Unit:
+    assert(text_of("string(round(-0.5))") == "0")
+    assert(text_of("string(1 div round(-0.5))") == "-Infinity")
+    assert(text_of("string(1 div round(0.2))") == "Infinity")
+    assert(text_of("string(round(-1.5))") == "-1")
+    assert(text_of("string(round(2.5))") == "3")
+
+fn test_rows_with_different_child_names_are_an_error_not_a_fault() -> Unit:
+    var parts: List[Text] = ["<r>"]
+    var i = 0
+    while i < 3000:
+        set parts = list_push(parts, "<row><n" + int_to_text(i) + ">1</n" + int_to_text(i) + "></row>")
+        set i = i + 1
+    set parts = list_push(parts, "</r>")
+    let read = frame_read_xml_text(text_join(parts, ""), xml_read_options())
+    assert(is_ok(read) == false)
+    assert(read_code(read) == "E_FRAME_PARSE")
+
+fn read_code(read: Result[Frame, StdError]) -> Text:
+    return error(read).code
+
+fn test_a_character_the_encoding_cannot_hold_is_written_as_a_reference() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["caf\u{e9} \u{20ac} \u{1f600}"])]))
+    let path = "temp:rv_latin.xml"
+    assert(is_ok(frame_write_xml_with(frame, path, xml_write_with_encoding(xml_write_options(), "latin-1"))))
+    let back = unwrap(frame_read_xml_with(path, xml_read_with_encoding(xml_read_options(), "latin-1")))
+    assert(column_cell_text(unwrap(frame_column(back, "t")), 0) == "caf\u{e9} \u{20ac} \u{1f600}")
+    let raw = unwrap(source_read_text(path, "none", "latin-1", "strict"))
+    assert(text_contains(raw, "&#8364;"))
+    assert(text_contains(raw, "&#128512;"))
+    assert(is_ok(frame_write_xml_with(frame, path, xml_write_with_encoding(xml_write_options(), "ascii"))))
+
+fn main() -> Int:
+    return 0

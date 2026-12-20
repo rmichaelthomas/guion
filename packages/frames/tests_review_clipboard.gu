@@ -1,0 +1,24 @@
+import "src/lib.gu"
+import "src/clipboard.gu"
+import "std:text"
+
+# Finding 27 of the independent review: Guion's own clipboard text reads back, newlines inside a cell included.
+
+fn test_a_cell_with_a_newline_reads_back() -> Unit:
+    let frame = unwrap(frame_new([column_text("t", ["x\ny", "two", "a\n\nb", "say \"hi\"\nnow", "5\" pipe"]), column_i64("n", [1, 2, 3, 4, 5])]))
+    let shown = frame_to_clipboard_text(frame, clipboard_options())
+    let back = unwrap(frame_from_clipboard_text(shown, clipboard_options()))
+    assert(frame_rows(back) == 5)
+    let t = unwrap(frame_column(back, "t"))
+    assert(column_cell_text(t, 0) == "x\ny")
+    assert(column_cell_text(t, 2) == "a\n\nb")
+    assert(column_cell_text(t, 3) == "say \"hi\"\nnow")
+    assert(column_cell_text(t, 4) == "5\" pipe")
+    assert(column_cell_text(unwrap(frame_column(back, "n")), 4) == "5")
+
+fn test_blank_lines_outside_quotes_are_still_dropped() -> Unit:
+    let back = unwrap(frame_from_clipboard_text("a\tb\n\n1\t2\n\n3\t4\n", clipboard_options()))
+    assert(frame_rows(back) == 2)
+
+fn main() -> Int:
+    return 0

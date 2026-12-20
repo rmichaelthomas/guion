@@ -1,0 +1,746 @@
+# Excel binary workbooks (`.xlsb`): a zip of BIFF12 records.
+#
+# A package holds `xl/workbook.bin` (the sheets and the date system), `xl/sharedStrings.bin`, `xl/styles.bin` (the number
+# formats that make a number a date) and one `xl/worksheets/sheetN.bin` per sheet. A record is an id of one or two bytes,
+# a size of one to four bytes (seven bits each) and the body.
+#
+# What is read, against pandas 3.1.1 (its pyxlsb engine) and python-calamine 0.11:
+#   - numbers (RK and 8-byte), shared strings, strings in the cell (`BrtCellSt`), Booleans, and the results of formulas of
+#     every type; an error cell is a missing value, as in `.xlsx` and `.xls` here (pyxlsb gives the text `0x2a`);
+#   - both date systems; a cell whose number format is a date is a date (pyxlsb gives the raw number, calamine the date;
+#     here it is the date, as for `.xlsx`), and a duration format is a duration;
+#   - sheet names in workbook order, hidden sheets too; the sheet's part is found by its relationship id.
+# A hostile file is an `Err` (`E_FRAME_FORMAT`): every count, offset and length is checked, a record that is cut short is an
+# error, and the sheet is not larger than the run's limits. A password-protected workbook is not a zip: it is a compound file
+# with an `EncryptedPackage` stream, and the content check names it.
+
+import "std:text"
+import "std:zip"
+import "std:xml"
+import "std:encoding"
+import "std:math"
+import "docio.gu"
+import "xlgrid.gu"
+
+fn xlsb_failure(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "xlsb: " + message, "", 0, 0)
+
+fn xlsb_part_limit() -> Int:
+    return 1073741824
+
+# ---------------------------------------------------------------------------------------------
+# Bytes
+# ---------------------------------------------------------------------------------------------
+
+fn xbb(d: Bytes, at: Int) -> Int:
+    if at < 0 or at >= len(d):
+        return 0
+    return d[at]
+
+fn xbu16(d: Bytes, at: Int) -> Int:
+    return xbb(d, at) + xbb(d, at + 1) * 256
+
+fn xbu32(d: Bytes, at: Int) -> Int:
+    return xbb(d, at) + xbb(d, at + 1) * 256 + xbb(d, at + 2) * 65536 + xbb(d, at + 3) * 16777216
+
+# A record at `pos`: [id, body, size], or [] when there is no complete record.
+fn xlsb_record(d: Bytes, pos: Int) -> List[Int]:
+    var at = pos
+    if at >= len(d):
+        return []
+    var id = d[at]
+    set at = at + 1
+    if id >= 128:
+        if at >= len(d):
+            return []
+        set id = (id % 128) + d[at] * 128
+        set at = at + 1
+    var size = 0
+    var shift = 1
+    var more = true
+    var taken = 0
+    while more:
+        if at >= len(d) or taken >= 4:
+            return []
+        let b = d[at]
+        set at = at + 1
+        set taken = taken + 1
+        set size = size + (b % 128) * shift
+        set shift = shift * 128
+        if b < 128:
+            set more = false
+    if at + size > len(d):
+        return []
+    return [id, at, size]
+
+# An XLWideString (4-byte length in characters, UTF-16LE) at `at` inside a body that ends at `end`; the text and the
+# position after it.
+fn xlsb_wide(d: Bytes, at: Int, end: Int) -> Result[List[Text], StdError]:
+    if at + 4 > end:
+        return Err(xlsb_failure("a string is cut short"))
+    let count = xbu32(d, at)
+    if count > 4294967295 // 2 or at + 4 + count * 2 > end:
+        return Err(xlsb_failure("a string is longer than its record"))
+    if count == 0:
+        return Ok(["", int_to_text(at + 4)])
+    # The decoder drops a byte-order mark at the start; one put in front is the one it drops.
+    let piece = bytes_join([bytes_from_ints([255, 254]), bytes_slice(d, at + 4, at + 4 + count * 2)])
+    match encoding_decode(piece, "utf-16le"):
+        Ok(text):
+            return Ok([text, int_to_text(at + 4 + count * 2)])
+        Err(problem):
+            return Err(xlsb_failure("a string is not UTF-16: " + problem.message))
+
+# ---------------------------------------------------------------------------------------------
+# The package
+# ---------------------------------------------------------------------------------------------
+
+pub record XlsbBook:
+    data: Bytes
+    names: List[Text]
+    parts: List[Text]
+    date1904: Bool
+    shared: List[Text]
+    # The number format id of each cell style, and the text of the formats the workbook defines.
+    xf_formats: List[Int]
+    format_ids: List[Int]
+    format_codes: List[Text]
+
+fn xlsb_lower(entries: List[Text], wanted: Text) -> Text:
+    for name in entries:
+        if text_lower(name) == wanted:
+            return name
+    return ""
+
+# Whether the package is an `.xlsb`: it has a workbook.bin.
+pub fn xlsb_is_package(entries: List[Text]) -> Bool:
+    return xlsb_lower(entries, "xl/workbook.bin") != ""
+
+fn xlsb_read_part(data: Bytes, name: Text) -> Result[Bytes, StdError]:
+    let read = zip_read_entry_bytes(data, name, xlsb_part_limit())
+    if not is_ok(read):
+        return Err(xlsb_failure(error(read).code + ": " + error(read).message))
+    return Ok(unwrap(read))
+
+fn xlsb_resolve(target: Text) -> Text:
+    if text_starts_with(target, "/"):
+        return text_slice(target, 1, len(target))
+    var parts: List[Text] = ["xl"]
+    for piece in text_split(target, "/"):
+        if piece == "..":
+            if len(parts) > 0:
+                set parts = list_slice(parts, 0, len(parts) - 1)
+        else if piece != "." and piece != "":
+            set parts = list_push(parts, piece)
+    return text_join(parts, "/")
+
+# The shared strings of `xl/sharedStrings.bin`, in order.
+fn xlsb_shared_strings(data: Bytes, entries: List[Text], part: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    let name = xlsb_lower(entries, text_lower(part))
+    if name == "":
+        return Ok(out)
+    let raw = xlsb_read_part(data, name)?
+    var pos = 0
+    var more = true
+    while more:
+        let found = xlsb_record(raw, pos)
+        if len(found) == 0:
+            if pos < len(raw):
+                return Err(xlsb_failure("the shared strings end in a record that is cut short"))
+            set more = false
+        else:
+            let id = found[0]
+            let body = found[1]
+            let size = found[2]
+            if id == 19:
+                if size < 5:
+                    return Err(xlsb_failure("a shared string record is cut short"))
+                if len(out) >= docio_limit("collection_items"):
+                    return Err(xlsb_failure("more than " + int_to_text(docio_limit("collection_items")) + " shared strings (the collection_items limit)"))
+                let made = xlsb_wide(raw, body + 1, body + size)?
+                set out = list_push(out, made[0])
+            set pos = body + size
+    return Ok(out)
+
+# The formats and cell styles of `xl/styles.bin`.
+record XlsbStyles:
+    xf_formats: List[Int]
+    format_ids: List[Int]
+    format_codes: List[Text]
+
+fn xlsb_styles(data: Bytes, entries: List[Text], part: Text) -> Result[XlsbStyles, StdError]:
+    var xfs: List[Int] = []
+    var ids: List[Int] = []
+    var codes: List[Text] = []
+    let name = xlsb_lower(entries, text_lower(part))
+    if name == "":
+        return Ok(XlsbStyles(xfs, ids, codes))
+    let raw = xlsb_read_part(data, name)?
+    var pos = 0
+    var inside = false
+    var more = true
+    while more:
+        let found = xlsb_record(raw, pos)
+        if len(found) == 0:
+            if pos < len(raw):
+                return Err(xlsb_failure("the styles end in a record that is cut short"))
+            set more = false
+        else:
+            let id = found[0]
+            let body = found[1]
+            let size = found[2]
+            if id == 44:
+                if size < 6:
+                    return Err(xlsb_failure("a number format record is cut short"))
+                let made = xlsb_wide(raw, body + 2, body + size)?
+                set ids = list_push(ids, xbu16(raw, body))
+                set codes = list_push(codes, made[0])
+            else if id == 617:
+                set inside = true
+            else if id == 618:
+                set inside = false
+            else if id == 47 and inside:
+                if size < 4:
+                    return Err(xlsb_failure("a cell style record is cut short"))
+                if len(xfs) >= 65536 * 16:
+                    return Err(xlsb_failure("more than a million cell styles"))
+                set xfs = list_push(xfs, xbu16(raw, body + 2))
+            set pos = body + size
+    return Ok(XlsbStyles(xfs, ids, codes))
+
+# The sheets, the date system and the relationships of the package.
+pub fn xlsb_open(data: Bytes, entries: List[Text]) -> Result[XlsbBook, StdError]:
+    let workbook_name = xlsb_lower(entries, "xl/workbook.bin")
+    if workbook_name == "":
+        return Err(xlsb_failure("not a workbook: there is no xl/workbook.bin"))
+    let workbook = xlsb_read_part(data, workbook_name)?
+    # Relationship ids to part names.
+    var targets: Map[Text, Text] = {}
+    var shared_part = "xl/sharedStrings.bin"
+    var styles_part = "xl/styles.bin"
+    let rels_name = xlsb_lower(entries, "xl/_rels/workbook.bin.rels")
+    if rels_name != "":
+        let raw = xlsb_read_part(data, rels_name)?
+        match xml_parse(raw):
+            Err(problem):
+                return Err(xlsb_failure("xl/_rels/workbook.bin.rels: " + problem.code + ": " + problem.message))
+            Ok(rels):
+                for rel in xml_children(rels, xml_root(rels)):
+                    if xml_kind(rels, rel) == "element":
+                        var target = ""
+                        var id = ""
+                        var kind = ""
+                        match xml_attribute(rels, rel, "", "Target"):
+                            Some(value):
+                                set target = xlsb_resolve(value)
+                            None:
+                                let nothing = 0
+                        match xml_attribute(rels, rel, "", "Id"):
+                            Some(value):
+                                set id = value
+                            None:
+                                let nothing = 0
+                        match xml_attribute(rels, rel, "", "Type"):
+                            Some(value):
+                                set kind = value
+                            None:
+                                let nothing = 0
+                        set targets = map_set(targets, id, target)
+                        if text_ends_with(kind, "/sharedStrings"):
+                            set shared_part = target
+                        if text_ends_with(kind, "/styles"):
+                            set styles_part = target
+    var names: List[Text] = []
+    var parts: List[Text] = []
+    var date1904 = false
+    var pos = 0
+    var more = true
+    while more:
+        let found = xlsb_record(workbook, pos)
+        if len(found) == 0:
+            if pos < len(workbook):
+                return Err(xlsb_failure("the workbook ends in a record that is cut short"))
+            set more = false
+        else:
+            let id = found[0]
+            let body = found[1]
+            let size = found[2]
+            if id == 153:
+                if size >= 4:
+                    set date1904 = xbu32(workbook, body) % 2 == 1
+            else if id == 156:
+                if size < 12:
+                    return Err(xlsb_failure("a sheet record is cut short"))
+                # hsState, the sheet id, the relationship id (a null one has length 0xFFFFFFFF), the name.
+                var at = body + 8
+                var rid = ""
+                if xbu32(workbook, at) == 4294967295:
+                    set at = at + 4
+                else:
+                    let made = xlsb_wide(workbook, at, body + size)?
+                    set rid = made[0]
+                    set at = text_parse_int_or(made[1], at)
+                let named = xlsb_wide(workbook, at, body + size)?
+                if len(names) >= 65536:
+                    return Err(xlsb_failure("more than 65536 sheets"))
+                match map_get(targets, rid):
+                    Some(part):
+                        set names = list_push(names, named[0])
+                        set parts = list_push(parts, part)
+                    None:
+                        return Err(xlsb_failure("sheet `" + named[0] + "` names relationship `" + rid + "`, which the workbook does not have"))
+            set pos = body + size
+    let shared = xlsb_shared_strings(data, entries, shared_part)?
+    let styles = xlsb_styles(data, entries, styles_part)?
+    return Ok(XlsbBook(data, names, parts, date1904, shared, styles.xf_formats, styles.format_ids, styles.format_codes))
+
+fn text_parse_int_or(text: Text, fallback: Int) -> Int:
+    match text_parse_int(text):
+        Ok(value):
+            return value
+        Err(problem):
+            return fallback
+
+# ---------------------------------------------------------------------------------------------
+# A sheet
+# ---------------------------------------------------------------------------------------------
+
+# The powers of two a double is built from: entry `e` is 2^(e - 1075), the weight of the last bit of the fraction.
+fn xlsb_powers() -> Array[f64]:
+    var table = array_f64_zeros([2048])
+    var e = 0
+    while e < 2048:
+        var exponent = e - 1075
+        if e == 0:
+            set exponent = -1074
+        set table = array_set(table, e, math_pow(2.0, int_to_float(exponent)))
+        set e = e + 1
+    return table
+
+fn xlsb_u32(a: Array[i64], at: Int) -> Int:
+    return array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+
+# The finite double whose high 32 bits are `hi` and low 32 bits `lo` (the exponent field is not 2047).
+fn xlsb_double(powers: Array[f64], hi: Int, lo: Int) -> Float64:
+    let e = (hi // 1048576) % 2048
+    let fraction = (hi % 1048576) * 4294967296 + lo
+    var magnitude = 0.0
+    if e == 0:
+        set magnitude = int_to_float(fraction) * array_get(powers, 0)
+    else:
+        set magnitude = int_to_float(4503599627370496 + fraction) * array_get(powers, e)
+    if hi >= 2147483648:
+        return 0.0 - magnitude
+    return magnitude
+
+# Whether the 8 bytes at `at` are a number a Float64 can hold: 0 finite, 2 infinity (the file is refused), 1 NaN.
+fn xlsb_double_state(a: Array[i64], at: Int) -> Int:
+    if array_get(a, at + 7) % 128 != 127 or array_get(a, at + 6) < 240:
+        return 0
+    if array_get(a, at + 6) == 240 and xlsb_u32(a, at) == 0 and array_get(a, at + 4) == 0 and array_get(a, at + 5) == 0:
+        return 2
+    return 1
+
+# The same for an RK number (4 bytes; the low 32 bits of the double are zero).
+fn xlsb_rk_state(a: Array[i64], at: Int) -> Int:
+    if array_get(a, at) % 4 >= 2:
+        return 0
+    if array_get(a, at + 3) % 128 == 127 and array_get(a, at + 2) >= 240:
+        if array_get(a, at + 2) == 240 and array_get(a, at + 1) == 0 and array_get(a, at) % 4 == 0:
+            return 2
+        return 1
+    return 0
+
+fn xlsb_rk(a: Array[i64], powers: Array[f64], at: Int) -> Float64:
+    let low = array_get(a, at)
+    var v = 0.0
+    if low % 4 >= 2:
+        var whole = xlsb_u32(a, at)
+        if whole >= 2147483648:
+            set whole = whole - 4294967296
+        set v = int_to_float(whole // 4)
+    else:
+        set v = xlsb_double(powers, xlsb_u32(a, at) - low % 4, 0)
+    if low % 2 == 1:
+        return v / 100.0
+    return v
+
+# What a scan found: an array of numbers (a function that returns a record that holds an array it updated in a loop does not
+# get machine code, one that returns the array does). With `nc` cells (1 when only measuring) it is
+# `nc` values, `nc` kinds (a cell that holds text has kind 10 and the offset of its string as value), then the status (0 fine; 1 a record cut
+# short; 2 a shared string number outside the table; 3 a cell outside the sheet; 4 infinity; 5 the sheet is too large; 6 a cell outside the `rows` by `cols` that were guessed), the
+# rows, the columns, the cells and the cells that hold text.
+#
+# Walks the records from `start` (after BrtBeginSheetData). With `fill` false it only measures; with it true it puts the
+# cells into `kinds` and `values` (`rows` high, `cols` wide, column by column) and the slot, body offset and end of the
+# cells that hold text in `special` (three numbers each).
+fn xlsb_scan(a: Array[i64], powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], shared_count: Int, shared_empty: Array[i64], guessed: Bool, max_cells: Int, base: Int, is_last: Bool, carry: Array[f64]) -> Array[f64]:
+    let n = array_size(a)
+    var cell_count = 1
+    if fill:
+        set cell_count = rows * cols + 1
+    let kind_base = cell_count
+    let stats_base = cell_count * 2
+    var out = array_f64_zeros([stats_base + 8])
+    var pos = start - base
+    var row = -1
+    var max_row = -1
+    var max_col = -1
+    var cells = 0
+    var texts = 0
+    # A scan of a later window carries on from the one before: its array, where the next record starts and what it had counted.
+    if array_size(carry) > 1:
+        set out = carry
+        set pos = float_to_int(array_get(out, stats_base + 5)) - base
+        set row = float_to_int(array_get(out, stats_base + 6))
+        set max_row = float_to_int(array_get(out, stats_base + 1)) - 1
+        set max_col = float_to_int(array_get(out, stats_base + 2)) - 1
+        set cells = float_to_int(array_get(out, stats_base + 3))
+        set texts = float_to_int(array_get(out, stats_base + 4))
+    var short = 1
+    if not is_last:
+        set short = 7
+    var rec_start = pos
+    var status = 0
+    var running = true
+    while running:
+        set rec_start = pos
+        if pos >= n:
+            set status = short
+            set running = false
+        else:
+            var id = array_get(a, pos)
+            var at = pos + 1
+            if id >= 128:
+                if at >= n:
+                    set status = short
+                    set running = false
+                else:
+                    set id = (id % 128) + array_get(a, at) * 128
+                    set at = at + 1
+            var size = 0
+            if running:
+                var shift = 1
+                var taken = 0
+                var more = true
+                while more:
+                    if at >= n or taken >= 4:
+                        set status = short
+                        if taken >= 4:
+                            set status = 1
+                        set running = false
+                        set more = false
+                    else:
+                        let b = array_get(a, at)
+                        set at = at + 1
+                        set taken = taken + 1
+                        set size = size + (b % 128) * shift
+                        set shift = shift * 128
+                        if b < 128:
+                            set more = false
+            if running:
+                if at + size > n:
+                    set status = short
+                    set running = false
+                else:
+                    set pos = at + size
+                    if id == 146:
+                        set running = false
+                    else if id == 0:
+                        if size < 4:
+                            set status = 1
+                            set running = false
+                        else:
+                            set row = array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+                    else if id >= 1 and id <= 11:
+                        # A cell: the column, the style, then the value.
+                        var need = 9
+                        if id == 2 or id == 7 or id == 6 or id == 8:
+                            set need = 12
+                        else if id == 5 or id == 9:
+                            set need = 16
+                        else if id == 1:
+                            set need = 8
+                        if size < need:
+                            set status = 1
+                            set running = false
+                        else:
+                            let col = array_get(a, at) + array_get(a, at + 1) * 256 + array_get(a, at + 2) * 65536 + array_get(a, at + 3) * 16777216
+                            let style = array_get(a, at + 4) + array_get(a, at + 5) * 256 + array_get(a, at + 6) * 65536
+                            var kind = 0
+                            var value = 0.0
+                            # An error cell or a NaN is missing but it is a cell: it extends the used range (pandas keeps a trailing row
+                            # of them, an empty text or a blank it drops).
+                            var extends = id == 3 or id == 11
+                            if id == 2:
+                                let state = xlsb_rk_state(a, at + 8)
+                                if state == 2:
+                                    set status = 4
+                                    set running = false
+                                else if state == 1:
+                                    set extends = true
+                                else if state == 0:
+                                    set kind = 1
+                                    if fill:
+                                        set value = xlsb_rk(a, powers, at + 8)
+                                        if value == 0.0:
+                                            set value = 0.0
+                            else if id == 5 or id == 9:
+                                let state = xlsb_double_state(a, at + 8)
+                                if state == 2:
+                                    set status = 4
+                                    set running = false
+                                else if state == 1:
+                                    set extends = true
+                                else if state == 0:
+                                    set kind = 1
+                                    if fill:
+                                        set value = xlsb_double(powers, xlsb_u32(a, at + 12), xlsb_u32(a, at + 8))
+                                        if value == 0.0:
+                                            set value = 0.0
+                            else if id == 4 or id == 10:
+                                set kind = 3
+                                if array_get(a, at + 8) != 0:
+                                    set value = 1.0
+                            else if id == 7:
+                                let index = array_get(a, at + 8) + array_get(a, at + 9) * 256 + array_get(a, at + 10) * 65536 + array_get(a, at + 11) * 16777216
+                                if index >= shared_count:
+                                    set status = 2
+                                    set running = false
+                                else if array_get(shared_empty, index) == 0:
+                                    set kind = 2
+                                    set value = int_to_float(index)
+                            else if id == 6 or id == 8:
+                                set kind = 10
+                                if xlsb_u32(a, at + 8) * 2 + 12 > size:
+                                    set status = 1
+                                    set running = false
+                            if running and kind == 1 and style < array_size(classes):
+                                let class = array_get(classes, style)
+                                if class == 1:
+                                    set kind = 4
+                                else if class == 2:
+                                    set kind = 5
+                            if running and (kind != 0 or extends):
+                                if row < 0 or row >= 1048576 or col >= 16384:
+                                    set status = 3
+                                    set running = false
+                                else:
+                                    if row > max_row:
+                                        set max_row = row
+                                    if col > max_col:
+                                        set max_col = col
+                                    set cells = cells + 1
+                                    if cells > max_cells:
+                                        set status = 5
+                                        set running = false
+                                    if running and fill and (row >= rows or col >= cols):
+                                        set status = 6
+                                        set running = false
+                                    if running and fill:
+                                        let slot = col * rows + row
+                                        var stored_value = value
+                                        if kind == 10:
+                                            set stored_value = int_to_float(base + at + 8)
+                                        set out = array_set(out, slot, stored_value)
+                                        set out = array_set(out, kind_base + slot, int_to_float(kind))
+                                    if kind == 10:
+                                        set texts = texts + 1
+    set out = array_set(out, stats_base, int_to_float(status))
+    set out = array_set(out, stats_base + 1, int_to_float(max_row + 1))
+    set out = array_set(out, stats_base + 2, int_to_float(max_col + 1))
+    set out = array_set(out, stats_base + 3, int_to_float(cells))
+    set out = array_set(out, stats_base + 4, int_to_float(texts))
+    set out = array_set(out, stats_base + 5, int_to_float(base + rec_start))
+    set out = array_set(out, stats_base + 6, int_to_float(row))
+    return out
+
+# Reads the part in windows (the scan holds a window as eight bytes for each byte), each ending where a record does, and
+# hands the array of one window's scan to the next.
+fn xlsb_run(raw: Bytes, powers: Array[f64], start: Int, fill: Bool, rows: Int, cols: Int, classes: Array[i64], shared_count: Int, shared_empty: Array[i64], guessed: Bool) -> Array[f64]:
+    var window = 1048576
+    var from = start
+    var carry = array_f64_zeros([1])
+    var finished = false
+    var last_status = 0
+    while not finished:
+        var to = from + window
+        var is_last = false
+        if to >= len(raw):
+            set to = len(raw)
+            set is_last = true
+        let a = array_to_i64(array_u8_from_bytes(bytes_slice(raw, from, to)))
+        let out = xlsb_scan(a, powers, from, fill, rows, cols, classes, shared_count, shared_empty, guessed, xlsb_max_cells(), from, is_last, carry)
+        var nc = 1
+        if fill:
+            set nc = rows * cols + 1
+        let stats_base = nc * 2
+        set last_status = float_to_int(array_get(out, stats_base))
+        set carry = out
+        if last_status == 7:
+            let resume = float_to_int(array_get(out, stats_base + 5))
+            if resume == from:
+                # not even one record fits: a wider window
+                set window = window * 2
+            else:
+                set from = resume
+        else:
+            set finished = true
+    return carry
+
+# The rows and columns the dimension record of the sheet claims (before the cells), or [0, 0].
+fn xlsb_dimension(raw: Bytes, start: Int) -> List[Int]:
+    var pos = 0
+    var more = true
+    while more and pos < start:
+        let found = xlsb_record(raw, pos)
+        if len(found) == 0:
+            set more = false
+        else:
+            if found[0] == 148 and found[2] >= 16:
+                let last_row = xbu32(raw, found[1] + 4)
+                let last_col = xbu32(raw, found[1] + 12)
+                if last_row < 1048576 and last_col < 16384:
+                    return [last_row + 1, last_col + 1]
+            set pos = found[1] + found[2]
+    return [0, 0]
+
+fn xlsb_scan_error(status: Int) -> StdError:
+    if status == 1:
+        return xlsb_failure("a record of the sheet is cut short")
+    if status == 2:
+        return xlsb_failure("a shared string number is outside the string table")
+    if status == 3:
+        return xlsb_failure("a cell is outside the sheet (1,048,576 rows by 16,384 columns)")
+    if status == 4:
+        return xlsb_failure("a cell holds infinity, which a number column cannot hold")
+    return xlsb_failure("the sheet holds more cells than a run may hold (the allocation_bytes limit)")
+
+# The cells a sheet's used range may hold: the scan's array, the grid cut from it and the frame built from the grid peak at under
+# 40 bytes a cell, so 48 bytes a cell of the allocation limit are budgeted (as for `.xls`).
+fn xlsb_max_cells() -> Int:
+    var cap = docio_limit("allocation_bytes") // 48
+    if cap > 20000000:
+        set cap = 20000000
+    return cap
+
+# Whether a serial number is a date a frame can hold (the rule of `.xls`).
+fn xlsb_serial_ok(value: Float64, date1904: Bool) -> Bool:
+    if value > 1.0e8 or value < -1.0e8:
+        return false
+    let day = float_to_int(math_floor(value))
+    var since = day - 25569
+    if date1904:
+        set since = day - 24107
+    else if value < 60.0:
+        set since = since + 1
+    return since >= -719162 and since <= 2932896
+
+# The cells of sheet `position`. `classes` holds, for each cell style, 0 (a number), 1 (a date or time) or 2 (a duration).
+pub fn xlsb_grid(book: XlsbBook, position: Int, classes: List[Int]) -> Result[XlGrid, StdError]:
+    if position < 0 or position >= len(book.parts):
+        return Err(xlsb_failure("the workbook has no such sheet"))
+    let entries = zip_list_bytes(book.data)
+    if not is_ok(entries):
+        return Err(xlsb_failure(error(entries).code + ": " + error(entries).message))
+    var part = ""
+    for entry in unwrap(entries):
+        if text_lower(entry.name) == text_lower(book.parts[position]):
+            set part = entry.name
+    if part == "":
+        return Err(xlsb_failure("the sheet has no part " + book.parts[position] + " in the package"))
+    let raw = xlsb_read_part(book.data, part)?
+    # Find the start of the cells: the record after BrtBeginSheetData (145).
+    var pos = 0
+    var start = -1
+    var more = true
+    while more:
+        let found = xlsb_record(raw, pos)
+        if len(found) == 0:
+            set more = false
+        else:
+            set pos = found[1] + found[2]
+            if found[0] == 145:
+                set start = pos
+                set more = false
+    if start < 0:
+        let empty_strings: List[Text] = []
+        return Ok(XlGrid(0, 0, array_u8_zeros([0]), array_f64_zeros([0]), empty_strings, book.date1904))
+    var class_bytes = array_u8_zeros([len(classes) + 1])
+    var at = 0
+    while at < len(classes):
+        set class_bytes = array_set(class_bytes, at, classes[at])
+        set at = at + 1
+    var empty = array_u8_zeros([len(book.shared) + 1])
+    set at = 0
+    while at < len(book.shared):
+        if len(book.shared[at]) == 0:
+            set empty = array_set(empty, at, 1)
+        set at = at + 1
+    let powers = xlsb_powers()
+    let class_array = array_to_i64(class_bytes)
+    let empty_array = array_to_i64(empty)
+    # The dimension record says how large the sheet is; when the cells keep to it and fill it, one pass reads them.
+    let guess = xlsb_dimension(raw, start)
+    var rows = guess[0]
+    var cols = guess[1]
+    var filled = array_f64_zeros([1])
+    var stats_base = 0
+    var texts = 0
+    var settled = false
+    if rows >= 1 and cols >= 1 and rows * cols <= xlsb_max_cells():
+        set filled = xlsb_run(raw, powers, start, true, rows, cols, class_array, len(book.shared), empty_array, true)
+        set stats_base = (rows * cols + 1) * 2
+        if float_to_int(array_get(filled, stats_base)) == 0 and float_to_int(array_get(filled, stats_base + 1)) == rows and float_to_int(array_get(filled, stats_base + 2)) == cols:
+            set settled = true
+        else if float_to_int(array_get(filled, stats_base)) != 0 and float_to_int(array_get(filled, stats_base)) != 6:
+            return Err(xlsb_scan_error(float_to_int(array_get(filled, stats_base))))
+    if not settled:
+        let measured = xlsb_run(raw, powers, start, false, 0, 0, class_array, len(book.shared), empty_array, false)
+        let measured_status = float_to_int(array_get(measured, 2))
+        if measured_status != 0:
+            return Err(xlsb_scan_error(measured_status))
+        set rows = float_to_int(array_get(measured, 3))
+        set cols = float_to_int(array_get(measured, 4))
+        if rows * cols > xlsb_max_cells():
+            return Err(xlsb_failure("the sheet's used range is " + int_to_text(rows) + " rows by " + int_to_text(cols) + " columns, more cells than a run may hold (the allocation_bytes limit)"))
+        set filled = xlsb_run(raw, powers, start, true, rows, cols, class_array, len(book.shared), empty_array, false)
+        set stats_base = (rows * cols + 1) * 2
+        let filled_status = float_to_int(array_get(filled, stats_base))
+        if filled_status != 0:
+            return Err(xlsb_scan_error(filled_status))
+    set texts = float_to_int(array_get(filled, stats_base + 4))
+    let cell_count = rows * cols + 1
+    var values = array_slice(filled, 0, rows * cols)
+    let kind_array = array_to_u8(array_slice(filled, cell_count, cell_count + rows * cols))
+    var kinds = kind_array
+    var strings = book.shared
+    if texts > 0:
+        let slots = array_filter(array_i64_range(0, rows * cols, 1), array_eq_scalar(kind_array, 10))
+        var made = 0
+        while made < array_size(slots):
+            let slot = array_get(slots, made)
+            let offset = float_to_int(array_get(values, slot))
+            let text = xlsb_wide(raw, offset, len(raw))?
+            if len(text[0]) == 0:
+                set kinds = array_set(kinds, slot, 0)
+            else:
+                set kinds = array_set(kinds, slot, 2)
+                set values = array_set(values, slot, int_to_float(len(strings)))
+                set strings = list_push(strings, text[0])
+            set made = made + 1
+    # A serial number past the last date a frame holds (a 1904 system's 9999-12-31 is 2957003, a 1900 system's 2958465) stays a number, as the
+    # other Excel readers have it.
+    let dated = array_eq_scalar(kinds, 4)
+    if array_any(dated):
+        let far = array_and(dated, array_or(array_ge_scalar(values, 2957004.0), array_lt_scalar(values, -693000.0)))
+        if array_any(far):
+            let slots = array_filter(array_i64_range(0, rows * cols, 1), far)
+            var far_at = 0
+            while far_at < array_size(slots):
+                let slot = array_get(slots, far_at)
+                if not xlsb_serial_ok(array_get(values, slot), book.date1904):
+                    set kinds = array_set(kinds, slot, 1)
+                set far_at = far_at + 1
+    return Ok(XlGrid(rows, cols, kinds, values, strings, book.date1904))
