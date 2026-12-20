@@ -10,6 +10,7 @@
 //! structures, every encoding and the codecs (zstd, Snappy, LZ4, gzip and Brotli through
 //! `guion-vm-core`).
 
+pub mod arrow_schema;
 pub mod crypto;
 pub mod encoding;
 pub mod lzo;

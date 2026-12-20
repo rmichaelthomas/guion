@@ -1030,7 +1030,9 @@ fn ar_leaf(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, vari
             if field.a == 1:
                 set limit = 9223372036854775
             if array_max(ints) > limit or array_min(ints) < 0 - limit:
-                return Err(ar_value_fail("column `" + name + "` holds a " + ar_unit_text(field.a) + " value that a column of microseconds cannot hold"))
+                let bad = array_or(array_gt_scalar(ints, limit), array_lt_scalar(ints, 0 - limit))
+                let row = array_argmax(array_to_i64(bad))
+                return Err(ar_value_fail("column `" + name + "` row " + int_to_text(row) + " holds " + int_to_text(array_get(ints, row)) + " " + ar_unit_text(field.a) + ", outside +-" + int_to_text(limit) + " " + ar_unit_text(field.a) + " (about 292,000 years from 1970); a timestamp or duration is shown, compared and converted in microseconds, which cannot hold it in 64 bits"))
         if code == 18:
             return column_duration_units(name, ints, valid, ar_unit_text(field.a))
         var made = column_from_timestamp(name, ints, valid)

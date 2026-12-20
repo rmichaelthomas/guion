@@ -591,7 +591,9 @@ pub fn ts_micros_array(column: Column) -> Array[i64]:
 # The nanoseconds past the microsecond of a timestamp column (zero unless its unit is `ns`).
 pub fn ts_nanos_array(column: Column) -> Array[i64]:
     if column.meta != "" and column_unit(column) == "ns":
-        return array_sub(column.ints, array_mul_scalar(array_div_scalar(column.ints, 1000), 1000))
+        # in two halves: the smallest 64-bit nanosecond count rounds to a whole microsecond count that does not fit nanoseconds
+        let half = array_mul_scalar(array_div_scalar(column.ints, 1000), 500)
+        return array_sub(array_sub(column.ints, half), half)
     return array_i64_zeros([array_size(column.ints)])
 
 pub fn ts_micros_at(column: Column, row: Int) -> Int:
@@ -610,7 +612,8 @@ pub fn ts_micros_at(column: Column, row: Int) -> Int:
 fn ts_nanos_at(column: Column, row: Int) -> Int:
     if column.meta != "" and column_unit(column) == "ns":
         let value = array_get(column.ints, row)
-        return value - (value // 1000) * 1000
+        let half = (value // 1000) * 500
+        return value - half - half
     return 0
 
 # The present timestamps of a column, as microseconds.

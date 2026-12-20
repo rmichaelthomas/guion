@@ -1392,11 +1392,9 @@ pub fn write_columns(
                 out.push(value.div_euclid(1000));
             } else {
                 let rem = codes.get(at).copied().unwrap_or(0);
-                match value
-                    .checked_mul(1000)
-                    .and_then(|nanos| nanos.checked_add(rem))
-                {
-                    Some(nanos) if (0..1000).contains(&rem) => out.push(nanos),
+                // the whole-microsecond count of the smallest nanosecond count is below it, so the sum is taken wide
+                match i64::try_from(i128::from(*value) * 1000 + i128::from(rem)) {
+                    Ok(nanos) if (0..1000).contains(&rem) => out.push(nanos),
                     _ => {
                         return Err(Failure::value(format!(
                         "column `{}`: a timestamp is outside the range of nanoseconds in 64 bits",
@@ -1589,7 +1587,11 @@ pub fn write_columns(
         schema,
         num_rows: rows as i64,
         row_groups,
-        key_value: pandas_metadata(columns),
+        key_value: {
+            let mut entries = pandas_metadata(columns);
+            entries.extend(super::arrow_schema::schema_entry(columns));
+            entries
+        },
         created_by: Some(created_by.to_owned()),
         encryption: if encryption.is_some_and(|e| e.plaintext_footer) {
             algorithm.clone()

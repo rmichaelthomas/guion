@@ -1190,14 +1190,16 @@ pub fn column_duration_microseconds(column: Column) -> Result[Column, StdError]:
     let rate = per_second(column)
     if rate < 1000000:
         return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
-    let into_second = array_sub(ticks, array_mul_scalar(array_div_scalar(ticks, rate), rate))
+    let whole = array_mul_scalar(array_div_scalar(ticks, rate), rate // 2)
+    let into_second = array_sub(array_sub(ticks, whole), whole)
     return Ok(i64_part(column, array_div_scalar(into_second, rate // 1000000)))
 
 pub fn column_duration_nanoseconds(column: Column) -> Result[Column, StdError]:
     let ticks = duration_ticks(column)?
     if per_second(column) < 1000000000:
         return Ok(i64_part(column, array_i64_zeros([column_len(column)])))
-    return Ok(i64_part(column, array_sub(ticks, array_mul_scalar(array_div_scalar(ticks, 1000), 1000))))
+    let whole = array_mul_scalar(array_div_scalar(ticks, 1000), 500)
+    return Ok(i64_part(column, array_sub(array_sub(ticks, whole), whole)))
 
 # `dt.components`: a frame of `days hours minutes seconds milliseconds microseconds nanoseconds`.
 pub fn column_duration_components(column: Column) -> Result[Frame, StdError]:

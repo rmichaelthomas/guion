@@ -2275,6 +2275,7 @@ fn read_columns_in(
     }
     let total_rows = usize::try_from(meta.num_rows)
         .map_err(|_| Failure::format("the footer has a negative row count"))?;
+    let pandas = pandas_info(&meta);
     let mut builders: Vec<Option<Builder>> = Vec::with_capacity(selected.len());
     for (position, &index) in selected.iter().enumerate() {
         let Some(conv) = conversions[position] else {
@@ -2286,11 +2287,20 @@ fn read_columns_in(
         meter.take(bytes)?;
         let mut builder = Builder::new(&layout.tops[index].name, kind, total_rows);
         builder.unit = conv.unit_code();
+        if conv == Conv::Signed64 {
+            if let Some(unit) = arrow_duration(
+                &pandas,
+                &layout.tops[index].name,
+                0,
+                layout.tops[index].leaves.len(),
+            ) {
+                builder.unit = unit;
+            }
+        }
         builders.push(Some(builder));
     }
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
-    let pandas = pandas_info(&meta);
     let categorical: Vec<bool> = selected
         .iter()
         .map(|&index| {
@@ -2342,6 +2352,7 @@ fn read_columns_in(
                 &layout,
                 crypto.as_ref(),
                 &layout.tops[index],
+                &pandas.arrow,
                 meter,
             )?),
         }
@@ -2352,13 +2363,18 @@ fn read_columns_in(
 /// What the file's `pandas` metadata says about its columns, read once for the whole file (a wide file asks about
 /// every column, so a parse for each would be quadratic).
 #[derive(Default)]
-struct PandasInfo {
+pub(super) struct PandasInfo {
     categorical: std::collections::HashSet<String>,
     zones: std::collections::HashMap<String, String>,
+    /// What the `ARROW:schema` entry says about each column's stored columns.
+    pub(super) arrow: std::collections::HashMap<String, Vec<super::arrow_schema::Hint>>,
 }
 
 fn pandas_info(meta: &FileMetaData) -> PandasInfo {
-    let mut info = PandasInfo::default();
+    let mut info = PandasInfo {
+        arrow: super::arrow_schema::read_hints(meta),
+        ..PandasInfo::default()
+    };
     for (key, value) in &meta.key_value {
         if key != "pandas" {
             continue;
@@ -2387,6 +2403,24 @@ fn pandas_info(meta: &FileMetaData) -> PandasInfo {
     info
 }
 
+/// The unit code of a duration the file's Arrow schema gives the stored column `leaf` of the top-level column `name`
+/// (which has `leaves` stored columns), or `None`.
+pub(super) fn arrow_duration(
+    pandas: &PandasInfo,
+    name: &str,
+    leaf: usize,
+    leaves: usize,
+) -> Option<i64> {
+    let hints = pandas.arrow.get(name)?;
+    if hints.len() != leaves {
+        return None;
+    }
+    hints
+        .get(leaf)?
+        .duration
+        .map(|unit| super::arrow_schema::DURATION_BASE + unit)
+}
+
 /// The time zone a flat timestamp column reads in: the zone the `pandas` metadata gives it, or UTC
 /// when the file says the values are adjusted to UTC (the file's own statement about an instant);
 /// `None` for a wall-clock reading (no zone), an INT96 or a date.
@@ -2408,6 +2442,15 @@ fn timestamp_zone(
     }
     if let Some(zone) = pandas.zones.get(top.name.as_str()) {
         return Some(zone.clone());
+    }
+    // the Arrow schema a writer such as pyarrow stores names the zone
+    if let Some(zone) = pandas
+        .arrow
+        .get(top.name.as_str())
+        .filter(|hints| hints.len() == 1)
+        .and_then(|hints| hints[0].zone.clone())
+    {
+        return Some(zone);
     }
     Some("UTC".to_owned())
 }

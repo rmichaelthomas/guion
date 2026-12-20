@@ -1241,3 +1241,61 @@ fn timestamp_and_time_units_are_written_and_read_as_themselves() {
         assert_eq!(got.valid, want.valid, "{name}");
     }
 }
+
+/// A duration is an `i64` column whose `offsets` are 20 (seconds) to 23 (nanoseconds), flat or inside a list; the file's Arrow schema carries
+/// the type, and the smallest nanosecond timestamp (whole microseconds -9223372036854776 and 192 nanoseconds) is written and read exactly.
+#[test]
+fn durations_ride_in_the_arrow_schema_and_the_smallest_nanosecond_timestamp_is_exact() {
+    let leaf = |name: &str, kind: Kind, ints: Vec<i64>, codes: Vec<i64>, unit: i64| Column {
+        name: name.into(),
+        kind,
+        ints,
+        floats: vec![],
+        flags: vec![],
+        codes,
+        dictionary: vec![],
+        valid: vec![true, false, true],
+        offsets: vec![unit],
+        data: vec![],
+        children: vec![],
+    };
+    let mut list = leaf("l", Kind::List, vec![], vec![], 0);
+    list.valid = vec![true, true, false];
+    list.offsets = vec![0, 2, 3, 3];
+    let mut element = leaf("element", Kind::I64, vec![5, -6, 7], vec![], 21);
+    element.valid = vec![true, true, true];
+    list.children = vec![element];
+    let columns = vec![
+        leaf("s", Kind::I64, vec![1, 0, i64::MIN], vec![], 20),
+        leaf("n", Kind::I64, vec![i64::MAX, 0, -3], vec![], 23),
+        leaf("plain", Kind::I64, vec![1, 0, 3], vec![], 0),
+        leaf(
+            "t",
+            Kind::Timestamp,
+            vec![-9_223_372_036_854_776, 0, 9_223_372_036_854_775],
+            vec![192, 0, 807],
+            3,
+        ),
+        list,
+    ];
+    let path = std::env::temp_dir().join(format!("guion-durations-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "none").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    for name in ["s", "n", "plain", "t"] {
+        let (want, got) = (column_of(&columns, name), column_of(&back, name));
+        assert_eq!(got.ints, want.ints, "{name}");
+        if name != "plain" {
+            assert_eq!(got.offsets, want.offsets, "{name}");
+        }
+        assert_eq!(got.codes, want.codes, "{name}");
+    }
+    let inner = &column_of(&back, "l").children[0];
+    assert_eq!(inner.offsets, vec![21]);
+    assert_eq!(inner.ints, vec![5, -6, 7]);
+}

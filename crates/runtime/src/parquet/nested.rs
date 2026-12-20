@@ -1045,6 +1045,7 @@ pub fn read_top(
     layout: &Layout,
     crypto: Option<&FileCrypto>,
     top: &Top,
+    arrow: &std::collections::HashMap<String, Vec<super::arrow_schema::Hint>>,
     meter: &mut Meter<'_>,
 ) -> Result<Column, Failure> {
     let node = tree(&meta.schema, layout, top)?;
@@ -1070,6 +1071,15 @@ pub fn read_top(
             builder: {
                 let mut builder = Builder::new(&name, conv.kind(), 0);
                 builder.unit = conv.unit_code();
+                if *conv == Conv::Signed64 {
+                    if let Some(unit) = arrow
+                        .get(top.name.as_str())
+                        .filter(|hints| hints.len() == top.leaves.len())
+                        .and_then(|hints| hints[*leaf_index - base].duration)
+                    {
+                        builder.unit = super::arrow_schema::DURATION_BASE + unit;
+                    }
+                }
                 builder.defer_infinity = true;
                 builder
             },

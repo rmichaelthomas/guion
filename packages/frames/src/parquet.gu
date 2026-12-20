@@ -11,6 +11,7 @@ import "source.gu"
 import "kinds_category.gu"
 import "kinds_date.gu"
 import "kinds_units.gu"
+import "kinds_duration.gu"
 import "docio.gu"
 
 fn parquet_failure(problem: StdError, path: Text) -> StdError:
@@ -27,6 +28,10 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
         # A TIME column: `offsets` hold 12 (microseconds) or 13 (nanoseconds; `ints` are whole microseconds and `codes` the
         # nanoseconds below them). It is a `time` column, with every digit.
         if array_size(part.offsets) > 0 and array_get(part.offsets, 0) >= 12:
+            # 20 to 23 are a duration the file's Arrow schema names (seconds, milliseconds, microseconds, nanoseconds).
+            if array_get(part.offsets, 0) >= 20:
+                let units = ["s", "ms", "us", "ns"]
+                return column_duration_units(part.name, part.ints, part.valid, units[array_get(part.offsets, 0) - 20])
             return parquet_time_column(part)
         return Ok(column_from_i64(part.name, part.ints, part.valid))
     if part.kind == "f64":
@@ -63,11 +68,14 @@ fn parquet_timestamp_column(part: ParquetColumn) -> Result[Column, StdError]:
         return Ok(column_with_meta(column_from_timestamp(part.name, array_div_scalar(part.ints, 1000), part.valid), "unit", "ms"))
     if unit == 3 and array_size(part.ints) > 0 and array_size(part.codes) == array_size(part.ints):
         # the years 1677 to 2262 hold nanoseconds in 64 bits; the two ends need the remainder too
+        # (the bottom end, -9223372036854775808 nanoseconds, is whole microseconds -9223372036854776 with 192 nanoseconds on top, and
+        # the top end 9223372036854775807 is ...775 with 807: the two end values are tested by their nanoseconds, never multiplied)
         let limit = 9223372036854775
-        if array_max(part.ints) <= limit and array_min(part.ints) >= 0 - limit - 1:
-            let nanos = array_add(array_mul_scalar(part.ints, 1000), part.codes)
-            if array_all(array_eq(array_div_scalar(nanos, 1000), part.ints)):
-                return Ok(column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns"))
+        if array_max(part.ints) <= limit and array_min(part.ints) >= 0 - limit - 1 and ts_ns_ends_fit(part, limit):
+            # half and half, so that no step passes the 64-bit range unless the value itself does
+            let half = array_mul_scalar(part.ints, 500)
+            let nanos = array_add(array_add(half, part.codes), half)
+            return Ok(column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns"))
         # Outside them the column is read in microseconds, which is exact only when no value has digits below the microsecond.
         var row = 0
         while row < array_size(part.codes):
@@ -79,9 +87,27 @@ fn parquet_timestamp_column(part: ParquetColumn) -> Result[Column, StdError]:
         return Ok(column_with_meta(column_from_timestamp(part.name, part.ints, part.valid), "unit", "ns"))
     return Ok(column_from_timestamp(part.name, part.ints, part.valid))
 
+# Whether the rows at the two ends of the range of 64-bit nanoseconds hold digits that stay inside it: whole microseconds
+# 9223372036854775 take at most 807 nanoseconds, and -9223372036854776 at least 192.
+fn ts_ns_ends_fit(part: ParquetColumn, limit: Int) -> Bool:
+    if array_max(part.ints) < limit and array_min(part.ints) > 0 - limit - 1:
+        return true
+    var row = 0
+    while row < array_size(part.ints):
+        let value = array_get(part.ints, row)
+        let rem = array_get(part.codes, row)
+        if value == limit and rem > 807:
+            return false
+        if value == 0 - limit - 1 and rem < 192:
+            return false
+        set row = row + 1
+    return true
+
 fn parquet_time_column(part: ParquetColumn) -> Result[Column, StdError]:
     if array_get(part.offsets, 0) == 13 and array_size(part.codes) == array_size(part.ints):
-        return column_from_nanos_of_day(part.name, array_add(array_mul_scalar(part.ints, 1000), part.codes), part.valid)
+        # half and half: a count of nanoseconds near either end of the 64-bit range is exact, and no step passes it
+        let half = array_mul_scalar(part.ints, 500)
+        return column_from_nanos_of_day(part.name, array_add(array_add(half, part.codes), half), part.valid)
     return column_from_micros_of_day(part.name, part.ints, part.valid)
 
 fn parquet_frame(parts: List[ParquetColumn], path: Text) -> Result[Frame, StdError]:
@@ -164,7 +190,8 @@ fn pq_check_units(columns: List[Column]) -> Result[Int, StdError]:
 
 # The nanoseconds below the microsecond of a time column in nanoseconds.
 fn ts_sub_micro(column: Column) -> Array[i64]:
-    return array_sub(column.ints, array_mul_scalar(array_div_scalar(column.ints, 1000), 1000))
+    let half = array_mul_scalar(array_div_scalar(column.ints, 1000), 500)
+    return array_sub(array_sub(column.ints, half), half)
 
 fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
     var parts: List[ParquetColumn] = []
@@ -185,6 +212,19 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
                     set dictionary = [zone]
             None:
                 let nothing = 0
+    if column.kind == "duration":
+        # A duration has no Parquet type: it is the INT64 of its counts, and the file's Arrow schema (written with it) says
+        # which unit, as pyarrow writes a duration. `offsets` 20 to 23 are seconds, milliseconds, microseconds, nanoseconds.
+        var unit_code = 22
+        if column.meta != "":
+            let unit = column_unit(column)
+            if unit == "s":
+                set unit_code = 20
+            else if unit == "ms":
+                set unit_code = 21
+            else if unit == "ns":
+                set unit_code = 23
+        return ParquetColumn(column.name, "i64", column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), array_i64([unit_code]), column_data(column), parquet_parts_of(column_children(column)))
     if column.kind == "time":
         # A time of day is an `i64` column the file annotates as TIME(MICROS) or TIME(NANOS): whole microseconds in `ints`, and for
         # nanoseconds the nanoseconds below them in `codes`.
@@ -964,6 +1004,9 @@ fn pq_pandas_entry(column: Column) -> Text:
                     set pandas_type = "datetime"
             None:
                 set pandas_type = "datetime"
+    else if kind == "duration":
+        set pandas_type = "timedelta"
+        set numpy_type = "timedelta64[" + column_unit(column) + "]"
     else if kind == "category":
         let count = len(column_dictionary(column))
         set pandas_type = "categorical"
@@ -1284,11 +1327,21 @@ pub fn frame_write_parquet_options(frame: Frame, path: Text, options: ParquetWri
         for column in columns:
             if column_kind(column) == "category":
                 set has_category = true
+        var schema = ""
         if has_category:
-            let schema = pq_arrow_schema(columns)
-            if schema != "":
-                set keys = list_push(keys, "ARROW:schema")
-                set values = list_push(values, schema)
+            set schema = pq_arrow_schema(columns)
+        if schema == "":
+            # the writer's own Arrow schema (it writes one for a duration, whose type Parquet has no name for) stays
+            let stored = parquet_key_values(path)
+            if is_ok(stored):
+                match map_get(unwrap(stored), "ARROW:schema"):
+                    Some(text):
+                        set schema = text
+                    None:
+                        let skip = 0
+        if schema != "":
+            set keys = list_push(keys, "ARROW:schema")
+            set values = list_push(values, schema)
         let categories = pq_categories_text(columns)
         if categories != "":
             set keys = list_push(keys, "guion:categories")
@@ -1509,13 +1562,22 @@ fn pq_align_units(frames: List[Frame]) -> Result[List[Frame], StdError]:
         var columns: List[Column] = []
         for column in frame_columns(frames[at]):
             var made = column
-            if (column_kind(column) == "timestamp" or column_kind(column) == "time") and frame_has(first, column_name(column)):
+            if (column_kind(column) == "timestamp" or column_kind(column) == "time" or column_kind(column) == "duration") and frame_has(first, column_name(column)):
                 let want = frame_column(first, column_name(column))?
                 if column_kind(want) == column_kind(column) and column_unit(want) != column_unit(column):
                     set made = column_as_unit(column, column_unit(want))?
                     let back = column_as_unit(made, column_unit(column))?
                     if column_len(column) > 0 and not array_all(array_eq(column_ints(back), column_ints(column))):
                         return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` of a later file has digits that the unit of the first file (" + column_unit(want) + ") cannot hold"))
+                # a zone the first file gives the column is the column's, whatever zone (or none) a later file names: the values are instants,
+                # so only the name changes (as pyarrow's dataset, and pandas, read it)
+                if column_kind(made) == "timestamp" and column_kind(want) == "timestamp":
+                    match map_get(column_meta(want), "tz"):
+                        Some(zone):
+                            if zone != "":
+                                set made = column_with_meta(made, "tz", zone)
+                        None:
+                            let skip = 0
             set columns = list_push(columns, made)
         set out = list_push(out, frame_new(columns)?)
         set at = at + 1
@@ -1909,6 +1971,9 @@ fn pq_arrow_schema(columns: List[Column]) -> Text:
             set type_type = 5
         else if kind == "bytes":
             set type_type = 4
+        else if kind == "duration":
+            set type_type = 18
+            set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1)], 1)
         else if kind == "timestamp":
             set type_type = 10
             var zone = ""
