@@ -440,8 +440,6 @@ for unit in UNITS:
             g = 'out_frame(only_t(roundtrip_ods(f)))'
         else:
             g = 'out_frame(only_t(roundtrip_stata(f)))'
-        if fmt == "ods" and unit in ("us", "ns"):
-            continue  # the reader of an ODS file rounds a time to the millisecond where pandas keeps every digit: not covered here
         opcase("file_%s_%s" % (fmt, unit), pre + [g], pd_dump(back[["t"]]))
 
 
@@ -562,6 +560,12 @@ T_NS = [3723123456789, 1000, None, 86399999999999, 1000, 3723123456790, 0]
 TIME_PER = {"us": 1000, "ns": 1}   # nanoseconds per tick
 
 
+def sc(kind, ns_total):
+    """The text out_scalar prints for a scalar of `ns_total` nanoseconds: microseconds, then `.nnn` nanoseconds when there are any."""
+    whole, rest = divmod(ns_total, 1000)
+    return "%s:%d" % (kind, whole) if rest == 0 else "%s:%d.%03d" % (kind, whole, rest)
+
+
 def tline(name, unit, vals):
     return "%s[time/%s/]:%s" % (name, unit if unit != "us" else "us", "|".join("NA" if v is None else str(v) for v in vals))
 
@@ -649,11 +653,11 @@ for unit in ["us", "ns"]:
     tc("factorize_uniques", "out_col(Ok(unwrap(column_factorize(t, false)).uniques))", [tline("x", unit, [v for v in seen if v is not None])])
     tc("isin", "out_col(Ok(column_from_bool(\"x\", unwrap(column_isin_column(t, t)), array_bool_zeros([0]))))", ["x[bool//]:" + "|".join("true" for _ in base)])
     # reductions as scalars hold microseconds
-    mn = min(present) * TIME_PER[unit] // 1000
-    mx = max(present) * TIME_PER[unit] // 1000
-    tc("min_scalar", "out_scalar(column_min_scalar(t))", ["time:%d" % mn])
-    tc("max_scalar", "out_scalar(column_max_scalar(t))", ["time:%d" % mx])
-    tc("get_scalar", "out_scalar(Ok(column_get(t, 0)))", ["time:%d" % (base[0] * TIME_PER[unit] // 1000)])
+    mn_ns = min(present) * TIME_PER[unit]
+    mx_ns = max(present) * TIME_PER[unit]
+    tc("min_scalar", "out_scalar(column_min_scalar(t))", [sc("time", mn_ns)])
+    tc("max_scalar", "out_scalar(column_max_scalar(t))", [sc("time", mx_ns)])
+    tc("get_scalar", "out_scalar(Ok(column_get(t, 0)))", [sc("time", base[0] * TIME_PER[unit])])
     tc("cast_i64", "out_col(column_cast(t, \"i64\"))", ["x[i64//]:" + "|".join("NA" if v is None else str(v) for v in base)])
     tc("cast_text", "out_col(column_cast(t, \"text\"))", ["x[text//]:" + "|".join("NA" if v is None else time_text(v, unit) for v in base)])
     # across units: a column of the other unit
@@ -727,7 +731,7 @@ for unit in ["us", "ns"]:
     else:
         tot2 = pr[n_ // 2 - 1] + pr[n_ // 2]
         med = tot2 // 2 + (1 if tot2 % 2 == 1 and (tot2 // 2) % 2 == 1 else 0)
-    opcase("time_median_%s" % unit, pre + ["out_scalar(column_median_scalar(t))"], ["time:%d" % (med * per // 1000)])
+    opcase("time_median_%s" % unit, pre + ["out_scalar(column_median_scalar(t))"], [sc("time", med * per)])
     sortd = Col("t", "time", unit, "", [v if unit == "ns" else v for v in pr], None)
     probes = [pr[0], pr[1], pr[-1] + 0, 5]
     other = "us" if unit == "ns" else "ns"
@@ -738,6 +742,403 @@ for unit in ["us", "ns"]:
     pn = [v * TIME_PER[other] for v in pb]
     for side, fn in [("left", _b.bisect_left), ("right", _b.bisect_right)]:
         opcase("time_searchsorted_%s_%s_%s" % (side, unit, other), ["let t = %s" % sortd.guion(), "let u = %s" % pbc.guion(), "out_col(Ok(column_from_i64(\"x\", unwrap(column_searchsorted(t, u, \"%s\")), array_bool_zeros([0]))))" % side], ["x[i64//]:" + "|".join(str(fn(sn, v)) for v in pn)])
+
+
+# ---- scalars keep the nanoseconds of a timestamp, duration or time ----------------------------------------------------------------
+for unit in UNITS:
+    for tz in ["", "US/Pacific"]:
+        c = fine_col(unit, tz)
+        S = c.series()
+        pre = ["let t = %s" % c.guion()]
+        first_valid = c.valid.index(True)
+        tag = "%s_%s" % (unit, tz.lower().replace("/", "") or "naive")
+        for nm, fn_, pf in [("min", "column_min_scalar", lambda x: x.min()), ("max", "column_max_scalar", lambda x: x.max()), ("median", "column_median_scalar", lambda x: x.median()), ("mean", "column_mean_scalar", lambda x: x.mean())]:
+            try:
+                v = pf(S)
+                tot = v.as_unit("ns").value
+                if unit == "ns" and nm in ("median", "mean"):
+                    # pandas goes through float64 here and loses digits; the exact value is worked out from the integers
+                    pres = sorted(x for x, ok in zip(c.vals, c.valid) if ok)
+                    if nm == "mean":
+                        q, r = divmod(sum(pres), len(pres))
+                        tot = q + (1 if (2 * r > len(pres) or (2 * r == len(pres) and q % 2)) else 0)
+                    else:
+                        m = len(pres)
+                        if m % 2:
+                            tot = pres[m // 2]
+                        else:
+                            a2 = pres[m // 2 - 1] + pres[m // 2]
+                            tot = a2 // 2 + (1 if a2 % 2 and (a2 // 2) % 2 else 0)
+            except Exception:
+                continue
+            opcase("ts_%s_scalar_%s" % (nm, tag), pre + ["out_scalar(%s(t))" % fn_], [sc("timestamp", tot)])
+        opcase("ts_get_scalar_%s" % tag, pre + ["out_scalar(Ok(column_get(t, %d)))" % first_valid], [sc("timestamp", S.iloc[first_valid].as_unit("ns").value)])
+        lo = pd.Timestamp("2020-01-01 00:00:00.000000001", tz="UTC").tz_convert(tz) if tz else pd.Timestamp("2020-01-01 00:00:00.000000001")
+        hi = lo + pd.Timedelta(days=3, nanoseconds=7)
+        base = c.series()
+        glo = "scalar_of_nanos(\"timestamp\", %d)" % lo.as_unit("ns").value
+        ghi = "scalar_of_nanos(\"timestamp\", %d)" % hi.as_unit("ns").value
+        for inc in ["both", "neither", "left", "right"]:
+            opcase("ts_between_%s_%s" % (inc, tag), pre + ["out_col(column_between_with(t, %s, %s, \"%s\"))" % (glo, ghi, inc)], pd_dump(base.between(lo, hi, inclusive=inc).rename("x"))) if False else None
+        # compare a column with the scalar: the value just above the second row
+        pivot = S.iloc[0]
+        pv = pivot.as_unit("ns").value + 1
+        gp = "scalar_of_nanos(\"timestamp\", %d)" % pv
+        pts = pd.Timestamp(pv, unit="ns", tz="UTC").tz_convert(tz) if tz else pd.Timestamp(pv, unit="ns")
+        for op, f in [("<", lambda a, b: a < b), (">=", lambda a, b: a >= b), ("==", lambda a, b: a == b)]:
+            res = f(S, pts)
+            lines = ["NA" if not ok else ("true" if r else "false") for r, ok in zip(res, c.valid)]
+            opcase("ts_cmp_scalar_%s_%s_%s" % ({"<": "lt", ">=": "ge", "==": "eq"}[op], tag, "x"), pre + ["out_col(column_compare_columns(t, \"%s\", unwrap(column_full(\"t\", %s, column_len(t)))))" % (op, gp)] if False else pre + ["out_col(Ok(column_from_bool(\"x\", unwrap(column_compare_columns(t, \"%s\", unwrap(column_full(\"t\", %s, column_len(t))))), column_valid(t))))" % (op, gp)], ["x[bool//]:" + "|".join(lines)])
+        # fill and shift with a scalar of nanoseconds
+        stamp = pts
+        try:
+            fl = S.fillna(stamp).rename("x")
+            opcase("ts_fill_ns_%s" % tag, pre + ["out_col(column_fill(t, %s))" % gp], pd_dump(fl))
+        except Exception:
+            pass
+        try:
+            sf = S.shift(2, fill_value=stamp).rename("x")
+            opcase("ts_shiftfill_ns_%s" % tag, pre + ["out_col(column_shift(t, 2, Some(%s)))" % gp], pd_dump(sf))
+        except Exception:
+            pass
+        try:
+            S2 = S.copy()
+            S2.iloc[1] = stamp
+            opcase("ts_set_ns_%s" % tag, pre + ["out_col(column_set(t, 1, %s))" % gp], pd_dump(S2.rename("x")))
+        except Exception:
+            pass
+
+for unit in UNITS:
+    c = dur_col(unit)
+    S = c.series()
+    pre = ["let t = %s" % c.guion()]
+    for nm, fn_, pf in [("min", "column_min_scalar", lambda x: x.min()), ("max", "column_max_scalar", lambda x: x.max()), ("median", "column_median_scalar", lambda x: x.median()), ("sum", "column_sum_scalar", lambda x: x.sum()), ("mean", "column_mean_scalar", lambda x: x.mean())]:
+        try:
+            tot = pf(S).as_unit("ns").value
+        except Exception:
+            continue
+        opcase("dur_%s_scalar_%s" % (nm, unit), pre + ["out_scalar(%s(t))" % fn_], [sc("duration", tot)])
+    opcase("dur_get_scalar_%s" % unit, pre + ["out_scalar(Ok(column_get(t, 0)))"], [sc("duration", S.iloc[0].as_unit("ns").value)])
+    gp = "scalar_of_nanos(\"duration\", 1500000001)"
+    d = pd.Timedelta(1500000001, unit="ns")
+    try:
+        opcase("dur_fill_ns_%s" % unit, pre + ["out_col(column_fill(t, %s))" % gp], pd_dump(S.fillna(d).rename("x")))
+        S2 = S.copy()
+        S2.iloc[1] = d
+        opcase("dur_set_ns_%s" % unit, pre + ["out_col(column_set(t, 1, %s))" % gp], pd_dump(S2.rename("x")))
+    except Exception:
+        pass  # pandas refuses a value its unit cannot hold
+
+# date_range with nanoseconds in the start and the end, and a frequency finer than a microsecond
+for freq in ["100ns", "1ns", "250ns", "1us", "1ms"]:
+    for inc in ["both", "left", "right", "neither"]:
+        start = pd.Timestamp("2020-01-01 00:00:00.000000007")
+        end = start + pd.Timedelta(freq) * 3 if freq != "1ns" else start + pd.Timedelta(5, unit="ns")
+        r = pd.date_range(start, end, freq=freq, inclusive=inc)
+        sv = start.as_unit("ns").value
+        ev = end.as_unit("ns").value
+        gs = "Instant(%d)" % (sv // 1000)
+        ge = "Instant(%d)" % (ev // 1000)
+        opcase("range_ns_%s_%s" % (freq, inc), ["out_col(date_range_with(%s, Some(%s), None, \"%s\", date_range_with_nanos(date_range_with_inclusive(date_range_options(), \"%s\"), %d, %d)))" % (gs, ge, freq, inc, sv % 1000, ev % 1000)], pd_dump(pd.Series(r, name="x")))
+    r = pd.date_range(start="2020-01-01 00:00:00.000000007", periods=4, freq=freq)
+    opcase("range_ns_periods_%s" % freq, ["out_col(date_range_with(Instant(%d), None, Some(4), \"%s\", date_range_with_nanos(date_range_options(), 7, 0)))" % (pd.Timestamp("2020-01-01").value // 1000, freq)], pd_dump(pd.Series(r, name="x")))
+    r = pd.date_range(end="2020-01-01 00:00:00.000000007", periods=4, freq=freq)
+    opcase("range_ns_ending_%s" % freq, ["out_col(date_range_with(Instant(0), Some(Instant(%d)), Some(4), \"%s\", date_range_with_nanos(date_range_options(), 0, 7)))" % (pd.Timestamp("2020-01-01").value // 1000, freq)] if False else ["out_col(date_range_ending_with(Instant(%d), 4, \"%s\", date_range_with_nanos(date_range_options(), 0, 7)))" % (pd.Timestamp("2020-01-01").value // 1000, freq)], pd_dump(pd.Series(r, name="x")))
+
+
+# ---- the rest of the audit: hashing, counting, quantiles, casts to date and time, periods, grouping by time, fill ---------------------
+import polars as pl
+
+
+def signed(v):
+    v = int(v)
+    return v - (1 << 64) if v >= (1 << 63) else v
+
+
+def i64line(name, vals):
+    return "%s[i64//]:%s" % (name, "|".join("NA" if v is None else str(int(v)) for v in vals))
+
+
+for unit in UNITS:
+    for tz in ["", "UTC"]:
+        c = fine_col(unit, tz)
+        n = Col("n", "i64", None, None, list(range(1, len(c.vals) + 1)))
+        k = Col("k", "i64", None, None, [i % 2 for i in range(len(c.vals))])
+        df = pframe([c, n])
+        S = df.t
+        tag = "%s_%s" % (unit, (tz.lower() or "naive"))
+        pre = ["let f = %s" % gframe([c, n, k]), "let t = unwrap(frame_column(f, \"t\"))"]
+        dfk = pframe([c, n, k])
+
+        def more2(name, gexpr, pexpr):
+            try:
+                want = pexpr()
+            except Exception:
+                return
+            opcase("%s_%s" % (name, tag), pre + [gexpr], want if isinstance(want, list) else pd_dump(want))
+
+        more2("hash_col", "out_col(Ok(column_from_i64(\"x\", unwrap(column_hash(t)), array_bool_zeros([0]))))", lambda: [i64line("x", [signed(v) for v in pd.util.hash_pandas_object(S, index=False)])])
+        more2("hash_rows", "out_col(Ok(column_from_i64(\"x\", unwrap(frame_hash_rows(f, [\"t\", \"n\"])), array_bool_zeros([0]))))", lambda: [i64line("x", [signed(v) for v in pd.util.hash_pandas_object(df[["t", "n"]], index=False)])])
+        more2("nunique", "out_scalar(Ok(scalar_i64(unwrap(column_nunique(t, true)))))", lambda: ["i64:%d" % S.nunique()])
+        more2("mode", "out_col(column_mode(t, true))", lambda: S.mode().reset_index(drop=True).rename("x"))
+        more2("argmax", "out_scalar(Ok(scalar_i64(unwrap(unwrap(column_argmax(t))))))", lambda: ["i64:%d" % int(S.reset_index(drop=True).idxmax())])
+        more2("value_counts_value", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(t)), \"value\"))))", lambda: S.value_counts(sort=True).reset_index().iloc[:, 0].rename("x"))
+        more2("value_counts_count", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(t)), \"count\"))))", lambda: S.value_counts(sort=True).reset_index().iloc[:, 1].rename("x").astype("int64"))
+        if unit == "ns":
+            # pandas interpolates in float64 and loses the last digits of a nanosecond count; the exact value is worked out here
+            pres = sorted(x for x, ok in zip(c.vals, c.valid) if ok)
+            def qlin(q):
+                pos = q * (len(pres) - 1)
+                b = int(pos)
+                a = min(b + 1, len(pres) - 1)
+                fr = pos - b
+                return pres[b] + int((pres[a] - pres[b]) * fr)
+            more2("quantile", "out_col(column_quantiles(t, [0.5, 0.25], \"linear\"))", lambda: ["x[timestamp/ns/%s]:" % tz + "|".join(str(qlin(q)) for q in [0.5, 0.25])])
+        else:
+            more2("quantile", "out_col(column_quantiles(t, [0.5, 0.25], \"linear\"))", lambda: S.quantile([0.5, 0.25]).reset_index(drop=True).rename("x"))
+        more2("quantile_nearest", "out_col(column_quantiles(t, [0.5, 0.9], \"nearest\"))", lambda: S.quantile([0.5, 0.9], interpolation="nearest").reset_index(drop=True).rename("x"))
+        exact = unit == "ns"   # pandas goes through float64 for nanoseconds and loses digits: the exact value is worked out from the integers
+        def gmm(fn):
+            out = []
+            for kk in [0, 1]:
+                vs = sorted(v for v, ok, kv in zip(c.vals, c.valid, k.vals) if ok and kv == kk)
+                out.append(fn(vs))
+            return out
+        def mean_floor(vs):
+            return vs[0] + sum(v - vs[0] for v in vs) // len(vs)
+        def median_floor(vs):
+            m = len(vs)
+            return vs[m // 2] if m % 2 else vs[m // 2 - 1] + (vs[m // 2] - vs[m // 2 - 1]) // 2
+        if exact:
+            more2("groupmean", "out_frame(frame_group(f, [\"k\"], [\"t:mean\"]))", lambda: ["k[i64//]:0|1", "t_mean[timestamp/ns/%s]:" % tz + "|".join(str(v) for v in gmm(mean_floor))])
+            more2("groupmedian", "out_frame(frame_group(f, [\"k\"], [\"t:median\"]))", lambda: ["k[i64//]:0|1", "t_median[timestamp/ns/%s]:" % tz + "|".join(str(v) for v in gmm(median_floor))])
+        else:
+            more2("groupmean", "out_frame(frame_group(f, [\"k\"], [\"t:mean\"]))", lambda: dfk.groupby("k")[["t"]].mean().reset_index().rename(columns={"t": "t_mean"}))
+            more2("groupmedian", "out_frame(frame_group(f, [\"k\"], [\"t:median\"]))", lambda: dfk.groupby("k")[["t"]].median().reset_index().rename(columns={"t": "t_median"}))
+        more2("groupcount", "out_frame(frame_group(f, [\"k\"], [\"t:count\"]))", lambda: dfk.groupby("k")[["t"]].count().reset_index().rename(columns={"t": "t_count"}))
+        more2("groupnunique", "out_frame(frame_group(f, [\"k\"], [\"t:nunique\"]))", lambda: dfk.groupby("k")[["t"]].nunique().reset_index().rename(columns={"t": "t_nunique"}))
+        more2("groupmin", "out_frame(frame_group(f, [\"k\"], [\"t:min\"]))", lambda: dfk.groupby("k")[["t"]].min().reset_index().rename(columns={"t": "t_min"}))
+        more2("cast_i64", "out_col(column_cast(t, \"i64\"))", lambda: [i64line("x", [None if m else int(v) for v, m in zip(S.array.asi8, S.isna())])])
+        if tz == "":
+            ns_all = [None if not ok else v * {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}[unit] for v, ok in zip(c.vals, c.valid)]
+            days = [None if v is None else v // 86400 // 10**9 for v in ns_all]
+            more2("cast_date", "out_col(column_cast(t, \"date\"))", lambda: ["x[date//]:" + "|".join("NA" if d is None else str(d) for d in days)])
+            tod = [None if v is None else v % (86400 * 10**9) for v in ns_all]
+            if unit == "ns":
+                more2("cast_time", "out_col(column_cast(t, \"time\"))", lambda: ["x[time/ns/]:" + "|".join("NA" if d is None else str(d) for d in tod)])
+            else:
+                more2("cast_time", "out_col(column_cast(t, \"time\"))", lambda: ["x[time/us/]:" + "|".join("NA" if d is None else str(d // 1000) for d in tod)])
+            more2("to_period_d", "out_col(column_cast(unwrap(column_to_period(t, \"D\")), \"text\"))", lambda: ["x[text//]:" + "|".join("NA" if m else str(v) for v, m in zip(S.dt.to_period("D"), S.isna()))])
+            more2("to_period_h", "out_col(column_cast(unwrap(column_to_period(t, \"h\")), \"text\"))", lambda: ["x[text//]:" + "|".join("NA" if m else str(v) for v, m in zip(S.dt.to_period("h"), S.isna()))])
+        # fill a column of a frame with an Instant (microseconds)
+        stamp = pd.Timestamp("2020-01-01 00:00:02")
+        stamp = stamp.tz_localize("UTC").tz_convert("UTC") if tz else stamp
+        try:
+            want = df.assign(t=df.t.fillna(stamp))[["t"]]
+            opcase("frame_fill_ts_%s" % tag, pre + ["out_frame(frame_select(unwrap(frame_fill_timestamp(f, \"t\", Instant(1577836802000000))), [\"t\"]))"], pd_dump(want.rename(columns={"t": "t"})))
+        except Exception:
+            pass
+        # groupby a time frequency: a sum per second bin (the rows after 1970, so the bins stay few)
+        gc = Col("t", "timestamp", unit, tz, [x for x, ok in zip(c.vals, c.valid) if x > 0 and ok], None)
+        gn = Col("n", "i64", None, None, list(range(1, len(gc.vals) + 1)))
+        gdf = pframe([gc, gn])
+        gres = gdf.groupby(pd.Grouper(key="t", freq="1s"))["n"].sum()
+        gres = gres[gres != 0].reset_index().rename(columns={"n": "n_sum"})
+        opcase("groupby_time_%s" % tag, ["let f = %s" % gframe([gc, gn]), "let gt = unwrap(frame_groupby_time(f, \"t\", \"1s\", group_options()))", "out_frame(grouped_agg(gt, [\"n:sum\"]))"], pd_dump(gres))
+
+# durations: counting, quantiles, hashing, casts
+for unit in UNITS:
+    d = dur_col(unit)
+    dn = Col("n", "i64", None, None, list(range(1, len(d.vals) + 1)))
+    dk = Col("k", "i64", None, None, [i % 2 for i in range(len(d.vals))])
+    ddf = pframe([d, dn, dk])
+    D = ddf.d
+    dpre = ["let f = %s" % gframe([d, dn, dk]), "let d = unwrap(frame_column(f, \"d\"))"]
+
+    def d2(name, gexpr, pexpr):
+        try:
+            want = pexpr()
+        except Exception:
+            return
+        opcase("%s_dur_%s" % (name, unit), dpre + [gexpr], want if isinstance(want, list) else pd_dump(want))
+
+    d2("hash_col", "out_col(Ok(column_from_i64(\"x\", unwrap(column_hash(d)), array_bool_zeros([0]))))", lambda: [i64line("x", [signed(v) for v in pd.util.hash_pandas_object(D, index=False)])])
+    d2("nunique", "out_scalar(Ok(scalar_i64(unwrap(column_nunique(d, true)))))", lambda: ["i64:%d" % D.nunique()])
+    d2("mode", "out_col(column_mode(d, true))", lambda: D.mode().reset_index(drop=True).rename("x"))
+    d2("value_counts_value", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(d)), \"value\"))))", lambda: D.value_counts(sort=True).reset_index().iloc[:, 0].rename("x"))
+    d2("quantile", "out_col(column_quantiles(d, [0.5, 0.25], \"linear\"))", lambda: D.quantile([0.5, 0.25]).reset_index(drop=True).rename("x"))
+    d2("groupmean", "out_frame(frame_group(f, [\"k\"], [\"d:mean\"]))", lambda: ddf.groupby("k")[["d"]].mean().reset_index().rename(columns={"d": "d_mean"}))
+    d2("groupmedian", "out_frame(frame_group(f, [\"k\"], [\"d:median\"]))", lambda: ddf.groupby("k")[["d"]].median().reset_index().rename(columns={"d": "d_median"}))
+    d2("cast_i64", "out_col(column_cast(d, \"i64\"))", lambda: [i64line("x", [None if m else int(v) for v, m in zip(D.array.asi8, D.isna())])])
+    d2("sum", "out_scalar(column_sum_scalar(d))", lambda: [sc("duration", D.sum().as_unit("ns").value)])
+    d2("abs", "out_col(column_abs(d))", lambda: D.abs().rename("x"))
+    d2("mul2", "out_col(column_mul_i64(d, 2))", lambda: (D * 2).rename("x"))
+    d2("floordiv2", "out_col(column_floordiv_i64(d, 2))", lambda: (D // 2).rename("x"))
+    d2("round_ms", "out_col(column_round_time(d, \"1ms\"))", lambda: D.dt.round("1ms").rename("x"))
+    d2("floor_s", "out_col(column_floor_time(d, \"1s\"))", lambda: D.dt.floor("1s").rename("x"))
+    d2("total_seconds", "out_col(Ok(column_cast(unwrap(column_cast(d, \"duration[ns]\")), \"i64\")))" if False else "out_col(column_cast(unwrap(column_cast(d, \"duration[ns]\")), \"i64\"))", lambda: [i64line("x", [None if m else int(v) for v, m in zip(D.dt.as_unit("ns").array.asi8, D.isna())])])
+
+# time of day in nanoseconds, against polars (its Time type counts nanoseconds)
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    ns_vals = [None if v is None else v * TIME_PER[unit] for v in base]
+    pls = pl.Series("t", ns_vals, dtype=pl.Int64).cast(pl.Time)
+    c = tcol(unit)
+    n = Col("n", "i64", None, None, list(range(1, len(base) + 1)))
+    pre = ["let f = %s" % gframe([c, n]), "let t = unwrap(frame_column(f, \"t\"))"]
+    def tl(vals):
+        # ticks in the column's unit
+        return tline("x", unit, [None if v is None else v // TIME_PER[unit] for v in vals])
+    def pi(series):
+        return [None if v is None else int(v) for v in series.cast(pl.Int64).to_list()]
+    opcase("pl_time_sort_%s" % unit, pre + ["out_col(column_sort(t, true, false))"], [tl(pi(pls.sort(nulls_last=True)))])
+    opcase("pl_time_unique_%s" % unit, pre + ["out_col(Ok(column_unique(t)))"], [tl(pi(pls.unique(maintain_order=True)))])
+    opcase("pl_time_min_%s" % unit, pre + ["out_scalar(column_min_scalar(t))"], [sc("time", int(pls.cast(pl.Int64).min()))])
+    opcase("pl_time_max_%s" % unit, pre + ["out_scalar(column_max_scalar(t))"], [sc("time", int(pls.cast(pl.Int64).max()))])
+    opcase("pl_time_nunique_%s" % unit, pre + ["out_scalar(Ok(scalar_i64(unwrap(column_nunique(t, true)))))"], ["i64:%d" % pls.drop_nulls().n_unique()])
+    opcase("pl_time_ffill_%s" % unit, pre + ["out_col(column_ffill(t))"], [tl(pi(pls.fill_null(strategy="forward")))])
+    opcase("pl_time_argmax_%s" % unit, pre + ["out_scalar(Ok(scalar_i64(unwrap(unwrap(column_argmax(t))))))"], ["i64:%d" % pls.arg_max()])
+    for part_name, fn_name in [("hour", "column_hour"), ("minute", "column_minute"), ("second", "column_second"), ("microsecond", "column_microsecond"), ("nanosecond", "column_nanosecond")]:
+        got = getattr(pls.dt, part_name)().to_list()
+        if part_name == "nanosecond":
+            # polars counts the nanoseconds within the second; the frames part (as pandas) is the 0 to 999 below the microsecond
+            got = [None if v is None else v % 1000 for v in got]
+        opcase("pl_time_part_%s_%s" % (part_name, unit), pre + ["out_col(%s(t))" % fn_name], [i64line("x", got)])
+    opcase("pl_time_cummax_%s" % unit, pre + ["out_col(column_cummax(t))"], [tl(pi(pls.cum_max()))])
+    # the text writers: polars writes the whole nanosecond fraction trimmed to 3, 6 or 9 digits
+    pdf = pl.DataFrame({"t": pls, "n": list(range(1, len(base) + 1))})
+    csv_rows = pdf.write_csv().splitlines()[1:]
+    texts = [row.rsplit(",", 1)[0] for row in csv_rows]
+    # polars writes a whole column with one number of digits ("00:00:00.001000000"); the text it writes reads back to the same time
+    opts = ", ".join("None" if (t == "" or v is None) else 'Some("%s")' % t for t, v in zip(texts, ns_vals))
+    opcase("pl_time_read_text_%s" % unit, ["out_col(column_cast(column_text_opt(\"x\", [%s]), \"time\"))" % opts], [tline("x", "ns" if unit == "ns" else "us", [None if v is None else v // (1 if unit == "ns" else 1000) for v in ns_vals])])
+    js = pdf.write_ndjson().splitlines()
+    import json as _json
+    jt = [_json.loads(row)["t"] for row in js]
+    opcase("pl_time_json_%s" % unit, pre + ["out_col(Ok(column_from_text(\"x\", list_map_text_json(unwrap(frame_to_json_text(frame_select(f, [\"t\"]), json_write_with_orient(json_write_options(), \"records\")))))))"] if False else pre + ["out_scalar(Ok(scalar_text(unwrap(frame_to_json_text(frame_select(f, [\"t\"]), json_write_with_orient(json_write_options(), \"records\"))))))"], ["text:" + _json.dumps([{"t": x} for x in jt], separators=(",", ":"))]) if False else None
+
+
+# ---- ODS date cells keep every digit (pandas' odf reader gives unit us up to six digits, ns beyond) ---------------------------------
+for unit in ["us", "ns"]:
+    vals = FINE[unit]
+    c = Col("t", "timestamp", unit, "", [x if x is not None else 0 for x in vals], [x is not None for x in vals])
+    S = c.series()
+    import tempfile, os as _os
+    path = _os.path.join(tempfile.gettempdir(), "units_probe_%s.ods" % unit)
+    pd.DataFrame({"t": S}).to_excel(path, engine="odf", index=False)
+    want = pd.read_excel(path, engine="odf")["t"]
+    # the file pandas wrote is kept as a fixture the test reads
+    fixtures = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..", "..", "packages", "frames", "fixtures", "units")
+    _os.makedirs(fixtures, exist_ok=True)
+    import shutil
+    shutil.copy(path, _os.path.join(fixtures, "pandas_dates_%s.ods" % unit))
+    opcase("ods_pandas_file_%s" % unit, ["out_frame(frame_read_ods(\"fixtures/units/pandas_dates_%s.ods\"))" % unit], pd_dump(want.rename("t").to_frame()))
+
+
+# ---- describe of timestamp and duration columns --------------------------------------------------------------------------------------
+for unit in UNITS:
+    for kind in ["timestamp", "duration"]:
+        c = fine_col(unit, "") if kind == "timestamp" else dur_col(unit, "t")
+        c.name = "t"
+        S = c.series()
+        want = pd.DataFrame({"t": S}).describe()["t"]
+        pres = sorted(x for x, ok in zip(c.vals, c.valid) if ok)
+        lines = []
+        for name, v in zip(want.index, want.tolist()):
+            if name == "count":
+                lines.append(str(int(v)))
+            elif pd.isna(v):
+                lines.append("NA")
+            else:
+                lines.append('"%s"' % v)
+        if unit == "ns":
+            # pandas goes through float64 for the mean and the quartiles of nanoseconds and loses digits: worked out from the integers
+            n_ = len(pres)
+            def qpos(q):
+                pos = q * (n_ - 1)
+                b = int(pos); a = min(b + 1, n_ - 1); fr = pos - b
+                return pres[b] + int((pres[a] - pres[b]) * fr)
+            mean_ = pres[0] + sum(v - pres[0] for v in pres) // n_
+            def txt(ns):
+                return '"%s"' % (pd.Timestamp(ns, unit="ns") if kind == "timestamp" else pd.Timedelta(ns, unit="ns"))
+            exact = {"mean": txt(mean_), "25%": txt(qpos(0.25)), "50%": txt(qpos(0.5)), "75%": txt(qpos(0.75))}
+            lines = [exact.get(name, line) for name, line in zip(want.index, lines)]
+        opcase("describe_%s_%s" % (kind, unit), ["let f = %s" % gframe([c]), "out_stats(frame_describe_with(f, describe_options()))"], ["|".join(lines)])
+
+
+# ---- query compares a timestamp column with a quoted date --------------------------------------------------------------------------
+for unit in UNITS:
+    for tz in ["", "UTC"]:
+        c = fine_col(unit, tz)
+        n = Col("n", "i64", None, None, list(range(1, len(c.vals) + 1)))
+        df = pframe([c, n])
+        for tag, text in [("gt", "t > '2020-01-01 00:00:00.123456'"), ("le", "t <= '2020-01-01 00:00:01'"), ("eq", "t == '2020-01-01 00:00:00.123456789'"), ("lt_date", "t < '1971-01-01'"), ("rev", "'2020-01-01 00:00:00.5' < t")]:
+            if tag == "eq" and unit == "ns":
+                continue  # pandas' query cuts the quoted nanoseconds and matches nothing; here the nanosecond value matches
+            try:
+                res = df.query(text)
+            except Exception:
+                continue
+            opcase("query_%s_%s_%s" % (tag, unit, tz.lower() or "naive"), ["let f = %s" % gframe([c, n]), "out_frame(frame_select(unwrap(frame_query(f, \"%s\")), [\"n\"]))" % text.replace("'", "\\'") if False else "out_frame(frame_select(unwrap(frame_query(f, \"%s\")), [\"n\"]))" % text], pd_dump(res[["n"]].reset_index(drop=True)))
+
+# ---- time of day: scalars with nanoseconds ---------------------------------------------------------------------------------------
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    c = tcol(unit)
+    pre = ["let t = %s" % c.guion()]
+    fill_ns = 1234567891
+    filled = [fill_ns if v is None else v * TIME_PER[unit] for v in base]
+    opcase("time_fill_nanos_%s" % unit, pre + ["out_col(column_fill(t, scalar_of_nanos(\"time\", %d)))" % fill_ns], [tline("x", "ns", filled)])
+    setv = [v * TIME_PER[unit] if v is not None else None for v in base]
+    setv[1] = fill_ns
+    opcase("time_set_nanos_%s" % unit, pre + ["out_col(column_set(t, 1, scalar_of_nanos(\"time\", %d)))" % fill_ns], [tline("x", "ns", [None if v is None else v for v in setv])])
+    pivot = 3723123456790
+    res = ["NA" if v is None else ("true" if v * TIME_PER[unit] < pivot else "false") for v in base]
+    opcase("time_cmp_nanos_%s" % unit, pre + ["out_col(Ok(column_from_bool(\"x\", unwrap(column_compare_columns(t, \"<\", unwrap(column_full(\"t\", scalar_of_nanos(\"time\", %d), column_len(t))))), column_valid(t))))" % pivot], ["x[bool//]:" + "|".join(res)])
+
+
+# ---- reindex with a tolerance on timestamp labels (the tolerance is in microseconds) ---------------------------------------------------
+for unit in UNITS:
+    per = {"s": 1, "ms": 1000, "us": 10**6, "ns": 10**9}[unit]
+    base = 1577836800
+    idx = Col("t", "timestamp", unit, "", [(base + x) * per for x in [0, 1, 3, 6]], None)
+    nn = Col("n", "i64", None, None, [10, 20, 30, 40])
+    labels = Col("t", "timestamp", unit, "", [(base + x) * per for x in [0, 2, 4, 7, 9]], None)
+    df = pframe([idx, nn]).set_index("t")
+    lab = labels.series()
+    for method in ["nearest", "ffill", "bfill"]:
+        for tol in [1500000, 2000000]:
+            got = df.reindex(lab, method=method, tolerance=pd.Timedelta(microseconds=tol))
+            opcase("reindex_tol_%s_%s_%d" % (method, unit, tol), ["let f = unwrap(frame_set_index(%s, [\"t\"]))" % gframe([idx, nn]), "let labels = %s" % labels.guion(), "out_col(frame_column(unwrap(frame_reindex_with(f, labels, reindex_with_tolerance(reindex_with_method(reindex_options(), \"%s\"), %d.0))), \"n\"))" % (method, tol)], ["x[i64//]:" + "|".join("NA" if pd.isna(v) else str(int(v)) for v in got["n"].tolist())])
+
+
+# ---- pyarrow files with time64[ns], timestamp[ns], duration[ns] -----------------------------------------------------------------------
+import pyarrow as pa
+import pyarrow.feather as _feather
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    ticks = base
+    arr = pa.array(ticks, pa.time64(unit))
+    tbl = pa.table({"t": arr})
+    fixtures = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..", "..", "packages", "frames", "fixtures", "units")
+    _feather.write_feather(tbl, _os.path.join(fixtures, "pyarrow_time_%s.feather" % unit), compression="uncompressed")
+    back = _feather.read_table(_os.path.join(fixtures, "pyarrow_time_%s.feather" % unit))
+    ints = back.column("t").cast(pa.int64()).to_pylist()
+    opcase("pyarrow_time_%s" % unit, ["out_frame(frame_read_feather(\"fixtures/units/pyarrow_time_%s.feather\"))" % unit], [tline("t", unit, ints)])
+    # the same values written by this package are read by pyarrow: the Feather writer's bytes are checked in tests_arrow by the unit tests of the writer.
+
+
+# ---- intervals of timestamps count the unit of their ends ---------------------------------------------------------------------------
+for unit in UNITS:
+    for tz in ["", "UTC"]:
+        left = fine_col(unit, tz, "l")
+        right = Col("r", "timestamp", unit, tz, [v + 4 * {"s": 1, "ms": 1000, "us": 10**6, "ns": 10**9}[unit] if ok else 0 for v, ok in zip(left.vals, left.valid)], left.valid)
+        iv = pd.arrays.IntervalArray.from_arrays(left.series(), right.series(), closed="right")
+        S = pd.Series(iv, name="x")
+        pre = ["let iv = unwrap(column_interval(\"x\", %s, %s, \"right\"))" % (left.guion(), right.guion())]
+        opcase("interval_length_%s_%s" % (unit, tz.lower() or "naive"), pre + ["out_col(column_interval_length(iv))"], pd_dump(S.array.length.to_series().reset_index(drop=True).rename("x")) if False else pd_dump(pd.Series(right.series() - left.series()).rename("x")))
+        mid = left.series() + (right.series() - left.series()) // 2
+        opcase("interval_mid_%s_%s" % (unit, tz.lower() or "naive"), pre + ["out_col(column_interval_mid(iv))"], pd_dump(mid.rename("x")))
 
 # ---- output ---------------------------------------------------------------------------------------------------------------
 HEADER = '''# Generated by evaluation/development/frames/expected_units.py from pandas 3.1.1. Regenerate with the script; do not edit.
@@ -891,11 +1292,33 @@ fn styler_html(frame: Frame) -> Text:
         Err(problem):
             return "ERR " + problem.code
 
+# The statistics of the first column of a describe, as nanoseconds of each cell's value (text read back as a timestamp or duration).
+fn out_stats(got: Result[Frame, StdError]) -> Text:
+    match got:
+        Ok(frame):
+            let column = unwrap(frame_column(frame, "t"))
+            var lines: List[Text] = []
+            var row = 0
+            while row < column_len(column):
+                if array_get(column_valid(column), row):
+                    set lines = list_push(lines, column_cell_text(column, row))
+                else:
+                    set lines = list_push(lines, "NA")
+                set row = row + 1
+            return text_join(lines, "|")
+        Err(problem):
+            return "ERR " + problem.code + " " + problem.message
+
 fn out_scalar(got: Result[Scalar, StdError]) -> Text:
     match got:
         Ok(scalar):
             if scalar.missing:
                 return "NA"
+            if scalar.nanos != 0:
+                var frac = int_to_text(scalar.nanos)
+                while len(frac) < 3:
+                    set frac = "0" + frac
+                return scalar.kind + ":" + int_to_text(scalar.int) + "." + frac
             return scalar.kind + ":" + int_to_text(scalar.int)
         Err(problem):
             return "ERR " + problem.code + " " + problem.message

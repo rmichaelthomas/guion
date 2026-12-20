@@ -500,9 +500,24 @@ pub fn frame_fill_i64(frame: Frame, name: Text, value: Int) -> Result[Frame, Std
     return frame_with_column(frame, column_from_i64(name, filled, no_mask()))
 
 pub fn frame_fill_timestamp(frame: Frame, name: Text, value: Instant) -> Result[Frame, StdError]:
-    let column = fillable(frame, name, "timestamp")?
-    let filled = array_where(column_valid(column), column_ints(column), array_i64_full([frame.rows], value.unix_microseconds))
-    return frame_with_column(frame, column_from_timestamp(name, filled, no_mask()))
+    var column = fillable(frame, name, "timestamp")?
+    # the instant counts microseconds: a column in seconds or milliseconds that cannot hold it becomes microseconds (as pandas upcasts)
+    var unit = column_unit(column)
+    if unit == "s" and value.unix_microseconds % 1000000 != 0:
+        set column = column_as_unit(column, "us")?
+        set unit = "us"
+    if unit == "ms" and value.unix_microseconds % 1000 != 0:
+        set column = column_as_unit(column, "us")?
+        set unit = "us"
+    var ticks = value.unix_microseconds
+    if unit == "ns":
+        set ticks = ticks * 1000
+    else if unit == "ms":
+        set ticks = ticks // 1000
+    else if unit == "s":
+        set ticks = ticks // 1000000
+    let filled = array_where(column_valid(column), column_ints(column), array_i64_full([frame.rows], ticks))
+    return frame_with_column(frame, column_with_meta_map(column_from_timestamp(name, filled, no_mask()), column_meta(column)))
 
 pub fn frame_fill_bool(frame: Frame, name: Text, value: Bool) -> Result[Frame, StdError]:
     let column = fillable(frame, name, "bool")?

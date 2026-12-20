@@ -166,6 +166,70 @@ fn docio_clock_seconds(text: Text) -> Float64:
         Err(problem):
             return -1.0
 
+# An ISO date or date-time with the exact digits of the time: `[1, microseconds since 1970-01-01, nanoseconds below the
+# microsecond]`, or `[0, 0, 0]` when the text is not one (the clock must read `HH:MM:SS` with up to nine fraction digits).
+pub fn docio_iso_exact(text: Text) -> List[Int]:
+    let whole = docio_iso_instant(text)
+    if whole[0] < 0.5:
+        return [0, 0, 0]
+    let cut = text_find(text, "T", 0)
+    var day = text
+    var clock = ""
+    if cut >= 0:
+        set day = text_slice(text, 0, cut)
+        set clock = text_slice(text, cut + 1, len(text))
+    let parts = text_split(day, "-")
+    var days = 0
+    match text_parse_int(parts[0]):
+        Ok(year):
+            match text_parse_int(parts[1]):
+                Ok(month):
+                    match text_parse_int(parts[2]):
+                        Ok(dom):
+                            set days = docio_days_from_civil(year, month, dom)
+                        Err(problem):
+                            return [0, 0, 0]
+                Err(problem):
+                    return [0, 0, 0]
+        Err(problem):
+            return [0, 0, 0]
+    var micros = days * 86400000000
+    var nanos = 0
+    if clock != "":
+        if text_ends_with(clock, "Z"):
+            set clock = text_slice(clock, 0, len(clock) - 1)
+        let pieces = text_split(clock, ":")
+        if len(pieces) != 3:
+            return [0, 0, 0]
+        let seconds = text_split(pieces[2], ".")
+        if len(seconds) > 2:
+            return [0, 0, 0]
+        match text_parse_int(pieces[0]):
+            Ok(hours):
+                match text_parse_int(pieces[1]):
+                    Ok(minutes):
+                        match text_parse_int(seconds[0]):
+                            Ok(sec):
+                                if hours < 0 or hours > 23 or minutes < 0 or minutes > 59 or sec < 0 or sec > 59:
+                                    return [0, 0, 0]
+                                set micros = micros + (hours * 3600 + minutes * 60 + sec) * 1000000
+                            Err(problem):
+                                return [0, 0, 0]
+                    Err(problem):
+                        return [0, 0, 0]
+            Err(problem):
+                return [0, 0, 0]
+        if len(seconds) == 2:
+            if len(seconds[1]) == 0 or len(seconds[1]) > 9:
+                return [0, 0, 0]
+            match text_parse_int(text_slice(seconds[1] + "000000000", 0, 9)):
+                Ok(fraction):
+                    set micros = micros + fraction // 1000
+                    set nanos = fraction % 1000
+                Err(problem):
+                    return [0, 0, 0]
+    return [1, micros, nanos]
+
 # An ISO date (`2020-01-02`) or date-time (`2020-01-02T03:04:05.5`) as `[1.0, days since 1970-01-01 with the time as
 # a fraction of the day]`, or `[0.0, 0.0]` when the text is not one (a day the month does not have is not one).
 pub fn docio_iso_instant(text: Text) -> List[Float64]:

@@ -264,7 +264,53 @@ fn round_to_int(value: Float64) -> Int:
 # `Series.quantile(q)` for several `q`: a column named like the input, one row a quantile. `interpolation` is
 # `linear`, `lower`, `higher`, `midpoint` or `nearest`. A timestamp, date, time or duration column gives the same
 # kind. A `q` outside 0 to 1 is `E_FRAME_VALUE`; a column with no values gives missing results.
+# The quantile of sorted whole counts, exact: the two neighbours are chosen by position and only their gap goes through a Float64.
+fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    if interpolation == "lower":
+        return low
+    if interpolation == "higher":
+        if fraction > 0.0:
+            return high
+        return low
+    if interpolation == "midpoint":
+        if fraction > 0.0:
+            return low + (high - low) // 2
+        return low
+    if interpolation == "nearest":
+        if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
+            return high
+        return low
+    return low + float_to_int(int_to_float(high - low) * fraction)
+
 pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) -> Result[Column, StdError]:
+    if kind_is_counting(column_kind(column)):
+        if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
+            return Err(frame_error("E_FRAME_VALUE", "interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+        var raw = column_ints(column)
+        if column_missing(column) > 0:
+            set raw = array_filter(raw, column_valid(column))
+        let sorted = array_sort(raw)
+        var exact: List[Int] = []
+        var there: List[Bool] = []
+        for q in qs:
+            if q < 0.0 or q > 1.0:
+                return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
+            if array_size(sorted) == 0:
+                set exact = list_push(exact, 0)
+                set there = list_push(there, false)
+            else:
+                set exact = list_push(exact, quantile_of_ticks(sorted, q, interpolation))
+                set there = list_push(there, true)
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), array_i64(exact), array_bool(there)), column_meta(column)))
     let values = quantile_input(column)?
     var results: List[Float64] = []
     var present: List[Bool] = []
@@ -698,7 +744,7 @@ pub fn column_shift(column: Column, periods: Int, fill: Option[Scalar]) -> Resul
     let shifted = column_take_or_missing(column, array_where(inside, source, array_i64_full([rows], -1)))
     match fill:
         Some(value):
-            let constant = column_with_valid(column_full(column_name(column), value, rows)?, array_not(inside))
+            let constant = column_with_valid(constant_of(column, value, rows)?, array_not(inside))
             return Ok(column_rename(column_fill_column(shifted, constant)?, column_name(column)))
         None:
             return Ok(shifted)

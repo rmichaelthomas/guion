@@ -346,7 +346,7 @@ fn signed_body(negative: Bool, digits: Text, sign: Text) -> Text:
 
 # A float that is not a number: floats cannot hold one, so a missing float formatted by a Python format is this marker.
 fn nan_marker() -> Scalar:
-    return Scalar("nan", 0, 0.0, false, "", bytes_from_text(""), json_null(), false)
+    return Scalar("nan", 0, 0.0, false, "", bytes_from_text(""), json_null(), false, 0)
 
 fn format_nan(spec: Spec) -> Result[Text, StdError]:
     if spec.kind == "s":
@@ -566,7 +566,7 @@ pub fn format_python(pattern: Text, value: Scalar) -> Result[Text, StdError]:
             let spec = parse_spec(spec_text)?
             var shown = value
             if conversion != "":
-                set shown = Scalar("text", 0, 0.0, false, converted_text(value, conversion), bytes_from_text(""), json_null(), false)
+                set shown = Scalar("text", 0, 0.0, false, converted_text(value, conversion), bytes_from_text(""), json_null(), false, 0)
             set out = out + format_one(spec, shown)?
             set at = close + 1
             continue

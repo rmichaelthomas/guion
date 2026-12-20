@@ -16,6 +16,8 @@ import "kinds.gu"
 import "kinds_decimal.gu"
 import "kinds_category.gu"
 import "core_calendar.gu"
+import "kinds_units.gu"
+import "timestamp.gu"
 
 fn text_order(a: Text, b: Text) -> Int:
     if a < b:
@@ -189,6 +191,8 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     if how == "sum" and (column_kind(column) == "f64" or column_kind(column) == "i64"):
         return Ok(group_sum(column, present_codes, groups, name, gaps))
     let counts = array_count_by(present_codes, groups)
+    if (how == "mean" or how == "median") and (column_kind(column) == "timestamp" or column_kind(column) == "duration" or column_kind(column) == "time"):
+        return moment_groups(column, how, name, codes, groups)
     if how == "count":
         return Ok(column_from_i64(name, counts, no_mask()))
     if how == "size":
@@ -360,8 +364,17 @@ pub fn column_from_scalars(name: Text, items: List[Scalar]) -> Result[Column, St
         set mask = array_bool(valid)
     if kind == "i64" or kind == "timestamp" or kind == "date" or kind == "time" or kind == "duration":
         var ints: List[Int] = []
+        var fine = false
         for item in items:
-            set ints = list_push(ints, item.int)
+            if item.nanos != 0:
+                set fine = true
+        for item in items:
+            if fine:
+                set ints = list_push(ints, scalar_ticks(item, "ns"))
+            else:
+                set ints = list_push(ints, item.int)
+        if fine:
+            return Ok(column_with_meta(column_from_ints_kind(name, kind, array_i64(ints), mask), "unit", "ns"))
         if kind == "i64":
             return Ok(column_from_i64(name, array_i64(ints), mask))
         if kind == "timestamp":
@@ -805,6 +818,44 @@ fn present_floats_of(column: Column) -> Result[Array[f64], StdError]:
         return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a number"))
     return Ok(column_present_floats(column))
 
+fn exact_total(values: Array[i64]) -> Int:
+    var total = 0
+    var at = 0
+    while at < array_size(values):
+        set total = total + array_get(values, at)
+        set at = at + 1
+    return total
+
+# The mean or the median of each group of a timestamp, duration or time column, exact to the count of its unit (the
+# mean is taken from the first value of the group so the sum cannot overflow; halves round to even).
+fn moment_groups(column: Column, how: Text, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
+    let counts = array_count_by(codes, groups)
+    let parts = GroupRows(array_argsort(codes), array_concat([array_i64_zeros([1]), array_cumsum(counts)]))
+    var ticks: List[Int] = []
+    var present: List[Bool] = []
+    var g = 0
+    while g < groups:
+        let part = group_sub(column, parts, g)
+        let values = array_sort(array_filter(column_ints(part), column_valid(part)))
+        let count = array_size(values)
+        if count == 0:
+            set ticks = list_push(ticks, 0)
+            set present = list_push(present, false)
+        else if how == "median":
+            if count % 2 == 1:
+                set ticks = list_push(ticks, array_get(values, count // 2))
+            else:
+                let low = array_get(values, count // 2 - 1)
+                let high = array_get(values, count // 2)
+                set ticks = list_push(ticks, low + (high - low) // 2)
+            set present = list_push(present, true)
+        else:
+            let origin = array_get(values, 0)
+            set ticks = list_push(ticks, origin + exact_total(array_sub_scalar(values, origin)) // count)
+            set present = list_push(present, true)
+        set g = g + 1
+    return Ok(column_with_meta_map(column_from_ints_kind(name, column_kind(column), array_i64(ticks), array_bool(present)), column_meta(column)))
+
 # Reductions that run on each group's present values through `reduce.gu`.
 fn reduce_each_group(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[Column, StdError]:
     let parts = group_rows(grouped)
@@ -950,6 +1001,8 @@ fn aggregate_group_column(grouped: Grouped, column: Column, how: Text, name: Tex
         return Ok([extreme_column(grouped, column, how, name)?])
     if how == "sum" and kind == "text":
         return Ok([text_sum_groups(grouped, column, name)?])
+    if (how == "mean" or how == "median") and (kind == "timestamp" or kind == "duration" or kind == "time"):
+        return Ok([moment_groups(column, how, name, codes, groups)?])
     var source = column
     if kind == "bool":
         set source = bool_as_ints(column)
@@ -1713,16 +1766,45 @@ pub fn frame_groupby_time(frame: Frame, name: Text, freq: Text, options: GroupOp
     let column = frame_column(frame, name)?
     if column_kind(column) != "timestamp":
         return Err(frame_error("E_FRAME_KIND", "column `" + name + "` is " + column_kind(column) + ", expected timestamp"))
-    let parsed = cal_freq_parse(freq)
-    if parsed.base == "":
+    # a leading count (`1s`, `15min`): a whole number of the unit; a count above 1 needs a clock unit that divides a day
+    var count = 1
+    var word = freq
+    let chars = text_chars(freq)
+    var digits = 0
+    while digits < len(chars) and chars[digits] >= "0" and chars[digits] <= "9":
+        set digits = digits + 1
+    if digits > 0:
+        match text_parse_integer(text_slice(freq, 0, digits)):
+            Ok(value):
+                set count = value
+            Err(problem):
+                return Err(frame_error("E_FRAME_VALUE", "`" + freq + "` is not a frequency"))
+        set word = text_slice(freq, digits, len(freq))
+    let parsed = cal_freq_parse(word)
+    if parsed.base == "" or count < 1:
         return Err(frame_error("E_FRAME_VALUE", "`" + freq + "` is not a frequency"))
-    let micros = ts_micros_array(column)
+    let clock_step = cal_freq_micros(parsed.base)
+    if count > 1 and (clock_step <= 0 or 86400000000 % (clock_step * count) != 0):
+        return Err(frame_error("E_FRAME_VALUE", "`" + freq + "`: a count above 1 needs a clock unit (h, min, s, ms, us) that divides a day"))
+    # the bins are read on the clock of the column's zone; the labels count the unit of the column and keep the zone
+    let micros = column_wall_micros(column)?
     var starts: List[Int] = []
     var row = 0
     while row < array_size(micros):
-        set starts = list_push(starts, cal_period_start_micros(parsed, cal_period_of(parsed, array_get(micros, row))))
+        if count > 1:
+            set starts = list_push(starts, (array_get(micros, row) // (clock_step * count)) * (clock_step * count))
+        else:
+            set starts = list_push(starts, cal_period_start_micros(parsed, cal_period_of(parsed, array_get(micros, row))))
         set row = row + 1
     var binned = column_from_timestamp(name, array_i64(starts), column_valid(column))
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            if zone != "":
+                set binned = column_tz_localize(binned, zone, "raise", "raise")?
+        None:
+            let nothing = 0
+    if column_unit(column) != "us":
+        set binned = column_as_unit(binned, column_unit(column))?
     return frame_groupby_with(frame_with_column(frame, binned)?, [name], options)
 
 # ---------------------------------------------------------------------------------------------

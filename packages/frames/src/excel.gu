@@ -689,19 +689,24 @@ fn xl_serial_micros(serial: Float64, date1904: Bool) -> List[Int]:
 
 # Kinds of grid cells that are dates or times: 4 a serial number under a date format (the workbook's own system),
 # 7 a time of day (a fraction of a day) and 9 an instant (days since 1970-01-01, fractional; what an ODS date or an
-# xlsx ISO date cell holds).
+# xlsx ISO date cell holds) and 10 an exact instant (the value indexes `strings`, which holds `microseconds:nanoseconds`; an ODS
+# date cell, so no digit is lost).
 fn xl_is_date_kind(kind: Int) -> Bool:
-    return kind == 4 or kind == 7 or kind == 9
+    return kind == 4 or kind == 7 or kind == 9 or kind == 10
 
 fn xl_date_ok(kind: Int, value: Float64, date1904: Bool) -> Bool:
     if kind == 4:
         return xl_serial_in_range(value, date1904)
+    if kind == 10:
+        return true
     if kind == 9:
         return value > -719162.0 and value < 2932897.0
     return value >= 0.0 and value < 1.0e7
 
 # Microseconds since 1970, whether it is a time of day alone, and the microseconds of the day, of a date cell.
 fn xl_date_parts(kind: Int, value: Float64, date1904: Bool) -> List[Int]:
+    if kind == 10:
+        return [0, 0, 0]
     if kind == 7:
         let micros = float_to_int(math_round(value * 86400000.0)) * 1000
         return [micros, 1, micros]
@@ -710,6 +715,28 @@ fn xl_date_parts(kind: Int, value: Float64, date1904: Bool) -> List[Int]:
         let millis = float_to_int(math_round((value - days) * 86400000.0))
         return [float_to_int(days) * 86400000000 + millis * 1000, 0, millis * 1000]
     return xl_serial_micros(value, date1904)
+
+# The parts of a date cell as `xl_date_parts` gives them; an exact instant (kind 10) reads its microseconds from `strings`.
+fn xl_parts(kind: Int, value: Float64, date1904: Bool, strings: List[Text]) -> List[Int]:
+    if kind == 10:
+        let pieces = text_split(strings[float_to_int(value)], ":")
+        match text_parse_int(pieces[0]):
+            Ok(micros):
+                return [micros, 0, micros - (micros // 86400000000) * 86400000000]
+            Err(problem):
+                return [0, 0, 0]
+    return xl_date_parts(kind, value, date1904)
+
+# The nanoseconds below the microsecond of a date cell (only an exact instant has any).
+fn xl_sub_micro(kind: Int, value: Float64, strings: List[Text]) -> Int:
+    if kind != 10:
+        return 0
+    let pieces = text_split(strings[float_to_int(value)], ":")
+    match text_parse_int(pieces[1]):
+        Ok(nanos):
+            return nanos
+        Err(problem):
+            return 0
 
 fn xl_cell_text(kind: Int, value: Float64, strings: List[Text], date1904: Bool) -> Text:
     if kind == 2 or kind == 6:
@@ -721,7 +748,7 @@ fn xl_cell_text(kind: Int, value: Float64, strings: List[Text], date1904: Bool) 
     if xl_is_date_kind(kind):
         if not xl_date_ok(kind, value, date1904):
             return "NaT"
-        let parts = xl_date_parts(kind, value, date1904)
+        let parts = xl_parts(kind, value, date1904, strings)
         if parts[1] == 1:
             return xl_time_text(parts[2])
         return timestamp_text_micros(parts[0])
@@ -873,22 +900,25 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
             return Ok(column_from_bool(name, array_bool(items), array_bool(valid)))
         if dates == rows - blanks:
             var micros: List[Int] = []
+            var subs: List[Int] = []
             var valid: List[Bool] = []
             var all_time = true
             var any_time = false
             var at = 0
             while at < rows:
                 if xl_is_date_kind(kinds[at]) and xl_date_ok(kinds[at], values[at], date1904):
-                    let parts = xl_date_parts(kinds[at], values[at], date1904)
+                    let parts = xl_parts(kinds[at], values[at], date1904, strings)
                     if parts[1] == 0:
                         set all_time = false
                     else:
                         set any_time = true
                     set micros = list_push(micros, parts[0])
                     set valid = list_push(valid, true)
+                    set subs = list_push(subs, xl_sub_micro(kinds[at], values[at], strings))
                 else:
                     set micros = list_push(micros, 0)
                     set valid = list_push(valid, false)
+                    set subs = list_push(subs, 0)
                 set at = at + 1
             if any_time and not all_time:
                 # Times of day and dates in one column: pandas holds `time` and `datetime` objects side by side.
@@ -896,7 +926,7 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 var slot = 0
                 while slot < rows:
                     if xl_is_date_kind(kinds[slot]) and xl_date_ok(kinds[slot], values[slot], date1904):
-                        let parts = xl_date_parts(kinds[slot], values[slot], date1904)
+                        let parts = xl_parts(kinds[slot], values[slot], date1904, strings)
                         if parts[1] == 1:
                             set mixed = list_push(mixed, Some(json_text(xl_time_text(parts[2]))))
                         else:
@@ -910,11 +940,21 @@ fn xl_build_column(name: Text, kinds: List[Int], values: List[Float64], strings:
                 var index = 0
                 while index < rows:
                     if xl_is_date_kind(kinds[index]) and xl_date_ok(kinds[index], values[index], date1904):
-                        set day_micros = list_push(day_micros, xl_date_parts(kinds[index], values[index], date1904)[2])
+                        set day_micros = list_push(day_micros, xl_parts(kinds[index], values[index], date1904, strings)[2])
                     else:
                         set day_micros = list_push(day_micros, 0)
                     set index = index + 1
                 return column_from_micros_of_day(name, array_i64(day_micros), array_bool(valid))
+            var fine = false
+            for sub in subs:
+                if sub != 0:
+                    set fine = true
+            if fine:
+                # a date cell with digits below the microsecond: the column counts nanoseconds (as pandas' ODS reader)
+                let wide = array_i64(micros)
+                if array_max(wide) > 9000000000000000 or array_min(wide) < -9000000000000000:
+                    return Err(xl_format_failure("a date cell with nanoseconds is outside the years 1677 to 2262"))
+                return Ok(column_with_meta(column_from_timestamp(name, array_add(array_mul_scalar(wide, 1000), array_i64(subs)), array_bool(valid)), "unit", "ns"))
             return Ok(column_from_timestamp(name, array_i64(micros), array_bool(valid)))
         if durations == rows - blanks:
             var micros: List[Int] = []

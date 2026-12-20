@@ -66,7 +66,8 @@ pub fn column_interval_mid(column: Column) -> Result[Column, StdError]:
     if column_kind(left) == "timestamp" or column_kind(left) == "date" or column_kind(left) == "duration":
         let sums = array_add(array_div_scalar(column_ints(left), 2), array_div_scalar(column_ints(right), 2))
         let carry = array_div_scalar(array_add(ints_mod_scalar(column_ints(left), 2), ints_mod_scalar(column_ints(right), 2)), 2)
-        return Ok(column_from_ints_kind(column_name(column), column_kind(left), array_add(sums, carry), column_valid(column)))
+        # the midpoint counts the unit of the ends and keeps their zone
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(left), array_add(sums, carry), column_valid(column)), column_meta(left)))
     let mid = array_div_scalar(array_add(column_float_view(left), column_float_view(right)), 2.0)
     return Ok(column_from_f64(column_name(column), mid, column_valid(column)))
 
@@ -80,7 +81,11 @@ pub fn column_interval_length(column: Column) -> Result[Column, StdError]:
         let spans = array_sub(column_ints(right), column_ints(left))
         if column_kind(left) == "date":
             return Ok(column_from_ints_kind(column_name(column), "duration", array_mul_scalar(spans, 86400000000), column_valid(column)))
-        return Ok(column_from_ints_kind(column_name(column), kind, spans, column_valid(column)))
+        var span_column = column_from_ints_kind(column_name(column), kind, spans, column_valid(column))
+        if column_unit(left) != "us":
+            # the length counts the unit of the ends
+            set span_column = column_with_meta(span_column, "unit", column_unit(left))
+        return Ok(span_column)
     if column_kind(left) == "i64":
         return Ok(column_from_i64(column_name(column), array_sub(column_ints(right), column_ints(left)), column_valid(column)))
     return Ok(column_from_f64(column_name(column), array_sub(column_floats(right), column_floats(left)), column_valid(column)))

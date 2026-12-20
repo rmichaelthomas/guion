@@ -76,7 +76,7 @@ fn describable(frame: Frame, options: DescribeOptions) -> Result[List[Column], S
         else if len(options.exclude) > 0:
             set take = not selected(column, options.exclude)
         else:
-            set take = is_number_kind(column) or column_kind(column) == "timestamp" or column_kind(column) == "date"
+            set take = is_number_kind(column) or column_kind(column) == "timestamp" or column_kind(column) == "date" or column_kind(column) == "duration"
         if take:
             set chosen = list_push(chosen, column)
     if len(chosen) == 0:
@@ -121,7 +121,18 @@ fn number_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat]
 fn scalar_json(scalar: Scalar) -> Json:
     if scalar_is_missing(scalar):
         return json_text("")
+    if scalar.kind == "duration":
+        # the span as pandas writes it (`0 days 00:00:02`), from a column of the one value
+        return json_text(column_cell_text(unwrap(column_full("v", scalar, 1)), 0))
     return json_text(scalar_text_of(scalar))
+
+# The text of one value (counted in the unit of `like`, with its zone) as pandas writes a single timestamp or duration.
+fn tick_text(like: Column, ticks: Int) -> Text:
+    let one = column_with_meta_map(column_from_ints_kind("v", column_kind(like), array_i64([ticks]), array_bool_zeros([0])), column_meta(like))
+    return column_cell_text(one, 0)
+
+fn quantile_texts(column: Column, quantiles: Column, at: Int) -> Json:
+    return json_text(tick_text(column, array_get(column_ints(quantiles), at)))
 
 fn temporal_stats(column: Column, percentiles: List[Float64]) -> Result[List[Stat], StdError]:
     var out: List[Stat] = [Stat("count", json_int(column_count(column)))]
@@ -137,7 +148,7 @@ fn temporal_stats(column: Column, percentiles: List[Float64]) -> Result[List[Sta
     let quantiles = column_quantiles(column, percentiles, "linear")?
     var at = 0
     for p in percentiles:
-        set out = list_push(out, Stat(percentile_label(p), json_text(column_cell_text(quantiles, at))))
+        set out = list_push(out, Stat(percentile_label(p), quantile_texts(column, quantiles, at)))
         set at = at + 1
     set out = list_push(out, Stat("max", scalar_json(column_max_scalar(column)?)))
     return Ok(out)
@@ -158,14 +169,14 @@ fn duration_stats(column: Column, percentiles: List[Float64]) -> Result[List[Sta
         set present = array_filter(ticks, column_valid(column))
     match reduce_std(present, 1):
         Some(spread):
-            set out = list_push(out, Stat("std", json_text(column_cell_text(column_duration_ticks(spread), 0))))
+            set out = list_push(out, Stat("std", json_text(tick_text(column, float_to_int(spread)))))
         None:
             set out = list_push(out, missing_stat("std"))
     set out = list_push(out, Stat("min", scalar_json(column_min_scalar(column)?)))
     let quantiles = column_quantiles(column, percentiles, "linear")?
     var at = 0
     for p in percentiles:
-        set out = list_push(out, Stat(percentile_label(p), json_text(column_cell_text(quantiles, at))))
+        set out = list_push(out, Stat(percentile_label(p), quantile_texts(column, quantiles, at)))
         set at = at + 1
     set out = list_push(out, Stat("max", scalar_json(column_max_scalar(column)?)))
     return Ok(out)
