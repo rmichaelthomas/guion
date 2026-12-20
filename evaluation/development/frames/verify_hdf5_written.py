@@ -277,8 +277,8 @@ for nm in ("big_8m_fixed", "big_8m_table"):
 for nm in ("big_text_fixed", "big_text_table"):
     def text_load(p):
         got = pd.read_hdf(p, "k")
-        assert len(got) == 300000 and got["t"].iloc[-1] == "key299999" and got["t"].nunique() == 300000
-        assert got["n"].iloc[-1] == 299999
+        assert len(got) == 1000000 and got["t"].iloc[-1] == "key999999" and got["t"].nunique() == 1000000
+        assert got["n"].iloc[-1] == 999999
     big_check(nm, os.path.join(WRITTEN, nm + ".h5"), text_load)
 for nm in ("big_8m.feather", "big_8m.arrow"):
     big_check(nm, os.path.join(WRITTEN, nm), lambda p: numbers(pd.read_feather(p), 8000000, "id", "x"))

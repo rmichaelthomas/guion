@@ -48,7 +48,7 @@ fn test_eight_million_rows_table_with_the_defaults() -> Unit:
         Ok(size):
             assert(size > 150000000)
         Err(problem):
-            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            print(problem.code + ": " + problem.message)
             assert(false)
     assert(tail_ok(path, 8000000))
     match frame_read_hdf(path, "k"):
