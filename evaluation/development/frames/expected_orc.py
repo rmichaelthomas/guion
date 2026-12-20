@@ -28,6 +28,7 @@ import zoneinfo
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.orc as orc
 import pyorc
 
@@ -667,7 +668,7 @@ def table_case(key, path, t):
 
 
 def read_cases():
-    names = sorted(n for n in os.listdir(FIX) if n.endswith(".orc") and not n.startswith("crafted_") and not n.startswith("cal_") and not n.startswith("wide_"))
+    names = sorted(n for n in os.listdir(FIX) if n.endswith(".orc") and not n.startswith("crafted_") and not n.startswith("cal_") and not n.startswith("wide_") and not n.startswith("seeklie_") and not n.startswith("f32_"))
     for n in names:
         key = n[:-4]
         if key in ("ts_extreme", "nocols"):
@@ -875,6 +876,144 @@ def seek_cases():
         g("seek_two_groups"), g(path), lst(lines(run.select(["s"])))))
 
 
+def index_positions(data, column):
+    """The row index of `column` in an uncompressed file with one stripe: for each group, the (start, end) of its packed
+    positions in the file and the positions."""
+    ps_len = data[-1]
+    ps = pb_fields(bytes(data[-1 - ps_len:-1]))
+    footer_len = [v for k, v in ps if k == 1][0]
+    assert [v for k, v in ps if k == 2] in ([], [0]), "compressed"
+    footer = pb_fields(bytes(data[-1 - ps_len - footer_len:-1 - ps_len]))
+    stripe = pb_fields([v for k, v in footer if k == 3][0])
+    off, idx_len, data_len, foot_len = [[v for k, v in stripe if k == f][0] for f in (1, 2, 3, 4)]
+    sfoot = pb_fields(bytes(data[off + idx_len + data_len:off + idx_len + data_len + foot_len]))
+    pos = off
+    for k, v in sfoot:
+        if k == 1:
+            f = dict(pb_fields(v))
+            if f.get(1, 0) == 6 and f.get(2, 0) == column:
+                break
+            pos += f.get(3, 0)
+    else:
+        raise ValueError("no row index")
+    end = pos + f[3]
+    out = []
+    i = pos
+    while i < end:
+        key, i = read_varint(data, i)
+        n, i = read_varint(data, i)
+        entry_end = i + n
+        j = i
+        while j < entry_end:
+            key2, j = read_varint(data, j)
+            m, j = read_varint(data, j)
+            if key2 >> 3 == 1:
+                values = []
+                q = j
+                while q < j + m:
+                    x, q = read_varint(data, q)
+                    values.append(x)
+                out.append((j, j + m, values))
+            j += m
+        i = entry_end
+    return out
+
+
+def lying_index_cases():
+    """Files whose row index is intact in form and false in content (positions inside their streams that fall, or that put a group
+    some values away from where the values say it is): a read that trusts a row index it has not checked gives the wrong rows;
+    one that checks it falls back to the whole stripe and gives the rows of a whole read."""
+    n, stride = 2400, 100
+    rng = random.Random(5)
+    rows = [(i, rng.randrange(0, 1 << 40), i, rng.random()) for i in range(n)]
+    write("out/seeklie_base.orc", "struct<id:bigint,v:bigint,w:bigint,f:double>", rows, compression=K.NONE, row_index_stride=stride)
+    base = bytearray(open(fx("out/seeklie_base.orc"), "rb").read())
+    table = orc.read_table(fx("out/seeklie_base.orc"))
+
+    def encode(values):
+        return b"".join(varint(v) for v in values)
+
+    def patched(edit):
+        data = bytearray(base)
+        edit(data)
+        return data
+
+    def swap(column, a, b):
+        def edit(data):
+            entries = index_positions(bytes(data), column)
+            (sa, ea, va), (sb, eb, vb) = entries[a], entries[b]
+            assert len(encode(va)) == len(encode(vb)) and va != vb, (va, vb)
+            data[sa:ea] = encode(vb)
+            data[sb:eb] = encode(va)
+        return edit
+
+    def bump(column, group, slot, by):
+        def edit(data):
+            entries = index_positions(bytes(data), column)
+            s0, e0, v0 = entries[group]
+            v1 = list(v0)
+            v1[slot] += by
+            assert len(encode(v1)) == len(encode(v0))
+            data[s0:e0] = encode(v1)
+        return edit
+
+    # column 2 is `v` (random: every group starts at a place of its own), column 3 is `w` (a run of +1 steps: groups share a run)
+    cases = [
+        ("falling", swap(2, 5, 6), 600, 700),
+        ("start", bump(3, 3, 1, 1), 300, 400),
+        ("start_late", bump(3, 7, 1, 2), 700, 800),
+    ]
+    for name, edit, lo, hi in cases:
+        data = patched(edit)
+        open(fx("seeklie_%s.orc" % name), "wb").write(bytes(data))
+        want = table.slice(lo, hi - lo)
+        case("seek_lying_index_%s" % name, 'expect(%s, read_with(%s, [], [[parquet_filter_int("id", ">=", %d), parquet_filter_int("id", "<", %d)]], []), %s)' % (
+            g("lying_" + name), g(rel("seeklie_%s.orc" % name)), lo, hi, lst(lines(want))))
+
+
+def struct_seek_case():
+    """Rows taken from windows of row groups where a struct has null rows and a text child of 80 distinct values (once, the texts
+    of rows taken with some missing came out as other entries of the dictionary)."""
+    rng = random.Random(11)
+    words = ["w%02d" % k + "".join(rng.choice("abcdé日😀") for _ in range(rng.randrange(1, 9))) for k in range(80)]
+    rows = []
+    for i in range(1000):
+        c = None if rng.random() < 0.25 else (rng.randrange(1 << 20), rng.choice(words))
+        rows.append((i, c, rng.choice(words)))
+    write("seek_struct.orc", "struct<id:bigint,c:struct<a:bigint,b:string>,t:string>", rows, compression=K.ZLIB, row_index_stride=10, dict_key_size_threshold=1.0)
+    table = orc.read_table(fx("seek_struct.orc"))
+    path = g(rel("seek_struct.orc"))
+    for lo, hi in ((400, 430), (0, 10), (990, 1000), (123, 124)):
+        case("seek_struct_%d_%d" % (lo, hi), 'expect(%s, read_with(%s, [], [[parquet_filter_int("id", ">=", %d), parquet_filter_int("id", "<", %d)]], []), %s)' % (
+            g("seek_struct_%d" % lo), path, lo, hi, lst(lines(table.slice(lo, hi - lo)))))
+    two = pa.concat_tables([table.slice(50, 20), table.slice(700, 25)])
+    case("seek_struct_two_windows", 'expect("seek_struct_two", read_with(%s, [], [[parquet_filter_int("id", ">=", 50), parquet_filter_int("id", "<", 70)], [parquet_filter_int("id", ">=", 700), parquet_filter_int("id", "<", 725)]], []), %s)' % (path, lst(lines(two))))
+
+
+def zones_case():
+    """The zones the reader treats as flat are those the tz database of this machine gives, and all of them are in the data the
+    runtime carries: a database that moves a zone's first transition makes this fail when the tests are made again."""
+    import orc_zones
+    flat = orc_zones.flat_zones()
+    case("early_timestamp_zone_list", "assert(text_join(orc_flat_zones(), \" \") == %s)\n    for zone in orc_flat_zones():\n        assert(orc_zone_known(zone))" % g(" ".join(flat)))
+
+
+def float32_stats_case():
+    """A `float` column written by pyorc: its statistics are those of the doubles it was given, before they were rounded to the
+    32-bit floats stored, so a filter for a stored value falls outside the range if the range is taken as it is."""
+    rng = random.Random(21)
+    rows = [(i, rng.uniform(-1e5, 1e5)) for i in range(60)]
+    write("f32_stats.orc", "struct<id:bigint,f:float>", rows, row_index_stride=5, stripe_size=1 << 20)
+    table = orc.read_table(fx("f32_stats.orc"))
+    stored = table.column("f").to_pylist()
+    path = g(rel("f32_stats.orc"))
+    for k in (0, 7, 8, 23, 41, 59):
+        v = stored[k]
+        want = table.filter(pc.equal(table.column("f"), pa.scalar(v, type=pa.float32())))
+        case("float32_stats_equal_%d" % k, 'expect(%s, read_with(%s, [], [[parquet_filter_float("f", "==", %s)]], []), %s)' % (
+            g("f32_%d" % k), path, gu_float(v), lst(lines(want))))
+
+
 def wide_case():
     """A file with a great many columns: the statistics name every one of them, in time that grows with their number."""
     top, inner = 2500, 150
@@ -1038,7 +1177,7 @@ def filter_random_cases():
     """Random filters over every kind of column, as pyarrow's compute functions answer them: the rows a filtered read gives are
     those rows of the whole read."""
     import pyarrow.compute as pc
-    files = [f for f in sorted(os.listdir(FIX)) if f.endswith(".orc") and not f.startswith(("crafted_", "cal_", "tsold_", "ts_", "wide_"))]
+    files = [f for f in sorted(os.listdir(FIX)) if f.endswith(".orc") and not f.startswith(("crafted_", "cal_", "tsold_", "ts_", "wide_", "seeklie_", "f32_"))]
     out_dir = os.path.join(FIX, "out")
     files += ["out/" + f for f in sorted(os.listdir(out_dir)) if f.startswith("random_") and f.endswith(".orc")] if os.path.isdir(out_dir) else []
     # the examples of the Apache ORC project that pyarrow reads (the large ones are left to the whole-file tests)
@@ -1624,6 +1763,18 @@ def crafted_counts():
     assert found == set(wanted), set(wanted) - found
 
 
+def bomb_case():
+    """A footer of 100 MiB of zeros in 100 KB of zlib: more than the 64 MiB and the 64 to 1 its size allows, so it is refused
+    where it is cut, not after it is all made (and the postscript says a block of 1 GiB, which would have let it through)."""
+    import zlib
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    body = packer.compress(b"\0" * (100 << 20)) + packer.flush()
+    chunk = bytes([(len(body) << 1) & 255, (len(body) << 1) >> 8 & 255, (len(body) << 1) >> 16 & 255]) + body
+    ps = pb(1, 0, len(chunk)) + pb(2, 0, 1) + pb(3, 0, 1 << 30) + pb(8000, 2, "ORC")
+    open(fx("crafted_footer_bomb.orc"), "wb").write(b"ORC" + chunk + ps + bytes([len(ps)]))
+    case("footer_bomb_refused_at_its_ceiling", 'match frame_read_orc(%s):\n        Ok(frame):\n            assert(false)\n        Err(problem):\n            assert(problem.code == "E_FRAME_FORMAT")\n            assert(text_contains(problem.message, "ceiling"))' % g(rel("crafted_footer_bomb.orc")))
+
+
 def counts_everywhere():
     """Every kind of number the structure of a file holds (counts, lengths, sizes, positions, versions) set to 2^63 and to
     2^64-1, in two small uncompressed files: the postscript, the footer with its stripes, types and statistics, the metadata, the
@@ -1680,10 +1831,15 @@ def main():
     build_fixtures()
     crafted()
     crafted_counts()
+    bomb_case()
     read_cases()
     option_cases()
     seek_cases()
+    lying_index_cases()
+    struct_seek_case()
     wide_case()
+    float32_stats_case()
+    zones_case()
     write_cases()
     filter_random_cases()
     beyond_cases()

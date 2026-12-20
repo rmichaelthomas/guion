@@ -470,6 +470,14 @@ fn test_crafted_encoding_kind_unknown() -> Unit:
         Err(problem):
             assert(len(problem.message) > 0)
 
+fn test_crafted_footer_bomb() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_footer_bomb.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_footer_bomb.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
 fn test_crafted_footer_length_2_64() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_footer_length_2_64.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_footer_length_2_64.orc"):

@@ -677,23 +677,24 @@ fn f64_items(value: &Value, span: Span) -> Result<&[f64], RuntimeError> {
     }
 }
 
-/// The values of a column that has missing entries, laid out over every row: each set flag takes the next value (the last one
-/// when the values run out) and an unset one takes `zero`; all of `zero` when there are no values.
-fn spread<T: Copy>(values: &[T], valid: &[bool], zero: T) -> Vec<T> {
-    let Some(&last) = values.last() else {
-        return vec![zero; valid.len()];
-    };
+/// The values of a column that has missing entries, laid out over every row: each set flag takes the next value and an unset one
+/// takes `zero`. `None` when the values are not as many as the set flags.
+fn spread<T: Copy>(values: &[T], valid: &[bool], zero: T) -> Option<Vec<T>> {
+    let present = valid.iter().filter(|&&flag| flag).count();
+    if present != values.len() {
+        return None;
+    }
     let mut next = 0usize;
     let mut out = Vec::with_capacity(valid.len());
     for &flag in valid {
         if flag {
-            out.push(values.get(next).copied().unwrap_or(last));
+            out.push(values[next]);
             next += 1;
         } else {
             out.push(zero);
         }
     }
-    out
+    Some(out)
 }
 
 fn spread_budget(rows: usize, budget: &Budget, span: Span) -> Result<(), RuntimeError> {
@@ -707,7 +708,16 @@ fn spread_budget(rows: usize, budget: &Budget, span: Span) -> Result<(), Runtime
     }
 }
 
-/// `native_orc_spread_i64(values: Array[i64], valid: Array[bool])`: the values laid out over the rows that are present.
+fn spread_mismatch(values: usize, valid: &[bool]) -> Value {
+    let present = valid.iter().filter(|&&flag| flag).count();
+    refusal(
+        FORMAT,
+        format!("a column has {values} values for {present} present rows"),
+    )
+}
+
+/// `native_orc_spread_i64(values: Array[i64], valid: Array[bool])`: the values laid out over the rows that are present; as many
+/// values as set flags, or an `Err`.
 pub(crate) fn spread_i64(
     operands: &[Value],
     budget: &Budget,
@@ -716,9 +726,10 @@ pub(crate) fn spread_i64(
     let values = i64_items(&operands[0], span)?;
     let valid = bool_items(&operands[1], span)?;
     spread_budget(valid.len(), budget, span)?;
-    Ok(Value::Array(Shared::new(ArrayValue::vector(
-        ArrayData::I64(spread(values, valid, 0)),
-    ))))
+    Ok(match spread(values, valid, 0) {
+        Some(items) => ok_ints(items),
+        None => spread_mismatch(values.len(), valid),
+    })
 }
 
 /// `native_orc_spread_f64(values: Array[f64], valid: Array[bool])`: as `native_orc_spread_i64`, for floats.
@@ -730,9 +741,12 @@ pub(crate) fn spread_f64(
     let values = f64_items(&operands[0], span)?;
     let valid = bool_items(&operands[1], span)?;
     spread_budget(valid.len(), budget, span)?;
-    Ok(Value::Array(Shared::new(ArrayValue::vector(
-        ArrayData::F64(spread(values, valid, 0.0)),
-    ))))
+    Ok(match spread(values, valid, 0.0) {
+        Some(items) => Value::ResultOk(Box::new(Value::Array(Shared::new(ArrayValue::vector(
+            ArrayData::F64(items),
+        ))))),
+        None => spread_mismatch(values.len(), valid),
+    })
 }
 
 fn pow10(exp: u32) -> Option<i128> {

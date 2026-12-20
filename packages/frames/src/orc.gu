@@ -423,11 +423,16 @@ fn orc_decompress_chunk(payload: Bytes, codec: Int, block: Int) -> Result[Bytes,
                 return Err(orc_fail("a zstd chunk is damaged: " + problem.message))
     return Err(orc_unsupported("compression kind " + int_to_text(codec)))
 
+# The most bytes a stream may be once decompressed: what a run may hold in one byte value (`max_file_bytes`, which a longer
+# value would stop the run on) and no more than any decompression.
+fn orc_run_limit() -> Int:
+    return docio_min(source_max_output(), docio_output_limit())
+
 # How large the footer, the metadata or a stripe footer may be once decompressed: what their structures (the types, the stripes,
 # the statistics) can need, 64 MiB, and as much more as the best ratio the codecs reach on repetitive structures (64 to 1) gives
 # for the bytes in the file; never more than a run may hold. A chunk is held to the block size of the postscript besides.
 fn orc_tail_limit(length: Int) -> Int:
-    return docio_min(67108864 + 64 * length, source_max_output())
+    return docio_min(67108864 + 64 * length, orc_run_limit())
 
 # The chunks of `data` (3-byte headers: the length shifted left once, the low bit set for a chunk stored as it is) joined,
 # starting at `from` and stopping when the output holds `limit` bytes or the input ends.
@@ -453,7 +458,8 @@ fn orc_unframe_from(data: Bytes, codec: Int, block: Int, from: Int, stop: Int, l
             set pieces = list_push(pieces, payload)
             set total = total + length
         else:
-            let made = orc_decompress_chunk(payload, codec, block)?
+            # a chunk may hold no more than the block size, nor more than the run has room for (the output is cut there)
+            let made = orc_decompress_chunk(payload, codec, docio_min(block, limit - total + 1))?
             set pieces = list_push(pieces, made)
             set total = total + len(made)
         if total > limit:
@@ -845,13 +851,15 @@ record OrcEnc:
     dict_size: Int
 
 # A window onto a stripe: the streams of some row groups only. For each stream the row index gives where its values for the
-# first of those groups begin, so `data` holds the stream's bytes from there (and only as far as the groups need), `skip` how
+# first of those groups begin (`expect` how many values the window's groups must take from a stream when the row index puts the
+# next group at the very place the first starts: a count that is not that one means the row index lies), so `data` holds the stream's bytes from there (and only as far as the groups need), `skip` how
 # many values (bytes for a byte stream) of the run it begins in come before the first group's and `bits` for a stream of
 # flags how many bits of the next byte do. A stream with no entry is read whole, as when there is no window.
 record OrcWin:
     data: Map[Int, Bytes]
     skip: Map[Int, Int]
     bits: Map[Int, Int]
+    expect: Map[Int, Int]
 
 # What the readers of one stripe share.
 record OrcCtx:
@@ -866,7 +874,7 @@ record OrcCtx:
 fn orc_no_window() -> OrcWin:
     let no_bytes: Map[Int, Bytes] = {}
     let no_ints: Map[Int, Int] = {}
-    return OrcWin(no_bytes, no_ints, no_ints)
+    return OrcWin(no_bytes, no_ints, no_ints, no_ints)
 
 fn orc_key(column: Int, kind: Int) -> Int:
     return column * 256 + kind
@@ -1029,7 +1037,7 @@ fn orc_stream(ctx: OrcCtx, column: Int, kind: Int) -> Result[Option[Bytes], StdE
         None:
             return Ok(None)
         Some(s):
-            let made = orc_unframe_from(ctx.data, ctx.file.compression, ctx.file.block, s.start, s.start + s.length, source_max_output())?
+            let made = orc_unframe_from(ctx.data, ctx.file.compression, ctx.file.block, s.start, s.start + s.length, orc_run_limit())?
             return Ok(Some(made))
 
 # A stream that must be there when `needed` values are to be read from it.
@@ -1042,6 +1050,17 @@ fn orc_need(ctx: OrcCtx, column: Int, kind: Int, needed: Int) -> Result[Bytes, S
                 return Ok(orc_empty_bytes())
             return Err(orc_fail("the column " + int_to_text(column) + " has no stream of kind " + int_to_text(kind)))
 
+
+# A window takes as many values from a stream as the row index says its groups have, when it says: a count that is not that one is
+# a row index that does not describe the file.
+fn orc_expected(ctx: OrcCtx, column: Int, kind: Int, count: Int) -> Result[Unit, StdError]:
+    match map_get(ctx.win.expect, orc_key(column, kind)):
+        Some(taken):
+            if taken != count:
+                return Err(orc_fail("the row index puts " + int_to_text(taken) + " values in groups that hold " + int_to_text(count)))
+        None:
+            let nothing = 0
+    return Ok(orc_unit())
 
 fn orc_win_get(values: Map[Int, Int], key: Int) -> Int:
     match map_get(values, key):
@@ -1056,6 +1075,7 @@ fn orc_ints(ctx: OrcCtx, column: Int, kind: Int, count: Int, v2: Bool, signed: B
         return Ok(orc_no_ints())
     let data = orc_need(ctx, column, kind, count)?
     let skip = orc_win_get(ctx.win.skip, orc_key(column, kind))
+    let agreed = orc_expected(ctx, column, kind, count)?
     if skip == 0:
         return orc_rle_ints(data, count, v2, signed)
     let values = orc_rle_ints(data, skip + count, v2, signed)?
@@ -1067,6 +1087,7 @@ fn orc_bytes_of(ctx: OrcCtx, column: Int, kind: Int, count: Int) -> Result[Bytes
         return Ok(orc_empty_bytes())
     let data = orc_need(ctx, column, kind, count)?
     let skip = orc_win_get(ctx.win.skip, orc_key(column, kind))
+    let agreed = orc_expected(ctx, column, kind, count)?
     if skip == 0:
         return orc_byte_rle(data, count)
     let bytes = orc_byte_rle(data, skip + count)?
@@ -1079,6 +1100,7 @@ fn orc_flags_of(ctx: OrcCtx, column: Int, kind: Int, count: Int) -> Result[Array
     let data = orc_need(ctx, column, kind, count)?
     let skip = orc_win_get(ctx.win.skip, orc_key(column, kind))
     let bits = orc_win_get(ctx.win.bits, orc_key(column, kind))
+    let agreed = orc_expected(ctx, column, kind, count)?
     if skip == 0 and bits == 0:
         return orc_bools(data, count)
     let wanted = bits + count
@@ -1098,15 +1120,23 @@ fn orc_ranks(valid: Array[bool], present: Int) -> Array[i64]:
         set top = 0
     return array_clip(ranks, 0, top)
 
-fn orc_spread_i64(values: Array[i64], valid: Array[bool]) -> Array[i64]:
+fn orc_spread_i64(values: Array[i64], valid: Array[bool]) -> Result[Array[i64], StdError]:
     if array_size(valid) == 0:
-        return values
-    return native_orc_spread_i64(values, valid)
+        return Ok(values)
+    match native_orc_spread_i64(values, valid):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(orc_fail(problem.message))
 
-fn orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Array[f64]:
+fn orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Result[Array[f64], StdError]:
     if array_size(valid) == 0:
-        return values
-    return native_orc_spread_f64(values, valid)
+        return Ok(values)
+    match native_orc_spread_f64(values, valid):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(orc_fail(problem.message))
 
 fn orc_spread_bool(values: Array[bool], valid: Array[bool]) -> Array[bool]:
     if array_size(valid) == 0:
@@ -1145,7 +1175,7 @@ fn orc_lengths(ctx: OrcCtx, id: Int, present: Int, valid: Array[bool], rows: Int
             return Err(orc_value_fail("column " + int_to_text(id) + " has a length outside 0 to " + int_to_text(orc_item_limit())))
         if array_sum(lengths) > orc_item_limit():
             return Err(orc_value_fail("column " + int_to_text(id) + " holds more than " + int_to_text(orc_item_limit()) + " items in one stripe (the run's allocation limit)"))
-    return Ok(orc_spread_i64(lengths, valid))
+    return Ok(orc_spread_i64(lengths, valid)?)
 
 fn orc_offsets_of(lengths: Array[i64]) -> Array[i64]:
     return array_concat([array_i64_zeros([1]), array_cumsum(lengths)])
@@ -1165,7 +1195,7 @@ fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], prese
     let dictionary = enc.kind == 1 or enc.kind == 3
     if not dictionary:
         let compact = orc_lengths(ctx, id, present, orc_no_flags(), present)?
-        let lengths = orc_spread_i64(compact, valid)
+        let lengths = orc_spread_i64(compact, valid)?
         let data = orc_need(ctx, id, 1, present)?
         var total = 0
         if array_size(compact) > 0:
@@ -1178,7 +1208,7 @@ fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], prese
         if present == 0:
             return column_from_codes(name, array_i64_zeros([rows]), [], valid)
         let found = orc_text_mapping(name, bytes_slice(data, 0, total), orc_offsets_of(compact))?
-        return column_from_codes(name, orc_spread_i64(found.codes, valid), found.unique, valid)
+        return column_from_codes(name, orc_spread_i64(found.codes, valid)?, found.unique, valid)
     if binary:
         return Err(orc_fail("a binary column `" + name + "` is dictionary encoded"))
     let entries = enc.dict_size
@@ -1200,7 +1230,7 @@ fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], prese
     let remapped = array_take(found.codes, array_clip(codes, 0, entries - 1))
     if present == 0:
         return column_from_codes(name, array_i64_zeros([rows]), [], valid)
-    return column_from_codes(name, orc_spread_i64(remapped, valid), found.unique, valid)
+    return column_from_codes(name, orc_spread_i64(remapped, valid)?, found.unique, valid)
 
 # Present values of 16 bytes each laid out one for each row (a zero value for a missing row).
 fn orc_spread_wide(data: Bytes, valid: Array[bool], rows: Int) -> Result[Bytes, StdError]:
@@ -1309,8 +1339,27 @@ fn orc_zone_first(zone: Text) -> Result[List[Int], StdError]:
 # after that transition, not the local mean time the tz database gives it, and this reader gives the same values. A zone
 # whose first transition only renames the mean time (Moscow's `MMT`, St. John's `NST`) keeps the mean time's offset: these
 # are the zones that do (`evaluation/development/frames/orc_zones.py` lists them from a tz database).
+fn orc_flat_zone_text() -> Text:
+    return " Africa/Monrovia America/Argentina/Cordoba America/Asuncion America/Bogota America/Cordoba America/Costa_Rica America/Jamaica America/La_Paz America/Martinique America/Montevideo America/Rosario America/Santiago America/St_Johns Antarctica/Troll Asia/Bangkok Asia/Ho_Chi_Minh Asia/Irkutsk Asia/Jakarta Asia/Kuala_Lumpur Asia/Makassar Asia/Phnom_Penh Asia/Pontianak Asia/Rangoon Asia/Saigon Asia/Singapore Asia/Tbilisi Asia/Tehran Asia/Ujung_Pandang Asia/Vientiane Asia/Yangon Atlantic/Bermuda Atlantic/Madeira Atlantic/Stanley CET Canada/Newfoundland Chile/Continental Chile/EasterIsland EET Eire Europe/Amsterdam Europe/Athens Europe/Bratislava Europe/Brussels Europe/Bucharest Europe/Dublin Europe/Helsinki Europe/Kiev Europe/Kyiv Europe/Lisbon Europe/Luxembourg Europe/Mariehamn Europe/Monaco Europe/Moscow Europe/Paris Europe/Prague Europe/Riga Europe/Rome Europe/San_Marino Europe/Tallinn Europe/Uzhgorod Europe/Vatican Europe/Warsaw Europe/Zaporozhye Indian/Christmas Indian/Cocos Indian/Kerguelen Indian/Maldives Iran Jamaica MET Pacific/Easter Poland Portugal Singapore W-SU WET "
+
+# The names of those zones (`orc_zones.py` makes the list again from a tz database; a test compares the two).
+pub fn orc_flat_zones() -> List[Text]:
+    var out: List[Text] = []
+    for name in text_split(orc_flat_zone_text(), " "):
+        if name != "":
+            set out = list_push(out, name)
+    return out
+
+# Whether the time zone data this runtime carries has the zone.
+pub fn orc_zone_known(zone: Text) -> Bool:
+    match orc_zone_seconds(0, zone):
+        Ok(seconds):
+            return true
+        Err(problem):
+            return false
+
 fn orc_zone_flat(zone: Text) -> Bool:
-    return text_contains(" Africa/Monrovia America/Argentina/Cordoba America/Asuncion America/Bogota America/Cordoba America/Costa_Rica America/Jamaica America/La_Paz America/Martinique America/Montevideo America/Rosario America/Santiago America/St_Johns Antarctica/Troll Asia/Bangkok Asia/Ho_Chi_Minh Asia/Irkutsk Asia/Jakarta Asia/Kuala_Lumpur Asia/Makassar Asia/Phnom_Penh Asia/Pontianak Asia/Rangoon Asia/Saigon Asia/Singapore Asia/Tbilisi Asia/Tehran Asia/Ujung_Pandang Asia/Vientiane Asia/Yangon Atlantic/Bermuda Atlantic/Madeira Atlantic/Stanley CET Canada/Newfoundland Chile/Continental Chile/EasterIsland EET Eire Europe/Amsterdam Europe/Athens Europe/Bratislava Europe/Brussels Europe/Bucharest Europe/Dublin Europe/Helsinki Europe/Kiev Europe/Kyiv Europe/Lisbon Europe/Luxembourg Europe/Mariehamn Europe/Monaco Europe/Moscow Europe/Paris Europe/Prague Europe/Riga Europe/Rome Europe/San_Marino Europe/Tallinn Europe/Uzhgorod Europe/Vatican Europe/Warsaw Europe/Zaporozhye Indian/Christmas Indian/Cocos Indian/Kerguelen Indian/Maldives Iran Jamaica MET Pacific/Easter Poland Portugal Singapore W-SU WET ", " " + zone + " ")
+    return text_contains(orc_flat_zone_text(), " " + zone + " ")
 
 # Files of the Java writers before the calendar field (and files that say so) count days and seconds in the hybrid calendar
 # of `java.util.GregorianCalendar`: Julian before 1582-10-15. Such a time keeps its year, month and day when it is read
@@ -1395,10 +1444,10 @@ fn orc_timestamp_column(ctx: OrcCtx, id: Int, name: Text, instant: Bool, valid: 
     let sub = array_sub(nanos, array_mul_scalar(array_div_scalar(nanos, 1000), 1000))
     let has_sub = array_any(array_ne_scalar(sub, 0))
     let fits_ns = array_max(unix) <= 9223372035 and array_min(unix) >= -9223372035
-    var made = column_from_timestamp(name, orc_spread_i64(array_add(array_mul_scalar(unix, 1000000), array_div_scalar(nanos, 1000)), valid), valid)
+    var made = column_from_timestamp(name, orc_spread_i64(array_add(array_mul_scalar(unix, 1000000), array_div_scalar(nanos, 1000)), valid)?, valid)
     if fits_ns:
         let total = array_add(array_mul_scalar(unix, 1000000000), nanos)
-        set made = column_with_meta(column_from_timestamp(name, orc_spread_i64(total, valid), valid), "unit", "ns")
+        set made = column_with_meta(column_from_timestamp(name, orc_spread_i64(total, valid)?, valid), "unit", "ns")
     else if has_sub:
         return Err(orc_value_fail("column `" + name + "` has times outside the years 1677 to 2262 with digits below the microsecond, which fit neither nanoseconds nor microseconds in 64 bits"))
     if instant:
@@ -1431,7 +1480,7 @@ fn orc_floats(name: Text, used: Bytes, width: Int, present: Int, valid: Array[bo
             set values = array_f64_from_bytes(clean)
         else:
             set values = array_to_f64(array_f32_from_bytes(clean))
-    return Ok(OrcFloats(orc_spread_f64(values, valid), live))
+    return Ok(OrcFloats(orc_spread_f64(values, valid)?, live))
 
 # `rows` entries of the column `id` as one column named `name`. The streams of a column hold values for the rows of its
 # parent that are present, so a child asks for as many rows as its parent has values.
@@ -1451,10 +1500,10 @@ fn orc_decode(ctx: OrcCtx, id: Int, name: Text, rows: Int, depth: Int) -> Result
         var values = orc_no_ints()
         if present > 0:
             set values = array_to_i64(array_i8_from_bytes(bytes))
-        return column_from_narrow(name, "i8", orc_spread_i64(values, valid), valid)
+        return column_from_narrow(name, "i8", orc_spread_i64(values, valid)?, valid)
     if kind == 2 or kind == 3 or kind == 4:
         let values = orc_ints(ctx, id, 1, present, orc_is_v2(enc), true)?
-        let spread = orc_spread_i64(values, valid)
+        let spread = orc_spread_i64(values, valid)?
         if kind == 4:
             return Ok(column_from_i64(name, spread, valid))
         return column_from_narrow(name, orc_kind_i(kind), spread, valid)
@@ -1480,7 +1529,7 @@ fn orc_decode(ctx: OrcCtx, id: Int, name: Text, rows: Int, depth: Int) -> Result
         var label = days
         if orc_is_hybrid(ctx.file):
             set label = orc_julian_days(days)
-        return Ok(column_from_days(name, orc_spread_i64(label, valid), valid))
+        return Ok(column_from_days(name, orc_spread_i64(label, valid)?, valid))
     if kind == 10:
         let lengths = orc_lengths(ctx, id, present, valid, rows)?
         let total = array_sum(lengths)
@@ -2060,6 +2109,7 @@ fn orc_window(ctx: OrcCtx, ids: List[Int], positions: Map[Int, List[List[Int]]],
     var data: Map[Int, Bytes] = {}
     var skip: Map[Int, Int] = {}
     var bits: Map[Int, Int] = {}
+    var expect: Map[Int, Int] = {}
     let compressed = ctx.file.compression != 0
     var base = 1
     if compressed:
@@ -2084,7 +2134,7 @@ fn orc_window(ctx: OrcCtx, ids: List[Int], positions: Map[Int, List[List[Int]]],
                 if begin[at] > stream.length:
                     return Ok(None)
                 set offset = begin[at + 1]
-                let chunks = orc_unframe_window(ctx.data, ctx.file.compression, ctx.file.block, stream.start, stream.start + stream.length, begin[at], until, source_max_output())?
+                let chunks = orc_unframe_window(ctx.data, ctx.file.compression, ctx.file.block, stream.start, stream.start + stream.length, begin[at], until, orc_run_limit())?
                 if offset > len(chunks):
                     return Ok(None)
                 set bytes = bytes_slice(chunks, offset, len(chunks))
@@ -2104,11 +2154,44 @@ fn orc_window(ctx: OrcCtx, ids: List[Int], positions: Map[Int, List[List[Int]]],
             let key = orc_key(id, kind)
             set data = map_set(data, key, bytes)
             if extra >= 1:
+                # where two groups start at the same place in a stream, the later one is the earlier plus the values between
+                let here = orc_place(begin, at, base, extra)
+                if len(finish) > 0 and orc_same_place(begin, finish, at, base):
+                    let taken = orc_place(finish, at, base, extra) - here
+                    if taken < 0:
+                        return Ok(None)
+                    set expect = map_set(expect, key, taken)
+                if first > 0 and orc_same_place(begin, table[first - 1], at, base) and orc_groups_even(ctx, id, kind):
+                    if here - orc_place(table[first - 1], at, base, extra) != ctx.file.stride:
+                        return Ok(None)
+            if extra >= 1:
                 set skip = map_set(skip, key, begin[at + base])
             if extra == 2:
                 set bits = map_set(bits, key, begin[at + base + 1])
             set at = at + base + extra
-    return Ok(Some(OrcWin(data, skip, bits)))
+    return Ok(Some(OrcWin(data, skip, bits, expect)))
+
+# The number of values a stream has before a group, from the run's skip (and the bits of the byte it is in, for flags).
+fn orc_place(position: List[Int], at: Int, base: Int, extra: Int) -> Int:
+    if extra == 2:
+        return position[at + base] * 8 + position[at + base + 1]
+    return position[at + base]
+
+# Whether two groups start at the same byte of a stream (the same chunk and the same place in it, when compressed).
+fn orc_same_place(a: List[Int], b: List[Int], at: Int, base: Int) -> Bool:
+    var k = 0
+    while k < base:
+        if a[at + k] != b[at + k]:
+            return false
+        set k = k + 1
+    return true
+
+# Whether every group of the stream has as many values as the file's row groups have rows: the stream of a column whose parent is
+# the file's row (not inside a list, a map or a union) and that has no present stream, or the present stream itself.
+fn orc_groups_even(ctx: OrcCtx, id: Int, kind: Int) -> Bool:
+    if not list_contains(ctx.file.types[0].subtypes, id):
+        return false
+    return kind == 0 or not map_has(ctx.streams, orc_key(id, 0))
 
 # The numbers of the column `id` and of all its descendants (a type's descendants follow it in the schema).
 fn orc_subtree(file: OrcFile, id: Int) -> List[Int]:

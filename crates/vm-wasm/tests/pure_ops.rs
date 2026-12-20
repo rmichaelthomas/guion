@@ -1982,19 +1982,20 @@ fn transcript() -> Text:
     set out = out + "|" + bytes_text(by_int) + "|" + bytes_text(by_text)
     set out = out + "|" + bytes_text(native_orc_bloom_build(0, array_i64([1]), bytes_from_ints([]), array_i64([]), 100, 3))
     set out = out + "|" + bytes_text(native_orc_bloom_build(1, array_i64([]), words, array_i64([0, 11]), 128, 3))
-    let spread_i = native_orc_spread_i64(array_i64([7, 8]), array_bool([true, false, true, false]))
+    let spread_i = unwrap(native_orc_spread_i64(array_i64([7, 8]), array_bool([true, false, true, false])))
     set out = out + "|" + int_to_text(array_size(spread_i)) + ":" + int_to_text(array_get(spread_i, 0)) + int_to_text(array_get(spread_i, 1)) + int_to_text(array_get(spread_i, 2)) + int_to_text(array_get(spread_i, 3))
-    let spread_f = native_orc_spread_f64(array_f64([1.5]), array_bool([false, true, true]))
+    let spread_f = unwrap(native_orc_spread_f64(array_f64([1.5, 1.5]), array_bool([false, true, true])))
     set out = out + "|" + int_to_text(array_size(spread_f)) + ":" + int_to_text(array_sum(array_to_i64(array_mul_scalar(spread_f, 2.0))))
-    let spread_none = native_orc_spread_i64(array_i64([]), array_bool([true, true]))
-    set out = out + "|" + int_to_text(array_size(spread_none)) + ":" + int_to_text(array_sum(spread_none))
+    set out = out + "|" + ints_text(native_orc_spread_i64(array_i64([]), array_bool([true, true])))
+    set out = out + "|" + ints_text(native_orc_spread_i64(array_i64([1, 2, 3]), array_bool([true, true])))
+    set out = out + "|" + ints_text(native_orc_spread_i64(array_i64([]), array_bool([false, false])))
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["i,5,5,5,5,5,1,2,3,4,100,7,-3,-9,-9,-9,40000,123456789012|25|E_ORC_STREAM|i,-1,1,-2|i,7,7,7,7,1,2|E_ORC_STREAM|E_ORC_STREAM|3:622|9:60|E_ORC_STREAM|E_ORC_STREAM|48:3878|E_ORC_DECIMAL|E_ORC_DECIMAL|E_ORC_STREAM|4:214|12:534|E_ORC_DECIMAL|16:378|16:73|E_ORC_STREAM|E_ORC_STREAM|4:7080|3:6|2:0"],
+        &["i,5,5,5,5,5,1,2,3,4,100,7,-3,-9,-9,-9,40000,123456789012|25|E_ORC_STREAM|i,-1,1,-2|i,7,7,7,7,1,2|E_ORC_STREAM|E_ORC_STREAM|3:622|9:60|E_ORC_STREAM|E_ORC_STREAM|48:3878|E_ORC_DECIMAL|E_ORC_DECIMAL|E_ORC_STREAM|4:214|12:534|E_ORC_DECIMAL|16:378|16:73|E_ORC_STREAM|E_ORC_STREAM|4:7080|3:6|E_ORC_STREAM|E_ORC_STREAM|i,0,0"],
     );
 }
 

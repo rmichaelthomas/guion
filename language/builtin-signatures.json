@@ -6153,7 +6153,7 @@
         "Array[i64]",
         "Array[bool]"
       ],
-      "result": "Array[i64]",
+      "result": "Result[Array[i64], Record[StdError]]",
       "operation": "OrcSpreadI64"
     },
     {
@@ -6162,7 +6162,7 @@
         "Array[f64]",
         "Array[bool]"
       ],
-      "result": "Array[f64]",
+      "result": "Result[Array[f64], Record[StdError]]",
       "operation": "OrcSpreadF64"
     }
   ]

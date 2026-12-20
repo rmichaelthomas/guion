@@ -7181,10 +7181,10 @@ pub enum FramesFunction {
     /// `(data: Bytes, scale: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the smallest and largest of the 16-byte
     /// little-endian two's-complement decimals in `data`, as texts with `scale` digits after the point joined by a line feed. Pure.
     OrcDecimalsRange,
-    /// `(values: Array[i64], valid: Array[bool])` -> `Array[i64]` (format 116): one entry for each flag, the next of `values` where the
-    /// flag is set (the last one when `values` runs out) and 0 where it is not; all 0 when `values` is empty. Pure.
+    /// `(values: Array[i64], valid: Array[bool])` -> `Result[Array[i64], Record[StdError]]` (format 116): one entry for each flag, the next of `values` where the
+    /// flag is set and 0 where it is not; `values` must be as many as the set flags, or the result is an `Err`. Pure.
     OrcSpreadI64,
-    /// `(values: Array[f64], valid: Array[bool])` -> `Array[f64]` (format 116): as `OrcSpreadI64`, for floats. Pure.
+    /// `(values: Array[f64], valid: Array[bool])` -> `Result[Array[f64], Record[StdError]]` (format 116): as `OrcSpreadI64`, for floats. Pure.
     OrcSpreadF64,
 }
 
@@ -7644,8 +7644,14 @@ impl FramesFunction {
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
-            FramesFunction::OrcSpreadI64 => Type::Array(ElementType::I64),
-            FramesFunction::OrcSpreadF64 => Type::Array(ElementType::F64),
+            FramesFunction::OrcSpreadI64 => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcSpreadF64 => Type::Result(
+                Box::new(Type::Array(ElementType::F64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::OrcDecimalsRange => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),

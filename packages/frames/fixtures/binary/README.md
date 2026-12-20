@@ -52,7 +52,7 @@ bases of `damaged_counts.deflate`: a raw deflate stream that holds every one of 
 size, a statistics count, the rows of a stripe, the stride and the lengths of the footer, index and streams), `crafted_seek_zlib.orc`
 (6,000 rows in six row groups of a zlib file with 2 KiB chunks, the chunks the first and last groups start in overwritten with
 0xFF, which pyarrow cannot read and a filtered read of the middle groups does not touch) and `wide_struct.orc` (2,500
-integer columns beside a struct of 150, a list of structs and a map, for the statistics of a wide file), and `pq_filters.parquet`
+integer columns beside a struct of 150, a list of structs and a map, for the statistics of a wide file), `seek_struct.orc` (pyorc 0.12, 1,000 rows, a struct with null rows holding an 80-entry text dictionary, for filtered reads of a few row groups), `f32_stats.orc` (pyorc, a `float` column whose statistics are those of the doubles before rounding), `seeklie_*.orc` (`falling`, `start` and `start_late` are copies of an intact file with one or two numbers of a row index changed in place to false ones, the data untouched: a read that trusts the index gives wrong rows, one that checks it gives those of the intact file; made by `expected_orc.py`) and `crafted_footer_bomb.orc` (a footer of 100 MiB of zeros in 100 KB of zlib), and `pq_filters.parquet`
 (a Parquet file of every type the filters take, for `tests_parquet_filters.gu`, written by pyarrow 26).
 
 `apache/` holds copies, unchanged, of example files of the Apache ORC project
