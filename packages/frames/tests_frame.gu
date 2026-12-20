@@ -4350,3 +4350,27 @@ fn test_frame_query_query_keeps_index_names() -> Unit:
     assert(frame_index_names(unwrap(frame_query(unwrap(frame_set_index(unwrap(frame_new([column_i64_opt("a", [Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(7), Some(8)]), column_f64_opt("b", [Some(0.5), Some(1.5), None, Some(3.5), Some(4.5), Some(5.5), Some(6.5), Some(7.5)]), column_i64_opt("c", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70), Some(80)]), column_text_opt("s", [Some("apple"), Some("banana"), Some("cherry"), None, Some("apricot"), Some("blueberry"), Some("avocado"), Some("kiwi")]), column_bool_opt("f", [Some(true), Some(false), Some(true), Some(true), None, Some(false), Some(true), Some(false)])])), ["c"])), "a > 6"))) == ["c"])
 
 # <<< query
+
+# A text column with more than 32 distinct values, of which the taken rows use fewer than half, gets a smaller dictionary;
+# rows without a match must not bring the old one back.
+fn test_left_join_and_missing_take_of_a_text_column_with_many_values() -> Unit:
+    var text = "k,name\n"
+    for i in range(0, 40):
+        set text = text + int_to_text(i) + ",city" + int_to_text(i) + "\n"
+    let right = unwrap(frame_read_csv_text(text, csv_read_options()))
+    let left = unwrap(frame_read_csv_text("k\n7\n8\n99\n9\n", csv_read_options()))
+    let joined = unwrap(frame_join(left, right, ["k"], "left"))
+    assert(unwrap(frame_to_csv_text(joined, csv_write_options())) == ",k,name\n0,7,city7\n1,8,city8\n2,99,\n3,9,city9\n")
+    let taken = column_take_or_missing(unwrap(frame_column(right, "name")), array_i64([39, -1, 0, 39]))
+    let shown = unwrap(frame_to_csv_text(unwrap(frame_new([column_rename(taken, "name")])), csv_write_options()))
+    assert(shown == ",name\n0,city39\n1,\n2,city0\n3,city39\n")
+
+# Each group uses few of the column's values, so each group's rows come with a smaller dictionary of their own.
+fn test_group_mode_of_a_text_column_with_many_values() -> Unit:
+    var text = "g,name\n"
+    for i in range(0, 40):
+        set text = text + int_to_text(i // 10) + ",city" + int_to_text(i) + "\n"
+    set text = text + "0,city9\n1,city15\n3,city38\n"
+    let frame = unwrap(frame_read_csv_text(text, csv_read_options()))
+    let got = unwrap(frame_groupby_agg(frame, ["g"], ["name:mode"]))
+    assert(unwrap(frame_to_csv_text(got, csv_write_options())) == "g,name_mode\n0,city9\n1,city15\n2,city20\n3,city38\n")

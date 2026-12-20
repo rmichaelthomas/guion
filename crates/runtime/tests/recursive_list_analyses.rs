@@ -8,7 +8,7 @@
 
 mod sort_support;
 
-use sort_support::same_tiers;
+use sort_support::{policy, run_tier, same_tiers};
 
 fn agree(label: &str, source: &str, expected: &str) {
     agree_with(label, source, expected, true);
@@ -203,13 +203,17 @@ fn a_chain_of_functions_that_each_call_the_next_twice_loads_at_once() {
         source.push_str("    return total\n\n");
     }
     source.push_str("fn main() -> Unit:\n    print(f0([1, 2, 3], 5))\n");
+    // One load and run is timed. `agree_with` compiles the program about a hundred times to find
+    // its limits, so its time says how fast the machine is.
     let start = std::time::Instant::now();
-    agree_with("chain", &source, "6\n", false);
+    let (result, _) = run_tier(true, &source, policy());
+    let took = start.elapsed();
+    assert_eq!(result, Ok("6\n".to_string()));
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(10),
-        "the chain took {:?}",
-        start.elapsed()
+        took < std::time::Duration::from_secs(10),
+        "the chain took {took:?}"
     );
+    agree_with("chain", &source, "6\n", false);
 }
 
 /// Random programs of two to four functions that call each other and pass, copy, push to and
