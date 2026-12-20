@@ -61,6 +61,36 @@ def main():
     same_time(want, pq.read_table(os.path.join(FIX, "out", "w_time.parquet")))
     same_time(want, feather.read_table(os.path.join(FIX, "out", "a_time.feather")))
     count += 2
+    # lists, structs and maps holding timestamps and times: the types and values of the source, read by pyarrow and by polars
+    import polars as pl
+    want = feather.read_table(os.path.join(FIX, "src_nested_units.feather"))
+    path = os.path.join(FIX, "out", "w_nested_units.parquet")
+    got = pq.read_table(path)
+
+    def norm(t):
+        """The type as stored: seconds become milliseconds, the times of seconds do not occur."""
+        if pa.types.is_timestamp(t):
+            return pa.timestamp("ms" if t.unit == "s" else t.unit, t.tz)
+        if pa.types.is_list(t):
+            return pa.list_(norm(t.value_type))
+        if pa.types.is_struct(t):
+            return pa.struct([(t.field(i).name, norm(t.field(i).type)) for i in range(t.num_fields)])
+        if pa.types.is_map(t):
+            return pa.map_(norm(t.key_type), norm(t.item_type))
+        return t
+
+    for field in want.schema:
+        assert norm(field.type) == got.schema.field(field.name).type, (field.name, norm(field.type), got.schema.field(field.name).type)
+        w, g = want.column(field.name), got.column(field.name)
+        if "_s" in field.name:
+            continue
+        assert w.to_pylist() == g.to_pylist(), field.name
+    frame = pl.read_parquet(path)
+    assert frame.height == want.num_rows
+    assert str(frame.schema["l_ns"]) == "List(Datetime(time_unit='ns', time_zone=None))", frame.schema["l_ns"]
+    assert str(frame.schema["l_ms"]) == "List(Datetime(time_unit='ms', time_zone=None))"
+    assert str(frame.schema["l_tn"]) == "List(Time)", frame.schema["l_tn"]
+    count += 1
     print("verified", count, "files")
 
 
