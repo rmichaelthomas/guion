@@ -95,7 +95,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_hdf5_random.gu", 160),
         ("tests_hdf5_select.gu", 77),
         ("tests_hdf5_store.gu", 9),
-        ("tests_hdf5_szip.gu", 58),
+        ("tests_hdf5_szip.gu", 60),
         ("tests_hdf5_v1.gu", 3),
         ("tests_hdf5_where.gu", 156),
         ("tests_hdf5_write.gu", 45),

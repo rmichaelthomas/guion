@@ -81,6 +81,38 @@ fn test_szip_a_stream_of_zero_blocks_does_not_run_past_its_scanline() -> Unit:
         set at = at + 1
     assert(survives([169, 16, 16, 64], bytes_from_ints(parts), 128))
     assert(survives([141, 16, 8, 64], bytes_from_ints([64, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255]), 64))
+
+# A run of zero blocks that reaches far past the chunk's own output (64 values) costs nothing: the run is a count, not 500,000 blocks of 64
+# values to make. The scanline is 2^30 values, so the run fits it; the old decoder made every block (ten seconds of work for this chunk).
+fn zero_run(ppb: Int, bytes_of_zeros: Int) -> Bytes:
+    var parts: List[Int] = [64, 0, 0, 0]
+    var at = 0
+    while at < bytes_of_zeros:
+        set parts = list_push(parts, 0)
+        set at = at + 1
+    set parts = list_push(parts, 1)
+    return bytes_from_ints(parts)
+
+fn test_szip_a_run_of_zero_blocks_past_the_output_stops_at_once() -> Unit:
+    assert(survives([40, 64, 8, 1073741824], zero_run(64, 62500), 64))
+    assert(survives([40, 2, 8, 1073741824], zero_run(2, 62500), 64))
+    assert(survives([36, 64, 8, 1073741824], zero_run(64, 250000), 64))
+    match h5_szip([40, 64, 8, 1073741824], zero_run(64, 62500), 64):
+        Ok(out):
+            assert(len(out) == 64)
+        Err(_problem):
+            assert(false)
+
+fn test_szip_a_run_of_zero_blocks_fills_the_scanline_with_the_sample_before() -> Unit:
+    # id 000, low-entropy bit 0, the 8-bit reference sample 77, then the run: a count of 3 zero bits and a one = 4 blocks of 8 values
+    # (0001: three zeros then the one is a run of 4 blocks)
+    match h5_szip([40, 8, 8, 32], bytes_from_ints([32, 0, 0, 0, 4, 209]), 32):
+        Ok(out):
+            assert(len(out) == 32)
+            assert(bytes_to_ints(out)[0] == 77)
+            assert(bytes_to_ints(out)[31] == 77)
+        Err(_problem):
+            assert(false)
 """.split("\n")
 
 
