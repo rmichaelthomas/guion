@@ -1361,35 +1361,34 @@ fn write_all(frame: Frame, path: Text, o: CsvWriteOptions, legacy: Bool) -> Resu
     let name = text_lower(o.encoding)
     let streamable = kind == "none" and (name == "utf-8" or name == "utf8" or name == "utf_8") and o.mode == "w" and not source_is_url(path)
     if streamable:
-        let opened = fs_open_writer(path)
-        if not is_ok(opened):
-            return Err(file_failure(error(opened), path))
-        let writer = unwrap(opened)
+        let file = partial_open(path)?
         var start = 0
         let rows = frame_rows(frame)
         var first = true
         if rows == 0:
-            let text = csv_pieces(frame, o, legacy, 0, 0, true)?
-            let written = fs_write(writer, text)
+            let text = csv_pieces(frame, o, legacy, 0, 0, true)
+            if not is_ok(text):
+                partial_abandon(file)
+                return Err(error(text))
+            let written = partial_write(file, unwrap(text))
             if not is_ok(written):
-                return Err(file_failure(error(written), path))
+                partial_abandon(file)
+                return Err(error(written))
         while start < rows:
             var stop = start + 100000
             if stop > rows:
                 set stop = rows
             let text = csv_pieces(frame, o, legacy, start, stop, first)
             if not is_ok(text):
-                let _closed = fs_close_writer(writer)
+                partial_abandon(file)
                 return Err(error(text))
             set first = false
-            let written = fs_write(writer, unwrap(text))
+            let written = partial_write(file, unwrap(text))
             if not is_ok(written):
-                let _closed = fs_close_writer(writer)
-                return Err(file_failure(error(written), path))
+                partial_abandon(file)
+                return Err(error(written))
             set start = stop
-        let closed = fs_close_writer(writer)
-        if not is_ok(closed):
-            return Err(file_failure(error(closed), path))
+        let _placed = partial_finish(file)?
         return Ok(rows)
     let text = csv_pieces(frame, o, legacy, 0, frame_rows(frame), true)?
     let _wrote = source_write_text_in_mode(path, text, o.compression, o.encoding, o.errors, o.mode == "a")?

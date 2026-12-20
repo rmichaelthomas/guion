@@ -543,6 +543,7 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
     if len(sheets) != len(frames) or len(frames) == 0:
         return Err(ods_failure("there must be one sheet name for each frame, and at least one"))
     var tables: List[Text] = []
+    var built = 0
     var at = 0
     while at < len(frames):
         let name = sheets[at]
@@ -553,7 +554,11 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
                 return Err(ods_failure("a sheet name cannot hold `" + c + "`"))
         if list_contains(tables, name):
             return Err(ods_failure("two sheets are named `" + name + "`"))
-        set tables = list_push(tables, ods_sheet_xml(frames[at], name, options)?)
+        let table = ods_sheet_xml(frames[at], name, options)?
+        set built = built + ods_text_bytes(table)
+        if built > docio_output_limit():
+            return Err(ods_limit_failure(built))
+        set tables = list_push(tables, table)
         set at = at + 1
     var names_seen: List[Text] = []
     for name in sheets:
@@ -570,6 +575,24 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
             return Ok(bytes)
         Err(problem):
             return Err(ods_failure(problem.code + ": " + problem.message))
+
+fn ods_limit_failure(bytes: Int) -> StdError:
+    return ods_failure("the sheets would take at least " + int_to_text(bytes) + " bytes of XML, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is at most 64 MiB; raise it in guion.toml [runtime] or write fewer rows)")
+
+# The UTF-8 size of a text, counted in slices so that a text too big for one `Bytes` value is counted, not refused.
+fn ods_text_bytes(text: Text) -> Int:
+    let chars = len(text)
+    if chars <= 4000000:
+        return len(bytes_from_text(text))
+    var total = 0
+    var at = 0
+    while at < chars:
+        var stop = at + 4000000
+        if stop > chars:
+            set stop = chars
+        set total = total + len(bytes_from_text(text_slice(text, at, stop)))
+        set at = stop
+    return total
 
 # Writes one frame as the sheet `sheet` of a new `.ods` file; returns the bytes written.
 pub fn frame_write_ods(frame: Frame, path: Text, sheet: Text) -> Result[Int, StdError]:

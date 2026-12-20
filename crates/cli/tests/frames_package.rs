@@ -71,6 +71,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_review.gu", 38),
         ("tests_review_5a.gu", 10),
         ("tests_review_5a_c.gu", 23),
+        ("tests_review_5a_d.gu", 12),
         ("tests_review_clipboard.gu", 2),
         ("tests_review_excel.gu", 19),
         ("tests_review_html.gu", 10),

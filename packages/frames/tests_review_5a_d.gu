@@ -1,0 +1,176 @@
+# Hand-written tests for the fourth independent review of stage 5a (docs/superpowers/plans/2026-12-19-batch-4-review-5a-d.md),
+# the findings that sit in the frames package.
+
+import "src/lib.gu"
+import "std:text"
+import "std:bytes"
+import "std:fs"
+import "std:time"
+
+fn main() -> Int:
+    return 0
+
+fn scratch() -> Text:
+    let made = fs_make_dir("fixtures/scratch_d")
+    return "fixtures/scratch_d/"
+
+fn small() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("s", ["x", "y", "z"])]))
+
+fn bigger() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3, 4, 5, 6]), column_text("s", ["x", "y", "z", "u", "v", "w"])]))
+
+fn bytes_at(path: Text) -> Bytes:
+    return unwrap(read_bytes(path))
+
+fn leftovers(dir: Text) -> List[Text]:
+    var out: List[Text] = []
+    for name in unwrap(fs_list_dir(dir)):
+        if text_contains(name, ".part"):
+            set out = list_push(out, name)
+    return out
+
+fn write_named(name: Text, frame: Frame, path: Text) -> Result[Int, StdError]:
+    if name == "csv":
+        return frame_write_csv(frame, path)
+    if name == "json":
+        return frame_write_json(frame, path, "records")
+    return frame_write_jsonl(frame, path)
+
+# Finding 2: the CSV, JSON and JSONL writers wrote through a file emptied first; a failure lost the old file.
+fn check_writer_failure(name: Text) -> Unit:
+    let dir = scratch() + name + "/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f." + name
+    assert(is_ok(write_named(name, small(), path)))
+    let before = bytes_at(path)
+    # An unwritable directory: the write is refused and the old file is whole, with no half-written sibling.
+    let locked = fs_set_mode(dir, 0o555)
+    let again = write_named(name, bigger(), path)
+    let unlocked = fs_set_mode(dir, 0o755)
+    assert(is_ok(again) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    # A read-only file is refused, as Python refuses it, and is not replaced.
+    let readonly = fs_set_mode(path, 0o444)
+    let refused = write_named(name, bigger(), path)
+    let writable = fs_set_mode(path, 0o644)
+    assert(is_ok(refused) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    let gone = fs_remove_all(dir)
+
+fn test_review_d2_a_csv_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("csv")
+
+fn test_review_d2_a_json_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("json")
+
+fn test_review_d2_a_jsonl_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("jsonl")
+
+# A frame that fails after the first chunk was written: the old file is whole and no piece file is left.
+fn test_review_d2_a_csv_frame_failing_halfway_keeps_the_old_file() -> Unit:
+    let dir = scratch() + "half/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f.csv"
+    assert(is_ok(frame_write_csv(small(), path)))
+    let before = bytes_at(path)
+    var xs: List[Int] = []
+    var ss: List[Text] = []
+    var i = 0
+    while i < 100001:
+        set xs = list_push(xs, i)
+        set ss = list_push(ss, "t")
+        set i = i + 1
+    set ss = list_set(ss, 100000, "a,b")
+    let frame = unwrap(frame_new([column_i64("a", xs), column_text("s", ss)]))
+    var o = csv_write_options()
+    set o = csv_write_with_quoting(o, "none")
+    let result = frame_write_csv_opts(frame, path, o)
+    assert(is_ok(result) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    let gone = fs_remove_all(dir)
+
+fn test_review_d2_the_other_writers_refuse_a_read_only_file_too() -> Unit:
+    let dir = scratch() + "ro/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f.arrow"
+    assert(is_ok(frame_write_arrow_file(small(), path)))
+    let before = bytes_at(path)
+    let readonly = fs_set_mode(path, 0o444)
+    let refused = frame_write_arrow_file(bigger(), path)
+    let writable = fs_set_mode(path, 0o644)
+    assert(is_ok(refused) == false)
+    assert(bytes_at(path) == before)
+    let gone = fs_remove_all(dir)
+
+fn arrow_dir() -> Text:
+    return "fixtures/binary/review_d/"
+
+fn text_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+# Finding 3: a compressed buffer that unpacks to more than max_file_bytes (16 MiB by default) trapped; it is an Err that names the limit.
+fn test_review_d3_a_compressed_buffer_over_the_file_limit_is_an_err_not_a_trap_zstd() -> Unit:
+    let read = frame_read_feather(arrow_dir() + "big_buffer_zstd.arrow")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "max_file_bytes"))
+
+fn test_review_d3_a_compressed_buffer_over_the_file_limit_is_an_err_not_a_trap_lz4() -> Unit:
+    let read = frame_read_arrow_file(arrow_dir() + "big_buffer_lz4.arrow")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "max_file_bytes"))
+
+fn test_review_d3_a_text_buffer_over_the_file_limit_is_not_written() -> Unit:
+    var big = "abcdefgh"
+    var i = 0
+    while i < 21:
+        set big = big + big
+        set i = i + 1
+    let frame = unwrap(frame_new([column_text("s", [big, "x"])]))
+    var o = arrow_write_options()
+    set o = arrow_write_with_compression(o, "lz4")
+    let wrote = frame_write_feather_with(frame, scratch() + "big.arrow", o)
+    assert(is_ok(wrote) == false)
+    assert(error(wrote).code == "E_FRAME_FORMAT")
+
+# Low: bytes that are not UTF-8 under a null text slot are ignored.
+fn test_review_d_low_garbage_bytes_under_a_null_text_slot_are_accepted() -> Unit:
+    let frame = unwrap(frame_read_feather(arrow_dir() + "garbage_under_null.arrow"))
+    let t = unwrap(frame_column(frame, "t"))
+    assert(column_cell_text(t, 0) == "a")
+    assert(array_get(column_is_missing(t), 1))
+    assert(column_cell_text(t, 2) == "b")
+
+# The Feather V1 reader: columns that all point at one array are bounded by one work budget; a few that share an array still read.
+fn test_review_d_feather_v1_columns_that_share_an_array_read_when_the_total_is_reasonable() -> Unit:
+    let frame = unwrap(frame_read_feather(arrow_dir() + "v1_shared_3.feather"))
+    assert(frame_rows(frame) == 16384)
+    assert(len(frame_columns(frame)) == 3)
+    assert(array_get(column_ints(unwrap(frame_column(frame, "c"))), 0) == array_get(column_ints(unwrap(frame_column(frame, "a"))), 0))
+
+fn test_review_d_feather_v1_with_2000_columns_over_one_array_is_refused() -> Unit:
+    let read = frame_read_feather(arrow_dir() + "v1_shared_2000.feather")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "overlap"))
+
+# Finding 5: strL under version 114 trapped; pandas says `strl is not supported in format 114`.
+fn test_review_d5_strl_in_format_114_is_an_err_with_the_pandas_reason() -> Unit:
+    let frame = unwrap(frame_new([column_text("s", ["a", "bb"])]))
+    let o = stata_write_with_strl(stata_write_options(), ["s"])
+    let made = stata_write_bytes(frame, o)
+    assert(is_ok(made) == false)
+    assert(error(made).code == "E_FRAME_VALUE")
+    assert(text_contains(error(made).message, "strl is not supported in format 114"))
+    let newer = stata_write_with_version(o, 118)
+    assert(is_ok(stata_write_bytes(frame, newer)))

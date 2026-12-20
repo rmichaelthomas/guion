@@ -553,6 +553,8 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
         return Ok(packed)
     if prefix < 0 or prefix > source_max_output():
         return Err(ar_fail("a compressed buffer says it holds " + int_to_text(prefix) + " bytes"))
+    if prefix > docio_limit("file_bytes"):
+        return Err(ar_fail("a compressed buffer unpacks to " + int_to_text(prefix) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + "; raise it in guion.toml [runtime])"))
     var made: Result[Bytes, StdError] = Ok(packed)
     if batch.codec == 0:
         set made = lz4_frame_decompress(packed, prefix)
@@ -788,6 +790,33 @@ fn ar_indices(batch: ArBatch, field: ArField, index: Int, length: Int, valid: Ar
         set codes = array_where(valid, codes, array_i64_full([length], -1))
     return Ok(codes)
 
+# The text of a column of offsets and data. A null slot may hold any bytes (the format leaves them unspecified), so when the bytes of
+# some slot are not UTF-8 the slots with values are read on their own.
+fn ar_text_decoded(data: Bytes, offsets: Array[i64], valid: Array[bool], name: Text) -> Result[Column, StdError]:
+    match native_bytes_text_column(data, offsets, "utf-8", 0):
+        Ok(found):
+            return column_from_codes(name, found.codes, found.unique, valid)
+        Err(problem):
+            if array_size(valid) == 0:
+                return Err(ar_value_fail("column `" + name + "`: " + problem.message))
+            let rows = array_size(offsets) - 1
+            var pieces: List[Bytes] = []
+            var cuts: List[Int] = [0]
+            var used = 0
+            var row = 0
+            while row < rows:
+                if array_get(valid, row):
+                    let piece = bytes_slice(data, array_get(offsets, row), array_get(offsets, row + 1))
+                    set pieces = list_push(pieces, piece)
+                    set used = used + len(piece)
+                set cuts = list_push(cuts, used)
+                set row = row + 1
+            match native_bytes_text_column(bytes_join(pieces), array_i64(cuts), "utf-8", 0):
+                Err(again):
+                    return Err(ar_value_fail("column `" + name + "`: " + problem.message))
+                Ok(found):
+                    return column_from_codes(name, found.codes, found.unique, valid)
+
 # A column of strings or bytes from offsets and data.
 fn ar_binary_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, wide: Bool, text: Bool) -> Result[Column, StdError]:
     let valid = ar_validity(batch, b, length, nulls)?
@@ -797,11 +826,7 @@ fn ar_binary_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: 
     if text:
         if length == 0:
             return Ok(column_from_codes(field.name, ar_no_ints(), [], ar_no_flags())?)
-        match native_bytes_text_column(data, offsets, "utf-8", 0):
-            Err(problem):
-                return Err(ar_value_fail("column `" + field.name + "`: " + problem.message))
-            Ok(found):
-                return column_from_codes(field.name, found.codes, found.unique, valid)
+        return ar_text_decoded(data, offsets, valid, field.name)
     let first = array_get(offsets, 0)
     let tail = bytes_slice(data, first, used)
     return column_from_bytes(field.name, array_sub_scalar(offsets, first), tail, valid)
@@ -849,11 +874,7 @@ fn ar_view_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: In
     if text:
         if length == 0:
             return column_from_codes(field.name, ar_no_ints(), [], ar_no_flags())
-        match native_bytes_text_column(data, array_i64(offsets), "utf-8", 0):
-            Err(problem):
-                return Err(ar_value_fail("column `" + field.name + "`: " + problem.message))
-            Ok(found):
-                return column_from_codes(field.name, found.codes, found.unique, valid)
+        return ar_text_decoded(data, array_i64(offsets), valid, field.name)
     return column_from_bytes(field.name, array_i64(offsets), data, valid)
 
 fn ar_decimal_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int) -> Result[Column, StdError]:
@@ -2022,11 +2043,8 @@ fn ar_text_from_bytes(chunks: List[Column]) -> Result[Column, StdError]:
             var valid = ar_no_flags()
             if missing:
                 set valid = array_concat(masks)
-            match native_bytes_text_column(bytes_join(datas), array_concat(offsets), "utf-8", 0):
-                Err(problem):
-                    return Err(ar_value_fail("column `" + name + "`: " + problem.message))
-                Ok(found):
-                    set groups = list_push(groups, column_from_codes(name, found.codes, found.unique, valid)?)
+            let decoded = ar_text_decoded(bytes_join(datas), array_concat(offsets), valid, name)?
+            set groups = list_push(groups, decoded)
     if len(groups) == 1:
         return Ok(groups[0])
     return ar_merge_texts(groups)
@@ -2341,6 +2359,26 @@ fn ar_decoded_leaf(result: Result[Column, StdError], name: Text) -> Result[Colum
         Err(problem):
             return Err(ar_infinity_top(name, problem))
 
+# What reading the array described by `table` costs: its bytes and the 8 bytes of every row it decodes to.
+fn ar_v1_cost(fb: ArFb, table: Int) -> Int:
+    let length = arfb_int(fb, table, 3, 8, true, 0)
+    let total = arfb_int(fb, table, 5, 8, true, 0)
+    if length < 0 or total < 0:
+        return 0
+    return total + 8 * length
+
+# A Feather V1 file's columns may all point at the same large array (offsets in Flatbuffers can overlap), so a bound on each array does
+# not bound the whole read. The work is bounded as a whole: the bytes of the arrays read, 8 bytes for each row they decode to and the
+# length of each column's name come to at most four times the file and 16 MiB. An honest file, whose arrays do not overlap, costs about
+# its own size, and a few columns that share an array still read.
+fn ar_v1_budget(size: Int) -> Int:
+    return 4 * size + 16777216
+
+fn ar_v1_spend(budget: Int, cost: Int) -> Result[Int, StdError]:
+    if cost > budget:
+        return Err(ar_fail("the columns of this Feather file read more than the file holds (arrays that overlap), more than a run may read"))
+    return Ok(budget - cost)
+
 fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
     let size = len(data)
     if size < 16 or data[size - 4] != 70 or data[size - 3] != 69 or data[size - 2] != 65 or data[size - 1] != 49:
@@ -2359,9 +2397,11 @@ fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
     if count > ar_max_fields():
         return Err(ar_fail("a Feather file with too many columns"))
     var columns: List[Column] = []
+    var work = ar_v1_budget(size)
     var at = 0
     while at < count:
         let table = arfb_element(fb, vector, at)
+        set work = ar_v1_spend(work, 16 + ar_text_len(fb, table, 0))?
         let name = arfb_text_field(fb, table, 0)
         let values = arfb_ref(fb, table, 1)
         let kind = arfb_int(fb, table, 2, 1, false, 0)
@@ -2369,11 +2409,13 @@ fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
         if values < 0:
             return Err(ar_fail("a Feather column has no values"))
         if len(wanted) == 0 or list_contains(wanted, name):
+            set work = ar_v1_spend(work, ar_v1_cost(fb, values))?
             var column = ar_v1_array(fb, data, limit, values, name, kind, meta)?
             if kind == 1:
                 let levels_table = arfb_ref(fb, meta, 0)
                 if levels_table < 0:
                     return Err(ar_fail("a Feather category has no levels"))
+                set work = ar_v1_spend(work, ar_v1_cost(fb, levels_table))?
                 let levels = ar_v1_array(fb, data, limit, levels_table, "categories", 0, -1)?
                 var codes = ar_no_ints()
                 if column_len(column) > 0:
@@ -2837,6 +2879,11 @@ fn arw_text_parts(column: Column) -> Result[List[Bytes], StdError]:
         let total = array_get(offsets, array_size(offsets) - 1)
         if total > docio_limit("allocation_bytes") // 4:
             return Err(ar_fail("column `" + column_name(column) + "` holds " + int_to_text(total) + " bytes of text, too much to write under the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+        var dictionary_bytes = 0
+        for length in lengths:
+            set dictionary_bytes = dictionary_bytes + length
+        if total > docio_limit("file_bytes") or dictionary_bytes > docio_limit("file_bytes"):
+            return Err(ar_fail("column `" + column_name(column) + "` holds " + int_to_text(total) + " bytes of text, more than a run may hold in one buffer (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + "; raise it in guion.toml [runtime])"))
         let entry_offsets = array_concat([array_i64_zeros([1]), array_cumsum(array_i64(lengths))])
         match native_bytes_expand(bytes_join(pieces), entry_offsets, present):
             Ok(laid):

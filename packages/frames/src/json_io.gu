@@ -634,24 +634,19 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         let columns = data_columns(frame, o)
         let plans = plans_of(columns, o)?
         let keys = key_prefixes(columns, o)
-        let opened = fs_open_writer(path)
-        if not is_ok(opened):
-            return Err(file_failure(error(opened), path))
-        let writer = unwrap(opened)
+        let file = partial_open(path)?
         let rows = frame_rows(frame)
         var row = 0
         while row < rows:
             var stop = row + lines_chunk_rows()
             if stop > rows:
                 set stop = rows
-            let written = fs_write(writer, rows_run(plans, keys, row, stop, o, "\n"))
+            let written = partial_write(file, rows_run(plans, keys, row, stop, o, "\n"))
             set row = stop
             if not is_ok(written):
-                let _closed = fs_close_writer(writer)
-                return Err(file_failure(error(written), path))
-        let closed = fs_close_writer(writer)
-        if not is_ok(closed):
-            return Err(file_failure(error(closed), path))
+                partial_abandon(file)
+                return Err(error(written))
+        let _placed = partial_finish(file)?
         return Ok(rows)
     if o.lines:
         let text = frame_to_json_text(frame, o)?
@@ -662,16 +657,14 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         let columns = data_columns(frame, o)
         let plans = plans_of(columns, o)?
         let keys = key_prefixes(columns, o)
-        let opened = fs_open_writer(path)
-        if not is_ok(opened):
-            return Err(file_failure(error(opened), path))
-        let writer = unwrap(opened)
+        let file = partial_open(path)?
         let rows = frame_rows(frame)
         var first = true
         var row = 0
-        let head = fs_write(writer, "[")
+        let head = partial_write(file, "[")
         if not is_ok(head):
-            return Err(file_failure(error(head), path))
+            partial_abandon(file)
+            return Err(error(head))
         while row < rows:
             var stop = row + lines_chunk_rows()
             if stop > rows:
@@ -680,17 +673,16 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
             if not first:
                 set body = "," + body
             set first = false
-            let written = fs_write(writer, body)
+            let written = partial_write(file, body)
             set row = stop
             if not is_ok(written):
-                let _closed = fs_close_writer(writer)
-                return Err(file_failure(error(written), path))
-        let tail = fs_write(writer, "]")
-        let closed = fs_close_writer(writer)
+                partial_abandon(file)
+                return Err(error(written))
+        let tail = partial_write(file, "]")
         if not is_ok(tail):
-            return Err(file_failure(error(tail), path))
-        if not is_ok(closed):
-            return Err(file_failure(error(closed), path))
+            partial_abandon(file)
+            return Err(error(tail))
+        let _placed = partial_finish(file)?
         return Ok(rows)
     let text = json_document(frame, o)?
     let _wrote = source_write_text(path, text, o.compression, o.encoding, "strict", false)?
