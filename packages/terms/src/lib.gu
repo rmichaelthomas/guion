@@ -18,7 +18,7 @@ fn main() -> Int:
 # The Guion release this checker ships with, written into every result. A Rust test keeps it
 # equal to the workspace version.
 pub fn terms_guion_version() -> Text:
-    return "0.14.0"
+    return "0.15.0"
 
 pub fn effect_kinds() -> Text:
     return json_stringify(tu_text_list(terms_effect_kinds()))
