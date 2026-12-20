@@ -1388,7 +1388,8 @@ fn take_or_missing_rows(column: Column, rows: Array[i64]) -> Column:
         return column_from_f64(column.name, array_where(found, taken.floats, array_f64_zeros([count])), valid)
     if taken.kind == "bool":
         return column_from_bool(column.name, array_where(found, taken.flags, array_bool_zeros([count])), valid)
-    return text_column(column.name, array_where(found, taken.codes, array_i64_zeros([count])), column.dictionary, valid)
+    # `taken` may have a smaller dictionary than `column`, with other codes.
+    return text_column(column.name, array_where(found, taken.codes, array_i64_zeros([count])), taken.dictionary, valid)
 
 fn filter_mask(valid: Array[bool], mask: Array[bool]) -> Array[bool]:
     if array_size(valid) == 0:

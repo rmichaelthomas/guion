@@ -963,11 +963,12 @@ fn truthy_groups(grouped: Grouped, column: Column, how: Text, name: Text) -> Res
 
 fn mode_text_groups(grouped: Grouped, column: Column, name: Text) -> Result[Column, StdError]:
     let parts = group_rows(grouped)
-    let dictionary = column_dictionary(column)
     var out: List[Option[Text]] = []
     var g = 0
     while g < grouped.groups:
         let sub = group_sub(column, parts, g)
+        # The group's own dictionary: taking its rows may have made it smaller than the column's, with other codes.
+        let dictionary = column_dictionary(sub)
         var codes = column_codes(sub)
         if column_missing(sub) > 0:
             set codes = array_filter(codes, column_valid(sub))
