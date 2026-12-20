@@ -156,7 +156,7 @@ impl Instance {
                     }
                 }
             }
-            FramesFunction::FileCreateNew => {
+            FramesFunction::FileCreatePiece => {
                 let Value::Text(path) = &operands[0] else {
                     return Err(RuntimeError::new(
                         "R_TYPE_INVALID",
@@ -164,16 +164,16 @@ impl Instance {
                         span,
                     ));
                 };
-                match host_file_path(&self.policy, path, true, span) {
+                match host_piece_destination(&self.policy, path, span) {
                     Err(error) => Some(file_error_result(error)),
-                    Ok(resolved) => {
+                    Ok(destination) => {
                         charge_allocation(
                             budget.as_ref(),
                             stdlib_data::FILE_WRITER_BUFFER_BYTES,
                             span,
                         )?;
                         let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
-                        match self.readers.create_writer(resolved) {
+                        match self.readers.create_piece(&destination) {
                             Ok(handle) => {
                                 self.finish_effect(effect, EffectOutcome::Returned);
                                 let (owner, id) = handle.parts();
@@ -190,6 +190,31 @@ impl Instance {
                                 )))
                             }
                         }
+                    }
+                }
+            }
+            FramesFunction::FileFinishPiece => {
+                let (writer, Value::Bool(keep)) = (&operands[0], &operands[1]) else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "file_finish_piece requires a FileWriter and a Bool",
+                        span,
+                    ));
+                };
+                let handle = runtime_writer_handle(writer, span)?;
+                let effect = self.begin_effect(EffectKind::FileWrite, "piece file");
+                match self.readers.finish_piece(handle, *keep) {
+                    Ok(()) => {
+                        self.finish_effect(effect, EffectOutcome::Returned);
+                        Some(Value::ResultOk(Box::new(Value::Unit)))
+                    }
+                    Err(error) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        Some(file_error_result(RuntimeError::new(
+                            writer_error_code(error.kind),
+                            error.message,
+                            span,
+                        )))
                     }
                 }
             }

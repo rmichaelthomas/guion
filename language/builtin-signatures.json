@@ -6221,12 +6221,21 @@
       "operation": "BloscCompress"
     },
     {
-      "name": "native_file_create_new",
+      "name": "native_file_create_piece",
       "parameters": [
         "Text"
       ],
       "result": "Result[FileWriter, FileError]",
-      "operation": "FileCreateNew"
+      "operation": "FileCreatePiece"
+    },
+    {
+      "name": "native_file_finish_piece",
+      "parameters": [
+        "FileWriter",
+        "Bool"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileFinishPiece"
     }
   ]
 }
