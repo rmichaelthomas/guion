@@ -129,12 +129,12 @@ fn test_pandas_x40controlbyte() -> Unit:
 
 fn test_refuses_corrupt() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/corrupt.sas7bdat.gz", sas_read_options())
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(error(got).code == "E_FRAME_FORMAT")
 
 fn test_refuses_zero_variables() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/zero_variables.sas7bdat.gz", sas_read_options())
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(error(got).code == "E_FRAME_FORMAT")
 
 fn test_pyreadstat_amd_page() -> Unit:
@@ -274,14 +274,14 @@ fn test_duplicate_names_are_made_unique() -> Unit:
 
 fn test_infinity_is_an_error_naming_column_and_row() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/infinity.sas7bdat.gz", sas_read_options())
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "`x`"))
     assert(text_contains(error(got).message, "row 2"))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_undefined_code_page_byte_is_err() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/undefined_byte.sas7bdat.gz", sas_read_options())
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "byte 129"))
     assert(text_contains(error(got).message, "1252"))
 
@@ -322,23 +322,23 @@ fn test_option_convert_text_off() -> Unit:
 
 fn test_option_header_text_off_is_refused() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/basic_32leraw.sas7bdat.gz", SasReadOptions("", "", "", true, true, false, true, "infer", 0))
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(error(got).code == "E_FRAME_VALUE")
 
 fn test_option_unknown_encoding_is_refused() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/basic_32leraw.sas7bdat.gz", SasReadOptions("", "no-such-codec", "", true, true, true, true, "infer", 0))
-    assert(not is_ok(got))
+    assert( not is_ok(got))
 
 fn test_option_format_sas7bdat() -> Unit:
     expect("option_format_sas7bdat", frame_read_sas("fixtures/binary/sas/test1.sas7bdat.gz", SasReadOptions("sas7bdat", "", "", true, true, true, true, "infer", 0)), ["index=", "Column1[f64]:0.636|0.283|0.452|0.557|0.138|0.948|0.162|0.148|NA|0.663", "Column2[text]:pear|dog|pear|dog|NA|dog|crocodile|crocodile|pear|pear", "Column3[f64]:84.0|49.0|35.0|29.0|55.0|33.0|17.0|37.0|15.0|NA", "Column4[timestamp]:1965-12-10 00:00:00|1977-03-07 00:00:00|1983-08-15 00:00:00|1974-06-28 00:00:00|1965-03-18 00:00:00|1984-07-15 00:00:00|1982-06-03 00:00:00|1964-10-06 00:00:00|1970-01-27 00:00:00|1981-03-06 00:00:00", "Column5[f64]:0.103|0.398|0.117|0.64|0.583|0.691|0.002|0.411|0.102|0.086", "Column6[text]:apple|pear|pear|pear|crocodile|pear|pear|apple|pear|apple", "Column7[f64]:20.0|50.0|70.0|34.0|34.0|NA|30.0|23.0|1.0|80.0", "Column8[f64]:NA|339.0|5704.0|2766.0|4170.0|2276.0|5161.0|8833.0|3227.0|NA", "Column9[f64]:0.621|0.561|0.209|0.91|0.226|0.33|0.851|0.62|0.157|NA", "Column10[text]:apple|apple|apple|dog|crocodile|crocodile|NA|crocodile|pear|pear", "Column11[f64]:NA|22.0|7.0|26.0|11.0|27.0|NA|5.0|12.0|16.0", "Column12[timestamp]:1986-07-20 00:00:00|1983-07-15 00:00:00|1973-11-27 00:00:00|1967-01-20 00:00:00|1970-11-29 00:00:00|1963-01-09 00:00:00|1979-10-18 00:00:00|1961-03-15 00:00:00|1964-06-15 00:00:00|1985-01-28 00:00:00", "Column13[f64]:0.047|0.661|0.961|0.924|0.271|0.668|0.886|0.372|0.955|0.053", "Column14[text]:dog|pear|pear|pear|pear|NA|dog|apple|pear|dog", "Column15[f64]:7.0|38.0|73.0|85.0|NA|73.0|43.0|31.0|21.0|52.0", "Column16[f64]:2543.0|4928.0|NA|3495.0|4624.0|2883.0|5277.0|NA|64.0|3478.0", "Column17[f64]:0.728|0.709|0.414|0.478|NA|0.007|0.086|0.881|0.967|0.691", "Column18[text]:crocodile|crocodile|dog|crocodile|NA|NA|dog|dog|dog|pear", "Column19[f64]:55.0|73.0|NA|43.0|43.0|18.0|10.0|84.0|14.0|49.0", "Column20[f64]:2615.0|6011.0|9681.0|1586.0|2539.0|3726.0|6891.0|736.0|2876.0|9979.0", "Column21[f64]:0.146|0.239|NA|0.576|NA|0.301|0.51|0.347|0.533|0.428", "Column22[text]:crocodile|crocodile|pear|apple|dog|NA|dog|crocodile|NA|dog", "Column23[f64]:10.0|93.0|80.0|79.0|50.0|85.0|63.0|46.0|74.0|46.0", "Column24[f64]:2832.0|NA|4183.0|4403.0|NA|3621.0|2275.0|224.0|4269.0|5776.0", "Column25[f64]:0.644|0.093|0.131|0.329|0.469|NA|0.641|0.08|0.881|0.744", "Column26[text]:crocodile|crocodile|crocodile|crocodile|crocodile|apple|dog|crocodile|apple|crocodile", "Column27[f64]:6.0|23.0|53.0|NA|72.0|39.0|74.0|80.0|58.0|3.0", "Column28[f64]:9671.0|6198.0|972.0|3572.0|5999.0|9646.0|9202.0|891.0|5565.0|9549.0", "Column29[f64]:NA|0.757|NA|0.702|0.476|0.305|0.452|0.452|NA|0.249", "Column30[text]:crocodile|dog|apple|dog|apple|pear|pear|pear|dog|dog", "Column31[f64]:28.0|61.0|86.0|46.0|71.0|48.0|4.0|82.0|NA|90.0", "Column32[f64]:9126.0|NA|772.0|1913.0|1184.0|NA|6580.0|3304.0|6286.0|1192.0", "Column33[f64]:0.433|0.593|0.46|0.147|0.333|0.103|0.008|0.418|0.373|0.009", "Column34[text]:crocodile|pear|NA|NA|crocodile|dog|NA|pear|crocodile|dog", "Column35[f64]:22.0|12.0|89.0|10.0|23.0|71.0|38.0|85.0|46.0|68.0", "Column36[f64]:8117.0|9571.0|5950.0|4292.0|5075.0|8216.0|NA|2984.0|6525.0|8678.0", "Column37[f64]:0.318|NA|0.293|0.368|0.12|0.813|0.491|0.362|0.477|0.046", "Column38[text]:dog|dog|apple|crocodile|pear|dog|apple|dog|crocodile|apple", "Column39[f64]:61.0|6.0|25.0|27.0|64.0|41.0|11.0|65.0|18.0|62.0", "Column40[f64]:3363.0|892.0|288.0|7037.0|5242.0|6387.0|1469.0|NA|1836.0|1873.0", "Column41[f64]:0.938|0.883|0.314|0.137|0.561|0.114|0.672|0.167|0.067|0.684", "Column42[text]:pear|pear|dog|pear|apple|apple|dog|NA|apple|NA", "Column43[f64]:58.0|81.0|38.0|19.0|7.0|24.0|89.0|65.0|66.0|31.0", "Column44[f64]:3700.0|3363.0|106.0|4545.0|8206.0|4428.0|6182.0|5265.0|3851.0|7227.0", "Column45[f64]:0.844|0.166|0.108|0.999|0.103|0.122|0.477|NA|0.224|0.3", "Column46[text]:dog|pear|pear|apple|NA|dog|apple|apple|pear|crocodile", "Column47[f64]:26.0|NA|49.0|81.0|45.0|41.0|4.0|89.0|NA|83.0", "Column48[f64]:3989.0|1814.0|979.0|NA|NA|NA|1877.0|2101.0|7233.0|9881.0", "Column49[f64]:0.132|0.454|0.481|0.095|0.972|0.558|0.241|0.864|0.443|NA", "Column50[text]:crocodile|dog|dog|pear|NA|pear|dog|apple|NA|NA", "Column51[f64]:88.0|52.0|25.0|36.0|1.0|49.0|61.0|92.0|75.0|82.0", "Column52[f64]:8240.0|1161.0|7904.0|9195.0|432.0|6455.0|5083.0|3636.0|5577.0|8272.0", "Column53[f64]:0.325|0.63|0.27|0.494|0.423|0.119|NA|0.382|0.392|0.621", "Column54[text]:NA|dog|dog|pear|dog|pear|apple|crocodile|crocodile|crocodile", "Column55[f64]:9.0|43.0|4.0|61.0|4.0|56.0|78.0|89.0|92.0|40.0", "Column56[f64]:6102.0|159.0|4891.0|3393.0|1860.0|9390.0|2526.0|269.0|4353.0|8171.0", "Column57[f64]:0.032|0.398|NA|NA|0.686|0.482|NA|0.958|0.549|0.002", "Column58[text]:apple|apple|dog|crocodile|apple|apple|NA|dog|pear|crocodile", "Column59[f64]:34.0|17.0|32.0|27.0|43.0|75.0|NA|23.0|96.0|38.0", "Column60[f64]:2987.0|8194.0|9820.0|8252.0|9640.0|9168.0|7547.0|1419.0|4884.0|NA", "Column61[f64]:0.651|0.905|0.517|NA|0.622|0.437|0.969|0.41|0.581|0.58", "Column62[text]:crocodile|dog|NA|dog|pear|dog|dog|pear|crocodile|pear", "Column63[f64]:81.0|29.0|64.0|87.0|15.0|74.0|22.0|86.0|10.0|31.0", "Column64[f64]:8778.0|4752.0|9053.0|7968.0|91.0|4101.0|1578.0|8488.0|4058.0|3094.0", "Column65[f64]:NA|0.382|0.487|0.845|0.795|0.557|NA|0.739|NA|NA", "Column66[text]:apple|pear|dog|apple|apple|dog|dog|pear|crocodile|NA", "Column67[f64]:91.0|44.0|78.0|31.0|33.0|74.0|86.0|NA|22.0|5.0", "Column68[f64]:9908.0|9302.0|7238.0|3801.0|2149.0|1631.0|1211.0|6576.0|8038.0|5711.0", "Column69[f64]:0.897|0.247|0.488|0.514|0.248|0.159|0.221|0.613|0.411|0.668", "Column70[text]:dog|apple|apple|dog|dog|dog|apple|dog|NA|NA", "Column71[f64]:26.0|45.0|54.0|NA|NA|26.0|1.0|37.0|94.0|30.0", "Column72[f64]:3682.0|4645.0|4349.0|6542.0|NA|2218.0|3252.0|859.0|9236.0|217.0", "Column73[f64]:0.274|0.321|0.356|0.483|0.942|0.274|0.146|0.426|NA|0.672", "Column74[text]:crocodile|apple|pear|dog|dog|crocodile|NA|dog|pear|dog", "Column75[f64]:75.0|56.0|73.0|58.0|85.0|NA|85.0|15.0|40.0|34.0", "Column76[f64]:1629.0|NA|9991.0|4688.0|987.0|7653.0|9278.0|8618.0|NA|3184.0", "Column77[f64]:0.918|0.415|0.113|NA|0.492|NA|0.676|0.554|0.77|0.105", "Column78[text]:apple|NA|NA|pear|pear|dog|dog|crocodile|crocodile|pear", "Column79[f64]:9.0|NA|63.0|71.0|2.0|NA|30.0|51.0|36.0|NA", "Column80[f64]:7935.0|5912.0|5731.0|402.0|754.0|9637.0|1218.0|4864.0|4591.0|1521.0", "Column81[f64]:0.761|0.58|0.294|0.275|0.955|0.345|0.012|0.046|0.854|0.239", "Column82[text]:crocodile|NA|dog|apple|apple|apple|apple|NA|dog|dog", "Column83[f64]:NA|60.0|58.0|51.0|48.0|82.0|93.0|NA|32.0|28.0", "Column84[f64]:2398.0|1918.0|3060.0|3673.0|1268.0|440.0|3159.0|4421.0|2902.0|6896.0", "Column85[f64]:0.914|0.821|NA|0.642|0.498|0.604|0.681|0.995|0.724|0.011", "Column86[text]:apple|dog|pear|NA|apple|apple|crocodile|dog|apple|apple", "Column87[f64]:75.0|68.0|2.0|82.0|83.0|89.0|45.0|25.0|57.0|NA", "Column88[f64]:9204.0|6847.0|NA|4443.0|6654.0|6848.0|NA|622.0|5499.0|4509.0", "Column89[f64]:0.946|0.542|0.004|0.538|0.305|0.177|0.825|0.191|0.566|0.691", "Column90[text]:pear|apple|dog|apple|crocodile|pear|crocodile|pear|pear|NA", "Column91[f64]:87.0|83.0|45.0|10.0|81.0|31.0|0.0|84.0|19.0|97.0", "Column92[f64]:5587.0|4465.0|9872.0|114.0|423.0|2597.0|3749.0|536.0|7577.0|9247.0", "Column93[f64]:0.94|0.169|0.024|0.155|0.013|0.847|0.831|0.405|0.853|0.167", "Column94[text]:apple|pear|dog|NA|NA|dog|NA|apple|NA|pear", "Column95[f64]:50.0|53.0|69.0|17.0|32.0|77.0|74.0|54.0|NA|74.0", "Column96[f64]:1611.0|5820.0|NA|8170.0|3217.0|NA|7021.0|7081.0|NA|9824.0", "Column97[f64]:0.48|0.942|0.336|0.493|0.046|0.7|0.534|0.575|NA|0.945", "Column98[text]:apple|dog|pear|pear|NA|crocodile|pear|crocodile|crocodile|crocodile", "Column99[f64]:45.0|76.0|9.0|89.0|57.0|60.0|20.0|15.0|84.0|89.0", "Column100[f64]:3230.0|4904.0|NA|8566.0|894.0|6088.0|6122.0|2570.0|2709.0|NA"])
 
 fn test_option_format_mismatch() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/test1.sas7bdat.gz", SasReadOptions("xport", "", "", true, true, true, true, "infer", 0))
-    assert(not is_ok(got))
+    assert( not is_ok(got))
 
 fn test_option_compression_none() -> Unit:
     let got = frame_read_sas("fixtures/binary/sas/test1.sas7bdat.gz", SasReadOptions("", "", "", true, true, true, true, "none", 0))
-    assert(not is_ok(got))
+    assert( not is_ok(got))
 
 fn test_chunks_test1() -> Unit:
     let chunks = unwrap(frame_sas_chunks("fixtures/binary/sas/test1.sas7bdat.gz", sas_read_options(), 4))
@@ -391,7 +391,7 @@ fn test_chunks_of_a_data_set_with_no_rows() -> Unit:
     assert(frame_rows(chunks[0]) == 0)
 
 fn test_chunk_size_must_be_positive() -> Unit:
-    assert(not is_ok(frame_sas_chunks("fixtures/binary/sas/test1.sas7bdat.gz", sas_read_options(), 0)))
+    assert( not is_ok(frame_sas_chunks("fixtures/binary/sas/test1.sas7bdat.gz", sas_read_options(), 0)))
 
 fn test_xport_pandas_paxraw_d_short() -> Unit:
     expect("xport_pandas_paxraw_d_short", frame_read_sas("fixtures/binary/sas/paxraw_d_short.xpt.gz", SasReadOptions("", "", "", false, true, true, true, "infer", 0)), ["index=", "SEQN[f64]:31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0|31128.0", "PAXSTAT[f64]:1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0", "PAXCAL[f64]:1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0", "PAXDAY[f64]:1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0", "PAXN[f64]:1.0|2.0|3.0|4.0|5.0|6.0|7.0|8.0|9.0|10.0|11.0|12.0|13.0|14.0|15.0|16.0|17.0|18.0|19.0|20.0|21.0|22.0|23.0|24.0|25.0|26.0|27.0|28.0|29.0|30.0|31.0|32.0|33.0|34.0|35.0|36.0|37.0|38.0|39.0|40.0|41.0|42.0|43.0|44.0|45.0|46.0|47.0|48.0|49.0|50.0|51.0|52.0|53.0|54.0|55.0|56.0|57.0|58.0|59.0|60.0|61.0|62.0|63.0|64.0|65.0|66.0|67.0|68.0|69.0|70.0|71.0|72.0|73.0|74.0|75.0|76.0|77.0|78.0|79.0|80.0|81.0|82.0|83.0|84.0|85.0|86.0|87.0|88.0|89.0|90.0|91.0|92.0|93.0|94.0|95.0|96.0|97.0|98.0|99.0|100.0", "PAXHOUR[f64]:0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0|1.0", "PAXMINUT[f64]:0.0|1.0|2.0|3.0|4.0|5.0|6.0|7.0|8.0|9.0|10.0|11.0|12.0|13.0|14.0|15.0|16.0|17.0|18.0|19.0|20.0|21.0|22.0|23.0|24.0|25.0|26.0|27.0|28.0|29.0|30.0|31.0|32.0|33.0|34.0|35.0|36.0|37.0|38.0|39.0|40.0|41.0|42.0|43.0|44.0|45.0|46.0|47.0|48.0|49.0|50.0|51.0|52.0|53.0|54.0|55.0|56.0|57.0|58.0|59.0|0.0|1.0|2.0|3.0|4.0|5.0|6.0|7.0|8.0|9.0|10.0|11.0|12.0|13.0|14.0|15.0|16.0|17.0|18.0|19.0|20.0|21.0|22.0|23.0|24.0|25.0|26.0|27.0|28.0|29.0|30.0|31.0|32.0|33.0|34.0|35.0|36.0|37.0|38.0|39.0", "PAXINTEN[f64]:166.0|27.0|0.0|276.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|260.0|0.0|0.0|19.0|34.0|47.0|4.0|11.0|48.0|58.0|32.0|15.0|117.0|24.0|61.0|115.0|183.0|68.0|73.0|93.0|201.0|126.0|61.0|97.0|62.0|77.0|105.0|209.0|72.0|50.0|324.0|582.0|387.0|780.0|618.0|0.0|0.0|0.0|123.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|2.0|0.0|0.0|0.0|0.0|0.0", "PAXSTEP[f64]:4.0|0.0|0.0|4.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|3.0|0.0|0.0|0.0|1.0|4.0|0.0|0.0|1.0|3.0|2.0|1.0|3.0|0.0|7.0|12.0|11.0|5.0|3.0|7.0|14.0|6.0|4.0|7.0|3.0|10.0|8.0|12.0|4.0|1.0|7.0|16.0|31.0|54.0|10.0|0.0|0.0|0.0|1.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0|0.0"])
@@ -417,7 +417,7 @@ fn test_xport_two_members_second() -> Unit:
     expect("xport_two_members_second", frame_read_sas("fixtures/binary/sas/own_two_members.xpt.gz", SasReadOptions("", "", "", false, true, true, true, "infer", 1)), ["index=", "N8[f64]:1.5|0.0|NA|3.141592653589793|0.0", "N7[f64]:2.25|9.99999999999972e-31|NA|123456789.125|16.0", "N5[f64]:-3.125|9.99999999994923e+29|NA|0.09999999986030161|0.3333333332557231", "N3[f64]:100.0|255.0|NA|0.5|65535.0", "N2[f64]:7.0|-1.0|NA|1024.0|3.0", "TXT[text]:abc||tail|xxxxxxxxxxxx|   lead", "D[f64]:0.0|21915.0|22000.0|NA|-100.0"])
 
 fn test_xport_member_out_of_range() -> Unit:
-    assert(not is_ok(frame_read_sas("fixtures/binary/sas/own_two_members.xpt.gz", SasReadOptions("", "", "", true, true, true, true, "infer", 2))))
+    assert( not is_ok(frame_read_sas("fixtures/binary/sas/own_two_members.xpt.gz", SasReadOptions("", "", "", true, true, true, true, "infer", 2))))
 
 fn test_xport_encoding_cp1252() -> Unit:
     expect("xport_encoding_cp1252", frame_read_sas("fixtures/binary/sas/own_v5.xpt.gz", SasReadOptions("", "cp1252", "", false, true, true, true, "infer", 0)), ["index=", "N8[f64]:1.5|0.0|NA|3.141592653589793|0.0", "N7[f64]:2.25|9.99999999999972e-31|NA|123456789.125|16.0", "N5[f64]:-3.125|9.99999999994923e+29|NA|0.09999999986030161|0.3333333332557231", "N3[f64]:100.0|255.0|NA|0.5|65535.0", "N2[f64]:7.0|-1.0|NA|1024.0|3.0", "TXT[text]:abc||tail|xxxxxxxxxxxx|   lead", "D[f64]:0.0|21915.0|22000.0|NA|-100.0"])
@@ -449,7 +449,7 @@ fn test_xport_v8_long_format_name() -> Unit:
 
 fn test_xport_cport_is_refused() -> Unit:
     let data = bytes_from_text("HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000  **COMPRESSED** **COMPRESSED** **COMPRESSED** **COMPRESSED** **COMPRESSED**")
-    assert(not is_ok(frame_read_sas_bytes(data, SasReadOptions("xport", "", "", true, true, true, true, "infer", 0))))
+    assert( not is_ok(frame_read_sas_bytes(data, SasReadOptions("xport", "", "", true, true, true, true, "infer", 0))))
 
 fn test_damaged_basic_32leRLE() -> Unit:
     let data = unwrap(source_read_bytes("fixtures/binary/sas/basic_32leRLE.sas7bdat.gz", "infer"))
@@ -701,6 +701,6 @@ fn test_header_words_nonfinite_basic_64beRDC() -> Unit:
     assert(seen >= 0)
 
 fn test_not_a_sas_file() -> Unit:
-    assert(not is_ok(frame_read_sas_bytes(bytes_from_text("hello"), sas_read_options())))
-    assert(not is_ok(frame_read_sas_bytes(bytes_from_ints([]), sas_read_options())))
-    assert(not is_ok(frame_read_sas_bytes(bytes_from_text("a,b\n1,2\n"), sas_read_options())))
+    assert( not is_ok(frame_read_sas_bytes(bytes_from_text("hello"), sas_read_options())))
+    assert( not is_ok(frame_read_sas_bytes(bytes_from_ints([]), sas_read_options())))
+    assert( not is_ok(frame_read_sas_bytes(bytes_from_text("a,b\n1,2\n"), sas_read_options())))

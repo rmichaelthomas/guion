@@ -42,7 +42,7 @@ fn rules_set(which: Int) -> CellRules:
     if which == 5:
         return cell_rules_with_keep_default_na(base, false)
     if which == 6:
-        return cell_rules_with_column_na_values(base, {"c": ["no", "1.5"]})
+        return cell_rules_with_column_na_values(base, { "c": ["no", "1.5"]})
     return cell_rules_with_decimal(cell_rules_with_thousands(base, "."), ",")
 
 fn test_native_cells_match_the_guion_reading() -> Unit:

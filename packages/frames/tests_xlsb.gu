@@ -146,32 +146,32 @@ fn test_fmla_nan_is_missing() -> Unit:
 
 fn test_rk_inf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_rk_inf.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_rk_ninf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_rk_ninf.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_fmla_inf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_fmla_inf.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_infinity_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_inf.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_cell_outside_the_sheet_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_wide_cell.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "outside the sheet"))
 
 fn test_used_range_over_the_limit_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xlsb_sparse_huge.xlsb")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "allocation_bytes"))
 
 fn test_empty_sheet() -> Unit:
@@ -264,25 +264,25 @@ fn test_real_merge_cells() -> Unit:
     expect("real_merge_cells", frame_read_excel("fixtures/binary/calamine/merge_cells.xlsb"), ["index=", "Row Merge[text]:Column Merge", "Unnamed: 1[text]:Chunk Merged", "Not Merged[f64]:NA"])
 
 fn test_real_password_protected_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/password_protected.xlsb")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/password_protected.xlsb")))
 
 fn test_real_shared_formulas() -> Unit:
     expect("real_shared_formulas", frame_read_excel("fixtures/binary/calamine/shared_formulas.xlsb"), ["index=", "1[i64]:2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|48|49|50|51|52|53|54|55|56|57|58|59|60|61|62|63|64|65|66|67|68|69|70|71|72|73|74|75|76|77|78|79|80|81|82|83|84|85|86|87|88|89|90|91|92|93|94|95|96|97|98|99|100|101|102|103|104|105|106|107|108|109|110|111|112|113|114|115|116|117|118|119|120|121|122|123|124|125|126|127|128|129|130|131|132|133|134|135|136|137|138|139|140|141|142|143|144|145|146|147|148|149|150|151|152|153|154|155|156|157|158|159|160|161|162|163|164|165|166|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|186|187|188|189|190|191|192|193|194|195|196|197|198|199|200", "4[i64]:8|12|16|20|24|28|32|36|40|44|48|52|56|60|64|68|72|76|80|84|88|92|96|100|104|108|112|116|120|124|128|132|136|140|144|148|152|156|160|164|168|172|176|180|184|188|192|196|200|204|208|212|216|220|224|228|232|236|240|244|248|252|256|260|264|268|272|276|280|284|288|292|296|300|304|308|312|316|320|324|328|332|336|340|344|348|352|356|360|364|368|372|376|380|384|388|392|396|400|404|408|412|416|420|424|428|432|436|440|444|448|452|456|460|464|468|472|476|480|484|488|492|496|500|504|508|512|516|520|524|528|532|536|540|544|548|552|556|560|564|568|572|576|580|584|588|592|596|600|604|608|612|616|620|624|628|632|636|640|644|648|652|656|660|664|668|672|676|680|684|688|692|696|700|704|708|712|716|720|724|728|732|736|740|744|748|752|756|760|764|768|772|776|780|784|788|792|796|800", "3[f64]:NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA", "True.1[bool]:true|true|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false|false", "120[i64]:119|107|84|149|225|312|410|519|639|770|912|1065|1229|1404|1590|1787|1995|2214|2444|2685|2937|3200|3474|3759|4055|4362|4680|5009|5349|5700|6062|6435|6819|7214|7620|8037|8465|8904|9354|9815|10287|10770|11264|11769|12285|12812|13350|13899|14459|15030|15612|16205|16809|17424|18050|18687|19335|19994|20664|21345|22037|22740|23454|24179|24915|25662|26420|27189|27969|28760|29562|30375|31199|32034|32880|33737|34605|35484|36374|37275|38187|39110|40044|40989|41945|42912|43890|44879|45879|46890|47912|48945|49989|51044|52110|53187|54275|55374|56484|57605|58737|59880|61034|62199|63375|64562|65760|66969|68189|69420|70662|71915|73179|74454|75740|77037|78345|79664|80994|82335|83687|85050|86424|87809|89205|90612|92030|93459|94899|96350|97812|99285|100769|102264|103770|105287|106815|108354|109904|111465|113037|114620|116214|117819|119435|121062|122700|124349|126009|127680|129362|131055|132759|134474|136200|137937|139685|141444|143214|144995|146787|148590|150404|152229|154065|155912|157770|159639|161519|163410|165312|167225|169149|171084|173030|174987|176955|178934|180924|182925|184937|186960|188994|191039|193095|195162|197240|199329|201429|203540|205662|207795|209939|212094|214260|216437|218625|220824|223034", "2[i64]:4|6|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA|NA", "Unnamed: 6[i64]:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|48|49|50|51|52|53|54|55|56|57|58|59|60|61|62|63|64|65|66|67|68|69|70|71|72|73|74|75|76|77|78|79|80|81|82|83|84|85|86|87|88|89|90|91|92|93|94|95|96|97|98|99|100|101|102|103|104|105|106|107|108|109|110|111|112|113|114|115|116|117|118|119|120|121|122|123|124|125|126|127|128|129|130|131|132|133|134|135|136|137|138|139|140|141|142|143|144|145|146|147|148|149|150|151|152|153|154|155|156|157|158|159|160|161|162|163|164|165|166|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|186|187|188|189|190|191|192|193|194|195|196|197|198", "True.2[bool]:true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|false"])
 
 fn test_real_shared_string_index_out_of_range_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/shared_string_index_out_of_range.xlsb")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/shared_string_index_out_of_range.xlsb")))
 
 fn test_real_sheet_names_order() -> Unit:
     expect("real_sheet_names_order", frame_read_excel("fixtures/binary/calamine/sheet_names_order.xlsb"), ["index="])
 
 fn test_real_sheet_relationship_not_found_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/sheet_relationship_not_found.xlsb")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/sheet_relationship_not_found.xlsb")))
 
 fn test_real_short_bundle_sh_record_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/short_bundle_sh_record.xlsb")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/short_bundle_sh_record.xlsb")))
 
 fn test_real_short_cell_record_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/short_cell_record.xlsb")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/short_cell_record.xlsb")))
 
 fn test_real_short_cell_records() -> Unit:
     expect("real_short_cell_records", frame_read_excel("fixtures/binary/calamine/short_cell_records.xlsb"), ["index=", "Name[text]:a|b"])

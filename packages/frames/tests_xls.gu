@@ -115,7 +115,7 @@ fn test_rk_mulrk_numbers() -> Unit:
 
 fn test_infinity_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_nonfinite.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_nan_is_missing() -> Unit:
@@ -129,17 +129,17 @@ fn test_fmla_nan_is_missing() -> Unit:
 
 fn test_rk_inf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_rk_inf.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_rk_ninf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_rk_ninf.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_fmla_inf_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_fmla_inf.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "infinity"))
 
 fn test_formula_results() -> Unit:
@@ -203,28 +203,28 @@ fn test_real_biff5_rich_text_string() -> Unit:
     expect("real_biff5_rich_text_string", frame_read_excel("fixtures/binary/calamine/biff5-rich-text-string.xls"), ["index=", "ELECTORAL DIVISION OF SOMERSET EAST ; FIELD-CÓRNËTCY No. 5, ZWAGERSHÓÊN.[json]:NA|\"No.\"|1788|1789|1790|1791|1792|1793|1794|1795|1796|1797|1798|1799|1800", "Unnamed: 1[text]:NA|Surname in full.|McNally|Nel|Nel|Paddock|Paddock|Parkman|Peover|Read|Schoeman, jun,|Schoeman|Strydom|Strydom|Snyman", "Unnamed: 2[text]:NA|Christian Names (if any) in full.|Henry|Jacobus Petrus|Louis Johannes|Charles|Ernest Harding|Charles Stewart|John|George|Christoff el Andries|Johannes Cornells|Jan Abram|Johannes Hendrick|Jacobus", "Unnamed: 3[text]:NA|Profession, Trade, or other description.|Cape Police|Farmer|NA|NA|NA|NA|NA|Cape Police|Farmer|NA|NA|NA|NA", "Unnamed: 4[json]:NA|\"Qualification.\"|\"Salary\"|\"Householder\"|NA|NA|\"J,\"|\"M\"|\"M\"|\"Salary\"|\"Householder\"|NA|0.5|NA|\"Occupier\"", "Unnamed: 5[text]:NA|Situation of Property in respect of which qualification exists, or pi esent address if qualification be not in respect of Property.|Grootvlakte|Sampsonskloof|Weltevreden|Grootolakte|NA|Fitzkraal|Luípésklip|Grootvlakte|Luipesklip|NA|Weltevreden|Waterval|Weltevreden", "Unnamed: 6[text]:NA|(a) Name and Address of Employer in owe of Salary or Waqet qualification. (l>') When qualification is in respect of Occupation state whether occupancy is as owner, t< nant, or otherwise ; and if as tenant, whether as sole or joint tenant.|Colonial Government|Joint Tenant|Sole Tenant|Owner|Occupier otherwise|Sole Tenant|Owner|Colonial Government|Joint Tenant|NA|Sole Tenant|Owner|Sole Tenant", "Unnamed: 7[text]:NA|ri ■ s g •rM S ’|E|E|E|E ;|E|E|E|E|E|E|E|E|E"])
 
 fn test_real_biff5_defined_name_array_constant_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/biff5_defined_name_array_constant.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/biff5_defined_name_array_constant.xls")))
 
 fn test_real_biff5_truncated_defined_name_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/biff5_truncated_defined_name.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/biff5_truncated_defined_name.xls")))
 
 fn test_real_biff5_write() -> Unit:
     expect("real_biff5_write", frame_read_excel("fixtures/binary/calamine/biff5_write.xls"), ["index=", "1[json]:true|\"foo\"|\"baz\"", "2[json]:false|\"bar\"|NA", "3[json]:NA|\"2014-02-19 14:30:00\"|\"qux\"", "Unnamed: 3[text]:sheetjs|0.3|NA"])
 
 fn test_real_boundsheet_offset_past_end_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/boundsheet_offset_past_end.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/boundsheet_offset_past_end.xls")))
 
 fn test_real_capitalized_wbook_stream() -> Unit:
     expect("real_capitalized_wbook_stream", frame_read_excel("fixtures/binary/calamine/capitalized_wbook_stream.xls"), ["index="])
 
 fn test_real_cfb_difat_oom_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_difat_oom.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_difat_oom.xls")))
 
 fn test_real_cfb_dir_short_chunk_panic_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_dir_short_chunk_panic.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_dir_short_chunk_panic.xls")))
 
 fn test_real_cfb_huge_sector_counts_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_huge_sector_counts.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/cfb_huge_sector_counts.xls")))
 
 fn test_real_continued_extended_string() -> Unit:
     expect("real_continued_extended_string", frame_read_excel("fixtures/binary/calamine/continued_extended_string.xls"), ["index=", "a[text]:"])
@@ -266,16 +266,16 @@ fn test_real_misc_biff5_parsing() -> Unit:
     expect("real_misc_biff5_parsing", frame_read_excel("fixtures/binary/calamine/misc_biff5_parsing.xls"), ["index="])
 
 fn test_real_password_protected_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/password_protected.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/password_protected.xls")))
 
 fn test_real_sheet_names_order() -> Unit:
     expect("real_sheet_names_order", frame_read_excel("fixtures/binary/calamine/sheet_names_order.xls"), ["index="])
 
 fn test_real_short_bof_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/short_bof.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/short_bof.xls")))
 
 fn test_real_short_codepage_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/short_codepage.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/short_codepage.xls")))
 
 fn test_real_sst_continue() -> Unit:
     expect("real_sst_continue", frame_read_excel("fixtures/binary/calamine/sst_continue.xls"), ["index=", "This is a long string with a serial number at the end 0001[text]:This is a long string with a serial number at the end 0002|This is a long string with a serial number at the end 0003|This is a long string with a serial number at the end 0004|This is a long string with a serial number at the end 0005|This is a long string with a serial number at the end 0006|This is a long string with a serial number at the end 0007|This is a long string with a serial number at the end 0008|This is a long string with a serial number at the end 0009|This is a long string with a serial number at the end 0010|This is a long string with a serial number at the end 0011|This is a long string with a serial number at the end 0012|This is a long string with a serial number at the end 0013|This is a long string with a serial number at the end 0014|This is a long string with a serial number at the end 0015|This is a long string with a serial number at the end 0016|This is a long string with a serial number at the end 0017|This is a long string with a serial number at the end 0018|This is a long string with a serial number at the end 0019|This is a long string with a serial number at the end 0020|This is a long string with a serial number at the end 0021|This is a long string with a serial number at the end 0022|This is a long string with a serial number at the end 0023|This is a long string with a serial number at the end 0024|This is a long string with a serial number at the end 0025|This is a long string with a serial number at the end 0026|This is a long string with a serial number at the end 0027|This is a long string with a serial number at the end 0028|This is a long string with a serial number at the end 0029|This is a long string with a serial number at the end 0030|This is a long string with a serial number at the end 0031|This is a long string with a serial number at the end 0032|This is a long string with a serial number at the end 0033|This is a long string with a serial number at the end 0034|This is a long string with a serial number at the end 0035|This is a long string with a serial number at the end 0036|This is a long string with a serial number at the end 0037|This is a long string with a serial number at the end 0038|This is a long string with a serial number at the end 0039|This is a long string with a serial number at the end 0040|This is a long string with a serial number at the end 0041|This is a long string with a serial number at the end 0042|This is a long string with a serial number at the end 0043|This is a long string with a serial number at the end 0044|This is a long string with a serial number at the end 0045|This is a long string with a serial number at the end 0046|This is a long string with a serial number at the end 0047|This is a long string with a serial number at the end 0048|This is a long string with a serial number at the end 0049|This is a long string with a serial number at the end 0050|This is a long string with a serial number at the end 0051|This is a long string with a serial number at the end 0052|This is a long string with a serial number at the end 0053|This is a long string with a serial number at the end 0054|This is a long string with a serial number at the end 0055|This is a long string with a serial number at the end 0056|This is a long string with a serial number at the end 0057|This is a long string with a serial number at the end 0058|This is a long string with a serial number at the end 0059|This is a long string with a serial number at the end 0060|This is a long string with a serial number at the end 0061|This is a long string with a serial number at the end 0062|This is a long string with a serial number at the end 0063|This is a long string with a serial number at the end 0064|This is a long string with a serial number at the end 0065|This is a long string with a serial number at the end 0066|This is a long string with a serial number at the end 0067|This is a long string with a serial number at the end 0068|This is a long string with a serial number at the end 0069|This is a long string with a serial number at the end 0070|This is a long string with a serial number at the end 0071|This is a long string with a serial number at the end 0072|This is a long string with a serial number at the end 0073|This is a long string with a serial number at the end 0074|This is a long string with a serial number at the end 0075|This is a long string with a serial number at the end 0076|This is a long string with a serial number at the end 0077|This is a long string with a serial number at the end 0078|This is a long string with a serial number at the end 0079|This is a long string with a serial number at the end 0080|This is a long string with a serial number at the end 0081|This is a long string with a serial number at the end 0082|This is a long string with a serial number at the end 0083|This is a long string with a serial number at the end 0084|This is a long string with a serial number at the end 0085|This is a long string with a serial number at the end 0086|This is a long string with a serial number at the end 0087|This is a long string with a serial number at the end 0088|This is a long string with a serial number at the end 0089|This is a long string with a serial number at the end 0090|This is a long string with a serial number at the end 0091|This is a long string with a serial number at the end 0092|This is a long string with a serial number at the end 0093|This is a long string with a serial number at the end 0094|This is a long string with a serial number at the end 0095|This is a long string with a serial number at the end 0096|This is a long string with a serial number at the end 0097|This is a long string with a serial number at the end 0098|This is a long string with a serial number at the end 0099|This is a long string with a serial number at the end 0100|This is a long string with a serial number at the end 0101|This is a long string with a serial number at the end 0102|This is a long string with a serial number at the end 0103|This is a long string with a serial number at the end 0104|This is a long string with a serial number at the end 0105|This is a long string with a serial number at the end 0106|This is a long string with a serial number at the end 0107|This is a long string with a serial number at the end 0108|This is a long string with a serial number at the end 0109|This is a long string with a serial number at the end 0110|This is a long string with a serial number at the end 0111|This is a long string with a serial number at the end 0112|This is a long string with a serial number at the end 0113|This is a long string with a serial number at the end 0114|This is a long string with a serial number at the end 0115|This is a long string with a serial number at the end 0116|This is a long string with a serial number at the end 0117|This is a long string with a serial number at the end 0118|This is a long string with a serial number at the end 0119|This is a long string with a serial number at the end 0120|This is a long string with a serial number at the end 0121|This is a long string with a serial number at the end 0122|This is a long string with a serial number at the end 0123|This is a long string with a serial number at the end 0124|This is a long string with a serial number at the end 0125|This is a long string with a serial number at the end 0126|This is a long string with a serial number at the end 0127|This is a long string with a serial number at the end 0128|This is a long string with a serial number at the end 0129|This is a long string with a serial number at the end 0130|This is a long string with a serial number at the end 0131|This is a long string with a serial number at the end 0132|This is a long string with a serial number at the end 0133|This is a long string with a serial number at the end 0134|This is a long string with a serial num|New CONTINUE block"])
@@ -284,7 +284,7 @@ fn test_real_string_bom() -> Unit:
     expect("real_string_bom", frame_read_excel("fixtures/binary/calamine/string_bom.xls"), ["index=", "case[text]:bom|reversed_bom|utf8_bom_bytes|plain|formula_bom", "value[text]:﻿abc|￾abc|믯¿abc|abc|﻿abc"])
 
 fn test_real_too_small_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel("fixtures/binary/calamine/too_small.xls")))
+    assert( not is_ok(frame_read_excel("fixtures/binary/calamine/too_small.xls")))
 
 fn test_real_unrecognized_error_0x3() -> Unit:
     expect("real_unrecognized_error_0x3", frame_read_excel("fixtures/binary/calamine/unrecognized_error_0x3.xls"), ["index=", "Unnamed: 0[text]:"])
@@ -366,27 +366,27 @@ fn test_libre2_all_has_every_sheet() -> Unit:
 
 fn test_filepass_xor_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_filepass_xor.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "encrypted"))
 
 fn test_filepass_rc4_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_filepass_rc4.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "encrypted"))
 
 fn test_filepass_rc4api_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_filepass_rc4api.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "encrypted"))
 
 fn test_encrypted_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_encrypted.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "encrypted"))
 
 fn test_password_protected_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_encrypted_package.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "password"))
 
 fn test_sector_4096_reads() -> Unit:
@@ -396,11 +396,11 @@ fn test_sector_4096_reads() -> Unit:
 
 fn test_used_range_over_the_limit_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_sparse_huge.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "allocation"))
 
 fn test_missing_sheet_is_err() -> Unit:
-    assert(not is_ok(frame_read_excel_sheet("fixtures/binary/xls_basic.xls", "nope")))
+    assert( not is_ok(frame_read_excel_sheet("fixtures/binary/xls_basic.xls", "nope")))
 
 fn test_big_stream_in_windows() -> Unit:
     expect("big_stream_in_windows", frame_read_excel_bytes(unwrap(source_read_bytes("fixtures/binary/xls_big_stream.xls.gz", "infer")), excel_read_options()), ["index=", "0.25[f64]:1.25|2.25|3.25|4.25|5.25|6.25|7.25|8.25|9.25|10.25|11.25|12.25|13.25|14.25|15.25|16.25|17.25|18.25|19.25|20.25|21.25|22.25|23.25|24.25|25.25|26.25|27.25|28.25|29.25", "0.5[f64]:2.5|4.5|6.5|8.5|10.5|12.5|14.5|16.5|18.5|20.5|22.5|24.5|26.5|28.5|30.5|32.5|34.5|36.5|38.5|40.5|42.5|44.5|46.5|48.5|50.5|52.5|54.5|56.5|58.5"])
@@ -421,18 +421,18 @@ fn test_cp950_c6_c7_leads() -> Unit:
 
 fn test_undefined_code_page_byte_is_err() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_biff5_undefined_byte.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "byte 129"))
     assert(text_contains(error(got).message, "1252"))
 
 fn test_stream_size_out_of_range_message() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_stream_size_64.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "out of range"))
 
 fn test_sst_claim_message_is_unsigned() -> Unit:
     let got = frame_read_excel("fixtures/binary/xls_sst_claim.xls")
-    assert(not is_ok(got))
+    assert( not is_ok(got))
     assert(text_contains(error(got).message, "4294967295"))
 
 fn test_damaged_basic() -> Unit:
