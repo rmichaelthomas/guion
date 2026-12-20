@@ -1083,7 +1083,7 @@ fn hf_shape_pickle(dims: List[Int]) -> Text:
     return pk_tuple(items)
 
 # A numeric array at `path` (empty ones are PyTables' one-element stand-in with the shape in an attribute).
-fn hf_array(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, value_type: Text, elem: Int, extra: List[Bytes]) -> W5Entry:
+fn hf_array(opts: HdfWriteOptions, path: Text, datatype: Bytes, dims: List[Int], data: Bytes, value_type: Text, elem: Int, extra: List[Bytes]) -> Result[W5Entry, StdError]:
     var count = 1
     for d in dims:
         set count = count * d
@@ -1094,14 +1094,17 @@ fn hf_array(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, value_typ
             set shape = list_concat([d], shape)
             set stand_in = list_push(stand_in, 1)
         let attrs = list_concat(extra, [w5_attr_flag("transposed", false), w5_attr_text("value_type", value_type), pk_attr("shape", hf_shape_pickle(shape))])
-        return w5_e_contig(path, datatype, stand_in, w5_zeros(elem), hf_array_attrs(attrs))
-    return w5_e_contig(path, datatype, dims, data, hf_array_attrs(list_concat(extra, [w5_attr_flag("transposed", true)])))
+        return Ok(w5_e_contig(path, datatype, stand_in, w5_zeros(elem), hf_array_attrs(attrs)))
+    let kept = hf_array_attrs(list_concat(extra, [w5_attr_flag("transposed", true)]))
+    if opts.complevel > 0:
+        return w5_e_array(path, datatype, dims, data, elem, opts.complib, opts.complevel, kept)
+    return Ok(w5_e_contig(path, datatype, dims, data, kept))
 
 # A one-dimensional array of texts (a column or item list) as `S<n>`.
 fn hf_strings(path: Text, names: List[Text], opts: HdfWriteOptions, extra: List[Bytes]) -> Result[W5Entry, StdError]:
     let col = hw_column(column_text("x", names), opts)?
     let attrs = list_concat([w5_attr_text("kind", "string"), w5_attr_ascii("name", "N."), w5_attr_empty("nan_rep")], extra)
-    return Ok(hf_array(path, w5_type_string(col.width), [len(names)], col.raw, "str", col.width, attrs))
+    return hf_array(opts, path, w5_type_string(col.width), [len(names)], col.raw, "str", col.width, attrs)
 
 # The array holding one index (or level): its kind, name and, for times and periods, its frequency and zone.
 fn hf_index_array(path: Text, c: Column, opts: HdfWriteOptions, name_attr: Text) -> Result[W5Entry, StdError]:
@@ -1126,7 +1129,7 @@ fn hf_index_array(path: Text, c: Column, opts: HdfWriteOptions, name_attr: Text)
         set attrs = list_concat(attrs, [w5_attr_text("index_class", "period"), pk_attr("freq", pk_offset(col.freq)?)])
     if col.kind == "cat":
         return Err(hw_unsupported("a categorical index cannot be written in the fixed format"))
-    return Ok(hf_array(path, datatype, [col.rows], col.raw, col.dtype, col.width, attrs))
+    return hf_array(opts, path, datatype, [col.rows], col.raw, col.dtype, col.width, attrs)
 
 # The `tz` attribute: a text for a named zone, a pickle for UTC and fixed offsets.
 fn hw_tz_attr(tz: Text) -> Bytes:
@@ -1172,7 +1175,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
     let index_columns = frame_index_columns(frame)
     let index_key = hw_index_key(series)
     if len(index_columns) <= 1:
-        var index_entry = hf_array(path + "/" + index_key, w5_type_int(8, true), [rows], array_to_bytes(array_i64_range(0, rows, 1)), "int64", 8, [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")])
+        var index_entry = hf_array(opts, path + "/" + index_key, w5_type_int(8, true), [rows], array_to_bytes(array_i64_range(0, rows, 1)), "int64", 8, [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")])?
         if len(index_columns) == 1:
             set index_entry = hf_index_array(path + "/" + index_key, index_columns[0], opts, index_key)?
         set entries = list_push(entries, index_entry)
@@ -1199,7 +1202,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
                 set label_type = w5_type_int(2, true)
             if width == 4:
                 set label_type = w5_type_int(4, true)
-            set entries = list_push(entries, hf_array(path + "/" + index_key + "_label" + int_to_text(level), label_type, [rows], hw_code_bytes(codes, width), "int8", width, []))
+            set entries = list_push(entries, hf_array(opts, path + "/" + index_key + "_label" + int_to_text(level), label_type, [rows], hw_code_bytes(codes, width), "int8", width, [])?)
             set level = level + 1
     # the columns
     var prepared: List[HwCol] = []
@@ -1223,7 +1226,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         else if col.kind == "json":
             set entries = list_push(entries, hf_vlarray(path + "/values", hf_json_body(data_cols[0])?, rows, ""))
         else:
-            set entries = list_push(entries, hf_array(path + "/values", hw_member_type(col.base), [rows], col.raw, col.dtype, col.width, hf_block_attrs(col)))
+            set entries = list_push(entries, hf_array(opts, path + "/values", hw_member_type(col.base), [rows], col.raw, col.dtype, col.width, hf_block_attrs(col))?)
         return Ok(list_concat([hw_group_entry(path, group_extra)], entries))
     # blocks of one type; texts and mixed columns each their own
     var block_keys: List[Text] = []
@@ -1249,7 +1252,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
     for c in data_cols:
         set all_names = list_push(all_names, column_name(c))
     if len(all_names) == 0:
-        set entries = list_push(entries, hf_array(path + "/axis0", w5_type_int(8, true), [0], w5_empty(), "int64", 8, [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")]))
+        set entries = list_push(entries, hf_array(opts, path + "/axis0", w5_type_int(8, true), [0], w5_empty(), "int64", 8, [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")])?)
     else:
         set entries = list_push(entries, hf_strings(path + "/axis0", all_names, opts, [])?)
     set group_extra = list_push(group_extra, w5_attr_text("axis0_variety", "regular"))
@@ -1272,7 +1275,7 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
             for c in cols:
                 set parts = list_push(parts, c.raw)
                 set widths = list_push(widths, c.width)
-            set entries = list_push(entries, hf_array(stem + "_values", hw_member_type(cols[0].base), [rows, len(cols)], hw_interleave(parts, widths, rows), cols[0].dtype, cols[0].width, hf_block_attrs(cols[0])))
+            set entries = list_push(entries, hf_array(opts, stem + "_values", hw_member_type(cols[0].base), [rows, len(cols)], hw_interleave(parts, widths, rows), cols[0].dtype, cols[0].width, hf_block_attrs(cols[0]))?)
         set b = b + 1
     set group_extra = list_concat(group_extra, [w5_attr_text("pandas_type", "frame"), w5_attr_int("nblocks", len(block_cols)), w5_attr_int("ndim", 2), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)])
     return Ok(list_concat([hw_group_entry(path, group_extra)], entries))

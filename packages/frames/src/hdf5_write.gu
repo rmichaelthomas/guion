@@ -535,6 +535,21 @@ pub fn w5_build(entries: List[W5Entry]) -> Result[Bytes, StdError]:
 # Chunked data, compressed here
 # ---------------------------------------------------------------------------------------------------------------
 
+# One filter of a version 2 pipeline message: id, then (for ids from 256, the registered ones) the length of the name with its
+# terminating zero, flags, the number of values (2 bytes), the name and the values.
+pub fn w5_filter(id: Int, name: Text, values: List[Int]) -> Bytes:
+    var parts: List[Bytes] = [w5_u(id, 2)]
+    if id >= 256:
+        set parts = list_push(parts, w5_u(len(bytes_from_text(name)) + 1, 2))
+    set parts = list_push(parts, w5_u(0, 2))
+    set parts = list_push(parts, w5_u(len(values), 2))
+    if id >= 256:
+        set parts = list_push(parts, bytes_from_text(name))
+        set parts = list_push(parts, bytes_from_ints([0]))
+    for v in values:
+        set parts = list_push(parts, w5_u(v, 4))
+    return w5_cat(parts)
+
 # The pipeline message for a filter list: shuffle (when `shuffle` is the element size, over 1), then deflate (`zlib`) or bzip2.
 pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int) -> Bytes:
     if level <= 0:
@@ -543,11 +558,11 @@ pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int) -> Bytes:
     var body: List[Bytes] = []
     if shuffle > 1:
         set count = 2
-        set body = list_push(body, w5_cat([w5_u(2, 2), w5_u(0, 2), w5_u(1, 2), w5_u(shuffle, 4)]))
+        set body = list_push(body, w5_filter(2, "", [shuffle]))
     if lib == "bzip2":
-        set body = list_push(body, w5_cat([w5_u(307, 2), w5_u(0, 2), w5_u(1, 2), w5_u(level, 4)]))
+        set body = list_push(body, w5_filter(307, "bzip2", [level]))
     else:
-        set body = list_push(body, w5_cat([w5_u(1, 2), w5_u(0, 2), w5_u(1, 2), w5_u(level, 4)]))
+        set body = list_push(body, w5_filter(1, "", [level]))
     return w5_cat(list_concat([bytes_from_ints([2, count])], body))
 
 pub fn w5_shuffle(data: Bytes, size: Int) -> Bytes:
@@ -595,6 +610,41 @@ pub fn w5_e_rows(path: Text, datatype: Bytes, rows: Int, row_size: Int, data: By
         set masks = list_push(masks, 0)
         set at = upto
     return Ok(w5_e_chunked(path, datatype, [rows], [0 - 1], w5_empty(), [chunk_rows], offsets, stored, masks, w5_pipeline(lib, level, shuffle), attrs))
+
+# A fixed-size chunked dataset of any rank, cut along its first dimension (the way PyTables keeps a compressed array, a shuffle by
+# `elem` bytes first), compressed with `lib` at `level`.
+pub fn w5_e_array(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, elem: Int, lib: Text, level: Int, attrs: List[Bytes]) -> Result[W5Entry, StdError]:
+    var row_size = h5_max(elem, 1)
+    var k = 1
+    while k < len(dims):
+        set row_size = row_size * dims[k]
+        set k = k + 1
+    let rows = dims[0]
+    let chunk_rows = h5_max(1, h5_min(h5_max(rows, 1), 65536 // h5_max(row_size, 1)))
+    let chunk_bytes = chunk_rows * row_size
+    var offsets: List[List[Int]] = []
+    var stored: List[Bytes] = []
+    var masks: List[Int] = []
+    var chunk: List[Int] = [chunk_rows]
+    var zero_tail: List[Int] = [0]
+    set k = 1
+    while k < len(dims):
+        set chunk = list_push(chunk, dims[k])
+        set zero_tail = list_push(zero_tail, 0)
+        set k = k + 1
+    var at = 0
+    while at < rows:
+        let upto = h5_min(rows, at + chunk_rows)
+        var piece = bytes_slice(data, at * row_size, upto * row_size)
+        if len(piece) < chunk_bytes:
+            set piece = w5_cat([piece, w5_zeros(chunk_bytes - len(piece))])
+        set stored = list_push(stored, w5_pack(piece, lib, level, elem)?)
+        var start = zero_tail
+        set start = list_concat([at], list_slice(zero_tail, 1, len(zero_tail)))
+        set offsets = list_push(offsets, start)
+        set masks = list_push(masks, 0)
+        set at = upto
+    return Ok(w5_e_chunked(path, datatype, dims, dims, w5_empty(), chunk, offsets, stored, masks, w5_pipeline(lib, level, elem), attrs))
 
 # Writes `data` to `path` through a file beside it that is renamed over it: a stopped write leaves the old file whole.
 pub fn w5_write_atomic(path: Text, data: Bytes) -> Result[Int, StdError]:

@@ -1,0 +1,90 @@
+# Every compression the HDF5 writer offers, in both formats and at every level: the file is written, read back and compared with the
+# frame. The files (`filters_FORMAT_LIB_LEVEL.h5`) are in fixtures/binary/hdf5/_written; evaluation/development/frames/verify_hdf5_written.py
+# opens each with pandas (which must read the same frame back) and checks with h5py which filters the datasets name.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn sample() -> Frame:
+    var ints: List[Int] = []
+    var floats: List[Float64] = []
+    var words: List[Text] = []
+    var keys: List[Text] = []
+    var row = 0
+    while row < 3000:
+        set ints = list_push(ints, row * 7 % 1000)
+        set floats = list_push(floats, int_to_float(row) / 8.0)
+        set words = list_push(words, "w" + int_to_text(row % 37))
+        set keys = list_push(keys, "r" + int_to_text(row))
+        set row = row + 1
+    let columns = [column_text("k", keys), column_i64("n", ints), column_f64("x", floats), column_text("w", words)]
+    match frame_new(columns):
+        Ok(frame):
+            match frame_with_index(frame, ["k"]):
+                Ok(indexed):
+                    return indexed
+                Err(problem):
+                    assert(false)
+                    return frame
+        Err(problem):
+            assert(false)
+            return frame_empty()
+
+fn same(a: Frame, b: Frame) -> Bool:
+    if frame_rows(a) != frame_rows(b):
+        return false
+    for name in frame_names(a):
+        match frame_column(a, name):
+            Ok(ca):
+                match frame_column(b, name):
+                    Ok(cb):
+                        var row = 0
+                        while row < column_len(ca):
+                            if column_cell_text(ca, row) != column_cell_text(cb, row):
+                                return false
+                            set row = row + 1
+                    Err(problem):
+                        return false
+            Err(problem):
+                return false
+    return true
+
+fn check(format: Text, lib: Text, level: Int) -> Unit:
+    let path = "fixtures/binary/hdf5/_written/filters_" + format + "_" + lib + "_" + int_to_text(level) + ".h5"
+    let o = hdf_write_options()
+    let used = HdfWriteOptions(format, "w", false, ["*"], level, lib, o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    let frame = sample()
+    match frame_write_hdf_with(frame, path, "k", used):
+        Ok(size):
+            assert(size > 0)
+        Err(problem):
+            write_text("fixtures/binary/_diff_filters.txt", format + lib + int_to_text(level) + " " + problem.code + ": " + problem.message + "\n")
+            assert(false)
+    match frame_read_hdf(path, "k"):
+        Ok(back):
+            assert(same(frame, back))
+        Err(problem):
+            write_text("fixtures/binary/_diff_filters.txt", format + lib + int_to_text(level) + " " + problem.code + ": " + problem.message + "\n")
+            assert(false)
+
+fn levels(format: Text, lib: Text) -> Unit:
+    var level = 0
+    while level <= 9:
+        check(format, lib, level)
+        set level = level + 1
+
+fn test_table_zlib_every_level() -> Unit:
+    levels("table", "zlib")
+
+fn test_table_bzip2_every_level() -> Unit:
+    levels("table", "bzip2")
+
+fn test_fixed_zlib_every_level() -> Unit:
+    levels("fixed", "zlib")
+
+fn test_fixed_bzip2_every_level() -> Unit:
+    levels("fixed", "bzip2")

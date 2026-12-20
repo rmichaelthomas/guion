@@ -82,6 +82,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_hdf5_select.gu", 24),
         ("tests_hdf5_store.gu", 9),
         ("tests_hdf5_write.gu", 43),
+        ("tests_hdf5_filters_write.gu", 4),
         ("tests_html_random.gu", 28),
         ("tests_json_nan.gu", 43),
         ("tests_kernels.gu", 15),

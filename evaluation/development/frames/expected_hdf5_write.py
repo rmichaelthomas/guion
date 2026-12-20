@@ -17,8 +17,9 @@ cases = c.Cases("the pandas HDF5 fixtures (Guion's writer)", "expected_hdf5_writ
 REL = "fixtures/binary/hdf5/pandas/"
 
 TABLE_SKIP = ("blosc", "lzo", "c_", "fletcher")  # read-only filters are tested by the reader; the writer writes zlib and bzip2
+ROTATION = [("zlib", 0), ("zlib", 5), ("bzip2", 9), ("zlib", 1), ("bzip2", 1), ("zlib", 9), ("bzip2", 5), ("bzip2", 0)]
 EXTRA = '''
-fn round_trip(name: Text, src: Text, key: Text, format: Text, series: Bool, want: List[Text]) -> Unit:
+fn round_trip(name: Text, src: Text, key: Text, format: Text, series: Bool, lib: Text, level: Int, want: List[Text]) -> Unit:
     let dest = "fixtures/binary/hdf5/_written/" + format + "_" + name + ".h5"
     match frame_read_hdf(src, key):
         Err(problem):
@@ -26,7 +27,7 @@ fn round_trip(name: Text, src: Text, key: Text, format: Text, series: Bool, want
             assert(false)
         Ok(frame):
             let opts = hdf_write_options()
-            let used = HdfWriteOptions(format, "w", false, ["*"], 0, "zlib", opts.min_itemsize, "", false, true, "UTF-8", "strict", series)
+            let used = HdfWriteOptions(format, "w", false, ["*"], level, lib, opts.min_itemsize, "", false, true, "UTF-8", "strict", series)
             match frame_write_hdf_with(frame, dest, key, used):
                 Err(problem):
                     write_text("fixtures/binary/_diff_w_" + name + ".txt", "write: " + problem.code + ": " + problem.message + "\\n")
@@ -39,6 +40,7 @@ fn round_trip(name: Text, src: Text, key: Text, format: Text, series: Bool, want
 
 def main():
     os.makedirs(os.path.join(c.PKG, "fixtures", "binary", "hdf5", "_written"), exist_ok=True)
+    n = 0
     for fmt in ("fixed", "table"):
         path = os.path.join(base.OUT, fmt + ".h5")
         with pd.HDFStore(path, mode="r") as s:
@@ -51,8 +53,17 @@ def main():
                 obj = s.get(k)
                 series = "series" in name
                 want = base.lines_of(obj)
-                cases.case_assert("write_%s_%s" % (fmt, name.replace("/", "_")), '    round_trip("%s", "%s", "%s", "%s", %s, %s)' % (
-                    name, REL + fmt + ".h5", name, fmt, "true" if series else "false", c.lst(want)))
+                # every test writes with a compression: the named ones with the library they name, the others rotating through the
+                # libraries and levels (level 0 writes none)
+                if name == "bzip2":
+                    lib, level = "bzip2", 5
+                elif name == "zlib":
+                    lib, level = "zlib", 9
+                else:
+                    lib, level = ROTATION[n % len(ROTATION)]
+                n += 1
+                cases.case_assert("write_%s_%s" % (fmt, name.replace("/", "_")), '    round_trip("%s", "%s", "%s", "%s", %s, "%s", %d, %s)' % (
+                    name, REL + fmt + ".h5", name, fmt, "true" if series else "false", lib, level, c.lst(want)))
     cases.write(os.path.join(c.PKG, "tests_hdf5_write.gu"), imports=("src/lib.gu", "std:text", "std:fs"), extra=EXTRA)
 
 

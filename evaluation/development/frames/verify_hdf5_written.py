@@ -37,6 +37,10 @@ def h5py_all(path):
             for k in obj.attrs:
                 obj.attrs[k]
             if isinstance(obj, h5py.Dataset) and obj.size < 2_000_000 and obj.dtype.kind != "O":
+                plist = obj.id.get_create_plist()
+                ids = [plist.get_filter(i)[0] for i in range(plist.get_nfilters())]
+                if 307 in ids or 305 in ids or 32001 in ids:
+                    return  # bzip2, lzo and blosc need plugins h5py does not carry; pandas (PyTables) reads them below
                 obj[()]
         f.visititems(visit)
     return n
@@ -122,5 +126,43 @@ for path in sorted(glob.glob(os.path.join(WRITTEN, "store_*.h5"))):
     except Exception as e:
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+
+# tests_hdf5_filters_write.gu: every format, complib and complevel; pandas reads the frame back, h5py names the filters
+def filters_frame():
+    n = np.arange(3000)
+    return pd.DataFrame({"n": n * 7 % 1000, "x": n / 8.0, "w": ["w%d" % (i % 37) for i in n]}, index=pd.Index(["r%d" % i for i in n], name="k"))
+
+
+def filter_ids(path):
+    ids = set()
+    with h5py.File(path, "r") as f:
+        def visit(name, obj):
+            if isinstance(obj, h5py.Dataset) and obj.chunks:
+                plist = obj.id.get_create_plist()
+                ids.update(plist.get_filter(i)[0] for i in range(plist.get_nfilters()))
+        f.visititems(visit)
+    return ids
+
+
+filter_files = sorted(glob.glob(os.path.join(WRITTEN, "filters_*.h5")))
+for path in filter_files:
+    _, fmt, lib, level = os.path.basename(path)[:-3].split("_")
+    try:
+        got = pd.read_hdf(path, "k")
+        same(filters_frame(), got)
+        ids = filter_ids(path)
+        want = {"zlib": 1, "bzip2": 307}[lib]
+        if int(level) > 0 and want not in ids:
+            raise AssertionError("filters %s, wanted %d" % (sorted(ids), want))
+        if int(level) == 0 and (1 in ids or 307 in ids):
+            raise AssertionError("filters %s at level 0" % sorted(ids))
+        with pd.HDFStore(path, mode="r") as st:
+            if fmt == "table":
+                same(filters_frame().iloc[100:900], st.select("k", where="index >= 'r100' and index < 'r900'") if False else st.select("k", start=100, stop=900))
+        print("ok  ", os.path.basename(path))
+    except Exception as e:
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+files = files + filter_files
 print("%d files, %d failed" % (len(files), len(bad)))
 sys.exit(1 if bad else 0)
