@@ -20,6 +20,8 @@ use guion_model::{Artifact, Function, HigherOrderKind, Op, Type, Value};
 #[cfg(feature = "jit")]
 mod jit;
 mod machine_stack;
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
+mod near_memory;
 #[cfg(feature = "jit")]
 pub(crate) use jit::NativeBackend;
 
