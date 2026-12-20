@@ -636,11 +636,10 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         let keys = key_prefixes(columns, o)
         let file = partial_open(path)?
         let rows = frame_rows(frame)
+        let sizes = partial_row_sizes(frame)
         var row = 0
         while row < rows:
-            var stop = row + lines_chunk_rows()
-            if stop > rows:
-                set stop = rows
+            let stop = partial_run_end(sizes, row, lines_chunk_rows())
             let written = partial_write(file, rows_run(plans, keys, row, stop, o, "\n"))
             set row = stop
             if not is_ok(written):
@@ -661,14 +660,13 @@ fn write_json_file(frame: Frame, path: Text, o: JsonWriteOptions) -> Result[Int,
         let rows = frame_rows(frame)
         var first = true
         var row = 0
+        let sizes = partial_row_sizes(frame)
         let head = partial_write(file, "[")
         if not is_ok(head):
             partial_abandon(file)
             return Err(error(head))
         while row < rows:
-            var stop = row + lines_chunk_rows()
-            if stop > rows:
-                set stop = rows
+            let stop = partial_run_end(sizes, row, lines_chunk_rows())
             var body = rows_joined(plans, keys, row, stop, o)
             if not first:
                 set body = "," + body
