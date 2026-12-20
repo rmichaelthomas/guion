@@ -1286,11 +1286,11 @@ Speed (Apple M1 Pro, release build, median of five calls in one process; 40,000 
 
 | Lane | Guion | pandas | pandas time / Guion time |
 | --- | --- | --- | --- |
-| `.xls` read | 381 ms | 486 ms | 1.3 |
-| `.xlsb` read | 393 ms | 963 ms | 2.5 |
-| `.sas7bdat` raw | 39 ms | 22 ms | 0.56 |
-| `.sas7bdat` RLE | 52 ms | 60 ms | 1.15 |
-| `.sas7bdat` RDC | 56 ms | 83 ms | 1.48 |
+| `.xls` read | 385 ms | 482 ms | 1.25 |
+| `.xlsb` read | 389 ms | 945 ms | 2.4 |
+| `.sas7bdat` raw | 38 ms | 21 ms | 0.56 |
+| `.sas7bdat` RLE | 51 ms | 59 ms | 1.16 |
+| `.sas7bdat` RDC | 55 ms | 80 ms | 1.46 |
 
 Only `.xlsb` is above 2 times; the uncompressed SAS read is 1.8 times pandas' time. The `.xls` read is mostly the frame the grid becomes (the code `.xlsx` shares), and an uncompressed SAS file is mostly its text columns and its width-5 numbers, which pandas reads in C.
 
@@ -1338,15 +1338,15 @@ Speed of Arrow and Feather (`bench_arrow.py`, 1,000,000 rows of an integer, a te
 
 | lane | frames | pandas (`read_feather`, `to_feather`) | frames / pandas | pyarrow (table functions) | frames / pyarrow |
 |---|---|---|---|---|---|
-| `read_feather` | 66 | 10 | 6.6 | 8 | 8.3 |
-| `read_feather_zstd` | 81 | 14 | 5.8 | 12 | 6.8 |
-| `read_feather_none` | 40 | 8 | 5.0 | 6 | 6.7 |
+| `read_feather` | 64 | 10 | 6.4 | 8 | 8.0 |
+| `read_feather_zstd` | 79 | 14 | 5.6 | 11 | 7.2 |
+| `read_feather_none` | 39 | 8 | 4.9 | 5 | 7.8 |
 | `read_ipc_stream` | 39 | 4 | 9.8 | 1 | 39 |
-| `write_feather` | 100 | 29 | 3.5 | 24 | 4.2 |
-| `write_feather_none` | 48 | 37 | 1.3 | 8 | 6.0 |
-| `write_ipc_stream` | 39 | 10 | 3.9 | 8 | 4.9 |
+| `write_feather` | 101 | 32 | 3.2 | 24 | 4.2 |
+| `write_feather_none` | 50 | 14 | 3.6 | 17 | 2.9 |
+| `write_ipc_stream` | 40 | 11 | 3.6 | 8 | 5.0 |
 
-These are slower than pandas on the reads, by 5 to 10 times, and the 2-times target is not met there; the writes are 1.3 to 3.9 times (the pandas figure for `write_feather_none` is 37 ms in this run and was 10 ms in the one before, so that ratio is not steady). pyarrow does not decode an uncompressed Arrow file: it points its arrays at the file's bytes (the `none` and stream lanes take 1 to 6 ms for a 27 MB file) and hands them to pandas, while `frames` copies each column into its own arrays, unpacks the validity bits and checks every float for NaN and infinity (a `f64` column holds neither). Where the time goes in a read of the uncompressed file (about 34 ms of the 40): the text column 21 (the one native call over every batch is about 4, the other 17 is per-batch work on 26 batches of offsets and bytes), each float column 7, the integer column 5, the boolean column 3, reading the file 5. Where the time goes in an uncompressed write of 48 ms: building the bytes takes about 30 (text 18, float 5, integer 5, boolean 2) and the rest is the language's durable file write, about 18 ms, of which the disk's full flush (`F_FULLFSYNC` on macOS, which Python's `os.fsync` does not issue; with it Python takes the same 22 ms for 40 MB) is nearly all: a file that survives a power cut costs that. The validity bits, the float checks and the text column run in native functions, and the batches of a text, float, integer or boolean column are joined by one pass (text: one native call over every batch).
+These are slower than pandas on the reads, by 5 to 10 times, and the 2-times target is not met there; the writes are 3.2 to 3.6 times (the pandas figure for `write_feather_none` has been 10, 14 and 37 ms in three runs, so that ratio is not steady). pyarrow does not decode an uncompressed Arrow file: it points its arrays at the file's bytes (the `none` and stream lanes take 1 to 6 ms for a 27 MB file) and hands them to pandas, while `frames` copies each column into its own arrays, unpacks the validity bits and checks every float for NaN and infinity (a `f64` column holds neither). Where the time goes in a read of the uncompressed file (about 34 ms of the 40): the text column 21 (the one native call over every batch is about 4, the other 17 is per-batch work on 26 batches of offsets and bytes), each float column 7, the integer column 5, the boolean column 3, reading the file 5. Where the time goes in an uncompressed write of 48 ms: building the bytes takes about 30 (text 18, float 5, integer 5, boolean 2) and the rest is the language's durable file write, about 18 ms, of which the disk's full flush (`F_FULLFSYNC` on macOS, which Python's `os.fsync` does not issue; with it Python takes the same 22 ms for 40 MB) is nearly all: a file that survives a power cut costs that. The validity bits, the float checks and the text column run in native functions, and the batches of a text, float, integer or boolean column are joined by one pass (text: one native call over every batch).
 
 ### Stata (`stata.gu`)
 
