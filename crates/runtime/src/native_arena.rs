@@ -360,8 +360,9 @@ pub(crate) struct NativeListArena {
     /// field again reads the same native list, which is not owned, so an update copies it, as
     /// the interpreter copies the list the record shares. Each entry also keeps how many handle
     /// lists the arena held once the list was made: a safepoint that keeps that many keeps the
-    /// list (and the items made before it), and the entry with it.
-    field_lists: Vec<(Shared<Vec<Value>>, i64, usize)>,
+    /// list (and the items made before it), and the entry with it. The last number is how many
+    /// arena entries the list and its items took.
+    field_lists: Vec<(Shared<Vec<Value>>, i64, usize, usize)>,
     /// The native lists made from the interpreter's lists inside an `Option` or `Result`, by the
     /// value's handle and the list's type, so reading one out twice reads one list.
     adopted_lists: std::collections::HashMap<(i64, i64), i64>,
@@ -380,6 +381,9 @@ pub(crate) const NATIVE_BORROWED_HANDLE_BASE: i64 = 1_i64 << 59;
 pub(crate) const NATIVE_BORROWED_FIELD_BITS: u32 = 12;
 
 const NATIVE_INLINE_TAGGED_VALUES: usize = 8;
+/// How many lists read out of record fields the arena remembers at once (`field_lists`).
+const MAX_FIELD_LISTS: usize = 64;
+
 /// How long native code may sit on printed lines before the next print writes them out.
 const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
 /// Loop backedges between looks at held output: a tight loop turns over in a few nanoseconds, so
@@ -1078,9 +1082,22 @@ impl NativeListArena {
             )
     }
 
+    /// How many entries the lists in `field_lists` took that were made once the arena held more
+    /// than `handle_lists` handle lists. They are in use, not garbage: a list of 2,048 items or
+    /// more would otherwise make a reclamation due by itself, be retired by it, and be made again,
+    /// item by item, on the next read. A reclamation waits for as much garbage as there is of them.
+    fn field_list_entries_since(&self, handle_lists: usize) -> usize {
+        self.field_lists
+            .iter()
+            .filter(|(_, _, made_by, _)| *made_by > handle_lists)
+            .map(|(_, _, _, entries)| *entries)
+            .fold(0usize, usize::saturating_add)
+    }
+
     /// Whether enough has piled up since the last reclamation for a safepoint to retire handles.
     pub(crate) fn reclaim_due(&self) -> bool {
-        self.retained_entries() >= self.reclaim_floor
+        let held = self.field_list_entries_since(0);
+        self.retained_entries().saturating_sub(held) >= self.reclaim_floor.max(held)
             || self.charged_bytes.saturating_sub(self.charged_at_reclaim)
                 >= reclaim_charged_threshold(self.reclaim_floor)
     }
@@ -1247,7 +1264,8 @@ impl NativeListArena {
 
     /// Whether enough has piled up since `mark` for a safepoint to retire handles.
     pub(crate) fn reclaim_due_since(&self, mark: &ArenaMark) -> bool {
-        self.entries_since(mark) >= mark.floor
+        let held = self.field_list_entries_since(mark.handle_lists);
+        self.entries_since(mark).saturating_sub(held) >= mark.floor.max(held)
             || self.charged_bytes.saturating_sub(mark.charged_at)
                 >= reclaim_charged_threshold(mark.floor)
     }
@@ -1337,7 +1355,7 @@ impl NativeListArena {
     fn truncate_to_mark(&mut self, mark: &ArenaMark) {
         self.capture_cache.clear();
         self.field_lists
-            .retain(|(_, _, made_by)| *made_by <= mark.handle_lists);
+            .retain(|(_, _, made_by, _)| *made_by <= mark.handle_lists);
         self.adopted_lists.clear();
         if !self.boxed_float_lists.is_empty() {
             if let Some(tail) = self.float_lists.items.get(mark.float_lists..) {
@@ -3838,16 +3856,23 @@ impl NativeListArena {
     /// list is not owned (the record holds it), so an update copies it, charged from the
     /// interpreter's list's capacity, which the list carries.
     fn shared_field_list(&mut self, items: &Shared<Vec<Value>>, item: &Type) -> Option<i64> {
-        if let Some((_, handle, _)) = self
+        // Newest last: a list read again moves to the end, and the one at the front is the one
+        // that makes room.
+        if let Some(at) = self
             .field_lists
             .iter()
-            .find(|(held, _, _)| Shared::ptr_eq(held, items))
+            .rposition(|(held, _, _, _)| Shared::ptr_eq(held, items))
         {
-            return Some(*handle);
+            let handle = self.field_lists[at].1;
+            if at < self.field_lists.len() / 2 {
+                self.field_lists[at..].rotate_left(1);
+            }
+            return Some(handle);
         }
         if items.len() > self.max_collection_items {
             return None;
         }
+        let before = self.retained_entries();
         let handle = match self.shared_scalar_record_list(items, item) {
             Some(handle) => handle,
             None => self.shared_field_list_items(items, item)?,
@@ -3856,10 +3881,15 @@ impl NativeListArena {
         unsafe {
             (*(handle as usize as *mut NativeHandleList)).owned = false;
         }
-        if self.field_lists.len() < 16 && self.field_lists.try_reserve(1).is_ok() {
+        // Forgetting a list only means making it again: the arena keeps the one made here.
+        if self.field_lists.len() >= MAX_FIELD_LISTS {
+            self.field_lists.remove(0);
+        }
+        if self.field_lists.try_reserve(1).is_ok() {
             let made_by = self.handle_lists.len();
+            let entries = self.retained_entries().saturating_sub(before);
             self.field_lists
-                .push((Shared::clone(items), handle, made_by));
+                .push((Shared::clone(items), handle, made_by, entries));
         }
         Some(handle)
     }

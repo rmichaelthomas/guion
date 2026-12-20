@@ -461,3 +461,43 @@ fn main() -> Unit:
 "#;
     check("text-kernels", source, "kernels", false);
 }
+
+const HOLDER: &str = "record Cell:\n    name: Text\n    parts: List[Int]\n\nrecord Holder:\n    cells: List[Cell]\n\nfn holder(size: Int) -> Holder:\n    var cells: List[Cell] = []\n    var at = 0\n    while at < size:\n        set cells = list_push(cells, Cell(\"c\" + int_to_text(at), [at]))\n        set at = at + 1\n    return Holder(cells)\n\n";
+
+/// Reading a list of 2,048 records or more out of a record's field, in a loop, makes its native
+/// list once. That list alone used to make a reclamation due, which retired it, so every turn made
+/// it again, item by item (a list of 20,000 read 20,000 times took nine seconds).
+#[cfg(feature = "jit")]
+#[test]
+fn a_big_list_in_a_record_field_is_made_once_for_a_loop() {
+    let source = format!(
+        "{HOLDER}fn walk(held: Holder, rounds: Int) -> Int:\n    var total = 0\n    var at = 0\n    while at < rounds:\n        set total = total + held.cells[at].parts[0]\n        set at = at + 1\n    return total\n\nfn main() -> Unit:\n    let held = holder(3000)\n    print(walk(held, 3000))\n"
+    );
+    let (names, reclaimed) = native_run(&source);
+    assert!(names.iter().any(|name| name.contains("walk")), "{names:?}");
+    assert!(reclaimed < 30, "{reclaimed} reclamations for one list");
+    let output = check("field-list", &source, "walk", false);
+    assert!(output.contains("4498500"), "{output}");
+}
+
+/// The same loop with texts made on the way still retires them, and reads the right items after.
+#[cfg(feature = "jit")]
+#[test]
+fn garbage_made_beside_a_big_field_list_is_still_retired() {
+    let source = format!(
+        "{HOLDER}fn walk(held: Holder, rounds: Int) -> Int:\n    var total = 0\n    var at = 0\n    while at < rounds:\n        let t = held.cells[at % 2500].name + \"-\" + int_to_text(at)\n        set total = total + len(t) + held.cells[at % 2500].parts[0]\n        set at = at + 1\n    return total\n\nfn main() -> Unit:\n    let held = holder(2500)\n    print(walk(held, 40000))\n    print(held.cells[2499].name)\n"
+    );
+    let output = check("field-list-garbage", &source, "walk", true);
+    assert!(output.contains("c2499"), "{output}");
+}
+
+/// More field lists than the arena remembers, read in turn and twice over, give their own items.
+#[cfg(feature = "jit")]
+#[test]
+fn more_field_lists_than_the_arena_remembers_are_read_right() {
+    let source = format!(
+        "{HOLDER}fn walk(all: List[Holder], rounds: Int) -> Int:\n    var total = 0\n    var at = 0\n    while at < rounds:\n        let cells = all[at % len(all)].cells\n        set total = total + cells[at % len(cells)].parts[0] * (at % 7 + 1)\n        set at = at + 1\n    return total\n\nfn main() -> Unit:\n    var all: List[Holder] = []\n    while len(all) < 70:\n        set all = list_push(all, holder(len(all) + 3))\n    print(walk(all, 5000))\n    print(all[69].cells[71].name)\n"
+    );
+    let output = check("many-field-lists", &source, "walk", false);
+    assert!(output.contains("c71"), "{output}");
+}
