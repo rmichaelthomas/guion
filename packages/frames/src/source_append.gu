@@ -49,17 +49,21 @@ pub record PartialFile:
 # Python's `open(path, "w")` refuses it, instead of being replaced by a rename.
 pub fn partial_open(path: Text) -> Result[PartialFile, StdError]:
     let _writable = source_check_writable(path)?
+    # The piece file is `NAME.partN`, N the first number whose claim (a symbolic link `NAME.partN.lock`, which only one writer can
+    # make) is free, so two writers at once never write the same piece file. A piece file with no claim, left by a write that was
+    # killed before the claim existed, is used again from its start.
     var number = 0
     var temporary = path + ".part0"
-    while number < 1000:
+    var claimed = false
+    while number < 1000 and not claimed:
         set temporary = path + ".part" + int_to_text(number)
-        match fs_exists(temporary):
-            Ok(taken):
-                if not taken:
-                    break
-            Err(problem):
-                return Err(append_failure(problem, path))
-        set number = number + 1
+        match fs_make_link("claimed", temporary + ".lock"):
+            Ok(_made):
+                set claimed = true
+            Err(_taken):
+                set number = number + 1
+    if not claimed:
+        return Err(StdError("E_FRAME_VALUE", "1000 files `" + path + ".partN.lock` are there, left by writes that were killed; remove them and their `.partN` files", path, 0, 0))
     # what the file that is there has to keep: its permissions, and (when it is a link) the file the link names
     var mode = 0 - 1
     var link = false
@@ -82,6 +86,7 @@ pub fn partial_open(path: Text) -> Result[PartialFile, StdError]:
         Ok(writer):
             return Ok(PartialFile(writer, temporary, path, mode, link))
         Err(problem):
+            let _released = fs_remove(temporary + ".lock")
             return Err(append_failure(problem, path))
 
 pub fn partial_write(file: PartialFile, text: Text) -> Result[Unit, StdError]:
@@ -101,6 +106,11 @@ pub fn partial_write_bytes(file: PartialFile, data: Bytes) -> Result[Unit, StdEr
 # Closes the piece file and puts it in place of the old file, with the old file's permissions; a path that is a link keeps being a
 # link: the new contents are written into the file it names.
 pub fn partial_finish(file: PartialFile) -> Result[Unit, StdError]:
+    let done = partial_put(file)
+    let _released = fs_remove(file.temporary + ".lock")
+    return done
+
+fn partial_put(file: PartialFile) -> Result[Unit, StdError]:
     match fs_close_writer(file.writer):
         Ok(_closed):
             let _closed_ok = 0
@@ -132,3 +142,4 @@ pub fn partial_finish(file: PartialFile) -> Result[Unit, StdError]:
 pub fn partial_abandon(file: PartialFile) -> Unit:
     let _closed = fs_close_writer(file.writer)
     let _gone = fs_remove(file.temporary)
+    let _released = fs_remove(file.temporary + ".lock")

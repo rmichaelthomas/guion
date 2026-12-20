@@ -135,3 +135,43 @@ fn test_hdf5_refuses_a_read_only_file() -> Unit:
 
 fn test_csv_refuses_a_read_only_file() -> Unit:
     check_kind_refuses_a_read_only_file("csv")
+
+# Two writers at once never write the same piece file: a claim `NAME.partN.lock` (a link only one writer can make) names the piece file
+# a writer uses, and the next writer takes the next number. A claim left by a killed write stays (and is the README's to name); a
+# finished or failed write gives its own back.
+fn check_kind_claims_its_piece_file(kind: Text) -> Unit:
+    let path = clean("claim_" + kind)
+    let _g0 = fs_remove(path + ".part0.lock")
+    let _g1 = fs_remove(path + ".part0")
+    let _g2 = fs_remove(path + ".part1")
+    let _g3 = fs_remove(path + ".part1.lock")
+    assert(is_ok(put(kind, path)))
+    match fs_exists(path + ".part0.lock"):
+        Ok(there):
+            assert( not there)
+        Err(_problem):
+            assert(false)
+    # another writer holds number 0: this one writes number 1, and the first writer's piece file is never touched
+    assert(is_ok(fs_make_link("claimed", path + ".part0.lock")))
+    assert(is_ok(put_rows(kind, path, 50)))
+    # the claim alone kept the number: its piece file was not created by this write
+    match fs_exists(path + ".part0"):
+        Ok(there):
+            assert( not there)
+        Err(_problem):
+            assert(false)
+    match fs_exists(path + ".part1.lock"):
+        Ok(there):
+            assert( not there)
+        Err(_problem):
+            assert(false)
+    let _gone = fs_remove(path + ".part0.lock")
+
+fn test_hdf5_claims_its_piece_file() -> Unit:
+    check_kind_claims_its_piece_file("hdf5")
+
+fn test_csv_claims_its_piece_file() -> Unit:
+    check_kind_claims_its_piece_file("csv")
+
+fn test_json_claims_its_piece_file() -> Unit:
+    check_kind_claims_its_piece_file("json")
