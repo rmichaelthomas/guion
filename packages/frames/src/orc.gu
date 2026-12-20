@@ -1121,14 +1121,18 @@ fn orc_timestamp_column(ctx: OrcCtx, id: Int, name: Text, instant: Bool, valid: 
         set origin = orc_epoch_of(ctx.zone)?
     if array_min(secs) < -62135596800 - origin or array_max(secs) > 253402300799 - origin + 86400:
         return Err(orc_value_fail("column `" + name + "` has a time outside the years 1 to 9999"))
-    if array_min(coded) < 0:
-        return Err(orc_value_fail("column `" + name + "` has a negative nanosecond count"))
+    # the nanoseconds: the count (with its trailing zeros folded in the low three bits). Java writers keep them from 0 to
+    # 999,999,999 and, before 1970, seconds that count one more than the floor; C++ writers keep the seconds truncated
+    # towards zero and a negative count of nanoseconds for a time before 1970.
     let zeros = array_sub(coded, array_mul_scalar(array_div_scalar(coded, 8), 8))
-    let nanos = array_mul(array_div_scalar(coded, 8), array_take(orc_pow10_table(), zeros))
-    if array_max(nanos) > 999999999:
-        return Err(orc_value_fail("column `" + name + "` has a nanosecond count above 999,999,999"))
+    var nanos = array_mul(array_div_scalar(coded, 8), array_take(orc_pow10_table(), zeros))
+    if array_max(nanos) > 999999999 or array_min(nanos) < -999999999:
+        return Err(orc_value_fail("column `" + name + "` has a nanosecond count beyond one second"))
     var unix = array_add_scalar(secs, origin)
-    let borrow = array_and(array_lt_scalar(unix, 0), array_gt_scalar(nanos, 999999))
+    let negative = array_lt_scalar(nanos, 0)
+    set unix = array_sub(unix, array_to_i64(negative))
+    set nanos = array_add(nanos, array_mul_scalar(array_to_i64(negative), 1000000000))
+    let borrow = array_and(array_and(array_lt_scalar(unix, 0), array_gt_scalar(nanos, 999999)), array_not(negative))
     set unix = array_sub(unix, array_to_i64(borrow))
     if not instant and not orc_is_utc_zone(ctx.zone):
         let offsets = zone_offsets(array_mul_scalar(unix, 1000000), array_bool_full([present], true), ctx.zone)?
