@@ -354,6 +354,11 @@ fn ar_message(data: Bytes, at: Int) -> Result[Option[ArMessage], StdError]:
     if meta_len > size - meta_start:
         return Err(ar_fail("a message's metadata is cut short"))
     let raw = bytes_slice(data, meta_start, meta_start + meta_len)
+    let message = ar_message_from(raw, meta_len, meta_start + meta_len, size - meta_start - meta_len)?
+    return Ok(Some(message))
+
+# The message whose metadata is `raw` (`meta_len` bytes): its body begins at `body_start` and the file has `room` bytes from there.
+fn ar_message_from(raw: Bytes, meta_len: Int, body_start: Int, room: Int) -> Result[ArMessage, StdError]:
     let fb = ArFb(array_to_i64(array_u8_from_bytes(raw)), raw)
     if meta_len < 8:
         return Err(ar_fail("a message's metadata is too short"))
@@ -363,12 +368,38 @@ fn ar_message(data: Bytes, at: Int) -> Result[Option[ArMessage], StdError]:
     let kind = arfb_int(fb, root, 1, 1, false, 0)
     let header = arfb_ref(fb, root, 2)
     let body_len = arfb_int(fb, root, 3, 8, true, 0)
-    let body_start = meta_start + meta_len
-    if body_len < 0 or body_len > size - body_start:
-        return Err(ar_fail("a message's body is cut short (" + int_to_text(body_len) + " bytes expected, " + int_to_text(size - body_start) + " left)"))
+    if body_len < 0 or body_len > room:
+        return Err(ar_fail("a message's body is cut short (" + int_to_text(body_len) + " bytes expected, " + int_to_text(room) + " left)"))
     if header < 0 and kind != 0:
         return Err(ar_fail("a message has no header"))
-    return Ok(Some(ArMessage(kind, fb, header, body_start, body_len, body_start + body_len)))
+    return Ok(ArMessage(kind, fb, header, body_start, body_len, body_start + body_len))
+
+# The message at `at` of a stream in a file taken by ranges (`total` bytes), as `ar_message` reads it from bytes; `body_start` is
+# a place in the file.
+fn ar_message_ranged(path: Text, total: Int, at: Int) -> Result[Option[ArMessage], StdError]:
+    if at >= total:
+        return Ok(None)
+    if at + 4 > total:
+        return Err(ar_fail("the stream is cut short in a message length"))
+    var head_size = 8
+    if head_size > total - at:
+        set head_size = total - at
+    let head = source_read_span(path, total, at, head_size)?
+    let first = ar_u32(head, 0)
+    var meta_len = first
+    var meta_start = at + 4
+    if first == 4294967295:
+        if at + 8 > total:
+            return Err(ar_fail("the stream is cut short in a message length"))
+        set meta_len = ar_u32(head, 4)
+        set meta_start = at + 8
+    if meta_len == 0:
+        return Ok(None)
+    if meta_len > total - meta_start:
+        return Err(ar_fail("a message's metadata is cut short"))
+    let raw = source_read_span(path, total, meta_start, meta_len)?
+    let message = ar_message_from(raw, meta_len, meta_start + meta_len, total - meta_start - meta_len)?
+    return Ok(Some(message))
 
 # One message of an IPC file, found by the footer's block: where it starts, how long its metadata (with any length prefix)
 # is and how long its body is. A message may begin with the continuation marker and a length, with a length alone, or (as
@@ -403,6 +434,14 @@ fn ar_message_block(data: Bytes, offset: Int, meta_total: Int, body_total: Int, 
     if header < 0 and kind != 0:
         return Err(ar_fail("a message has no header"))
     return Ok(ArMessage(kind, fb, header, body_start, body_len, body_start + body_len))
+
+# `ar_message_block` for a file taken by ranges: only the metadata is read; `body_start` is a place in the file.
+fn ar_message_block_ranged(path: Text, total: Int, offset: Int, meta_total: Int, body_total: Int, limit: Int) -> Result[ArMessage, StdError]:
+    if offset < 8 or meta_total < 8 or body_total < 0 or offset > limit or meta_total > limit - offset or body_total > limit - offset - meta_total:
+        return Err(ar_fail("a block of the footer lies outside the file"))
+    let window = source_read_span(path, total, offset - 8, 8 + meta_total)?
+    let found = ar_message_block(window, 8, meta_total, body_total, 8 + meta_total + body_total)?
+    return Ok(ArMessage(found.kind, found.fb, found.header, offset + meta_total, found.body_len, offset + meta_total + found.body_len))
 
 # The blocks of the footer: the dictionary blocks, then the record-batch blocks, each [offset, metadata length, body length].
 record ArFooter:
@@ -446,6 +485,17 @@ fn ar_footer(data: Bytes) -> Result[ArFooter, StdError]:
     for entry in batches:
         set merged = list_push(merged, entry)
     return Ok(ArFooter(fb, schema, merged, start))
+
+# `ar_footer` for a file taken by ranges: the footer and its length are read from the end.
+fn ar_footer_ranged(path: Text, total: Int) -> Result[ArFooter, StdError]:
+    let tail = source_read_span(path, total, total - 10, 10)?
+    let footer_len = ar_u32(tail, 0)
+    if footer_len < 8 or footer_len > total - 10 - 8:
+        return Err(ar_fail("the footer of an IPC file is outside the file"))
+    let start = total - 10 - footer_len
+    # the 8 bytes before the footer come too, so the footer's bounds are checked as they are in the whole file
+    let found = ar_footer(source_read_span(path, total, start - 8, footer_len + 18)?)?
+    return Ok(ArFooter(found.fb, found.schema, found.blocks, start))
 
 # ---------------------------------------------------------------------------------------------------------------
 # Bits and buffers
@@ -1545,6 +1595,62 @@ fn ar_offsets_plain(batch: ArBatch, index: Int, length: Int, wide: Bool) -> Resu
 # ---------------------------------------------------------------------------------------------------------------
 
 fn ar_batch_of(data: Bytes, message: ArMessage, table: Int, swaps: Array[i64]) -> Result[ArBatch, StdError]:
+    return ar_batch_with(bytes_slice(data, message.body_start, message.body_start + message.body_len), message, table, swaps)
+
+# The batch of a message of a file taken by ranges: the buffers of the fields that are `picked` are read (each from its place in
+# the file), the others are left empty (they are skipped, never read), so a column not asked for costs no bytes.
+fn ar_batch_ranged(path: Text, total: Int, message: ArMessage, table: Int, fields: List[ArField], picked: List[Bool], swaps: Array[i64]) -> Result[ArBatch, StdError]:
+    let shell = ar_batch_with(bytes_from_ints([]), message, table, swaps)?
+    let count = array_size(shell.bufs) // 2
+    var needed: List[Bool] = []
+    var at = 0
+    while at < count:
+        set needed = list_push(needed, false)
+        set at = at + 1
+    var current = ArPos(0, 0, 0)
+    var index = 0
+    while index < len(fields):
+        let next = ar_skip(shell, fields[index], current)
+        if picked[index]:
+            var buf = current.buf
+            while buf < next.buf and buf < count:
+                set needed = list_set(needed, buf, true)
+                set buf = buf + 1
+        set current = next
+        set index = index + 1
+    var pieces: List[Bytes] = []
+    var places: List[Int] = []
+    var used = 0
+    var buf = 0
+    while buf < count:
+        var offset = 0
+        var length = 0
+        if needed[buf]:
+            set offset = array_get(shell.bufs, 2 * buf)
+            set length = array_get(shell.bufs, 2 * buf + 1)
+            if offset < 0 or length < 0 or offset > message.body_len or length > message.body_len - offset:
+                return Err(ar_fail("buffer " + int_to_text(buf) + " (offset " + int_to_text(offset) + ", " + int_to_text(length) + " bytes) lies outside the " + int_to_text(message.body_len) + "-byte body"))
+            if length > 0:
+                set pieces = list_push(pieces, source_read_span(path, total, message.body_start + offset, length)?)
+            set places = list_push(places, used)
+            set used = used + length
+            if used > source_span_limit():
+                return Err(ar_fail("the buffers of the columns asked for in one record batch hold " + int_to_text(used) + " bytes, more than a run may hold at once (" + int_to_text(source_span_limit()) + " bytes: allocation_limit_bytes is " + int_to_text(docio_limit("allocation_bytes")) + " in guion.toml [runtime], and a value of bytes is at most 64 MiB); write the file with smaller record batches"))
+        else:
+            set places = list_push(places, 0)
+        set places = list_push(places, length)
+        set buf = buf + 1
+    var body = bytes_from_ints([])
+    if len(pieces) == 1:
+        set body = pieces[0]
+    else if len(pieces) > 1:
+        set body = bytes_join(pieces)
+    return Ok(ArBatch(body, shell.nodes, array_i64(places), shell.variadic, shell.codec, false, swaps, shell.legacy))
+
+fn ar_no_batch() -> ArBatch:
+    return ArBatch(bytes_from_ints([]), ar_no_ints(), ar_no_ints(), ar_no_ints(), -1, true, ar_no_ints(), false)
+
+fn ar_batch_with(body_bytes: Bytes, message: ArMessage, table: Int, swaps: Array[i64]) -> Result[ArBatch, StdError]:
     let fb = message.fb
     let nodes_at = arfb_ref(fb, table, 1)
     let node_count = arfb_len(fb, nodes_at, 16)
@@ -1569,7 +1675,7 @@ fn ar_batch_of(data: Bytes, message: ArMessage, table: Int, swaps: Array[i64]) -
             return Err(ar_unsupported("a body compressed with codec " + int_to_text(codec)))
         if arfb_int(fb, compression, 1, 1, true, 0) != 0:
             return Err(ar_unsupported("a body compressed by a method other than buffer"))
-    let body = bytes_slice(data, message.body_start, message.body_start + message.body_len)
+    let body = body_bytes
     # metadata before version 5 (4 is the number 3) has a validity bitmap in front of the buffers of a union
     let legacy = arfb_int(fb, arfb_uint(fb, 0, 4), 0, 2, true, 4) < 4
     return Ok(ArBatch(body, nodes, bufs, variadic, codec, false, swaps, legacy))
@@ -1727,14 +1833,28 @@ fn ar_decode_codes(batch: ArBatch, field: ArField, pos: ArPos) -> Result[ArOut, 
     return Ok(ArOut(column_from_i64(field.name, codes, array_ge_scalar(codes, -1)), ArPos(next.node, b + 2, next.var_at)))
 
 fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, StdError]:
+    return ar_read_src(data, wanted, use_pandas, "", -1)
+
+# `ar_read` of the bytes `data`; when `total` is not -1 the file at `path` (of `total` bytes) is taken by ranges and `data` is its
+# first bytes: the footer, each message and the buffers of the columns asked for are read as they are needed.
+fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, total: Int) -> Result[Frame, StdError]:
+    let ranged = total >= 0
+    var size_all = len(data)
+    if ranged:
+        set size_all = total
     if len(data) >= 4 and data[0] == 70 and data[1] == 69 and data[2] == 65 and data[3] == 49:
-        return ar_feather1(data, wanted)
+        return ar_feather1_src(data, wanted, path, total)
     var at = 0
     var is_file = false
     if ar_has_magic(data, 0):
         set is_file = true
         set at = 8
-        if len(data) < 8 + 6 + 4 or not ar_has_magic(data, len(data) - 6):
+        if size_all < 8 + 6 + 4:
+            return Err(ar_fail("an IPC file without its closing magic: it is cut short or damaged"))
+        if ranged:
+            if not ar_has_magic(source_read_span(path, total, total - 6, 6)?, 0):
+                return Err(ar_fail("an IPC file without its closing magic: it is cut short or damaged"))
+        else if not ar_has_magic(data, len(data) - 6):
             return Err(ar_fail("an IPC file without its closing magic: it is cut short or damaged"))
     var schema: Option[ArSchema] = None
     var picks: List[Int] = []
@@ -1760,7 +1880,10 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
     var footer = ArFooter(ArFb(ar_no_ints(), bytes_from_ints([])), -1, [], 0)
     var block = -1
     if is_file:
-        set footer = ar_footer(data)?
+        if ranged:
+            set footer = ar_footer_ranged(path, total)?
+        else:
+            set footer = ar_footer(data)?
     let file_limit = footer.start
     while true:
         var found: Option[ArMessage] = None
@@ -1769,8 +1892,13 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                 set found = Some(ArMessage(1, footer.fb, footer.schema, 0, 0, 0))
             else if block < len(footer.blocks):
                 let place = footer.blocks[block]
-                set found = Some(ar_message_block(data, place[0], place[1], place[2], file_limit)?)
+                if ranged:
+                    set found = Some(ar_message_block_ranged(path, total, place[0], place[1], place[2], file_limit)?)
+                else:
+                    set found = Some(ar_message_block(data, place[0], place[1], place[2], file_limit)?)
             set block = block + 1
+        else if ranged:
+            set found = ar_message_ranged(path, total, at)?
         else:
             set found = ar_message(data, at)?
         match found:
@@ -1810,7 +1938,11 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                                     var dictionary_swaps = ar_no_ints()
                                     if known.big_endian:
                                         set dictionary_swaps = ar_swaps_of([value_field])
-                                    let batch = ar_batch_of(data, message, table, dictionary_swaps)?
+                                    var batch = ar_no_batch()
+                                    if ranged:
+                                        set batch = ar_batch_ranged(path, total, message, table, [value_field], [true], dictionary_swaps)?
+                                    else:
+                                        set batch = ar_batch_of(data, message, table, dictionary_swaps)?
                                     set inflated = inflated + ar_inflated_size(batch)
                                     if inflated > memory // 2:
                                         return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
@@ -1856,12 +1988,16 @@ fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, S
                             var record_swaps = ar_no_ints()
                             if known.big_endian:
                                 set record_swaps = ar_swaps_of(known.fields)
-                            let batch = ar_batch_of(data, message, message.header, record_swaps)?
+                            var batch = ar_no_batch()
+                            if ranged:
+                                set batch = ar_batch_ranged(path, total, message, message.header, known.fields, picked, record_swaps)?
+                            else:
+                                set batch = ar_batch_of(data, message, message.header, record_swaps)?
                             set zero_rows = zero_rows + arfb_int(message.fb, message.header, 0, 8, true, 0)
                             set inflated = inflated + ar_inflated_size(batch)
                             if inflated > memory // 2:
                                 return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
-                            if not batch.empty and array_size(batch.nodes) > 2 * len(data):
+                            if not batch.empty and array_size(batch.nodes) > 2 * size_all:
                                 return Err(ar_fail("a record batch with more nodes than the file has bytes"))
                             var current = ArPos(0, 0, 0)
                             var columns: List[Column] = []
@@ -2249,7 +2385,7 @@ fn ar_v1_int_field(name: Text, type_id: Int) -> ArField:
     return arw_field(name, 2, 64, 0, 0, false)
 
 # One Feather array read as a column, through the same code as an IPC array.
-fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: Int, meta: Int) -> Result[Column, StdError]:
+fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: Int, meta: Int, path: Text, file_total: Int) -> Result[Column, StdError]:
     let type_id = arfb_int(fb, table, 0, 1, true, 0)
     if arfb_int(fb, table, 1, 1, true, 0) != 0:
         return Err(ar_unsupported("a dictionary-encoded Feather array"))
@@ -2261,7 +2397,11 @@ fn ar_v1_array(fb: ArFb, data: Bytes, limit: Int, table: Int, name: Text, kind: 
         return Err(ar_fail("a Feather array lies outside the file"))
     if length * 16 > docio_limit("allocation_bytes"):
         return Err(ar_fail("a Feather array of " + int_to_text(length) + " rows is over the run's allocation limit"))
-    let body = bytes_slice(data, offset, offset + total)
+    var body = bytes_from_ints([])
+    if file_total >= 0:
+        set body = source_read_span(path, file_total, offset, total)?
+    else:
+        set body = bytes_slice(data, offset, offset + total)
     var position = 0
     var locations: List[Int] = []
     if nulls > 0:
@@ -2381,14 +2521,34 @@ fn ar_v1_spend(budget: Int, cost: Int) -> Result[Int, StdError]:
     return Ok(budget - cost)
 
 fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
-    let size = len(data)
-    if size < 16 or data[size - 4] != 70 or data[size - 3] != 69 or data[size - 2] != 65 or data[size - 1] != 49:
+    return ar_feather1_src(data, wanted, "", -1)
+
+# A Feather V1 file of `data`, or (when `total` is not -1) the file at `path` of `total` bytes taken by ranges: the metadata at the
+# end is read, then the array of each column asked for.
+fn ar_feather1_src(whole: Bytes, wanted: List[Text], path: Text, total: Int) -> Result[Frame, StdError]:
+    let ranged = total >= 0
+    var data = whole
+    var size = len(whole)
+    if ranged:
+        set size = total
+        if size >= 16:
+            set data = source_read_span(path, total, total - 8, 8)?
+    if size < 16:
         return Err(ar_fail("a Feather file without its closing `FEA1`: it is cut short or damaged"))
-    let meta_len = ar_u32(data, size - 8)
+    var end = size
+    if ranged:
+        set end = 8
+    if data[end - 4] != 70 or data[end - 3] != 69 or data[end - 2] != 65 or data[end - 1] != 49:
+        return Err(ar_fail("a Feather file without its closing `FEA1`: it is cut short or damaged"))
+    let meta_len = ar_u32(data, end - 8)
     if meta_len < 8 or meta_len > size - 12:
         return Err(ar_fail("a Feather file's metadata length is outside the file"))
     let limit = size - 8 - meta_len
-    let raw = bytes_slice(data, limit, size - 8)
+    var raw = bytes_from_ints([])
+    if ranged:
+        set raw = source_read_span(path, total, limit, meta_len)?
+    else:
+        set raw = bytes_slice(data, limit, size - 8)
     let fb = ArFb(array_to_i64(array_u8_from_bytes(raw)), raw)
     let root = arfb_uint(fb, 0, 4)
     if root < 4 or root >= meta_len:
@@ -2411,13 +2571,13 @@ fn ar_feather1(data: Bytes, wanted: List[Text]) -> Result[Frame, StdError]:
             return Err(ar_fail("a Feather column has no values"))
         if len(wanted) == 0 or list_contains(wanted, name):
             set work = ar_v1_spend(work, ar_v1_cost(fb, values))?
-            var column = ar_v1_array(fb, data, limit, values, name, kind, meta)?
+            var column = ar_v1_array(fb, data, limit, values, name, kind, meta, path, total)?
             if kind == 1:
                 let levels_table = arfb_ref(fb, meta, 0)
                 if levels_table < 0:
                     return Err(ar_fail("a Feather category has no levels"))
                 set work = ar_v1_spend(work, ar_v1_cost(fb, levels_table))?
-                let levels = ar_v1_array(fb, data, limit, levels_table, "categories", 0, -1)?
+                let levels = ar_v1_array(fb, data, limit, levels_table, "categories", 0, -1, path, total)?
                 var codes = ar_no_ints()
                 if column_len(column) > 0:
                     set codes = ar_as_ints(column)
@@ -2461,8 +2621,32 @@ pub fn frame_read_arrow_stream(data: Bytes) -> Result[Frame, StdError]:
     return ar_read(data, [], true)
 
 pub fn frame_read_feather_columns(path: Text, columns: List[Text]) -> Result[Frame, StdError]:
+    let size = source_ranged_size(path, "infer")?
+    if size >= 0:
+        return ar_read_ranged(path, size, columns)
     let data = source_read_bytes(path, "infer")?
     match ar_read(data, columns, true):
+        Ok(frame):
+            return Ok(frame)
+        Err(problem):
+            return Err(ar_path_failure(problem, path))
+
+# A plain local file of `size` bytes taken by ranges whatever its size (a file over the run's `file_bytes` limit is always taken so):
+# an Arrow IPC file by its footer and record batches (only the buffers of the columns asked for are read), a stream by its
+# messages, a Feather V1 file by its columns.
+pub fn frame_read_arrow_ranged(path: Text, columns: List[Text]) -> Result[Frame, StdError]:
+    match fs_size(path):
+        Ok(size):
+            return ar_read_ranged(path, size, columns)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+fn ar_read_ranged(path: Text, size: Int, columns: List[Text]) -> Result[Frame, StdError]:
+    var head_size = 8
+    if head_size > size:
+        set head_size = size
+    let head = source_read_span(path, size, 0, head_size)?
+    match ar_read_src(head, columns, true, path, size):
         Ok(frame):
             return Ok(frame)
         Err(problem):
