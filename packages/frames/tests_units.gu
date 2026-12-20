@@ -9040,6 +9040,26 @@ fn test_op_groupmedian_s_naive() -> Unit:
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_s_naive", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/s/]:1577836801|788875200")
 
+fn test_op_group_std_s_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_s_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/s/]:1|1115760194")
+
+fn test_op_group_sem_s_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_s_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/s/]:0|788961599")
+
+fn test_op_group_q03_s_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_s_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/s/]:1577836800|473290560")
+
+fn test_op_std_scalar_s_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_s_naive", out_scalar(column_std_scalar(t)), "duration:644184448000000")
+
 fn test_op_groupcount_s_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
@@ -9145,6 +9165,26 @@ fn test_op_groupmedian_s_utc() -> Unit:
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_s_utc", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/s/UTC]:1577836801|788875200")
 
+fn test_op_group_std_s_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "UTC", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_s_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/s/]:1|1115760194")
+
+fn test_op_group_sem_s_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "UTC", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_s_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/s/]:0|788961599")
+
+fn test_op_group_q03_s_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "UTC", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_s_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/s/UTC]:1577836800|473290560")
+
+fn test_op_std_scalar_s_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "UTC", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_s_utc", out_scalar(column_std_scalar(t)), "duration:644184448000000")
+
 fn test_op_groupcount_s_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "s", "UTC", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
@@ -9229,6 +9269,26 @@ fn test_op_groupmedian_ms_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_ms_naive", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/ms/]:1577836800561|788875200122")
+
+fn test_op_group_std_ms_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_ms_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/ms/]:506|1115760194910")
+
+fn test_op_group_sem_ms_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_ms_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/ms/]:253|788961599999")
+
+fn test_op_group_q03_ms_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_ms_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/ms/]:1577836800123|473290560122")
+
+fn test_op_std_scalar_ms_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_ms_naive", out_scalar(column_std_scalar(t)), "duration:644184449026000")
 
 fn test_op_groupcount_ms_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
@@ -9335,6 +9395,26 @@ fn test_op_groupmedian_ms_utc() -> Unit:
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_ms_utc", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/ms/UTC]:1577836800561|788875200122")
 
+fn test_op_group_std_ms_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "UTC", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_ms_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/ms/]:506|1115760194910")
+
+fn test_op_group_sem_ms_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "UTC", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_ms_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/ms/]:253|788961599999")
+
+fn test_op_group_q03_ms_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "UTC", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_ms_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/ms/UTC]:1577836800123|473290560122")
+
+fn test_op_std_scalar_ms_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "UTC", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_ms_utc", out_scalar(column_std_scalar(t)), "duration:644184449026000")
+
 fn test_op_groupcount_ms_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "ms", "UTC", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
@@ -9419,6 +9499,26 @@ fn test_op_groupmedian_us_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_us_naive", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/us/]:1577836800123728|788875200123456")
+
+fn test_op_group_std_us_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_us_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/us/]:438180|1115760194911576")
+
+fn test_op_group_sem_us_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_us_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/us/]:219090|788961600000000")
+
+fn test_op_group_q03_us_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_us_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/us/]:1577836800123457|473290560123456")
+
+fn test_op_std_scalar_us_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_us_naive", out_scalar(column_std_scalar(t)), "duration:644184448954882")
 
 fn test_op_groupcount_us_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
@@ -9525,6 +9625,26 @@ fn test_op_groupmedian_us_utc() -> Unit:
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_us_utc", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/us/UTC]:1577836800123728|788875200123456")
 
+fn test_op_group_std_us_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "UTC", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_std_us_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/us/]:438180|1115760194911576")
+
+fn test_op_group_sem_us_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "UTC", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_sem_us_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/us/]:219090|788961600000000")
+
+fn test_op_group_q03_us_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "UTC", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_us_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/us/UTC]:1577836800123457|473290560123456")
+
+fn test_op_std_scalar_us_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "UTC", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_us_utc", out_scalar(column_std_scalar(t)), "duration:644184448954882")
+
 fn test_op_groupcount_us_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "us", "UTC", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
@@ -9609,6 +9729,24 @@ fn test_op_groupmedian_ns_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_ns_naive", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/ns/]:1577836800123456790|788875200123456789")
+
+fn test_op_group_std_ns_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456789, 1577836800123456806, 1577836800123460789, 1577836800123580245, 1577836800223456788, 1577836800123456794, 1577836800131234566, 1577836801123456789, 1577836800123456792, 1577836800123457289, 1577836800123456831], [true, true, true, true, true, true, true, true, true, true, false]), column_i64("k", [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1])])
+    same("group_std_ns_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/ns/]:43980425|447199737")
+
+fn test_op_group_sem_ns_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456789, 1577836800123456806, 1577836800123460789, 1577836800123580245, 1577836800223456788, 1577836800123456794, 1577836800131234566, 1577836801123456789, 1577836800123456792, 1577836800123457289, 1577836800123456831], [true, true, true, true, true, true, true, true, true, true, false]), column_i64("k", [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1])])
+    same("group_sem_ns_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/ns/]:19668644|199993802")
+
+fn test_op_group_q03_ns_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_ns_naive", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/ns/]:1577836800123456789|473290560123456789")
+
+fn test_op_std_scalar_ns_naive() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_ns_naive", out_scalar(column_std_scalar(t)), "duration:644184448954837.632")
 
 fn test_op_groupcount_ns_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
@@ -9715,6 +9853,24 @@ fn test_op_groupmedian_ns_utc() -> Unit:
     let t = unwrap(frame_column(f, "t"))
     same("groupmedian_ns_utc", out_frame(frame_group(f, ["k"], ["t:median"])), "k[i64//]:0|1\nt_median[timestamp/ns/UTC]:1577836800123456790|788875200123456789")
 
+fn test_op_group_std_ns_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456789, 1577836800123456806, 1577836800123460789, 1577836800123580245, 1577836800223456788, 1577836800123456794, 1577836800131234566, 1577836801123456789, 1577836800123456792, 1577836800123457289, 1577836800123456831], [true, true, true, true, true, true, true, true, true, true, false]), column_i64("k", [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1])])
+    same("group_std_ns_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:std"])), "k[i64//]:0|1\nt_std[duration/ns/]:43980425|447199737")
+
+fn test_op_group_sem_ns_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456789, 1577836800123456806, 1577836800123460789, 1577836800123580245, 1577836800223456788, 1577836800123456794, 1577836800131234566, 1577836801123456789, 1577836800123456792, 1577836800123457289, 1577836800123456831], [true, true, true, true, true, true, true, true, true, true, false]), column_i64("k", [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1])])
+    same("group_sem_ns_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:sem"])), "k[i64//]:0|1\nt_sem[duration/ns/]:19668644|199993802")
+
+fn test_op_group_q03_ns_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("group_q03_ns_utc", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["t:q0.3"])), "k[i64//]:0|1\nt_q0.3[timestamp/ns/UTC]:1577836800123456789|473290560123456789")
+
+fn test_op_std_scalar_ns_utc() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
+    let t = unwrap(frame_column(f, "t"))
+    same("std_scalar_ns_utc", out_scalar(column_std_scalar(t)), "duration:644184448954837.632")
+
 fn test_op_groupcount_ns_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
@@ -9774,6 +9930,31 @@ fn test_op_groupmean_dur_s() -> Unit:
     let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
     let d = unwrap(frame_column(f, "d"))
     same("groupmean_dur_s", out_frame(frame_group(f, ["k"], ["d:mean"])), "k[i64//]:0|1\nd_mean[duration/s/]:-1|30000")
+
+fn test_op_group_std_dur_s() -> Unit:
+    let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_std_dur_s", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:std"])), "k[i64//]:0|1\nd_std[duration/s/]:5|51960")
+
+fn test_op_group_sem_dur_s() -> Unit:
+    let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_sem_dur_s", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:sem"])), "k[i64//]:0|1\nd_sem[duration/s/]:4|29999")
+
+fn test_op_group_q03_dur_s() -> Unit:
+    let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_q03_dur_s", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:q0.3"])), "k[i64//]:0|1\nd_q0.3[duration/s/]:-2|1")
+
+fn test_op_std_scalar_dur_s() -> Unit:
+    let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("std_scalar_dur_s", out_scalar(column_std_scalar(d)), "duration:40249000000")
+
+fn test_op_agg_std_dur_s() -> Unit:
+    let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("agg_std_dur_s", out_frame(frame_agg(unwrap(frame_select(f, ["d"])), ["d:std"])), "index[text//]:std\nd[duration/s/]:40249")
 
 fn test_op_groupmedian_dur_s() -> Unit:
     let f = build([cspec("d", "duration", "s", "", [3, 1, 0, 1, -5, 90000], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
@@ -9850,6 +10031,31 @@ fn test_op_groupmean_dur_ms() -> Unit:
     let d = unwrap(frame_column(f, "d"))
     same("groupmean_dur_ms", out_frame(frame_group(f, ["k"], ["d:mean"])), "k[i64//]:0|1\nd_mean[duration/ms/]:-1001|30000669")
 
+fn test_op_group_std_dur_ms() -> Unit:
+    let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_std_dur_ms", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:std"])), "k[i64//]:0|1\nd_std[duration/ms/]:5659|51960948")
+
+fn test_op_group_sem_dur_ms() -> Unit:
+    let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_sem_dur_ms", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:sem"])), "k[i64//]:0|1\nd_sem[duration/ms/]:4002|29999667")
+
+fn test_op_group_q03_dur_ms() -> Unit:
+    let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_q03_dur_ms", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:q0.3"])), "k[i64//]:0|1\nd_q0.3[duration/ms/]:-2601|1002")
+
+fn test_op_std_scalar_dur_ms() -> Unit:
+    let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("std_scalar_dur_ms", out_scalar(column_std_scalar(d)), "duration:40249225000")
+
+fn test_op_agg_std_dur_ms() -> Unit:
+    let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("agg_std_dur_ms", out_frame(frame_agg(unwrap(frame_select(f, ["d"])), ["d:std"])), "index[text//]:std\nd[duration/ms/]:40249225")
+
 fn test_op_groupmedian_dur_ms() -> Unit:
     let f = build([cspec("d", "duration", "ms", "", [3001, 1002, 0, 1002, -5003, 90000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
     let d = unwrap(frame_column(f, "d"))
@@ -9925,6 +10131,31 @@ fn test_op_groupmean_dur_us() -> Unit:
     let d = unwrap(frame_column(f, "d"))
     same("groupmean_dur_us", out_frame(frame_group(f, ["k"], ["d:mean"])), "k[i64//]:0|1\nd_mean[duration/us/]:-1000001|30000666669")
 
+fn test_op_group_std_dur_us() -> Unit:
+    let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_std_dur_us", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:std"])), "k[i64//]:0|1\nd_std[duration/us/]:5656857|51960946877")
+
+fn test_op_group_sem_dur_us() -> Unit:
+    let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_sem_dur_us", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:sem"])), "k[i64//]:0|1\nd_sem[duration/us/]:4000002|29999666667")
+
+fn test_op_group_q03_dur_us() -> Unit:
+    let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_q03_dur_us", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:q0.3"])), "k[i64//]:0|1\nd_q0.3[duration/us/]:-2600001|1000002")
+
+fn test_op_std_scalar_dur_us() -> Unit:
+    let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("std_scalar_dur_us", out_scalar(column_std_scalar(d)), "duration:40249223708")
+
+fn test_op_agg_std_dur_us() -> Unit:
+    let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("agg_std_dur_us", out_frame(frame_agg(unwrap(frame_select(f, ["d"])), ["d:std"])), "index[text//]:std\nd[duration/us/]:40249223708")
+
 fn test_op_groupmedian_dur_us() -> Unit:
     let f = build([cspec("d", "duration", "us", "", [3000001, 1000002, 0, 1000002, -5000003, 90000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
     let d = unwrap(frame_column(f, "d"))
@@ -9999,6 +10230,31 @@ fn test_op_groupmean_dur_ns() -> Unit:
     let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
     let d = unwrap(frame_column(f, "d"))
     same("groupmean_dur_ns", out_frame(frame_group(f, ["k"], ["d:mean"])), "k[i64//]:0|1\nd_mean[duration/ns/]:-1000000001|30000666666669")
+
+fn test_op_group_std_dur_ns() -> Unit:
+    let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_std_dur_ns", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:std"])), "k[i64//]:0|1\nd_std[duration/ns/]:5656854252|51960946876798")
+
+fn test_op_group_sem_dur_ns() -> Unit:
+    let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_sem_dur_ns", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:sem"])), "k[i64//]:0|1\nd_sem[duration/ns/]:4000000002|29999666666667")
+
+fn test_op_group_q03_dur_ns() -> Unit:
+    let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("group_q03_dur_ns", out_frame(grouped_agg(unwrap(frame_groupby(f, ["k"])), ["d:q0.3"])), "k[i64//]:0|1\nd_q0.3[duration/ns/]:-2600000001|1000000002")
+
+fn test_op_std_scalar_dur_ns() -> Unit:
+    let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("std_scalar_dur_ns", out_scalar(column_std_scalar(d)), "duration:40249223706.801")
+
+fn test_op_agg_std_dur_ns() -> Unit:
+    let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])
+    let d = unwrap(frame_column(f, "d"))
+    same("agg_std_dur_ns", out_frame(frame_agg(unwrap(frame_select(f, ["d"])), ["d:std"])), "index[text//]:std\nd[duration/ns/]:40249223706801")
 
 fn test_op_groupmedian_dur_ns() -> Unit:
     let f = build([cspec("d", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6]), column_i64("k", [0, 1, 0, 1, 0, 1])])

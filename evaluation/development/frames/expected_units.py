@@ -915,6 +915,40 @@ for unit in UNITS:
         else:
             more2("groupmean", "out_frame(frame_group(f, [\"k\"], [\"t:mean\"]))", lambda: dfk.groupby("k")[["t"]].mean().reset_index().rename(columns={"t": "t_mean"}))
             more2("groupmedian", "out_frame(frame_group(f, [\"k\"], [\"t:median\"]))", lambda: dfk.groupby("k")[["t"]].median().reset_index().rename(columns={"t": "t_median"}))
+        # the spread and the quantile of a group: a duration (the spread) in the unit of the column, cut toward zero as pandas does
+        for how, pfn in [("std", lambda g: g.std()), ("sem", lambda g: g.sem()), ("q0.3", lambda g: g.quantile(0.3))]:
+            if how in ("std", "sem") and exact:
+                # pandas takes the spread of the raw nanosecond counts as float64 (steps of 256 at these magnitudes) and is off in the
+                # last digits; Guion counts from the group's smallest value, so on a cluster of stamps its answer is the exact one: the
+                # exact value (50 digits, cut toward zero) is worked out here on a frame of stamps close together
+                import decimal, fractions
+                decimal.getcontext().prec = 60
+                cluster = [1577836800123456789 + d for d in [0, 17, 4000, 123456, 99999999, 5, 7777777, 1000000000, 3, 500, 42]]
+                cvalid = [True] * 10 + [False]
+                cc = Col("t", "timestamp", unit, tz, cluster, cvalid)
+                ck = Col("k", "i64", None, None, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1])
+                def spread(vs, how=how):
+                    if len(vs) < 2:
+                        return None
+                    mean = fractions.Fraction(sum(vs), len(vs))
+                    var = sum((fractions.Fraction(v) - mean) ** 2 for v in vs) / (len(vs) - 1)
+                    if how == "sem":
+                        var = var / len(vs)
+                    return int(decimal.Decimal(var.numerator) / decimal.Decimal(var.denominator)).sqrt() if False else int((decimal.Decimal(var.numerator) / decimal.Decimal(var.denominator)).sqrt())
+                got = []
+                for kk in [0, 1]:
+                    got.append(spread([v for v, ok, kv in zip(cc.vals, cc.valid, ck.vals) if ok and kv == kk]))
+                opcase("group_%s_%s" % (how, tag), ["let f = %s" % gframe([cc, ck]), "out_frame(grouped_agg(unwrap(frame_groupby(f, [\"k\"])), [\"t:%s\"]))" % how], ["k[i64//]:0|1", "t_%s[duration/ns/]:" % how + "|".join("NA" if v is None else str(v) for v in got)])
+            elif how == "q0.3" and exact:
+                def gq(vs, q=0.3):
+                    pos = q * (len(vs) - 1)
+                    b = int(pos)
+                    a = min(b + 1, len(vs) - 1)
+                    return vs[b] + int((vs[a] - vs[b]) * (pos - b))
+                more2("group_" + how.replace(".", ""), "out_frame(grouped_agg(unwrap(frame_groupby(f, [\"k\"])), [\"t:%s\"]))" % how, lambda: ["k[i64//]:0|1", "t_q0.3[timestamp/ns/%s]:" % tz + "|".join(str(v) for v in gmm(gq))])
+            else:
+                more2("group_" + how.replace(".", ""), "out_frame(grouped_agg(unwrap(frame_groupby(f, [\"k\"])), [\"t:%s\"]))" % how, lambda pfn=pfn, how=how: pfn(dfk.groupby("k")[["t"]]).reset_index().rename(columns={"t": "t_" + how}))
+        more2("std_scalar", "out_scalar(column_std_scalar(t))", lambda: [sc("duration", S.std().as_unit("ns").value)])
         more2("groupcount", "out_frame(frame_group(f, [\"k\"], [\"t:count\"]))", lambda: dfk.groupby("k")[["t"]].count().reset_index().rename(columns={"t": "t_count"}))
         more2("groupnunique", "out_frame(frame_group(f, [\"k\"], [\"t:nunique\"]))", lambda: dfk.groupby("k")[["t"]].nunique().reset_index().rename(columns={"t": "t_nunique"}))
         more2("groupmin", "out_frame(frame_group(f, [\"k\"], [\"t:min\"]))", lambda: dfk.groupby("k")[["t"]].min().reset_index().rename(columns={"t": "t_min"}))
@@ -968,6 +1002,10 @@ for unit in UNITS:
     d2("value_counts_value", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(d)), \"value\"))))", lambda: D.value_counts(sort=True).reset_index().iloc[:, 0].rename("x"))
     d2("quantile", "out_col(column_quantiles(d, [0.5, 0.25], \"linear\"))", lambda: D.quantile([0.5, 0.25]).reset_index(drop=True).rename("x"))
     d2("groupmean", "out_frame(frame_group(f, [\"k\"], [\"d:mean\"]))", lambda: ddf.groupby("k")[["d"]].mean().reset_index().rename(columns={"d": "d_mean"}))
+    for how, pfn in [("std", lambda g: g.std()), ("sem", lambda g: g.sem()), ("q0.3", lambda g: g.quantile(0.3))]:
+        d2("group_" + how.replace(".", ""), "out_frame(grouped_agg(unwrap(frame_groupby(f, [\"k\"])), [\"d:%s\"]))" % how, lambda pfn=pfn, how=how: pfn(ddf.groupby("k")[["d"]]).reset_index().rename(columns={"d": "d_" + how}))
+    d2("std_scalar", "out_scalar(column_std_scalar(d))", lambda: [sc("duration", D.std().as_unit("ns").value)])
+    d2("agg_std", "out_frame(frame_agg(unwrap(frame_select(f, [\"d\"])), [\"d:std\"]))", lambda: ["index[text//]:std", "d[duration/%s/]:%d" % (unit, D.std().as_unit(unit).value // {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}[unit])])
     d2("groupmedian", "out_frame(frame_group(f, [\"k\"], [\"d:median\"]))", lambda: ddf.groupby("k")[["d"]].median().reset_index().rename(columns={"d": "d_median"}))
     d2("cast_i64", "out_col(column_cast(d, \"i64\"))", lambda: [i64line("x", [None if m else int(v) for v, m in zip(D.array.asi8, D.isna())])])
     d2("sum", "out_scalar(column_sum_scalar(d))", lambda: [sc("duration", D.sum().as_unit("ns").value)])

@@ -21,6 +21,7 @@ import "kinds_interval.gu"
 import "missing.gu"
 import "options.gu"
 import "rank.gu"
+import "kinds_duration.gu"
 import "reduce.gu"
 import "scalar.gu"
 
@@ -264,35 +265,6 @@ fn round_to_int(value: Float64) -> Int:
 # `Series.quantile(q)` for several `q`: a column named like the input, one row a quantile. `interpolation` is
 # `linear`, `lower`, `higher`, `midpoint` or `nearest`. A timestamp, date, time or duration column gives the same
 # kind. A `q` outside 0 to 1 is `E_FRAME_VALUE`; a column with no values gives missing results.
-# The quantile of sorted whole counts, exact: the two neighbours are chosen by position and only their gap goes through a Float64.
-fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
-    let last = array_size(sorted) - 1
-    let position = q * int_to_float(last)
-    let below = float_to_int(position)
-    var above = below + 1
-    if above > last:
-        set above = last
-    let fraction = position - int_to_float(below)
-    let low = array_get(sorted, below)
-    let high = array_get(sorted, above)
-    if interpolation == "lower":
-        return low
-    if interpolation == "higher":
-        if fraction > 0.0:
-            return high
-        return low
-    if interpolation == "midpoint":
-        if fraction > 0.0:
-            return low + (high - low) // 2
-        return low
-    if interpolation == "nearest":
-        if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
-            return high
-        return low
-    if low > -9000000000000000 and high < 9000000000000000 and low < 9000000000000000 and high > -9000000000000000:
-        # as pandas: the counts go through float64 (exact up to 2^53) and are cut to whole counts
-        return float_to_int(math_floor(int_to_float(low) + int_to_float(high - low) * fraction))
-    return low + float_to_int(int_to_float(high - low) * fraction)
 
 pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) -> Result[Column, StdError]:
     if kind_is_counting(column_kind(column)):
@@ -661,6 +633,23 @@ pub fn column_mean_scalar(column: Column) -> Result[Scalar, StdError]:
             set row = row + 1
         return Ok(scalar_decimal(decimal_text(divide_even(total, column_count(column)), decimal_scale(column))))
     return Err(err_kind(column, "a number, bool, duration, timestamp or decimal"))
+
+# `Series.std()` (skipna, ddof 1) as a scalar: numbers and bool give an `f64`; a `timestamp` or `duration` column gives a duration in
+# its unit, cut toward zero as pandas does; fewer than two present values give a missing scalar. `var` and `sem` of a timestamp or a
+# duration are errors in pandas and are `E_FRAME_KIND` here.
+pub fn column_std_scalar(column: Column) -> Result[Scalar, StdError]:
+    let kind = column_kind(column)
+    if kind == "timestamp" or kind == "duration":
+        let values = present_ints(column)
+        if array_size(values) < 2:
+            return Ok(scalar_missing())
+        let made = column_duration_units(column_name(column), array_i64([ticks_std(values)]), array_bool_zeros([0]), column_unit(column))?
+        return Ok(column_get(made, 0))
+    match numeric_stat(column, "std", reduce_options())?:
+        Some(value):
+            return Ok(scalar_f64(value))
+        None:
+            return Ok(scalar_missing())
 
 # `Series.median()` of a timestamp, date, time or duration column (the midpoint of the two middle values, rounded
 # to the unit), or of a number column as an `f64`; missing for no value.

@@ -17,6 +17,7 @@ import "kinds_decimal.gu"
 import "kinds_category.gu"
 import "core_calendar.gu"
 import "kinds_units.gu"
+import "kinds_duration.gu"
 import "timestamp.gu"
 
 fn text_order(a: Text, b: Text) -> Int:
@@ -193,6 +194,8 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     let counts = array_count_by(present_codes, groups)
     if (how == "mean" or how == "median") and (column_kind(column) == "timestamp" or column_kind(column) == "duration" or column_kind(column) == "time"):
         return moment_groups(column, how, name, codes, groups)
+    if (how == "std" or how == "sem") and (column_kind(column) == "timestamp" or column_kind(column) == "duration"):
+        return spread_groups(column, how, name, codes, groups)
     if how == "count":
         return Ok(column_from_i64(name, counts, no_mask()))
     if how == "size":
@@ -856,6 +859,54 @@ fn moment_groups(column: Column, how: Text, name: Text, codes: Array[i64], group
         set g = g + 1
     return Ok(column_with_meta_map(column_from_ints_kind(name, column_kind(column), array_i64(ticks), array_bool(present)), column_meta(column)))
 
+# The quantile of each group of a timestamp, duration or time column (linear, as pandas), exact to the count of its unit.
+fn quantile_moment_groups(column: Column, q: Float64, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
+    let counts = array_count_by(codes, groups)
+    let parts = GroupRows(array_argsort(codes), array_concat([array_i64_zeros([1]), array_cumsum(counts)]))
+    var ticks: List[Int] = []
+    var present: List[Bool] = []
+    var g = 0
+    while g < groups:
+        let part = group_sub(column, parts, g)
+        let values = array_sort(array_filter(column_ints(part), column_valid(part)))
+        if array_size(values) == 0:
+            set ticks = list_push(ticks, 0)
+            set present = list_push(present, false)
+        else:
+            set ticks = list_push(ticks, quantile_of_ticks(values, q, "linear"))
+            set present = list_push(present, true)
+        set g = g + 1
+    return Ok(column_with_meta_map(column_from_ints_kind(name, column_kind(column), array_i64(ticks), array_bool(present)), column_meta(column)))
+
+# The standard deviation (`std`) or standard error (`sem`) of each group of a timestamp or duration column: a duration in the column's
+# unit, cut toward zero as pandas does; a group of fewer than two present values is missing. The spread does not depend on the origin,
+# so the counts are taken from the group's smallest (a nanosecond stamp keeps its digits in the floats) when the range allows.
+fn spread_groups(column: Column, how: Text, name: Text, codes: Array[i64], groups: Int) -> Result[Column, StdError]:
+    var present_codes = codes
+    var ints = column_ints(column)
+    if column_missing(column) > 0:
+        set present_codes = array_filter(codes, column_valid(column))
+        set ints = array_filter(ints, column_valid(column))
+    let counts = array_count_by(present_codes, groups)
+    var floats = array_to_f64(ints)
+    if array_size(ints) > 0:
+        let low = array_min(ints)
+        let high = array_max(ints)
+        if high // 2 - low // 2 < 4000000000000000000:
+            # from each group's own smallest value: stamps of one group stay exact when another group is far away
+            let absent = array_filter(array_i64_range(0, groups, 1), array_not(array_gt_scalar(counts, 0)))
+            let origins = array_min_by(array_concat([ints, array_i64_zeros([array_size(absent)])]), array_concat([present_codes, absent]), groups)
+            set floats = array_to_f64(array_sub(ints, array_take(origins, present_codes)))
+    let enough = array_gt_scalar(counts, 1)
+    var variance = group_variance(floats, present_codes, counts, groups)
+    if how == "sem":
+        # pandas takes the square root of the variance over the count (not the quotient of two roots), so a half stays a half
+        let sizes = array_to_f64(array_where(enough, counts, array_i64_full([groups], 1)))
+        set variance = array_div(variance, sizes)
+    let spread = array_sqrt(variance)
+    let safe = array_where(enough, spread, array_f64_zeros([groups]))
+    return column_duration_units(name, array_to_i64(safe), enough, column_unit(column))
+
 # Reductions that run on each group's present values through `reduce.gu`.
 fn reduce_each_group(grouped: Grouped, column: Column, how: Text, name: Text) -> Result[Column, StdError]:
     let parts = group_rows(grouped)
@@ -1011,6 +1062,10 @@ fn aggregate_group_column(grouped: Grouped, column: Column, how: Text, name: Tex
     else if kind == "f32":
         set source = float_column_of(column)
     let base = column_kind(source)
+    if (how == "std" or how == "sem") and (base == "duration" or base == "timestamp"):
+        return Ok([aggregate(source, how, name, codes, groups)?])
+    if is_quantile(how) and (base == "duration" or base == "timestamp" or base == "time"):
+        return Ok([quantile_moment_groups(source, quantile_of(how), name, codes, groups)?])
     if is_function(how) and (base == "i64" or base == "f64" or base == "timestamp" or ((base == "duration" or base == "time") and (how == "min" or how == "max" or (how == "sum" and base == "duration")))):
         return Ok([aggregate(source, how, name, codes, groups)?])
     if base != "i64" and base != "f64":

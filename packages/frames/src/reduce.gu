@@ -6,6 +6,7 @@
 # `mode` lists every most frequent value, and `rank` handles ties by `average`, `min`, `max`, `first`
 # or `dense`. `ReduceOptions` says what a missing value and too few values do.
 
+import "std:math"
 import "column.gu"
 import "options.gu"
 
@@ -312,3 +313,58 @@ pub fn rank_values(values: Array[f64], valid: Array[bool], options: RankOptions)
     if na_option != "keep":
         set present = array_bool_full([count], true)
     return Ok(Ranked(out, present))
+
+# The quantile of sorted whole counts, exact: the two neighbours are chosen by position and only their gap goes through a Float64.
+pub fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let fraction = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    if interpolation == "lower":
+        return low
+    if interpolation == "higher":
+        if fraction > 0.0:
+            return high
+        return low
+    if interpolation == "midpoint":
+        if fraction > 0.0:
+            return low + (high - low) // 2
+        return low
+    if interpolation == "nearest":
+        if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
+            return high
+        return low
+    # pandas cuts the interpolated value toward zero (a count of -2.3 is -2, not -3)
+    if low > -9000000000000000 and high < 9000000000000000 and low < 9000000000000000 and high > -9000000000000000:
+        # the counts go through float64 (exact up to 2^53), as pandas does
+        return float_to_int(int_to_float(low) + int_to_float(high - low) * fraction)
+    let step = int_to_float(high - low) * fraction
+    let whole = float_to_int(math_floor(step))
+    if int_to_float(whole) == step or low + whole >= 0:
+        return low + whole
+    return low + whole + 1
+
+# The standard deviation (divisor n - 1) of whole counts, cut toward zero to a whole count as pandas does for a timestamp or a duration;
+# the counts are taken from the smallest (the spread does not depend on the origin) when the range allows, so the digits of nanosecond
+# stamps survive the float. Fewer than two values give 0.
+pub fn ticks_std(values: Array[i64]) -> Int:
+    if array_size(values) < 2:
+        return 0
+    var floats = array_to_f64(values)
+    let low = array_min(values)
+    if array_max(values) // 2 - low // 2 < 4000000000000000000:
+        set floats = array_to_f64(array_sub_scalar(values, low))
+    match reduce_values(floats, false, "std", reduce_options()):
+        Ok(found):
+            match found:
+                Some(value):
+                    return float_to_int(value)
+                None:
+                    return 0
+        Err(problem):
+            return 0
