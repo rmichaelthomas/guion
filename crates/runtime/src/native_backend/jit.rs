@@ -16,6 +16,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 pub(crate) struct NativeBackend {
@@ -173,6 +174,12 @@ impl NativeBackend {
             return None;
         }
         let mut builder = JITBuilder::new(default_libcall_names()).ok()?;
+        // Set when the memory for machine code is full.
+        let ran_out = Arc::new(AtomicBool::new(false));
+        #[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+        builder.memory_provider(Box::new(super::near_memory::NearMemory::new(
+            ran_out.clone(),
+        )?));
         builder.symbol("guion_reserve_fuel", symbols.reserve_fuel);
         builder.symbol("guion_release_fuel", symbols.release_fuel);
         builder.symbol("guion_poll_cancellation", symbols.poll_cancellation);
@@ -930,6 +937,10 @@ impl NativeBackend {
                     }
                 }
             }
+        }
+        // A function without room has callers already compiled, so the program runs in the VM.
+        if ran_out.load(Ordering::Relaxed) {
+            return None;
         }
         let finalize_start = Instant::now();
         backend.module.finalize_definitions().ok()?;

@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "guion-bootstrap"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-compiler",
  "guion-json",
@@ -930,11 +930,11 @@ dependencies = [
 
 [[package]]
 name = "guion-bytes-search"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "guion-cli"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-compiler",
  "guion-json",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "guion-compiler"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-json",
  "guion-model",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "guion-crypto"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -987,29 +987,29 @@ dependencies = [
 
 [[package]]
 name = "guion-encodings"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "guion-ical"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-tz",
 ]
 
 [[package]]
 name = "guion-json"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "guion-model"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-json",
 ]
 
 [[package]]
 name = "guion-regex"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-bytes-search",
  "guion-unicode",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "guion-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1045,22 +1045,22 @@ dependencies = [
 
 [[package]]
 name = "guion-toml"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "guion-tz"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-vm-core",
 ]
 
 [[package]]
 name = "guion-unicode"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "guion-vm-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-bytes-search",
  "guion-compiler",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "guion-vm-wasm"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-compiler",
  "guion-crypto",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "guion-xml"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-encodings",
  "guion-json",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "guion-json",
  "guion-model",

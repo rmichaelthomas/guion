@@ -31,6 +31,23 @@ fn package_checks_cleanly() {
     assert!(!text(&checked).contains("warning"), "{}", text(&checked));
 }
 
+/// `frames_version()` is written by hand in the source; it follows the manifest.
+#[test]
+fn frames_version_is_the_manifest_version() {
+    let read = |name: &str| std::fs::read_to_string(package().join(name)).expect(name);
+    let manifest = read("guion.toml");
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .expect("the manifest has a version");
+    assert!(
+        read("src/lib.gu").contains(&format!(
+            "pub fn frames_version() -> Text:\n    return {version}\n"
+        )),
+        "frames_version() returns {version}"
+    );
+}
+
 #[test]
 fn package_tests_pass() {
     let tested = guion(&package(), &["test", "tests.gu"]);
