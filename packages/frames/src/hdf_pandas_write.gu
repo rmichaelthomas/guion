@@ -964,16 +964,15 @@ fn hf_u32(n: Int) -> Bytes:
     return w5_u(n, 4)
 
 # A numpy object array of `items` (each already a pickle fragment), as one pickle: shape (n,), dtype object.
-fn hf_object_pickle(items: List[Bytes]) -> Bytes:
-    let n = len(items)
-    var shape = hf_ints([75, n])
+fn hf_object_pickle(body: Bytes, n: Int) -> Bytes:
+    var shape = w5_cat([hf_ints([75]), w5_u(n, 1)])
     if n >= 256:
         set shape = w5_cat([hf_ints([77]), w5_u(n, 2)])
     if n >= 65536:
         set shape = w5_cat([hf_ints([74]), w5_u(n, 4)])
     let head = w5_cat([hf_ints([128, 3]), bytes_from_text("cnumpy._core.multiarray\n_reconstruct\ncnumpy\nndarray\n"), hf_ints([75, 0, 133, 67, 1, 98, 135, 82, 40, 75, 1]), shape, hf_ints([133])])
     let dtype = w5_cat([bytes_from_text("cnumpy\ndtype\n"), hf_ints([88, 2, 0, 0, 0, 79, 56, 137, 136, 135, 82, 40, 75, 3, 88, 1, 0, 0, 0, 124, 78, 78, 78, 74, 255, 255, 255, 255, 74, 255, 255, 255, 255, 75, 63, 116, 98])])
-    return w5_cat(list_concat(list_concat([head, dtype, hf_ints([137, 93, 40])], items), [hf_ints([101, 116, 98, 46])]))
+    return w5_cat([head, dtype, hf_ints([137, 93, 40]), body, hf_ints([101, 116, 98, 46])])
 
 fn hf_str_item(s: Text) -> Bytes:
     let raw = bytes_from_text(s)
@@ -1001,30 +1000,42 @@ fn hf_int_item(n: Int) -> Bytes:
         return w5_cat([hf_ints([74]), w5_u(n, 4)])
     return w5_cat([hf_ints([138, 8]), w5_u(n, 8)])
 
-# The pickle fragments of a text column's cells (a missing cell is NaN, as pandas keeps it).
-fn hf_text_items(c: Column) -> List[Bytes]:
-    var items: List[Bytes] = []
+# The pickle fragments of a text column's cells, joined (a missing cell is NaN, as pandas keeps it).
+fn hf_text_body(c: Column) -> Result[Bytes, StdError]:
     let dictionary = column_dictionary(c)
     let rows = column_len(c)
     let valid = column_valid(c)
     var entries: List[Bytes] = []
+    var lens: List[Int] = [0]
+    var total = 0
     for d in dictionary:
-        set entries = list_push(entries, hf_str_item(d))
-    var r = 0
-    while r < rows:
-        if array_get(valid, r):
-            set items = list_push(items, entries[array_get(c.codes, r)])
-        else:
-            set items = list_push(items, hf_nan_item())
-        set r = r + 1
-    return items
+        let item = hf_str_item(d)
+        set entries = list_push(entries, item)
+        set total = total + len(item)
+        set lens = list_push(lens, total)
+    set entries = list_push(entries, hf_nan_item())
+    set lens = list_push(lens, total + len(hf_nan_item()))
+    var use = c.codes
+    if array_size(valid) > 0:
+        set use = array_where(valid, c.codes, array_i64_full([rows], len(dictionary)))
+    if rows == 0:
+        return Ok(w5_empty())
+    match native_bytes_expand(w5_cat(entries), array_i64(lens), use):
+        Ok(raw):
+            return Ok(raw)
+        Err(problem):
+            return Err(hw_fail(problem.message))
 
 # The pickle fragments of a mixed (json) column's cells: None, booleans, numbers and texts.
-fn hf_json_items(c: Column) -> Result[List[Bytes], StdError]:
+fn hf_json_body(c: Column) -> Result[Bytes, StdError]:
     var items: List[Bytes] = []
+    var done: List[Bytes] = []
     let rows = column_len(c)
     var r = 0
     while r < rows:
+        if len(items) >= 50000:
+            set done = list_push(done, w5_cat(items))
+            set items = []
         let cell = column_json_cell(c, r)
         if cell == "null":
             set items = list_push(items, hf_none_item())
@@ -1057,7 +1068,8 @@ fn hf_json_items(c: Column) -> Result[List[Bytes], StdError]:
                 Err(_e):
                     return Err(hw_fail("column `" + column_name(c) + "` holds a number that does not parse"))
         set r = r + 1
-    return Ok(items)
+    set done = list_push(done, w5_cat(items))
+    return Ok(w5_cat(done))
 
 fn hf_array_attrs(extra: List[Bytes]) -> List[Bytes]:
     return list_concat([w5_attr_text("CLASS", "ARRAY"), w5_attr_text("FLAVOR", "numpy"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "2.4")], extra)
@@ -1134,8 +1146,8 @@ fn hf_block_attrs(c: HwCol) -> List[Bytes]:
         set attrs = list_push(attrs, hw_tz_attr(c.tz))
     return attrs
 
-fn hf_vlarray(path: Text, items: List[Bytes], value_type: Text) -> W5Entry:
-    let pickled = hf_object_pickle(items)
+fn hf_vlarray(path: Text, body: Bytes, n: Int, value_type: Text) -> W5Entry:
+    let pickled = hf_object_pickle(body, n)
     let datatype = w5_type_vlen(w5_type_int(1, false), false)
     var attrs = [w5_attr_text("CLASS", "VLARRAY"), w5_attr_text("PSEUDOATOM", "object"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.4"), w5_attr_flag("transposed", true)]
     if value_type != "":
@@ -1207,9 +1219,9 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         set group_extra = list_push(group_extra, name_attr)
         set group_extra = list_concat(group_extra, [w5_attr_text("pandas_type", "series"), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)])
         if col.kind == "str":
-            set entries = list_push(entries, hf_vlarray(path + "/values", hf_text_items(data_cols[0]), "str"))
+            set entries = list_push(entries, hf_vlarray(path + "/values", hf_text_body(data_cols[0])?, rows, "str"))
         else if col.kind == "json":
-            set entries = list_push(entries, hf_vlarray(path + "/values", hf_json_items(data_cols[0])?, ""))
+            set entries = list_push(entries, hf_vlarray(path + "/values", hf_json_body(data_cols[0])?, rows, ""))
         else:
             set entries = list_push(entries, hf_array(path + "/values", hw_member_type(col.base), [rows], col.raw, col.dtype, col.width, hf_block_attrs(col)))
         return Ok(list_concat([hw_group_entry(path, group_extra)], entries))
@@ -1251,9 +1263,9 @@ pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         set entries = list_push(entries, hf_strings(stem + "_items", names, opts, [])?)
         set group_extra = list_push(group_extra, w5_attr_text("block" + int_to_text(b) + "_items_variety", "regular"))
         if cols[0].kind == "str":
-            set entries = list_push(entries, hf_vlarray(stem + "_values", hf_text_items(frame_column_by_name(data_cols, cols[0].name)), "str"))
+            set entries = list_push(entries, hf_vlarray(stem + "_values", hf_text_body(frame_column_by_name(data_cols, cols[0].name))?, rows, "str"))
         else if cols[0].kind == "json":
-            set entries = list_push(entries, hf_vlarray(stem + "_values", hf_json_items(frame_column_by_name(data_cols, cols[0].name))?, ""))
+            set entries = list_push(entries, hf_vlarray(stem + "_values", hf_json_body(frame_column_by_name(data_cols, cols[0].name))?, rows, ""))
         else:
             var parts: List[Bytes] = []
             var widths: List[Int] = []

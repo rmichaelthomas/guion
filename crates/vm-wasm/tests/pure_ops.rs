@@ -1918,13 +1918,17 @@ fn main() -> Int:
     );
 }
 
-/// `native_lzo_decompress`, `native_blosc_decompress` and `native_lzf_decompress` (codes 36 to 38, format 116) give the browser VM the same answers as
+/// `native_lzo_decompress`, `native_blosc_decompress`, `native_lzf_decompress` and `native_pickle_texts` (codes 36 to 39, format 116) give the browser VM the same answers as
 /// the native runtime, the `Err` of damaged data and of a wrong stated size included.
 #[test]
 fn browser_lzo_and_blosc_functions_match_native() {
     agree(
         "frames-lzo-blosc",
         r##"import "std:types"
+
+record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
 
 fn shown(result: Result[Bytes, StdError]) -> Text:
     match result:
@@ -1949,13 +1953,24 @@ fn transcript() -> Text:
     set out = out + "|" + shown(native_lzf_decompress(lzf, 8))
     set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([32, 5]), 3))
     set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([]), 0))
+    let pickle = bytes_from_ints([128, 3, 99, 110, 117, 109, 112, 121, 46, 95, 99, 111, 114, 101, 46, 109, 117, 108, 116, 105, 97, 114, 114, 97, 121, 10, 95, 114, 101, 99, 111, 110, 115, 116, 114, 117, 99, 116, 10, 113, 0, 99, 110, 117, 109, 112, 121, 10, 110, 100, 97, 114, 114, 97, 121, 10, 113, 1, 75, 0, 133, 113, 2, 67, 1, 98, 113, 3, 135, 113, 4, 82, 113, 5, 40, 75, 1, 75, 3, 133, 113, 6, 99, 110, 117, 109, 112, 121, 10, 100, 116, 121, 112, 101, 10, 113, 7, 88, 2, 0, 0, 0, 79, 56, 113, 8, 137, 136, 135, 113, 9, 82, 113, 10, 40, 75, 3, 88, 1, 0, 0, 0, 124, 113, 11, 78, 78, 78, 74, 255, 255, 255, 255, 74, 255, 255, 255, 255, 75, 63, 116, 113, 12, 98, 137, 93, 113, 13, 40, 88, 2, 0, 0, 0, 97, 98, 113, 14, 78, 104, 14, 101, 116, 113, 15, 98, 46])
+    match native_pickle_texts(pickle):
+        Ok(mapped):
+            set out = out + "|" + int_to_text(array_sum(mapped.codes)) + ":" + int_to_text(len(mapped.unique)) + ":" + int_to_text(array_size(mapped.codes))
+        Err(problem):
+            set out = out + "|" + problem.code
+    match native_pickle_texts(bytes_from_ints([128, 5, 78, 46])):
+        Ok(mapped):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0"],
+        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0|-1:1:3|E_PICKLE_SHAPE"],
     );
 }
 

@@ -7175,6 +7175,12 @@ pub enum FramesFunction {
     /// ends early, a match that points before the output, or a result of another size is an
     /// `Err`. Pure.
     LzfDecompress,
+    /// `(data: Bytes)` -> `Result[Record[TextMapping], Record[StdError]]` (format 116): the items of a
+    /// pickled numpy object array whose items are all texts or `None`, as codes with the shape of
+    /// the array (-1 for `None`) and the distinct texts in order of first appearance. Nothing is run
+    /// or resolved. A pickle of any other shape, an item that is not a text, or a text that is not
+    /// UTF-8 is an `Err` and the caller reads the pickle in full. Pure.
+    PickleTexts,
 }
 
 impl FramesFunction {
@@ -7215,12 +7221,13 @@ impl FramesFunction {
             | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
             FramesFunction::LzoDecompress
             | FramesFunction::BloscDecompress
-            | FramesFunction::LzfDecompress => Self::HDF_FIRST_FORMAT,
+            | FramesFunction::LzfDecompress
+            | FramesFunction::PickleTexts => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 39] = [
+    pub const ALL: [FramesFunction; 40] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7260,6 +7267,7 @@ impl FramesFunction {
         FramesFunction::LzoDecompress,
         FramesFunction::BloscDecompress,
         FramesFunction::LzfDecompress,
+        FramesFunction::PickleTexts,
     ];
 
     pub fn code(self) -> u8 {
@@ -7311,6 +7319,7 @@ impl FramesFunction {
             FramesFunction::LzoDecompress => "LzoDecompress",
             FramesFunction::BloscDecompress => "BloscDecompress",
             FramesFunction::LzfDecompress => "LzfDecompress",
+            FramesFunction::PickleTexts => "PickleTexts",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7360,6 +7369,7 @@ impl FramesFunction {
                 | FramesFunction::LzoDecompress
                 | FramesFunction::BloscDecompress
                 | FramesFunction::LzfDecompress
+                | FramesFunction::PickleTexts
         )
     }
 
@@ -7442,6 +7452,7 @@ impl FramesFunction {
             | FramesFunction::LzfDecompress => {
                 vec![Type::Bytes, Type::Int]
             }
+            FramesFunction::PickleTexts => vec![Type::Bytes],
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7562,6 +7573,10 @@ impl FramesFunction {
             | FramesFunction::BloscDecompress
             | FramesFunction::LzfDecompress => Type::Result(
                 Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PickleTexts => Type::Result(
+                Box::new(Type::Record("TextMapping".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::BytesExpand => Type::Result(

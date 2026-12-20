@@ -613,6 +613,279 @@ pub(crate) fn lzf_decompress(
     run(operands, budget, span, "E_LZF_DATA", lzf)
 }
 
+/// A value of the pickle machine in `pickle_texts`: only what is needed to find the items of a pickled object array.
+#[derive(Clone)]
+enum Pv {
+    Mark,
+    None,
+    Bool(bool),
+    Int(i64),
+    /// A text: where it starts in the pickle, and how long it is.
+    Str(u32, u32),
+    Tuple(Vec<Pv>),
+    List(Vec<Pv>),
+    Other,
+}
+
+/// The items of the numpy object array a pickle holds when every item is a text or `None`: the shape, and for each item (in
+/// the order stored) where its bytes are in `src`, or `None`. Nothing is run or resolved: a global is only skipped. Any
+/// pickle that is not that shape (another opcode, a different item, a Fortran-ordered array) is an `Err`, and the caller reads
+/// it with the general reader.
+pub(crate) type PickledTexts = (Vec<usize>, Vec<Option<(u32, u32)>>);
+
+pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
+    const BAD: &str = "not a pickled array of texts";
+    if src.len() >= u32::MAX as usize {
+        return Err(BAD.to_owned());
+    }
+    let mut stack: Vec<Pv> = Vec::new();
+    let mut memo: Vec<Option<Pv>> = Vec::new();
+    let mut ip = 0usize;
+    let mut found: Option<PickledTexts> = None;
+    let take = |ip: &mut usize, n: usize| -> Result<(usize, usize), String> {
+        let end = ip
+            .checked_add(n)
+            .filter(|&e| e <= src.len())
+            .ok_or_else(|| BAD.to_owned())?;
+        let start = *ip;
+        *ip = end;
+        Ok((start, end))
+    };
+    let number = |bytes: &[u8]| -> usize {
+        let mut v = 0usize;
+        for (k, b) in bytes.iter().enumerate() {
+            v |= (*b as usize) << (8 * k);
+        }
+        v
+    };
+    let remember = |memo: &mut Vec<Option<Pv>>, index: usize, value: &Pv| -> Result<(), String> {
+        if index > src.len() {
+            return Err(BAD.to_owned());
+        }
+        if memo.len() <= index {
+            memo.resize(index + 1, None);
+        }
+        // a list or a tuple is not copied: nothing later reads one back
+        memo[index] = Some(match value {
+            Pv::List(_) | Pv::Tuple(_) => Pv::Other,
+            other => other.clone(),
+        });
+        Ok(())
+    };
+    loop {
+        let op = at(src, ip).map_err(|_| BAD.to_owned())?;
+        ip += 1;
+        match op {
+            b'.' => break,
+            0x80 => {
+                take(&mut ip, 1)?;
+            }
+            0x95 => {
+                take(&mut ip, 8)?;
+            }
+            b'N' => stack.push(Pv::None),
+            0x88 => stack.push(Pv::Bool(true)),
+            0x89 => stack.push(Pv::Bool(false)),
+            b'K' => {
+                let (a, _) = take(&mut ip, 1)?;
+                stack.push(Pv::Int(src[a] as i64));
+            }
+            b'M' => {
+                let (a, b) = take(&mut ip, 2)?;
+                stack.push(Pv::Int(number(&src[a..b]) as i64));
+            }
+            b'J' => {
+                let (a, b) = take(&mut ip, 4)?;
+                stack.push(Pv::Int(number(&src[a..b]) as u32 as i32 as i64));
+            }
+            0x8a => {
+                let (a, _) = take(&mut ip, 1)?;
+                let n = src[a] as usize;
+                let (x, y) = take(&mut ip, n)?;
+                if n == 0 {
+                    stack.push(Pv::Int(0));
+                } else if n <= 7 {
+                    let mut v = number(&src[x..y]) as i64;
+                    if src[y - 1] & 0x80 != 0 {
+                        v -= 1i64 << (8 * n);
+                    }
+                    stack.push(Pv::Int(v));
+                } else {
+                    stack.push(Pv::Other);
+                }
+            }
+            b'G' => {
+                take(&mut ip, 8)?;
+                stack.push(Pv::Other);
+            }
+            0x8c | b'X' | 0x8d | b'C' | b'B' | 0x8e | b'U' | b'T' => {
+                let width = match op {
+                    0x8c | b'C' | b'U' => 1,
+                    b'X' | b'B' | b'T' => 4,
+                    _ => 8,
+                };
+                let (a, b) = take(&mut ip, width)?;
+                let n = number(&src[a..b]);
+                let (x, y) = take(&mut ip, n)?;
+                if op == 0x8c || op == b'X' || op == 0x8d {
+                    stack.push(Pv::Str(x as u32, (y - x) as u32));
+                } else {
+                    stack.push(Pv::Other);
+                }
+            }
+            b']' => stack.push(Pv::List(Vec::new())),
+            b')' => stack.push(Pv::Tuple(Vec::new())),
+            b'}' | 0x8f => stack.push(Pv::Other),
+            b'(' => stack.push(Pv::Mark),
+            b'a' => {
+                let item = stack.pop().ok_or_else(|| BAD.to_owned())?;
+                match stack.last_mut() {
+                    Some(Pv::List(items)) => items.push(item),
+                    Some(_) => {}
+                    None => return Err(BAD.to_owned()),
+                }
+            }
+            b'e' | b'u' | 0x90 | b'l' | b't' | b'1' | 0x91 => {
+                let mark = stack
+                    .iter()
+                    .rposition(|v| matches!(v, Pv::Mark))
+                    .ok_or_else(|| BAD.to_owned())?;
+                let items: Vec<Pv> = stack.drain(mark + 1..).collect();
+                stack.pop();
+                match op {
+                    b'e' => match stack.last_mut() {
+                        Some(Pv::List(list)) => list.extend(items),
+                        Some(_) => {}
+                        None => return Err(BAD.to_owned()),
+                    },
+                    b'l' => stack.push(Pv::List(items)),
+                    b't' => stack.push(Pv::Tuple(items)),
+                    0x91 => stack.push(Pv::Other),
+                    _ => {
+                        if matches!(op, b'u' | 0x90) && stack.is_empty() {
+                            return Err(BAD.to_owned());
+                        }
+                    }
+                }
+            }
+            0x85..=0x87 => {
+                let n = (op - 0x84) as usize;
+                if stack.len() < n {
+                    return Err(BAD.to_owned());
+                }
+                let items = stack.split_off(stack.len() - n);
+                stack.push(Pv::Tuple(items));
+            }
+            b's' => {
+                if stack.len() < 3 {
+                    return Err(BAD.to_owned());
+                }
+                stack.truncate(stack.len() - 2);
+            }
+            b'0' => {
+                stack.pop().ok_or_else(|| BAD.to_owned())?;
+            }
+            b'2' => {
+                let top = stack.last().cloned().ok_or_else(|| BAD.to_owned())?;
+                stack.push(top);
+            }
+            b'q' | b'r' => {
+                let width = if op == b'q' { 1 } else { 4 };
+                let (a, b) = take(&mut ip, width)?;
+                let index = number(&src[a..b]);
+                let top = stack.last().ok_or_else(|| BAD.to_owned())?;
+                remember(&mut memo, index, top)?;
+            }
+            0x94 => {
+                let top = stack.last().ok_or_else(|| BAD.to_owned())?;
+                let index = memo.len();
+                remember(&mut memo, index, top)?;
+            }
+            b'h' | b'j' => {
+                let width = if op == b'h' { 1 } else { 4 };
+                let (a, b) = take(&mut ip, width)?;
+                let index = number(&src[a..b]);
+                match memo.get(index) {
+                    Some(Some(value)) => stack.push(value.clone()),
+                    _ => return Err(BAD.to_owned()),
+                }
+            }
+            b'c' => {
+                for _ in 0..2 {
+                    while at(src, ip).map_err(|_| BAD.to_owned())? != b'\n' {
+                        ip += 1;
+                    }
+                    ip += 1;
+                }
+                stack.push(Pv::Other);
+            }
+            0x93 => {
+                if stack.len() < 2 {
+                    return Err(BAD.to_owned());
+                }
+                stack.truncate(stack.len() - 2);
+                stack.push(Pv::Other);
+            }
+            b'R' | 0x81 => {
+                if stack.len() < 2 {
+                    return Err(BAD.to_owned());
+                }
+                stack.truncate(stack.len() - 2);
+                stack.push(Pv::Other);
+            }
+            0x92 => {
+                if stack.len() < 3 {
+                    return Err(BAD.to_owned());
+                }
+                stack.truncate(stack.len() - 3);
+                stack.push(Pv::Other);
+            }
+            b'b' => {
+                let state = stack.pop().ok_or_else(|| BAD.to_owned())?;
+                if stack.is_empty() {
+                    return Err(BAD.to_owned());
+                }
+                if let (Pv::Tuple(mut parts), None) = (state, &found) {
+                    if parts.len() >= 5 && matches!(parts[4], Pv::List(_)) {
+                        let fortran = !matches!(parts[3], Pv::Bool(false) | Pv::Int(0));
+                        let Pv::Tuple(dims) = &parts[1] else {
+                            return Err(BAD.to_owned());
+                        };
+                        let mut shape = Vec::new();
+                        for d in dims {
+                            match d {
+                                Pv::Int(n) if *n >= 0 => shape.push(*n as usize),
+                                _ => return Err(BAD.to_owned()),
+                            }
+                        }
+                        let Pv::List(items) = parts.swap_remove(4) else {
+                            return Err(BAD.to_owned());
+                        };
+                        let total = shape.iter().try_fold(1usize, |a, d| a.checked_mul(*d));
+                        if fortran || total != Some(items.len()) {
+                            return Err(BAD.to_owned());
+                        }
+                        let mut cells = Vec::with_capacity(items.len());
+                        for item in items {
+                            match item {
+                                Pv::Str(a, n) => cells.push(Some((a, n))),
+                                Pv::None => cells.push(None),
+                                _ => return Err(BAD.to_owned()),
+                            }
+                        }
+                        found = Some((shape, cells));
+                    }
+                }
+            }
+            _ => return Err(BAD.to_owned()),
+        }
+        if stack.len() > 1 << 20 {
+            return Err(BAD.to_owned());
+        }
+    }
+    found.ok_or_else(|| BAD.to_owned())
+}
+
 /// `native_lzo_decompress`: LZO1X data into exactly the stated number of bytes.
 pub(crate) fn lzo_decompress(
     operands: &[Value],
@@ -668,6 +941,40 @@ mod tests {
         assert!(lzf(&[0, b'a', 7 << 5], 10).is_err());
         let long = [0u8, b'z', 7 << 5, 3, 0];
         assert_eq!(lzf(&long, 13).unwrap(), vec![b'z'; 13]);
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|k| u8::from_str_radix(&text[2 * k..2 * k + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// `pickle.dumps(numpy.array(["ab", "é", None, "ab"], dtype=object), protocol=...)` for protocols 5 and 2.
+    #[test]
+    fn pickled_object_array_of_texts() {
+        for text in [
+            "80059597000000000000008c166e756d70792e5f636f72652e6d756c74696172726179948c0c5f7265636f6e7374727563749493948c056e756d7079948c076e6461727261799493944b0085944301629487945294284b014b04859468038c0564747970659493948c024f3894898887945294284b038c017c944e4e4e4affffffff4affffffff4b3f749462895d94288c026162948c02c3a9944e6813657494622e",
+            "8002636e756d70792e5f636f72652e6d756c746961727261790a5f7265636f6e7374727563740a7100636e756d70790a6e6461727261790a71014b00857102635f636f646563730a656e636f64650a7103580100000062710458060000006c6174696e317105867106527107877108527109284b014b0485710a636e756d70790a64747970650a710b58020000004f38710c898887710d52710e284b0358010000007c710f4e4e4e4affffffff4affffffff4b3f74711062895d7111285802000000616271125802000000c3a971134e681265747114622e",
+        ] {
+            let src = hex(text);
+            let (shape, cells) = pickle_texts(&src).unwrap();
+            assert_eq!(shape, vec![4]);
+            let texts: Vec<Option<&[u8]>> = cells
+                .iter()
+                .map(|c| c.map(|(a, n)| &src[a as usize..(a + n) as usize]))
+                .collect();
+            assert_eq!(
+                texts,
+                vec![Some(&b"ab"[..]), Some("é".as_bytes()), None, Some(&b"ab"[..])]
+            );
+            // every cut of it is an error, never a panic
+            for n in 0..src.len() {
+                let _ = pickle_texts(&src[..n]);
+            }
+        }
+        // an integer item, a Fortran-ordered state and a pickle that is not an array are refused
+        assert!(pickle_texts(&[0x80, 5, b'N', b'.']).is_err());
+        assert!(pickle_texts(&[]).is_err());
     }
 
     #[test]

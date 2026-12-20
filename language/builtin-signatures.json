@@ -6088,6 +6088,14 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "LzfDecompress"
+    },
+    {
+      "name": "native_pickle_texts",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "PickleTexts"
     }
   ]
 }

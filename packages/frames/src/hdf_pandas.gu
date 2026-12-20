@@ -502,6 +502,49 @@ fn hp_vlarray_bytes(f: H5File, path: Text) -> Result[Bytes, StdError]:
 # The object array of a `fixed` object block, as columns (one per second-dimension position).
 fn hp_object_columns(f: H5File, path: Text, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
     let raw = hp_vlarray_bytes(f, path)?
+    match native_pickle_texts(raw):
+        Ok(mapped):
+            return hp_text_array_columns(mapped, start, stop, name)
+        Err(problem):
+            let general = 0
+    return hp_object_columns_general(raw, start, stop, name)
+
+# The columns of a pickled array whose items are all texts or `None` (read natively): one per position of a second dimension.
+fn hp_text_array_columns(mapped: TextMapping, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
+    let shape = array_shape(mapped.codes)
+    var rows = 0
+    var cols = 1
+    if len(shape) == 1:
+        set rows = shape[0]
+    else if len(shape) == 2:
+        set rows = shape[0]
+        set cols = shape[1]
+    else:
+        return Err(hp_format("an object array of " + int_to_text(len(shape)) + " dimensions"))
+    var from = start
+    var to = stop
+    if to > rows or to < 0:
+        set to = rows
+    if from < 0 or from > to:
+        set from = to
+    if cols > 100000:
+        return Err(h5_limit("an object array of " + int_to_text(cols) + " columns is more than a frame may hold (100000)"))
+    var out: List[Column] = []
+    var c = 0
+    while c < cols:
+        var picked = array_i64_zeros([0])
+        if len(shape) == 1:
+            set picked = array_slice(mapped.codes, from, to)
+        else:
+            set picked = array_take(array_flatten(mapped.codes), array_i64_range(from * cols + c, to * cols + c, cols))
+        var cname = name
+        if len(shape) == 2:
+            set cname = int_to_text(c)
+        set out = list_push(out, column_from_codes(cname, picked, mapped.unique, array_ge_scalar(picked, 0))?)
+        set c = c + 1
+    return Ok(out)
+
+fn hp_object_columns_general(raw: Bytes, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
     let value = py_unpickle(raw)?
     let arr = hp_ndarray(value)?
     var rows = 0
@@ -912,8 +955,8 @@ fn hp_member_columns(f: H5File, ds: H5Dataset, member: H5Member, raw: Bytes, row
         return Ok(out)
     return Ok([h5c_column(f, member.name, member.type, raw, member.offset, stride, rows, encoding, 0)?])
 
-# Rows `start` to `stop` of a table dataset, per member name.
-fn hp_table_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int, encoding: Text) -> Result[Map[Text, List[Column]], StdError]:
+# Rows `start` to `stop` of a table dataset, per member name (only the members in `only`; all of them when it is empty).
+fn hp_table_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int, encoding: Text, only: List[Text]) -> Result[Map[Text, List[Column]], StdError]:
     if ds.type.cls != 6:
         return Err(hp_fail("a table is not stored as a compound dataset"))
     let total = h5_rows(ds)
@@ -940,20 +983,23 @@ fn hp_table_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int, encoding: Text
         if upto > at:
             set raw = h5_read_rows(f, ds, at, upto)?
         for member in ds.type.members:
-            let cols = hp_member_columns(f, ds, member, raw, upto - at, encoding)?
-            var prior: List[List[Column]] = []
-            match map_get(parts, member.name):
-                Some(p):
-                    set prior = p
-                None:
-                    let nothing = 0
-            set parts = map_set(parts, member.name, list_push(prior, cols))
+            if len(only) == 0 or list_contains(only, member.name):
+                let cols = hp_member_columns(f, ds, member, raw, upto - at, encoding)?
+                var prior: List[List[Column]] = []
+                match map_get(parts, member.name):
+                    Some(p):
+                        set prior = p
+                    None:
+                        let nothing = 0
+                set parts = map_set(parts, member.name, list_push(prior, cols))
         set at = upto
         if upto >= to:
             set first = false
             set at = to + 1
     var out: Map[Text, List[Column]] = {}
     for member in ds.type.members:
+        if len(only) > 0 and not list_contains(only, member.name):
+            continue
         var pieces: List[List[Column]] = []
         match map_get(parts, member.name):
             Some(p):
@@ -1177,7 +1223,41 @@ fn hp_table_category(f: H5File, table: HpTable, member: Text, column: Column, na
 pub fn hp_read_table(f: H5File, group: HpNode, table: HpTable, start: Int, stop: Int, want: List[Text], rows: Array[i64], pick: Bool) -> Result[Frame, StdError]:
     let table_node = hp_node(f, table.table_path)?
     let ds = h5_open_dataset(f, table_node.header)?
-    let members = hp_table_rows(f, ds, start, stop, table.encoding)?
+    # only the stored members that hold the index, a level or a wanted column are decoded
+    var only: List[Text] = []
+    if len(want) > 0:
+        for iname in table.index_names:
+            set only = list_push(only, iname)
+        for vname in table.values_names:
+            var names: List[Text] = [vname]
+            match hp_table_attr(f, table_node, vname + "_kind"):
+                Some(v):
+                    set names = hp_seq_names(v, vname + "_kind")?
+                None:
+                    let nothing = 0
+            for n in names:
+                if list_contains(want, n) or list_contains(table.levels, n):
+                    set only = list_push(only, vname)
+                    break
+    # rows that were picked: read only the stretch of the table they lie in
+    var first = start
+    var last = stop
+    var picked = rows
+    if pick and array_size(rows) > 0:
+        var base = start
+        if base < 0:
+            set base = 0
+        let low = array_min(rows)
+        let high = array_max(rows) + 1
+        set first = base + low
+        set last = base + high
+        set picked = array_sub_scalar(rows, low)
+    else if pick:
+        set last = first
+        if first < 0:
+            set last = 0
+            set first = 0
+    let members = hp_table_rows(f, ds, first, last, table.encoding, only)?
     # the index
     var index: List[Column] = []
     var k = 0
@@ -1211,7 +1291,8 @@ pub fn hp_read_table(f: H5File, group: HpNode, table: HpTable, start: Int, stop:
                         set stored_order = list_push(stored_order, names[j])
                     set j = j + 1
             None:
-                return Err(hp_fail("the table has no column `" + vname + "`"))
+                if len(only) == 0 or list_contains(only, vname):
+                    return Err(hp_fail("the table has no column `" + vname + "`"))
     var order = table.columns
     if len(order) == 0:
         set order = stored_order
@@ -1253,13 +1334,13 @@ pub fn hp_read_table(f: H5File, group: HpNode, table: HpTable, start: Int, stop:
     if pick:
         var picked_index: List[Column] = []
         for c in final_index:
-            set picked_index = list_push(picked_index, column_take(c, rows))
+            set picked_index = list_push(picked_index, column_take(c, picked))
         var picked_data: List[Column] = []
         for c in data:
-            set picked_data = list_push(picked_data, column_take(c, rows))
+            set picked_data = list_push(picked_data, column_take(c, picked))
         set final_index = picked_index
         set data = picked_data
-        set rowcount = array_size(rows)
+        set rowcount = array_size(picked)
     return hp_assemble(final_index, data, rowcount)
 
 fn hp_info_index_name(table: HpTable, member: Text) -> Text:
