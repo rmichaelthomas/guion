@@ -7170,6 +7170,11 @@ pub enum FramesFunction {
     /// (BloscLZ, LZ4, zlib and Zstandard blocks, byte and bit shuffle). Anything that does not fit
     /// its own header, or a result of another size, is an `Err`. Pure.
     BloscDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZF data (the
+    /// HDF5 filter that h5py writes as 32000) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an
+    /// `Err`. Pure.
+    LzfDecompress,
 }
 
 impl FramesFunction {
@@ -7208,14 +7213,14 @@ impl FramesFunction {
             | FramesFunction::F64Blank
             | FramesFunction::InfiniteRows
             | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
-            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => {
-                Self::HDF_FIRST_FORMAT
-            }
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 38] = [
+    pub const ALL: [FramesFunction; 39] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7254,6 +7259,7 @@ impl FramesFunction {
         FramesFunction::FiniteFlags,
         FramesFunction::LzoDecompress,
         FramesFunction::BloscDecompress,
+        FramesFunction::LzfDecompress,
     ];
 
     pub fn code(self) -> u8 {
@@ -7304,6 +7310,7 @@ impl FramesFunction {
             FramesFunction::FiniteFlags => "FiniteFlags",
             FramesFunction::LzoDecompress => "LzoDecompress",
             FramesFunction::BloscDecompress => "BloscDecompress",
+            FramesFunction::LzfDecompress => "LzfDecompress",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7352,6 +7359,7 @@ impl FramesFunction {
                 | FramesFunction::FiniteFlags
                 | FramesFunction::LzoDecompress
                 | FramesFunction::BloscDecompress
+                | FramesFunction::LzfDecompress
         )
     }
 
@@ -7429,7 +7437,9 @@ impl FramesFunction {
             FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
             FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
             FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
-            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => {
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress => {
                 vec![Type::Bytes, Type::Int]
             }
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
@@ -7548,7 +7558,9 @@ impl FramesFunction {
             FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
-            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => Type::Result(
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
@@ -8682,7 +8694,7 @@ impl Artifact {
         {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
-                "the frames package's LZO and Blosc kernels require artifact format 116",
+                "the frames package's LZO, LZF and Blosc kernels require artifact format 116",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {

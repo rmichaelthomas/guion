@@ -190,6 +190,12 @@ fn h5_run_filter(filter: H5Filter, data: Bytes, expected: Int, size: Int) -> Res
                 return Ok(out)
             Err(problem):
                 return Err(h5_std_failure(problem))
+    if filter.id == 32000:
+        match native_lzf_decompress(data, expected):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(h5_std_failure(problem))
     if filter.id == 32001 or filter.id == 32026:
         match native_blosc_decompress(data, expected):
             Ok(out):

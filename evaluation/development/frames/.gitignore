@@ -30,3 +30,6 @@ programs_stata/.guion/
 programs_spss/data/
 programs_spss/guion.lock
 programs_spss/.guion/
+programs_hdf5/data/
+programs_hdf5/guion.lock
+programs_hdf5/.guion/

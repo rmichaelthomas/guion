@@ -555,6 +555,64 @@ fn run(
     }
 }
 
+/// LZF-decompress `src` (liblzf's format, the HDF5 filter 32000 that h5py writes) into exactly `expected` bytes.
+pub(crate) fn lzf(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    let mut ip = 0usize;
+    while ip < src.len() {
+        let ctrl = src[ip] as usize;
+        ip += 1;
+        if ctrl < 32 {
+            let run = ctrl + 1;
+            if run > src.len() - ip {
+                return Err("an LZF literal run goes past the end of the data".to_string());
+            }
+            if run > expected - out.len() {
+                return Err("an LZF literal run is longer than the result".to_string());
+            }
+            out.extend_from_slice(&src[ip..ip + run]);
+            ip += run;
+        } else {
+            let mut len = ctrl >> 5;
+            if len == 7 {
+                len += at(src, ip)? as usize;
+                ip += 1;
+            }
+            let back = ((ctrl & 0x1f) << 8) + at(src, ip)? as usize + 1;
+            ip += 1;
+            len += 2;
+            if back > out.len() {
+                return Err("an LZF match points before the start of the result".to_string());
+            }
+            if len > expected - out.len() {
+                return Err("an LZF match is longer than the result".to_string());
+            }
+            let from = out.len() - back;
+            for k in 0..len {
+                let b = out[from + k];
+                out.push(b);
+            }
+        }
+    }
+    if out.len() != expected {
+        return Err(format!(
+            "the LZF data gives {} bytes, not the {} stated",
+            out.len(),
+            expected
+        ));
+    }
+    Ok(out)
+}
+
+/// `native_lzf_decompress`: LZF data into exactly the stated number of bytes.
+pub(crate) fn lzf_decompress(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    run(operands, budget, span, "E_LZF_DATA", lzf)
+}
+
 /// `native_lzo_decompress`: LZO1X data into exactly the stated number of bytes.
 pub(crate) fn lzo_decompress(
     operands: &[Value],
@@ -600,6 +658,19 @@ mod tests {
     }
 
     #[test]
+    fn lzf_literals_and_matches() {
+        // 3 literals "abc", then a match of length 5 at distance 3 ("abcab"), then 1 literal "!"
+        let src = [2u8, b'a', b'b', b'c', 3 << 5, 2, 0, b'!'];
+        assert_eq!(lzf(&src, 9).unwrap(), b"abcabcab!".to_vec());
+        assert!(lzf(&src, 8).is_err());
+        // a match before the start, a long length byte, a cut stream
+        assert!(lzf(&[1 << 5, 5], 3).is_err());
+        assert!(lzf(&[0, b'a', 7 << 5], 10).is_err());
+        let long = [0u8, b'z', 7 << 5, 3, 0];
+        assert_eq!(lzf(&long, 13).unwrap(), vec![b'z'; 13]);
+    }
+
+    #[test]
     fn damaged_streams_are_errors() {
         for n in 0..40usize {
             let junk: Vec<u8> = (0..n as u8).map(|b| b.wrapping_mul(37)).collect();
@@ -607,6 +678,7 @@ mod tests {
             let _ = blosclz(&junk, 100);
             let _ = lz4_block(&junk, 100);
             let _ = blosc(&junk, 100);
+            let _ = lzf(&junk, 100);
         }
         assert!(lzo1x(&[], 1).is_err());
     }

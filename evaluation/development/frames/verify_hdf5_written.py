@@ -47,6 +47,9 @@ for path in files:
     fmt, _, rest = os.path.basename(path)[:-3].partition("_")
     key = rest
     src = os.path.join(BASE, "pandas", fmt + ".h5")
+    if rest.startswith("random_"):
+        key = rest[len("random_"):]
+        src = os.path.join(BASE, "random", fmt + ".h5")
     try:
         want = pd.read_hdf(src, key)
         got = pd.read_hdf(path, key)

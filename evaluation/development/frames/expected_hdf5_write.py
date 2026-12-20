@@ -56,4 +56,5 @@ def main():
     cases.write(os.path.join(c.PKG, "tests_hdf5_write.gu"), imports=("src/lib.gu", "std:text", "std:fs"), extra=EXTRA)
 
 
-main()
+if __name__ == "__main__":
+    main()

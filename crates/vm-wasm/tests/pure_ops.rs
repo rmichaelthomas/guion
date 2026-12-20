@@ -1918,7 +1918,7 @@ fn main() -> Int:
     );
 }
 
-/// `native_lzo_decompress` and `native_blosc_decompress` (codes 36 and 37, format 116) give the browser VM the same answers as
+/// `native_lzo_decompress`, `native_blosc_decompress` and `native_lzf_decompress` (codes 36 to 38, format 116) give the browser VM the same answers as
 /// the native runtime, the `Err` of damaged data and of a wrong stated size included.
 #[test]
 fn browser_lzo_and_blosc_functions_match_native() {
@@ -1944,13 +1944,18 @@ fn transcript() -> Text:
     set out = out + "|" + shown(native_blosc_decompress(blosc, 4))
     set out = out + "|" + shown(native_blosc_decompress(blosc, 5))
     set out = out + "|" + shown(native_blosc_decompress(bytes_from_ints([1, 2, 3]), 4))
+    let lzf = bytes_from_ints([2, 97, 98, 99, 96, 2, 0, 33])
+    set out = out + "|" + shown(native_lzf_decompress(lzf, 9))
+    set out = out + "|" + shown(native_lzf_decompress(lzf, 8))
+    set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([32, 5]), 3))
+    set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([]), 0))
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA"],
+        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0"],
     );
 }
 

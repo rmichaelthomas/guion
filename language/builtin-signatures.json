@@ -6079,6 +6079,15 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "BloscDecompress"
+    },
+    {
+      "name": "native_lzf_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzfDecompress"
     }
   ]
 }
