@@ -92,6 +92,7 @@ def make(seed, fixed):
 
 
 def main():
+    counter = [0]
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(os.path.join(c.PKG, "fixtures", "binary", "hdf5", "_written"), exist_ok=True)
     for f in os.listdir(OUT):
@@ -118,8 +119,9 @@ def main():
                 name = k.strip("/")
                 rel = "fixtures/binary/hdf5/random/%s.h5" % fmt
                 cases.case_lines("read_%s_%s" % (fmt, name), 'frame_read_hdf("%s", "%s")' % (rel, name), base.lines_of(obj))
-                cases.case_assert("write_%s_%s" % (fmt, name), '    round_trip("random_%s", "%s", "%s", "%s", false, %s)' % (
-                    name, rel, name, fmt, c.lst(base.lines_of(obj))))
+                cases.case_assert("write_%s_%s" % (fmt, name), '    round_trip("random_%s", "%s", "%s", "%s", false, "%s", %d, %s)' % (
+                    name, rel, name, fmt, *w.ROTATION[counter[0] % len(w.ROTATION)], c.lst(base.lines_of(obj))))
+                counter[0] += 1
     cases.write(os.path.join(c.PKG, "tests_hdf5_random.gu"), imports=("src/lib.gu", "std:text", "std:fs"), extra=w.EXTRA)
 
 
