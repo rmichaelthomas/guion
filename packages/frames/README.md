@@ -1424,4 +1424,4 @@ Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a bo
 | `write_table_noindex` (pandas with `index=False`) | 316 | 245 | 1.29 |
 | `write_table_zlib` (level 5) | 801 | 1783 | 0.45 |
 
-The worst lane is `read_where` at 1.8 times pandas, inside the 2-times target; the others are within 1.3 times or faster. (The blosc and lzo write lanes are not in this benchmark: they run in Rust at the speed of the compressor, about 40 MB/s for the LZO matcher.) The checksums of each lane agree between frames and pandas.
+The worst lane is `read_where` at 1.8 times pandas, inside the 2-times target; the others are within 1.3 times or faster. The blosc and lzo write lanes are not in this benchmark. The checksums of each lane agree between frames and pandas.
