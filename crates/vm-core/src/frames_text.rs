@@ -1117,7 +1117,7 @@ pub(crate) fn pickle_texts(
             message,
         ))))
     };
-    let (shape, cells) = match crate::frames_hdf::pickle_texts(data) {
+    let (shape, cells) = match crate::frames_hdf::pickle_texts_within(data, Some(budget)) {
         Ok(found) => found,
         Err(message) => return refuse(message),
     };

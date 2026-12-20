@@ -20,16 +20,22 @@ def q(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def sel(name, key, where=None, columns=None, start=None, stop=None):
-    with pd.HDFStore(T, mode="r") as s:
+def opt(n):
+    return "None" if n is None else "Some(%d)" % n
+
+
+def sel(name, key, where=None, columns=None, start=None, stop=None, src=None):
+    path = src or T
+    with pd.HDFStore(path, mode="r") as s:
         got = s.select(key, where=where, columns=columns, start=start, stop=stop)
     opts = "hdf_read_options()"
     parts = []
     if columns is not None:
         parts.append("columns: [%s]" % ", ".join(q(x) for x in columns))
     call_opts = "HdfReadOptions(%s, %s, %s, %s, \"\")" % (
-        "[%s]" % ", ".join(q(x) for x in (columns or [])), 0 if start is None else start, -1 if stop is None else stop, q(where or ""))
-    cases.case_lines(name, 'frame_read_hdf_with("%s", "%s", %s)' % (REL, key, call_opts), base.lines_of(got))
+        "[%s]" % ", ".join(q(x) for x in (columns or [])), opt(start), opt(stop), q(where or ""))
+    rel = REL if src is None else "fixtures/binary/hdf5/pandas/" + os.path.basename(src)
+    cases.case_lines(name, 'frame_read_hdf_with("%s", "%s", %s)' % (rel, key, call_opts), base.lines_of(got))
 
 
 def must_fail(name, key, where):
@@ -63,6 +69,17 @@ sel("select_wide", "wide", where="c3 > 50", columns=["c0", "c3", "c7"])
 sel("select_str_min", "str_min", where="s == 'a'")
 sel("select_unicode", "unicode", where="s == 'héllo'")
 sel("select_series", "series", where="v > 2")
+# start and stop are Python slice bounds: negative, past the end, reversed, empty
+FIXED = os.path.join(os.path.dirname(T), "fixed.h5")
+RANGES = [(-5, None), (None, -5), (-3, -1), (100000, 200000), (10, 5), (5, 10), (-100000, 5), (0, 100000), (None, 0), (None, None), (2, None), (None, 2)]
+for key in ("many_rows", "basic"):
+    for k, (a, b) in enumerate(RANGES):
+        n = lambda v: "none" if v is None else ("m%d" % -v if v < 0 else str(v))
+        sel("range_table_%s_%s_%s" % (key, n(a), n(b)), key, start=a, stop=b)
+        sel("range_fixed_%s_%s_%s" % (key, n(a), n(b)), key, start=a, stop=b, src=FIXED)
+for a, b in ((-20, None), (None, -20), (10, 30), (-30, -5), (100, 5)):
+    nm = lambda v: "none" if v is None else ("m%d" % -v if v < 0 else str(v))
+    sel("range_where_many_%s_%s" % (nm(a), nm(b)), "many_rows", where="a > 100", start=a, stop=b)
 must_fail("select_not_a_data_column", "basic", "b > 1")
 must_fail("select_unknown_name", "basic", "zzz > 1")
 must_fail("select_syntax", "basic", "a >")
@@ -77,7 +94,7 @@ for i, pc in enumerate(pieces):
     body.append("            assert(frame_rows(pieces[%d]) == %d)" % (i, len(pc)))
 body += ['        Err(problem):', '            assert(false)']
 cases.case_assert("select_chunks", "\n".join(body))
-body = ['    match frame_read_hdf_chunks("%s", "many_rows", HdfReadOptions([], 0, -1, "a < 2500", ""), 700):' % REL,
+body = ['    match frame_read_hdf_chunks("%s", "many_rows", HdfReadOptions([], None, None, "a < 2500", ""), 700):' % REL,
         '        Ok(pieces):', '            assert(len(pieces) == %d)' % len(wp)]
 for i, pc in enumerate(wp):
     body.append("            assert(frame_rows(pieces[%d]) == %d)" % (i, len(pc)))

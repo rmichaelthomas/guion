@@ -6,6 +6,10 @@
 //! The input is untrusted: every length, offset and distance is checked against the bytes there before it is used, a
 //! result is never longer than the size the caller says it must be, and that size is charged to the allocation budget.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use guion_model::{RuntimeError, Shared, Span, Value};
 
 use crate::{charge_allocation, Budget};
@@ -532,7 +536,20 @@ fn run(
     let Value::Bytes(data) = &operands[0] else {
         return Err(invalid("expected Bytes", span));
     };
-    let expected = int_arg(&operands[1], span)?;
+    // an integer past 64 bits is an `Err` too, not a trap
+    let expected = match &operands[1] {
+        Value::Int(n) => match n.to_i64() {
+            Some(n) => n,
+            None if n.is_negative() => return Ok(refusal(code, "the stated size is negative")),
+            None => {
+                return Ok(refusal(
+                    "E_BYTES_LIMIT",
+                    "the data needs more memory than the allocation limit allows",
+                ))
+            }
+        },
+        _ => return Err(invalid("expected Int", span)),
+    };
     if expected < 0 {
         return Ok(refusal(code, "the stated size is negative"));
     }
@@ -614,6 +631,8 @@ pub(crate) fn lzf_decompress(
 }
 
 /// A value of the pickle machine in `pickle_texts`: only what is needed to find the items of a pickled object array.
+/// A list or a tuple is shared (`Rc`), as the pickle machine's own objects are: `DUP` and a memo `GET` add a handle, not a copy,
+/// so what the machine holds is bounded by the number of opcodes, not by what they multiply.
 #[derive(Clone)]
 enum Pv {
     Mark,
@@ -622,9 +641,45 @@ enum Pv {
     Int(i64),
     /// A text: where it starts in the pickle, and how long it is.
     Str(u32, u32),
-    Tuple(Vec<Pv>),
-    List(Vec<Pv>),
+    Tuple(Rc<RefCell<Cont>>),
+    List(Rc<RefCell<Cont>>),
     Other,
+}
+
+/// The items of a list or tuple, and how deep lists and tuples nest inside it. A pickled array of texts is a few levels
+/// deep; a deeper nesting is refused, so dropping a value never recurses far.
+struct Cont {
+    depth: u8,
+    items: Vec<Pv>,
+}
+
+const PICKLE_DEPTH: u8 = 6;
+
+fn pv_depth(value: &Pv) -> u8 {
+    match value {
+        Pv::Tuple(c) | Pv::List(c) => c.borrow().depth,
+        _ => 0,
+    }
+}
+
+fn pv_cont(items: Vec<Pv>) -> Result<Rc<RefCell<Cont>>, String> {
+    let depth = items.iter().map(pv_depth).max().unwrap_or(0) + 1;
+    if depth > PICKLE_DEPTH {
+        return Err("not a pickled array of texts".to_owned());
+    }
+    Ok(Rc::new(RefCell::new(Cont { depth, items })))
+}
+
+/// Adds `items` to the list `target` (the depth is checked first: the items may hold the list itself).
+fn pv_extend(target: &Rc<RefCell<Cont>>, items: Vec<Pv>) -> Result<(), String> {
+    let deepest = items.iter().map(pv_depth).max().unwrap_or(0);
+    let mut cont = target.borrow_mut();
+    if deepest + 1 > PICKLE_DEPTH {
+        return Err("not a pickled array of texts".to_owned());
+    }
+    cont.depth = cont.depth.max(deepest + 1);
+    cont.items.extend(items);
+    Ok(())
 }
 
 /// The items of the numpy object array a pickle holds when every item is a text or `None`: the shape, and for each item (in
@@ -633,13 +688,39 @@ enum Pv {
 /// it with the general reader.
 pub(crate) type PickledTexts = (Vec<usize>, Vec<Option<(u32, u32)>>);
 
+#[cfg(test)]
 pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
+    // what the machine can hold at most: a value or a memo entry for each byte of the pickle, about 64 bytes each
+    pickle_texts_within(src, None)
+}
+
+/// The same, with the allocation budget the run has: the most the machine can hold (a value or memo entry for each byte of the
+/// pickle) is charged first, and an `Err` says when the run cannot afford it.
+pub(crate) fn pickle_texts_within(
+    src: &[u8],
+    budget: Option<&crate::Budget>,
+) -> Result<PickledTexts, String> {
     const BAD: &str = "not a pickled array of texts";
     if src.len() >= u32::MAX as usize {
         return Err(BAD.to_owned());
     }
+    let held = src.len().saturating_mul(64).saturating_add(4096);
+    if let Some(budget) = budget {
+        if !budget.allocate(held) {
+            return Err("the pickle is too large for the allocation limit".to_owned());
+        }
+    }
+    let result = pickle_machine(src);
+    if let Some(budget) = budget {
+        budget.refund_allocation(held);
+    }
+    result
+}
+
+fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
+    const BAD: &str = "not a pickled array of texts";
     let mut stack: Vec<Pv> = Vec::new();
-    let mut memo: Vec<Option<Pv>> = Vec::new();
+    let mut memo: HashMap<usize, Pv> = HashMap::new();
     let mut ip = 0usize;
     let mut found: Option<PickledTexts> = None;
     let take = |ip: &mut usize, n: usize| -> Result<(usize, usize), String> {
@@ -658,18 +739,11 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
         }
         v
     };
-    let remember = |memo: &mut Vec<Option<Pv>>, index: usize, value: &Pv| -> Result<(), String> {
+    let remember = |memo: &mut HashMap<usize, Pv>, index: usize, value: &Pv| -> Result<(), String> {
         if index > src.len() {
             return Err(BAD.to_owned());
         }
-        if memo.len() <= index {
-            memo.resize(index + 1, None);
-        }
-        // a list or a tuple is not copied: nothing later reads one back
-        memo[index] = Some(match value {
-            Pv::List(_) | Pv::Tuple(_) => Pv::Other,
-            other => other.clone(),
-        });
+        memo.insert(index, value.clone());
         Ok(())
     };
     loop {
@@ -733,14 +807,14 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                     stack.push(Pv::Other);
                 }
             }
-            b']' => stack.push(Pv::List(Vec::new())),
-            b')' => stack.push(Pv::Tuple(Vec::new())),
+            b']' => stack.push(Pv::List(pv_cont(Vec::new())?)),
+            b')' => stack.push(Pv::Tuple(pv_cont(Vec::new())?)),
             b'}' | 0x8f => stack.push(Pv::Other),
             b'(' => stack.push(Pv::Mark),
             b'a' => {
                 let item = stack.pop().ok_or_else(|| BAD.to_owned())?;
                 match stack.last_mut() {
-                    Some(Pv::List(items)) => items.push(item),
+                    Some(Pv::List(list)) => pv_extend(&list.clone(), vec![item])?,
                     Some(_) => {}
                     None => return Err(BAD.to_owned()),
                 }
@@ -754,12 +828,12 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                 stack.pop();
                 match op {
                     b'e' => match stack.last_mut() {
-                        Some(Pv::List(list)) => list.extend(items),
+                        Some(Pv::List(list)) => pv_extend(&list.clone(), items)?,
                         Some(_) => {}
                         None => return Err(BAD.to_owned()),
                     },
-                    b'l' => stack.push(Pv::List(items)),
-                    b't' => stack.push(Pv::Tuple(items)),
+                    b'l' => stack.push(Pv::List(pv_cont(items)?)),
+                    b't' => stack.push(Pv::Tuple(pv_cont(items)?)),
                     0x91 => stack.push(Pv::Other),
                     _ => {
                         if matches!(op, b'u' | 0x90) && stack.is_empty() {
@@ -774,7 +848,7 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                     return Err(BAD.to_owned());
                 }
                 let items = stack.split_off(stack.len() - n);
-                stack.push(Pv::Tuple(items));
+                stack.push(Pv::Tuple(pv_cont(items)?));
             }
             b's' => {
                 if stack.len() < 3 {
@@ -786,6 +860,7 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                 stack.pop().ok_or_else(|| BAD.to_owned())?;
             }
             b'2' => {
+                // the same object again: a handle, not a copy
                 let top = stack.last().cloned().ok_or_else(|| BAD.to_owned())?;
                 stack.push(top);
             }
@@ -805,9 +880,9 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                 let width = if op == b'h' { 1 } else { 4 };
                 let (a, b) = take(&mut ip, width)?;
                 let index = number(&src[a..b]);
-                match memo.get(index) {
-                    Some(Some(value)) => stack.push(value.clone()),
-                    _ => return Err(BAD.to_owned()),
+                match memo.get(&index) {
+                    Some(value) => stack.push(value.clone()),
+                    None => return Err(BAD.to_owned()),
                 }
             }
             b'c' => {
@@ -845,22 +920,29 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
                 if stack.is_empty() {
                     return Err(BAD.to_owned());
                 }
-                if let (Pv::Tuple(mut parts), None) = (state, &found) {
-                    if parts.len() >= 5 && matches!(parts[4], Pv::List(_)) {
-                        let fortran = !matches!(parts[3], Pv::Bool(false) | Pv::Int(0));
-                        let Pv::Tuple(dims) = &parts[1] else {
-                            return Err(BAD.to_owned());
-                        };
+                if let (Pv::Tuple(state), None) = (&state, &found) {
+                    let picked = {
+                        let parts = &state.borrow().items;
+                        match (parts.len() >= 5, parts.get(4)) {
+                            (true, Some(Pv::List(list))) => {
+                                let fortran = !matches!(parts[3], Pv::Bool(false) | Pv::Int(0));
+                                let Pv::Tuple(dims) = &parts[1] else {
+                                    return Err(BAD.to_owned());
+                                };
+                                let dims = dims.borrow().items.clone();
+                                Some((fortran, dims, list.borrow().items.clone()))
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some((fortran, dims, items)) = picked {
                         let mut shape = Vec::new();
-                        for d in dims {
+                        for d in &dims {
                             match d {
                                 Pv::Int(n) if *n >= 0 => shape.push(*n as usize),
                                 _ => return Err(BAD.to_owned()),
                             }
                         }
-                        let Pv::List(items) = parts.swap_remove(4) else {
-                            return Err(BAD.to_owned());
-                        };
                         let total = shape.iter().try_fold(1usize, |a, d| a.checked_mul(*d));
                         if fortran || total != Some(items.len()) {
                             return Err(BAD.to_owned());
@@ -975,6 +1057,31 @@ mod tests {
         // an integer item, a Fortran-ordered state and a pickle that is not an array are refused
         assert!(pickle_texts(&[0x80, 5, b'N', b'.']).is_err());
         assert!(pickle_texts(&[]).is_err());
+    }
+
+    /// A pickle that copies a long list again and again held a copy each time (gigabytes from a hundred kilobytes): a list is
+    /// shared now, so it is an error at once and takes a little memory.
+    #[test]
+    fn duplicated_lists_are_shared() {
+        let mut bomb = vec![0x80, 2, b'('];
+        for _ in 0..1000 {
+            bomb.extend_from_slice(b"K\x00");
+        }
+        bomb.push(b'l');
+        bomb.extend(std::iter::repeat(b'2').take(100_000));
+        bomb.push(b'.');
+        assert!(pickle_texts(&bomb).is_err());
+        // a list nested again and again is refused, not followed to the bottom
+        let mut deep = vec![0x80, 2];
+        deep.extend(std::iter::repeat(b']').take(100_000));
+        deep.extend(std::iter::repeat(b'a').take(99_999));
+        deep.push(b'.');
+        assert!(pickle_texts(&deep).is_err());
+        // a memo index near the length of the file costs one entry
+        let mut far = vec![0x80, 2, b'N', b'r'];
+        far.extend_from_slice(&3u32.to_le_bytes());
+        far.push(b'.');
+        assert!(pickle_texts(&far).is_err());
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn touch(data: Bytes) -> Int:
                                 set frames = frames + 1
                             Err(problem):
                                 let nothing = 0
-                        match hdf_read_handle(handle, key, HdfReadOptions([], 1, 3, "", "")):
+                        match hdf_read_handle(handle, key, HdfReadOptions([], Some(1), Some(3), "", "")):
                             Ok(frame):
                                 set frames = frames + 1
                             Err(problem):

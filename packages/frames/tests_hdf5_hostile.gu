@@ -1,0 +1,70 @@
+# Hostile HDF5 files: structures made to cost far more than their size. Each must come back as an error (or a frame) at once, and
+# must not use memory or time in proportion to what the file says rather than to what it holds. The fixtures are made by
+# evaluation/development/frames/make_hdf5_hostile.py.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn dir() -> Text:
+    return "fixtures/binary/hdf5/hostile/"
+
+# Reading key `k` of the file is refused with an error (and does not stop the program).
+fn refused(name: Text) -> Unit:
+    match frame_read_hdf(dir() + name + ".h5", "k"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+    match hdf_keys(dir() + name + ".h5"):
+        Ok(keys):
+            assert(len(keys) == 1)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+# A pickled array that copies a list of a thousand items a hundred thousand times over: shared, not copied.
+fn test_pickle_dup() -> Unit:
+    refused("pickle_dup")
+
+# Two hundred thousand values pushed and ten thousand popped: a pop is not a copy of the stack.
+fn test_pickle_pop() -> Unit:
+    refused("pickle_pop")
+
+# Forty thousand appends to one list.
+fn test_pickle_append() -> Unit:
+    refused("pickle_append")
+
+# A hundred thousand lists inside one another.
+fn test_pickle_nest() -> Unit:
+    refused("pickle_nest")
+
+# A memo slot near the end of the file.
+fn test_pickle_memo() -> Unit:
+    refused("pickle_memo")
+
+# One text of thirty thousand escapes.
+fn test_pickle_text_escapes() -> Unit:
+    refused("pickle_text_escapes")
+
+# A stated size past 64 bits, and a negative one, are refused with an error (they were a trap).
+fn test_decompress_sizes_past_64_bits() -> Unit:
+    let huge = 9223372036854775807 * 1000
+    let data = bytes_from_ints([1, 2, 3])
+    match native_lzo_decompress(data, huge):
+        Ok(out):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+    match native_lzf_decompress(data, huge):
+        Ok(out):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+    match native_blosc_decompress(data, 0 - huge):
+        Ok(out):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
