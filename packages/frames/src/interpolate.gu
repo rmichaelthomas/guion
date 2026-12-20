@@ -623,6 +623,16 @@ fn linear_column(name: Text, values: Array[f64], valid: Array[bool], positions: 
 # use them (an empty column, or any column of another length, means the row positions 0, 1, 2, ...). A
 # `timestamp` or `date` `x` is read as numbers of its unit.
 pub fn column_interpolate_with(column: Column, x: Column, options: InterpolateOptions) -> Result[Column, StdError]:
+    if column_kind(column) == "timestamp" or column_kind(column) == "duration":
+        # as pandas: the counts of the unit go through float64 and come back cut to whole counts, in the column's unit
+        var counts = column_ints(column)
+        if column_missing(column) > 0:
+            set counts = array_where(column_valid(column), counts, array_i64_zeros([column_len(column)]))
+        let moved = column_interpolate_with(column_from_f64(column_name(column), array_to_f64(counts), column_valid(column)), x, options)?
+        # the values that were present stay exact; only the filled rows come from the floats
+        let filled = array_where(column_valid(moved), array_to_i64(column_floats(moved)), array_i64_zeros([column_len(moved)]))
+        let back = array_where(column_valid(column), counts, filled)
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), back, column_valid(moved)), column_meta(column)))
     if not column_is_numeric_value(column):
         return Err(kind_failure(column, "a number"))
     let method = options.method

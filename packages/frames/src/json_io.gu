@@ -14,6 +14,7 @@ import "cast.gu"
 import "cells.gu"
 import "column.gu"
 import "common.gu"
+import "core_calendar.gu"
 import "frame.gu"
 import "group.gu"
 import "index.gu"
@@ -160,19 +161,31 @@ record JsonPlan:
     entries: List[Text]
     stamps: List[Text]
 
-fn unit_divisor(unit: Text) -> Int:
-    if unit == "s":
-        return 1000000
-    if unit == "us":
-        return 1
-    return 1000
-
 fn fraction_digits(unit: Text) -> Int:
     if unit == "s":
         return 0
-    if unit == "us":
-        return 6
-    return 3
+    if unit == "ms":
+        return 3
+    if unit == "ns":
+        return 9
+    return 6
+
+# The values of a timestamp column counted in `unit` (s, ms, us or ns), rounded down: a coarser unit divides, a finer one multiplies
+# (a value that does not fit 64 bits in `unit` is an Err, as in pandas).
+fn json_ticks(column: Column, unit: Text) -> Result[Array[i64], StdError]:
+    let from = cal_unit_per_second(column_unit(column))
+    let to = cal_unit_per_second(unit)
+    var values = column_ints(column)
+    if column_missing(column) > 0:
+        set values = array_where(column_valid(column), values, array_i64_zeros([column_len(column)]))
+    if to > from:
+        let times = to // from
+        if column_len(column) > 0 and (array_max(values) > 9223372036854775807 // times or array_min(values) < -(9223372036854775807 // times)):
+            return Err(frame_error("E_FRAME_VALUE", "to_json: column `" + column_name(column) + "` does not fit in " + unit + " (a value is outside the 64-bit range)"))
+        return Ok(array_mul_scalar(values, times))
+    if to < from:
+        return Ok(array_div_scalar(values, from // to))
+    return Ok(values)
 
 fn padded(value: Int, width: Int) -> Text:
     var digits = int_to_text(value)
@@ -185,27 +198,30 @@ fn iso_texts(column: Column, unit: Text) -> Result[List[Text], StdError]:
     if is_some(column_tz(column)):
         set suffix = "Z"
     let seconds = column_strftime(column_with_meta(column, "tz", ""), "%Y-%m-%dT%H:%M:%S")?
-    let micros = column.ints
     var out: List[Text] = []
     var row = 0
     var digits = fraction_digits(unit)
+    var width = unit
     if unit == "auto":
         set digits = 3
+        set width = "ms"
         var look = 0
+        let micros = json_ticks(column, "us")?
         while look < column_len(column):
             if not column_get(column, look).missing and array_get(micros, look) % 1000 != 0:
                 set digits = 6
+                set width = "us"
             set look = look + 1
+    # the fraction of a second, in `width` units
+    let ticks = json_ticks(column, width)?
+    let per = cal_unit_per_second(width)
     while row < column_len(column):
         if column_get(column, row).missing:
             set out = list_push(out, "null")
         else:
             var shown = column_cell_text(seconds, row)
-            let part = array_get(micros, row) % 1000000
-            if digits == 3:
-                set shown = shown + "." + padded(part // 1000, 3)
-            else if digits == 6:
-                set shown = shown + "." + padded(part, 6)
+            if digits > 0:
+                set shown = shown + "." + padded(array_get(ticks, row) % per, digits)
             set out = list_push(out, "\"" + shown + suffix + "\"")
         set row = row + 1
     return Ok(out)
@@ -230,14 +246,13 @@ fn json_plan(column: Column, o: JsonWriteOptions) -> Result[JsonPlan, StdError]:
         if o.date_format == "iso":
             set stamps = iso_texts(column, o.date_unit)?
         else:
-            let divisor = unit_divisor(o.date_unit)
-            let micros = column_ints(column)
+            let ticks = json_ticks(column, o.date_unit)?
             var row = 0
             while row < column_len(column):
                 if column_get(column, row).missing:
                     set stamps = list_push(stamps, "null")
                 else:
-                    set stamps = list_push(stamps, int_to_text(array_get(micros, row) // divisor))
+                    set stamps = list_push(stamps, int_to_text(array_get(ticks, row)))
                 set row = row + 1
     return Ok(JsonPlan(column, mode, entries, stamps))
 
@@ -329,8 +344,6 @@ fn json_checks(o: JsonWriteOptions) -> Result[Int, StdError]:
         return Err(frame_error("E_FRAME_VALUE", "to_json: date_format `" + o.date_format + "` is not epoch or iso"))
     if o.date_unit != "s" and o.date_unit != "ms" and o.date_unit != "us" and o.date_unit != "ns" and not (o.date_unit == "auto" and o.date_format == "iso"):
         return Err(frame_error("E_FRAME_VALUE", "to_json: date_unit `" + o.date_unit + "` is not s, ms, us or ns"))
-    if o.date_unit == "ns":
-        return Err(frame_error("E_FRAME_VALUE", "to_json: date_unit ns needs nanosecond timestamps, which a timestamp column does not hold; use us"))
     if o.double_precision < -1 or o.double_precision > 15:
         return Err(frame_error("E_FRAME_VALUE", "to_json: double_precision is -1 (the shortest text that reads back) or 0 to 15"))
     if o.lines and o.orient != "records":

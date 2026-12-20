@@ -111,7 +111,8 @@ pub fn column_get(column: Column, row: Int) -> Scalar:
     if kind == "text":
         return scalar_text(column_dictionary(column)[array_get(column_codes(column), row)])
     if kind == "timestamp":
-        return scalar_of("timestamp", array_get(column_ints(column), row), 0.0, false, "", no_bytes(), json_null(), false)
+        # a scalar holds a timestamp in microseconds (as `Instant` does), whatever the unit of the column
+        return scalar_of("timestamp", ts_micros_at(column, row), 0.0, false, "", no_bytes(), json_null(), false)
     if kind == "bytes":
         return scalar_bytes(unwrap(column_get_bytes(column, row)))
     if kind == "date":

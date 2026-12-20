@@ -268,6 +268,10 @@ fn tz_naive(column: Column) -> Result[Column, StdError]:
 
 # A copy of `column` (a timestamp) with these UTC microseconds, in the column's own unit, valid where `valid`, and `zone` as its zone.
 fn with_instants(column: Column, micros: Array[i64], valid: Array[bool], zone: Text) -> Column:
+    return with_instants_plus(column, micros, valid, zone, ts_nanos_array(column))
+
+# `with_instants` with the nanoseconds past each microsecond given (the rows need not be those of `column`).
+fn with_instants_plus(column: Column, micros: Array[i64], valid: Array[bool], zone: Text, nanos: Array[i64]) -> Column:
     let unit = column_unit(column)
     var ticks = micros
     if unit == "s":
@@ -275,7 +279,7 @@ fn with_instants(column: Column, micros: Array[i64], valid: Array[bool], zone: T
     else if unit == "ms":
         set ticks = array_div_scalar(micros, 1000)
     else if unit == "ns":
-        set ticks = array_add(array_mul_scalar(micros, 1000), ts_nanos_array(column))
+        set ticks = array_add(array_mul_scalar(micros, 1000), nanos)
     var made = column_with_meta_map(column_from_ints_kind(column_name(column), "timestamp", ticks, valid), column_meta(column))
     if zone == "":
         set made = column_without_meta(made, "tz")
@@ -350,6 +354,18 @@ pub fn column_from_wall_micros(like: Column, wall: Array[i64], valid: Array[bool
         set present = column_valid(found)
     return Ok(with_instants(like, instants, present, zone))
 
+# `column_from_wall_micros` for new instants (bin labels, a range): the column `like` gives only the unit and the zone, and the
+# nanoseconds past each microsecond are none.
+pub fn column_from_wall_micros_fresh(like: Column, wall: Array[i64], valid: Array[bool], ambiguous: Text, nonexistent: Text) -> Result[Column, StdError]:
+    let zone = zone_of(like)
+    var instants = wall
+    var present = valid
+    if not is_utc_zone(zone):
+        let found = localize_micros(wall, valid, zone, ambiguous, nonexistent, array_bool_zeros([0]))?
+        set instants = column_ints(found)
+        set present = column_valid(found)
+    return Ok(with_instants_plus(like, instants, present, zone, array_i64_zeros([array_size(wall)])))
+
 fn frame_tz_apply(frame: Frame, names: List[Text], operate: fn(Column) -> Result[Column, StdError]) -> Result[Frame, StdError]:
     var columns: List[Column] = []
     var chosen = names
@@ -384,7 +400,23 @@ pub fn column_tz_texts(column: Column) -> Result[List[Text], StdError]:
     var least = 0
     if zone != "":
         set least = 1
-    let base = timestamp_wall_texts(local, valid, " ", least)
+    # a column of nanoseconds shows the three digits under the microsecond when any row has them
+    let nanos = ts_nanos_array(column)
+    var wide = false
+    if array_size(nanos) > 0 and array_any(array_ne_scalar(nanos, 0)):
+        set wide = true
+        set least = 3
+    var base = timestamp_wall_texts(local, valid, " ", least)
+    if wide:
+        var widened: List[Text] = []
+        var at = 0
+        while at < len(base):
+            if array_get(valid, at):
+                set widened = list_push(widened, base[at] + cal_zpad(array_get(nanos, at), 3))
+            else:
+                set widened = list_push(widened, base[at])
+            set at = at + 1
+        set base = widened
     if zone == "":
         return Ok(base)
     let offsets = zone_offsets(micros_view(column)?, valid, zone)?
@@ -403,6 +435,34 @@ pub fn column_tz_texts(column: Column) -> Result[List[Text], StdError]:
             set out = list_push(out, base[row] + sign + cal_zpad(magnitude // 3600, 2) + ":" + cal_zpad((magnitude // 60) % 60, 2))
         set row = row + 1
     return Ok(out)
+
+# A millisecond column counted in microseconds (pandas shows and writes such a column with six digits in a table or an XML file);
+# any other column is returned as it is.
+pub fn column_ms_widened(column: Column) -> Column:
+    if column_kind(column) != "timestamp" or column_unit(column) != "ms":
+        return column
+    var wide = column_from_ints_kind(column_name(column), "timestamp", ts_micros_array(column), column_valid(column))
+    match column_tz(column):
+        Some(zone):
+            set wide = column_with_meta(wide, "tz", zone)
+        None:
+            set wide = wide
+    return wide
+
+# `column_timestamp_display` for a table or an XML file: a millisecond column shows six digits of fraction (`.124000`), as pandas does.
+pub fn column_table_display(column: Column, joiner: Text) -> List[Text]:
+    let shown = column_timestamp_display(column_ms_widened(column), joiner)
+    if column_kind(column) != "timestamp" or column_unit(column) != "ms":
+        return shown
+    var out: List[Text] = []
+    for text in shown:
+        if len(text) > 23 and text_slice(text, 19, 20) == "." and (text_slice(text, 23, 24) == "+" or text_slice(text, 23, 24) == "-" or text_slice(text, 23, 24) == "Z"):
+            set out = list_push(out, text_slice(text, 0, 23) + "000" + text_slice(text, 23, len(text)))
+        else if len(text) == 23 and text_slice(text, 19, 20) == ".":
+            set out = list_push(out, text + "000")
+        else:
+            set out = list_push(out, text)
+    return out
 
 # The text of every row of a `timestamp` column for a file or a table: an aware column shows its wall clock with the
 # offset (`2024-03-01 11:20:30+01:00`, the time always, as pandas shows and writes it) when `joiner` is a space, and
@@ -478,15 +538,15 @@ pub fn column_min_instant(column: Column) -> Option[Instant]:
     if column_kind(column) != "timestamp" or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
-        return Some(Instant(array_min(column_ints(column))))
-    return Some(Instant(array_min(array_filter(column_ints(column), column_valid(column)))))
+        return Some(Instant(array_min(ts_micros_array(column))))
+    return Some(Instant(array_min(array_filter(ts_micros_array(column), column_valid(column)))))
 
 pub fn column_max_instant(column: Column) -> Option[Instant]:
     if column_kind(column) != "timestamp" or column_count(column) == 0:
         return None
     if column_missing(column) == 0:
-        return Some(Instant(array_max(column_ints(column))))
-    return Some(Instant(array_max(array_filter(column_ints(column), column_valid(column)))))
+        return Some(Instant(array_max(ts_micros_array(column))))
+    return Some(Instant(array_max(array_filter(ts_micros_array(column), column_valid(column)))))
 
 # ---- DT-01, DT-02: more calendar parts -------------------------------------------------------------
 

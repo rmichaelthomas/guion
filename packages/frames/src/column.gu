@@ -455,7 +455,7 @@ pub fn column_get_f64(column: Column, row: Int) -> Option[Float64]:
 pub fn column_get_timestamp(column: Column, row: Int) -> Option[Instant]:
     if column.kind != "timestamp" or not present(column, row):
         return None
-    return Some(Instant(array_get(column.ints, row)))
+    return Some(Instant(ts_micros_at(column, row)))
 
 pub fn column_get_bool(column: Column, row: Int) -> Option[Bool]:
     if column.kind != "bool" or not present(column, row):
@@ -594,7 +594,7 @@ pub fn ts_nanos_array(column: Column) -> Array[i64]:
         return array_sub(column.ints, array_mul_scalar(array_div_scalar(column.ints, 1000), 1000))
     return array_i64_zeros([array_size(column.ints)])
 
-fn ts_micros_at(column: Column, row: Int) -> Int:
+pub fn ts_micros_at(column: Column, row: Int) -> Int:
     let value = array_get(column.ints, row)
     if column.meta == "":
         return value

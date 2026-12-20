@@ -31,12 +31,37 @@ import "frame.gu"
 import "cells.gu"
 import "docio.gu"
 import "kinds.gu"
+import "timestamp.gu"
 
 fn sql_failure(code: Text, message: Text) -> StdError:
     return StdError(code, "sql: " + message, "", 0, 0)
 
 fn sql_database_failure(problem: StdError) -> StdError:
     return StdError("E_FRAME_VALUE", "sql: " + problem.code + ": " + problem.message, problem.path, problem.line, problem.column)
+
+# A timestamp as sqlite3 stores a Python datetime: seconds, the fraction only where there is one (always six digits, the nanoseconds
+# of a column of that unit cut off), and the offset of an aware column. Each value is shaped on its own.
+fn sql_stamp(text: Text) -> Text:
+    if text == "NA":
+        return text
+    if len(text) == 10:
+        return text + " 00:00:00"
+    if len(text) <= 19 or text_slice(text, 19, 20) != ".":
+        return text
+    var stop = 20
+    while stop < len(text) and text_slice(text, stop, stop + 1) >= "0" and text_slice(text, stop, stop + 1) <= "9":
+        set stop = stop + 1
+    let digits = text_slice(text, 20, stop) + "000000"
+    let fraction = text_slice(digits, 0, 6)
+    if fraction == "000000":
+        return text_slice(text, 0, 19) + text_slice(text, stop, len(text))
+    return text_slice(text, 0, 19) + "." + fraction + text_slice(text, stop, len(text))
+
+fn sql_stamps(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    for text in column_timestamp_display(column, " "):
+        set out = list_push(out, sql_stamp(text))
+    return out
 
 # A name as a quoted SQLite identifier.
 pub fn sql_quote_identifier(name: Text) -> Result[Text, StdError]:
@@ -541,7 +566,7 @@ pub fn frame_write_sql(frame: Frame, db: Db, table: Text, options: SqlWriteOptio
         set definitions = list_push(definitions, quoted + " " + sql_type_of(column, options.dtype)?)
         let kind = column_kind(column)
         if kind == "timestamp":
-            set texts = list_push(texts, column_timestamp_texts(column, " "))
+            set texts = list_push(texts, sql_stamps(column))
         else if kind == "text" or kind == "i64" or kind == "f64" or kind == "bool" or kind == "bytes" or kind == "duration":
             set texts = list_push(texts, [])
         else:

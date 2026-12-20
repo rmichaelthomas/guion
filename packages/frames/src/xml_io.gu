@@ -31,6 +31,7 @@ import "std:xml"
 import "std:regex"
 import "column.gu"
 import "frame.gu"
+import "timestamp.gu"
 import "cells.gu"
 import "source.gu"
 import "scalar.gu"
@@ -501,7 +502,7 @@ fn column_texts(column: Column, options: XmlWriteOptions) -> List[Option[Text]]:
     let valid = column_valid(column)
     var shown: List[Text] = []
     if column.kind == "timestamp":
-        set shown = column_timestamp_texts(column, " ")
+        set shown = column_table_display(column, " ")
     while row < rows:
         var missing = false
         if array_size(valid) > 0:

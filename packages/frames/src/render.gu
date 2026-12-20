@@ -306,7 +306,7 @@ fn latex_cells(column: Column, rows: List[Int], o: LatexOptions) -> List[Text]:
     let taken = column_take(column, array_i64(rows))
     var out: List[Text] = []
     if kind == "timestamp":
-        for one in column_timestamp_display(taken, " "):
+        for one in column_table_display(taken, " "):
             if one == "NA":
                 set out = list_push(out, o.na_rep)
             else if len(one) == 10:
@@ -549,11 +549,19 @@ fn markdown_cells(column: Column) -> List[Text]:
     var out: List[Text] = []
     var row = 0
     if kind == "timestamp":
-        for one in column_timestamp_display(column, " "):
+        # pandas hands a naive column to the table as ISO text (`T`), an aware one as `str` of the timestamp (six digits for ms)
+        var texts = column_timestamp_display(column, " ")
+        if is_some(column_tz(column)):
+            set texts = column_table_display(column, " ")
+        for one in texts:
             if one == "NA":
                 set out = list_push(out, "NaT")
-            else:
+            else if is_some(column_tz(column)):
                 set out = list_push(out, one)
+            else if len(one) == 10:
+                set out = list_push(out, one + "T00:00:00")
+            else:
+                set out = list_push(out, text_slice(one, 0, 10) + "T" + text_slice(one, 11, len(one)))
         return out
     while row < column_len(column):
         let cell = column_get(column, row)

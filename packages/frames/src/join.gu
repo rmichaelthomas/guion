@@ -8,6 +8,8 @@ import "common.gu"
 import "scalar.gu"
 import "options.gu"
 import "kinds.gu"
+import "kinds_units.gu"
+import "core_calendar.gu"
 import "cast.gu"
 import "convert.gu"
 import "kinds_category.gu"
@@ -173,9 +175,21 @@ fn float_view_column(column: Column) -> Column:
 # The two key columns brought to one kind so their values can be compared: equal kinds stay,
 # integers of different widths meet as `i64`, integers and floats as `f64`, categories as text; any
 # other pairing is `E_FRAME_KIND`, as pandas refuses to merge text with numbers.
+# Keys that count the same kind of time in different units both count the finer unit (as pandas' merge does).
+fn column_in_finer_unit(a: Column, b: Column) -> Result[Column, StdError]:
+    let kind = column_kind(a)
+    if column_kind(b) != kind or (kind != "timestamp" and kind != "duration"):
+        return Ok(a)
+    if column_unit(a) == column_unit(b) or cal_unit_per_second(column_unit(a)) >= cal_unit_per_second(column_unit(b)):
+        return Ok(a)
+    return column_as_unit(a, column_unit(b))
+
 fn coerce_keys(a: Column, b: Column, label: Text) -> Result[List[Column], StdError]:
     let ka = column_kind(a)
     let kb = column_kind(b)
+    if ka == kb and (ka == "timestamp" or ka == "duration") and column_unit(a) != column_unit(b):
+        if map_get(column_meta(a), "tz") == map_get(column_meta(b), "tz"):
+            return Ok([column_in_finer_unit(a, b)?, column_in_finer_unit(b, a)?])
     if ka == kb and ka != "category":
         if column_kind_text(a) == column_kind_text(b):
             return Ok([a, b])
@@ -487,6 +501,8 @@ fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, option
                     let both = column_frame_concat(pair[0], pair[1])?
                     let source = array_where(array_ge_scalar(pairs.left, 0), pairs.left, array_add_scalar(pairs.right, left_rows))
                     set made = column_take(both, source)
+                else:
+                    set made = gather(column_in_finer_unit(column, other)?, pairs.left)
             None:
                 if list_contains(right_taken, name):
                     set name = name + options.suffix_left
@@ -599,6 +615,20 @@ fn non_decreasing(values: Array[f64]) -> Bool:
         return true
     return array_all(array_le(array_slice(values, 0, count - 1), array_slice(values, 1, count)))
 
+# The rank (0, 1, 2, ...; equal values share one) of each value of `left` then `right` among all of them.
+fn dense_ranks(left: Array[i64], right: Array[i64]) -> Array[i64]:
+    let all = array_concat([left, right])
+    let count = array_size(all)
+    if count == 0:
+        return all
+    let order = array_argsort(all)
+    let sorted = array_take(all, order)
+    var steps = array_i64_zeros([1])
+    if count > 1:
+        set steps = array_concat([array_i64_zeros([1]), array_to_i64(array_ne(array_slice(sorted, 1, count), array_slice(sorted, 0, count - 1)))])
+    let ranked = array_cumsum(steps)
+    return array_take(ranked, array_argsort(order))
+
 # The first position in values[start..stop] (sorted) whose value is above `needle` (`or_equal`
 # makes it at-or-above); `stop` when none.
 fn first_at_or_above(values: Array[f64], start: Int, stop: Int, needle: Float64, strictly: Bool) -> Int:
@@ -639,8 +669,23 @@ pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Resu
     let left_key = frame_column(left, left_on)?
     let right_key = frame_column(right, right_on)?
     let pair = coerce_keys(left_key, right_key, left_on)?
-    let lv = asof_values(pair[0])?
-    let rv = asof_values(pair[1])?
+    var lv = asof_values(pair[0])?
+    var rv = asof_values(pair[1])?
+    # Keys that count whole numbers (times, spans, integers) are searched by their rank among all the keys, so every digit of a
+    # nanosecond time counts (a float holds 53 bits); the distance to a match (`tolerance`, `nearest`) is then the exact difference.
+    let by_ints = column_stores_ints(pair[0]) and column_stores_ints(pair[1])
+    var left_ticks = array_i64_zeros([0])
+    var right_ticks = array_i64_zeros([0])
+    var tolerance = options.tolerance
+    if by_ints:
+        set left_ticks = column_ints(pair[0])
+        set right_ticks = column_ints(pair[1])
+        let ranks = dense_ranks(left_ticks, right_ticks)
+        set lv = array_to_f64(array_slice(ranks, 0, array_size(left_ticks)))
+        set rv = array_to_f64(array_slice(ranks, array_size(left_ticks), array_size(ranks)))
+        # a tolerance on times is in microseconds, whatever the unit of the keys
+        if column_kind(pair[0]) == "timestamp" or column_kind(pair[0]) == "duration":
+            set tolerance = options.tolerance * int_to_float(cal_unit_per_second(column_unit(pair[0]))) / 1000000.0
     if not non_decreasing(lv):
         return Err(frame_error("E_FRAME_VALUE", "left keys must be sorted"))
     if not non_decreasing(rv):
@@ -693,7 +738,10 @@ pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Resu
             set choice = ahead
         if options.direction == "nearest":
             if back >= 0 and ahead >= 0:
-                if wanted - array_get(ordered_values, back) <= array_get(ordered_values, ahead) - wanted:
+                var toward_back = wanted - array_get(ordered_values, back) <= array_get(ordered_values, ahead) - wanted
+                if by_ints:
+                    set toward_back = array_get(left_ticks, at) - array_get(right_ticks, array_get(order, back)) <= array_get(right_ticks, array_get(order, ahead)) - array_get(left_ticks, at)
+                if toward_back:
                     set choice = back
                 else:
                     set choice = ahead
@@ -701,9 +749,11 @@ pub fn frame_merge_asof(left: Frame, right: Frame, options: AsofOptions) -> Resu
                 set choice = ahead
         if choice >= 0 and options.has_tolerance:
             var gap = wanted - array_get(ordered_values, choice)
+            if by_ints:
+                set gap = int_to_float(array_get(left_ticks, at) - array_get(right_ticks, array_get(order, choice)))
             if gap < 0.0:
                 set gap = -gap
-            if gap > options.tolerance:
+            if gap > tolerance:
                 set choice = -1
         if choice >= 0:
             set picked = list_push(picked, array_get(order, choice))

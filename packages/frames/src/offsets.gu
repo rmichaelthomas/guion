@@ -13,6 +13,7 @@ import "column.gu"
 import "common.gu"
 import "core_calendar.gu"
 import "timestamp.gu"
+import "kinds_units.gu"
 
 pub record Offset:
     kind: Text
@@ -564,8 +565,8 @@ fn map_wall(column: Column, operate: fn(Int) -> Result[Int, StdError]) -> Result
 pub fn column_add_offset(column: Column, offset: Offset, n: Int) -> Result[Column, StdError]:
     if column_kind(column) == "date" and (is_tick(offset.kind) or offset.kind == "bh" or offset.kind == "cbh"):
         return Err(value_error("a date column takes whole-day offsets, `" + freq_text(offset) + "` is shorter"))
-    if is_tick(offset.kind) and not is_utc_or_naive(column):
-        return add_absolute(column, offset, n)
+    if is_tick(offset.kind) and column_kind(column) == "timestamp":
+        return add_ticks(column, offset, n)
     return map_wall(column, fn(micros: Int) -> Result[Int, StdError]: apply_micros(offset, micros, n))
 
 fn is_utc_or_naive(column: Column) -> Bool:
@@ -575,15 +576,23 @@ fn is_utc_or_naive(column: Column) -> Bool:
         None:
             return true
 
-# A clock step on an aware column moves the instant, not the wall clock.
-fn add_absolute(column: Column, offset: Offset, n: Int) -> Result[Column, StdError]:
-    let step = n * offset.n * (tick_nanos(offset.kind) // 1000)
-    let moved = array_add_scalar(ts_micros_array(column), step)
-    match column_tz(column):
-        Some(zone):
-            return column_tz_convert(column_tz_localize(column_without_meta(column_from_ints_kind(column_name(column), "timestamp", moved, column_valid(column)), "tz"), "UTC", "raise", "raise")?, zone)
-        None:
-            return Ok(column_from_ints_kind(column_name(column), "timestamp", moved, column_valid(column)))
+# A clock step (`Hour`, `Minute`, `Second`, `Milli`, `Micro`, `Nano`) moves the instant, not the wall clock. The column keeps its unit, or takes
+# the unit of the step when that is finer (`5ms` on a column of seconds gives milliseconds), as pandas does.
+fn add_ticks(column: Column, offset: Offset, n: Int) -> Result[Column, StdError]:
+    let nanos = n * offset.n * tick_nanos(offset.kind)
+    var natural = "ns"
+    if nanos % 1000000000 == 0:
+        set natural = "s"
+    else if nanos % 1000000 == 0:
+        set natural = "ms"
+    else if nanos % 1000 == 0:
+        set natural = "us"
+    var unit = column_unit(column)
+    if cal_unit_per_second(natural) > cal_unit_per_second(unit):
+        set unit = natural
+    let moved = column_as_unit(column, unit)?
+    let step = nanos // (1000000000 // cal_unit_per_second(unit))
+    return Ok(column_with_meta_map(column_from_ints_kind(column_name(moved), "timestamp", array_add_scalar(column_ints(moved), step), column_valid(moved)), column_meta(moved)))
 
 # `offset.rollforward(ts)`: a date that is not on the offset moves to the next one that is (the time of day is kept).
 pub fn column_roll_forward(column: Column, offset: Offset) -> Result[Column, StdError]:
@@ -858,7 +867,9 @@ fn absolute_range(offset: Offset, first: Int, stop: Option[Int], periods: Option
         None:
             let nothing = 0
     let values = range_values(offset, array_get(column_ints(start_column), 0), instant_stop, periods, false)?
-    let made = column_from_ints_kind(options.name, "timestamp", array_i64(values), array_bool_zeros([0]))
+    var made = column_from_ints_kind(options.name, "timestamp", array_i64(values), array_bool_zeros([0]))
+    if unit != "" and unit != "us":
+        set made = column_as_unit(made, unit)?
     return Ok(column_with_meta(made, "tz", zone))
 
 fn list_drop_first(items: List[Int]) -> List[Int]:

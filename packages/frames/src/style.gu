@@ -742,6 +742,13 @@ fn cell_scalar(column: Column, row: Int) -> Scalar:
     return column_get(column, row)
 
 fn plain_cell(column: Column, row: Int) -> Text:
+    # an aware timestamp shows its wall clock and offset, as Python's `str` of a timestamp does
+    if column_kind(column) == "timestamp" and is_some(column_tz(column)) and not column_get(column, row).missing:
+        let text = column_table_display(column_take(column, array_i64([row])), " ")[0]
+        # Python shows a fraction as six digits (or nine), never three
+        if len(text) > 23 and text_slice(text, 19, 20) == "." and (text_slice(text, 23, 24) == "+" or text_slice(text, 23, 24) == "-"):
+            return text_slice(text, 0, 23) + "000" + text_slice(text, 23, len(text))
+        return text
     return column_cell_text(column, row)
 
 # The text of the cell at `row` of `column` under the format `f` (default format when its pattern is empty).
