@@ -207,8 +207,239 @@ fn h5_run_filter(filter: H5Filter, data: Bytes, expected: Int, size: Int) -> Res
     if filter.id == 5:
         return h5_nbit(filter.params, data, expected)
     if filter.id == 4:
-        return Err(h5_unsupported("the szip filter (it needs the szip library, which HDF5 itself builds only on request)"))
+        return h5_szip(filter.params, data, expected)
     return Err(h5_unsupported("the " + h5_filter_name(filter) + " filter"))
+
+# The szip filter (id 4), the CCSDS lossless coding (Rice and the "adaptive entropy coder" of libaec and the szip library). The
+# parameters are the options mask (4 = entropy coding, 32 = nearest-neighbour coding, 16 = most significant byte first), the pixels
+# per block, the bits per pixel and the pixels per scanline. The chunk is its size in bytes (4, little-endian) and the coded stream;
+# HDF5 hands 8 and 16 bit values to the coder as they are and the planes of bytes of a 32 or 64 bit value (the first the first byte of
+# each value in memory) as 8 bit values. A scanline of pixels is one coded interval that ends on a whole block (its last block holds
+# padding the filter drops). A chunk the writer kept as it was (the filter's flag) never comes here.
+pub fn h5_szip(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, StdError]:
+    if len(params) < 4:
+        return Err(h5_fail("a szip filter with " + int_to_text(len(params)) + " parameters"))
+    let mask = params[0]
+    let ppb = params[1]
+    let bpp = params[2]
+    let pps = params[3]
+    if int_and(mask, 36) == 0 or (int_and(mask, 4) != 0 and int_and(mask, 32) != 0):
+        return Err(h5_unsupported("the szip filter with the options " + int_to_text(mask)))
+    if bpp != 8 and bpp != 16 and bpp != 32 and bpp != 64:
+        return Err(h5_unsupported("the szip filter on values of " + int_to_text(bpp) + " bits"))
+    if ppb < 2 or ppb > 64 or ppb % 2 != 0 or pps < 1:
+        return Err(h5_fail("a szip filter with " + int_to_text(ppb) + " pixels per block and " + int_to_text(pps) + " per scanline"))
+    if len(data) < 4:
+        return Err(h5_fail("a szip chunk is cut short"))
+    let size = h5_ux(data, 0, 4)
+    if size != expected:
+        return Err(h5_fail("a szip chunk of " + int_to_text(size) + " bytes where " + int_to_text(expected) + " are expected"))
+    var n = bpp
+    if bpp > 16:
+        set n = 8
+    let width = n // 8
+    if size % (bpp // 8) != 0:
+        return Err(h5_fail("a szip chunk of " + int_to_text(size) + " bytes is not whole values of " + int_to_text(bpp) + " bits"))
+    let count = size // width
+    let nn = int_and(mask, 32) != 0
+    var idlen = 3
+    if n > 8:
+        set idlen = 4
+    let all_ones = int_shift_left(1, idlen) - 1
+    let top = int_shift_left(1, n) - 1
+    let rsi = (pps + ppb - 1) // ppb
+    let scanlines = (count + pps - 1) // pps
+    let bs = bytes_to_ints(bytes_slice(data, 4, len(data)))
+    let total = len(bs) * 8
+    var out: List[Int] = []
+    var pos = 0
+    var line = 0
+    while line < scanlines:
+        var want = count - line * pps
+        if want > pps:
+            set want = pps
+        var blk = 0
+        var prev = 0
+        var made = 0
+        while blk < rsi:
+            let id = h5_sz_bits(bs, pos, idlen, total)
+            if id < 0:
+                return Err(h5_fail("a szip chunk is cut short"))
+            set pos = pos + idlen
+            let first = nn and blk == 0
+            var ds: List[Int] = []
+            var again = 0
+            if id == all_ones:
+                var at = 0
+                while at < ppb:
+                    let d = h5_sz_bits(bs, pos, n, total)
+                    if d < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + n
+                    set ds = list_push(ds, d)
+                    set at = at + 1
+            else if id == 0:
+                let low = h5_sz_bits(bs, pos, 1, total)
+                if low < 0:
+                    return Err(h5_fail("a szip chunk is cut short"))
+                set pos = pos + 1
+                var ref = 0
+                if first:
+                    set ref = h5_sz_bits(bs, pos, n, total)
+                    if ref < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + n
+                if low == 0:
+                    let zeros = h5_sz_fs(bs, pos, total)
+                    if zeros < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + zeros + 1
+                    var run = zeros + 1
+                    if run == 5:
+                        set run = 64 - blk % 64
+                        if run > rsi - blk:
+                            set run = rsi - blk
+                    else if run > 5:
+                        set run = run - 1
+                    if run > rsi - blk:
+                        return Err(h5_fail("a szip chunk has a run of zero blocks past its scanline"))
+                    set again = run - 1
+                    var at = 0
+                    while at < ppb:
+                        set ds = list_push(ds, 0)
+                        set at = at + 1
+                else:
+                    var at = 0
+                    while at < ppb:
+                        let m = h5_sz_fs(bs, pos, total)
+                        if m < 0:
+                            return Err(h5_fail("a szip chunk is cut short"))
+                        set pos = pos + m + 1
+                        var g = 0
+                        while (g + 1) * (g + 2) // 2 <= m:
+                            set g = g + 1
+                        let d2 = m - g * (g + 1) // 2
+                        set ds = list_push(ds, g - d2)
+                        set ds = list_push(ds, d2)
+                        set at = at + 2
+                if first:
+                    set ds = list_set(ds, 0, ref)
+            else:
+                var ref = 0
+                if first:
+                    set ref = h5_sz_bits(bs, pos, n, total)
+                    if ref < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + n
+                let k = id - 1
+                var need = ppb
+                if first:
+                    set need = ppb - 1
+                var highs: List[Int] = []
+                var at = 0
+                while at < need:
+                    let h = h5_sz_fs(bs, pos, total)
+                    if h < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + h + 1
+                    set highs = list_push(highs, h)
+                    set at = at + 1
+                if first:
+                    set ds = list_push(ds, ref)
+                set at = 0
+                while at < need:
+                    let lo = h5_sz_bits(bs, pos, k, total)
+                    if lo < 0:
+                        return Err(h5_fail("a szip chunk is cut short"))
+                    set pos = pos + k
+                    set ds = list_push(ds, int_shift_left(highs[at], k) + lo)
+                    set at = at + 1
+            var rep = 0
+            while rep <= again:
+                var at = 0
+                while at < ppb:
+                    var x = ds[at]
+                    if nn and not (first and rep == 0 and at == 0):
+                        let theta = h5_sz_theta(prev, top)
+                        if x <= 2 * theta:
+                            if x % 2 == 1:
+                                set x = prev - (x + 1) // 2
+                            else:
+                                set x = prev + x // 2
+                        else if theta != prev:
+                            set x = top - x
+                    if x < 0 or x > top:
+                        return Err(h5_fail("a szip chunk holds a value outside its " + int_to_text(n) + " bits"))
+                    set prev = x
+                    if made < want:
+                        set out = list_push(out, x)
+                        set made = made + 1
+                    set at = at + 1
+                if rep == 0:
+                    set ds = h5_sz_zeros(ppb)
+                set rep = rep + 1
+            set blk = blk + 1 + again
+        set line = line + 1
+    if len(out) != count:
+        return Err(h5_fail("a szip chunk decodes to " + int_to_text(len(out)) + " values where " + int_to_text(count) + " are expected"))
+    if bpp == 8:
+        return Ok(bytes_from_ints(out))
+    if bpp > 16:
+        return Ok(h5_unshuffle(bytes_from_ints(out), bpp // 8))
+    var parts: List[Int] = []
+    let big = int_and(mask, 16) != 0
+    for v in out:
+        let hi = v // 256
+        let lo = v % 256
+        if big:
+            set parts = list_push(parts, hi)
+            set parts = list_push(parts, lo)
+        else:
+            set parts = list_push(parts, lo)
+            set parts = list_push(parts, hi)
+    return Ok(bytes_from_ints(parts))
+
+fn h5_sz_zeros(count: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = 0
+    while at < count:
+        set out = list_push(out, 0)
+        set at = at + 1
+    return out
+
+# The distance from the sample before to the nearer end of the range.
+fn h5_sz_theta(prev: Int, top: Int) -> Int:
+    if prev < top - prev:
+        return prev
+    return top - prev
+
+# `width` bits (at most 24) of the stream from bit `pos`, the first in the high bits; -1 past the end.
+fn h5_sz_bits(bs: List[Int], pos: Int, width: Int, total: Int) -> Int:
+    if width == 0:
+        return 0
+    if pos + width > total:
+        return -1
+    let last = (pos + width - 1) // 8
+    var acc = 0
+    var at = pos // 8
+    while at <= last:
+        set acc = acc * 256 + bs[at]
+        set at = at + 1
+    let tail = (last + 1) * 8 - (pos + width)
+    return int_and(int_shift_right(acc, tail), int_shift_left(1, width) - 1)
+
+# The number of zero bits from bit `pos` to the next one bit; -1 when the stream ends first.
+fn h5_sz_fs(bs: List[Int], pos: Int, total: Int) -> Int:
+    var at = pos
+    while at < total:
+        let byte = bs[at // 8]
+        var bit = at % 8
+        while bit < 8 and int_and(byte, int_shift_right(128, bit)) == 0:
+            set bit = bit + 1
+        if bit < 8:
+            return at // 8 * 8 + bit - pos
+        set at = (at // 8 + 1) * 8
+    return -1
 
 # The n-bit filter on one integer type: the chunk holds each value's `precision` bits (from bit `offset` of the value), one after the
 # other, the first in the high bits of the first byte. A chunk of a type kept whole (the filter's own flag) is stored as it is.
