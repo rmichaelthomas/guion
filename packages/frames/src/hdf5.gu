@@ -590,7 +590,6 @@ fn h5_fheap_block_for(f: H5File, heap: H5Heap, offset: Int) -> Result[Pair, StdE
         return Ok(Pair(block, 0))
     var addr = heap.root
     var rows = heap.root_rows
-    var base = 0
     var relative = offset
     var depth = 0
     while depth < 64:
@@ -614,12 +613,6 @@ fn h5_fheap_block_for(f: H5File, heap: H5Heap, offset: Int) -> Result[Pair, StdE
         if heap.filter_len > 0:
             set entry_size = f.osz + f.lsz + 4
         let head = 5 + f.osz + heap.off_size
-        var iblock_entries = 0
-        var r = 0
-        while r < rows:
-            set iblock_entries = iblock_entries + heap.width
-            set r = r + 1
-        var ind_entry = f.osz
         let size = head + h5_fheap_entries_size(f, heap, rows, direct_rows) + 4
         let b = h5_read(f, addr, size)?
         if h5_sig(b) != "FHIB":
@@ -653,7 +646,6 @@ fn h5_fheap_block_for(f: H5File, heap: H5Heap, offset: Int) -> Result[Pair, StdE
         set addr = child
         set rows = h5_log2(block_size) - (h5_log2(heap.start_size) + h5_log2(heap.width)) + 1
         set relative = inner
-        set base = base + (offset - relative)
     return Err(h5_fail("a fractal heap is nested too deep"))
 
 # Bytes the entries of an indirect block of `rows` rows take.
@@ -675,27 +667,45 @@ pub record Pair:
     first: Bytes
     second: Int
 
-# A huge object: its id holds its address and length, or names a record of the heap's B-tree.
+# A huge object. Its id holds the address and length of the object (and, when the heap filters its objects, the filter mask and the
+# size once unfiltered) when they fit; otherwise it holds a key of the heap's B-tree of huge objects, whose records hold the same.
 fn h5_fheap_huge(f: H5File, heap: H5Heap, id: Bytes) -> Result[Bytes, StdError]:
-    if heap.filter_len == 0 and len(id) >= 1 + f.osz + f.lsz and heap.id_len >= 1 + f.osz + f.lsz and false:
-        return Err(h5_fail("unreachable"))
-    if h5_is_undef(f, heap.huge_tree):
-        return Err(h5_fail("a huge fractal heap object has no index"))
-    let records = h5_bt2_records(f, heap.huge_tree)?
-    let want = h5_ux(id, 1, 8)
-    for record in records:
-        if len(record) >= f.osz + f.lsz:
-            var at = f.osz + f.lsz
-            if heap.filter_len > 0:
-                set at = at + 4 + f.lsz
-            let key = h5_ux(record, at, f.lsz)
-            if key == want or len(record) == f.osz + f.lsz:
-                let addr = h5_ux(record, 0, f.osz)
-                let length = h5_ux(record, f.osz, f.lsz)
-                if length > f.size:
-                    return Err(h5_fail("a huge heap object claims " + int_to_text(length) + " bytes"))
-                return h5_read(f, addr, length)
-    return Err(h5_fail("a huge fractal heap object is not in the index"))
+    var filtered = 0
+    if heap.filter_len > 0:
+        set filtered = 1
+    let direct = 1 + f.osz + f.lsz + filtered * (4 + f.lsz)
+    var at = 1
+    var source = id
+    if heap.id_len < direct:
+        # indirect: the key picks a record of the B-tree
+        if h5_is_undef(f, heap.huge_tree):
+            return Err(h5_fail("a huge fractal heap object has no index"))
+        let records = h5_bt2_records(f, heap.huge_tree)?
+        let key_size = h5_min(8, heap.id_len - 1)
+        if key_size < 1 or len(id) < 1 + key_size:
+            return Err(h5_fail("a huge fractal heap id is cut short"))
+        let want = h5_ux(id, 1, key_size)
+        var found = false
+        let width = f.osz + f.lsz + filtered * (4 + f.lsz)
+        for record in records:
+            if not found and len(record) >= width + f.lsz and h5_ux(record, width, f.lsz) == want:
+                set source = record
+                set at = 0
+                set found = true
+        if not found:
+            return Err(h5_fail("a huge fractal heap object is not in the index"))
+    let need = at + f.osz + f.lsz + filtered * (4 + f.lsz)
+    if len(source) < need:
+        return Err(h5_fail("a huge fractal heap id is cut short"))
+    let addr = h5_ux(source, at, f.osz)
+    let length = h5_ux(source, at + f.osz, f.lsz)
+    if length > f.size:
+        return Err(h5_fail("a huge heap object claims " + int_to_text(length) + " bytes"))
+    if filtered == 1:
+        let mask = h5_ux(source, at + f.osz + f.lsz, 4)
+        let size = h5_ux(source, at + f.osz + f.lsz + 4, f.lsz)
+        return h5_fheap_direct(f, heap, addr, size, length, mask)
+    return h5_read(f, addr, length)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Datatypes
@@ -1322,7 +1332,6 @@ pub fn h5_attrs(f: H5File, header: H5Header) -> Result[List[H5Attr], StdError]:
                 for record in records:
                     let id = bytes_slice(record, 0, h5_min(len(record), opened.id_len))
                     let object = h5_fheap_get(f, opened, id)?
-                    var attr_flags = 0
                     set out = list_push(out, h5_decode_attr(object, f)?)
     return Ok(out)
 
@@ -1763,6 +1772,20 @@ pub fn h5_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
 # The most bytes one block of data may hold: what a run may hold in one `Bytes` value, and at most 16 MiB.
 pub fn h5_block_limit() -> Int:
     return h5_min(docio_limit("file_bytes"), 16777216)
+
+# The most bytes of one dataset a frame is built from: a quarter of what the run may allocate (raise `allocation_limit_bytes` for more).
+pub fn h5_total_limit() -> Int:
+    let budget = docio_limit("allocation_bytes")
+    if budget < 0:
+        return 268435456 // 4
+    return budget // 4
+
+pub fn h5_check_total(rows: Int, start: Int, stop: Int, row_bytes: Int) -> Result[Int, StdError]:
+    let count = stop - start
+    if count > 0 and row_bytes > 0 and count > h5_total_limit() // row_bytes:
+        return Err(h5_limit("" + int_to_text(count) + " rows of " + int_to_text(row_bytes) + " bytes are more than a frame is built from (" + int_to_text(h5_total_limit()) + " bytes; `allocation_limit_bytes` raises it)"))
+    let done = 0
+    return Ok(done)
 
 pub fn h5_rows(ds: H5Dataset) -> Int:
     if ds.space.kind == 2:

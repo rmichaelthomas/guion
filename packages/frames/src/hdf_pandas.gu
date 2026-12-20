@@ -16,6 +16,7 @@ import "kinds_category.gu"
 import "kinds_period.gu"
 import "kinds_duration.gu"
 import "kinds_narrow.gu"
+import "query.gu"
 import "hdf5_base.gu"
 import "hdf5_filters.gu"
 import "hdf5.gu"
@@ -861,7 +862,12 @@ pub fn hdf_read_handle(f: H5File, key: Text, options: HdfReadOptions) -> Result[
         return hp_read_fixed_series(f, node, options.start, options.stop, encoding)
     if kind == "frame_table" or kind == "series_table":
         let table = hp_open_table(f, node)?
-        var frame = hp_read_table(f, node, table, options.start, options.stop, options.columns, hp_no_ints_rows(), false)?
+        var rows = hp_no_ints_rows()
+        var pick = false
+        if options.where != "":
+            set rows = hp_where_rows(f, node, table, options.where, options.start, options.stop)?
+            set pick = true
+        var frame = hp_read_table(f, node, table, options.start, options.stop, options.columns, rows, pick)?
         if kind == "series_table":
             set frame = hp_rename_single(frame, "values", "0")
         return Ok(frame)
@@ -920,6 +926,7 @@ fn hp_table_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int, encoding: Text
     if from > to:
         set from = to
     let row_bytes = h5_row_bytes(ds)
+    let _total = h5_check_total(to, from, to, row_bytes)?
     var step = h5_max(1, to - from)
     if row_bytes > 0:
         set step = h5_max(1, h5_block_limit() // row_bytes)
@@ -1261,3 +1268,154 @@ fn hp_info_index_name(table: HpTable, member: Text) -> Text:
             return hp_name_of(v)
         None:
             return ""
+
+# ---------------------------------------------------------------------------------------------------------------
+# `where`: a query over the index and the data columns of a table
+# ---------------------------------------------------------------------------------------------------------------
+
+# The columns of a table that a `where` may name: the index (as `index`, and by its name) and the data columns.
+pub fn hp_queryable(table: HpTable) -> List[Text]:
+    var out: List[Text] = []
+    for n in table.index_names:
+        set out = list_push(out, n)
+    for n in table.values_names:
+        if not text_starts_with(n, "values_block_"):
+            set out = list_push(out, n)
+    return out
+
+fn hp_data_names(table: HpTable) -> List[Text]:
+    var out: List[Text] = []
+    for n in table.values_names:
+        if not text_starts_with(n, "values_block_"):
+            set out = list_push(out, n)
+    return out
+
+# The rows (counted from `start`) of the table for which `expr` holds. Only the index and the data columns can be named, as in pandas.
+pub fn hp_where_rows(f: H5File, node: HpNode, table: HpTable, expr: Text, start: Int, stop: Int) -> Result[Array[i64], StdError]:
+    let wanted = hp_data_names(table)
+    var read_names = wanted
+    if len(read_names) == 0:
+        set read_names = ["__no_data_columns__"]
+    let part = hp_read_table(f, node, table, start, stop, read_names, hp_no_ints_rows(), false)?
+    var columns: List[Column] = []
+    var k = 0
+    let index_cols = frame_index_columns(part)
+    for c in index_cols:
+        var name = column_name(c)
+        if len(index_cols) == 1:
+            set columns = list_push(columns, column_rename(c, "index"))
+            if name != "" and name != "index" and not text_starts_with(name, "__index_level_"):
+                set columns = list_push(columns, column_rename(c, name))
+        else:
+            if name == "":
+                set name = "level_" + int_to_text(k)
+            set columns = list_push(columns, column_rename(c, name))
+        set k = k + 1
+    var taken: List[Text] = []
+    for c in columns:
+        set taken = list_push(taken, column_name(c))
+    for c in frame_columns(part):
+        if list_contains(wanted, column_name(c)) and not list_contains(taken, column_name(c)):
+            set columns = list_push(columns, c)
+    let rows = part.rows
+    set columns = list_push(columns, column_from_i64("__row__", array_i64_range(0, rows, 1), array_bool_zeros([0])))
+    let flat = frame_new(columns)?
+    match frame_query(flat, expr):
+        Ok(hit):
+            return Ok(column_ints(frame_column(hit, "__row__")?))
+        Err(problem):
+            return Err(hp_value("the where expression `" + expr + "` is not valid for this table (only the index and the data columns " + text_join(hp_queryable(table), ", ") + " can be queried): " + problem.message))
+
+pub fn frame_read_hdf_where(path: Text, key: Text, expr: Text) -> Result[Frame, StdError]:
+    let options = hdf_read_options()
+    return frame_read_hdf_with(path, key, HdfReadOptions(options.columns, options.start, options.stop, expr, options.encoding))
+
+# The frames of a table in pieces of `size` rows, as pandas' `iterator` and `chunksize` give them.
+pub fn frame_read_hdf_chunks(path: Text, key: Text, options: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+    if size < 1:
+        return Err(hp_value("chunksize must be 1 or more, not " + int_to_text(size)))
+    let f = h5_open(path)?
+    let hkey = hp_key_path(f, key)?
+    let node = hp_node(f, hkey)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_value("chunks can only be read from a `table` format store (`" + hkey + "`)"))
+    let table = hp_open_table(f, node)?
+    let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+    let total = h5_rows(ds)
+    var first = options.start
+    if first < 0:
+        set first = 0
+    var last = options.stop
+    if last < 0 or last > total:
+        set last = total
+    var picked = hp_no_ints_rows()
+    var use_where = options.where != ""
+    if use_where:
+        set picked = hp_where_rows(f, node, table, options.where, first, last)?
+    var out: List[Frame] = []
+    if use_where:
+        # the matching rows, `size` at a time
+        var at = 0
+        let n = array_size(picked)
+        while at < n:
+            let upto = h5_min(n, at + size)
+            var piece = hp_read_table(f, node, table, first, last, options.columns, array_slice(picked, at, upto), true)?
+            if kind == "series_table":
+                set piece = hp_rename_single(piece, "values", "0")
+            set out = list_push(out, piece)
+            set at = upto
+        return Ok(out)
+    var at = first
+    while at < last:
+        let upto = h5_min(last, at + size)
+        var piece = hp_read_table(f, node, table, at, upto, options.columns, hp_no_ints_rows(), false)?
+        if kind == "series_table":
+            set piece = hp_rename_single(piece, "values", "0")
+        set out = list_push(out, piece)
+        set at = upto
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# What a file holds
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record HdfInfo:
+    key: Text
+    kind: Text
+    format: Text
+    rows: Int
+
+# The groups of the file that hold a pandas object (`HDFStore.groups()`), as keys.
+pub fn hdf_groups(path: Text) -> Result[List[Text], StdError]:
+    return hdf_keys(path)
+
+# Every object in the file, groups and datasets, as paths (`HDFStore.walk()` flattened).
+pub fn hdf_walk(path: Text) -> Result[List[Text], StdError]:
+    let f = h5_open(path)?
+    let nodes = h5_walk(f, "/")?
+    var out: List[Text] = []
+    for n in nodes:
+        set out = list_push(out, n.path)
+    return Ok(out)
+
+# One entry for each pandas object (`HDFStore.info()`).
+pub fn hdf_info(path: Text) -> Result[List[HdfInfo], StdError]:
+    let f = h5_open(path)?
+    var out: List[HdfInfo] = []
+    for key in hdf_keys_handle(f)?:
+        let node = hp_node(f, key)?
+        let kind = hp_attr_text(f, node, "pandas_type", "")
+        var format = "fixed"
+        var rows = 0
+        if text_ends_with(kind, "_table"):
+            set format = "table"
+            set rows = hp_attr_int(f, node, "nrows", 0)
+            match hp_node(f, key + "/table"):
+                Ok(t):
+                    let ds = h5_open_dataset(f, t.header)?
+                    set rows = h5_rows(ds)
+                Err(_e):
+                    let nothing = 0
+        set out = list_push(out, HdfInfo(key, kind, format, rows))
+    return Ok(out)

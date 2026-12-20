@@ -1,0 +1,123 @@
+"""Opens every file that tests_hdf5_write.gu and tests_hdf5_store.gu wrote (packages/frames/fixtures/binary/hdf5/_written) with pandas and
+h5py: read_hdf must give the frame pandas gives for the fixture, a `where` selection must work on a table, a later pandas append must
+work on a table, and h5py must open every dataset. Run it after the Guion tests with the venv of this directory."""
+import glob
+import os
+import shutil
+import sys
+import tempfile
+import warnings
+
+import h5py
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import expected_binary_common as c  # noqa: E402
+
+warnings.simplefilter("ignore")
+BASE = os.path.join(c.PKG, "fixtures", "binary", "hdf5")
+WRITTEN = os.path.join(BASE, "_written")
+bad = []
+
+
+def same(a, b):
+    if isinstance(a, pd.Series):
+        pd.testing.assert_series_equal(a, b, check_freq=False, check_index_type=False)
+    else:
+        pd.testing.assert_frame_equal(a, b, check_freq=False, check_index_type=False)
+
+
+def h5py_all(path):
+    n = 0
+    with h5py.File(path, "r") as f:
+        def visit(name, obj):
+            nonlocal n
+            n += 1
+            for k in obj.attrs:
+                obj.attrs[k]
+            if isinstance(obj, h5py.Dataset) and obj.size < 2_000_000 and obj.dtype.kind != "O":
+                obj[()]
+        f.visititems(visit)
+    return n
+
+
+files = sorted(glob.glob(os.path.join(WRITTEN, "fixed_*.h5")) + glob.glob(os.path.join(WRITTEN, "table_*.h5")))
+for path in files:
+    fmt, _, rest = os.path.basename(path)[:-3].partition("_")
+    key = rest
+    src = os.path.join(BASE, "pandas", fmt + ".h5")
+    try:
+        want = pd.read_hdf(src, key)
+        got = pd.read_hdf(path, key)
+        same(want, got)
+        h5py_all(path)
+        if fmt == "table":
+            with pd.HDFStore(path, mode="r") as s:
+                st = s.get_storer(key)
+                dc = [d for d in st.data_columns if isinstance(got, pd.DataFrame) and d in got.columns]
+                if dc and len(got) > 1:
+                    col = dc[0]
+                    v = got[col].dropna()
+                    if len(v) and pd.api.types.is_numeric_dtype(v) and not pd.api.types.is_bool_dtype(v):
+                        mid = v.iloc[len(v) // 2]
+                        mid = mid.item() if hasattr(mid, "item") else mid
+                        b = pd.read_hdf(path, key, where="%s >= %r" % (col, mid))
+                        a = want[want[col] >= mid]
+                        same(a, b)
+            tmp = os.path.join(tempfile.mkdtemp(), "x.h5")
+            shutil.copy(path, tmp)
+            try:
+                got.to_hdf(tmp, key=key, mode="a", format="table", append=True)
+                again = pd.read_hdf(tmp, key)
+                if len(again) != 2 * len(got):
+                    raise AssertionError("appended %d rows to %d" % (len(again), len(got)))
+            except (TypeError, ValueError, NotImplementedError) as e:
+                # pandas itself cannot append to some tables (e.g. a column that is not indexable); the same append on its own file
+                try:
+                    srcdf = pd.read_hdf(src, key)
+                    tmp2 = os.path.join(tempfile.mkdtemp(), "y.h5")
+                    shutil.copy(src, tmp2)
+                    srcdf.to_hdf(tmp2, key=key, mode="a", format="table", append=True)
+                    raise
+                except (TypeError, ValueError, NotImplementedError):
+                    pass
+        print("ok  ", os.path.basename(path))
+    except Exception as e:
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+
+def frame(keys, n, w):
+    return pd.DataFrame({"n": n, "w": w}, index=pd.Index(keys, name="k"))
+
+
+# what tests_hdf5_store.gu leaves in its files, key by key
+EXPECT = {
+    "store_modes.h5": {"/only": frame(["r1", "r2", "r3"], [1, 2, 3], ["x", "yy", "zzz"])},
+    "store_rplus.h5": {"/a": frame(["r1", "r2", "r3"], [1, 2, 3], ["x", "yy", "zzz"]), "/b": frame(["r4", "r5"], [4, 5], ["aa", "b"])},
+    "store_append.h5": {"/t": frame(["r1", "r2", "r3", "r4", "r5", "r4", "r5"], [1, 2, 3, 4, 5, 4, 5], ["x", "yy", "zzz", "aa", "b", "aa", "b"]),
+                        "/new": frame(["r4", "r5"], [4, 5], ["aa", "b"])},
+    "store_remove.h5": {"/a": frame(["r1", "r2", "r3"], [1, 2, 3], ["x", "yy", "zzz"])},
+    "store_info.h5": {"/a": frame(["r1", "r2", "r3"], [1, 2, 3], ["x", "yy", "zzz"]), "/g/b": frame(["r4", "r5"], [4, 5], ["aa", "b"])},
+    "store_atomic.h5": {"/a": frame(["r1", "r2", "r3"], [1, 2, 3], ["x", "yy", "zzz"]), "/b": frame(["r4", "r5"], [4, 5], ["aa", "b"])},
+}
+
+for path in sorted(glob.glob(os.path.join(WRITTEN, "store_*.h5"))):
+    try:
+        with pd.HDFStore(path, mode="r") as s:
+            for k in s.keys():
+                if "/meta/" not in k:
+                    s.select(k)
+            want = EXPECT.get(os.path.basename(path))
+            if want is not None:
+                keys = sorted(k for k in s.keys() if "/meta/" not in k)
+                assert keys == sorted(want), (keys, sorted(want))
+                for k, df in want.items():
+                    same(df, s.select(k))
+        h5py_all(path)
+        print("ok  ", os.path.basename(path))
+    except Exception as e:
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
+print("%d files, %d failed" % (len(files), len(bad)))
+sys.exit(1 if bad else 0)

@@ -175,4 +175,3 @@ pub fn h5_enc_size(n: Int) -> Int:
         set size = size + 1
         set limit = limit * 256
     return size
-

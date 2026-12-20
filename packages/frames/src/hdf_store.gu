@@ -7,6 +7,7 @@ import "std:text"
 import "std:fs"
 import "column.gu"
 import "frame.gu"
+import "docio.gu"
 import "hdf5_base.gu"
 import "hdf5.gu"
 import "hdf5_filters.gu"
@@ -15,6 +16,25 @@ import "hdf_pickle.gu"
 import "hdf_pandas.gu"
 import "hdf5_write.gu"
 import "hdf_pandas_write.gu"
+
+# Every row of a dataset, a block at a time (a file the writer builds in memory is at most `docio_output_limit` bytes).
+fn hs_read_all(f: H5File, ds: H5Dataset) -> Result[Bytes, StdError]:
+    let rows = h5_rows(ds)
+    let row_bytes = h5_row_bytes(ds)
+    if row_bytes > 0 and rows > docio_output_limit() // row_bytes:
+        return Err(h5_limit("a dataset of " + int_to_text(rows) + " rows of " + int_to_text(row_bytes) + " bytes is more than a file the writer builds may hold (" + int_to_text(docio_output_limit()) + " bytes)"))
+    var step = rows
+    if row_bytes > 0:
+        set step = h5_max(1, h5_block_limit() // row_bytes)
+    var parts: List[Bytes] = []
+    var at = 0
+    while at < rows:
+        let upto = h5_min(rows, at + step)
+        set parts = list_push(parts, h5_read_rows(f, ds, at, upto)?)
+        set at = upto
+    if len(parts) == 0:
+        return Ok(h5_no_bytes())
+    return Ok(bytes_join(parts))
 
 fn hs_no_entries() -> List[W5Entry]:
     let none: List[W5Entry] = []
@@ -116,7 +136,7 @@ fn hs_dataset(f: H5File, header: H5Header, path: Text, attrs: List[Bytes]) -> Re
         if len(ds.space.dims) != 1:
             return Err(h5_unsupported("the dataset `" + path + "` holds variable-length values in more than one dimension, which are not kept when a file is rewritten"))
         let count = ds.space.dims[0]
-        let raw = h5_read_rows(f, ds, 0, count)?
+        let raw = hs_read_all(f, ds)?
         var unit = 1
         if int_and(t.flags, 15) != 1 and len(t.base) > 0:
             set unit = t.base[0].size
@@ -134,7 +154,7 @@ fn hs_dataset(f: H5File, header: H5Header, path: Text, attrs: List[Bytes]) -> Re
     if ds.layout.cls == 0 or ds.layout.cls == 1:
         var data = h5_no_bytes()
         if h5_space_count(ds.space) > 0 or len(ds.space.dims) == 0:
-            set data = h5_read_rows(f, ds, 0, h5_rows(ds))?
+            set data = hs_read_all(f, ds)?
         return Ok(W5Entry(path, 1, t.raw, ds.space.dims, h5_no_ints(), hs_fill(ds), data, h5_no_ints(), [], h5_no_bytes_list(), h5_no_ints(), h5_no_bytes(), h5_no_bytes_list(), h5_no_ints(), attrs))
     var pipeline = h5_no_bytes()
     match h5_find_msg(header, 11):

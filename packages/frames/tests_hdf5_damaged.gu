@@ -1,0 +1,197 @@
+# Damaged HDF5 files. A file is cut at many lengths and has bytes changed at seeded positions; reading it and everything in it must
+# come back (with a frame or an error) and never stop the program. A run that hangs or traps fails the whole file.
+# The fixtures are made by evaluation/development/frames/make_hdf5_damage.py.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn dir() -> Text:
+    return "fixtures/binary/hdf5/damage/"
+
+fn next_seed(x: Int) -> Int:
+    return (x * 1103515245 + 12345) % 2147483648
+
+# Opens the bytes and reads every dataset and every pandas object in them. Gives how many reads ended in a frame.
+fn touch(data: Bytes) -> Int:
+    var frames = 0
+    match hdf_open_bytes(data):
+        Err(problem):
+            return 0
+        Ok(handle):
+            match h5_walk(handle, "/"):
+                Err(problem):
+                    let nothing = 0
+                Ok(nodes):
+                    for node in nodes:
+                        if node.kind == "dataset":
+                            match hdf_dataset_handle(handle, node.path):
+                                Ok(frame):
+                                    set frames = frames + 1
+                                Err(problem):
+                                    let nothing = 0
+            match hdf_keys_handle(handle):
+                Err(problem):
+                    let nothing = 0
+                Ok(keys):
+                    for key in keys:
+                        match hdf_read_handle(handle, key, hdf_read_options()):
+                            Ok(frame):
+                                set frames = frames + 1
+                            Err(problem):
+                                let nothing = 0
+                        match hdf_read_handle(handle, key, HdfReadOptions([], 1, 3, "", "")):
+                            Ok(frame):
+                                set frames = frames + 1
+                            Err(problem):
+                                let nothing = 0
+    return frames
+
+fn load(name: Text) -> Bytes:
+    match read_bytes(dir() + name):
+        Ok(data):
+            return data
+        Err(problem):
+            assert(false)
+            return bytes_from_ints([0])
+
+fn cut_run(name: Text) -> Int:
+    let data = load(name)
+    let size = len(data)
+    var lengths: List[Int] = [0, 1, 7, 8, 9, 31, 32, 47, 48, 49, 63, 64, 95, 96, 97, 127, 128, 200, 300, 500, 800, 1000, 1500, 2000]
+    var step = size // 40
+    if step < 1:
+        set step = 1
+    var at = 0
+    while at < size:
+        set lengths = list_push(lengths, at)
+        set at = at + step
+    set lengths = list_push(lengths, size - 1)
+    set lengths = list_push(lengths, size - 8)
+    var done = 0
+    for n in lengths:
+        if n >= 0 and n < size:
+            let part = bytes_slice(data, 0, n)
+            let got = touch(part)
+            set done = done + 1
+    return done
+
+fn flip_run(name: Text, seed: Int, count: Int, window: Int) -> Int:
+    let data = load(name)
+    let size = len(data)
+    var span = size
+    if window > 0 and window < size:
+        set span = window
+    var x = seed
+    var done = 0
+    var k = 0
+    while k < count:
+        set x = next_seed(x)
+        let at = (x // 7) % span
+        set x = next_seed(x)
+        var value = (x // 11) % 256
+        if k % 4 == 0:
+            set value = 255
+        else if k % 4 == 1:
+            set value = 0
+        var changed: List[Int] = bytes_to_ints(data)
+        # a run of up to 8 bytes
+        let run = 1 + (x // 13) % 8
+        var j = 0
+        while j < run and at + j < size:
+            set changed = list_set(changed, at + j, value)
+            set j = j + 1
+        let got = touch(bytes_from_ints(changed))
+        set done = done + 1
+        set k = k + 1
+    return done
+
+fn test_intact_files_read() -> Unit:
+    assert(touch(load("fixed.h5")) >= 2)
+    assert(touch(load("table.h5")) >= 3)
+    assert(touch(load("huge.h5")) >= 1)
+
+fn test_cut_fixed() -> Unit:
+    assert(cut_run("fixed.h5") > 40)
+
+fn test_cut_table() -> Unit:
+    assert(cut_run("table.h5") > 40)
+
+fn test_cut_old_cycle() -> Unit:
+    assert(cut_run("cycle_old.h5") > 40)
+
+fn test_cut_new_cycle() -> Unit:
+    assert(cut_run("cycle_new.h5") > 40)
+
+fn test_cut_raw_index() -> Unit:
+    assert(cut_run("idx_implicit.h5") > 40)
+
+fn test_flip_fixed_head() -> Unit:
+    assert(flip_run("fixed.h5", 1, 120, 3000) == 120)
+
+fn test_flip_fixed_all() -> Unit:
+    assert(flip_run("fixed.h5", 2, 120, 0) == 120)
+
+fn test_flip_table_head() -> Unit:
+    assert(flip_run("table.h5", 3, 120, 3000) == 120)
+
+fn test_flip_table_all() -> Unit:
+    assert(flip_run("table.h5", 4, 120, 0) == 120)
+
+fn test_flip_old_layout() -> Unit:
+    assert(flip_run("cycle_old.h5", 5, 200, 0) == 200)
+
+fn test_flip_new_layout() -> Unit:
+    assert(flip_run("cycle_new.h5", 6, 200, 0) == 200)
+
+fn test_flip_raw_index() -> Unit:
+    assert(flip_run("idx_implicit.h5", 7, 200, 0) == 200)
+
+fn test_flip_huge_heap() -> Unit:
+    assert(flip_run("huge.h5", 8, 80, 0) == 80)
+
+# A group that links to itself and to its parent, soft links that point at each other, and a link to a file that is not there:
+# a walk ends, and visits each object once.
+fn test_link_cycles_end() -> Unit:
+    for name in ["cycle_old.h5", "cycle_new.h5"]:
+        match hdf_open_bytes(load(name)):
+            Err(problem):
+                assert(false)
+            Ok(handle):
+                match h5_walk(handle, "/"):
+                    Err(problem):
+                        assert(false)
+                    Ok(nodes):
+                        assert(len(nodes) < 20)
+                        var datasets = 0
+                        for node in nodes:
+                            if node.kind == "dataset":
+                                set datasets = datasets + 1
+                        assert(datasets >= 1)
+
+# The attribute that is too large for an object header lives in the huge-object part of a fractal heap.
+fn test_huge_heap_attribute() -> Unit:
+    match hdf_open_bytes(load("huge.h5")):
+        Err(problem):
+            assert(false)
+        Ok(handle):
+            match h5_resolve(handle, "/d", 0):
+                Err(problem):
+                    assert(false)
+                Ok(header):
+                    match h5_attrs(handle, header):
+                        Err(problem):
+                            assert(false)
+                        Ok(attrs):
+                            var found = false
+                            for a in attrs:
+                                if a.name == "big":
+                                    set found = true
+                                    assert(len(a.data) == 70000)
+                                    assert(h5_byte(a.data, 69999) == 69999 % 256)
+                                    assert(h5_byte(a.data, 12345) == 12345 % 256)
+                            assert(found)
+                            assert(len(attrs) == 13)

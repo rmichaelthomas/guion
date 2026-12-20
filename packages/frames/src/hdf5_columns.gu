@@ -218,8 +218,8 @@ fn h5c_int_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, co
         if t.signed:
             return Ok(column_from_i64(name, values, h5c_no_flags()))
         return Ok(column_from_u64_bits(name, values, h5c_no_flags()))
-    if t.size > 8 or t.size < 1:
-        return Err(h5_unsupported("an integer type of " + int_to_text(t.size) + " bytes"))
+    if t.size > 7 or t.size < 1:
+        return Err(h5_unsupported("an integer type of " + int_to_text(t.size) + " bytes with a precision of " + int_to_text(t.prec) + " bits at bit " + int_to_text(t.bit_offset)))
     let values = h5c_odd_ints(name, t, data, count)?
     return Ok(column_from_i64(name, values, h5c_no_flags()))
 
@@ -468,6 +468,8 @@ fn h5c_block_columns(f: H5File, ds: H5Dataset, name: Text, raw: Bytes, rows: Int
             return Ok(column_children(whole))
         return Ok([h5c_column(f, name, t, raw, 0, t.size, rows, encoding, 0)?])
     if rank == 2:
+        if dims[1] > 65536:
+            return Err(h5_limit("a two-dimensional dataset of " + int_to_text(dims[1]) + " columns is more than a frame may hold (65536)"))
         var j = 0
         while j < dims[1]:
             set out = list_push(out, h5c_column(f, int_to_text(j), t, raw, j * t.size, dims[1] * t.size, rows, encoding, 0)?)
@@ -492,6 +494,7 @@ pub fn h5_dataset_frame(f: H5File, ds: H5Dataset, name: Text, start: Int, stop: 
     if ds.space.kind == 2:
         return Ok(frame_empty())
     let row_bytes = h5_row_bytes(ds)
+    let _total = h5_check_total(rows, start, stop, row_bytes)?
     var step = rows
     if row_bytes > 0:
         set step = h5_max(1, h5_block_limit() // row_bytes)

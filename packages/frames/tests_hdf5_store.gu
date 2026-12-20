@@ -1,0 +1,236 @@
+# HDF5 store operations: put, append, remove and the modes. The files the tests write are in fixtures/binary/hdf5/_written; the script
+# evaluation/development/frames/verify_hdf5_written.py opens the store_* files with pandas and h5py after the run.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn dir() -> Text:
+    return "fixtures/binary/hdf5/_written/"
+
+fn build(names: List[Text], ints: List[Int], words: List[Text], keys: List[Text]) -> Frame:
+    let columns = [column_text("k", keys), column_i64("n", ints), column_text("w", words)]
+    match frame_new(columns):
+        Ok(frame):
+            match frame_with_index(frame, ["k"]):
+                Ok(indexed):
+                    return indexed
+                Err(problem):
+                    assert(false)
+                    return frame
+        Err(problem):
+            assert(false)
+            return frame_empty()
+
+fn one() -> Frame:
+    return build([], [1, 2, 3], ["x", "yy", "zzz"], ["r1", "r2", "r3"])
+
+fn two() -> Frame:
+    return build([], [4, 5], ["aa", "b"], ["r4", "r5"])
+
+fn lines(frame: Frame) -> List[Text]:
+    var out: List[Text] = []
+    for column in frame_columns(frame):
+        var cells: List[Text] = []
+        var row = 0
+        while row < column_len(column):
+            set cells = list_push(cells, column_cell_text(column, row))
+            set row = row + 1
+        set out = list_push(out, column_name(column) + ":" + text_join(cells, "|"))
+    return out
+
+fn table(mode: Text, append: Bool) -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("table", mode, append, ["*"], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+
+fn fixed(mode: Text) -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("fixed", mode, false, [], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+
+fn must(result: Result[Int, StdError]) -> Int:
+    match result:
+        Ok(size):
+            return size
+        Err(problem):
+            write_text("fixtures/binary/_diff_store.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+            return 0
+
+fn failure(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(size):
+            assert(false)
+            return ""
+        Err(problem):
+            return problem.message
+
+fn keys_of(path: Text) -> List[Text]:
+    match hdf_keys(path):
+        Ok(keys):
+            return keys
+        Err(problem):
+            assert(false)
+            return []
+
+fn read(path: Text, key: Text) -> List[Text]:
+    match frame_read_hdf(path, key):
+        Ok(frame):
+            return lines(frame)
+        Err(problem):
+            write_text("fixtures/binary/_diff_store.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+            return []
+
+fn test_modes_w_a_and_replace() -> Unit:
+    let path = dir() + "store_modes.h5"
+    let a = must(frame_write_hdf_with(one(), path, "a", table("w", false)))
+    assert(keys_of(path) == ["/a"])
+    let b = must(frame_write_hdf_with(two(), path, "g/b", fixed("a")))
+    assert(keys_of(path) == ["/a", "/g/b"])
+    # the key that is already there is replaced, in the other format
+    let c = must(frame_write_hdf_with(two(), path, "a", fixed("a")))
+    assert(keys_of(path) == ["/a", "/g/b"])
+    assert(read(path, "a") == ["k:r4|r5", "n:4|5", "w:aa|b"])
+    assert(read(path, "g/b") == ["k:r4|r5", "n:4|5", "w:aa|b"])
+    # mode w starts again
+    let d = must(frame_write_hdf_with(one(), path, "only", table("w", false)))
+    assert(keys_of(path) == ["/only"])
+
+fn test_mode_rplus_needs_the_file() -> Unit:
+    let message = failure(frame_write_hdf_with(one(), dir() + "store_not_there.h5", "a", table("r+", false)))
+    assert(text_contains(message, "r+"))
+    let path = dir() + "store_rplus.h5"
+    let made = must(frame_write_hdf_with(one(), path, "a", table("w", false)))
+    let more = must(frame_write_hdf_with(two(), path, "b", table("r+", false)))
+    assert(keys_of(path) == ["/a", "/b"])
+
+fn test_append_rows() -> Unit:
+    let path = dir() + "store_append.h5"
+    let a = must(frame_write_hdf_with(one(), path, "t", table("w", false)))
+    let b = must(frame_write_hdf_with(two(), path, "t", table("a", true)))
+    let c = must(frame_write_hdf_with(two(), path, "t", table("a", true)))
+    assert(read(path, "t") == ["k:r1|r2|r3|r4|r5|r4|r5", "n:1|2|3|4|5|4|5", "w:x|yy|zzz|aa|b|aa|b"])
+    # appending to a key that is not there makes it
+    let d = must(frame_write_hdf_with(two(), path, "new", table("a", true)))
+    assert(read(path, "new") == ["k:r4|r5", "n:4|5", "w:aa|b"])
+    assert(keys_of(path) == ["/new", "/t"])
+
+fn test_append_refusals() -> Unit:
+    let path = dir() + "store_refuse.h5"
+    let a = must(frame_write_hdf_with(two(), path, "t", table("w", false)))
+    # a text longer than the column was written with
+    let long = build([], [9], ["a very long text indeed"], ["r9"])
+    let message = failure(frame_write_hdf_with(long, path, "t", table("a", true)))
+    assert(text_contains(message, "limit of [2]"))
+    # other columns
+    let columns = [column_text("k", ["q"]), column_i64("other", [1]), column_text("w", ["a"])]
+    match frame_new(columns):
+        Ok(frame):
+            match frame_with_index(frame, ["k"]):
+                Ok(indexed):
+                    let m2 = failure(frame_write_hdf_with(indexed, path, "t", table("a", true)))
+                    assert(text_contains(m2, "other") or text_contains(m2, "`n`"))
+                Err(problem):
+                    assert(false)
+        Err(problem):
+            assert(false)
+    # a fixed store cannot be appended to, and neither can an option that asks for it
+    let f = must(frame_write_hdf_with(one(), path, "f", fixed("a")))
+    let m3 = failure(frame_write_hdf_with(two(), path, "f", table("a", true)))
+    assert(text_contains(m3, "table"))
+    let o = fixed("a")
+    let appending = HdfWriteOptions("fixed", "a", true, o.data_columns, 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    let m4 = failure(frame_write_hdf_with(two(), path, "g", appending))
+    assert(text_contains(m4, "table"))
+    # the file is as it was: both keys still read
+    assert(read(path, "t") == ["k:r4|r5", "n:4|5", "w:aa|b"])
+
+fn test_remove() -> Unit:
+    let path = dir() + "store_remove.h5"
+    let a = must(frame_write_hdf_with(one(), path, "a", table("w", false)))
+    let b = must(frame_write_hdf_with(two(), path, "grp/b", fixed("a")))
+    let c = must(frame_write_hdf_with(two(), path, "grp/c", table("a", false)))
+    let d = must(hdf_remove(path, "grp/b"))
+    assert(keys_of(path) == ["/a", "/grp/c"])
+    assert(read(path, "grp/c") == ["k:r4|r5", "n:4|5", "w:aa|b"])
+    # a group takes what is below it
+    let e = must(hdf_remove(path, "grp"))
+    assert(keys_of(path) == ["/a"])
+    let message = failure(hdf_remove(path, "grp/b"))
+    assert(text_contains(message, "grp/b"))
+    assert(read(path, "a") == ["k:r1|r2|r3", "n:1|2|3", "w:x|yy|zzz"])
+
+fn test_options_refused() -> Unit:
+    let path = dir() + "store_options.h5"
+    let o = table("w", false)
+    let lzo = HdfWriteOptions("table", "w", false, [], 5, "lzo", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", lzo)), "lzo"))
+    let level = HdfWriteOptions("table", "w", false, [], 10, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", level)), "complevel"))
+    let mode = HdfWriteOptions("table", "x", false, [], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", mode)), "mode"))
+    let format = HdfWriteOptions("hash", "w", false, [], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", format)), "format"))
+    let missing = HdfWriteOptions("table", "w", false, ["nope"], 0, "zlib", o.min_itemsize, "", false, true, "UTF-8", "strict", false)
+    assert(text_contains(failure(frame_write_hdf_with(one(), path, "a", missing)), "nope"))
+
+# A write that fails leaves the old file whole, and a leftover temporary file of an earlier stopped write is neither used nor changed.
+fn test_failed_write_leaves_the_file() -> Unit:
+    let path = dir() + "store_atomic.h5"
+    let a = must(frame_write_hdf_with(one(), path, "a", table("w", false)))
+    match read_bytes(path):
+        Err(problem):
+            assert(false)
+        Ok(before):
+            let stale = path + ".part0"
+            match write_bytes(stale, bytes_from_ints([1, 2, 3])):
+                Err(problem):
+                    assert(false)
+                Ok(_w):
+                    let bad = HdfWriteOptions("table", "a", false, [], 0, "zlib", hdf_write_options().min_itemsize, "", false, true, "UTF-8", "strict", false)
+                    # an error in the middle of building: a key with no name
+                    let message = failure(frame_write_hdf_with(one(), path, "", bad))
+                    assert(len(message) > 0)
+                    match read_bytes(path):
+                        Err(problem):
+                            assert(false)
+                        Ok(after):
+                            assert(after == before)
+                    # a good write goes through and the stale file stays as it was
+                    let c = must(frame_write_hdf_with(two(), path, "b", table("a", false)))
+                    assert(keys_of(path) == ["/a", "/b"])
+                    match read_bytes(stale):
+                        Err(problem):
+                            assert(false)
+                        Ok(left):
+                            assert(left == bytes_from_ints([1, 2, 3]))
+                    let gone = fs_remove(stale)
+
+fn test_keys_and_info() -> Unit:
+    let path = dir() + "store_info.h5"
+    let a = must(frame_write_hdf_with(one(), path, "a", table("w", false)))
+    let b = must(frame_write_hdf_with(two(), path, "g/b", fixed("a")))
+    match hdf_info(path):
+        Ok(items):
+            assert(len(items) == 2)
+            assert(items[0].key == "/a")
+            assert(items[0].format == "table")
+            assert(items[0].rows == 3)
+            assert(items[1].key == "/g/b")
+            assert(items[1].format == "fixed")
+        Err(problem):
+            assert(false)
+    match hdf_groups(path):
+        Ok(groups):
+            assert(groups == ["/a", "/g/b"])
+        Err(problem):
+            assert(false)
+    match hdf_walk(path):
+        Ok(paths):
+            assert(list_contains(paths, "/g"))
+            assert(list_contains(paths, "/a/table"))
+        Err(problem):
+            assert(false)

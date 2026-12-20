@@ -170,4 +170,5 @@ def main():
     cases.write(os.path.join(c.PKG, "tests_hdf5_pandas.gu"), imports=("src/lib.gu", "std:text", "std:fs"))
 
 
-main()
+if __name__ == "__main__":
+    main()
