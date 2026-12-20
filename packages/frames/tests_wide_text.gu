@@ -164,3 +164,56 @@ fn test_json_lines_and_a_records_array_with_wide_text() -> Unit:
             print(problem.code + ": " + problem.message)
             assert(false)
     let _removed_too = fs_remove(records)
+
+# ---- Feather, Arrow and HDF5: 50,000 rows of 1,000 bytes (50 MB of text, more than a value of the run may hold) --------------------
+
+fn write_wide(kind: Text, path: Text) -> Result[Int, StdError]:
+    let frame = wide(50000, 1000)
+    if kind == "feather":
+        return frame_write_feather(frame, path, "lz4")
+    if kind == "arrow":
+        return frame_write_arrow_file(frame, path)
+    let o = hdf_write_options()
+    if kind == "fixed":
+        return frame_write_hdf(frame, path, "k")
+    return frame_write_hdf_with(frame, path, "k", HdfWriteOptions("table", "w", false, [], 0, "zlib", o.min_itemsize, "", false, false, "UTF-8", "strict", false))
+
+fn read_wide(kind: Text, path: Text) -> Result[Frame, StdError]:
+    if kind == "feather" or kind == "arrow":
+        return frame_read_feather(path)
+    return frame_read_hdf(path, "k")
+
+fn check_wide_binary(kind: Text, extension: Text) -> Unit:
+    let path = folder() + "wide_" + kind + extension
+    remove_pieces("wide_")
+    match write_wide(kind, path):
+        Ok(written):
+            # the rows of a Feather or Arrow file, the bytes of an HDF5 file
+            assert(written == 50000 or written > 50000000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    match read_wide(kind, path):
+        Ok(back):
+            assert(kind != "fixed")
+            assert(frame_rows(back) == 50000)
+            assert(text_at(back, "t", 49999) == "49999:" + filler(100))
+            assert(text_at(back, "t", 0) == "0:" + filler(100))
+        Err(problem):
+            # a `fixed` frame keeps a text column as one pickle, which is one value of more than 16 MiB: pandas reads it, this reader
+            # says so (the file itself is whole: `verify_hdf5_written.py` is not given it, the test removes it)
+            assert(kind == "fixed")
+            assert(text_contains(problem.message, "16777216"))
+    let _removed = fs_remove(path)
+
+fn test_wide_text_to_feather() -> Unit:
+    check_wide_binary("feather", ".feather")
+
+fn test_wide_text_to_an_arrow_file() -> Unit:
+    check_wide_binary("arrow", ".arrow")
+
+fn test_wide_text_to_hdf5_fixed() -> Unit:
+    check_wide_binary("fixed", ".h5")
+
+fn test_wide_text_to_hdf5_table() -> Unit:
+    check_wide_binary("table", ".h5")

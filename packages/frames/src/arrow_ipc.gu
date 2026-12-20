@@ -613,6 +613,9 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
         set made = zstd_decompress(packed, prefix)
     match made:
         Err(problem):
+            if text_contains(problem.message, "ceiling"):
+                # the ceiling is what is left of the run's allocation limit (the buffers and columns already made are counted)
+                return Err(ar_fail("a compressed buffer that unpacks to " + int_to_text(prefix) + " bytes does not fit what is left of the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes in all; raise allocation_limit_bytes in guion.toml [runtime]): " + problem.message))
             return Err(ar_fail("a compressed buffer does not unpack: " + problem.message))
         Ok(data):
             if len(data) != prefix:
@@ -3537,7 +3540,15 @@ fn arw_estimate(column: Column) -> Int:
         set width = 4
     else if kind == "decimal":
         set width = 16
-    return width * column_len(column)
+    var text_bytes = 0
+    if kind == "text" and column_len(column) > 0 and len(column_dictionary(column)) > 0:
+        # the bytes of the texts themselves (the distinct texts, each as often as it is used): a batch of wide text is cut by them
+        var lengths: List[Int] = []
+        for entry in column_dictionary(column):
+            set lengths = list_push(lengths, len(entry))
+        let used = array_take(array_i64(lengths), array_clip(column_codes(column), 0, len(lengths) - 1))
+        set text_bytes = array_sum(array_where(column_valid(column), used, array_i64_full([column_len(column)], 0)))
+    return width * column_len(column) + text_bytes
 
 fn arw_schema_message(fields: List[ArField], keys: List[Text], values: List[Text]) -> Bytes:
     let schema = fbw_schema(ArFbState([]), fields, keys, values)
@@ -3642,8 +3653,8 @@ fn arw_write_to(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: B
     if options.chunk_rows > 0:
         set step = options.chunk_rows
     if is_some(sink.file):
-        # a file: a batch of one value is cut to about 8 MiB of cells (a batch the options asked for is kept)
-        if options.chunk_rows == 0 and estimate > 8388608 and rows > 0:
+        # a file: a batch is cut to about 4 MiB of cells when its cells would be more than 8 MiB (a batch of 65,536 rows of wide text is more than a value of the run may hold)
+        if estimate > 8388608 and rows > 0 and step * (estimate // rows + 1) > 8388608:
             set step = ar_at_least_one(rows * 4194304 // estimate)
     else:
         if estimate > docio_output_limit():
