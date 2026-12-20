@@ -421,8 +421,6 @@ native_base64url_encode(Bytes) -> Text
 native_bits_pack(Array[bool]) -> Bytes
 native_bits_unpack(Bytes, Int) -> Array[bool]
 native_blosc_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
-native_lzf_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
-native_pickle_texts(Bytes) -> Result[Record[TextMapping], Record[StdError]]
 native_brotli_compress(Bytes) -> Bytes
 native_brotli_compress_level(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -548,6 +546,7 @@ native_lz4_compress(Bytes) -> Bytes
 native_lz4_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_lz4_frame_compress(Bytes) -> Bytes
 native_lz4_frame_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_lzf_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_lzo_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_math_abs(Float64) -> Float64
 native_math_acos(Float64) -> Float64
@@ -594,6 +593,7 @@ native_parquet_write_columns(Text, List[Record[ParquetColumn]], Text) -> Result[
 native_parquet_write_columns_keyed(Text, List[Record[ParquetColumn]], Text, Record[ParquetKeys]) -> Result[Int, FileError]
 native_percent_decode(Text) -> Option[Text]
 native_percent_encode(Text) -> Text
+native_pickle_texts(Bytes) -> Result[Record[TextMapping], Record[StdError]]
 native_process_close_input(Int) -> Result[Unit, List[Text]]
 native_process_core_count() -> Int
 native_process_line(Int) -> Option[Text]
@@ -1809,6 +1809,7 @@ E_BASE58
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
+E_BLOSC_DATA
 E_BODY_INVALID
 E_BODY_LIMIT
 E_BODY_LIMITS_INVALID
@@ -1988,6 +1989,8 @@ E_LABEL_DUPLICATE
 E_LABEL_UNKNOWN
 E_LOG_BUSY
 E_LOG_LEVEL
+E_LZF_DATA
+E_LZO_DATA
 E_M
 E_MAIN_EXIT_CODE
 E_MAIN_RETURN
@@ -2065,6 +2068,7 @@ E_PDF_ARGUMENT
 E_PDF_IMAGE
 E_PDF_READ
 E_PDF_SIGNATURE
+E_PICKLE_SHAPE
 E_PLOT_KIND
 E_PLOT_SHAPE
 E_PLOT_VALUE
@@ -2630,4 +2634,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:43ab867e9dbbc9993d6cd31942d0a603ee5d0fc5061bcb2887b3b982046be78c. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:9e5de1afb9027ad7de86b21723d110bfe190884af2b082b897d0de183311992f. Validated by `cargo xtask agent-reference --check`. -->

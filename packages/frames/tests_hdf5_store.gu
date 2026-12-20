@@ -234,3 +234,17 @@ fn test_keys_and_info() -> Unit:
             assert(list_contains(paths, "/a/table"))
         Err(problem):
             assert(false)
+
+# A file with one dataset reads without a name; a file with several says so.
+fn test_dataset_without_a_name() -> Unit:
+    match hdf_dataset("fixtures/binary/hdf5/damage/huge.h5", ""):
+        Ok(frame):
+            assert(frame_rows(frame) == 5)
+            assert(column_name(frame_columns(frame)[0]) == "d")
+        Err(problem):
+            assert(false)
+    match hdf_dataset("fixtures/binary/hdf5/raw/lzf.h5", ""):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "5 datasets"))

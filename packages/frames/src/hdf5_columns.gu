@@ -537,8 +537,23 @@ pub fn hdf_open(path: Text) -> Result[H5File, StdError]:
 pub fn hdf_open_bytes(data: Bytes) -> Result[H5File, StdError]:
     return h5_open_bytes(data)
 
+# The name of the dataset to read: the one given, or, for an empty name, the only dataset the file holds.
+fn hdf_dataset_name(f: H5File, name: Text) -> Result[Text, StdError]:
+    if name != "":
+        return Ok(name)
+    var found: List[Text] = []
+    let nodes = h5_walk(f, "/")?
+    for node in nodes:
+        if node.kind == "dataset":
+            set found = list_push(found, node.path)
+    if len(found) == 1:
+        return Ok(found[0])
+    if len(found) == 0:
+        return Err(StdError("E_FRAME_COLUMN", "HDF5: the file holds no dataset", "", 0, 0))
+    return Err(StdError("E_FRAME_COLUMN", "HDF5: the file holds " + int_to_text(len(found)) + " datasets; name one", "", 0, 0))
+
 fn hdf_dataset_of(f: H5File, name: Text) -> Result[H5Dataset, StdError]:
-    let header = h5_resolve(f, name, 0)?
+    let header = h5_resolve(f, hdf_dataset_name(f, name)?, 0)?
     if not h5_is_dataset(header):
         return Err(StdError("E_FRAME_COLUMN", "HDF5: `" + name + "` is not a dataset", "", 0, 0))
     return h5_open_dataset(f, header)
@@ -548,11 +563,11 @@ fn hdf_dataset_of(f: H5File, name: Text) -> Result[H5Dataset, StdError]:
 # list column.
 pub fn hdf_dataset_handle(f: H5File, name: Text) -> Result[Frame, StdError]:
     let ds = hdf_dataset_of(f, name)?
-    return h5_dataset_frame(f, ds, h5c_leaf(name), 0, h5_rows(ds), "")
+    return h5_dataset_frame(f, ds, h5c_leaf(hdf_dataset_name(f, name)?), 0, h5_rows(ds), "")
 
 pub fn hdf_dataset_handle_rows(f: H5File, name: Text, start: Int, stop: Int, encoding: Text) -> Result[Frame, StdError]:
     let ds = hdf_dataset_of(f, name)?
-    return h5_dataset_frame(f, ds, h5c_leaf(name), start, stop, encoding)
+    return h5_dataset_frame(f, ds, h5c_leaf(hdf_dataset_name(f, name)?), start, stop, encoding)
 
 pub fn hdf_dataset(path: Text, name: Text) -> Result[Frame, StdError]:
     let f = h5_open(path)?
