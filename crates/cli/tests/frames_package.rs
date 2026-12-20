@@ -79,6 +79,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_hdf5_chunks.gu", 6),
         ("tests_hdf5_damaged.gu", 16),
         ("tests_hdf5_filters_write.gu", 19),
+        ("tests_hdf5_hardlinks.gu", 4),
         ("tests_hdf5_hostile.gu", 20),
         ("tests_hdf5_lzf.gu", 5),
         ("tests_hdf5_more.gu", 36),

@@ -205,6 +205,23 @@ for path in sorted(glob.glob(os.path.join(WRITTEN, "more_enc_*.h5"))):
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
     files.append(path)
+# tests_hdf5_hardlinks.gu: the groups with several names are still one group each, and what was written shows under every name
+import h5py
+for path in sorted(glob.glob(os.path.join(WRITTEN, "hl_*_out.h5"))):
+    try:
+        with h5py.File(path, "r") as h:
+            assert h["hard"] == h["foreign/sub01"] == h["hard_again"], "the hard-linked group became two groups"
+            assert h["alias_b"] == h["a/b"] and h["alias_a"] == h["a"], "an alias group became two groups"
+            assert h["d"] == h["d2"], "the hard-linked dataset became two"
+            assert "inner" in h["hard"] and "c" in h["alias_b"]
+            assert "x" in h["alias_b"] and "x" in h["a/b"] and "x" in h["alias_a/b"], "a key shows under one name only"
+            assert "h1" not in h["hard"], "the key removed through one name is still there under another"
+        pd.read_hdf(path, "alias_a/b/x")
+        print("ok  ", os.path.basename(path))
+    except Exception as e:  # noqa: BLE001
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200])
+    files.append(path)
 # tests_hdf5_big.gu: a file over 64 MiB (six keys) opens with pandas and holds the numbers that were written
 for name, keys, rows, minimum in [("big_fixed", ["k%d" % i for i in range(6)], 190000, 64 * 1024 * 1024), ("big_table", ["k"], 200000, 0)]:
     path = os.path.join(WRITTEN, name + ".h5")

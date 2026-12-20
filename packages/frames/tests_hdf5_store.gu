@@ -163,6 +163,13 @@ fn test_remove() -> Unit:
     assert(text_contains(message, "grp/b"))
     assert(read(path, "a") == ["k:r1|r2|r3", "n:1|2|3", "w:x|yy|zzz"])
 
+fn fs_exists_or_false(path: Text) -> Bool:
+    match fs_exists(path):
+        Ok(there):
+            return there
+        Err(_problem):
+            return true
+
 fn test_options_refused() -> Unit:
     let path = dir() + "store_options.h5"
     let o = table("w", false)
@@ -200,14 +207,11 @@ fn test_failed_write_leaves_the_file() -> Unit:
                             assert(false)
                         Ok(after):
                             assert(after == before)
-                    # a good write goes through and the stale file stays as it was
+                    # a good write goes through; the piece file a killed write left (no claim on it) is used again from its start, so
+                    # nothing piles up (this test used to expect it to be left alone, and the next write to use another name)
                     let c = must(frame_write_hdf_with(two(), path, "b", table("a", false)))
                     assert(keys_of(path) == ["/a", "/b"])
-                    match read_bytes(stale):
-                        Err(problem):
-                            assert(false)
-                        Ok(left):
-                            assert(left == bytes_from_ints([1, 2, 3]))
+                    assert( not fs_exists_or_false(stale))
                     let gone = fs_remove(stale)
 
 fn test_keys_and_info() -> Unit:

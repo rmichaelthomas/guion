@@ -259,6 +259,113 @@ fn hs_group(f: H5File, w: W5, old: Option[Int], name: Text, child: Option[Int]) 
             let nothing = 0
     return w5_group_with(w, links, [], extra)
 
+# Whether more than one link names the group at `addr`: the reference count of a version 1 header, or the reference count message
+# (type 22) a version 2 header carries then.
+fn hs_refcount(f: H5File, addr: Int) -> Result[Int, StdError]:
+    let head = h5_read(f, addr, 8)?
+    if h5_byte(head, 0) == 1:
+        return Ok(h5_ux(head, 4, 4))
+    let header = h5_header(f, addr)?
+    for m in header.msgs:
+        if m.type == 22:
+            let data = h5_msg_data(f, m)?
+            if len(data) >= 5:
+                return Ok(h5_ux(data, 1, 4))
+            return Ok(2)
+    return Ok(1)
+
+fn hs_shared(f: H5File, addr: Int) -> Result[Bool, StdError]:
+    return Ok(hs_refcount(f, addr)? > 1)
+
+# The groups that have a path to one of `start` (and those themselves): a group written again is a new object, so every group
+# that holds a hard link to it is written again too, up to the root, and a hard-linked group keeps being one group.
+fn hs_ancestors(f: H5File, start: List[Int]) -> Result[List[Int], StdError]:
+    var need = false
+    for addr in start:
+        if hs_shared(f, addr)? and addr != f.root:
+            set need = true
+    if not need:
+        return Ok(start)
+    # every group reachable from the root, and the groups each holds a hard link to
+    var order: List[Int] = [f.root]
+    var seen: Map[Int, Int] = {}
+    set seen = map_set(seen, f.root, 0)
+    var children: List[List[Int]] = []
+    var at = 0
+    while at < len(order):
+        let header = h5_header(f, order[at])?
+        var kids: List[Int] = []
+        if h5_is_group(header):
+            for l in h5_group_links(f, header)?:
+                if l.kind == 0:
+                    match map_get(seen, l.addr):
+                        Some(_known):
+                            set kids = list_push(kids, l.addr)
+                        None:
+                            let inner = h5_header(f, l.addr)?
+                            if h5_is_group(inner):
+                                set seen = map_set(seen, l.addr, len(order))
+                                set order = list_push(order, l.addr)
+                                set kids = list_push(kids, l.addr)
+                if len(order) > 1000000:
+                    return Err(h5_limit("a file with more than 1,000,000 groups cannot have a hard-linked group changed"))
+        set children = list_push(children, kids)
+        set at = at + 1
+    var marked: Map[Int, Bool] = {}
+    for addr in start:
+        set marked = map_set(marked, addr, true)
+    var changed = true
+    while changed:
+        set changed = false
+        var i = 0
+        while i < len(order):
+            if not is_some(map_get(marked, order[i])):
+                for kid in children[i]:
+                    if is_some(map_get(marked, kid)):
+                        set marked = map_set(marked, order[i], true)
+                        set changed = true
+                        break
+            set i = i + 1
+    var out: List[Int] = []
+    for addr in order:
+        if is_some(map_get(marked, addr)):
+            set out = list_push(out, addr)
+    for addr in start:
+        if not is_some(map_get(seen, addr)):
+            set out = list_push(out, addr)
+    return Ok(out)
+
+# A group written again: its links as they were, those to groups written again pointing at the new objects, the link `skip` (if
+# any) left out, and `extra` (the key's own link) added; everything else of it as it was.
+fn hs_rewrite(f: H5File, w: W5, old: Int, moved: Map[Int, Int], skip: Text, extra: Option[W5Link]) -> Result[W5At, StdError]:
+    let header = h5_header(f, old)?
+    var links: List[W5Link] = []
+    for l in h5_group_links(f, header)?:
+        if l.name != skip:
+            var link = hs_w5_link(f, l)
+            if l.kind == 0:
+                match map_get(moved, l.addr):
+                    Some(now):
+                        set link = w5_hard(l.name, now)
+                    None:
+                        let nothing = 0
+            set links = list_push(links, link)
+    match extra:
+        Some(link):
+            set links = list_push(links, link)
+        None:
+            let nothing = 0
+    var kept = hs_kept_messages(f, header)?
+    # a group with several names keeps its count of them (a version 1 header has it in its prefix; this writes version 2)
+    let count = hs_refcount(f, old)?
+    var counted = false
+    for m in kept:
+        if m.type == 22:
+            set counted = true
+    if count > 1 and not counted:
+        set kept = list_push(kept, W5Msg(22, w5_cat([bytes_from_ints([0]), w5_u(count, 4)]), 0))
+    return w5_group_with(w, links, [], kept)
+
 fn hs_block() -> Int:
     return h5_min(docio_limit("file_bytes"), 4194304)
 
@@ -307,14 +414,101 @@ fn hs_edit(path: Text, f: H5File, at: Text, entries: List[W5Entry], remove: Bool
         let sub = w5_emit_group(w, entries, at, attrs)?
         set w = sub.w
         set child = Some(sub.addr)
+    # the levels of the path that are not in the file yet are made new, the deepest first
     var k = len(parts) - 1
-    var root = 0
-    while k >= 0:
-        let made = hs_group(f, w, chain.groups[k], parts[k], child)?
+    var deepest = len(parts) - 1
+    while deepest > 0 and not is_some(chain.groups[deepest]):
+        set deepest = deepest - 1
+    while k > deepest:
+        let made = hs_group(f, w, None, parts[k], child)?
         set w = made.w
         set child = Some(made.addr)
-        set root = made.addr
         set k = k - 1
+    # the groups that are in the file are written again, each after the groups it points to that are written again
+    var chain_level: Map[Int, Int] = {}
+    var existing: List[Int] = []
+    var level = 0
+    while level <= deepest:
+        match chain.groups[level]:
+            Some(addr):
+                if is_some(map_get(chain_level, addr)):
+                    return Err(hw_fail("the path `" + at + "` goes through the same group twice"))
+                set chain_level = map_set(chain_level, addr, level)
+                set existing = list_push(existing, addr)
+            None:
+                let nothing = 0
+        set level = level + 1
+    let todo = hs_ancestors(f, existing)?
+    var moved: Map[Int, Int] = {}
+    var left = todo
+    while len(left) > 0:
+        var next: List[Int] = []
+        var progress = false
+        for addr in left:
+            var skip = ""
+            var below = -1
+            match map_get(chain_level, addr):
+                Some(at_level):
+                    set skip = parts[at_level]
+                    if at_level < deepest:
+                        set below = at_level + 1
+                None:
+                    let nothing = 0
+            # the groups it points to that are written again must be done first
+            var ready = true
+            var link_set = left
+            for other in left:
+                if other != addr:
+                    var points = false
+                    for l in h5_group_links(f, h5_header(f, addr)?)?:
+                        if l.kind == 0 and l.addr == other and l.name != skip:
+                            set points = true
+                    if points:
+                        set ready = false
+            if below >= 0:
+                match chain.groups[below]:
+                    Some(under):
+                        if not is_some(map_get(moved, under)):
+                            set ready = false
+                    None:
+                        let nothing = 0
+            if ready:
+                var extra: Option[W5Link] = None
+                match map_get(chain_level, addr):
+                    Some(at_level):
+                        if at_level == deepest:
+                            match child:
+                                Some(c):
+                                    set extra = Some(w5_hard(parts[at_level], c))
+                                None:
+                                    let nothing = 0
+                        else:
+                            match chain.groups[at_level + 1]:
+                                Some(under):
+                                    match map_get(moved, under):
+                                        Some(now):
+                                            set extra = Some(w5_hard(parts[at_level], now))
+                                        None:
+                                            let nothing = 0
+                                None:
+                                    let nothing = 0
+                    None:
+                        let nothing = 0
+                let made = hs_rewrite(f, w, addr, moved, skip, extra)?
+                set w = made.w
+                set moved = map_set(moved, addr, made.addr)
+                set progress = true
+            else:
+                set next = list_push(next, addr)
+        if not progress:
+            return Err(hw_fail("the groups on the path to `" + at + "` link to each other in a cycle, which cannot be written again"))
+        set left = next
+    var root = f.root
+    match map_get(moved, f.root):
+        Some(now):
+            set root = now
+        None:
+            let nothing = 0
     # the old file's bytes, the superblock patched, then what is new
     let file = partial_open(path)?
     let block = hs_block()
