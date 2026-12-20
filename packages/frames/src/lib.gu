@@ -82,3 +82,5 @@ pub import "hdf_pandas.gu"
 pub fn frames_version() -> Text:
     return "0.5.0"
 pub import "hdf5_write.gu"
+pub import "hdf_pandas_write.gu"
+pub import "hdf_store.gu"

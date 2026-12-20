@@ -13,11 +13,11 @@ import "hdf5_base.gu"
 pub fn w5_fail(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
 
-fn w5_none() -> List[Bytes]:
+pub fn w5_none() -> List[Bytes]:
     let none: List[Bytes] = []
     return none
 
-fn w5_empty() -> Bytes:
+pub fn w5_empty() -> Bytes:
     return bytes_from_ints([])
 
 # An integer of `width` bytes, little-endian (a negative value in two's complement).
@@ -36,13 +36,10 @@ pub fn w5_u(value: Int, width: Int) -> Bytes:
 pub fn w5_cat(parts: List[Bytes]) -> Bytes:
     return bytes_join(parts)
 
-fn w5_zeros(count: Int) -> Bytes:
-    var parts: List[Int] = []
-    var k = 0
-    while k < count:
-        set parts = list_push(parts, 0)
-        set k = k + 1
-    return bytes_from_ints(parts)
+pub fn w5_zeros(count: Int) -> Bytes:
+    if count <= 0:
+        return bytes_from_ints([])
+    return array_to_bytes(array_u8_zeros([count]))
 
 fn w5_undef() -> Int:
     return h5_pow2(64) - 1
@@ -121,16 +118,22 @@ pub fn w5_attr(name: Text, datatype: Bytes, space: Bytes, data: Bytes) -> Bytes:
     let label = w5_cat([bytes_from_text(name), bytes_from_ints([0])])
     return w5_cat([bytes_from_ints([3, 0]), w5_u(len(label), 2), w5_u(len(datatype), 2), w5_u(len(space), 2), bytes_from_ints([1]), label, datatype, space, data])
 
-# A text attribute (a scalar string; PyTables reads a text that ends in a dot as a pickle).
+# A text attribute (a scalar string, UTF-8: what PyTables keeps a Python str as).
 pub fn w5_attr_text(name: Text, value: Text) -> Bytes:
-    let raw = bytes_from_text(value)
+    return w5_attr_string(name, bytes_from_text(value), 1)
+
+# The same with ASCII as its character set: what PyTables keeps bytes as (a pickle, `N.` for None).
+pub fn w5_attr_ascii(name: Text, value: Text) -> Bytes:
+    return w5_attr_string(name, bytes_from_text(value), 0)
+
+fn w5_attr_string(name: Text, raw: Bytes, cset: Int) -> Bytes:
     var size = len(raw)
+    var padded = raw
     if size == 0:
         set size = 1
-    var padded = raw
-    if len(raw) == 0:
         set padded = bytes_from_ints([0])
-    return w5_attr(name, w5_type_string(size), w5_space_scalar(), padded)
+    let datatype = w5_cat([bytes_from_ints([19, cset * 16, 0, 0]), w5_u(size, 4)])
+    return w5_attr(name, datatype, w5_space_scalar(), padded)
 
 pub fn w5_attr_int(name: Text, value: Int) -> Bytes:
     return w5_attr(name, w5_type_int(8, true), w5_space_scalar(), w5_u(value, 8))
@@ -645,3 +648,7 @@ pub fn w5_group(w: W5, links: List[W5Link], attrs: List[Bytes]) -> Result[W5At, 
 # The fill message: allocated when written, never filled, no value.
 pub fn w5_fill() -> W5Msg:
     return W5Msg(5, bytes_from_ints([2, 2, 2, 0]))
+
+# PyTables' boolean: a bit field of one byte (`B8`).
+pub fn w5_type_bitfield() -> Bytes:
+    return w5_cat([bytes_from_ints([20, 0, 0, 0]), w5_u(1, 4), w5_u(0, 2), w5_u(8, 2)])

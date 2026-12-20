@@ -1,0 +1,52 @@
+# HDF5 files as pandas' `HDFStore` keeps them: put (replace a key), append (add rows to a table), remove, and the keys of a file. A file
+# is never changed in place: the whole new file is built in memory and written through a file beside it that is renamed over the old
+# one, so a stopped write leaves the old file as it was.
+
+import "std:text"
+import "std:fs"
+import "column.gu"
+import "frame.gu"
+import "hdf5_base.gu"
+import "hdf5_write.gu"
+import "hdf_pandas_write.gu"
+
+# The groups every part of `path` below the root needs (`/a`, `/a/b` for `/a/b/c`).
+fn hs_parents(path: Text) -> List[W5Entry]:
+    var out: List[W5Entry] = []
+    let parts = text_split_native(text_slice(path, 1, len(path)), "/")
+    var prefix = ""
+    var k = 0
+    while k < len(parts) - 1:
+        set prefix = prefix + "/" + parts[k]
+        set out = list_push(out, hw_group_entry(prefix, []))
+        set k = k + 1
+    return out
+
+fn hs_options_check(opts: HdfWriteOptions) -> Result[Unit, StdError]:
+    if opts.format != "fixed" and opts.format != "table":
+        return Err(hw_fail("format must be fixed or table, not `" + opts.format + "`"))
+    if opts.mode != "a" and opts.mode != "w" and opts.mode != "r+":
+        return Err(hw_fail("mode must be a, w or r+, not `" + opts.mode + "`"))
+    if opts.complevel < 0 or opts.complevel > 9:
+        return Err(hw_fail("complevel must be 0 to 9, not " + int_to_text(opts.complevel)))
+    if opts.complib != "zlib" and opts.complib != "bzip2":
+        return Err(hw_unsupported_lib(opts.complib))
+    if opts.format == "fixed" and opts.append:
+        return Err(hw_fail("only the table format can be appended to"))
+    return Ok(w5_unit())
+
+fn hw_unsupported_lib(lib: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5: writing with the `" + lib + "` library is not supported (zlib and bzip2 are)", "", 0, 0)
+
+# Writes the frame at `key` of a new file at `path` (the other modes need `hdf_store_write`).
+pub fn frame_write_hdf_new(frame: Frame, path: Text, key: Text, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    let _ok = hs_options_check(opts)?
+    let at = hw_path(key)
+    var entries: List[W5Entry] = [hw_root_entry()]
+    set entries = list_concat(entries, hs_parents(at))
+    if opts.format == "fixed":
+        set entries = list_concat(entries, hw_fixed_entries(frame, at, opts, opts.series)?)
+    else:
+        set entries = list_concat(entries, hw_table_entries(frame, at, opts, opts.series)?)
+    let bytes = w5_build(entries)?
+    return w5_write_atomic(path, bytes)
