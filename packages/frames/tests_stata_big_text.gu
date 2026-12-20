@@ -1,0 +1,42 @@
+# A million unique texts are written to a Stata file with the default limits (the table of padded texts is made a group at a time; a list
+# of a million small values is itself over the run's memory), as HDF5 and Feather write them. The file is read back and removed.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn names() -> Frame:
+    var list: List[Text] = []
+    var k = 0
+    while k < 1000000:
+        set list = list_push(list, "row-" + int_to_text(k))
+        set k = k + 1
+    match frame_new([column_text("t", list)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn test_a_million_unique_texts_to_stata() -> Unit:
+    let path = "fixtures/binary/hdf5/_written/unique_1m.dta"
+    match frame_write_stata_with(names(), path, stata_write_options()):
+        Ok(written):
+            assert(written.bytes > 10000000)
+        Err(problem):
+            assert(false)
+    match frame_read_stata(path):
+        Ok(back):
+            assert(frame_rows(back) == 1000000)
+            match frame_column(back, "t"):
+                Ok(c):
+                    assert(column_cell_text(c, 0) == "row-0")
+                    assert(column_cell_text(c, 999999) == "row-999999")
+                Err(_missing):
+                    assert(false)
+        Err(problem):
+            assert(false)
+    let _gone = fs_remove(path)

@@ -1723,12 +1723,10 @@ fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -
         set too_long = true
     if too_long and version < 117:
         return Err(st_value_fail("Fixed width strings in Stata .dta files are limited to 244 (or fewer) characters. Column '" + name + "' does not satisfy this restriction. Use the 'version=117' parameter to write the newer (Stata 13 and later) format."))
-    var encoded: List[Bytes] = []
     var itemsize = 1
     if not too_long and not force_strl:
         for entry in compact.dictionary:
             let bytes = stw_encode(entry, utf8, name)?
-            set encoded = list_push(encoded, bytes)
             if len(bytes) > itemsize:
                 set itemsize = len(bytes)
         if itemsize > limit:
@@ -1738,13 +1736,21 @@ fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -
     let format = "%" + int_to_text(itemsize) + "s"
     if count == 0:
         return Ok(StwColumn(name, itemsize, itemsize, format, bytes_from_ints([]), st_no_texts(), false, st_no_nums()))
-    # A table with one padded entry per distinct text and a last, empty one for a missing row.
-    var padded: List[Bytes] = []
-    for bytes in encoded:
-        set padded = list_push(padded, st_padded(bytes, itemsize))
-    set padded = list_push(padded, st_zeros(itemsize))
-    let table = bytes_join(padded)
-    let entries = len(padded)
+    # A table with one padded entry per distinct text and a last, empty one for a missing row, made a group of entries at a time
+    # (a list of a million small values is itself over the run's memory).
+    var pieces: List[Bytes] = []
+    var group: List[Bytes] = []
+    for entry in compact.dictionary:
+        set group = list_push(group, st_padded(stw_encode(entry, utf8, name)?, itemsize))
+        if len(group) >= 4096:
+            set pieces = list_push(pieces, bytes_join(group))
+            set group = []
+    set group = list_push(group, st_zeros(itemsize))
+    set pieces = list_push(pieces, bytes_join(group))
+    set group = []
+    let table = bytes_join(pieces)
+    set pieces = []
+    let entries = len(compact.dictionary) + 1
     let valid = column_valid(compact)
     let codes = array_where(valid, compact.codes, array_i64_full([count], entries - 1))
     var planes: List[Array[u8]] = []

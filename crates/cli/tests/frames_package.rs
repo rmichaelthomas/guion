@@ -123,6 +123,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_spss_options.gu", 544),
         ("tests_stata.gu", 173),
         ("tests_stata_big.gu", 2),
+        ("tests_stata_big_text.gu", 1),
         ("tests_stata_options.gu", 254),
         ("tests_style.gu", 149),
         ("tests_style_excel.gu", 8),
