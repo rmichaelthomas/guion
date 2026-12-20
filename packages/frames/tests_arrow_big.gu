@@ -25,7 +25,7 @@ fn test_eight_million_rows_to_feather() -> Unit:
         Ok(rows):
             assert(rows == 8000000)
         Err(problem):
-            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            print(problem.code + ": " + problem.message)
             assert(false)
 
 fn test_a_big_frame_as_bytes_is_an_err_that_says_to_write_a_path() -> Unit:

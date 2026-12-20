@@ -41,11 +41,11 @@ fn check(path: Text, opts: HdfWriteOptions, rows: Int) -> Int:
                         Err(_missing):
                             assert(false)
                 Err(problem):
-                    write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+                    print(problem.code + ": " + problem.message)
                     assert(false)
             return size
         Err(problem):
-            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            print(problem.code + ": " + problem.message)
             assert(false)
             return 0
 
@@ -67,7 +67,7 @@ fn test_a_fixed_file_over_64_mib() -> Unit:
                 assert(total > size)
                 set size = total
             Err(problem):
-                write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+                print(problem.code + ": " + problem.message)
                 assert(false)
         set key = key + 1
     assert(size > 67108864)
@@ -77,6 +77,8 @@ fn test_a_fixed_file_over_64_mib() -> Unit:
                 assert(frame_rows(back) == rows)
             Err(_problem):
                 assert(false)
+    # (the file is removed: nothing reads it afterwards)
+    let gone = fs_remove(path)
 
 # A table is one row block: its rows together stay below the file limit (a larger one is the Err below).
 fn test_a_table_file_near_the_file_limit() -> Unit:
@@ -91,3 +93,4 @@ fn test_a_table_file_near_the_file_limit() -> Unit:
                     assert(false)
         Err(_problem):
             assert(false)
+    let gone = fs_remove("fixtures/binary/hdf5/_written/big_table.h5")

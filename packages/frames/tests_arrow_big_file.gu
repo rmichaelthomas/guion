@@ -25,5 +25,5 @@ fn test_eight_million_rows_to_an_arrow_file_in_one_call() -> Unit:
         Ok(rows):
             assert(rows == 8000000)
         Err(problem):
-            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            print(problem.code + ": " + problem.message)
             assert(false)

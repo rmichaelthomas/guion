@@ -61,3 +61,31 @@ fn test_hard_linked_group_v3() -> Unit:
 
 fn test_hard_linked_group_user_block() -> Unit:
     check("userblock")
+
+# A group that holds a hard link to itself cannot get its own new address into that link: a key written below it is an Err that names the
+# link, and the file is byte for byte as it was (the other cycles are refused the same way). A key elsewhere is written as before.
+fn check_self_link(name: Text) -> Unit:
+    let path = copy_of("self_" + name)
+    let before = unwrap(read_bytes(path))
+    match frame_write_hdf(one(), path, "x/new"):
+        Ok(_size):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "hard link to itself"))
+    assert(unwrap(read_bytes(path)) == before)
+    assert( not fs_exists_or_gone(path + ".part"))
+    assert(is_ok(frame_write_hdf(one(), path, "plain/y")))
+    assert(has(path, "plain/y"))
+
+fn fs_exists_or_gone(name: Text) -> Bool:
+    match fs_exists(name):
+        Ok(there):
+            return there
+        Err(_problem):
+            return false
+
+fn test_a_group_that_links_to_itself_is_refused_and_the_file_is_unchanged_earliest() -> Unit:
+    check_self_link("earliest")
+
+fn test_a_group_that_links_to_itself_is_refused_and_the_file_is_unchanged_latest() -> Unit:
+    check_self_link("latest")

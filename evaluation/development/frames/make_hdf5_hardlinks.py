@@ -33,8 +33,23 @@ def make(name, **kw):
     return path
 
 
+def make_self(name, **kw):
+    """A group that holds a hard link to itself (`/x/self` is `/x`), next to a plain group and a group with a cycle through its parent."""
+    path = os.path.join(OUT, "hl_%s.h5" % name)
+    if os.path.exists(path):
+        os.remove(path)
+    with h5py.File(path, "w", **kw) as f:
+        x = f.create_group("x")
+        x["self"] = x
+        x["d"] = [0, 1, 2]
+        f.create_group("plain")["d"] = [3, 4]
+    return path
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    make_self("self_earliest", libver="earliest")
+    make_self("self_latest", libver="latest")
     make("earliest", libver="earliest")
     make("latest", libver="latest")
     make("userblock", libver="earliest", userblock_size=512)

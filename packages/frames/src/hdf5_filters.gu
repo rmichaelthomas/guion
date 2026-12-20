@@ -354,31 +354,42 @@ pub fn h5_szip(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, S
                     set pos = pos + k
                     set ds = list_push(ds, int_shift_left(highs[at], k) + lo)
                     set at = at + 1
-            var rep = 0
-            while rep <= again:
-                var at = 0
-                while at < ppb:
-                    var x = ds[at]
-                    if nn and not (first and rep == 0 and at == 0):
-                        let theta = h5_sz_theta(prev, top)
-                        if x <= 2 * theta:
-                            if x % 2 == 1:
-                                set x = prev - (x + 1) // 2
-                            else:
-                                set x = prev + x // 2
-                        else if theta != prev:
-                            set x = top - x
-                    if x < 0 or x > top:
-                        return Err(h5_fail("a szip chunk holds a value outside its " + int_to_text(n) + " bits"))
-                    set prev = x
-                    if made < want:
-                        set out = list_push(out, x)
-                        set made = made + 1
-                    set at = at + 1
-                if rep == 0:
-                    set ds = h5_sz_zeros(ppb)
-                set rep = rep + 1
+            var at = 0
+            while at < ppb:
+                var x = ds[at]
+                if nn and not (first and at == 0):
+                    let theta = h5_sz_theta(prev, top)
+                    if x <= 2 * theta:
+                        if x % 2 == 1:
+                            set x = prev - (x + 1) // 2
+                        else:
+                            set x = prev + x // 2
+                    else if theta != prev:
+                        set x = top - x
+                if x < 0 or x > top:
+                    return Err(h5_fail("a szip chunk holds a value outside its " + int_to_text(n) + " bits"))
+                set prev = x
+                if made < want:
+                    set out = list_push(out, x)
+                    set made = made + 1
+                set at = at + 1
+            # The blocks of a run of zero blocks repeat the sample before (zero without the nearest-neighbour coding). Only as many as
+            # the scanline still has room for are made, so a run that reaches past the end of the output costs nothing.
+            if again > 0:
+                var fill = 0
+                if not nn:
+                    set prev = 0
+                var room = want - made
+                if room > again * ppb:
+                    set room = again * ppb
+                while fill < room:
+                    set out = list_push(out, prev)
+                    set fill = fill + 1
+                set made = made + fill
             set blk = blk + 1 + again
+            # the last scanline is done once its values are
+            if made >= want and line == scanlines - 1:
+                set blk = rsi
         set line = line + 1
     if len(out) != count:
         return Err(h5_fail("a szip chunk decodes to " + int_to_text(len(out)) + " values where " + int_to_text(count) + " are expected"))
@@ -398,14 +409,6 @@ pub fn h5_szip(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, S
             set parts = list_push(parts, lo)
             set parts = list_push(parts, hi)
     return Ok(bytes_from_ints(parts))
-
-fn h5_sz_zeros(count: Int) -> List[Int]:
-    var out: List[Int] = []
-    var at = 0
-    while at < count:
-        set out = list_push(out, 0)
-        set at = at + 1
-    return out
 
 # The distance from the sample before to the nearer end of the range.
 fn h5_sz_theta(prev: Int, top: Int) -> Int:

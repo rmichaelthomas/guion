@@ -156,6 +156,43 @@ impl Instance {
                     }
                 }
             }
+            FramesFunction::FileCreateNew => {
+                let Value::Text(path) = &operands[0] else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "the path must be Text",
+                        span,
+                    ));
+                };
+                match host_file_path(&self.policy, path, true, span) {
+                    Err(error) => Some(file_error_result(error)),
+                    Ok(resolved) => {
+                        charge_allocation(
+                            budget.as_ref(),
+                            stdlib_data::FILE_WRITER_BUFFER_BYTES,
+                            span,
+                        )?;
+                        let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
+                        match self.readers.create_writer(resolved) {
+                            Ok(handle) => {
+                                self.finish_effect(effect, EffectOutcome::Returned);
+                                let (owner, id) = handle.parts();
+                                Some(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
+                                    NativeResourceValue::new("FileWriter", owner, id),
+                                )))))
+                            }
+                            Err(error) => {
+                                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                                Some(file_error_result(RuntimeError::new(
+                                    writer_error_code(error.kind),
+                                    format!("cannot create `{path}`: {}", error.message),
+                                    span,
+                                )))
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 return Err(RuntimeError::new(
                     "R_HOST_UNSUPPORTED",

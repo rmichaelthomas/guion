@@ -296,6 +296,8 @@ pub record SpssReader:
     documents: List[Text]
     mr_records: List[Bytes]
     data_at: Int
+    path: Text
+    file_size: Int
 
 fn sp_format_name(code: Int) -> Text:
     let names = ["", "A", "AHEX", "COMMA", "DOLLAR", "F", "IB", "PIBHEX", "P", "PIB", "PK", "RB", "RBHEX", "", "", "Z", "N", "E", "", "", "DATE", "TIME", "DATETIME", "ADATE", "JDATE", "DTIME", "WKDAY", "MONTH", "MOYR", "QYR", "WKYR", "PCT", "DOT", "CCA", "CCB", "CCC", "CCD", "CCE", "EDATE", "SDATE", "MTIME", "YMDHMS"]
@@ -816,7 +818,7 @@ fn spss_assemble(data: Bytes, big: Bool, compression: Int, slots: Int, header_ca
     var rows = header_cases
     if rows < 0:
         set rows = ext_cases
-    return Ok(SpssReader(data, big, compression, slots, rows, weight, bias, sysmis, highest, lowest, encoding, encoding_name, file_label[0], product[0], created[0], variables, sets, notes, mr_records, data_at))
+    return Ok(SpssReader(data, big, compression, slots, rows, weight, bias, sysmis, highest, lowest, encoding, encoding_name, file_label[0], product[0], created[0], variables, sets, notes, mr_records, data_at, "", -1))
 
 # ---------------------------------------------------------------------------------------------------------------
 # The data: expanding compressed cases
@@ -1106,7 +1108,8 @@ record SpNumbers:
     floats: Array[f64]
     valid: Array[bool]
 
-fn sp_numbers(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, user_missing: Bool) -> Result[SpNumbers, StdError]:
+# `before` is the number of cases before the first of `raw` (for the row an error names).
+fn sp_numbers(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, user_missing: Bool, before: Int) -> Result[SpNumbers, StdError]:
     let row_bytes = reader.slots * 8
     var gathered = bytes_from_ints([])
     match native_bytes_gather(raw, start * row_bytes + variable.first_slot * 8, row_bytes, 8, count, reader.big):
@@ -1119,7 +1122,7 @@ fn sp_numbers(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int
     if array_any(bad):
         let infinite = array_or(array_eq_scalar(bits, 9218868437227405312), array_eq_scalar(bits, -4503599627370496))
         if array_any(infinite):
-            return Err(sp_fail("column `" + variable.name + "` row " + int_to_text(start + array_argmax(array_to_i64(infinite))) + " holds an infinity, which a frame cannot hold"))
+            return Err(sp_fail("column `" + variable.name + "` row " + int_to_text(before + start + array_argmax(array_to_i64(infinite))) + " holds an infinity, which a frame cannot hold"))
     let clean = array_where(bad, array_i64_zeros([count]), bits)
     let floats = array_f64_from_bytes(array_to_bytes(clean))
     let miss = array_or(bad, sp_missing_mask(reader, variable, floats, user_missing))
@@ -1223,7 +1226,10 @@ fn sp_date_column_of(variable: SpssVariable, found: SpNumbers, count: Int, class
     return column_from_micros_of_day(variable.name, wrapped, found.valid)
 
 fn sp_number_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
-    let found = sp_numbers(reader, raw, variable, start, count, options.user_missing)?
+    let found = sp_numbers(reader, raw, variable, start, count, options.user_missing, 0)?
+    return sp_number_column_of(reader, variable, found, count, options)
+
+fn sp_number_column_of(reader: SpssReader, variable: SpssVariable, found: SpNumbers, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
     let class = sp_class(variable, options)
     if options.convert_categoricals and variable.label_set >= 0:
         let lset = reader.label_sets[variable.label_set]
@@ -1372,6 +1378,10 @@ fn sp_string_column(reader: SpssReader, raw: Bytes, variable: SpssVariable, star
             return column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)
         return column_from_codes(variable.name, sp_no_ints(), sp_no_texts(), sp_no_flags())
     let cells = sp_string_bytes(reader, raw, variable, start, count)?
+    return sp_string_column_of(reader, variable, cells, count, options)
+
+# A text variable's column from the bytes of its `count` cells (`width` bytes each, one after the other).
+fn sp_string_column_of(reader: SpssReader, variable: SpssVariable, cells: Bytes, count: Int, options: SpssReadOptions) -> Result[Column, StdError]:
     var size = variable.width
     let offsets = array_mul_scalar(array_i64_range(0, count + 1, 1), size)
     let mapped = sp_decode_block(cells, offsets, reader.encoding, 2)?
@@ -1785,15 +1795,310 @@ pub fn spss_reader_open(path: Text) -> Result[SpssReader, StdError]:
     return spss_reader_open_with(path, "")
 
 pub fn spss_reader_open_with(path: Text, encoding: Text) -> Result[SpssReader, StdError]:
+    let size = source_ranged_size(path, "infer")?
+    if size >= 0:
+        return sp_open_ranged(path, size, encoding)
     match source_read_bytes(path, "infer"):
         Ok(data):
             return spss_reader_from_bytes_with(data, encoding)
         Err(problem):
             return Err(problem)
 
+# The reader of a plain local file taken by ranges whatever its size (a file over the run's `file_bytes` limit always is): the
+# dictionary is read at once, the cases a run of rows at a time when they are asked for.
+pub fn spss_reader_open_ranged(path: Text, encoding: Text) -> Result[SpssReader, StdError]:
+    match fs_size(path):
+        Ok(size):
+            return sp_open_ranged(path, size, encoding)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+fn sp_open_ranged(path: Text, size: Int, encoding: Text) -> Result[SpssReader, StdError]:
+    var head_size = size
+    if head_size > source_span_limit():
+        set head_size = source_span_limit()
+    let head = source_read_span(path, size, 0, head_size)?
+    let found = spss_reader_from_bytes_with(head, encoding)?
+    if found.data_at > size:
+        return Err(sp_fail("the dictionary of the file is longer than the file"))
+    return Ok(SpssReader(found.data, found.big, found.compression, found.slots, found.rows, found.weight, found.bias, found.sysmis, found.highest, found.lowest, found.encoding, found.encoding_name, found.file_label, found.product, found.created, found.variables, found.label_sets, found.documents, found.mr_records, found.data_at, path, size))
+
+# What a read of a ranged file has taken of the cases so far: for a bytecode file the next place to read, for a zlib file the next
+# block, the stream bytes read and not yet expanded (`carry`), the values expanded and not yet given out (`ready`), whether the
+# end-of-data command has been met, and (zlib) where the blocks' entries are and how many there are.
+record SpScan:
+    pos: Int
+    carry: Bytes
+    ready: Bytes
+    ended: Bool
+    blocks_at: Int
+    blocks: Int
+
+# The expanded values of the complete groups of a bytecode stream that begin before byte `limit`: a group is a block of eight commands
+# and the blocks of the values the commands 253 stand for. `used` is how many bytes of the stream the groups take.
+record SpPart:
+    values: Bytes
+    used: Int
+    ended: Bool
+
+fn sp_expand_window(reader: SpssReader, whole: Bytes, limit: Int) -> Result[SpPart, StdError]:
+    var cut = len(whole)
+    if cut > limit + 8192:
+        set cut = limit + 8192
+    let n8 = cut // 8
+    if n8 == 0:
+        return Ok(SpPart(bytes_from_ints([]), 0, false))
+    let stream = bytes_slice(whole, 0, n8 * 8)
+    let body = stream
+    let blocks = array_i64_from_bytes(body)
+    let flat = array_u8_from_bytes(body)
+    let c253 = array_sum_axis(array_reshape(array_to_i64(array_eq_scalar(flat, 253)), [n8, 8]), 1)
+    let c252 = array_sum_axis(array_reshape(array_to_i64(array_eq_scalar(flat, 252)), [n8, 8]), 1)
+    var starts: List[Int] = []
+    var at = 0
+    var ended = false
+    var more = true
+    while more and at < n8 and not ended and at * 8 < limit:
+        let next = at + 1 + array_get(c253, at)
+        if next > n8:
+            set more = false
+        else:
+            set starts = list_push(starts, at)
+            if array_get(c252, at) > 0:
+                set ended = true
+            set at = next
+    let k = len(starts)
+    if k == 0:
+        return Ok(SpPart(bytes_from_ints([]), 0, false))
+    let first = array_i64(starts)
+    let t = array_i64_range(0, 8 * k, 1)
+    let which = array_div_scalar(t, 8)
+    let position = array_add(array_take(array_mul_scalar(first, 8), which), array_sub(t, array_mul_scalar(which, 8)))
+    let commands = array_to_i64(array_take(flat, position))
+    let is_literal = array_eq_scalar(commands, 253)
+    let literal_flags = array_to_i64(is_literal)
+    let before = array_sub(array_cumsum(literal_flags), literal_flags)
+    let within = array_sub(before, array_take(before, array_mul_scalar(which, 8)))
+    let place = array_add(array_add(array_take(first, which), within), array_i64_full([8 * k], 1))
+    if array_any(array_and(is_literal, array_ge_scalar(place, n8))):
+        return Err(sp_fail("the compressed data ends inside a block of values"))
+    let table = sp_code_table(reader)?
+    let combined = array_concat([table, blocks])
+    let safe_place = array_clip(place, 0, n8 - 1)
+    let chosen = array_where(is_literal, array_add_scalar(safe_place, 256), commands)
+    let keep = array_and(array_ne_scalar(commands, 0), array_ne_scalar(commands, 252))
+    let values = array_filter(array_take(combined, chosen), keep)
+    return Ok(SpPart(array_to_bytes(values), at * 8, ended))
+
+# The scan of the cases of a ranged file at their start.
+fn sp_scan_start(reader: SpssReader) -> Result[SpScan, StdError]:
+    if reader.compression == 1:
+        return Ok(SpScan(reader.data_at, bytes_from_ints([]), bytes_from_ints([]), false, 0, 0))
+    if reader.compression == 0:
+        return Ok(SpScan(0, bytes_from_ints([]), bytes_from_ints([]), false, 0, 0))
+    let head = source_read_span(reader.path, reader.file_size, reader.data_at, 24)?
+    let trailer_at = sp_int(head, 8, 8, reader.big, true)?
+    let trailer_len = sp_int(head, 16, 8, reader.big, true)?
+    if trailer_at < reader.data_at + 24 or trailer_len < 24 or trailer_at > reader.file_size - trailer_len:
+        return Err(sp_fail("the zlib trailer lies outside the file"))
+    let trailer = source_read_span(reader.path, reader.file_size, trailer_at, 24)?
+    let block_size = sp_int(trailer, 16, 4, reader.big, true)?
+    let blocks = sp_int(trailer, 20, 4, reader.big, true)?
+    if blocks < 0 or blocks * 24 + 24 != trailer_len or block_size < 0:
+        return Err(sp_fail("the zlib trailer says " + int_to_text(blocks) + " blocks in " + int_to_text(trailer_len) + " bytes"))
+    return Ok(SpScan(0, bytes_from_ints([]), bytes_from_ints([]), false, trailer_at + 24, blocks))
+
+# The next input of a bytecode or zlib file: up to 1 MiB of the stream, or the next zlib block inflated (empty at the end).
+fn sp_scan_input(reader: SpssReader, scan: SpScan) -> Result[SpScan, StdError]:
+    var take = bytes_from_ints([])
+    var pos = scan.pos
+    if reader.compression == 1:
+        var size = reader.file_size - pos
+        if size > source_window() // 16:
+            set size = source_window() // 16
+        if size > 0:
+            set take = source_read_span(reader.path, reader.file_size, pos, size)?
+            set pos = pos + size
+    else if scan.pos < scan.blocks:
+        let entry = source_read_span(reader.path, reader.file_size, scan.blocks_at + scan.pos * 24, 24)?
+        let packed_at = sp_int(entry, 8, 8, reader.big, true)?
+        let size = sp_int(entry, 16, 4, reader.big, true)?
+        let packed = sp_int(entry, 20, 4, reader.big, true)?
+        if size < 0 or packed < 0 or packed_at < reader.data_at + 24 or packed_at > reader.file_size - packed:
+            return Err(sp_fail("a zlib block lies outside the file"))
+        if size > source_window():
+            return Err(StdError("E_FRAME_VALUE", "SPSS: a zlib block inflates to " + int_to_text(size) + " bytes, more than a run may hold at once", "", 0, 0))
+        match zlib_decompress(source_read_span(reader.path, reader.file_size, packed_at, packed)?, size):
+            Ok(inflated):
+                if len(inflated) != size:
+                    return Err(sp_fail("a zlib block inflates to " + int_to_text(len(inflated)) + " bytes, not the " + int_to_text(size) + " the trailer says"))
+                set take = inflated
+            Err(problem):
+                return Err(sp_fail("a zlib block does not inflate: " + problem.message))
+        set pos = pos + 1
+    var carry = scan.carry
+    if len(take) > 0:
+        set carry = bytes_join([carry, take])
+    return Ok(SpScan(pos, carry, scan.ready, scan.ended, scan.blocks_at, scan.blocks))
+
+# Whether a bytecode or zlib file has input left.
+fn sp_scan_more(reader: SpssReader, scan: SpScan) -> Bool:
+    if reader.compression == 1:
+        return scan.pos < reader.file_size
+    return scan.pos < scan.blocks
+
+# The scan with at least `need` bytes of values ready (fewer when the file has no more).
+fn sp_scan_fill(reader: SpssReader, start: SpScan, need: Int) -> Result[SpScan, StdError]:
+    var scan = start
+    var more = true
+    while more and len(scan.ready) < need and not scan.ended:
+        while len(scan.carry) < source_window() // 16 + 8192 and sp_scan_more(reader, scan):
+            set scan = sp_scan_input(reader, scan)?
+        if len(scan.carry) == 0:
+            set more = false
+        else:
+            let part = sp_expand_window(reader, scan.carry, source_window() // 16)?
+            if part.used == 0:
+                if scan.ended or not sp_scan_more(reader, scan):
+                    return Err(sp_fail("the compressed data ends inside a block of values"))
+                set scan = sp_scan_input(reader, scan)?
+            else:
+                var ready = scan.ready
+                if len(ready) == 0:
+                    set ready = part.values
+                else:
+                    set ready = bytes_join([ready, part.values])
+                set scan = SpScan(scan.pos, bytes_slice(scan.carry, part.used, len(scan.carry)), ready, part.ended, scan.blocks_at, scan.blocks)
+    return Ok(scan)
+
+record SpTake:
+    scan: SpScan
+    raw: Bytes
+
+# The next `rows` cases of a ranged file, whose first is case `row`: read from the file's place, or taken from the values expanded.
+fn sp_scan_take(reader: SpssReader, scan: SpScan, row: Int, rows: Int) -> Result[SpTake, StdError]:
+    let row_bytes = reader.slots * 8
+    if reader.compression == 0:
+        return Ok(SpTake(scan, source_read_span(reader.path, reader.file_size, reader.data_at + row * row_bytes, rows * row_bytes)?))
+    let need = rows * row_bytes
+    let filled = sp_scan_fill(reader, scan, need)?
+    if len(filled.ready) < need:
+        return Err(sp_fail("the file says " + int_to_text(reader.rows) + " cases and holds " + int_to_text(row + len(filled.ready) // row_bytes)))
+    var raw = filled.ready
+    var rest = bytes_from_ints([])
+    if len(filled.ready) > need:
+        set raw = bytes_slice(filled.ready, 0, need)
+        set rest = bytes_slice(filled.ready, need, len(filled.ready))
+    return Ok(SpTake(SpScan(filled.pos, filled.carry, rest, filled.ended, filled.blocks_at, filled.blocks), raw))
+
+# The cases of a ranged file: how many there are (the file's own count, checked against what a file with no compression holds).
+fn sp_cases_ranged(reader: SpssReader) -> Result[SpRows, StdError]:
+    if reader.slots == 0:
+        var none_rows = reader.rows
+        if none_rows < 0:
+            set none_rows = 0
+        return Ok(SpRows(bytes_from_ints([]), none_rows))
+    let row_bytes = reader.slots * 8
+    var rows = reader.rows
+    if reader.compression == 0:
+        let available = (reader.file_size - reader.data_at) // row_bytes
+        if rows < 0:
+            set rows = available
+        else if rows > available:
+            return Err(sp_fail("the file says " + int_to_text(rows) + " cases and holds " + int_to_text(available)))
+    else if rows < 0:
+        # the file does not say: the cases are counted by expanding them all, a run at a time
+        if row_bytes > source_window():
+            return Err(StdError("E_FRAME_VALUE", "SPSS: a case of " + int_to_text(row_bytes) + " bytes is more than a run may hold at once (" + int_to_text(source_window()) + " bytes)", "", 0, 0))
+        let per_run = source_window() // row_bytes
+        var scan = sp_scan_start(reader)?
+        var found = 0
+        var more = true
+        while more:
+            let filled = sp_scan_fill(reader, scan, per_run * row_bytes)?
+            if len(filled.ready) >= per_run * row_bytes:
+                set found = found + per_run
+                set scan = SpScan(filled.pos, filled.carry, bytes_slice(filled.ready, per_run * row_bytes, len(filled.ready)), filled.ended, filled.blocks_at, filled.blocks)
+            else:
+                set found = found + len(filled.ready) // row_bytes
+                set more = false
+        set rows = found
+    return Ok(SpRows(bytes_from_ints([]), rows))
+
+# The columns of the kept variables for cases `[start, start + count)` of a ranged file, read a run of cases at a time. A number
+# column is joined as numbers, a text column as the bytes of its cells (a text column that would hold more than 32 MiB of them is an
+# `Err` that names the limit), and each column is made once.
+fn sp_ranged_columns(reader: SpssReader, options: SpssReadOptions, start: Int, count: Int) -> Result[List[Column], StdError]:
+    let kept = sp_kept(reader, options)
+    let row_bytes = reader.slots * 8
+    if reader.slots == 0:
+        var empty: List[Column] = []
+        for variable in kept:
+            set empty = list_push(empty, sp_number_column(reader, bytes_from_ints([]), variable, 0, count, options)?)
+        return Ok(empty)
+    if row_bytes > source_window():
+        return Err(StdError("E_FRAME_VALUE", "SPSS: a case of " + int_to_text(row_bytes) + " bytes is more than a run may hold at once (" + int_to_text(source_window()) + " bytes)", "", 0, 0))
+    let per_run = source_window() // row_bytes
+    var scan = sp_scan_start(reader)?
+    # the cases before `start` are read and let go (a bytecode file cannot be entered in the middle)
+    var row = 0
+    while reader.compression != 0 and row < start:
+        var take = per_run
+        if take > start - row:
+            set take = start - row
+        set scan = sp_scan_take(reader, scan, row, take)?.scan
+        set row = row + take
+    var numbers: List[List[SpNumbers]] = []
+    var cells: List[List[Bytes]] = []
+    for variable in kept:
+        set numbers = list_push(numbers, [])
+        set cells = list_push(cells, [])
+    var done = 0
+    var more = true
+    while more:
+        var take = per_run
+        if take > count - done:
+            set take = count - done
+        let got = sp_scan_take(reader, scan, start + done, take)?
+        set scan = got.scan
+        var k = 0
+        while k < len(kept):
+            let variable = kept[k]
+            if variable.width == 0:
+                set numbers = list_set(numbers, k, list_push(numbers[k], sp_numbers(reader, got.raw, variable, 0, take, options.user_missing, start + done)?))
+            else if take > 0:
+                set cells = list_set(cells, k, list_push(cells[k], sp_string_bytes(reader, got.raw, variable, 0, take)?))
+            set k = k + 1
+        set done = done + take
+        if done >= count:
+            set more = false
+    var columns: List[Column] = []
+    var k = 0
+    while k < len(kept):
+        let variable = kept[k]
+        if variable.width == 0:
+            var floats: List[Array[f64]] = []
+            var valid: List[Array[bool]] = []
+            for part in numbers[k]:
+                set floats = list_push(floats, part.floats)
+                set valid = list_push(valid, part.valid)
+            set columns = list_push(columns, sp_number_column_of(reader, variable, SpNumbers(array_concat(floats), array_concat(valid)), count, options)?)
+        else if count == 0:
+            set columns = list_push(columns, sp_string_column(reader, bytes_from_ints([]), variable, 0, 0, options)?)
+        else:
+            if count * variable.width > source_window():
+                return Err(StdError("E_FRAME_VALUE", "SPSS: the text column `" + variable.name + "` of " + int_to_text(count) + " cases of " + int_to_text(variable.width) + " bytes is more than a run may hold at once (" + int_to_text(source_window()) + " bytes: allocation_limit_bytes and max_file_bytes in guion.toml [runtime] set it); read it in parts with the row_offset and row_limit options", "", 0, 0))
+            set columns = list_push(columns, sp_string_column_of(reader, variable, bytes_join(cells[k]), count, options)?)
+        set k = k + 1
+    return Ok(columns)
+
 # The cases `[row_offset, row_offset + row_limit)` of the variables the options keep, as a frame.
 pub fn spss_read_rows(reader: SpssReader, options: SpssReadOptions) -> Result[Frame, StdError]:
-    let cases = sp_cases(reader)?
+    var cases = SpRows(bytes_from_ints([]), 0)
+    if reader.file_size >= 0:
+        set cases = sp_cases_ranged(reader)?
+    else:
+        set cases = sp_cases(reader)?
     var start = options.row_offset
     if start < 0:
         return Err(StdError("E_FRAME_VALUE", "SPSS: row_offset is " + int_to_text(start), "", 0, 0))
@@ -1813,9 +2118,16 @@ pub fn spss_read_rows(reader: SpssReader, options: SpssReadOptions) -> Result[Fr
         if not known:
             return Err(StdError("E_FRAME_COLUMN", "SPSS: the file has no column `" + name + "`", "", 0, 0))
     var columns: List[Column] = []
+    var taken: List[Column] = []
+    if reader.file_size >= 0 and not options.metadata_only:
+        set taken = sp_ranged_columns(reader, options, start, count)?
+    var next_taken = 0
     for variable in reader.variables:
         if len(options.columns) == 0 or map_has(wanted, variable.name) or map_has(wanted, variable.base_name):
-            if options.metadata_only:
+            if reader.file_size >= 0 and not options.metadata_only:
+                set columns = list_push(columns, taken[next_taken])
+                set next_taken = next_taken + 1
+            else if options.metadata_only:
                 if options.convert_categoricals and variable.label_set >= 0 and (options.as_category or options.ordered):
                     set columns = list_push(columns, column_category_from_codes_with(variable.name, sp_no_ints(), column_text(variable.name, sp_no_texts()), options.ordered)?)
                 else:

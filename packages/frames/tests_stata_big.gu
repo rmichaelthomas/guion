@@ -25,7 +25,7 @@ fn test_eight_million_rows_to_stata() -> Unit:
         Ok(written):
             assert(written.bytes > 100000000)
         Err(problem):
-            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            print(problem.code + ": " + problem.message)
             assert(false)
 
 fn test_a_big_frame_to_a_compressed_stata_file_is_an_err_that_names_the_limit() -> Unit:

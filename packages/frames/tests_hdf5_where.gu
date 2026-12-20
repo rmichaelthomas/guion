@@ -358,148 +358,229 @@ fn test_where_t_104() -> Unit:
     expect("where_t_104", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "s==nan", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
 fn test_where_t_105() -> Unit:
-    expect("where_t_105", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "index>Timestamp('2021-01-10 05:00+00:00')", "")), ["index=when", "when[timestamp]:2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
+    expect("where_t_105", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d<=NaT", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_106() -> Unit:
-    expect("where_mi_106", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a'", "")), ["index=lv,num", "lv[text]:a|a|a|a|a|a|a|a|a|a|a|a|a|a", "num[i64]:1|4|4|4|2|4|1|1|2|1|5|4|3|0", "x[f64]:0.9|-0.3|0.8|-0.1|0.3|NA|0.6|-0.4|-0.9|NA|0.5|-0.7|0.8|1.2", "s[text]:p|q|p|q|NA|NA|p|p|p|q|NA|p|p|p"])
+fn test_where_t_106() -> Unit:
+    expect("where_t_106", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "dz<=NaT", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_107() -> Unit:
-    expect("where_mi_107", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv!='a'", "")), ["index=lv,num", "lv[text]:c|c|b|b|b|c|c|b|b|c|c|c|b|b|b|b", "num[i64]:2|5|2|5|0|5|5|4|3|3|0|0|2|0|4|0", "x[f64]:-0.2|1.1|0.6|1.3|-1.9|0.8|NA|1.4|NA|NA|-1.3|NA|1.4|NA|1.0|0.5", "s[text]:q|p|p|p|p|q|p|NA|p|p|p|NA|NA|NA|p|NA"])
+fn test_where_t_107() -> Unit:
+    expect("where_t_107", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "td<=NaT", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_108() -> Unit:
-    expect("where_mi_108", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num>2", "")), ["index=lv,num", "lv[text]:a|c|b|a|a|c|a|c|b|b|c|a|a|b|a", "num[i64]:4|5|5|4|4|5|4|5|4|3|3|5|4|4|3", "x[f64]:-0.3|1.1|1.3|0.8|-0.1|0.8|NA|NA|1.4|NA|NA|0.5|-0.7|1.0|0.8", "s[text]:q|p|p|p|q|q|NA|p|NA|p|p|NA|p|p|p"])
+fn test_where_t_108() -> Unit:
+    expect("where_t_108", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d>Timestamp('NaT')", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_109() -> Unit:
-    expect("where_mi_109", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv in ['a','b']", "")), ["index=lv,num", "lv[text]:a|a|b|b|a|a|b|a|a|a|a|a|b|b|a|a|a|b|b|b|a|a|b", "num[i64]:1|4|2|5|4|4|0|2|4|1|1|2|4|3|1|5|4|2|0|4|3|0|0", "x[f64]:0.9|-0.3|0.6|1.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|1.4|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|q|p|p|p|q|p|NA|NA|p|p|p|NA|p|q|NA|p|NA|NA|p|p|p|NA"])
+fn test_where_t_109() -> Unit:
+    expect("where_t_109", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d==Timestamp('NaT')", "")), ["index=when", "when[timestamp]:2021-01-02 12:00:00", "i[i64]:-2", "f[f64]:-0.6"])
 
-fn test_where_mi_110() -> Unit:
-    expect("where_mi_110", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a' & num>2", "")), ["index=lv,num", "lv[text]:a|a|a|a|a|a|a", "num[i64]:4|4|4|4|5|4|3", "x[f64]:-0.3|0.8|-0.1|NA|0.5|-0.7|0.8", "s[text]:q|p|q|NA|NA|p|p"])
+fn test_where_t_110() -> Unit:
+    expect("where_t_110", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d!=Timestamp('NaT')", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_111() -> Unit:
-    expect("where_mi_111", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a' | num==0", "")), ["index=lv,num", "lv[text]:a|a|a|a|b|a|a|a|a|a|c|a|c|a|a|b|a|a|b", "num[i64]:1|4|4|4|0|2|4|1|1|2|0|1|0|5|4|0|3|0|0", "x[f64]:0.9|-0.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|-1.3|NA|NA|0.5|-0.7|NA|0.8|1.2|0.5", "s[text]:p|q|p|q|p|NA|NA|p|p|p|p|q|NA|NA|p|NA|p|p|NA"])
+fn test_where_t_111() -> Unit:
+    expect("where_t_111", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d<=Timestamp('NaT')", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_112() -> Unit:
-    expect("where_mi_112", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x>0", "")), ["index=lv,num", "lv[text]:a|c|b|b|a|a|c|a|b|a|b|b|a|a|b", "num[i64]:1|5|2|5|4|2|5|1|4|5|2|4|3|0|0", "x[f64]:0.9|1.1|0.6|1.3|0.8|0.3|0.8|0.6|1.4|0.5|1.4|1.0|0.8|1.2|0.5", "s[text]:p|p|p|p|p|NA|q|p|NA|NA|NA|p|p|p|NA"])
+fn test_where_t_112() -> Unit:
+    expect("where_t_112", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d>='NaT'", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-02 12:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-2|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.6|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_113() -> Unit:
-    expect("where_mi_113", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x!=0.1", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
+fn test_where_t_113() -> Unit:
+    expect("where_t_113", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d>'NaT'", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_114() -> Unit:
-    expect("where_mi_114", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x<0 | x>0", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|a|b|c|a|a|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|1|1|2|4|0|5|4|2|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|0.6|-0.4|-0.9|1.4|-1.3|0.5|-0.7|1.4|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|p|p|p|NA|p|NA|p|NA|p|p|p|NA"])
+fn test_where_t_114() -> Unit:
+    expect("where_t_114", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d<='NaT'", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_115() -> Unit:
-    expect("where_mi_115", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s=='p'", "")), ["index=lv,num", "lv[text]:a|c|b|b|a|b|a|c|a|a|b|c|c|a|b|a|a", "num[i64]:1|5|2|5|4|0|1|5|1|2|3|3|0|4|4|3|0", "x[f64]:0.9|1.1|0.6|1.3|0.8|-1.9|0.6|NA|-0.4|-0.9|NA|NA|-1.3|-0.7|1.0|0.8|1.2", "s[text]:p|p|p|p|p|p|p|p|p|p|p|p|p|p|p|p|p"])
+fn test_where_t_115() -> Unit:
+    expect("where_t_115", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d=='NaT'", "")), ["index=when", "when[timestamp]:2021-01-02 12:00:00", "i[i64]:-2", "f[f64]:-0.6"])
 
-fn test_where_mi_116() -> Unit:
-    expect("where_mi_116", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s!='p'", "")), ["index=lv,num", "lv[text]:c|a|a|a|c|a|b|a|c|a|b|b|b", "num[i64]:2|4|4|2|5|4|4|1|0|5|2|0|0", "x[f64]:-0.2|-0.3|-0.1|0.3|0.8|NA|1.4|NA|NA|0.5|1.4|NA|0.5", "s[text]:q|q|q|NA|q|NA|NA|q|NA|NA|NA|NA|NA"])
+fn test_where_t_116() -> Unit:
+    expect("where_t_116", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d!='NaT'", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_117() -> Unit:
-    expect("where_mi_117", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s>'a'", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
+fn test_where_t_117() -> Unit:
+    expect("where_t_117", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "dz>'NaT'", "")), ["index=when", "when[timestamp]:2021-01-01 00:00:00|2021-01-01 12:00:00|2021-01-02 00:00:00|2021-01-02 12:00:00|2021-01-03 00:00:00|2021-01-03 12:00:00|2021-01-04 00:00:00|2021-01-04 12:00:00|2021-01-05 00:00:00|2021-01-05 12:00:00|2021-01-06 00:00:00|2021-01-06 12:00:00|2021-01-07 00:00:00|2021-01-07 12:00:00|2021-01-08 00:00:00|2021-01-08 12:00:00|2021-01-09 00:00:00|2021-01-09 12:00:00|2021-01-10 00:00:00|2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:7|-4|-3|-2|-3|7|8|3|-5|-4|-1|1|4|2|-2|-3|5|6|-5|-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.8|NA|-1.5|-0.6|-0.3|0.2|0.6|-1.2|-1.7|-0.0|1.2|0.8|0.2|-0.3|0.3|-0.2|0.8|NA|0.1|-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
-fn test_where_mi_118() -> Unit:
-    expect("where_mi_118", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv>'a'", "")), ["index=lv,num", "lv[text]:c|c|b|b|b|c|c|b|b|c|c|c|b|b|b|b", "num[i64]:2|5|2|5|0|5|5|4|3|3|0|0|2|0|4|0", "x[f64]:-0.2|1.1|0.6|1.3|-1.9|0.8|NA|1.4|NA|NA|-1.3|NA|1.4|NA|1.0|0.5", "s[text]:q|p|p|p|p|q|p|NA|p|p|p|NA|NA|NA|p|NA"])
+fn test_where_t_118() -> Unit:
+    expect("where_t_118", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "dz<='NaT'", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_119() -> Unit:
-    expect("where_mi_119", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv<'c'", "")), ["index=lv,num", "lv[text]:a|a|b|b|a|a|b|a|a|a|a|a|b|b|a|a|a|b|b|b|a|a|b", "num[i64]:1|4|2|5|4|4|0|2|4|1|1|2|4|3|1|5|4|2|0|4|3|0|0", "x[f64]:0.9|-0.3|0.6|1.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|1.4|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|q|p|p|p|q|p|NA|NA|p|p|p|NA|p|q|NA|p|NA|NA|p|p|p|NA"])
+fn test_where_t_119() -> Unit:
+    expect("where_t_119", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "dz==Timestamp('NaT')", "")), ["index=when", "when[timestamp]:", "i[i64]:", "f[f64]:"])
 
-fn test_where_mi_120() -> Unit:
-    expect("where_mi_120", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num in [1,2,3]", "")), ["index=lv,num", "lv[text]:c|a|b|a|a|a|a|b|c|a|b|a", "num[i64]:2|1|2|2|1|1|2|3|3|1|2|3", "x[f64]:-0.2|0.9|0.6|0.3|0.6|-0.4|-0.9|NA|NA|NA|1.4|0.8", "s[text]:q|p|p|NA|p|p|p|p|p|q|NA|p"])
+fn test_where_t_120() -> Unit:
+    expect("where_t_120", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "td=='NaT'", "")), ["index=when", "when[timestamp]:2021-01-03 12:00:00", "i[i64]:7", "f[f64]:0.2"])
 
-fn test_where_mi_121() -> Unit:
-    expect("where_mi_121", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "(lv=='b') & (x>0)", "")), ["index=lv,num", "lv[text]:b|b|b|b|b|b", "num[i64]:2|5|4|2|4|0", "x[f64]:0.6|1.3|1.4|1.4|1.0|0.5", "s[text]:p|p|NA|NA|p|NA"])
+fn test_where_t_121() -> Unit:
+    expect("where_t_121", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d in ['NaT']", "")), ["index=when", "when[timestamp]:2021-01-02 12:00:00", "i[i64]:-2", "f[f64]:-0.6"])
 
-fn test_where_mi_122() -> Unit:
-    expect("where_mi_122", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num==3 & lv>='b'", "")), ["index=lv,num", "lv[text]:b|c", "num[i64]:3|3", "x[f64]:NA|NA", "s[text]:p|p"])
+fn test_where_t_122() -> Unit:
+    expect("where_t_122", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d in [Timestamp('NaT')]", "")), ["index=when", "when[timestamp]:2021-01-02 12:00:00", "i[i64]:-2", "f[f64]:-0.6"])
 
-fn test_where_mi_123() -> Unit:
-    expect("where_mi_123", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "index>2", "")), ["index=lv,num", "lv[text]:c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
+fn test_where_t_123() -> Unit:
+    expect("where_t_123", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "d in [NaT, '2020-01-04']", "")), ["index=when", "when[timestamp]:2021-01-02 12:00:00", "i[i64]:-2", "f[f64]:-0.6"])
 
-fn test_where_mi_124() -> Unit:
-    expect("where_mi_124", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='z'", "")), ["index=lv,num", "lv[text]:", "num[i64]:", "x[f64]:", "s[text]:"])
+fn test_where_t_124() -> Unit:
+    expect("where_t_124", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "t", HdfReadOptions(["i", "f"], None, None, "index>Timestamp('2021-01-10 05:00+00:00')", "")), ["index=when", "when[timestamp]:2021-01-10 12:00:00|2021-01-11 00:00:00|2021-01-11 12:00:00|2021-01-12 00:00:00|2021-01-12 12:00:00|2021-01-13 00:00:00|2021-01-13 12:00:00|2021-01-14 00:00:00|2021-01-14 12:00:00|2021-01-15 00:00:00|2021-01-15 12:00:00|2021-01-16 00:00:00|2021-01-16 12:00:00|2021-01-17 00:00:00|2021-01-17 12:00:00|2021-01-18 00:00:00|2021-01-18 12:00:00|2021-01-19 00:00:00|2021-01-19 12:00:00|2021-01-20 00:00:00|2021-01-20 12:00:00|2021-01-21 00:00:00|2021-01-21 12:00:00|2021-01-22 00:00:00|2021-01-22 12:00:00|2021-01-23 00:00:00|2021-01-23 12:00:00|2021-01-24 00:00:00|2021-01-24 12:00:00|2021-01-25 00:00:00|2021-01-25 12:00:00|2021-01-26 00:00:00|2021-01-26 12:00:00|2021-01-27 00:00:00|2021-01-27 12:00:00|2021-01-28 00:00:00|2021-01-28 12:00:00|2021-01-29 00:00:00|2021-01-29 12:00:00|2021-01-30 00:00:00|2021-01-30 12:00:00", "i[i64]:-4|1|0|8|2|1|1|4|3|-3|6|6|9|6|-1|-1|4|4|5|8|-1|9|-5|-4|9|9|-1|-3|-1|-5|8|4|3|-2|2|-3|6|2|-5|-2|5", "f[f64]:-0.1|0.5|NA|2.6|1.5|1.5|-2.0|-0.3|-0.6|0.5|NA|NA|1.1|-1.3|-1.0|-0.8|0.0|0.6|NA|-0.2|0.8|0.2|1.8|0.7|1.4|NA|-0.2|NA|NA|0.7|-0.3|NA|0.5|-0.7|-0.9|0.5|2.5|-0.2|-0.6|-1.2|NA"])
 
 fn test_where_mi_125() -> Unit:
-    expect("where_mi_125", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num>=5 & s=='q'", "")), ["index=lv,num", "lv[text]:c", "num[i64]:5", "x[f64]:0.8", "s[text]:q"])
+    expect("where_mi_125", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a'", "")), ["index=lv,num", "lv[text]:a|a|a|a|a|a|a|a|a|a|a|a|a|a", "num[i64]:1|4|4|4|2|4|1|1|2|1|5|4|3|0", "x[f64]:0.9|-0.3|0.8|-0.1|0.3|NA|0.6|-0.4|-0.9|NA|0.5|-0.7|0.8|1.2", "s[text]:p|q|p|q|NA|NA|p|p|p|q|NA|p|p|p"])
 
-fn test_where_pt_126() -> Unit:
-    expect("where_pt_126", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "k>10", "")), ["index=__index_level_0__", "__index_level_0__[i64]:11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_126() -> Unit:
+    expect("where_mi_126", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv!='a'", "")), ["index=lv,num", "lv[text]:c|c|b|b|b|c|c|b|b|c|c|c|b|b|b|b", "num[i64]:2|5|2|5|0|5|5|4|3|3|0|0|2|0|4|0", "x[f64]:-0.2|1.1|0.6|1.3|-1.9|0.8|NA|1.4|NA|NA|-1.3|NA|1.4|NA|1.0|0.5", "s[text]:q|p|p|p|p|q|p|NA|p|p|p|NA|NA|NA|p|NA"])
 
-fn test_where_pt_127() -> Unit:
-    expect("where_pt_127", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur<'2 days'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:0|1|2|3|5|6", "k[i64]:0|1|2|3|5|6", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|1 days 11:00:00|1 days 18:00:00"])
+fn test_where_mi_127() -> Unit:
+    expect("where_mi_127", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num>2", "")), ["index=lv,num", "lv[text]:a|c|b|a|a|c|a|c|b|b|c|a|a|b|a", "num[i64]:4|5|5|4|4|5|4|5|4|3|3|5|4|4|3", "x[f64]:-0.3|1.1|1.3|0.8|-0.1|0.8|NA|NA|1.4|NA|NA|0.5|-0.7|1.0|0.8", "s[text]:q|p|p|p|q|q|NA|p|NA|p|p|NA|p|p|p"])
 
-fn test_where_pt_128() -> Unit:
-    expect("where_pt_128", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur==NaT", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4", "k[i64]:4", "dur[duration]:NA"])
+fn test_where_mi_128() -> Unit:
+    expect("where_mi_128", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv in ['a','b']", "")), ["index=lv,num", "lv[text]:a|a|b|b|a|a|b|a|a|a|a|a|b|b|a|a|a|b|b|b|a|a|b", "num[i64]:1|4|2|5|4|4|0|2|4|1|1|2|4|3|1|5|4|2|0|4|3|0|0", "x[f64]:0.9|-0.3|0.6|1.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|1.4|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|q|p|p|p|q|p|NA|NA|p|p|p|NA|p|q|NA|p|NA|NA|p|p|p|NA"])
 
-fn test_where_pt_129() -> Unit:
-    expect("where_pt_129", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur!='1 days'", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_129() -> Unit:
+    expect("where_mi_129", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a' & num>2", "")), ["index=lv,num", "lv[text]:a|a|a|a|a|a|a", "num[i64]:4|4|4|4|5|4|3", "x[f64]:-0.3|0.8|-0.1|NA|0.5|-0.7|0.8", "s[text]:q|p|q|NA|NA|p|p"])
 
-fn test_where_pt_130() -> Unit:
-    expect("where_pt_130", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur>='30:00:00'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_130() -> Unit:
+    expect("where_mi_130", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='a' | num==0", "")), ["index=lv,num", "lv[text]:a|a|a|a|b|a|a|a|a|a|c|a|c|a|a|b|a|a|b", "num[i64]:1|4|4|4|0|2|4|1|1|2|0|1|0|5|4|0|3|0|0", "x[f64]:0.9|-0.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|-1.3|NA|NA|0.5|-0.7|NA|0.8|1.2|0.5", "s[text]:p|q|p|q|p|NA|NA|p|p|p|p|q|NA|NA|p|NA|p|p|NA"])
 
-fn test_where_pt_131() -> Unit:
-    expect("where_pt_131", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur>0", "")), ["index=__index_level_0__", "__index_level_0__[i64]:1|2|3|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:1|2|3|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_131() -> Unit:
+    expect("where_mi_131", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x>0", "")), ["index=lv,num", "lv[text]:a|c|b|b|a|a|c|a|b|a|b|b|a|a|b", "num[i64]:1|5|2|5|4|2|5|1|4|5|2|4|3|0|0", "x[f64]:0.9|1.1|0.6|1.3|0.8|0.3|0.8|0.6|1.4|0.5|1.4|1.0|0.8|1.2|0.5", "s[text]:p|p|p|p|p|NA|q|p|NA|NA|NA|p|p|p|NA"])
 
-fn test_where_pt_132() -> Unit:
-    expect("where_pt_132", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "per>5", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_132() -> Unit:
+    expect("where_mi_132", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x!=0.1", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
 
-fn test_where_pt_133() -> Unit:
-    expect("where_pt_133", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "k>5 & dur>'1 days'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_133() -> Unit:
+    expect("where_mi_133", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "x<0 | x>0", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|a|b|c|a|a|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|1|1|2|4|0|5|4|2|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|0.6|-0.4|-0.9|1.4|-1.3|0.5|-0.7|1.4|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|p|p|p|NA|p|NA|p|NA|p|p|p|NA"])
 
-fn test_where_pt_134() -> Unit:
-    expect("where_pt_134", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "index>3", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+fn test_where_mi_134() -> Unit:
+    expect("where_mi_134", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s=='p'", "")), ["index=lv,num", "lv[text]:a|c|b|b|a|b|a|c|a|a|b|c|c|a|b|a|a", "num[i64]:1|5|2|5|4|0|1|5|1|2|3|3|0|4|4|3|0", "x[f64]:0.9|1.1|0.6|1.3|0.8|-1.9|0.6|NA|-0.4|-0.9|NA|NA|-1.3|-0.7|1.0|0.8|1.2", "s[text]:p|p|p|p|p|p|p|p|p|p|p|p|p|p|p|p|p"])
 
-fn test_where_pt_135() -> Unit:
-    expect("where_pt_135", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "index<10 & k>2", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3|4|5|6|7|8|9", "k[i64]:3|4|5|6|7|8|9", "dur[duration]:0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00"])
+fn test_where_mi_135() -> Unit:
+    expect("where_mi_135", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s!='p'", "")), ["index=lv,num", "lv[text]:c|a|a|a|c|a|b|a|c|a|b|b|b", "num[i64]:2|4|4|2|5|4|4|1|0|5|2|0|0", "x[f64]:-0.2|-0.3|-0.1|0.3|0.8|NA|1.4|NA|NA|0.5|1.4|NA|0.5", "s[text]:q|q|q|NA|q|NA|NA|q|NA|NA|NA|NA|NA"])
 
-fn test_where_es_136() -> Unit:
-    expect("where_es_136", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\\\y'", "")), ["index=", "k[i64]:0"])
+fn test_where_mi_136() -> Unit:
+    expect("where_mi_136", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "s>'a'", "")), ["index=lv,num", "lv[text]:c|a|a|c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:2|1|4|5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:-0.2|0.9|-0.3|1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:q|p|q|p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
 
-fn test_where_es_137() -> Unit:
-    expect("where_es_137", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\y'", "")), ["index=", "k[i64]:0"])
+fn test_where_mi_137() -> Unit:
+    expect("where_mi_137", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv>'a'", "")), ["index=lv,num", "lv[text]:c|c|b|b|b|c|c|b|b|c|c|c|b|b|b|b", "num[i64]:2|5|2|5|0|5|5|4|3|3|0|0|2|0|4|0", "x[f64]:-0.2|1.1|0.6|1.3|-1.9|0.8|NA|1.4|NA|NA|-1.3|NA|1.4|NA|1.0|0.5", "s[text]:q|p|p|p|p|q|p|NA|p|p|p|NA|NA|NA|p|NA"])
 
-fn test_where_es_138() -> Unit:
-    expect("where_es_138", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\nb'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:1", "k[i64]:1"])
+fn test_where_mi_138() -> Unit:
+    expect("where_mi_138", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv<'c'", "")), ["index=lv,num", "lv[text]:a|a|b|b|a|a|b|a|a|a|a|a|b|b|a|a|a|b|b|b|a|a|b", "num[i64]:1|4|2|5|4|4|0|2|4|1|1|2|4|3|1|5|4|2|0|4|3|0|0", "x[f64]:0.9|-0.3|0.6|1.3|0.8|-0.1|-1.9|0.3|NA|0.6|-0.4|-0.9|1.4|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|q|p|p|p|q|p|NA|NA|p|p|p|NA|p|q|NA|p|NA|NA|p|p|p|NA"])
 
-fn test_where_es_139() -> Unit:
-    expect("where_es_139", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\x41'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:2", "k[i64]:2"])
+fn test_where_mi_139() -> Unit:
+    expect("where_mi_139", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num in [1,2,3]", "")), ["index=lv,num", "lv[text]:c|a|b|a|a|a|a|b|c|a|b|a", "num[i64]:2|1|2|2|1|1|2|3|3|1|2|3", "x[f64]:-0.2|0.9|0.6|0.3|0.6|-0.4|-0.9|NA|NA|NA|1.4|0.8", "s[text]:q|p|p|NA|p|p|p|p|p|q|NA|p"])
 
-fn test_where_es_140() -> Unit:
-    expect("where_es_140", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\u00f1'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3", "k[i64]:3"])
+fn test_where_mi_140() -> Unit:
+    expect("where_mi_140", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "(lv=='b') & (x>0)", "")), ["index=lv,num", "lv[text]:b|b|b|b|b|b", "num[i64]:2|5|4|2|4|0", "x[f64]:0.6|1.3|1.4|1.4|1.0|0.5", "s[text]:p|p|NA|NA|p|NA"])
 
-fn test_where_es_141() -> Unit:
-    expect("where_es_141", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\tb'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4", "k[i64]:4"])
+fn test_where_mi_141() -> Unit:
+    expect("where_mi_141", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num==3 & lv>='b'", "")), ["index=lv,num", "lv[text]:b|c", "num[i64]:3|3", "x[f64]:NA|NA", "s[text]:p|p"])
 
-fn test_where_es_142() -> Unit:
-    expect("where_es_142", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\'b'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5", "k[i64]:5"])
+fn test_where_mi_142() -> Unit:
+    expect("where_mi_142", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "index>2", "")), ["index=lv,num", "lv[text]:c|b|b|a|a|b|a|c|a|a|c|a|a|b|b|c|c|a|c|a|a|b|b|b|a|a|b", "num[i64]:5|2|5|4|4|0|2|5|4|1|5|1|2|4|3|3|0|1|0|5|4|2|0|4|3|0|0", "x[f64]:1.1|0.6|1.3|0.8|-0.1|-1.9|0.3|0.8|NA|0.6|NA|-0.4|-0.9|1.4|NA|NA|-1.3|NA|NA|0.5|-0.7|1.4|NA|1.0|0.8|1.2|0.5", "s[text]:p|p|p|p|q|p|NA|q|NA|p|p|p|p|NA|p|p|p|q|NA|NA|p|NA|NA|p|p|p|NA"])
 
-fn test_where_es_143() -> Unit:
-    expect("where_es_143", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==\"a\\'b\"", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5", "k[i64]:5"])
+fn test_where_mi_143() -> Unit:
+    expect("where_mi_143", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "lv=='z'", "")), ["index=lv,num", "lv[text]:", "num[i64]:", "x[f64]:", "s[text]:"])
 
-fn test_where_es_144() -> Unit:
-    expect("where_es_144", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==\"q\\\"r\"", "")), ["index=__index_level_0__", "__index_level_0__[i64]:6", "k[i64]:6"])
+fn test_where_mi_144() -> Unit:
+    expect("where_mi_144", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "mi", HdfReadOptions(["x", "s"], None, None, "num>=5 & s=='q'", "")), ["index=lv,num", "lv[text]:c", "num[i64]:5", "x[f64]:0.8", "s[text]:q"])
 
-fn test_where_es_145() -> Unit:
-    expect("where_es_145", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\\\'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:7", "k[i64]:7"])
+fn test_where_pt_145() -> Unit:
+    expect("where_pt_145", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "k>10", "")), ["index=__index_level_0__", "__index_level_0__[i64]:11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
 
-fn test_where_es_146() -> Unit:
-    expect("where_es_146", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\a'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:8", "k[i64]:8"])
+fn test_where_pt_146() -> Unit:
+    expect("where_pt_146", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur<'2 days'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:0|1|2|3|5|6", "k[i64]:0|1|2|3|5|6", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|1 days 11:00:00|1 days 18:00:00"])
 
-fn test_where_es_147() -> Unit:
-    expect("where_es_147", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\007'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:8", "k[i64]:8"])
+fn test_where_pt_147() -> Unit:
+    expect("where_pt_147", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur==NaT", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4", "k[i64]:4", "dur[duration]:NA"])
 
-fn test_where_es_148() -> Unit:
-    expect("where_es_148", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\101'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:2", "k[i64]:2"])
+fn test_where_pt_148() -> Unit:
+    expect("where_pt_148", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur!='1 days'", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
 
-fn test_where_es_149() -> Unit:
-    expect("where_es_149", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\U000000f1'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3", "k[i64]:3"])
+fn test_where_pt_149() -> Unit:
+    expect("where_pt_149", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur>='30:00:00'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
 
-fn test_where_es_150() -> Unit:
-    expect("where_es_150", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s in ['x\\y','A']", "")), ["index=__index_level_0__", "__index_level_0__[i64]:0|2", "k[i64]:0|2"])
+fn test_where_pt_150() -> Unit:
+    expect("where_pt_150", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "dur>0", "")), ["index=__index_level_0__", "__index_level_0__[i64]:1|2|3|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:1|2|3|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
 
-fn test_where_es_151() -> Unit:
-    expect("where_es_151", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s!='\\y'", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10"])
+fn test_where_pt_151() -> Unit:
+    expect("where_pt_151", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "per>5", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:0 days 00:00:00|0 days 07:00:00|0 days 14:00:00|0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
 
-fn test_where_es_152() -> Unit:
-    expect("where_es_152", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\z'", "")), ["index=", "k[i64]:"])
+fn test_where_pt_152() -> Unit:
+    expect("where_pt_152", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "k>5 & dur>'1 days'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+
+fn test_where_pt_153() -> Unit:
+    expect("where_pt_153", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "index>3", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "k[i64]:4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23", "dur[duration]:NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00|2 days 22:00:00|3 days 05:00:00|3 days 12:00:00|3 days 19:00:00|4 days 02:00:00|4 days 09:00:00|4 days 16:00:00|4 days 23:00:00|5 days 06:00:00|5 days 13:00:00|5 days 20:00:00|6 days 03:00:00|6 days 10:00:00|6 days 17:00:00"])
+
+fn test_where_pt_154() -> Unit:
+    expect("where_pt_154", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "pt", HdfReadOptions(["k", "dur"], None, None, "index<10 & k>2", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3|4|5|6|7|8|9", "k[i64]:3|4|5|6|7|8|9", "dur[duration]:0 days 21:00:00|NA|1 days 11:00:00|1 days 18:00:00|2 days 01:00:00|2 days 08:00:00|2 days 15:00:00"])
+
+fn test_where_es_155() -> Unit:
+    expect("where_es_155", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\\\y'", "")), ["index=", "k[i64]:0"])
+
+fn test_where_es_156() -> Unit:
+    expect("where_es_156", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\y'", "")), ["index=", "k[i64]:0"])
+
+fn test_where_es_157() -> Unit:
+    expect("where_es_157", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\nb'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:1", "k[i64]:1"])
+
+fn test_where_es_158() -> Unit:
+    expect("where_es_158", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\x41'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:2", "k[i64]:2"])
+
+fn test_where_es_159() -> Unit:
+    expect("where_es_159", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\u00f1'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3", "k[i64]:3"])
+
+fn test_where_es_160() -> Unit:
+    expect("where_es_160", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\tb'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:4", "k[i64]:4"])
+
+fn test_where_es_161() -> Unit:
+    expect("where_es_161", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='a\\'b'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5", "k[i64]:5"])
+
+fn test_where_es_162() -> Unit:
+    expect("where_es_162", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==\"a\\'b\"", "")), ["index=__index_level_0__", "__index_level_0__[i64]:5", "k[i64]:5"])
+
+fn test_where_es_163() -> Unit:
+    expect("where_es_163", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==\"q\\\"r\"", "")), ["index=__index_level_0__", "__index_level_0__[i64]:6", "k[i64]:6"])
+
+fn test_where_es_164() -> Unit:
+    expect("where_es_164", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='x\\\\'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:7", "k[i64]:7"])
+
+fn test_where_es_165() -> Unit:
+    expect("where_es_165", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\a'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:8", "k[i64]:8"])
+
+fn test_where_es_166() -> Unit:
+    expect("where_es_166", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\007'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:8", "k[i64]:8"])
+
+fn test_where_es_167() -> Unit:
+    expect("where_es_167", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\101'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:2", "k[i64]:2"])
+
+fn test_where_es_168() -> Unit:
+    expect("where_es_168", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\U000000f1'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:3", "k[i64]:3"])
+
+fn test_where_es_169() -> Unit:
+    expect("where_es_169", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s in ['x\\y','A']", "")), ["index=__index_level_0__", "__index_level_0__[i64]:0|2", "k[i64]:0|2"])
+
+fn test_where_es_170() -> Unit:
+    expect("where_es_170", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s!='\\y'", "")), ["index=", "k[i64]:0|1|2|3|4|5|6|7|8|9|10"])
+
+fn test_where_es_171() -> Unit:
+    expect("where_es_171", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s=='\\z'", "")), ["index=", "k[i64]:"])
+
+fn test_where_es_172() -> Unit:
+    expect("where_es_172", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==r'x\\y'", "")), ["index=", "k[i64]:0"])
+
+fn test_where_es_173() -> Unit:
+    expect("where_es_173", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s!=r'x\\y'", "")), ["index=__index_level_0__", "__index_level_0__[i64]:1|2|3|4|5|6|7|8|9|10", "k[i64]:1|2|3|4|5|6|7|8|9|10"])
+
+fn test_where_es_174() -> Unit:
+    expect("where_es_174", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==r\"x\\y\"", "")), ["index=", "k[i64]:0"])
+
+fn test_where_es_175() -> Unit:
+    expect("where_es_175", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s in [r'x\\y','A']", "")), ["index=__index_level_0__", "__index_level_0__[i64]:0|2", "k[i64]:0|2"])
+
+fn test_where_es_176() -> Unit:
+    expect("where_es_176", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==R'x\\y'", "")), ["index=", "k[i64]:0"])
+
+fn test_where_es_177() -> Unit:
+    expect("where_es_177", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==r'a\\'b'", "")), ["index=", "k[i64]:"])
+
+fn test_where_es_178() -> Unit:
+    expect("where_es_178", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==r'a\\nb'", "")), ["index=", "k[i64]:"])
+
+fn test_where_es_179() -> Unit:
+    expect("where_es_179", frame_read_hdf_with("fixtures/binary/hdf5/where/where.h5", "es", HdfReadOptions(["k"], None, None, "s==r'\\x41'", "")), ["index=", "k[i64]:"])
 
 fn test_dup_level_multi_fixed() -> Unit:
     expect("dup_level_multi_fixed", frame_read_hdf("fixtures/binary/hdf5/where/dups.h5", "multi_fixed"), ["index=a,b_level", "a[text]:x|y|z", "b_level[i64]:1|2|3", "b[i64]:1|2|3", "v[f64]:1.5|2.5|3.5"])

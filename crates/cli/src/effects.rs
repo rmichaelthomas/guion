@@ -65,9 +65,11 @@ pub fn op_effects(op: &Op) -> &'static [&'static str] {
         | Op::FileCloseWriter
         | Op::ParquetWriteColumns
         | Op::Parquet(ParquetFunction::WriteColumns)
-        | Op::Frames(FramesFunction::FileWriteBytes | FramesFunction::SqliteInsertColumns) => {
-            &["filesystem.write"]
-        }
+        | Op::Frames(
+            FramesFunction::FileWriteBytes
+            | FramesFunction::FileCreateNew
+            | FramesFunction::SqliteInsertColumns,
+        ) => &["filesystem.write"],
         Op::Net(_) | Op::Tls(_) => &["network.socket"],
         Op::Process(ProcessFunction::Run | ProcessFunction::Start) => &["process.spawn"],
         Op::Process(ProcessFunction::SignalPoll | ProcessFunction::StopRequested) => {

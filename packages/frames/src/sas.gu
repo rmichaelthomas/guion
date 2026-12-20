@@ -11,6 +11,7 @@
 # A hostile file is an `Err` (`E_FRAME_FORMAT`): every offset, length and count is checked against the bytes there, a page
 # or a compressed row that does not hold what it says is refused, and the rows are not more than a run may hold.
 
+import "std:fs"
 import "std:text"
 import "std:bytes"
 import "std:math"
@@ -341,6 +342,9 @@ pub record SasBook:
     modified: Float64
     spans: SasSpans
     xport: Bool
+    # The file a book is taken by ranges from (`file_size` -1: the book holds its bytes in `data`).
+    path: Text
+    file_size: Int
 
 fn sas_magic_ok(d: Bytes) -> Bool:
     if len(d) < 32:
@@ -415,6 +419,21 @@ fn sas_max_matrix() -> Int:
 # Reads the header and the metadata of a `.sas7bdat` file and finds where its rows are. `encoding` is the name of the
 # encoding of the text (empty: the one the file names).
 pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
+    return sas_open_src(data, encoding, "", -1)
+
+# `sas_open` of the file at `path` (of `file_total` bytes) taken by ranges, whatever its size: only the header and the pages
+# that hold metadata are read, a window of pages at a time, and the rows are read when a frame asks for them.
+pub fn sas_open_ranged(path: Text, file_total: Int, encoding: Text) -> Result[SasBook, StdError]:
+    var head_size = 288
+    if head_size > file_total:
+        set head_size = file_total
+    return sas_open_src(source_read_span(path, file_total, 0, head_size)?, encoding, path, file_total)
+
+fn sas_open_src(data: Bytes, encoding: Text, path: Text, file_total: Int) -> Result[SasBook, StdError]:
+    let ranged = file_total >= 0
+    var size_all = len(data)
+    if ranged:
+        set size_all = file_total
     if len(data) < 288 or not sas_magic_ok(data):
         return Err(sas_failure("not a SAS7BDAT file (the magic number is not there)"))
     let u64 = data[32] == 51
@@ -438,8 +457,8 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
     let codec = sas_codec(chosen)?
     let header_length = su(data, 196 + align1, 4, le)
     let page_length = su(data, 200 + align1, 4, le)
-    if header_length < 288 or header_length > len(data):
-        return Err(sas_failure("the header is " + int_to_text(header_length) + " bytes long, but the file has " + int_to_text(len(data)) + " (it appears to be truncated)"))
+    if header_length < 288 or header_length > size_all:
+        return Err(sas_failure("the header is " + int_to_text(header_length) + " bytes long, but the file has " + int_to_text(size_all) + " (it appears to be truncated)"))
     if page_length < 64 or page_length > 16777216:
         return Err(sas_failure("a page of " + int_to_text(page_length) + " bytes is not a page size this reader takes"))
     let dataset = text_trim(encoding_utf8_decode_lossy(sas_trim(bytes_slice(data, 92, 156))))
@@ -468,6 +487,7 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
     var pend_at: List[Int] = []
     var pend_len: List[Int] = []
     var pend_idx: List[Int] = []
+    var pend_data: List[Bytes] = []
     var rows_found = 0
     var meta_done = false
     var flags = 0
@@ -475,23 +495,49 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
         set flags = 1
     if u64:
         set flags = flags + 2
-    let walked = native_sas_pages(data, header_length, page_length, bit_offset, int_len, ptr_len, flags)
+    # The bytes the pages are read from: all of the file, or (taken by ranges) a window of pages at a time, `wbase` being where the
+    # window begins in the file. The scan of the pages gives places in the window.
+    var wdata = data
+    var wbase = 0
+    var wend = size_all
     var scan = array_i64_zeros([0])
-    match walked:
-        Ok(items):
-            set scan = items
-        Err(problem):
-            return Err(sas_failure(problem.message))
-    var body = ((len(data) - header_length) // page_length) * 5
+    var body = 0
     var page_index = 0
+    if ranged:
+        set wdata = bytes_from_ints([])
+        set wend = header_length
+    else:
+        let walked = native_sas_pages(data, header_length, page_length, bit_offset, int_len, ptr_len, flags)
+        match walked:
+            Ok(items):
+                set scan = items
+            Err(problem):
+                return Err(sas_failure(problem.message))
+        set body = ((len(data) - header_length) // page_length) * 5
     var page_start = header_length
     var more = true
     while more:
-        if page_start + page_length > len(data):
-            if len(data) - page_start > 0:
-                return Err(sas_failure("a page is cut short: " + int_to_text(len(data) - page_start) + " of " + int_to_text(page_length) + " bytes (the file appears to be truncated)"))
+        if page_start + page_length > size_all:
+            if size_all - page_start > 0:
+                return Err(sas_failure("a page is cut short: " + int_to_text(size_all - page_start) + " of " + int_to_text(page_length) + " bytes (the file appears to be truncated)"))
             set more = false
         else:
+            if ranged and page_start >= wend:
+                var pages_here = source_window() // page_length
+                if pages_here < 1:
+                    set pages_here = 1
+                if pages_here > (size_all - page_start) // page_length:
+                    set pages_here = (size_all - page_start) // page_length
+                set wdata = source_read_span(path, file_total, page_start, pages_here * page_length)?
+                set wbase = page_start
+                set wend = page_start + pages_here * page_length
+                match native_sas_pages(wdata, 0, page_length, bit_offset, int_len, ptr_len, flags):
+                    Ok(items):
+                        set scan = items
+                    Err(problem):
+                        return Err(sas_failure(problem.message))
+                set body = pages_here * 5
+                set page_index = 0
             let raw_type = array_get(scan, page_index * 5)
             let ptype = raw_type - raw_type % 256
             let block_count = array_get(scan, page_index * 5 + 1)
@@ -515,27 +561,27 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
                     let at = array_get(scan, entry)
                     let sl = array_get(scan, entry + 1)
                     let idx = array_get(scan, entry + 2)
-                    let so = at - page_start
+                    let so = at - (page_start - wbase)
                     if idx == 0:
                         if sl < 16 * int_len + 4:
                             return Err(sas_failure("the row size subheader is cut short"))
-                        set row_length = su(data, at + 5 * int_len, int_len, le)
-                        set row_count = su(data, at + 6 * int_len, int_len, le)
-                        set mix_rows = su(data, at + 15 * int_len, int_len, le)
+                        set row_length = su(wdata, at + 5 * int_len, int_len, le)
+                        set row_count = su(wdata, at + 6 * int_len, int_len, le)
+                        set mix_rows = su(wdata, at + 15 * int_len, int_len, le)
                         set seen_rowsize = true
                         if row_length < 0 or row_length > page_length:
                             return Err(sas_failure("the row length " + int_to_text(row_length) + " is more than a page holds; the file is corrupt"))
                         if row_count < 0 or mix_rows < 0:
                             return Err(sas_failure("a row count is not a number; the file is corrupt"))
                     else if idx == 1:
-                        set column_count = su(data, at + int_len, int_len, le)
+                        set column_count = su(wdata, at + int_len, int_len, le)
                         if column_count < 0 or column_count > 1000000:
                             return Err(sas_failure("the column count " + int_to_text(column_count) + " is not one this reader takes"))
                     else if idx == 3:
-                        let size = su(data, at + int_len, 2, le)
+                        let size = su(wdata, at + int_len, 2, le)
                         if so + int_len + size > page_length or size < 0:
                             return Err(sas_failure("a column text subheader runs past the end of its page"))
-                        let block = bytes_slice(data, at + int_len, at + int_len + size)
+                        let block = bytes_slice(wdata, at + int_len, at + int_len + size)
                         if len(blocks) == 0:
                             if sas_contains(block, [83, 65, 83, 89, 90, 67, 82, 76]):
                                 set compression = "SASYZCRL"
@@ -546,14 +592,22 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
                         set pend_at = list_push(pend_at, at)
                         set pend_len = list_push(pend_len, sl)
                         set pend_idx = list_push(pend_idx, idx)
+                        if ranged:
+                            # the window is not kept: the subheader (and the few bytes after it a format subheader reads) is
+                            var piece_end = at + sl + 64
+                            if piece_end > len(wdata):
+                                set piece_end = len(wdata)
+                            if at < 0 or at > piece_end:
+                                return Err(sas_failure("a subheader lies outside its page; the file is corrupt"))
+                            set pend_data = list_push(pend_data, bytes_slice(wdata, at, piece_end))
                     else if idx == 5:
                         let count = (sl - 2 * int_len - 12) // (int_len + 8)
                         var k = 0
                         while k < count:
                             let width_at = at + 2 * int_len + 8 + k * (int_len + 8)
-                            set offsets = list_push(offsets, su(data, at + int_len + 8 + k * (int_len + 8), int_len, le))
-                            set widths = list_push(widths, su(data, width_at, 4, le))
-                            if su(data, at + 2 * int_len + 14 + k * (int_len + 8), 1, le) == 1:
+                            set offsets = list_push(offsets, su(wdata, at + int_len + 8 + k * (int_len + 8), int_len, le))
+                            set widths = list_push(widths, su(wdata, width_at, 4, le))
+                            if su(wdata, at + 2 * int_len + 14 + k * (int_len + 8), 1, le) == 1:
                                 set kinds = list_push(kinds, "d")
                             else:
                                 set kinds = list_push(kinds, "s")
@@ -564,7 +618,10 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
                     let room = row_count - rows_found
                     if room > 0:
                         let take = docio_min(data_n, room)
-                        set at_chunks = list_push(at_chunks, array_slice(scan, first_data, first_data + take))
+                        var chunk_ats = array_slice(scan, first_data, first_data + take)
+                        if wbase != 0:
+                            set chunk_ats = array_add_scalar(chunk_ats, wbase)
+                        set at_chunks = list_push(at_chunks, chunk_ats)
                         set sl_chunks = list_push(sl_chunks, array_slice(scan, first_data + data_n, first_data + data_n + take))
                         set starts = list_push(starts, data_total)
                         set counts = list_push(counts, take)
@@ -601,18 +658,22 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
     # The names and formats point into the text blocks, which may come in a later page than they do.
     var pending = 0
     while pending < len(pend_at):
-        let at = pend_at[pending]
+        var at = pend_at[pending]
         let sl = pend_len[pending]
         let idx = pend_idx[pending]
+        var pdata = data
+        if ranged:
+            set pdata = pend_data[pending]
+            set at = 0
         set pending = pending + 1
         if idx == 4:
             let count = (sl - 2 * int_len - 12) // 8
             var k = 0
             while k < count:
                 let base = at + int_len + 8 * (k + 1)
-                let which = su(data, base, 2, le)
-                let from = su(data, base + 2, 2, le)
-                let length = su(data, base + 4, 2, le)
+                let which = su(pdata, base, 2, le)
+                let from = su(pdata, base + 2, 2, le)
+                let length = su(pdata, base + 4, 2, le)
                 if which >= len(blocks):
                     return Err(sas_failure("a column name points at a text block that is not there"))
                 let block = blocks[which]
@@ -622,16 +683,16 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
             if len(blocks) == 0:
                 return Err(sas_failure("a format subheader comes before any column text"))
             let base = at + 3 * int_len
-            var format_block = su(data, base + 22, 2, le)
+            var format_block = su(pdata, base + 22, 2, le)
             if format_block >= len(blocks):
                 set format_block = len(blocks) - 1
-            let format_from = su(data, base + 24, 2, le)
-            let format_len = su(data, base + 26, 2, le)
-            var label_block = su(data, base + 28, 2, le)
+            let format_from = su(pdata, base + 24, 2, le)
+            let format_len = su(pdata, base + 26, 2, le)
+            var label_block = su(pdata, base + 28, 2, le)
             if label_block >= len(blocks):
                 set label_block = len(blocks) - 1
-            let label_from = su(data, base + 30, 2, le)
-            let label_len = su(data, base + 32, 2, le)
+            let label_from = su(pdata, base + 30, 2, le)
+            let label_len = su(pdata, base + 32, 2, le)
             set formats = list_push(formats, sas_header_text(sslice(blocks[format_block], format_from, format_len), codec)?)
             set labels = list_push(labels, sas_header_text(sslice(blocks[label_block], label_from, label_len), codec)?)
     if column_count == 0 or len(kinds) == 0:
@@ -651,7 +712,7 @@ pub fn sas_open(data: Bytes, encoding: Text) -> Result[SasBook, StdError]:
         set k = k + 1
     if rows_found < row_count:
         return Err(sas_failure("the file holds " + int_to_text(rows_found) + " rows, but the header says " + int_to_text(row_count) + " (the file appears to be truncated)"))
-    return Ok(SasBook(data, u64, le, encoding_code, page_length, header_length, row_length, row_count, mix_rows, compression, names, labels, formats, kinds, offsets, widths, dataset, created, modified, SasSpans(starts, counts, modes, array_concat(at_chunks), array_concat(sl_chunks)), false))
+    return Ok(SasBook(data, u64, le, encoding_code, page_length, header_length, row_length, row_count, mix_rows, compression, names, labels, formats, kinds, offsets, widths, dataset, created, modified, SasSpans(starts, counts, modes, array_concat(at_chunks), array_concat(sl_chunks)), false, path, file_total))
 
 # ---------------------------------------------------------------------------------------------
 # The rows as one matrix
@@ -677,7 +738,10 @@ fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
             let from = docio_max(first - seen, 0)
             let to = docio_min(rows_here, first + count - seen)
             if rl > 0 and to > from:
-                set pieces = list_push(pieces, bytes_slice(book.data, start + from * rl, start + to * rl))
+                if book.file_size >= 0:
+                    set pieces = list_push(pieces, source_read_span(book.path, book.file_size, start + from * rl, (to - from) * rl)?)
+                else:
+                    set pieces = list_push(pieces, bytes_slice(book.data, start + from * rl, start + to * rl))
         else:
             let from = docio_max(first - seen, 0)
             let to = docio_min(amount, first + count - seen)
@@ -689,7 +753,16 @@ fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
                     set how = 2
                 else:
                     return Err(sas_failure("a row is compressed with " + book.compression + ", which this reader does not know"))
-                match native_sas_expand(book.data, array_slice(book.spans.ats, start + from, start + to), array_slice(book.spans.sls, start + from, start + to), rl, how):
+                var source = book.data
+                var ats = array_slice(book.spans.ats, start + from, start + to)
+                let sls = array_slice(book.spans.sls, start + from, start + to)
+                if book.file_size >= 0:
+                    # the rows are in the pages between the first row's subheader and the last row's: read those
+                    let low = array_min(ats)
+                    let high = array_max(array_add(ats, sls))
+                    set source = source_read_span(book.path, book.file_size, low, high - low)?
+                    set ats = array_sub_scalar(ats, low)
+                match native_sas_expand(source, ats, sls, rl, how):
                     Ok(rows_bytes):
                         set pieces = list_push(pieces, rows_bytes)
                     Err(problem):
@@ -985,8 +1058,11 @@ fn sas_check_options(o: SasReadOptions) -> Result[Int, StdError]:
 # The rows `first` up to `first + count` of an opened data set as a frame.
 fn sas_frame(book: SasBook, first: Int, count: Int, o: SasReadOptions) -> Result[Frame, StdError]:
     let rl = book.row_length
-    if count * rl > sas_max_matrix():
-        return Err(sas_failure("the " + int_to_text(count) + " rows take " + int_to_text(count * rl) + " bytes, more than a run may hold (the allocation_bytes limit); read the file in chunks"))
+    var matrix_limit = sas_max_matrix()
+    if book.file_size >= 0:
+        set matrix_limit = sas_run_limit()
+    if count * rl > matrix_limit:
+        return Err(sas_failure("the " + int_to_text(count) + " rows take " + int_to_text(count * rl) + " bytes, more than a run may hold (the allocation_bytes limit; raise allocation_limit_bytes in guion.toml [runtime]); read the file in chunks"))
     var chosen = o.encoding
     if chosen == "":
         set chosen = sas_encoding_name(book.encoding_code)
@@ -1076,13 +1152,65 @@ pub fn frame_read_sas_bytes(data: Bytes, o: SasReadOptions) -> Result[Frame, Std
     let _checked = sas_check_options(o)?
     let book = sas_book(data, o)?
     if book.row_count * book.row_length > sas_max_matrix():
-        return Err(sas_failure("the rows take " + int_to_text(book.row_count * book.row_length) + " bytes, more than a run may hold (the allocation_bytes limit); read the file in chunks"))
+        return Err(sas_failure("the rows take " + int_to_text(book.row_count * book.row_length) + " bytes, more than a run may hold (the allocation_bytes limit; raise allocation_limit_bytes in guion.toml [runtime]); read the file in chunks"))
     return sas_frame(book, 0, book.row_count, o)
 
 # Reads a SAS file (`read_sas`).
 pub fn frame_read_sas(path: Text, o: SasReadOptions) -> Result[Frame, StdError]:
+    let size = source_ranged_size(path, o.compression)?
+    if size >= 0:
+        return frame_read_sas_taken(path, size, o)
     let data = source_read_bytes(path, o.compression)?
     return frame_read_sas_bytes(data, o)
+
+# `frame_read_sas` of a plain local file taken by ranges whatever its size (a file over the run's `file_bytes` limit always is).
+pub fn frame_read_sas_ranged(path: Text, o: SasReadOptions) -> Result[Frame, StdError]:
+    match fs_size(path):
+        Ok(size):
+            return frame_read_sas_taken(path, size, o)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+# The data set of a file taken by ranges, read a run of rows at a time (each run's bytes fit a window) and stacked.
+fn frame_read_sas_taken(path: Text, size: Int, o: SasReadOptions) -> Result[Frame, StdError]:
+    let _checked = sas_check_options(o)?
+    let book = sas_book_taken(path, size, o)?
+    if book.row_count * book.row_length > sas_max_matrix():
+        return Err(sas_failure("the rows take " + int_to_text(book.row_count * book.row_length) + " bytes, more than a run may hold (the allocation_bytes limit; raise allocation_limit_bytes in guion.toml [runtime]); read the file in chunks"))
+    var per_run = book.row_count
+    if book.row_length > 0:
+        set per_run = sas_run_limit() // book.row_length
+    if per_run < 1:
+        return Err(sas_failure("a row of " + int_to_text(book.row_length) + " bytes is more than a run may hold at once (" + int_to_text(sas_run_limit()) + " bytes: allocation_limit_bytes and max_file_bytes in guion.toml [runtime] set it)"))
+    if book.row_count <= per_run:
+        return sas_frame(book, 0, book.row_count, o)
+    let plain = SasReadOptions(o.format, o.encoding, "", o.convert_dates, o.convert_text, o.convert_header_text, o.blank_missing, o.compression, o.member)
+    var frames: List[Frame] = []
+    var first = 0
+    while first < book.row_count:
+        var take = per_run
+        if take > book.row_count - first:
+            set take = book.row_count - first
+        set frames = list_push(frames, sas_frame(book, first, take, plain)?)
+        set first = first + take
+    var frame = frame_concat(frames)?
+    if o.index != "":
+        set frame = frame_with_index(frame, [o.index])?
+    return Ok(frame)
+
+# The most bytes of rows a run of a ranged read holds: half the run's allocation limit, and a window (a value of bytes is at most
+# `max_file_bytes`, and the expanded rows of a compressed file are joined).
+fn sas_run_limit() -> Int:
+    return docio_min(sas_max_matrix(), source_window())
+
+fn sas_book_taken(path: Text, size: Int, o: SasReadOptions) -> Result[SasBook, StdError]:
+    var head_size = 240
+    if head_size > size:
+        set head_size = size
+    let head = source_read_span(path, size, 0, head_size)?
+    if o.format == "xport" or (o.format == "" and sas_is_xport(head)):
+        return xport_open_src(head, o.member, o.encoding, path, size)
+    return sas_open_ranged(path, size, o.encoding)
 
 # A reader that gives a data set `chunk_rows` rows at a time (`read_sas(chunksize=n)`).
 pub record SasReader:
@@ -1099,8 +1227,26 @@ pub fn frame_sas_reader_bytes(data: Bytes, o: SasReadOptions, chunk_rows: Int) -
     return Ok(SasReader(book, o, chunk_rows, 0))
 
 pub fn frame_sas_reader(path: Text, o: SasReadOptions, chunk_rows: Int) -> Result[SasReader, StdError]:
+    let size = source_ranged_size(path, o.compression)?
+    if size >= 0:
+        return frame_sas_reader_taken(path, size, o, chunk_rows)
     let data = source_read_bytes(path, o.compression)?
     return frame_sas_reader_bytes(data, o, chunk_rows)
+
+# `frame_sas_reader` of a plain local file taken by ranges whatever its size: each chunk reads only its own rows.
+pub fn frame_sas_reader_ranged(path: Text, o: SasReadOptions, chunk_rows: Int) -> Result[SasReader, StdError]:
+    match fs_size(path):
+        Ok(size):
+            return frame_sas_reader_taken(path, size, o, chunk_rows)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+fn frame_sas_reader_taken(path: Text, size: Int, o: SasReadOptions, chunk_rows: Int) -> Result[SasReader, StdError]:
+    let _checked = sas_check_options(o)?
+    if chunk_rows < 1:
+        return Err(frame_error("E_FRAME_VALUE", "chunk_rows must be at least 1"))
+    let book = sas_book_taken(path, size, o)?
+    return Ok(SasReader(book, o, chunk_rows, 0))
 
 # The next chunk, or `None` after the last. Use `sas_advance` to move the reader on. A data set with no rows gives one
 # chunk with no rows.
@@ -1225,6 +1371,19 @@ fn xp_member_end(d: Bytes, from: Int) -> Int:
 
 # Opens member `member` (counting from 0) of a transport file.
 pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, StdError]:
+    return xport_open_src(data, member, encoding, "", -1)
+
+# `xport_open` of the file at `path` (of `file_total` bytes) taken by ranges, whatever its size.
+pub fn xport_open_ranged(path: Text, file_total: Int, member: Int, encoding: Text) -> Result[SasBook, StdError]:
+    var head_size = 240
+    if head_size > file_total:
+        set head_size = file_total
+    return xport_open_src(source_read_span(path, file_total, 0, head_size)?, member, encoding, path, file_total)
+
+# `data` is the file or (taken by ranges, `file_total` not -1) its first bytes: each member's header is read from a window that
+# begins where the member does, and the rows when a frame asks for them.
+fn xport_open_src(data: Bytes, member: Int, encoding: Text, path: Text, file_total: Int) -> Result[SasBook, StdError]:
+    let ranged = file_total >= 0
     if len(data) < 240:
         return Err(sas_failure("not a transport file: it is shorter than its three header records"))
     var v8 = false
@@ -1236,7 +1395,7 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
         return Err(sas_failure("the header record is not that of a transport file"))
     if not bytes_starts_with(sslice(data, 80, 24), bytes_from_text("SAS     SAS     SASLIB")):
         return Err(sas_failure("the second header record has the wrong prefix"))
-    var pos = 240
+    var abs_pos = 240
     var seen = 0
     var chosen = encoding
     if chosen == "":
@@ -1244,36 +1403,47 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
     let codec = sas_codec(chosen)?
     var result: Option[SasBook] = None
     while seen <= member:
-        if pos + 80 > len(data):
+        var base = 0
+        var win = data
+        if ranged:
+            set base = abs_pos
+            var take = file_total - abs_pos
+            if take > source_span_limit():
+                set take = source_span_limit()
+            if take < 0:
+                set take = 0
+            set win = source_read_span(path, file_total, abs_pos, take)?
+        let pos = abs_pos - base
+        if pos + 80 > len(win):
             return Err(sas_failure("the file has " + int_to_text(seen) + " data sets, not " + int_to_text(member + 1)))
         var member_v8 = false
-        if xp_starts(data, pos, "HEADER RECORD*******MEMBV8  HEADER RECORD!!!!!!!"):
+        if xp_starts(win, pos, "HEADER RECORD*******MEMBV8  HEADER RECORD!!!!!!!"):
             set member_v8 = true
-        else if not xp_starts(data, pos, "HEADER RECORD*******MEMBER  HEADER RECORD!!!!!!!"):
+        else if not xp_starts(win, pos, "HEADER RECORD*******MEMBER  HEADER RECORD!!!!!!!"):
             return Err(sas_failure("a member header was not found where one belongs"))
-        let namestr_length = xp_number(data, pos + 75, 3)
+        let namestr_length = xp_number(win, pos + 75, 3)
         if namestr_length < 1 or namestr_length > 4096:
             return Err(sas_failure("the member header gives a variable record of " + int_to_text(namestr_length) + " bytes"))
-        if not (xp_starts(data, pos + 80, "HEADER RECORD*******DSCRPTR HEADER RECORD!!!!!!!") or xp_starts(data, pos + 80, "HEADER RECORD*******DSCPTV8 HEADER RECORD!!!!!!!")):
+        if not (xp_starts(win, pos + 80, "HEADER RECORD*******DSCRPTR HEADER RECORD!!!!!!!") or xp_starts(win, pos + 80, "HEADER RECORD*******DSCPTV8 HEADER RECORD!!!!!!!")):
             return Err(sas_failure("the descriptor header was not found"))
-        if pos + 320 + 80 > len(data):
+        if pos + 320 + 80 > len(win):
             return Err(sas_failure("the file ends inside the member header (it appears to be truncated)"))
         var set_name = ""
         if member_v8:
-            set set_name = xp_dec(data, pos + 168, 32, codec)?
+            set set_name = xp_dec(win, pos + 168, 32, codec)?
         else:
-            set set_name = xp_dec(data, pos + 168, 8, codec)?
+            set set_name = xp_dec(win, pos + 168, 8, codec)?
         let count_at = pos + 320
-        if not (xp_starts(data, count_at, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!") or xp_starts(data, count_at, "HEADER RECORD*******NAMSTV8 HEADER RECORD!!!!!!!")):
+        if not (xp_starts(win, count_at, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!") or xp_starts(win, count_at, "HEADER RECORD*******NAMSTV8 HEADER RECORD!!!!!!!")):
             return Err(sas_failure("the variable header was not found"))
-        let count = xp_number(data, count_at + 54, 4)
+        let count = xp_number(win, count_at + 54, 4)
         if count < 0:
             return Err(sas_failure("the variable count is not a number"))
         var datalength = count * namestr_length
         if datalength % 80 != 0:
             set datalength = datalength + 80 - datalength % 80
         let names_at = count_at + 80
-        if names_at + datalength > len(data):
+        if names_at + datalength > len(win):
             return Err(sas_failure("the file ends inside the variable records (it appears to be truncated)"))
         var names: List[Text] = []
         var labels: List[Text] = []
@@ -1285,7 +1455,7 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
         var k = 0
         while k < count:
             let at = names_at + k * namestr_length
-            var rec = sslice(data, at, namestr_length)
+            var rec = sslice(win, at, namestr_length)
             if len(rec) < 140:
                 set rec = bytes_join([rec, bytes_from_ints(sas_zero_list(140 - len(rec)))])
             let ntype = xp_short(rec, 0)
@@ -1319,9 +1489,9 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
         # Long names, labels and formats (version 8).
         var more = true
         while more:
-            if xp_starts(data, cursor, "HEADER RECORD*******LABELV8 HEADER RECORD!!!!!!!") or xp_starts(data, cursor, "HEADER RECORD*******LABELV9 HEADER RECORD!!!!!!!"):
-                let nine = xp_starts(data, cursor, "HEADER RECORD*******LABELV9 HEADER RECORD!!!!!!!")
-                let entries = xp_number(data, cursor + 48, 32)
+            if xp_starts(win, cursor, "HEADER RECORD*******LABELV8 HEADER RECORD!!!!!!!") or xp_starts(win, cursor, "HEADER RECORD*******LABELV9 HEADER RECORD!!!!!!!"):
+                let nine = xp_starts(win, cursor, "HEADER RECORD*******LABELV9 HEADER RECORD!!!!!!!")
+                let entries = xp_number(win, cursor + 48, 32)
                 if entries < 0 or entries > count:
                     return Err(sas_failure("the long-label record claims " + int_to_text(entries) + " entries for " + int_to_text(count) + " variables"))
                 set cursor = cursor + 80
@@ -1331,26 +1501,26 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
                     var head = 6
                     if nine:
                         set head = 10
-                    if at + head > len(data):
+                    if at + head > len(win):
                         return Err(sas_failure("the file ends inside the long-label record (it appears to be truncated)"))
-                    let index = xp_short(data, at)
-                    let name_len = xp_short(data, at + 2)
+                    let index = xp_short(win, at)
+                    let name_len = xp_short(win, at + 2)
                     var label_len = 0
                     var format_len = 0
                     var informat_len = 0
                     if nine:
-                        set label_len = xp_short(data, at + 4)
-                        set format_len = xp_short(data, at + 6)
-                        set informat_len = xp_short(data, at + 8)
+                        set label_len = xp_short(win, at + 4)
+                        set format_len = xp_short(win, at + 6)
+                        set informat_len = xp_short(win, at + 8)
                     else:
-                        set label_len = xp_short(data, at + 4)
+                        set label_len = xp_short(win, at + 4)
                     set at = at + head
                     let total = name_len + label_len + format_len + informat_len
-                    if at + total > len(data) or index < 1 or index > count:
+                    if at + total > len(win) or index < 1 or index > count:
                         return Err(sas_failure("a long-label entry does not fit in the file or names a variable that is not there"))
-                    let long_name = xp_dec(data, at, name_len, codec)?
-                    let long_label = xp_dec(data, at + name_len, label_len, codec)?
-                    let long_format = xp_dec(data, at + name_len + label_len, format_len, codec)?
+                    let long_name = xp_dec(win, at, name_len, codec)?
+                    let long_label = xp_dec(win, at + name_len, label_len, codec)?
+                    let long_format = xp_dec(win, at + name_len + label_len, format_len, codec)?
                     if long_name != "":
                         set names = list_set(names, index - 1, long_name)
                     if label_len > 0:
@@ -1367,13 +1537,17 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
                 set more = false
         var obs_v8 = false
         var rows_stated = -1
-        if xp_starts(data, cursor, "HEADER RECORD*******OBSV8   HEADER RECORD!!!!!!!"):
+        if xp_starts(win, cursor, "HEADER RECORD*******OBSV8   HEADER RECORD!!!!!!!"):
             set obs_v8 = true
-            set rows_stated = xp_number(data, cursor + 48, 32)
-        else if not xp_starts(data, cursor, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!"):
+            set rows_stated = xp_number(win, cursor + 48, 32)
+        else if not xp_starts(win, cursor, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!"):
             return Err(sas_failure("the observation header was not found"))
         let data_start = cursor + 80
-        let data_end = xp_member_end(data, data_start)
+        var data_end = 0
+        if ranged:
+            set data_end = xp_member_end_ranged(path, file_total, base + data_start)? - base
+        else:
+            set data_end = xp_member_end(win, data_start)
         if seen == member:
             # Decode the names now, in the encoding.
             var final_names: List[Text] = []
@@ -1401,18 +1575,55 @@ pub fn xport_open(data: Bytes, member: Int, encoding: Text) -> Result[SasBook, S
                     return Err(sas_failure("the header says " + int_to_text(rows_stated) + " rows, but the data holds " + int_to_text(total // obs_length) + " (the file appears to be truncated)"))
                 set rows = rows_stated
             else:
-                while rows > low and rows > 0 and xp_blank(data, data_start + (rows - 1) * obs_length, obs_length):
+                while rows > low and rows > 0 and xp_blank_at(win, path, file_total, base, data_start + (rows - 1) * obs_length, obs_length):
                     set rows = rows - 1
             if count == 0:
                 return Err(sas_failure("no columns to parse from the file"))
-            set result = Some(SasBook(data, false, false, 29, 0, 0, obs_length, rows, 0, "", final_names, final_labels, final_formats, kinds, offsets, widths, set_name, 0.0, 0.0, SasSpans([data_start], [rows], [0], array_i64_zeros([0]), array_i64_zeros([0])), true))
-        set pos = data_end
+            set result = Some(SasBook(data, false, false, 29, 0, 0, obs_length, rows, 0, "", final_names, final_labels, final_formats, kinds, offsets, widths, set_name, 0.0, 0.0, SasSpans([base + data_start], [rows], [0], array_i64_zeros([0]), array_i64_zeros([0])), true, path, file_total))
+        set abs_pos = base + data_end
         set seen = seen + 1
     match result:
         Some(book):
             return Ok(book)
         None:
             return Err(sas_failure("the data set was not found"))
+
+# `xp_member_end` for a file taken by ranges: the file is searched 8 MiB at a time (each window reaches 80 bytes past, for a card
+# that begins in it); the place is in the file.
+fn xp_member_end_ranged(path: Text, file_total: Int, from: Int) -> Result[Int, StdError]:
+    var at = from
+    while at < file_total:
+        var size = source_window() + 80
+        if size > file_total - at:
+            set size = file_total - at
+        let window = source_read_span(path, file_total, at, size)?
+        var scan = 0
+        var more = true
+        while more:
+            match bytes_index_of(bytes_slice(window, scan, len(window)), bytes_from_text("HEADER RECORD*******MEMB")):
+                Some(rel):
+                    let found = scan + rel
+                    if found >= source_window() and at + len(window) < file_total:
+                        set more = false
+                    else:
+                        let pos = at + found
+                        if (pos - from) % 80 == 0 and (xp_starts(window, found, "HEADER RECORD*******MEMBER  HEADER") or xp_starts(window, found, "HEADER RECORD*******MEMBV8  HEADER")):
+                            return Ok(pos)
+                        set scan = found + 1
+                None:
+                    set more = false
+        set at = at + source_window()
+    return Ok(file_total)
+
+# `xp_blank` of the bytes at `at` of a window that begins at `base` of the file, or of the file itself when it is taken by ranges.
+fn xp_blank_at(win: Bytes, path: Text, file_total: Int, base: Int, at: Int, n: Int) -> Bool:
+    if file_total < 0:
+        return xp_blank(win, at, n)
+    match source_read_span(path, file_total, base + at, n):
+        Ok(piece):
+            return xp_blank(piece, 0, n)
+        Err(problem):
+            return false
 
 fn xp_blank(d: Bytes, at: Int, n: Int) -> Bool:
     let piece = sslice(d, at, n)
