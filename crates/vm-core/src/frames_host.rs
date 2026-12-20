@@ -366,6 +366,10 @@ pub fn run_frames(
         FramesFunction::OrcDecimalsDecode => {
             crate::frames_orc::decimals_decode(&operands, budget, span)?
         }
+        FramesFunction::OrcDecimalsRange => {
+            crate::frames_orc::decimals_range(&operands, budget, span)?
+        }
+        FramesFunction::OrcBloomBuild => crate::frames_orc::bloom_build(&operands, budget, span)?,
         FramesFunction::OrcDecimalsEncode => {
             crate::frames_orc::decimals_encode(&operands, budget, span)?
         }

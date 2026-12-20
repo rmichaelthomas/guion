@@ -6124,6 +6124,28 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "OrcDecimalsEncode"
+    },
+    {
+      "name": "native_orc_bloom_build",
+      "parameters": [
+        "Int",
+        "Array[i64]",
+        "Bytes",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcBloomBuild"
+    },
+    {
+      "name": "native_orc_decimals_range",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsRange"
     }
   ]
 }

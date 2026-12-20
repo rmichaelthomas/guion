@@ -1972,8 +1972,16 @@ fn transcript() -> Text:
     match native_orc_decimals_decode(wide, array_i64([2, 3, 0]), 3, 10):
         Ok(made):
             set out = out + "|" + bytes_text(native_orc_decimals_encode(made))
+            set out = out + "|" + bytes_text(native_orc_decimals_range(made, 3))
         Err(problem):
             set out = out + "|" + problem.code
+    set out = out + "|" + bytes_text(native_orc_decimals_range(bytes_from_ints([1, 2, 3]), 3))
+    let words = bytes_from_text("abcdefghij")
+    let by_int = native_orc_bloom_build(0, array_i64([1, 2, 3]), bytes_from_ints([]), array_i64([]), 128, 3)
+    let by_text = native_orc_bloom_build(1, array_i64([]), words, array_i64([0, 4, 10]), 128, 3)
+    set out = out + "|" + bytes_text(by_int) + "|" + bytes_text(by_text)
+    set out = out + "|" + bytes_text(native_orc_bloom_build(0, array_i64([1]), bytes_from_ints([]), array_i64([]), 100, 3))
+    set out = out + "|" + bytes_text(native_orc_bloom_build(1, array_i64([]), words, array_i64([0, 11]), 128, 3))
     return out
 
 fn main() -> Int:

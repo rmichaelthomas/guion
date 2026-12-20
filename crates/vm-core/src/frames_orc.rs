@@ -801,6 +801,193 @@ pub(crate) fn decimals_encode(
     Ok(ok_bytes(out))
 }
 
+const BLOOM_SEED: u64 = 104729;
+
+fn rotl(x: u64, r: u32) -> u64 {
+    x.rotate_left(r)
+}
+
+fn fmix64(mut k: u64) -> u64 {
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xff51afd7ed558ccd);
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xc4ceb9fe1a85ec53);
+    k ^= k >> 33;
+    k
+}
+
+/// ORC's 64-bit Murmur3 (`org.apache.orc.util.Murmur3.hash64`) with its default seed.
+fn murmur64(data: &[u8]) -> u64 {
+    const C1: u64 = 0x87c37b91114253d5;
+    const C2: u64 = 0x4cf5ad432745937f;
+    let mut hash = BLOOM_SEED;
+    let mut blocks = data.chunks_exact(8);
+    for block in blocks.by_ref() {
+        let mut k = u64::from_le_bytes(block.try_into().expect("eight bytes"));
+        k = k.wrapping_mul(C1);
+        k = rotl(k, 31);
+        k = k.wrapping_mul(C2);
+        hash ^= k;
+        hash = rotl(hash, 27).wrapping_mul(5).wrapping_add(0x52dce729);
+    }
+    let tail = blocks.remainder();
+    if !tail.is_empty() {
+        let mut k = 0u64;
+        for (at, &b) in tail.iter().enumerate() {
+            k |= (b as u64) << (8 * at);
+        }
+        k = k.wrapping_mul(C1);
+        k = rotl(k, 31);
+        k = k.wrapping_mul(C2);
+        hash ^= k;
+    }
+    hash ^= data.len() as u64;
+    fmix64(hash)
+}
+
+/// The hash of a `long` as the bloom filters of ORC take it (Thomas Wang's 64-bit mix).
+fn long_hash(value: i64) -> u64 {
+    let mut key = value as u64;
+    key = (!key).wrapping_add(key << 21);
+    key ^= ((key as i64) >> 24) as u64;
+    key = key.wrapping_add(key << 3).wrapping_add(key << 8);
+    key ^= ((key as i64) >> 14) as u64;
+    key = key.wrapping_add(key << 2).wrapping_add(key << 4);
+    key ^= ((key as i64) >> 28) as u64;
+    key = key.wrapping_add(key << 31);
+    key
+}
+
+fn bloom_add(bits: &mut [u64], hash: u64, hashes: i32, num_bits: i32) {
+    let hash1 = hash as i32;
+    let hash2 = (hash >> 32) as i32;
+    for i in 1..=hashes {
+        let mut combined = hash1.wrapping_add(i.wrapping_mul(hash2));
+        if combined < 0 {
+            combined = !combined;
+        }
+        let at = (combined % num_bits) as usize;
+        bits[at >> 6] |= 1u64 << (at & 63);
+    }
+}
+
+/// `native_orc_bloom_build(mode: Int, ints: Array[i64], data: Bytes, offsets: Array[i64], bits: Int, hashes: Int)`: the bit
+/// set (8 bytes for each 64 bits, little-endian) of an ORC bloom filter holding the values: `mode` 0 the integers
+/// (and the bits of doubles), 1 the byte strings `data[offsets[i]..offsets[i + 1]]`.
+pub(crate) fn bloom_build(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let mode = int_arg(&operands[0], span)?;
+    let ints = i64_items(&operands[1], span)?;
+    let data = bytes_arg(&operands[2], span)?;
+    let offsets = i64_items(&operands[3], span)?;
+    let bits = int_arg(&operands[4], span)?;
+    let hashes = int_arg(&operands[5], span)?;
+    if bits < 64 || bits > i32::MAX as i64 - 63 || bits % 64 != 0 || !(1..=64).contains(&hashes) {
+        return Ok(refusal(
+            FORMAT,
+            "a bloom filter has a multiple of 64 bits and 1 to 64 hash functions",
+        ));
+    }
+    if !budget.allocate((bits / 8) as usize) {
+        return Ok(refusal(
+            LIMIT,
+            "the bloom filter needs more memory than the allocation limit allows",
+        ));
+    }
+    let mut set = vec![0u64; (bits / 64) as usize];
+    match mode {
+        0 => {
+            for &v in ints {
+                bloom_add(&mut set, long_hash(v), hashes as i32, bits as i32);
+            }
+        }
+        1 => {
+            if offsets.windows(2).any(|w| w[0] > w[1])
+                || offsets
+                    .iter()
+                    .any(|&o| o < 0 || o as u64 > data.len() as u64)
+            {
+                return Ok(refusal(
+                    FORMAT,
+                    "bloom filter offsets lie outside the bytes",
+                ));
+            }
+            for w in offsets.windows(2) {
+                let piece = &data[w[0] as usize..w[1] as usize];
+                bloom_add(&mut set, murmur64(piece), hashes as i32, bits as i32);
+            }
+        }
+        _ => {
+            return Ok(refusal(
+                FORMAT,
+                "a bloom filter takes integers or byte strings",
+            ))
+        }
+    }
+    let mut out = Vec::with_capacity(set.len() * 8);
+    for word in set {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    Ok(ok_bytes(out))
+}
+
+fn decimal_text(value: i128, scale: i64) -> String {
+    let negative = value < 0;
+    let mut digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if scale <= 0 {
+        out.push_str(&digits);
+        for _ in 0..(-scale) {
+            out.push('0');
+        }
+        return out;
+    }
+    let scale = scale as usize;
+    while digits.len() <= scale {
+        digits.insert(0, '0');
+    }
+    out.push_str(&digits[..digits.len() - scale]);
+    out.push('.');
+    out.push_str(&digits[digits.len() - scale..]);
+    out
+}
+
+/// `native_orc_decimals_range(data: Bytes, scale: Int)`: the smallest and the largest of the 16-byte little-endian
+/// two's-complement decimals in `data`, as their texts with `scale` digits after the point, joined by a line feed.
+pub(crate) fn decimals_range(
+    operands: &[Value],
+    _budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let data = bytes_arg(&operands[0], span)?;
+    let scale = int_arg(&operands[1], span)?;
+    if data.is_empty() || data.len() % 16 != 0 || !(-1000..=1000).contains(&scale) {
+        return Ok(refusal(
+            "E_ORC_DECIMAL",
+            "decimals come as whole 16-byte values with a scale between -1000 and 1000",
+        ));
+    }
+    let mut low = i128::MAX;
+    let mut high = i128::MIN;
+    for chunk in data.chunks_exact(16) {
+        let v = i128::from_le_bytes(chunk.try_into().expect("sixteen bytes"));
+        low = low.min(v);
+        high = high.max(v);
+    }
+    let text = format!(
+        "{}\n{}",
+        decimal_text(low, scale),
+        decimal_text(high, scale)
+    );
+    Ok(ok_bytes(text.into_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7174,6 +7174,13 @@ pub enum FramesFunction {
     OrcDecimalsDecode,
     /// `(data: Bytes)` -> `Result[Bytes, Record[StdError]]` (format 116): 16-byte little-endian two's-complement decimals as the zigzag varints of an ORC decimal column. Pure.
     OrcDecimalsEncode,
+    /// `(mode: Int, ints: Array[i64], data: Bytes, offsets: Array[i64], bits: Int, hashes: Int)` -> `Result[Bytes, Record[StdError]]`
+    /// (format 116): the bit set of an ORC bloom filter (a multiple of 64 `bits`, `hashes` hash functions) holding the integers
+    /// (`mode` 0) or the byte strings `data[offsets[i]..offsets[i + 1]]` (`mode` 1), 8 little-endian bytes for each 64 bits. Pure.
+    OrcBloomBuild,
+    /// `(data: Bytes, scale: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the smallest and largest of the 16-byte
+    /// little-endian two's-complement decimals in `data`, as texts with `scale` digits after the point joined by a line feed. Pure.
+    OrcDecimalsRange,
 }
 
 impl FramesFunction {
@@ -7218,12 +7225,14 @@ impl FramesFunction {
             | FramesFunction::OrcByteRleEncode
             | FramesFunction::OrcBoolEncode
             | FramesFunction::OrcDecimalsDecode
-            | FramesFunction::OrcDecimalsEncode => Self::ORC_FIRST_FORMAT,
+            | FramesFunction::OrcDecimalsEncode
+            | FramesFunction::OrcBloomBuild
+            | FramesFunction::OrcDecimalsRange => Self::ORC_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 43] = [
+    pub const ALL: [FramesFunction; 45] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7267,6 +7276,8 @@ impl FramesFunction {
         FramesFunction::OrcBoolEncode,
         FramesFunction::OrcDecimalsDecode,
         FramesFunction::OrcDecimalsEncode,
+        FramesFunction::OrcBloomBuild,
+        FramesFunction::OrcDecimalsRange,
     ];
 
     pub fn code(self) -> u8 {
@@ -7322,6 +7333,8 @@ impl FramesFunction {
             FramesFunction::OrcBoolEncode => "OrcBoolEncode",
             FramesFunction::OrcDecimalsDecode => "OrcDecimalsDecode",
             FramesFunction::OrcDecimalsEncode => "OrcDecimalsEncode",
+            FramesFunction::OrcBloomBuild => "OrcBloomBuild",
+            FramesFunction::OrcDecimalsRange => "OrcDecimalsRange",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7375,6 +7388,8 @@ impl FramesFunction {
                 | FramesFunction::OrcBoolEncode
                 | FramesFunction::OrcDecimalsDecode
                 | FramesFunction::OrcDecimalsEncode
+                | FramesFunction::OrcBloomBuild
+                | FramesFunction::OrcDecimalsRange
         )
     }
 
@@ -7457,8 +7472,22 @@ impl FramesFunction {
             FramesFunction::OrcRleEncode => vec![Type::Array(ElementType::I64), Type::Int],
             FramesFunction::OrcByteRleEncode => vec![Type::Bytes],
             FramesFunction::OrcBoolEncode => vec![Type::Array(ElementType::Bool)],
-            FramesFunction::OrcDecimalsDecode => vec![Type::Bytes, Type::Array(ElementType::I64), Type::Int, Type::Int],
+            FramesFunction::OrcDecimalsDecode => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
             FramesFunction::OrcDecimalsEncode => vec![Type::Bytes],
+            FramesFunction::OrcDecimalsRange => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcBloomBuild => vec![
+                Type::Int,
+                Type::Array(ElementType::I64),
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7575,13 +7604,33 @@ impl FramesFunction {
             FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
-            FramesFunction::OrcRleDecode => Type::Result(Box::new(Type::Array(ElementType::I64)), Box::new(Type::Record("StdError".into()))),
-            FramesFunction::OrcByteRleDecode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
+            FramesFunction::OrcRleDecode => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcByteRleDecode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::OrcRleEncode => Type::Bytes,
             FramesFunction::OrcByteRleEncode => Type::Bytes,
             FramesFunction::OrcBoolEncode => Type::Bytes,
-            FramesFunction::OrcDecimalsDecode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
-            FramesFunction::OrcDecimalsEncode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
+            FramesFunction::OrcDecimalsDecode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcDecimalsEncode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcDecimalsRange => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcBloomBuild => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
@@ -8708,7 +8757,8 @@ impl Artifact {
                 FRAMES_REQUIRES_113,
             ));
         }
-        if self.format_version < FramesFunction::ORC_FIRST_FORMAT && artifact_uses_frames_orc(self) {
+        if self.format_version < FramesFunction::ORC_FIRST_FORMAT && artifact_uses_frames_orc(self)
+        {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the frames package's ORC run-length functions require artifact format 116",
