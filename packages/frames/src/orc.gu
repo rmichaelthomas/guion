@@ -423,6 +423,12 @@ fn orc_decompress_chunk(payload: Bytes, codec: Int, block: Int) -> Result[Bytes,
                 return Err(orc_fail("a zstd chunk is damaged: " + problem.message))
     return Err(orc_unsupported("compression kind " + int_to_text(codec)))
 
+# How large the footer, the metadata or a stripe footer may be once decompressed: what their structures (the types, the stripes,
+# the statistics) can need, 64 MiB, and as much more as the best ratio the codecs reach on repetitive structures (64 to 1) gives
+# for the bytes in the file; never more than a run may hold. A chunk is held to the block size of the postscript besides.
+fn orc_tail_limit(length: Int) -> Int:
+    return docio_min(67108864 + 64 * length, source_max_output())
+
 # The chunks of `data` (3-byte headers: the length shifted left once, the low bit set for a chunk stored as it is) joined,
 # starting at `from` and stopping when the output holds `limit` bytes or the input ends.
 fn orc_unframe_from(data: Bytes, codec: Int, block: Int, from: Int, stop: Int, limit: Int) -> Result[Bytes, StdError]:
@@ -770,7 +776,7 @@ fn orc_open(data: Bytes) -> Result[OrcFile, StdError]:
         return Err(orc_fail("the footer and metadata are longer than the file"))
     let footer_start = ps_start - footer_len
     let meta_start = footer_start - meta_len
-    let limit = source_max_output()
+    let limit = orc_tail_limit(footer_len)
     let footer_bytes = orc_unframe_from(data, codec, block, footer_start, ps_start, limit)?
     let fields = orc_pb(footer_bytes, 0, len(footer_bytes))?
     var types: List[OrcType] = []
@@ -957,7 +963,7 @@ fn orc_scan_stripe_footer(raw: Bytes) -> Option[OrcFooterScan]:
 # Reads the footer of a stripe and lays out where each of its streams is.
 fn orc_stripe_ctx(data: Bytes, file: OrcFile, stripe: OrcStripe) -> Result[OrcCtx, StdError]:
     let footer_at = stripe.offset + stripe.index_len + stripe.data_len
-    let raw = orc_unframe_from(data, file.compression, file.block, footer_at, footer_at + stripe.footer_len, source_max_output())?
+    let raw = orc_unframe_from(data, file.compression, file.block, footer_at, footer_at + stripe.footer_len, orc_tail_limit(stripe.footer_len))?
     var entries: List[List[Int]] = []
     var codings: List[List[Int]] = []
     var zone = ""
@@ -1642,7 +1648,7 @@ fn orc_stripe_stats(data: Bytes, file: OrcFile) -> Result[List[List[OrcStats]], 
     var out: List[List[OrcStats]] = []
     if file.meta_len == 0:
         return Ok(out)
-    let raw = orc_unframe_from(data, file.compression, file.block, file.meta_start, file.meta_start + file.meta_len, source_max_output())?
+    let raw = orc_unframe_from(data, file.compression, file.block, file.meta_start, file.meta_start + file.meta_len, orc_tail_limit(file.meta_len))?
     let fields = orc_pb(raw, 0, len(raw))?
     for f in orc_pb_all(fields, 1):
         let one = orc_pb(raw, f.start, f.end)?
@@ -1683,6 +1689,7 @@ record OrcPlan:
     field: Int
     id: Int
     family: Text
+    single: Bool
 
 fn orc_family(kind: Int) -> Text:
     if kind >= 1 and kind <= 4:
@@ -1735,7 +1742,7 @@ fn orc_plans(file: OrcFile, filters: List[List[ParquetFilter]]) -> Result[List[L
                         set fits = filter.kind == "bytes"
                     if not fits:
                         return Err(frame_error("E_FRAME_KIND", "ORC: a filter on `" + filter.column + "` compares a " + filter.kind + " value with a " + orc_type_kind_name(file.types[ids[field]].kind) + " column"))
-                    set plans = list_push(plans, OrcPlan(filter, field, ids[field], family))
+                    set plans = list_push(plans, OrcPlan(filter, field, ids[field], family, file.types[ids[field]].kind == 5))
         set out = list_push(out, plans)
     return Ok(out)
 
@@ -1808,10 +1815,26 @@ fn orc_stats_allow(stats: OrcStats, plan: OrcPlan) -> Bool:
             set wanted = []
             for v in filter.ints:
                 set wanted = list_push(wanted, int_to_float(v))
-        return pq_range_may_match(filter.op, orc_cmp_list_float(wanted, stats.min_float), orc_cmp_list_float(wanted, stats.max_float), true, stats.min_float == stats.max_float, [])
+        var low = stats.min_float
+        var high = stats.max_float
+        if plan.single:
+            # some writers (pyorc over the C++ library) keep the statistics of the doubles they were given, before they were
+            # rounded to the 32-bit floats that are stored: the range is rounded the same way and a step wider each way
+            set low = orc_single_floor(low)
+            set high = orc_single_ceil(high)
+        return pq_range_may_match(filter.op, orc_cmp_list_float(wanted, low), orc_cmp_list_float(wanted, high), true, low == high, [])
     if plan.family == "text" and stats.kind == "text" and filter.kind == "text":
         return pq_range_may_match(filter.op, orc_cmp_list_text(filter.texts, stats.min_text), orc_cmp_list_text(filter.texts, stats.max_text), stats.exact, stats.min_text == stats.max_text, [])
     return true
+
+# A 32-bit float bound pushed outwards: rounded to the nearest 32-bit float, then 2^-22 of its size and the least float32 wider.
+fn orc_single_floor(value: Float64) -> Float64:
+    let rounded = array_get(array_to_f64(array_to_f32(array_f64([value]))), 0)
+    return rounded - array_get(array_abs(array_f64([rounded])), 0) * 0.00000024 - 0.000000000000000000000000000000000000000000002
+
+fn orc_single_ceil(value: Float64) -> Float64:
+    let rounded = array_get(array_to_f64(array_to_f32(array_f64([value]))), 0)
+    return rounded + array_get(array_abs(array_f64([rounded])), 0) * 0.00000024 + 0.000000000000000000000000000000000000000000002
 
 # Whether some group of filters can be satisfied by rows with these statistics (one for each column number).
 fn orc_plans_allow(plans: List[List[OrcPlan]], stats: Map[Int, OrcStats]) -> Bool:
