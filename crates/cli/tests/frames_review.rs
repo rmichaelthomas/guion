@@ -75,9 +75,10 @@ fn run(app: &App) -> String {
     )
 }
 
-/// Finding 5: a text column too big to write under the allocation limit is an `Err` naming the limit.
+/// Finding 5: a text column of 100 MB under an allocation limit of 60 MB is written a batch at a time (it was an `Err` naming the limit
+/// while a batch was cut by rows; a batch is cut by its bytes now, so the file is made).
 #[test]
-fn review_5_writing_a_big_text_column_under_a_limit_is_an_err() {
+fn review_5_writing_a_big_text_column_under_a_limit_is_written_in_batches() {
     let app = app(
         "w5",
         "allocation_limit_bytes = 60000000\nmax_file_bytes = 100000000",
@@ -85,10 +86,7 @@ fn review_5_writing_a_big_text_column_under_a_limit_is_an_err() {
     );
     let out = run(&app);
     assert!(out.starts_with("true"), "{out}");
-    assert!(
-        out.contains("E_FRAME_FORMAT") && out.contains("allocation limit"),
-        "{out}"
-    );
+    assert!(out.contains("ok"), "{out}");
 }
 
 /// Finding 10: a file bigger than the limit, and a small file that unpacks to more than it, are an `Err` naming the limit.
