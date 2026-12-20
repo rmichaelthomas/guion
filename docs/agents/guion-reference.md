@@ -1933,6 +1933,7 @@ E_FRAME_EXPR
 E_FRAME_FORMAT
 E_FRAME_INDEX
 E_FRAME_KIND
+E_FRAME_LIMIT
 E_FRAME_MERGE
 E_FRAME_NAME
 E_FRAME_PARSE
@@ -2652,4 +2653,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:85a9af2bb32b111b9ceda0ed131d12e5fb021de964d0b05280adc375afd70e09. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:75f8acc60b3da63fa396498b7f7b58494a1e7a30600292bef72de4ec44c494e7. Validated by `cargo xtask agent-reference --check`. -->
