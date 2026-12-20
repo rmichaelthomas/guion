@@ -207,7 +207,18 @@ for path in sorted(glob.glob(os.path.join(WRITTEN, "more_enc_*.h5"))):
     files.append(path)
 # tests_hdf5_hardlinks.gu: the groups with several names are still one group each, and what was written shows under every name
 import h5py
-for path in sorted(glob.glob(os.path.join(WRITTEN, "hl_*_out.h5"))):
+# (a group that holds a hard link to itself: the write below it was refused, so the file is the copy it was made from)
+for path in sorted(glob.glob(os.path.join(WRITTEN, "hl_self_*_out.h5"))):
+    try:
+        with h5py.File(path, "r") as h:
+            assert h["x/self"] == h["x"] and h["x/self/self"] == h["x"], "the group that links to itself changed"
+            assert "d" in h["x"] and "plain" in h and "new" not in h["x"], "the refused write left something"
+        print("ok  ", os.path.basename(path))
+    except Exception as e:  # noqa: BLE001
+        bad.append(path)
+        print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200])
+    files.append(path)
+for path in sorted(p for p in glob.glob(os.path.join(WRITTEN, "hl_*_out.h5")) if "hl_self_" not in os.path.basename(p)):
     try:
         with h5py.File(path, "r") as h:
             assert h["hard"] == h["foreign/sub01"] == h["hard_again"], "the hard-linked group became two groups"
