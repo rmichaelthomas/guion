@@ -8,6 +8,7 @@ Converts `programs/data/rows.csv` to ORC files with pyarrow (zlib, zstd, uncompr
 of 7 calls inside one process after one warm-up call, the whole run repeated 3 times:
 
 - `read_orc`, `read_orc_zstd`, `read_orc_none`: `frame_read_orc` against `pandas.read_orc` on the three files;
+- `read_orc_filtered`: the rows with an id in a range of 10,000 (1% of the file), a filtered read against `pandas.read_orc` and a mask;
 - `write_orc`, `write_orc_zstd`, `write_orc_none`: `frame_write_orc_with` against `DataFrame.to_orc`, same codec.
 
 Every lane prints a checksum (rows, the sum and count of `x`, the sum of `id`); the Guion and pandas checksums must
@@ -31,6 +32,7 @@ PANDAS_PYTHON = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, ".venv"
 RUNS = 3
 LANES = {
     "read_orc": "read_orc.gu",
+    "read_orc_filtered": "read_orc_filtered.gu",
     "read_orc_zstd": "read_orc_zstd.gu",
     "read_orc_none": "read_orc_none.gu",
     "write_orc": "write_orc.gu",

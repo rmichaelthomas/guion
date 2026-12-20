@@ -6,6 +6,8 @@
 import "src/lib.gu"
 import "std:text"
 import "std:fs"
+import "std:decimal"
+import "std:compress"
 
 fn main() -> Int:
     return 0
@@ -16,6 +18,34 @@ fn settles(data: Bytes) -> Bool:
             return frame_rows(frame) >= 0
         Err(problem):
             return len(problem.code) > 0
+
+# Every way in to a file: a read, a read with filters of every kind, the stripes, the metadata and the statistics.
+fn settles_all(data: Bytes) -> Bool:
+    var ok = settles(data) and settles_filtered(data) and settles_metadata(data)
+    var sets: List[List[ParquetFilter]] = []
+    set sets = list_push(sets, [parquet_filter_int("i", ">", 3)])
+    set sets = list_push(sets, [parquet_filter_text("str", "==", "alpha")])
+    set sets = list_push(sets, [parquet_filter_float("d", "<", 0.5)])
+    set sets = list_push(sets, [parquet_filter_date("dt", ">", 100)])
+    set sets = list_push(sets, [parquet_filter_decimal("dec1", ">=", Decimal(5, 0))])
+    set sets = list_push(sets, [parquet_filter_bool("b", "==", true), parquet_filter_timestamp("ts", ">", 0)])
+    for filters in sets:
+        match frame_read_orc_bytes_with(data, orc_read_with_filters(orc_read_options(), [filters])):
+            Ok(frame):
+                set ok = ok and frame_rows(frame) >= 0
+            Err(problem):
+                set ok = ok and len(problem.code) > 0
+    match orc_statistics_bytes(data):
+        Ok(frame):
+            set ok = ok and frame_rows(frame) >= 0
+        Err(problem):
+            set ok = ok and len(problem.code) > 0
+    match frame_read_orc_bytes_with(data, orc_read_with_stripes(orc_read_options(), [0])):
+        Ok(frame):
+            set ok = ok and frame_rows(frame) >= 0
+        Err(problem):
+            set ok = ok and len(problem.code) > 0
+    return ok
 
 fn settles_filtered(data: Bytes) -> Bool:
     var options = orc_read_options()
@@ -106,6 +136,19 @@ fn tail_flips(path: Text, tail: Int) -> Bool:
                 set ok = false
         set at = at + 1
     return ok
+
+fn test_counts_everywhere() -> Unit:
+    let packed = load("fixtures/binary/orc/damaged_counts.deflate")
+    match deflate_decompress(packed, 874678):
+        Ok(bundle):
+            assert(len(bundle) == 874662)
+            let spans = [0, 4660, 4660, 4660, 9320, 4661, 13981, 4661, 18642, 4659, 23301, 4659, 27960, 4661, 32621, 4661, 37282, 4660, 41942, 4660, 46602, 4661, 51263, 4661, 55924, 4661, 60585, 4661, 65246, 4660, 69906, 4660, 74566, 4661, 79227, 4661, 83888, 4660, 88548, 4660, 93208, 4660, 97868, 4660, 102528, 4660, 107188, 4660, 111848, 4661, 116509, 4661, 121170, 4661, 125831, 4661, 130492, 4661, 135153, 4661, 139814, 4661, 144475, 4661, 149136, 4661, 153797, 4661, 158458, 4661, 163119, 4661, 167780, 4661, 172441, 4661, 177102, 4661, 181763, 4661, 186424, 4661, 191085, 4661, 195746, 4660, 200406, 4660, 205066, 4660, 209726, 4660, 214386, 4660, 219046, 4660, 223706, 4660, 228366, 4660, 233026, 4661, 237687, 4661, 242348, 4659, 247007, 4659, 251666, 4659, 256325, 4659, 260984, 4661, 265645, 4661, 270306, 4661, 274967, 4661, 279628, 4661, 284289, 4661, 288950, 4661, 293611, 4661, 298272, 4660, 302932, 4660, 307592, 4660, 312252, 4660, 316912, 4660, 321572, 4660, 326232, 4660, 330892, 4660, 335552, 4661, 340213, 4661, 344874, 4659, 349533, 4659, 354192, 4659, 358851, 4659, 363510, 4661, 368171, 4661, 372832, 4661, 377493, 4661, 382154, 4661, 386815, 4661, 391476, 4661, 396137, 4661, 400798, 4661, 405459, 4661, 410120, 4661, 414781, 4661, 419442, 4661, 424103, 4661, 428764, 4661, 433425, 4661, 438086, 4661, 442747, 4661, 447408, 4660, 452068, 4660, 456728, 4661, 461389, 4661, 466050, 4660, 470710, 4660, 475370, 4661, 480031, 4661, 484692, 4661, 489353, 4661, 494014, 4661, 498675, 4661, 503336, 4659, 507995, 4659, 512654, 4659, 517313, 4659, 521972, 3918, 525890, 3918, 529808, 3919, 533727, 3919, 537646, 3917, 541563, 3917, 545480, 3919, 549399, 3919, 553318, 3918, 557236, 3918, 561154, 3919, 565073, 3919, 568992, 3919, 572911, 3919, 576830, 3918, 580748, 3918, 584666, 3919, 588585, 3919, 592504, 3918, 596422, 3918, 600340, 3918, 604258, 3918, 608176, 3918, 612094, 3918, 616012, 3919, 619931, 3919, 623850, 3919, 627769, 3919, 631688, 3919, 635607, 3919, 639526, 3919, 643445, 3919, 647364, 3919, 651283, 3919, 655202, 3919, 659121, 3919, 663040, 3919, 666959, 3919, 670878, 3919, 674797, 3919, 678716, 3919, 682635, 3919, 686554, 3919, 690473, 3919, 694392, 3919, 698311, 3919, 702230, 3918, 706148, 3918, 710066, 3919, 713985, 3919, 717904, 3919, 721823, 3919, 725742, 3919, 729661, 3919, 733580, 3919, 737499, 3919, 741418, 3919, 745337, 3919, 749256, 3919, 753175, 3919, 757094, 3919, 761013, 3919, 764932, 3918, 768850, 3918, 772768, 3919, 776687, 3919, 780606, 3919, 784525, 3919, 788444, 3919, 792363, 3919, 796282, 3919, 800201, 3919, 804120, 3919, 808039, 3919, 811958, 3919, 815877, 3919, 819796, 3919, 823715, 3919, 827634, 3919, 831553, 3919, 835472, 3919, 839391, 3919, 843310, 3919, 847229, 3919, 851148, 3919, 855067, 3919, 858986, 3919, 862905, 3919, 866824, 3919, 870743, 3919]
+            var at = 0
+            while at < len(spans):
+                assert(settles_all(bytes_slice(bundle, spans[at], spans[at] + spans[at + 1])))
+                set at = at + 2
+        Err(problem):
+            assert(false)
 
 fn test_truncated_all_zlib() -> Unit:
     assert(truncations("fixtures/binary/orc/all_zlib.orc", 150))
@@ -403,6 +446,22 @@ fn test_crafted_dictionary_huge() -> Unit:
         Err(problem):
             assert(len(problem.message) > 0)
 
+fn test_crafted_dictionary_size_2_63() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_dictionary_size_2_63.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_dictionary_size_2_63.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_dictionary_size_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_dictionary_size_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_dictionary_size_2_64.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
 fn test_crafted_encoding_kind_unknown() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_encoding_kind_unknown.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_encoding_kind_unknown.orc"):
@@ -411,9 +470,25 @@ fn test_crafted_encoding_kind_unknown() -> Unit:
         Err(problem):
             assert(len(problem.message) > 0)
 
+fn test_crafted_footer_length_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_footer_length_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_footer_length_2_64.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
 fn test_crafted_footer_length_huge() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_footer_length_huge.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_footer_length_huge.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_index_length_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_index_length_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_index_length_2_64.orc"):
         Ok(frame):
             assert(false)
         Err(problem):
@@ -499,6 +574,30 @@ fn test_crafted_rows_negative_footer() -> Unit:
         Err(problem):
             assert(len(problem.message) > 0)
 
+fn test_crafted_seek_zlib() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_seek_zlib.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_seek_zlib.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_statistics_count_2_63() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_statistics_count_2_63.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_statistics_count_2_63.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_statistics_count_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_statistics_count_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_statistics_count_2_64.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
 fn test_crafted_stream_column_beyond() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_stream_column_beyond.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_stream_column_beyond.orc"):
@@ -510,6 +609,22 @@ fn test_crafted_stream_column_beyond() -> Unit:
 fn test_crafted_stream_kind_unknown() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_stream_kind_unknown.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_stream_kind_unknown.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_stream_length_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_stream_length_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_stream_length_2_64.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_stride_2_64() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_stride_2_64.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_stride_2_64.orc"):
         Ok(frame):
             assert(false)
         Err(problem):
@@ -531,9 +646,25 @@ fn test_crafted_stripe_beyond_file() -> Unit:
         Err(problem):
             assert(len(problem.message) > 0)
 
+fn test_crafted_stripe_footer_length_2_63() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_stripe_footer_length_2_63.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_stripe_footer_length_2_63.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
 fn test_crafted_stripe_offset_huge() -> Unit:
     assert(settles(load("fixtures/binary/orc/crafted_stripe_offset_huge.orc")))
     match frame_read_orc("fixtures/binary/orc/crafted_stripe_offset_huge.orc"):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_crafted_stripe_rows_2_63() -> Unit:
+    assert(settles(load("fixtures/binary/orc/crafted_stripe_rows_2_63.orc")))
+    match frame_read_orc("fixtures/binary/orc/crafted_stripe_rows_2_63.orc"):
         Ok(frame):
             assert(false)
         Err(problem):

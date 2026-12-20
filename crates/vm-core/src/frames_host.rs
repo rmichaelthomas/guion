@@ -370,6 +370,8 @@ pub fn run_frames(
             crate::frames_orc::decimals_range(&operands, budget, span)?
         }
         FramesFunction::OrcBloomBuild => crate::frames_orc::bloom_build(&operands, budget, span)?,
+        FramesFunction::OrcSpreadI64 => crate::frames_orc::spread_i64(&operands, budget, span)?,
+        FramesFunction::OrcSpreadF64 => crate::frames_orc::spread_f64(&operands, budget, span)?,
         FramesFunction::OrcDecimalsEncode => {
             crate::frames_orc::decimals_encode(&operands, budget, span)?
         }

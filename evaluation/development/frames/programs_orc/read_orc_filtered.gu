@@ -1,0 +1,23 @@
+import "pkg:frames/src/lib.gu"
+
+# One warm-up call and seven timed calls of a filtered read of rows.orc (the rows with an id from 400000 to 409999, which
+# the row index of 10,000-row groups confines to a group or two), in this process. Prints the
+# milliseconds of each timed call, then a checksum of the last frame.
+fn read_filtered() -> Result[Frame, StdError]:
+    var options = orc_read_options()
+    set options = orc_read_with_filters(options, [[parquet_filter_int("id", ">=", 400000), parquet_filter_int("id", "<", 410000)]])
+    return frame_read_orc_options("data/rows.orc", options)
+
+fn main() -> Unit:
+    var frame = unwrap(read_filtered())
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        set frame = unwrap(read_filtered())
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let x = unwrap(frame_column(frame, "x"))
+    print(frame_rows(frame))
+    print(column_sum(x))
+    print(column_count(x))
+    print(array_sum(column_ints(unwrap(frame_column(frame, "id")))))

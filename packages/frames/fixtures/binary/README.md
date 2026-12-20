@@ -44,6 +44,17 @@ the hostile files the script builds from protobuf messages by hand (`crafted_*.o
 list lengths of 2^40, a dictionary of 2^31 entries, a precision of 2^31, cut and forged streams). `out/` is where the tests write
 (ignored by git; `verify_orc.py` opens those files with pyarrow and pyorc).
 
+Added for the fixes of the ORC reader (all written by `expected_orc.py` from its own seeded data, so they carry no third-party
+licence): `tsold_*.orc` (early timestamps in eight zones, written by pyorc, read back by pyarrow for the expected values),
+`tiny_all.orc` and `tiny_nested.orc` (small uncompressed files of row groups of four rows, with dictionaries and bloom filters, the
+bases of `damaged_counts.deflate`: a raw deflate stream that holds every one of their varints, one at a time, set to 2^63 and to
+2^64 - 1, for `test_counts_everywhere`), `crafted_counts` files among `crafted_*.orc` (a count of 2^63 or 2^64 - 1 in a dictionary
+size, a statistics count, the rows of a stripe, the stride and the lengths of the footer, index and streams), `crafted_seek_zlib.orc`
+(6,000 rows in six row groups of a zlib file with 2 KiB chunks, the chunks the first and last groups start in overwritten with
+0xFF, which pyarrow cannot read and a filtered read of the middle groups does not touch) and `wide_struct.orc` (2,500
+integer columns beside a struct of 150, a list of structs and a map, for the statistics of a wide file), and `pq_filters.parquet`
+(a Parquet file of every type the filters take, for `tests_parquet_filters.gu`, written by pyarrow 26).
+
 `apache/` holds copies, unchanged, of example files of the Apache ORC project
 (<https://github.com/apache/orc>, `examples/` and `java/core/src/test/resources`, Apache License 2.0, copyright the Apache Software
 Foundation): `TestOrcFile.*` and `TestVectorOrcFile.*` (written by the Java library, some by Hive 0.11 and 0.12 with run-length v1 and the

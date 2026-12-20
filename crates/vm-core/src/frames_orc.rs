@@ -20,9 +20,11 @@ fn refusal(code: &str, message: impl Into<String>) -> Value {
 
 fn int_arg(value: &Value, span: Span) -> Result<i64, RuntimeError> {
     match value {
-        Value::Int(n) => n
-            .to_i64()
-            .ok_or_else(|| invalid("the integer is out of range", span)),
+        // A count from a file may not fit in 64 bits; it saturates, and every caller refuses a value that large.
+        Value::Int(n) => {
+            Ok(n.to_i64()
+                .unwrap_or(if n.is_negative() { i64::MIN } else { i64::MAX }))
+        }
         _ => Err(invalid("expected Int", span)),
     }
 }
@@ -665,6 +667,74 @@ pub(crate) fn bool_encode(
     Ok(Value::Bytes(Shared::new(encode_bytes(&packed))))
 }
 
+fn f64_items(value: &Value, span: Span) -> Result<&[f64], RuntimeError> {
+    let Value::Array(array) = value else {
+        return Err(invalid("expected Array[f64]", span));
+    };
+    match &array.data {
+        ArrayData::F64(items) => Ok(items),
+        _ => Err(invalid("expected Array[f64]", span)),
+    }
+}
+
+/// The values of a column that has missing entries, laid out over every row: each set flag takes the next value (the last one
+/// when the values run out) and an unset one takes `zero`; all of `zero` when there are no values.
+fn spread<T: Copy>(values: &[T], valid: &[bool], zero: T) -> Vec<T> {
+    let Some(&last) = values.last() else {
+        return vec![zero; valid.len()];
+    };
+    let mut next = 0usize;
+    let mut out = Vec::with_capacity(valid.len());
+    for &flag in valid {
+        if flag {
+            out.push(values.get(next).copied().unwrap_or(last));
+            next += 1;
+        } else {
+            out.push(zero);
+        }
+    }
+    out
+}
+
+fn spread_budget(rows: usize, budget: &Budget, span: Span) -> Result<(), RuntimeError> {
+    if budget.allocate(rows.saturating_mul(8)) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the spread values need more memory than the allocation limit allows",
+            span,
+        ))
+    }
+}
+
+/// `native_orc_spread_i64(values: Array[i64], valid: Array[bool])`: the values laid out over the rows that are present.
+pub(crate) fn spread_i64(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let values = i64_items(&operands[0], span)?;
+    let valid = bool_items(&operands[1], span)?;
+    spread_budget(valid.len(), budget, span)?;
+    Ok(Value::Array(Shared::new(ArrayValue::vector(
+        ArrayData::I64(spread(values, valid, 0)),
+    ))))
+}
+
+/// `native_orc_spread_f64(values: Array[f64], valid: Array[bool])`: as `native_orc_spread_i64`, for floats.
+pub(crate) fn spread_f64(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let values = f64_items(&operands[0], span)?;
+    let valid = bool_items(&operands[1], span)?;
+    spread_budget(valid.len(), budget, span)?;
+    Ok(Value::Array(Shared::new(ArrayValue::vector(
+        ArrayData::F64(spread(values, valid, 0.0)),
+    ))))
+}
+
 fn pow10(exp: u32) -> Option<i128> {
     10i128.checked_pow(exp)
 }
@@ -885,11 +955,14 @@ pub(crate) fn bloom_build(
     let offsets = i64_items(&operands[3], span)?;
     let bits = int_arg(&operands[4], span)?;
     let hashes = int_arg(&operands[5], span)?;
-    if bits < 64 || bits > i32::MAX as i64 - 63 || bits % 64 != 0 || !(1..=64).contains(&hashes) {
+    if bits < 64 || bits > i32::MAX as i64 - 63 || bits % 64 != 0 {
         return Ok(refusal(
             FORMAT,
-            "a bloom filter has a multiple of 64 bits and 1 to 64 hash functions",
+            "a bloom filter has a multiple of 64 bits, from 64 up to 2147483584 (the size asked for is outside that)",
         ));
+    }
+    if !(1..=64).contains(&hashes) {
+        return Ok(refusal(FORMAT, "a bloom filter has 1 to 64 hash functions"));
     }
     if !budget.allocate((bits / 8) as usize) {
         return Ok(refusal(

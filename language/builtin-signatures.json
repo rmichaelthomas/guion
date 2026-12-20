@@ -6146,6 +6146,24 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "OrcDecimalsRange"
+    },
+    {
+      "name": "native_orc_spread_i64",
+      "parameters": [
+        "Array[i64]",
+        "Array[bool]"
+      ],
+      "result": "Array[i64]",
+      "operation": "OrcSpreadI64"
+    },
+    {
+      "name": "native_orc_spread_f64",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]"
+      ],
+      "result": "Array[f64]",
+      "operation": "OrcSpreadF64"
     }
   ]
 }

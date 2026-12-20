@@ -7181,6 +7181,11 @@ pub enum FramesFunction {
     /// `(data: Bytes, scale: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the smallest and largest of the 16-byte
     /// little-endian two's-complement decimals in `data`, as texts with `scale` digits after the point joined by a line feed. Pure.
     OrcDecimalsRange,
+    /// `(values: Array[i64], valid: Array[bool])` -> `Array[i64]` (format 116): one entry for each flag, the next of `values` where the
+    /// flag is set (the last one when `values` runs out) and 0 where it is not; all 0 when `values` is empty. Pure.
+    OrcSpreadI64,
+    /// `(values: Array[f64], valid: Array[bool])` -> `Array[f64]` (format 116): as `OrcSpreadI64`, for floats. Pure.
+    OrcSpreadF64,
 }
 
 impl FramesFunction {
@@ -7227,12 +7232,14 @@ impl FramesFunction {
             | FramesFunction::OrcDecimalsDecode
             | FramesFunction::OrcDecimalsEncode
             | FramesFunction::OrcBloomBuild
-            | FramesFunction::OrcDecimalsRange => Self::ORC_FIRST_FORMAT,
+            | FramesFunction::OrcDecimalsRange
+            | FramesFunction::OrcSpreadI64
+            | FramesFunction::OrcSpreadF64 => Self::ORC_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 45] = [
+    pub const ALL: [FramesFunction; 47] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7278,6 +7285,8 @@ impl FramesFunction {
         FramesFunction::OrcDecimalsEncode,
         FramesFunction::OrcBloomBuild,
         FramesFunction::OrcDecimalsRange,
+        FramesFunction::OrcSpreadI64,
+        FramesFunction::OrcSpreadF64,
     ];
 
     pub fn code(self) -> u8 {
@@ -7335,6 +7344,8 @@ impl FramesFunction {
             FramesFunction::OrcDecimalsEncode => "OrcDecimalsEncode",
             FramesFunction::OrcBloomBuild => "OrcBloomBuild",
             FramesFunction::OrcDecimalsRange => "OrcDecimalsRange",
+            FramesFunction::OrcSpreadI64 => "OrcSpreadI64",
+            FramesFunction::OrcSpreadF64 => "OrcSpreadF64",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7390,6 +7401,8 @@ impl FramesFunction {
                 | FramesFunction::OrcDecimalsEncode
                 | FramesFunction::OrcBloomBuild
                 | FramesFunction::OrcDecimalsRange
+                | FramesFunction::OrcSpreadI64
+                | FramesFunction::OrcSpreadF64
         )
     }
 
@@ -7480,6 +7493,14 @@ impl FramesFunction {
             ],
             FramesFunction::OrcDecimalsEncode => vec![Type::Bytes],
             FramesFunction::OrcDecimalsRange => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcSpreadI64 => vec![
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::Bool),
+            ],
+            FramesFunction::OrcSpreadF64 => vec![
+                Type::Array(ElementType::F64),
+                Type::Array(ElementType::Bool),
+            ],
             FramesFunction::OrcBloomBuild => vec![
                 Type::Int,
                 Type::Array(ElementType::I64),
@@ -7623,6 +7644,8 @@ impl FramesFunction {
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
             ),
+            FramesFunction::OrcSpreadI64 => Type::Array(ElementType::I64),
+            FramesFunction::OrcSpreadF64 => Type::Array(ElementType::F64),
             FramesFunction::OrcDecimalsRange => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),

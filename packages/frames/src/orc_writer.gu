@@ -1290,8 +1290,10 @@ fn ow_prepare(frame: Frame, options: OrcWriteOptions) -> Result[List[Column], St
 
 pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[Bytes, StdError]:
     let codec = ow_codec(options.compression)?
-    if options.block_size < 1 or options.block_size > 1073741824:
-        return Err(frame_error("E_FRAME_VALUE", "ORC: the compression block size is between 1 byte and 1 GiB"))
+    if options.block_size < 1 or options.block_size > 8388607:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the compression block size is between 1 and 8388607 bytes (a compressed chunk's header holds its length in 23 bits)"))
+    if options.level < -1:
+        return Err(frame_error("E_FRAME_VALUE", "ORC: the compression level is -1 (the default) or a level the codec has, not " + int_to_text(options.level)))
     if options.stripe_size < 1:
         return Err(frame_error("E_FRAME_VALUE", "ORC: the stripe size is at least 1 byte"))
     if options.row_index_stride < 0:
