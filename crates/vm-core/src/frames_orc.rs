@@ -1100,4 +1100,24 @@ mod tests {
             vec![5000; 5]
         );
     }
+
+    #[test]
+    fn bloom_hashes_match_the_independent_python_implementation() {
+        // The values come from verify_orc_bloom.py, which agrees with the bloom filters pyorc writes.
+        assert_eq!(murmur64(b"abc"), 14370731444029792462);
+        assert_eq!(murmur64(b""), 8404154273843829576);
+        assert_eq!(murmur64(b"abcdefghijk"), 1711350963320671459);
+        assert_eq!(long_hash(1), 6614235796240398542);
+        assert_eq!(long_hash(-5), 14624583751731636933);
+        assert_eq!(long_hash(1 << 62), 2192665876042806619);
+    }
+
+    #[test]
+    fn decimal_texts_have_their_scale() {
+        assert_eq!(decimal_text(15, 2), "0.15");
+        assert_eq!(decimal_text(-123456, 3), "-123.456");
+        assert_eq!(decimal_text(7, 0), "7");
+        assert_eq!(decimal_text(7, -2), "700");
+        assert_eq!(decimal_text(0, 3), "0.000");
+    }
 }

@@ -1138,7 +1138,10 @@ fn orc_timestamp_column(ctx: OrcCtx, id: Int, name: Text, instant: Bool, valid: 
     # 999,999,999 and, before 1970, seconds that count one more than the floor; C++ writers keep the seconds truncated
     # towards zero and a negative count of nanoseconds for a time before 1970.
     let zeros = array_sub(coded, array_mul_scalar(array_div_scalar(coded, 8), 8))
-    var nanos = array_mul(array_div_scalar(coded, 8), array_take(orc_pow10_table(), zeros))
+    let counts = array_div_scalar(coded, 8)
+    if array_max(counts) > 999999999 or array_min(counts) < -999999999:
+        return Err(orc_value_fail("column `" + name + "` has a nanosecond count beyond one second"))
+    var nanos = array_mul(counts, array_take(orc_pow10_table(), zeros))
     if array_max(nanos) > 999999999 or array_min(nanos) < -999999999:
         return Err(orc_value_fail("column `" + name + "` has a nanosecond count beyond one second"))
     var unix = array_add_scalar(secs, origin)
@@ -1172,6 +1175,27 @@ fn orc_kind_i(kind: Int) -> Text:
         return "i16"
     return "i32"
 
+# The floats of a column over every row, as the Arrow readers treat them: a NaN is a missing value, an infinity is an error.
+record OrcFloats:
+    values: Array[f64]
+    valid: Array[bool]
+
+fn orc_floats(name: Text, used: Bytes, width: Int, present: Int, valid: Array[bool]) -> Result[OrcFloats, StdError]:
+    var values = array_f64_zeros([0])
+    var live = valid
+    if present > 0:
+        var clean = used
+        if array_size(native_f64_nonfinite_rows(used, width)) > 0:
+            if array_size(native_f64_infinite_rows(used, width)) > 0:
+                return Err(orc_value_fail("column `" + name + "` holds an infinity, which a column cannot"))
+            set clean = native_f64_blank(used, width)
+            set live = orc_spread_bool(native_f64_finite_flags(used, width), valid)
+        if width == 8:
+            set values = array_f64_from_bytes(clean)
+        else:
+            set values = array_to_f64(array_f32_from_bytes(clean))
+    return Ok(OrcFloats(orc_spread_f64(values, valid), live))
+
 # `rows` entries of the column `id` as one column named `name`. The streams of a column hold values for the rows of its
 # parent that are present, so a child asks for as many rows as its parent has values.
 fn orc_decode(ctx: OrcCtx, id: Int, name: Text, rows: Int, depth: Int) -> Result[Column, StdError]:
@@ -1204,17 +1228,10 @@ fn orc_decode(ctx: OrcCtx, id: Int, name: Text, rows: Int, depth: Int) -> Result
         let bytes = orc_need(ctx, id, 1, present)?
         if len(bytes) < present * width:
             return Err(orc_fail("the column `" + name + "` has a float stream of " + int_to_text(len(bytes)) + " bytes for " + int_to_text(present) + " values"))
-        let used = bytes_slice(bytes, 0, present * width)
+        let floats = orc_floats(name, bytes_slice(bytes, 0, present * width), width, present, valid)?
         if kind == 6:
-            var floats = array_f64_zeros([0])
-            if present > 0:
-                set floats = array_f64_from_bytes(used)
-            return ar_double_column(name, array_to_bytes(orc_spread_f64(floats, valid)), valid, rows)
-        var singles = array_f64_zeros([0])
-        if present > 0:
-            set singles = array_to_f64(array_f32_from_bytes(used))
-        let wide = orc_spread_f64(singles, valid)
-        return ar_single_column(name, array_to_bytes(array_to_f32(wide)), valid, rows)
+            return Ok(column_from_f64(name, floats.values, floats.valid))
+        return ar_single_column(name, array_to_bytes(array_to_f32(floats.values)), floats.valid, rows)
     if kind == 7 or kind == 16 or kind == 17 or kind == 8:
         return orc_string_column(ctx, id, name, valid, present, rows, kind == 8)
     if kind == 9 or kind == 18:
