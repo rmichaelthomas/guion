@@ -13,6 +13,7 @@ import "std:math"
 import "column.gu"
 import "frame.gu"
 import "source.gu"
+import "source_append.gu"
 import "docio.gu"
 import "convert.gu"
 import "kinds_category.gu"
@@ -1288,7 +1289,24 @@ fn ow_prepare(frame: Frame, options: OrcWriteOptions) -> Result[List[Column], St
         set seen = map_set(seen, column_name(column), 1)
     return Ok(columns)
 
+# The most bytes one stripe may take: what a run may hold in one byte value, halved, so a stripe's streams and their joined bytes
+# fit with room to spare (a stripe is cut to that even when `stripe_size` is larger).
+fn ow_stripe_ceiling() -> Int:
+    return docio_output_limit() // 2
+
+# Where a part of the file goes: into the list that is joined at the end, or, for a file written to a path, to the file at once.
+fn ow_emit(parts: List[Bytes], sink: Option[PartialFile], data: Bytes) -> Result[List[Bytes], StdError]:
+    match sink:
+        Some(file):
+            let done = partial_write_bytes(file, data)?
+            return Ok(parts)
+        None:
+            return Ok(list_push(parts, data))
+
 pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[Bytes, StdError]:
+    return ow_build(frame, options, None)
+
+fn ow_build(frame: Frame, options: OrcWriteOptions, sink: Option[PartialFile]) -> Result[Bytes, StdError]:
     let codec = ow_codec(options.compression)?
     if options.block_size < 1 or options.block_size > 8388607:
         return Err(frame_error("E_FRAME_VALUE", "ORC: the compression block size is between 1 and 8388607 bytes (a compressed chunk's header holds its length in 23 bits)"))
@@ -1315,7 +1333,7 @@ pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[B
     var per_row = 1.0
     for column in columns:
         set per_row = per_row + ow_estimate(column)
-    var per_stripe = float_to_int(int_to_float(options.stripe_size) / per_row)
+    var per_stripe = float_to_int(int_to_float(docio_min(options.stripe_size, ow_stripe_ceiling())) / per_row)
     let stride = options.row_index_stride
     if stride > 0:
         set per_stripe = (per_stripe // stride) * stride
@@ -1341,7 +1359,8 @@ pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[B
     var shape = OwBloom(64, 1)
     if len(options.bloom_columns) > 0:
         set shape = ow_bloom_shape(stride, options.bloom_fpp)
-    var parts: List[Bytes] = [bytes_from_text("ORC")]
+    var parts: List[Bytes] = []
+    set parts = ow_emit(parts, sink, bytes_from_text("ORC"))?
     var offset = 3
     var stripe_infos: List[Bytes] = []
     var stripe_stats: List[Bytes] = []
@@ -1352,7 +1371,7 @@ pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[B
         if hi > rows:
             set hi = rows
         let stripe = ow_stripe(columns, ids, blooms, shape, lo, hi, stride, codec, options.level, options.block_size, ctx)?
-        set parts = list_push(parts, stripe.bytes)
+        set parts = ow_emit(parts, sink, stripe.bytes)?
         set stripe_infos = list_push(stripe_infos, bytes_join([ow_pb_int(1, offset), ow_pb_int(2, stripe.index_len), ow_pb_int(3, stripe.data_len), ow_pb_int(4, stripe.footer_len), ow_pb_int(5, stripe.rows)]))
         set offset = offset + len(stripe.bytes)
         var cols: List[Bytes] = []
@@ -1391,16 +1410,40 @@ pub fn frame_write_orc_bytes(frame: Frame, options: OrcWriteOptions) -> Result[B
     set footer = list_push(footer, ow_pb_text(12, "guion-frames"))
     let footer_bytes = ow_frame(bytes_join(footer), codec, options.level, options.block_size)?.data
     let postscript = bytes_join([ow_pb_int(1, len(footer_bytes)), ow_pb_int(2, codec), ow_pb_int(3, options.block_size), ow_pb_packed(4, [0, 12]), ow_pb_int(5, len(metadata)), ow_pb_int(6, 9), ow_pb_text(8000, "ORC")])
-    set parts = list_push(parts, metadata)
-    set parts = list_push(parts, footer_bytes)
-    set parts = list_push(parts, postscript)
-    set parts = list_push(parts, bytes_from_ints([len(postscript)]))
+    let total = offset + len(metadata) + len(footer_bytes) + len(postscript) + 1
+    match sink:
+        None:
+            if total > docio_output_limit():
+                return Err(frame_error("E_FRAME_LIMIT", "ORC: the file is " + int_to_text(total) + " bytes, more than a run may hold in one byte value (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + "); write it to a path instead, which writes it a stripe at a time"))
+        Some(file):
+            let nothing = 0
+    set parts = ow_emit(parts, sink, metadata)?
+    set parts = ow_emit(parts, sink, footer_bytes)?
+    set parts = ow_emit(parts, sink, postscript)?
+    set parts = ow_emit(parts, sink, bytes_from_ints([len(postscript)]))?
     return Ok(bytes_join(parts))
 
 fn ow_type_count(types: List[OwType]) -> Int:
     return len(types)
 
+# The file written to `path` a stripe at a time (no value is as large as the file), beside the old file, which is replaced when
+# the last piece is written.
+fn ow_write_path(frame: Frame, path: Text, options: OrcWriteOptions) -> Result[Unit, StdError]:
+    let open = partial_open(path)?
+    match ow_build(frame, options, Some(open)):
+        Ok(rest):
+            return partial_finish(open)
+        Err(problem):
+            partial_abandon(open)
+            return Err(problem)
+
 pub fn frame_write_orc_with(frame: Frame, path: Text, options: OrcWriteOptions) -> Result[Int, StdError]:
+    if not source_is_url(path):
+        match ow_write_path(frame, path, options):
+            Ok(done):
+                return Ok(frame_rows(frame))
+            Err(problem):
+                return Err(frame_error(problem.code, problem.message + " (" + path + ")"))
     let data = frame_write_orc_bytes(frame, options)?
     match source_write_bytes(path, data, "none", false):
         Ok(count):

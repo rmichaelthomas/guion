@@ -1,0 +1,409 @@
+# ORC files larger than a run may hold in one byte value (`max_file_bytes`, 16 MiB by default) are written a stripe at a time and
+# read a range at a time: the file is never one value, and one stripe's streams are the most that are held. The files are written by
+# the tests into fixtures/binary/orc/out/ (not in git) and removed when each test is done. evaluation/development/frames/
+# verify_orc_big.py reads files written like these with pyarrow.
+
+import "src/lib.gu"
+import "src/source_append.gu"
+import "std:fs"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn folder() -> Text:
+    return "fixtures/binary/orc/out/"
+
+fn seeded(count: Int) -> Array[f64]:
+    return array_f64_random(7, [count])
+
+fn big_frame(rows: Int, extra: Bool) -> Frame:
+    let valid = array_bool_full([rows], true)
+    var columns = [column_from_i64("k", array_i64_range(0, rows, 1), valid), column_from_f64("v", seeded(rows), valid)]
+    if extra:
+        set columns = list_push(columns, column_from_f64("w", array_f64_random(9, [rows]), valid))
+    match frame_new(columns):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+# Writes a frame of `rows` rows and returns the size of the file, which has to be over what a value may be.
+fn write_big(name: Text, rows: Int, extra: Bool) -> Int:
+    remove(name)
+    let path = folder() + name
+    match frame_write_orc(big_frame(rows, extra), path):
+        Ok(count):
+            assert(count == rows)
+        Err(_problem):
+            assert(false)
+    match fs_size(path):
+        Ok(size):
+            assert(size > 16777216)
+            return size
+        Err(_problem):
+            assert(false)
+            return 0
+
+# Removes a file and the piece files and claims an interrupted write of it left (a test that reaches the memory limit beside others
+# is run again alone, and its first try may have stopped in the middle of a write).
+fn remove(name: Text) -> Unit:
+    let _gone = fs_remove(folder() + name)
+    var number = 0
+    while number < 10:
+        let piece = folder() + name + ".part" + int_to_text(number)
+        let _piece_gone = fs_remove(piece)
+        let _claim_gone = fs_remove(piece + ".lock")
+        set number = number + 1
+
+fn ints_of(frame: Frame, name: Text) -> Array[i64]:
+    match frame_column(frame, name):
+        Ok(column):
+            return column_ints(column)
+        Err(_problem):
+            assert(false)
+            return array_i64_zeros([0])
+
+fn floats_of(frame: Frame, name: Text) -> Array[f64]:
+    match frame_column(frame, name):
+        Ok(column):
+            return column_floats(column)
+        Err(_problem):
+            assert(false)
+            return array_f64_zeros([0])
+
+fn read_with(path: Text, columns: List[Text], filters: List[List[ParquetFilter]], stripes: List[Int]) -> Result[Frame, StdError]:
+    var options = orc_read_options()
+    set options = orc_read_with_columns(options, columns)
+    set options = orc_read_with_filters(options, filters)
+    set options = orc_read_with_stripes(options, stripes)
+    return frame_read_orc_options(path, options)
+
+fn expect_error(result: Result[Frame, StdError]) -> Unit:
+    match result:
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+
+# 8,000,000 rows of two number columns, written with the default limits.
+fn test_8_million_rows_of_two_number_columns_are_written() -> Unit:
+    let size = write_big("big_8m.orc", 8000000, false)
+    assert(size > 50000000)
+    let path = folder() + "big_8m.orc"
+    match orc_metadata(path):
+        Ok(info):
+            assert(info.rows == 8000000)
+            assert(info.stripes > 1)
+            assert(info.file_bytes == size)
+            assert(info.schema == "struct<k:bigint,v:double>")
+        Err(_problem):
+            assert(false)
+    match frame_read_orc_stripe(path, 0):
+        Ok(first):
+            assert(array_get(ints_of(first, "k"), 0) == 0)
+        Err(_problem):
+            assert(false)
+    remove("big_8m.orc")
+
+fn test_a_file_over_the_file_limit_is_read_whole() -> Unit:
+    let rows = 2500000
+    let _size = write_big("big_whole.orc", rows, false)
+    match frame_read_orc(folder() + "big_whole.orc"):
+        Ok(frame):
+            assert(frame_rows(frame) == rows)
+            assert(array_equal(ints_of(frame, "k"), array_i64_range(0, rows, 1)))
+            assert(array_equal(floats_of(frame, "v"), seeded(rows)))
+        Err(_problem):
+            assert(false)
+    remove("big_whole.orc")
+
+fn test_the_metadata_schema_and_statistics_of_a_big_file() -> Unit:
+    let rows = 2500000
+    let size = write_big("big_meta.orc", rows, false)
+    let path = folder() + "big_meta.orc"
+    match orc_metadata(path):
+        Ok(info):
+            assert(info.rows == rows)
+            assert(info.file_bytes == size)
+            assert(info.compression != "none")
+            var total = 0
+            for count in info.stripe_rows:
+                set total = total + count
+            assert(total == rows)
+            assert(len(info.stripe_rows) == info.stripes)
+            assert(info.stripes > 1)
+        Err(_problem):
+            assert(false)
+    match orc_schema(path):
+        Ok(text):
+            assert(text == "struct<k:bigint,v:double>")
+        Err(_problem):
+            assert(false)
+    match orc_stripe_rows(path):
+        Ok(list):
+            assert(len(list) > 1)
+        Err(_problem):
+            assert(false)
+    match orc_statistics(path):
+        Ok(stats):
+            assert(frame_rows(stats) == 3)
+            match frame_column(stats, "maximum"):
+                Ok(column):
+                    assert(column_cell_text(column, 1) == int_to_text(rows - 1))
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+    remove("big_meta.orc")
+
+fn test_columns_of_a_big_file() -> Unit:
+    let rows = 2500000
+    let _size = write_big("big_columns.orc", rows, false)
+    let path = folder() + "big_columns.orc"
+    match frame_read_orc_columns(path, ["v"]):
+        Ok(frame):
+            assert(frame_rows(frame) == rows)
+            assert(array_equal(floats_of(frame, "v"), seeded(rows)))
+        Err(_problem):
+            assert(false)
+    match frame_read_orc_columns(path, ["k", "nothing"]):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code != "")
+    remove("big_columns.orc")
+
+# The first and last row of every stripe, which sit on the boundaries between the pieces of the file.
+fn test_every_stripe_of_a_big_file_and_its_boundaries() -> Unit:
+    let rows = 2500000
+    let _size = write_big("big_stripes.orc", rows, false)
+    let path = folder() + "big_stripes.orc"
+    let want = seeded(rows)
+    match orc_stripe_rows(path):
+        Ok(list):
+            var first = 0
+            var number = 0
+            for count in list:
+                match frame_read_orc_stripe(path, number):
+                    Ok(frame):
+                        assert(frame_rows(frame) == count)
+                        let ks = ints_of(frame, "k")
+                        assert(array_get(ks, 0) == first)
+                        assert(array_get(ks, count - 1) == first + count - 1)
+                        assert(array_equal(floats_of(frame, "v"), array_slice(want, first, first + count)))
+                    Err(_problem):
+                        assert(false)
+                set first = first + count
+                set number = number + 1
+            assert(first == rows)
+            match frame_read_orc_stripe(path, number):
+                Ok(_frame):
+                    assert(false)
+                Err(problem):
+                    assert(problem.code != "")
+        Err(_problem):
+            assert(false)
+    remove("big_stripes.orc")
+
+# Filters over a key that rises with the rows: the stripes outside the range are not read, and the rows are those of the range.
+fn test_filters_over_a_big_file_across_stripe_boundaries() -> Unit:
+    let rows = 2500000
+    let _size = write_big("big_filters.orc", rows, false)
+    let path = folder() + "big_filters.orc"
+    let want = seeded(rows)
+    match orc_stripe_rows(path):
+        Ok(list):
+            let edge = list[0] + list[1]
+            let low = edge - 1000
+            let high = edge + 1500
+            match read_with(path, [], [[parquet_filter_int("k", ">=", low), parquet_filter_int("k", "<", high)]], []):
+                Ok(frame):
+                    assert(frame_rows(frame) == high - low)
+                    assert(array_equal(ints_of(frame, "k"), array_i64_range(low, high, 1)))
+                    assert(array_equal(floats_of(frame, "v"), array_slice(want, low, high)))
+                Err(_problem):
+                    assert(false)
+            match read_with(path, ["v"], [[parquet_filter_int("k", "==", rows - 1)]], []):
+                Ok(frame):
+                    assert(frame_rows(frame) == 1)
+                    assert(array_get(floats_of(frame, "v"), 0) == array_get(want, rows - 1))
+                Err(_problem):
+                    assert(false)
+            match read_with(path, [], [[parquet_filter_int("k", ">", rows)]], []):
+                Ok(frame):
+                    assert(frame_rows(frame) == 0)
+                Err(_problem):
+                    assert(false)
+            match read_with(path, [], [[parquet_filter_int("k", ">=", 5)]], [1]):
+                Ok(frame):
+                    assert(frame_rows(frame) == list[1])
+                Err(_problem):
+                    assert(false)
+            match read_with(path, [], [[parquet_filter_float("v", "<", 0.0)]], []):
+                Ok(frame):
+                    assert(frame_rows(frame) == 0)
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+    remove("big_filters.orc")
+
+# A frame that the allocation limit cannot hold is an error that says so, not a stopped program; part of it still reads.
+fn test_a_frame_too_big_for_the_allocation_limit_is_an_error() -> Unit:
+    let rows = 8000000
+    let _size = write_big("big_three.orc", rows, true)
+    let path = folder() + "big_three.orc"
+    match frame_read_orc(path):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+            assert(text_contains(problem.message, "allocation_limit_bytes"))
+    match frame_read_orc_columns(path, ["k"]):
+        Ok(frame):
+            assert(frame_rows(frame) == rows)
+        Err(_problem):
+            assert(false)
+    match read_with(path, [], [[parquet_filter_int("k", ">=", 7999990)]], []):
+        Ok(frame):
+            assert(frame_rows(frame) == 10)
+        Err(_problem):
+            assert(false)
+    remove("big_three.orc")
+
+# A file made of the bytes of `from` with `fill` bytes from `upto` on replaced by zeros, and cut after `keep` bytes (-1 keeps all).
+fn copy_damaged(from: Text, to: Text, upto: Int, fill: Int, keep: Int) -> Unit:
+    match fs_size(from):
+        Ok(size):
+            var stop = size
+            if keep >= 0 and keep < size:
+                set stop = keep
+            match partial_open(to):
+                Ok(out):
+                    var at = 0
+                    while at < stop:
+                        var step = 4194304
+                        if at < upto and at + step > upto:
+                            set step = upto - at
+                        if at >= upto and at < upto + fill and at + step > upto + fill:
+                            set step = upto + fill - at
+                        if at + step > stop:
+                            set step = stop - at
+                        match native_fs_read_range(from, int_to_text(at), int_to_text(step)):
+                            Ok(piece):
+                                var data = piece
+                                if at >= upto and at < upto + fill:
+                                    set data = array_to_bytes(array_u8_zeros([step]))
+                                match partial_write_bytes(out, data):
+                                    Ok(_done):
+                                        let again = 0
+                                    Err(_problem):
+                                        assert(false)
+                            Err(_problem):
+                                assert(false)
+                        set at = at + step
+                    match partial_finish(out):
+                        Ok(_done):
+                            let again = 0
+                        Err(_problem):
+                            assert(false)
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+
+# A file of `megabytes` MiB of zeros after `head`, then `tail`.
+fn write_pieces(path: Text, head: Bytes, megabytes: Int, tail: Bytes) -> Unit:
+    let zeros = array_to_bytes(array_u8_zeros([1048576]))
+    match partial_open(path):
+        Ok(out):
+            match partial_write_bytes(out, head):
+                Ok(_done):
+                    let again = 0
+                Err(_problem):
+                    assert(false)
+            var at = 0
+            while at < megabytes:
+                match partial_write_bytes(out, zeros):
+                    Ok(_done):
+                        let again = 0
+                    Err(_problem):
+                        assert(false)
+                set at = at + 1
+            match partial_write_bytes(out, tail):
+                Ok(_done):
+                    let again = 0
+                Err(_problem):
+                    assert(false)
+            match partial_finish(out):
+                Ok(_done):
+                    let again = 0
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+
+fn test_damaged_big_files_are_errors() -> Unit:
+    let rows = 2500000
+    let size = write_big("big_good.orc", rows, false)
+    let good = folder() + "big_good.orc"
+    # the end cut off: the postscript is gone
+    copy_damaged(good, folder() + "big_cut.orc", 0, 0, size - 1000000)
+    let cut = folder() + "big_cut.orc"
+    expect_error(frame_read_orc(cut))
+    expect_error(read_with(cut, [], [], [0]))
+    expect_error(read_with(cut, ["k"], [[parquet_filter_int("k", ">", 3)]], []))
+    match orc_metadata(cut):
+        Ok(_info):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+    match orc_statistics(cut):
+        Ok(_stats):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+    # the bytes inside the first stripe zeroed: that stripe is an error, the others are not, and the file still opens
+    copy_damaged(good, folder() + "big_zero.orc", 1000, 3000, -1)
+    let zero = folder() + "big_zero.orc"
+    expect_error(read_with(zero, [], [], [0]))
+    expect_error(frame_read_orc(zero))
+    match read_with(zero, [], [], [1]):
+        Ok(frame):
+            assert(frame_rows(frame) > 0)
+        Err(_problem):
+            assert(false)
+    match orc_metadata(zero):
+        Ok(info):
+            assert(info.rows == rows)
+        Err(_problem):
+            assert(false)
+    remove("big_good.orc")
+    remove("big_cut.orc")
+    remove("big_zero.orc")
+
+# A file over the limit with nothing of ORC in it, one that begins right and ends in a postscript that lies, and one whose footer is
+# longer than the file.
+fn test_big_files_that_are_not_orc_are_errors() -> Unit:
+    let plain = folder() + "big_zeros.orc"
+    write_pieces(plain, bytes_from_text(""), 17, bytes_from_text(""))
+    expect_error(frame_read_orc(plain))
+    match orc_metadata(plain):
+        Ok(_info):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+    # a postscript saying the footer is 200,000,000 bytes long, then its own length
+    let lying = folder() + "big_lying.orc"
+    write_pieces(lying, bytes_from_text("ORC"), 17, bytes_from_ints([8, 128, 132, 175, 95, 5]))
+    expect_error(frame_read_orc(lying))
+    expect_error(read_with(lying, [], [], [0]))
+    match orc_statistics(lying):
+        Ok(_stats):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT")
+    remove("big_zeros.orc")
+    remove("big_lying.orc")

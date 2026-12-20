@@ -103,6 +103,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_json_nan.gu", 43),
         ("tests_kernels.gu", 15),
         ("tests_orc.gu", 229),
+        ("tests_orc_big.gu", 9),
         ("tests_orc_damaged.gu", 120),
         ("tests_parquet_filters.gu", 2),
         ("tests_parquet_nan.gu", 28),

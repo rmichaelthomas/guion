@@ -434,6 +434,56 @@ fn orc_run_limit() -> Int:
 fn orc_tail_limit(length: Int) -> Int:
     return docio_min(67108864 + 64 * length, orc_run_limit())
 
+# Where the bytes of a file are: all in `data`, or, for a local file larger than a run may hold in one value (`lazy`), in the file
+# at `path`, of which a range at a time is read as it is needed.
+record OrcSrc:
+    data: Bytes
+    path: Text
+    size: Int
+    lazy: Bool
+
+fn orc_mem_src(data: Bytes) -> OrcSrc:
+    return OrcSrc(data, "", len(data), false)
+
+# The most bytes one range of a file read as it is needed may be: what a run may hold in one byte value.
+fn orc_range_limit() -> Int:
+    return docio_output_limit()
+
+# The bytes `from` to `to` of the file. A range outside the file, one longer than a run may hold in one value, and a file that
+# has changed (ended before the range does) are errors, never a short or a stale read.
+fn orc_src_read(src: OrcSrc, from: Int, to: Int) -> Result[Bytes, StdError]:
+    if not src.lazy:
+        return Ok(bytes_slice(src.data, from, to))
+    if from < 0 or to < from or to > src.size:
+        return Err(orc_fail("a range of the file (" + int_to_text(from) + " to " + int_to_text(to) + ") lies outside it (" + int_to_text(src.size) + " bytes)"))
+    let count = to - from
+    if count == 0:
+        return Ok(orc_empty_bytes())
+    if count > orc_range_limit():
+        return Err(orc_fail("a stream or structure of " + int_to_text(count) + " bytes is more than a run may hold in one byte value (" + int_to_text(orc_range_limit()) + "; `max_file_bytes` raises it)"))
+    var pieces: List[Bytes] = []
+    var at = from
+    while at < to:
+        let step = docio_min(to - at, 16777216)
+        match native_fs_read_range(src.path, int_to_text(at), int_to_text(step)):
+            Ok(piece):
+                if len(piece) != step:
+                    return Err(orc_fail("the file changed while it was read (it has fewer than the " + int_to_text(src.size) + " bytes it had)"))
+                set pieces = list_push(pieces, piece)
+            Err(problem):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), src.path, 0, 0))
+        set at = at + step
+    if len(pieces) == 1:
+        return Ok(pieces[0])
+    return Ok(bytes_join(pieces))
+
+# `orc_unframe_from` for a source: the range of a lazy one is read first.
+fn orc_unframe_at(src: OrcSrc, codec: Int, block: Int, from: Int, stop: Int, limit: Int) -> Result[Bytes, StdError]:
+    if not src.lazy:
+        return orc_unframe_from(src.data, codec, block, from, stop, limit)
+    let raw = orc_src_read(src, from, stop)?
+    return orc_unframe_from(raw, codec, block, 0, len(raw), limit)
+
 # The chunks of `data` (3-byte headers: the length shifted left once, the low bit set for a chunk stored as it is) joined,
 # starting at `from` and stopping when the output holds `limit` bytes or the input ends.
 fn orc_unframe_from(data: Bytes, codec: Int, block: Int, from: Int, stop: Int, limit: Int) -> Result[Bytes, StdError]:
@@ -760,14 +810,37 @@ fn orc_fits(value: Int, what: Text) -> Result[Unit, StdError]:
 
 # The postscript, footer and schema of a file.
 fn orc_open(data: Bytes) -> Result[OrcFile, StdError]:
-    let size = len(data)
-    if size < 4 or data[0] != 79 or data[1] != 82 or data[2] != 67:
+    return orc_open_in(data, data, 0, len(data))
+
+# The same for a file read from `path`: its first bytes, then its last (the postscript, the footer and the metadata), and no more.
+fn orc_open_path(src: OrcSrc) -> Result[OrcFile, StdError]:
+    if src.size < 4:
         return Err(orc_fail("this is not an ORC file (it does not begin with `ORC`)"))
-    let ps_len = data[size - 1]
+    let head = orc_src_read(src, 0, 4)?
+    let last = docio_min(src.size, 256)
+    let end = orc_src_read(src, src.size - last, src.size)?
+    let ps_len = end[last - 1]
+    if ps_len == 0 or ps_len > src.size - 1 - 3 or ps_len > last - 1:
+        return Err(orc_fail("the postscript is outside the file"))
+    let ps = orc_pb(end, last - 1 - ps_len, last - 1)?
+    let need = orc_pb_int(ps, 1, 0) + orc_pb_int(ps, 5, 0) + 1 + ps_len
+    if need > src.size - 3:
+        return Err(orc_fail("the footer and metadata are longer than the file"))
+    var from = src.size - need
+    if need < last:
+        set from = src.size - last
+    let tail = orc_src_read(src, from, src.size)?
+    return orc_open_in(head, tail, from, src.size)
+
+# The file whose first bytes are `head` and whose bytes from `shift` on are `data` (the whole file when `shift` is 0), `size` long.
+fn orc_open_in(head: Bytes, data: Bytes, shift: Int, size: Int) -> Result[OrcFile, StdError]:
+    if size < 4 or head[0] != 79 or head[1] != 82 or head[2] != 67:
+        return Err(orc_fail("this is not an ORC file (it does not begin with `ORC`)"))
+    let ps_len = data[size - 1 - shift]
     if ps_len == 0 or ps_len > size - 1 - 3:
         return Err(orc_fail("the postscript is outside the file"))
     let ps_start = size - 1 - ps_len
-    let ps = orc_pb(data, ps_start, size - 1)?
+    let ps = orc_pb(data, ps_start - shift, size - 1 - shift)?
     if orc_pb_has(ps, 8000) and orc_pb_text_of(data, ps, 8000) != "ORC":
         return Err(orc_fail("the postscript does not end in the magic `ORC`"))
     let footer_len = orc_pb_int(ps, 1, 0)
@@ -783,7 +856,7 @@ fn orc_open(data: Bytes) -> Result[OrcFile, StdError]:
     let footer_start = ps_start - footer_len
     let meta_start = footer_start - meta_len
     let limit = orc_tail_limit(footer_len)
-    let footer_bytes = orc_unframe_from(data, codec, block, footer_start, ps_start, limit)?
+    let footer_bytes = orc_unframe_from(data, codec, block, footer_start - shift, ps_start - shift, limit)?
     let fields = orc_pb(footer_bytes, 0, len(footer_bytes))?
     var types: List[OrcType] = []
     for f in orc_pb_all(fields, 4):
@@ -863,7 +936,7 @@ record OrcWin:
 
 # What the readers of one stripe share.
 record OrcCtx:
-    data: Bytes
+    src: OrcSrc
     file: OrcFile
     streams: Map[Int, OrcStream]
     encodings: List[OrcEnc]
@@ -879,7 +952,7 @@ fn orc_no_window() -> OrcWin:
 fn orc_key(column: Int, kind: Int) -> Int:
     return column * 256 + kind
 
-fn orc_empty_ctx(data: Bytes, file: OrcFile) -> OrcCtx:
+fn orc_empty_ctx(data: OrcSrc, file: OrcFile) -> OrcCtx:
     let none: Map[Int, OrcStream] = {}
     return OrcCtx(data, file, none, [], "", 0, orc_no_window())
 
@@ -969,9 +1042,9 @@ fn orc_scan_stripe_footer(raw: Bytes) -> Option[OrcFooterScan]:
     return Some(OrcFooterScan(streams, encodings, zone))
 
 # Reads the footer of a stripe and lays out where each of its streams is.
-fn orc_stripe_ctx(data: Bytes, file: OrcFile, stripe: OrcStripe) -> Result[OrcCtx, StdError]:
+fn orc_stripe_ctx(data: OrcSrc, file: OrcFile, stripe: OrcStripe) -> Result[OrcCtx, StdError]:
     let footer_at = stripe.offset + stripe.index_len + stripe.data_len
-    let raw = orc_unframe_from(data, file.compression, file.block, footer_at, footer_at + stripe.footer_len, orc_tail_limit(stripe.footer_len))?
+    let raw = orc_unframe_at(data, file.compression, file.block, footer_at, footer_at + stripe.footer_len, orc_tail_limit(stripe.footer_len))?
     var entries: List[List[Int]] = []
     var codings: List[List[Int]] = []
     var zone = ""
@@ -1037,7 +1110,7 @@ fn orc_stream(ctx: OrcCtx, column: Int, kind: Int) -> Result[Option[Bytes], StdE
         None:
             return Ok(None)
         Some(s):
-            let made = orc_unframe_from(ctx.data, ctx.file.compression, ctx.file.block, s.start, s.start + s.length, orc_run_limit())?
+            let made = orc_unframe_at(ctx.src, ctx.file.compression, ctx.file.block, s.start, s.start + s.length, orc_run_limit())?
             return Ok(Some(made))
 
 # A stream that must be there when `needed` values are to be read from it.
@@ -1693,11 +1766,11 @@ fn orc_pick_fields(file: OrcFile, wanted: List[Text]) -> Result[List[Int], StdEr
 
 # The statistics of every column for every stripe (the metadata section); empty when the file has none or they do not
 # fit the file, which only stops the skipping.
-fn orc_stripe_stats(data: Bytes, file: OrcFile) -> Result[List[List[OrcStats]], StdError]:
+fn orc_stripe_stats(data: OrcSrc, file: OrcFile) -> Result[List[List[OrcStats]], StdError]:
     var out: List[List[OrcStats]] = []
     if file.meta_len == 0:
         return Ok(out)
-    let raw = orc_unframe_from(data, file.compression, file.block, file.meta_start, file.meta_start + file.meta_len, orc_tail_limit(file.meta_len))?
+    let raw = orc_unframe_at(data, file.compression, file.block, file.meta_start, file.meta_start + file.meta_len, orc_tail_limit(file.meta_len))?
     let fields = orc_pb(raw, 0, len(raw))?
     for f in orc_pb_all(fields, 1):
         let one = orc_pb(raw, f.start, f.end)?
@@ -2072,7 +2145,7 @@ fn orc_run_reach() -> Int:
 
 # The chunks of a compressed stream from the one that starts at `from` (a byte of the stream) through the one after the one
 # that starts at `until` (-1 for to the end), joined.
-fn orc_unframe_window(data: Bytes, codec: Int, block: Int, start: Int, stop: Int, from: Int, until: Int, limit: Int) -> Result[Bytes, StdError]:
+fn orc_unframe_window(src: OrcSrc, codec: Int, block: Int, start: Int, stop: Int, from: Int, until: Int, limit: Int) -> Result[Bytes, StdError]:
     var pieces: List[Bytes] = []
     var at = start + from
     var total = 0
@@ -2081,12 +2154,17 @@ fn orc_unframe_window(data: Bytes, codec: Int, block: Int, start: Int, stop: Int
         if stop - at < 3:
             return Err(orc_fail("a compressed stream ends inside a chunk header"))
         let here = at - start
-        let header = data[at] + 256 * data[at + 1] + 65536 * data[at + 2]
+        var header = 0
+        if src.lazy:
+            let head = orc_src_read(src, at, at + 3)?
+            set header = head[0] + 256 * head[1] + 65536 * head[2]
+        else:
+            set header = src.data[at] + 256 * src.data[at + 1] + 65536 * src.data[at + 2]
         let length = header // 2
         set at = at + 3
         if length > stop - at:
             return Err(orc_fail("a compressed chunk of " + int_to_text(length) + " bytes runs past its stream"))
-        let payload = bytes_slice(data, at, at + length)
+        let payload = orc_src_read(src, at, at + length)?
         set at = at + length
         if header % 2 == 1:
             if length > block:
@@ -2134,7 +2212,7 @@ fn orc_window(ctx: OrcCtx, ids: List[Int], positions: Map[Int, List[List[Int]]],
                 if begin[at] > stream.length:
                     return Ok(None)
                 set offset = begin[at + 1]
-                let chunks = orc_unframe_window(ctx.data, ctx.file.compression, ctx.file.block, stream.start, stream.start + stream.length, begin[at], until, orc_run_limit())?
+                let chunks = orc_unframe_window(ctx.src, ctx.file.compression, ctx.file.block, stream.start, stream.start + stream.length, begin[at], until, orc_run_limit())?
                 if offset > len(chunks):
                     return Ok(None)
                 set bytes = bytes_slice(chunks, offset, len(chunks))
@@ -2150,7 +2228,7 @@ fn orc_window(ctx: OrcCtx, ids: List[Int], positions: Map[Int, List[List[Int]]],
                         set stop = stream.length
                 if stop < offset:
                     return Ok(None)
-                set bytes = bytes_slice(ctx.data, stream.start + offset, stream.start + stop)
+                set bytes = orc_src_read(ctx.src, stream.start + offset, stream.start + stop)?
             let key = orc_key(id, kind)
             set data = map_set(data, key, bytes)
             if extra >= 1:
@@ -2252,7 +2330,7 @@ fn orc_decode_groups(ctx: OrcCtx, id: Int, name: Text, runs: List[List[Int]], gr
                     None:
                         return Ok(None)
                     Some(win):
-                        let piece = OrcCtx(ctx.data, ctx.file, ctx.streams, ctx.encodings, ctx.zone, rows, win)
+                        let piece = OrcCtx(ctx.src, ctx.file, ctx.streams, ctx.encodings, ctx.zone, rows, win)
                         match orc_decode(piece, id, name, rows, 0):
                             Ok(column):
                                 set pieces = list_push(pieces, column)
@@ -2300,7 +2378,7 @@ fn orc_name_index(names: List[Text], wanted: List[Int]) -> List[Text]:
         set out = list_push(out, names[at])
     return out
 
-fn orc_empty_columns(file: OrcFile, data: Bytes, picks: List[Int]) -> Result[List[Column], StdError]:
+fn orc_empty_columns(file: OrcFile, data: OrcSrc, picks: List[Int]) -> Result[List[Column], StdError]:
     let names = orc_pad_names(orc_field_names(file))
     let ids = orc_field_ids(file)
     let ctx = orc_empty_ctx(data, file)
@@ -2312,7 +2390,7 @@ fn orc_empty_columns(file: OrcFile, data: Bytes, picks: List[Int]) -> Result[Lis
 # One stripe as a frame of the fields `needed` (field numbers), with the rows the filters allow. The row groups the row index
 # rules out are not decoded: each field is decoded from the groups that stay (a field the row index cannot lead into is
 # decoded whole and cut down), and the filters then choose among those rows.
-fn orc_stripe_frame(data: Bytes, file: OrcFile, number: Int, needed: List[Int], plans: List[List[OrcPlan]]) -> Result[Frame, StdError]:
+fn orc_stripe_frame(data: OrcSrc, file: OrcFile, number: Int, needed: List[Int], plans: List[List[OrcPlan]]) -> Result[Frame, StdError]:
     let names = orc_pad_names(orc_field_names(file))
     let ids = orc_field_ids(file)
     let ctx = orc_stripe_ctx(data, file, file.stripes[number])?
@@ -2349,8 +2427,83 @@ fn orc_join_pieces(pieces: List[Column]) -> Result[Column, StdError]:
         return Ok(pieces[0])
     return column_concat(pieces)
 
-pub fn frame_read_orc_bytes_with(data: Bytes, options: OrcReadOptions) -> Result[Frame, StdError]:
-    let file = orc_open(data)?
+pub fn frame_read_orc_bytes_with(bytes: Bytes, options: OrcReadOptions) -> Result[Frame, StdError]:
+    let file = orc_open(bytes)?
+    return orc_read_file(orc_mem_src(bytes), file, options)
+
+# The most bytes the columns of a frame read from a file read as it is needed may hold: three quarters of what the run may
+# allocate (the rest is what decoding a stripe and joining the pieces of a column take).
+fn orc_frame_limit() -> Int:
+    let budget = docio_limit("allocation_bytes")
+    if budget < 0:
+        return 268435456 * 3 // 4
+    return budget * 3 // 4
+
+# The bytes the column `id` and its parts take once decoded for the rows of a stripe, at least: fixed widths for the numbers, and for
+# text 56 bytes for each value besides the bytes of its streams (as they are in the file, which is no more than they are decoded); a dictionary column takes 8 for each row and 56 for each different text.
+fn orc_column_estimate(ctx: OrcCtx, id: Int, depth: Int) -> Int:
+    if depth > orc_max_depth() or id >= len(ctx.file.types):
+        return 0
+    let t = ctx.file.types[id]
+    var total = ctx.rows * orc_row_bytes(ctx.file, id, orc_max_depth())
+    if t.kind == 7 or t.kind == 8 or t.kind == 16 or t.kind == 17:
+        set total = ctx.rows * 56
+        for kind in [1, 2, 3]:
+            match map_get(ctx.streams, orc_key(id, kind)):
+                Some(stream):
+                    set total = total + stream.length
+                None:
+                    let nothing = 0
+        if id < len(ctx.encodings):
+            let encoding = ctx.encodings[id]
+            if encoding.kind == 1 or encoding.kind == 3:
+                # a dictionary: a code for each row and an entry for each different text
+                set total = total - ctx.rows * 48 + encoding.dict_size * 56
+    if t.kind >= 10 and t.kind <= 13:
+        set total = ctx.rows * 8
+        for sub in t.subtypes:
+            set total = total + orc_column_estimate(ctx, sub, depth + 1)
+    return total
+
+# The bytes decoding the fields of one stripe takes, at least.
+fn orc_stripe_estimate(data: OrcSrc, file: OrcFile, number: Int, fields: List[Int]) -> Result[Int, StdError]:
+    let ctx = orc_stripe_ctx(data, file, file.stripes[number])?
+    let ids = orc_field_ids(file)
+    var total = 0
+    for field in fields:
+        set total = total + orc_column_estimate(ctx, ids[field], 0)
+    return Ok(total)
+
+# The bytes one row of a field takes: fixed widths for the numbers, 8 for what is held as codes or offsets, the sum of the parts of a
+# nested field.
+fn orc_row_bytes(file: OrcFile, id: Int, depth: Int) -> Int:
+    if depth > orc_max_depth() or id >= len(file.types):
+        return 8
+    let t = file.types[id]
+    if t.kind == 0 or t.kind == 1:
+        return 1
+    if t.kind == 2:
+        return 2
+    if t.kind == 3 or t.kind == 5 or t.kind == 15:
+        return 4
+    var total = 8
+    if t.kind >= 10 and t.kind <= 13:
+        for sub in t.subtypes:
+            set total = total + orc_row_bytes(file, sub, depth + 1)
+    return total
+
+# The bytes a decoded column holds: 8 for each row and, for text, 56 and the bytes of each different text.
+fn orc_column_bytes(column: Column) -> Int:
+    var total = column_len(column) * 8
+    if column_kind(column) == "text":
+        for entry in column_dictionary(column):
+            set total = total + 56 + len(bytes_from_text(entry))
+    return total
+
+fn orc_frame_too_big(bytes: Int) -> StdError:
+    return orc_fail("the columns asked for take " + int_to_text(bytes) + " bytes or more once decoded, more than a frame is built from (" + int_to_text(orc_frame_limit()) + " bytes, three quarters of the run's allocation limit; `allocation_limit_bytes` raises it)")
+
+fn orc_read_file(data: OrcSrc, file: OrcFile, options: OrcReadOptions) -> Result[Frame, StdError]:
     if file.encrypted:
         return Err(orc_unsupported("column encryption"))
     let picks = orc_pick_fields(file, options.columns)?
@@ -2376,9 +2529,41 @@ pub fn frame_read_orc_bytes_with(data: Bytes, options: OrcReadOptions) -> Result
             set numbers = kept
     if len(numbers) == 0:
         return frame_new(orc_empty_columns(file, data, picks)?)
+    if data.lazy and len(plans) == 0:
+        # a file read as it is needed is read a column at a time, each column's stripes joined before the next column is read, so a
+        # frame needs the columns made and the pieces of one more, not every piece of every column
+        var made: List[Column] = []
+        var done_bytes = 0
+        for pick in picks:
+            var parts: List[Column] = []
+            var column_bytes = 0
+            for number in numbers:
+                # what decoding the stripe takes besides the pieces held, then what the pieces hold, which is known once they are made
+                let wide = orc_stripe_estimate(data, file, number, [pick])?
+                if done_bytes + 2 * column_bytes + wide > orc_frame_limit():
+                    return Err(orc_frame_too_big(done_bytes + 2 * column_bytes + wide))
+                let piece = orc_stripe_frame(data, file, number, [pick], plans)?
+                let made_column = frame_column(piece, names[pick])?
+                set column_bytes = column_bytes + orc_column_bytes(made_column)
+                set parts = list_push(parts, made_column)
+            if done_bytes + 2 * column_bytes > orc_frame_limit():
+                return Err(orc_frame_too_big(done_bytes + 2 * column_bytes))
+            set made = list_push(made, orc_join_pieces(parts)?)
+            set done_bytes = done_bytes + column_bytes
+        return frame_new(made)
     var stripes: List[Frame] = []
+    var held = 0
     for number in numbers:
-        set stripes = list_push(stripes, orc_stripe_frame(data, file, number, needed, plans)?)
+        if data.lazy:
+            # a stripe that, with the stripes before it, is too large for a frame stops the read with an error that names the limit
+            let wide = orc_stripe_estimate(data, file, number, needed)?
+            if 2 * held + wide > orc_frame_limit():
+                return Err(orc_frame_too_big(2 * held + wide))
+        let part = orc_stripe_frame(data, file, number, needed, plans)?
+        if data.lazy:
+            for held_column in frame_columns(part):
+                set held = held + orc_column_bytes(held_column)
+        set stripes = list_push(stripes, part)
     var columns: List[Column] = []
     for pick in picks:
         var pieces: List[Column] = []
@@ -2390,7 +2575,61 @@ pub fn frame_read_orc_bytes_with(data: Bytes, options: OrcReadOptions) -> Result
 pub fn frame_read_orc_bytes(data: Bytes) -> Result[Frame, StdError]:
     return frame_read_orc_bytes_with(data, orc_read_options())
 
+# A local file larger than a run may hold in one byte value is read as it is needed (`Some(size)`); any other is read whole.
+fn orc_lazy_size(path: Text) -> Option[Int]:
+    if source_is_url(path):
+        return None
+    match fs_size(path):
+        Ok(size):
+            if size > docio_limit("file_bytes"):
+                return Some(size)
+        Err(problem):
+            let nothing = 0
+    return None
+
+# A file read as it is needed, opened: its source (with the last bytes it had, to see whether it changed) and its footer.
+record OrcOpened:
+    src: OrcSrc
+    file: OrcFile
+    last: Bytes
+
+fn orc_open_lazy(path: Text, size: Int) -> Result[OrcOpened, StdError]:
+    let src = OrcSrc(orc_empty_bytes(), path, size, true)
+    let last = orc_src_read(src, size - docio_min(size, 256), size)?
+    let file = orc_open_path(src)?
+    return Ok(OrcOpened(src, file, last))
+
+# Ends a read of a file as it is needed: the file must still be as long as it was and end in the same bytes.
+fn orc_check_unchanged(opened: OrcOpened) -> Result[Unit, StdError]:
+    match fs_size(opened.src.path):
+        Ok(size):
+            if size != opened.src.size:
+                return Err(orc_fail("the file changed while it was read (it was " + int_to_text(opened.src.size) + " bytes and is " + int_to_text(size) + ")"))
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), opened.src.path, 0, 0))
+    let now = orc_src_read(opened.src, opened.src.size - len(opened.last), opened.src.size)?
+    if now != opened.last:
+        return Err(orc_fail("the file changed while it was read (its last bytes are not those it had)"))
+    return Ok(orc_unit())
+
 pub fn frame_read_orc_options(path: Text, options: OrcReadOptions) -> Result[Frame, StdError]:
+    match orc_lazy_size(path):
+        Some(size):
+            match orc_open_lazy(path, size):
+                Ok(opened):
+                    match orc_read_file(opened.src, opened.file, options):
+                        Ok(frame):
+                            match orc_check_unchanged(opened):
+                                Ok(done):
+                                    return Ok(frame)
+                                Err(problem):
+                                    return Err(orc_path_failure(problem, path))
+                        Err(problem):
+                            return Err(orc_path_failure(problem, path))
+                Err(problem):
+                    return Err(orc_path_failure(problem, path))
+        None:
+            let nothing = 0
     let data = source_read_bytes(path, "none")?
     match frame_read_orc_bytes_with(data, options):
         Ok(frame):
@@ -2464,8 +2703,16 @@ fn orc_calendar_name(code: Int) -> Text:
         return "proleptic_gregorian"
     return "unspecified"
 
+fn orc_opened_info(path: Text, size: Int) -> Result[OrcMetadata, StdError]:
+    let opened = orc_open_lazy(path, size)?
+    let found = orc_metadata_of(opened.file)?
+    let done = orc_check_unchanged(opened)?
+    return Ok(found)
+
 pub fn orc_metadata_bytes(data: Bytes) -> Result[OrcMetadata, StdError]:
-    let file = orc_open(data)?
+    return orc_metadata_of(orc_open(data)?)
+
+fn orc_metadata_of(file: OrcFile) -> Result[OrcMetadata, StdError]:
     var rows: List[Int] = []
     var offsets: List[Int] = []
     var sizes: List[Int] = []
@@ -2487,6 +2734,15 @@ pub fn orc_metadata_bytes(data: Bytes) -> Result[OrcMetadata, StdError]:
     return Ok(OrcMetadata(file.rows, len(file.stripes), rows, offsets, sizes, orc_pad_names(orc_field_names(file)), types, orc_type_text(file.types, 0, 0), orc_codec_name(file.compression), file.block, version, writer, file.writer_version, orc_calendar_name(file.calendar), file.stride, file.meta_keys, file.meta_values, file.encrypted, file.size))
 
 pub fn orc_metadata(path: Text) -> Result[OrcMetadata, StdError]:
+    match orc_lazy_size(path):
+        Some(size):
+            match orc_opened_info(path, size):
+                Ok(found):
+                    return Ok(found)
+                Err(problem):
+                    return Err(orc_path_failure(problem, path))
+        None:
+            let nothing = 0
     let data = source_read_bytes(path, "none")?
     match orc_metadata_bytes(data):
         Ok(found):
@@ -2529,7 +2785,9 @@ fn orc_stat_bound(stats: OrcStats, high: Bool) -> Text:
 # The statistics the file keeps for each column (every column of the schema, nested ones too, in schema order): the number
 # of values that are not missing, whether any is missing, and the least and greatest value as text where the file has them.
 pub fn orc_statistics_bytes(data: Bytes) -> Result[Frame, StdError]:
-    let file = orc_open(data)?
+    return orc_statistics_of(orc_open(data)?)
+
+fn orc_statistics_of(file: OrcFile) -> Result[Frame, StdError]:
     var names: List[Text] = []
     var kinds: List[Text] = []
     var counts: List[Int] = []
@@ -2559,7 +2817,22 @@ pub fn orc_statistics_bytes(data: Bytes) -> Result[Frame, StdError]:
         set id = id + 1
     return frame_new([column_text("column", names), column_text("type", kinds), column_i64("values", counts), column_bool("has_null", nulls), column_text_opt("minimum", lows), column_text_opt("maximum", highs)])
 
+fn orc_opened_statistics(path: Text, size: Int) -> Result[Frame, StdError]:
+    let opened = orc_open_lazy(path, size)?
+    let found = orc_statistics_of(opened.file)?
+    let done = orc_check_unchanged(opened)?
+    return Ok(found)
+
 pub fn orc_statistics(path: Text) -> Result[Frame, StdError]:
+    match orc_lazy_size(path):
+        Some(size):
+            match orc_opened_statistics(path, size):
+                Ok(found):
+                    return Ok(found)
+                Err(problem):
+                    return Err(orc_path_failure(problem, path))
+        None:
+            let nothing = 0
     let data = source_read_bytes(path, "none")?
     match orc_statistics_bytes(data):
         Ok(found):
