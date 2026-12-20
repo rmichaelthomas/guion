@@ -82,7 +82,7 @@ jobs:
 
       - name: Run workspace tests
         if: github.event_name != 'pull_request'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Check AllHereHTML and large text regressions
         if: github.event_name != 'pull_request'
