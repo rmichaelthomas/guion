@@ -164,5 +164,23 @@ for path in filter_files:
         bad.append(path)
         print("FAIL", os.path.basename(path), type(e).__name__, str(e)[:200].replace("\n", " "))
 files = files + filter_files
+# tests_hdf5_big.gu: files over 64 MiB open with pandas and hold the numbers that were written
+for name, rows in [("big_fixed", 4500000), ("big_table", 4500000), ("big_column", 9000000)]:
+    path = os.path.join(WRITTEN, name + ".h5")
+    if not os.path.exists(path):
+        continue
+    try:
+        got = pd.read_hdf(path, "k")
+        assert len(got) == rows, len(got)
+        assert (got["a"].to_numpy() == np.arange(rows)).all()
+        if "b" in got:
+            assert (got["b"].to_numpy() == np.arange(rows) * 0.5).all()
+        assert os.path.getsize(path) > 64 * 1024 * 1024
+        print("ok  ", name)
+    except Exception as e:  # noqa: BLE001
+        bad.append(name)
+        print("FAIL", name, type(e).__name__, str(e)[:200])
+    files.append(path)
+
 print("%d files, %d failed" % (len(files), len(bad)))
 sys.exit(1 if bad else 0)

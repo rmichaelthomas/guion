@@ -1,0 +1,85 @@
+# HDF5 files larger than 64 MiB are written (the pieces of a file are never joined into one value) and read back; a column that does
+# not fit `max_file_bytes` is an `Err` that names the limit. The runtime limits are those of guion.toml. fixtures/binary/hdf5/_written/
+# big_*.h5 are opened with pandas by evaluation/development/frames/verify_hdf5_written.py.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn counted(rows: Int) -> Frame:
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    let fractions = array_mul_scalar(array_to_f64(numbers), 0.5)
+    let columns = [column_from_i64("a", numbers, valid), column_from_f64("b", fractions, valid)]
+    match frame_new(columns):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn fixed() -> HdfWriteOptions:
+    return hdf_write_options()
+
+fn table() -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("table", "w", false, [], 0, "zlib", o.min_itemsize, "", false, false, "UTF-8", "strict", false)
+
+fn check(path: Text, opts: HdfWriteOptions, rows: Int) -> Int:
+    match frame_write_hdf_with(counted(rows), path, "k", opts):
+        Ok(size):
+            assert(size > 67108864)
+            match frame_read_hdf(path, "k"):
+                Ok(back):
+                    assert(frame_rows(back) == rows)
+                    match frame_column(back, "a"):
+                        Ok(c):
+                            assert(column_cell_text(c, rows - 1) == int_to_text(rows - 1))
+                        Err(_missing):
+                            assert(false)
+                Err(problem):
+                    write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+                    assert(false)
+            return size
+        Err(problem):
+            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)
+            return 0
+
+fn test_a_fixed_file_over_64_mib() -> Unit:
+    let size = check("fixtures/binary/hdf5/_written/big_fixed.h5", fixed(), 4500000)
+    assert(size > 72000000)
+
+fn test_a_table_file_over_64_mib() -> Unit:
+    let size = check("fixtures/binary/hdf5/_written/big_table.h5", table(), 4500000)
+    assert(size > 72000000)
+
+fn refused(opts: HdfWriteOptions, rows: Int) -> Bool:
+    match frame_write_hdf_with(counted(rows), "fixtures/binary/hdf5/_written/big_refused.h5", "k", opts):
+        Ok(_size):
+            return false
+        Err(problem):
+            return text_contains(problem.message, "max_file_bytes")
+
+fn test_a_column_over_the_file_limit_is_an_err_that_names_it() -> Unit:
+    assert(refused(fixed(), 17000000))
+
+fn test_a_table_row_block_over_the_file_limit_is_an_err_that_names_it() -> Unit:
+    assert(refused(table(), 9000000))
+
+fn test_one_column_over_64_mib_in_a_fixed_file() -> Unit:
+    let rows = 9000000
+    let numbers = array_i64_range(0, rows, 1)
+    match frame_new([column_from_i64("a", numbers, array_bool_full([rows], true))]):
+        Ok(frame):
+            match frame_write_hdf(frame, "fixtures/binary/hdf5/_written/big_column.h5", "k"):
+                Ok(size):
+                    assert(size > 72000000)
+                Err(problem):
+                    write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+                    assert(false)
+        Err(_problem):
+            assert(false)

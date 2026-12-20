@@ -26,6 +26,13 @@ pub fn hw_check_size(frame: Frame) -> Result[Unit, StdError]:
             return Err(hw_fail("column `" + column_name(c) + "` has " + int_to_text(column_len(c)) + " rows of 8 bytes, more than `max_file_bytes` (" + int_to_text(limit) + ") lets one value hold; raise `max_file_bytes` under `[runtime]` in guion.toml"))
     return Ok(w5_unit())
 
+# `rows` rows of `width` bytes are one value while the file is built: more than `max_file_bytes` is an `Err` that names the limit.
+pub fn hw_check_rows(rows: Int, width: Int, what: Text) -> Result[Unit, StdError]:
+    let limit = docio_limit("file_bytes")
+    if width > 0 and rows > limit // width:
+        return Err(hw_fail(what + " has " + int_to_text(rows) + " rows of " + int_to_text(width) + " bytes, more than `max_file_bytes` (" + int_to_text(limit) + ") lets one value hold; raise `max_file_bytes` under `[runtime]` in guion.toml"))
+    return Ok(w5_unit())
+
 pub fn hw_fail(message: Text) -> StdError:
     return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
 
@@ -827,6 +834,7 @@ pub fn hw_table_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
         for c in cols:
             set parts = list_push(parts, c.raw)
             set widths = list_push(widths, c.width)
+        let _block_fits = hw_check_rows(rows, len(cols) * cols[0].width, "a block of the table")?
         set members = list_push(members, HwMember("values_block_" + int_to_text(b), cols[0].base, len(cols), cols[0].width, hw_interleave(parts, widths, rows), cols, true))
         set b = b + 1
     for c in as_data:
@@ -893,6 +901,7 @@ fn hw_table_finish(path: Text, work: Frame, rows: Int, members: List[HwMember], 
         set widths = list_push(widths, w)
         set off = off + w
     let row_size = off
+    let _fits = hw_check_rows(rows, row_size, "the table")?
     let row_bytes = hw_interleave(parts, widths, rows)
     let datatype = w5_type_compound(row_size, names, offsets, types)
     # the table's attributes

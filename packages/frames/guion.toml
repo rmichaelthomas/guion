@@ -13,3 +13,8 @@ processes = ["pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "power
 # The tests run the clipboard code against stub commands, never the real clipboard.
 [process]
 commands = ["cat", "tee"]
+
+# The HDF5 test that writes a file over 64 MiB needs a column of 40 MB in one value.
+[runtime]
+max_file_bytes = 134217728
+allocation_limit_bytes = 1610612736
