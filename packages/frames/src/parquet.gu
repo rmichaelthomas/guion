@@ -1708,6 +1708,34 @@ fn pq_partition_passes(filter: ParquetFilter, value: Text) -> Bool:
                 set holds = false
     return holds
 
+# The text of a partition value: a timestamp is the whole date and time with as many fraction digits as its unit counts (none for
+# seconds, 3, 6 or 9), as pyarrow names the folder, whatever the other rows of the column hold.
+fn pq_partition_text(column: Column, row: Int) -> Text:
+    let text = column_cell_text(column, row)
+    if column_kind(column) != "timestamp" or map_has(column_meta(column), "tz"):
+        return text
+    var digits = 6
+    let unit = column_unit(column)
+    if unit == "s":
+        set digits = 0
+    else if unit == "ms":
+        set digits = 3
+    else if unit == "ns":
+        set digits = 9
+    var whole = text
+    if len(whole) == 10:
+        set whole = whole + " 00:00:00"
+    let dot = text_find(whole, ".", 0)
+    var base = whole
+    var fraction = ""
+    if dot >= 0:
+        set base = text_slice(whole, 0, dot)
+        set fraction = text_slice(whole, dot + 1, len(whole))
+    if digits == 0:
+        return base
+    set fraction = text_slice(fraction + "000000000", 0, digits)
+    return base + "." + fraction
+
 # Writes `frame` as a hive-partitioned dataset below `directory`: one `k=v` folder level for each name of
 # `partition_by` (a value is percent-encoded into one safe path component, a missing value is
 # `__HIVE_DEFAULT_PARTITION__`), and a file `part-0.parquet` in each leaf holding the other columns. The folder is
@@ -1744,7 +1772,7 @@ pub fn frame_write_parquet_dataset(frame: Frame, directory: Text, partition_by: 
             if sql_like_missing(column, row):
                 set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_default_partition()
             else:
-                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_encode_value(column_cell_text(column, row))
+                set path = path + "/" + pq_encode_component(partition_by[at]) + "=" + pq_encode_value(pq_partition_text(column, row))
             set at = at + 1
         match map_get(group_rows, path):
             Some(existing):

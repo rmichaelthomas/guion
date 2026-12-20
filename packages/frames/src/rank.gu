@@ -142,6 +142,15 @@ fn rank_keys(column: Column) -> Result[Array[f64], StdError]:
     let key = order_key(column)?
     if key.is_float:
         return Ok(key.floats)
+    # Counts past 2^53 (nanosecond stamps and spans, large integers) are not told apart by a float: rank their order, which a float of
+    # the dense position keeps exactly.
+    if array_size(key.ints) > 1 and (array_max(key.ints) > 9007199254740992 or array_min(key.ints) < -9007199254740992):
+        let order = array_argsort(key.ints)
+        let sorted = array_take(key.ints, order)
+        let rows = array_size(sorted)
+        let changes = array_to_i64(array_ne(array_slice(sorted, 1, rows), array_slice(sorted, 0, rows - 1)))
+        let steps = array_cumsum(array_concat([array_i64_zeros([1]), changes]))
+        return Ok(array_to_f64(array_take(steps, array_argsort(order))))
     return Ok(array_to_f64(key.ints))
 
 # `Series.rank(method, ascending, na_option, pct)` as an `f64` column (a missing value is missing under

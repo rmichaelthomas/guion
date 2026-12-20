@@ -51,10 +51,15 @@ pub import "std:http_types"
 #                                                     `ints`), [3] writes TIMESTAMP(NANOS) of
 #                                                     `ints` * 1000 + `codes`
 #   TIME ........................................... i64 microseconds since midnight
+#   INT64 the file's Arrow schema (the `ARROW:schema` entry) calls a duration ... i64 whose `offsets` hold [20]
+#                                                     seconds, [21] milliseconds, [22] microseconds or
+#                                                     [23] nanoseconds (a leaf of a list, struct or map
+#                                                     too). A write of such a column adds the Arrow
+#                                                     schema, so pyarrow, pandas and polars read a duration
 #
 # Time zones. A timestamp column's `dictionary` holds its zone name when it has one, as one entry. On a read,
 # a TIMESTAMP the file says is adjusted to UTC has the zone the file's `pandas` metadata names for the column
-# (`Europe/Paris`, `UTC+05:30`), or `UTC` when it names none; a TIMESTAMP that is not adjusted to UTC, an INT96
+# (`Europe/Paris`, `UTC+05:30`), else the zone of the file's Arrow schema (`US/Pacific`), or `UTC` when neither names one; a TIMESTAMP that is not adjusted to UTC, an INT96
 # and a DATE have no zone (`dictionary` is empty). On a write, a timestamp column with an entry is written adjusted
 # to UTC and its zone is recorded in the `pandas` key-value metadata (as pandas and pyarrow record it, so they
 # read a timezone-aware column); one without is written not adjusted to UTC, as pandas writes a naive column.

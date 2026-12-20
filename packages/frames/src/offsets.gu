@@ -825,11 +825,30 @@ fn build_range(start: Option[Instant], end: Option[Instant], periods: Option[Int
         let tick = freq_parse(freq)?
         if is_tick(tick.kind) and (tick.kind == "ns" or options.start_nanos != 0 or options.end_nanos != 0):
             return nanosecond_range(tick, first, stop, periods, options, have_first, backward)
+    var shift = 0
+    if options.start_nanos != 0 or options.end_nanos != 0:
+        set shift = options.end_nanos
+        if have_first and not backward:
+            set shift = options.start_nanos
+    if freq != "" and options.tz != "" and not options.normalize:
+        let zoned_tick = freq_parse(freq)?
+        if is_tick(zoned_tick.kind) and (zoned_tick.kind == "ns" or shift != 0):
+            # elapsed time in nanoseconds on an aware clock: the start and end are read on the zone's clock, the steps are absolute
+            let start_utc = column_tz_localize(column_from_ints_kind("", "timestamp", array_i64([first]), array_bool_zeros([0])), options.tz, "raise", "raise")?
+            var stop_utc: Option[Int] = None
+            match stop:
+                Some(value):
+                    let stop_column = column_tz_localize(column_from_ints_kind("", "timestamp", array_i64([value]), array_bool_zeros([0])), options.tz, "raise", "raise")?
+                    set stop_utc = Some(array_get(column_ints(stop_column), 0))
+                None:
+                    let nothing = 0
+            let counted = nanosecond_range(zoned_tick, array_get(column_ints(start_utc), 0), stop_utc, periods, options, have_first, backward)?
+            return Ok(column_with_meta(counted, "tz", options.tz))
     if freq == "":
         set values = even_spacing(first, stop, periods)?
     else:
         let offset = freq_parse(freq)?
-        if unit == "" and offset.kind == "ns":
+        if unit == "" and (offset.kind == "ns" or (shift != 0 and options.tz != "")):
             set unit = "ns"
         if backward or not have_first:
             match stop:
@@ -866,11 +885,15 @@ fn build_range(start: Option[Instant], end: Option[Instant], periods: Option[Int
     else if unit == "ms":
         set column = column_with_meta(column_from_ints_kind(options.name, "timestamp", array_div_scalar(array_i64(values), 1000), array_bool_zeros([0])), "unit", "ms")
     if options.tz != "":
-        return column_tz_localize(column, options.tz, "raise", "raise")
+        let zoned = column_tz_localize(column, options.tz, "raise", "raise")?
+        if shift != 0 and unit == "ns":
+            # a calendar step keeps the wall clock, nanoseconds included
+            return Ok(column_with_meta_map(column_from_ints_kind(options.name, "timestamp", array_add_scalar(column_ints(zoned), shift), array_bool_zeros([0])), column_meta(zoned)))
+        return Ok(zoned)
     return Ok(column)
 
 # A range of ticks counted in nanoseconds (a frequency finer than a microsecond, or a start or end with nanoseconds):
-# the column counts nanoseconds. A zoned range of nanoseconds is not supported.
+# the column counts nanoseconds (a zoned range is localized by its caller).
 fn nanosecond_range(offset: Offset, first: Int, stop: Option[Int], periods: Option[Int], options: DateRangeOptions, have_first: Bool, backward: Bool) -> Result[Column, StdError]:
     let step = offset.n * tick_nanos(offset.kind)
     if step <= 0:

@@ -5,6 +5,7 @@
 import "src/lib.gu"
 import "std:text"
 import "std:fs"
+import "std:time"
 
 fn main() -> Int:
     return 0
@@ -214,3 +215,107 @@ fn test_review_c4_the_message_for_a_value_beyond_the_microsecond_range_names_the
     assert(text_contains(message, "column `a`"))
     assert(text_contains(message, "row "))
     assert(text_contains(message, "292,000 years"))
+
+# Finding 5 (the rest of it is in tests_units.gu, against pandas): the aggregate of a whole column.
+fn spans(unit: Text) -> Column:
+    return unwrap(column_duration_units("d", array_i64([1000000000, 2000000000, 4000000000, 0, 11000000000, 100000000000, 7000000000]), array_bool([true, true, true, false, true, true, true]), unit))
+
+fn test_review_c5_agg_all_gives_std_mean_and_median_of_a_duration_in_its_unit() -> Unit:
+    let frame = unwrap(frame_new([spans("ns")]))
+    let made = unwrap(frame_agg_all(frame, ["std", "mean", "median"]))
+    let d = col(made, "d")
+    assert(column_kind(d) == "duration")
+    assert(column_unit(d) == "ns")
+    # pandas: 38953390952, 20833333333 and 5500000000 nanoseconds
+    assert(ints_of(d) == [38953390952, 20833333333, 5500000000])
+
+fn test_review_c5_sem_and_var_of_a_whole_timestamp_or_duration_column_are_refused_as_in_pandas() -> Unit:
+    let frame = unwrap(frame_new([spans("ns")]))
+    for func in ["sem", "var"]:
+        let made = frame_agg_all(frame, [func])
+        assert(is_ok(made) == false)
+        assert(error(made).code == "E_FRAME_KIND")
+
+fn test_review_c5_the_std_scalar_of_a_duration_is_a_duration() -> Unit:
+    let made = unwrap(column_std_scalar(spans("ns")))
+    assert(made.kind == "duration")
+    assert(scalar_ticks(made, "ns") == 38953390952)
+
+# Gaps: rank of nanosecond stamps and spans tells neighbours apart (pandas: average 4, 2.5, 2.5, 1; dense 3, 2, 2, 1).
+fn ranked(column: Column, method: Text) -> List[Float64]:
+    let made = unwrap(column_rank(column, rank_with_method(rank_options(), method)))
+    var out: List[Float64] = []
+    var row = 0
+    while row < 4:
+        set out = list_push(out, array_get(column_floats(made), row))
+        set row = row + 1
+    return out
+
+fn test_review_c_rank_of_nanosecond_stamps_and_spans() -> Unit:
+    let base = 1577836800123456789
+    let valid = array_bool([true, true, true, true, false])
+    let t = column_with_meta(column_from_timestamp("t", array_i64([base + 2, base + 1, base + 1, base, 0]), valid), "unit", "ns")
+    let d = unwrap(column_duration_units("d", array_i64([base + 2, base + 1, base + 1, base, 0]), valid, "ns"))
+    for column in [t, d]:
+        assert(ranked(column, "average") == [4.0, 2.5, 2.5, 1.0])
+        assert(ranked(column, "min") == [4.0, 2.0, 2.0, 1.0])
+        assert(ranked(column, "max") == [4.0, 3.0, 3.0, 1.0])
+        assert(ranked(column, "first") == [4.0, 2.0, 3.0, 1.0])
+        assert(ranked(column, "dense") == [3.0, 2.0, 2.0, 1.0])
+
+fn test_review_c_a_range_on_an_aware_clock_keeps_its_nanoseconds() -> Unit:
+    let start = unwrap(parse_timestamp("2020-03-07T00:00:00Z"))
+    # pandas: the 2020-03-07 00:00:00.000000123 US/Pacific start, as nanoseconds since the epoch
+    let expected = {"D": [1583568000000000123, 1583654400000000123, 1583737200000000123, 1583823600000000123], "h": [1583568000000000123, 1583571600000000123, 1583575200000000123, 1583578800000000123], "500ns": [1583568000000000123, 1583568000000000623, 1583568000000001123, 1583568000000001623], "ME": [1585638000000000123, 1588230000000000123, 1590908400000000123, 1593500400000000123]}
+    for freq in ["D", "h", "500ns", "ME"]:
+        let options = date_range_with_nanos(date_range_with_unit(date_range_with_tz(date_range_options(), "US/Pacific"), "ns"), 123, 0)
+        let made = unwrap(date_range_with(start, None, Some(4), freq, options))
+        assert(column_unit(made) == "ns")
+        assert(tz_of(made) == "US/Pacific")
+        assert(ints_of(made) == unwrap(map_get(expected, freq)))
+
+fn test_review_c_a_timestamp_partition_key_is_named_with_the_digits_of_its_unit() -> Unit:
+    let want = {"s": "t=2020-01-01%2000%3A00%3A00", "ms": "t=2020-01-01%2000%3A00%3A00.123", "us": "t=2020-01-01%2000%3A00%3A00.123456", "ns": "t=2020-01-01%2000%3A00%3A00.123456789"}
+    let counts = {"s": 1577836800, "ms": 1577836800123, "us": 1577836800123456, "ns": 1577836800123456789}
+    for unit in ["s", "ms", "us", "ns"]:
+        let t = column_with_meta(column_from_timestamp("t", array_i64([unwrap(map_get(counts, unit))]), array_bool([true])), "unit", unit)
+        let frame = unwrap(frame_new([column_i64("v", [1]), t]))
+        let base = out_path("pk_" + unit)
+        let cleared = fs_remove_all(base)
+        assert(unwrap(frame_write_parquet_partitioned(frame, base, ["t"], "none")) == 1)
+        assert(unwrap(fs_list_dir(base)) == [unwrap(map_get(want, unit))])
+
+fn test_review_c_an_instant_callback_never_loses_nanoseconds_silently() -> Unit:
+    let digits = column_with_meta(column_from_timestamp("t", array_i64([1577836800123456789]), array_bool([true])), "unit", "ns")
+    let refused = column_map_timestamp_to_i64(digits, fn(x: Instant) -> Int: x.unix_microseconds)
+    assert(is_ok(refused) == false)
+    assert(error(refused).code == "E_FRAME_VALUE")
+    let whole = column_with_meta(column_from_timestamp("t", array_i64([1577836800123456000]), array_bool([true])), "unit", "ns")
+    let made = unwrap(column_map_timestamp_to_timestamp(whole, fn(x: Instant) -> Instant: Instant(x.unix_microseconds + 1)))
+    assert(column_unit(made) == "ns")
+    assert(ints_of(made) == [1577836800123457000])
+
+fn bins_of(made: Column) -> Text:
+    return text_join(column_dictionary(made), " ; ")
+
+fn test_review_c_cut_and_qcut_of_timestamps_and_durations_as_pandas() -> Unit:
+    let t = column_with_meta(column_from_timestamp("t", array_i64([1577836800000000, 1578052800000000, 1578182400000000, 0, 1577946600500000]), array_bool([true, true, true, false, true])), "unit", "us")
+    assert(bins_of(unwrap(column_cut_n_with(t, 2, cut_options()))) == "(2019-12-31 23:54:14.400000, 2020-01-03 00:00:00] ; (2020-01-03 00:00:00, 2020-01-05 00:00:00]")
+    let right = unwrap(column_cut_n_with(t, 3, cut_with_right(cut_options(), false)))
+    assert(bins_of(right) == "[2020-01-01 00:00:00, 2020-01-02 08:00:00) ; [2020-01-02 08:00:00, 2020-01-03 16:00:00) ; [2020-01-03 16:00:00, 2020-01-05 00:05:45.600000)")
+    assert(cells(right) == "[2020-01-01 00:00:00, 2020-01-02 08:00:00)|[2020-01-02 08:00:00, 2020-01-03 16:00:00)|[2020-01-03 16:00:00, 2020-01-05 00:05:45.600000)|NA|[2020-01-01 00:00:00, 2020-01-02 08:00:00)")
+    let q = unwrap(column_qcut(t, 4))
+    assert(bins_of(q) == "(2019-12-31 23:59:59.999999, 2020-01-01 22:52:30.375000] ; (2020-01-01 22:52:30.375000, 2020-01-02 21:15:00.250000] ; (2020-01-02 21:15:00.250000, 2020-01-03 21:00:00] ; (2020-01-03 21:00:00, 2020-01-05 00:00:00]")
+    let d = unwrap(column_duration_units("d", array_i64([1000000, 5000000, 10000000, 0, 3000000]), array_bool([true, true, true, false, true]), "us"))
+    assert(bins_of(unwrap(column_cut_n_with(d, 2, cut_options()))) == "(0 days 00:00:00.991000, 0 days 00:00:05.500000] ; (0 days 00:00:05.500000, 0 days 00:00:10]")
+    assert(bins_of(unwrap(column_qcut(d, 4))) == "(0 days 00:00:00.999999, 0 days 00:00:02.500000] ; (0 days 00:00:02.500000, 0 days 00:00:04] ; (0 days 00:00:04, 0 days 00:00:06.250000] ; (0 days 00:00:06.250000, 0 days 00:00:10]")
+
+fn test_review_c_clip_of_timestamps_keeps_the_nanoseconds_of_its_bounds() -> Unit:
+    let t = column_with_meta(column_from_timestamp("t", array_i64([1577836800000000, 1578052800000000, 1578182400000000, 0, 1577946600500000]), array_bool([true, true, true, false, true])), "unit", "us")
+    let made = unwrap(column_clip_counts(t, Some(scalar_of_nanos("timestamp", 1577840400000000000)), Some(scalar_of_nanos("timestamp", 1578178800000000001))))
+    assert(column_unit(made) == "ns")
+    assert(ints_of(made)[0] == 1577840400000000000)
+    assert(ints_of(made)[1] == 1578052800000000000)
+    assert(ints_of(made)[2] == 1578178800000000001)
+    assert(ints_of(made)[4] == 1577946600500000000)
+    assert(missing_of(made) == [false, false, false, true, false])

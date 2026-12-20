@@ -855,6 +855,71 @@ pub fn column_clip(column: Column, low: Option[Float64], high: Option[Float64]) 
         return pack_int(column_name(column), kind, array_clip(column_int_view(column), low_int, high_int), column_valid(column))
     return Ok(pack_float(column_name(column), kind_float_of(kind), array_clip(column_float_view(column), lower, upper), column_valid(column)))
 
+# `clip(lower, upper)` of a timestamp, duration or time column with bounds that are scalars of its kind (an end of `None` is
+# unbounded). The counts stay whole counts: a bound finer than the column's unit moves the column to that unit first (as pandas
+# does), a missing value stays missing, and a lower bound above the upper one is `E_FRAME_VALUE`.
+pub fn column_clip_counts(column: Column, low: Option[Scalar], high: Option[Scalar]) -> Result[Column, StdError]:
+    let kind = column_kind(column)
+    if kind != "timestamp" and kind != "duration" and kind != "time":
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + ", expected a timestamp, duration or time"))
+    var finest = column_unit(column)
+    var rank_of = 0
+    if finest == "ms":
+        set rank_of = 1
+    else if finest == "us":
+        set rank_of = 2
+    else if finest == "ns":
+        set rank_of = 3
+    var bounds: List[Scalar] = []
+    match low:
+        Some(value):
+            set bounds = list_push(bounds, value)
+        None:
+            let nothing = 0
+    match high:
+        Some(value):
+            set bounds = list_push(bounds, value)
+        None:
+            let nothing = 0
+    for bound in bounds:
+        if bound.missing or bound.kind != kind:
+            return Err(frame_error("E_FRAME_KIND", "a bound is " + bound.kind + ", the column is " + kind))
+        var needs = 0
+        if bound.nanos != 0:
+            set needs = 3
+        else if bound.int % 1000 != 0:
+            set needs = 2
+        else if bound.int % 1000000 != 0:
+            set needs = 1
+        if needs > rank_of:
+            set rank_of = needs
+    var unit = "s"
+    if rank_of == 1:
+        set unit = "ms"
+    else if rank_of == 2:
+        set unit = "us"
+    else if rank_of == 3:
+        set unit = "ns"
+    if kind == "time" and unit != "ns":
+        set unit = "us"
+    let counted = column_as_unit(column, unit)?
+    var floor_count = -9223372036854775808
+    var ceil_count = 9223372036854775807
+    match low:
+        Some(value):
+            set floor_count = scalar_ticks(value, unit)
+        None:
+            let nothing = 0
+    match high:
+        Some(value):
+            set ceil_count = scalar_ticks(value, unit)
+        None:
+            let nothing = 0
+    if floor_count > ceil_count:
+        return Err(value_error("clip needs lower <= upper"))
+    let clipped = array_clip(column_ints(counted), floor_count, ceil_count)
+    return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), kind, clipped, column_valid(counted)), column_meta(counted)))
+
 fn kind_float_of(kind: Text) -> Text:
     if kind == "f32":
         return "f32"

@@ -1581,7 +1581,7 @@ pub fn cut_with_duplicates(options: CutOptions, value: Text) -> CutOptions:
 
 fn valid_values(column: Column) -> Result[Array[f64], StdError]:
     if not column_is_numeric_value(column):
-        return Err(frame_error("E_FRAME_KIND", "cut needs a numeric column, `" + column_name(column) + "` is " + column_kind(column)))
+        return Err(frame_error("E_FRAME_KIND", "cut needs a numeric column, `" + column_name(column) + "` is " + column_kind(column) + " (a timestamp or duration is cut with column_cut_counts_with, column_cut_n_with or column_qcut_with)"))
     let values = column_float_view(column)
     if column_missing(column) == 0:
         return Ok(values)
@@ -1752,6 +1752,8 @@ fn line_space(low: Float64, high: Float64, bins: Int) -> List[Float64]:
 
 # `pd.cut(column, bins)` with a number of equal-width bins.
 pub fn column_cut_n_with(column: Column, bins: Int, options: CutOptions) -> Result[Column, StdError]:
+    if is_counting_cut(column):
+        return counting_cut_result(column, counting_edges_n(column, bins, options.right)?, options)
     return cut_result(column, equal_width_edges(column, bins, options.right)?, options)
 
 pub fn column_cut_n(column: Column, bins: Int) -> Result[Column, StdError]:
@@ -1786,6 +1788,8 @@ pub fn column_qcut_bins(column: Column, probabilities: List[Float64]) -> Result[
 # first bin holding its left end. Repeated quantile edges are `E_FRAME_VALUE`, or dropped when
 # `options.duplicates` is `drop`.
 pub fn column_qcut_with(column: Column, probabilities: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    if is_counting_cut(column):
+        return counting_qcut(column, probabilities, options)
     let raw = column_qcut_bins(column, probabilities)?
     var edges: List[Float64] = []
     for edge in raw:
@@ -1794,6 +1798,159 @@ pub fn column_qcut_with(column: Column, probabilities: List[Float64], options: C
     if len(edges) != len(raw) and options.duplicates != "drop":
         return Err(frame_error("E_FRAME_VALUE", "bin edges must be unique; use duplicates=drop to drop them"))
     return cut_result(column, edges, cut_with_include_lowest(options, true))
+
+# ---- cut and qcut of timestamps and durations ---------------------------------------------------------------------------------
+# The edges are whole counts of the column's unit, as pandas keeps them (`_generate_range` of the datetimes, truncated), and a bin is
+# named by its edges as pandas shows them: `(2020-01-01 00:00:00, 2020-01-03 12:00:00]`, `[0 days 00:00:01, 0 days 00:00:04)`.
+
+fn is_counting_cut(column: Column) -> Bool:
+    return column_kind(column) == "timestamp" or column_kind(column) == "duration"
+
+fn present_counts(column: Column) -> Array[i64]:
+    if column_missing(column) > 0:
+        return array_filter(column_ints(column), column_valid(column))
+    return column_ints(column)
+
+# `bins` equal-width bins: the range split by float64 steps cut to whole counts, the outer edge moved by 0.1% of the range (a span of one
+# second on either side for a constant column).
+fn counting_edges_n(column: Column, bins: Int, right: Bool) -> Result[List[Int], StdError]:
+    if bins < 1:
+        return Err(frame_error("E_FRAME_VALUE", "`bins` should be a positive integer"))
+    let values = present_counts(column)
+    if array_size(values) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least one value"))
+    var low = array_min(values)
+    var high = array_max(values)
+    var adjust = 0
+    if low == high:
+        var second = 1000000
+        let unit = column_unit(column)
+        if unit == "s":
+            set second = 1
+        else if unit == "ms":
+            set second = 1000
+        else if unit == "ns":
+            set second = 1000000000
+        set low = low - second
+        set high = high + second
+    else:
+        set adjust = float_to_int(int_to_float(high - low) * 0.001)
+    let step = int_to_float(high - low) / int_to_float(bins)
+    var edges: List[Int] = []
+    var at = 0
+    while at < bins:
+        set edges = list_push(edges, float_to_int(int_to_float(at) * step + int_to_float(low)))
+        set at = at + 1
+    set edges = list_push(edges, high)
+    if adjust != 0:
+        if right:
+            set edges = list_set(edges, 0, edges[0] - adjust)
+        else:
+            set edges = list_set(edges, bins, edges[bins] + adjust)
+    return Ok(edges)
+
+fn counting_label(column: Column, ticks: Int) -> Text:
+    let one = column_with_meta_map(column_from_ints_kind("x", column_kind(column), array_i64([ticks]), array_bool_zeros([0])), column_meta(column))
+    var text = column_cell_text(one, 0)
+    if column_kind(column) == "timestamp" and len(text) == 10:
+        set text = text + " 00:00:00"
+    let dot = text_find(text, ".", 0)
+    if dot < 0:
+        return text
+    let base = text_slice(text, 0, dot)
+    var fraction = text_slice(text, dot + 1, len(text))
+    while len(fraction) > 0 and text_slice(fraction, len(fraction) - 1, len(fraction)) == "0":
+        set fraction = text_slice(fraction, 0, len(fraction) - 1)
+    if len(fraction) == 0:
+        return base
+    if len(fraction) > 6:
+        return base + "." + text_slice(fraction + "000000000", 0, 9)
+    return base + "." + text_slice(fraction + "000000", 0, 6)
+
+fn counting_labels(column: Column, edges: List[Int], right: Bool, include_lowest: Bool) -> List[Text]:
+    var breaks: List[Text] = []
+    var at = 0
+    while at < len(edges):
+        var edge = edges[at]
+        if at == 0 and right and include_lowest:
+            set edge = edge - 1
+        set breaks = list_push(breaks, counting_label(column, edge))
+        set at = at + 1
+    var out: List[Text] = []
+    set at = 0
+    while at < len(edges) - 1:
+        if right:
+            set out = list_push(out, "(" + breaks[at] + ", " + breaks[at + 1] + "]")
+        else:
+            set out = list_push(out, "[" + breaks[at] + ", " + breaks[at + 1] + ")")
+        set at = at + 1
+    return out
+
+fn counting_cut_result(column: Column, edges: List[Int], options: CutOptions) -> Result[Column, StdError]:
+    if len(edges) < 2:
+        return Err(frame_error("E_FRAME_VALUE", "cut needs at least two bin edges"))
+    var at = 1
+    while at < len(edges):
+        if edges[at] <= edges[at - 1]:
+            return Err(frame_error("E_FRAME_VALUE", "bin edges must increase monotonically"))
+        set at = at + 1
+    let rows = column_len(column)
+    let values = array_where(array_not_missing(column), column_ints(column), array_i64_zeros([rows]))
+    var side = "right"
+    if options.right:
+        set side = "left"
+    let found = column_searchsorted(column_from_i64("e", array_i64(edges), array_bool_zeros([0])), column_from_i64("x", values, array_bool_zeros([0])), side)?
+    let bins = len(edges) - 1
+    var codes = array_sub(found, array_i64_full([rows], 1))
+    if options.right and options.include_lowest:
+        set codes = array_where(array_eq_scalar(values, edges[0]), array_i64_zeros([rows]), codes)
+    let inside = array_and(array_ge_scalar(codes, 0), array_lt_scalar(codes, bins))
+    let kept = array_and(inside, array_not_missing(column))
+    set codes = array_where(kept, codes, array_i64_full([rows], -1))
+    let valid = array_ge_scalar(codes, 0)
+    if options.codes_only:
+        return Ok(column_from_i64(column_name(column), array_where(valid, codes, array_i64_zeros([rows])), valid))
+    var labels = options.labels
+    if len(labels) == 0:
+        set labels = counting_labels(column, edges, options.right, options.include_lowest)
+    if len(labels) != bins:
+        return Err(frame_error("E_FRAME_VALUE", "there are " + int_to_text(bins) + " bins but " + int_to_text(len(labels)) + " labels"))
+    return column_category_from_codes(column_name(column), codes, labels, options.ordered)
+
+fn array_not_missing(column: Column) -> Array[bool]:
+    if column_missing(column) == 0:
+        return array_bool_full([column_len(column)], true)
+    return column_valid(column)
+
+fn counting_qcut(column: Column, probabilities: List[Float64], options: CutOptions) -> Result[Column, StdError]:
+    let sorted = array_sort(present_counts(column))
+    if array_size(sorted) == 0:
+        return Err(frame_error("E_FRAME_VALUE", "qcut needs at least one value"))
+    var raw: List[Int] = []
+    for p in probabilities:
+        if p < 0.0 or p > 1.0:
+            return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(p) + " is outside 0 to 1"))
+        set raw = list_push(raw, quantile_of_ticks(sorted, p, "linear"))
+    var edges: List[Int] = []
+    for edge in raw:
+        if not list_contains(edges, edge):
+            set edges = list_push(edges, edge)
+    if len(edges) != len(raw) and options.duplicates != "drop":
+        return Err(frame_error("E_FRAME_VALUE", "bin edges must be unique; use duplicates=drop to drop them"))
+    return counting_cut_result(column, edges, cut_with_include_lowest(options, true))
+
+# `pd.cut(column, bins)` of a timestamp or duration column with the edges given as scalars of the column's kind (each a whole count of its
+# unit): a `category` of bins named as pandas names them.
+pub fn column_cut_counts_with(column: Column, edges: List[Scalar], options: CutOptions) -> Result[Column, StdError]:
+    if not is_counting_cut(column):
+        return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + column_kind(column) + ", expected a timestamp or duration"))
+    var ticks: List[Int] = []
+    for edge in edges:
+        if edge.kind != column_kind(column):
+            return Err(frame_error("E_FRAME_KIND", "an edge is " + edge.kind + ", the column is " + column_kind(column)))
+        let count = scalar_ticks(edge, column_unit(column))
+        set ticks = list_push(ticks, count)
+    return counting_cut_result(column, ticks, options)
 
 # `pd.qcut(column, q)` with `q` equal-probability bins.
 pub fn column_qcut(column: Column, q: Int) -> Result[Column, StdError]:

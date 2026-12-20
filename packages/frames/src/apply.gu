@@ -634,11 +634,25 @@ pub fn column_map_text_to_json(column: Column, f: fn(Text) -> Json) -> Result[Co
         set row = row + 1
     return column_from_scalars(column_name(column), out)
 
+# An `Instant` counts microseconds: a callback that takes one cannot see the nanoseconds of a column in `ns`, nor give them back. A column
+# whose values all end in whole microseconds is mapped as it is; one with digits below the microsecond is `E_FRAME_VALUE` (map it with
+# `column_map_scalar`, whose `Scalar` carries the nanoseconds), never silently rounded.
+fn instants_exact(column: Column) -> Result[Int, StdError]:
+    if column_kind(column) == "timestamp" and column.meta != "" and column_unit(column) == "ns" and column_len(column) > 0:
+        var below = array_gt_scalar(ts_nanos_array(column), 0)
+        if column_missing(column) > 0:
+            set below = array_and(below, column_valid(column))
+        if array_any(below):
+            let row = array_argmax(array_to_i64(below))
+            return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` row " + int_to_text(row) + " has nanoseconds below the microsecond, which an Instant cannot hold (use column_map_scalar, whose Scalar carries them)"))
+    return Ok(0)
+
 # Maps `f` over a `timestamp` column, giving a `i64` column of the same name. A missing row stays missing and `f` is not
 # called for it. Another kind of column is `E_FRAME_KIND`.
 pub fn column_map_timestamp_to_i64(column: Column, f: fn(Instant) -> Int) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
@@ -655,6 +669,7 @@ pub fn column_map_timestamp_to_i64(column: Column, f: fn(Instant) -> Int) -> Res
 pub fn column_map_timestamp_to_f64(column: Column, f: fn(Instant) -> Float64) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
@@ -671,6 +686,7 @@ pub fn column_map_timestamp_to_f64(column: Column, f: fn(Instant) -> Float64) ->
 pub fn column_map_timestamp_to_bool(column: Column, f: fn(Instant) -> Bool) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
@@ -687,6 +703,7 @@ pub fn column_map_timestamp_to_bool(column: Column, f: fn(Instant) -> Bool) -> R
 pub fn column_map_timestamp_to_text(column: Column, f: fn(Instant) -> Text) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
@@ -703,6 +720,7 @@ pub fn column_map_timestamp_to_text(column: Column, f: fn(Instant) -> Text) -> R
 pub fn column_map_timestamp_to_timestamp(column: Column, f: fn(Instant) -> Instant) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
@@ -712,13 +730,17 @@ pub fn column_map_timestamp_to_timestamp(column: Column, f: fn(Instant) -> Insta
         else:
             set out = list_push(out, scalar_timestamp(f(Instant(cell.int))))
         set row = row + 1
-    return column_from_scalars(column_name(column), out)
+    let made = column_from_scalars(column_name(column), out)?
+    if column_kind(made) == "timestamp" and column.meta != "" and column_unit(column) == "ns":
+        return column_as_unit(made, "ns")
+    return Ok(made)
 
 # Maps `f` over a `timestamp` column, giving a `json` column of the same name. A missing row stays missing and `f` is not
 # called for it. Another kind of column is `E_FRAME_KIND`.
 pub fn column_map_timestamp_to_json(column: Column, f: fn(Instant) -> Json) -> Result[Column, StdError]:
     if column_kind(column) != "timestamp":
         return Err(kind_failure(column, "timestamp"))
+    let exact = instants_exact(column)?
     var out: List[Scalar] = []
     var row = 0
     while row < column_len(column):
