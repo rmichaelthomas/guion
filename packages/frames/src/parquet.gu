@@ -626,7 +626,7 @@ fn pq_filter_count(filter: ParquetFilter) -> Int:
         return len(filter.texts)
     return len(filter.ints)
 
-fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError]:
+pub fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError]:
     for conjunction in filters:
         if len(conjunction) == 0:
             return Err(frame_error("E_FRAME_VALUE", "a filter group cannot be empty"))
@@ -645,21 +645,21 @@ fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError
 fn pq_unit() -> Unit:
     let nothing = 0
 
-fn pq_cmp_int(a: Int, b: Int) -> Int:
+pub fn pq_cmp_int(a: Int, b: Int) -> Int:
     if a < b:
         return -1
     if a > b:
         return 1
     return 0
 
-fn pq_cmp_float(a: Float64, b: Float64) -> Int:
+pub fn pq_cmp_float(a: Float64, b: Float64) -> Int:
     if a < b:
         return -1
     if a > b:
         return 1
     return 0
 
-fn pq_cmp_text(a: Text, b: Text) -> Int:
+pub fn pq_cmp_text(a: Text, b: Text) -> Int:
     if a < b:
         return -1
     if a > b:
@@ -668,7 +668,7 @@ fn pq_cmp_text(a: Text, b: Text) -> Int:
 
 # Whether a group whose values of one column lie between `lo` and `hi` can hold a row satisfying `op value`:
 # `lo_cmp[i]` and `hi_cmp[i]` compare value `i` with the bounds.
-fn pq_range_may_match(op: Text, lo_cmp: List[Int], hi_cmp: List[Int], exact: Bool, bounds_equal: Bool, has_value_at_bound: List[Bool]) -> Bool:
+pub fn pq_range_may_match(op: Text, lo_cmp: List[Int], hi_cmp: List[Int], exact: Bool, bounds_equal: Bool, has_value_at_bound: List[Bool]) -> Bool:
     if op == "==":
         return not (lo_cmp[0] < 0 or hi_cmp[0] > 0)
     if op == "<":
@@ -862,7 +862,7 @@ fn pq_mask_timestamps(column: Column, op: Text, wanted: List[Int]) -> Array[bool
     return array_ge_scalar(micros, value)
 
 # The rows of `column` that satisfy the filter; a missing row is false.
-fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
+pub fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
     let kind = column_kind(column)
     var mask = array_bool_zeros([column_len(column)])
     if (kind == "i64" or kind == "timestamp" or kind == "bool") and (filter.kind == "int" or filter.kind == "bool" or filter.kind == "timestamp"):
