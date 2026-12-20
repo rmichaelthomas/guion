@@ -375,6 +375,22 @@ pub fn run_frames(
         FramesFunction::OrcDecimalsEncode => {
             crate::frames_orc::decimals_encode(&operands, budget, span)?
         }
+        FramesFunction::LzoDecompress => {
+            crate::frames_hdf::lzo_decompress(&operands, budget, span)?
+        }
+        FramesFunction::BloscDecompress => {
+            crate::frames_hdf::blosc_decompress(&operands, budget, span)?
+        }
+        FramesFunction::PickleTexts => crate::frames_text::pickle_texts(&operands, budget, span)?,
+        FramesFunction::LzoCompress => {
+            crate::frames_hdf_pack::lzo_compress(&operands, budget, span)?
+        }
+        FramesFunction::BloscCompress => {
+            crate::frames_hdf_pack::blosc_compress(&operands, budget, span)?
+        }
+        FramesFunction::LzfDecompress => {
+            crate::frames_hdf::lzf_decompress(&operands, budget, span)?
+        }
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

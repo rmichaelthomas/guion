@@ -1918,7 +1918,83 @@ fn main() -> Int:
     );
 }
 
-/// The ORC run-length kernels (codes 36 to 42, artifact format 116) give the browser VM the same answers as the native
+/// `native_lzo_decompress`, `native_blosc_decompress`, `native_lzf_decompress` and `native_pickle_texts`, `native_lzo_compress` and `native_blosc_compress` (codes 47 to 52, format 116) give the browser VM the same answers as
+/// the native runtime, the `Err` of damaged data and of a wrong stated size included.
+#[test]
+fn browser_lzo_and_blosc_functions_match_native() {
+    agree(
+        "frames-lzo-blosc",
+        r##"import "std:types"
+
+record TextMapping:
+    codes: Array[i64]
+    unique: List[Text]
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let lzo = bytes_from_ints([25, 97, 98, 99, 100, 101, 102, 103, 104, 17, 0, 0])
+    var out = shown(native_lzo_decompress(lzo, 8))
+    set out = out + "|" + shown(native_lzo_decompress(lzo, 7))
+    set out = out + "|" + shown(native_lzo_decompress(bytes_from_ints([25, 97]), 8))
+    set out = out + "|" + shown(native_lzo_decompress(lzo, 0 - 1))
+    set out = out + "|" + shown(native_lzo_decompress(bytes_from_ints([]), 0))
+    let blosc = bytes_from_ints([2, 1, 2, 1, 4, 0, 0, 0, 4, 0, 0, 0, 20, 0, 0, 0, 1, 2, 3, 4])
+    set out = out + "|" + shown(native_blosc_decompress(blosc, 4))
+    set out = out + "|" + shown(native_blosc_decompress(blosc, 5))
+    set out = out + "|" + shown(native_blosc_decompress(bytes_from_ints([1, 2, 3]), 4))
+    let lzf = bytes_from_ints([2, 97, 98, 99, 96, 2, 0, 33])
+    set out = out + "|" + shown(native_lzf_decompress(lzf, 9))
+    set out = out + "|" + shown(native_lzf_decompress(lzf, 8))
+    set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([32, 5]), 3))
+    set out = out + "|" + shown(native_lzf_decompress(bytes_from_ints([]), 0))
+    let pickle = bytes_from_ints([128, 3, 99, 110, 117, 109, 112, 121, 46, 95, 99, 111, 114, 101, 46, 109, 117, 108, 116, 105, 97, 114, 114, 97, 121, 10, 95, 114, 101, 99, 111, 110, 115, 116, 114, 117, 99, 116, 10, 113, 0, 99, 110, 117, 109, 112, 121, 10, 110, 100, 97, 114, 114, 97, 121, 10, 113, 1, 75, 0, 133, 113, 2, 67, 1, 98, 113, 3, 135, 113, 4, 82, 113, 5, 40, 75, 1, 75, 3, 133, 113, 6, 99, 110, 117, 109, 112, 121, 10, 100, 116, 121, 112, 101, 10, 113, 7, 88, 2, 0, 0, 0, 79, 56, 113, 8, 137, 136, 135, 113, 9, 82, 113, 10, 40, 75, 3, 88, 1, 0, 0, 0, 124, 113, 11, 78, 78, 78, 74, 255, 255, 255, 255, 74, 255, 255, 255, 255, 75, 63, 116, 113, 12, 98, 137, 93, 113, 13, 40, 88, 2, 0, 0, 0, 97, 98, 113, 14, 78, 104, 14, 101, 116, 113, 15, 98, 46])
+    match native_pickle_texts(pickle):
+        Ok(mapped):
+            set out = out + "|" + int_to_text(array_sum(mapped.codes)) + ":" + int_to_text(len(mapped.unique)) + ":" + int_to_text(array_size(mapped.codes))
+        Err(problem):
+            set out = out + "|" + problem.code
+    match native_pickle_texts(bytes_from_ints([128, 5, 78, 46])):
+        Ok(mapped):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    var items: List[Int] = []
+    var n = 0
+    while n < 50:
+        set items = list_push(items, 1)
+        set items = list_push(items, 2)
+        set items = list_push(items, 3)
+        set items = list_push(items, 4)
+        set n = n + 1
+    let sample = bytes_from_ints(items)
+    match native_lzo_compress(sample):
+        Ok(packed):
+            set out = out + "|" + shown(native_lzo_decompress(packed, 200))
+        Err(problem):
+            set out = out + "|" + problem.code
+    for codec in [0, 1, 3, 4, 5, 9]:
+        match native_blosc_compress(sample, 4, 5, codec, true):
+            Ok(packed):
+                set out = out + "|" + shown(native_blosc_decompress(packed, 200))
+            Err(problem):
+                set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0|-1:1:3|E_PICKLE_SHAPE|200:500|200:500|200:500|200:500|200:500|200:500|E_BLOSC_ARGUMENT"],
+    );
+}
+
+/// The ORC run-length kernels (codes 36 to 46, artifact format 116) give the browser VM the same answers as the native
 /// runtime: values written and read back, runs of both versions, and the `Err` of a count the bytes cannot hold, a stream
 /// cut short or a decimal that loses digits or has too many.
 #[test]

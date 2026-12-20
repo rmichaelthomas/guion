@@ -20,6 +20,7 @@ import "std:http"
 import "std:tar"
 import "std:text"
 import "std:zip"
+import "codepages.gu"
 import "column.gu"
 
 # The most bytes a decompression may produce.
@@ -344,6 +345,37 @@ fn encode_single(text: Text, limit: Int, errors: Text, name: Text, path: Text) -
             return Err(StdError("E_FRAME_PARSE", path + ": a character cannot be written in " + name, path, 0, 0))
     return Ok(bytes_from_ints(out))
 
+# The Windows code page a name stands for (`cp1252`, `windows-1252`), or 0.
+fn windows_page(name: Text) -> Int:
+    for page in [874, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258]:
+        if name == "cp" + int_to_text(page) or name == "windows-" + int_to_text(page) or name == "windows" + int_to_text(page):
+            return page
+    return 0
+
+# One byte per character: ASCII as it is, the rest by the page's upper half (a place the page leaves empty cannot be written).
+fn encode_page(text: Text, page: Int, errors: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
+    let upper = text_chars(codepage_upper(page))
+    var seen: Map[Int, Int] = {}
+    var at = 0
+    for piece in upper:
+        let point = code_points(piece)[0]
+        if point != 65533:
+            set seen = map_set(seen, point, 128 + at)
+        set at = at + 1
+    var out: List[Int] = []
+    for point in code_points(text):
+        if point < 128:
+            set out = list_push(out, point)
+        else if map_has(seen, point):
+            set out = list_push(out, unwrap(map_get(seen, point)))
+        else if errors == "replace":
+            set out = list_push(out, 63)
+        else if errors == "ignore":
+            set out = out
+        else:
+            return Err(StdError("E_FRAME_PARSE", path + ": a character cannot be written in " + name, path, 0, 0))
+    return Ok(bytes_from_ints(out))
+
 fn encode_utf16(text: Text, little: Bool, mark: Bool) -> Bytes:
     var out: List[Int] = []
     if mark:
@@ -372,13 +404,15 @@ pub fn source_encode(text: Text, encoding: Text, errors: Text, path: Text) -> Re
         return encode_single(text, 128, errors, name, path)
     if is_latin1(name):
         return encode_single(text, 256, errors, name, path)
+    if windows_page(name) > 0:
+        return encode_page(text, windows_page(name), errors, name, path)
     if name == "utf-16" or name == "utf16":
         return Ok(encode_utf16(text, true, true))
     if name == "utf-16-le" or name == "utf-16le":
         return Ok(encode_utf16(text, true, false))
     if name == "utf-16-be" or name == "utf-16be":
         return Ok(encode_utf16(text, false, false))
-    return Err(frame_error("E_FRAME_VALUE", "cannot write in encoding `" + encoding + "`; use utf-8, utf-8-sig, ascii, latin-1 or utf-16"))
+    return Err(frame_error("E_FRAME_VALUE", "cannot write in encoding `" + encoding + "`; use utf-8, utf-8-sig, ascii, latin-1, a Windows code page (cp1252) or utf-16"))
 
 fn deflate_for(data: Bytes, kind: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
     if kind == "none":

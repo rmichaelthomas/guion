@@ -1,4 +1,4 @@
-//! The run-length kernels of ORC files (Frames codes 36 to 42, artifact format 116): the integer run-length encodings of
+//! The run-length kernels of ORC files (Frames codes 36 to 46, artifact format 116): the integer run-length encodings of
 //! versions 1 and 2, byte run-length encoding, the decimal varints, and their writers. The rules of the format that are not
 //! speed-critical stay in the frames package.
 //!

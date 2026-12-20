@@ -16,6 +16,7 @@ import "std:math"
 import "column.gu"
 import "frame.gu"
 import "source.gu"
+import "source_append.gu"
 import "docio.gu"
 import "convert.gu"
 import "kinds_category.gu"
@@ -3414,22 +3415,57 @@ fn arw_prepare(frame: Frame, options: ArrowWriteOptions, feather: Bool) -> Resul
     return Ok(ArPrepared(columns, written, range_index))
 
 # The frame as an IPC stream (`file` false) or an IPC file (Feather V2) in bytes.
+# Where an Arrow writer's messages go: the parts of a value (`file` None), or a file written as they are made (so that no value is as
+# large as the file).
+record ArSink:
+    file: Option[PartialFile]
+    parts: List[Bytes]
+
+fn ar_put(sink: ArSink, data: Bytes) -> Result[ArSink, StdError]:
+    match sink.file:
+        Some(file):
+            let _written = partial_write_bytes(file, data)?
+            return Ok(sink)
+        None:
+            return Ok(ArSink(sink.file, list_push(sink.parts, data)))
+
 fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool) -> Result[Bytes, StdError]:
+    let sink = arw_write_to(frame, options, file, feather, ArSink(None, []))?
+    return ar_checked_join(sink.parts, "the file")
+
+# The file written to `path`: the batches are cut so that none is more than a few MiB, and each is written when it is made.
+fn arw_write_path(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool, path: Text) -> Result[Int, StdError]:
+    let open = partial_open(path)?
+    match arw_write_to(frame, options, file, feather, ArSink(Some(open), [])):
+        Ok(_done):
+            let _finished = partial_finish(open)?
+            return Ok(frame_rows(frame))
+        Err(problem):
+            partial_abandon(open)
+            return Err(ar_path_failure(problem, path))
+
+fn arw_write_to(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool, first_sink: ArSink) -> Result[ArSink, StdError]:
     let codec = arw_codec(options)?
     if options.chunk_rows < 0:
         return Err(frame_error("E_FRAME_VALUE", "chunk_rows is 0 (one batch) or the rows of a batch"))
     let prepared = arw_prepare(frame, options, feather)?
+    var sink = first_sink
     var estimate = 0
     for column in prepared.columns:
         set estimate = estimate + arw_estimate(column)
-    if estimate > docio_output_limit():
-        return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is at most 64 MiB; raise it in guion.toml [runtime] or write it in parts)"))
-    if estimate > docio_limit("allocation_bytes") // 3:
-        return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
     let rows = frame_rows(frame)
     var step = rows
     if options.chunk_rows > 0:
         set step = options.chunk_rows
+    if is_some(sink.file):
+        # a file: a batch of one value is cut to about 8 MiB of cells (a batch the options asked for is kept)
+        if options.chunk_rows == 0 and estimate > 8388608 and rows > 0:
+            set step = ar_at_least_one(rows * 4194304 // estimate)
+    else:
+        if estimate > docio_output_limit():
+            return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is one value; write it to a path, which cuts it into batches)"))
+        if estimate > docio_limit("allocation_bytes") // 3:
+            return Err(ar_fail("the frame would take about " + int_to_text(estimate) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; write it to a path, which cuts it into batches, or raise allocation_limit_bytes)"))
     # the first batch's pieces give the fields and the dictionaries (the rest of a chunked frame is converted once, in its batch)
     var first_hi = step
     if first_hi > rows:
@@ -3447,13 +3483,12 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
     if options.pandas_metadata:
         set keys = ["pandas"]
         set values = [arw_pandas_text(prepared.columns, prepared.index_names, rows, prepared.range_index)]
-    var out: List[Bytes] = []
     var position = 0
     if file:
-        set out = list_push(out, bytes_from_ints([65, 82, 82, 79, 87, 49, 0, 0]))
+        set sink = ar_put(sink, bytes_from_ints([65, 82, 82, 79, 87, 49, 0, 0]))?
         set position = 8
     let schema = arw_schema_message(fields, keys, values)
-    set out = list_push(out, schema)
+    set sink = ar_put(sink, schema)?
     set position = position + len(schema)
     var dictionary_blocks: List[Int] = []
     var batch_blocks: List[Int] = []
@@ -3461,7 +3496,7 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
     for values_column in dictionaries:
         let piece = arw_column(values_column, 1)?
         let message = arw_batch_message(column_len(values_column), piece.nodes, piece.bufs, codec, options.level, id)?
-        set out = list_push(out, message.bytes)
+        set sink = ar_put(sink, message.bytes)?
         set dictionary_blocks = list_concat(dictionary_blocks, [position, message.meta_len, message.body_len])
         set position = position + len(message.bytes)
         set id = id + 1
@@ -3476,24 +3511,29 @@ fn arw_write(frame: Frame, options: ArrowWriteOptions, file: Bool, feather: Bool
             set pieces = arw_pieces(prepared.columns, lo, hi, false)?
         let joined = arw_join(pieces)
         let message = arw_batch_message(hi - lo, joined.nodes, joined.bufs, codec, options.level, -1)?
-        set out = list_push(out, message.bytes)
+        set sink = ar_put(sink, message.bytes)?
         set batch_blocks = list_concat(batch_blocks, [position, message.meta_len, message.body_len])
         set position = position + len(message.bytes)
         set wrote_one = true
         set lo = hi
         if step == 0:
             set lo = rows + 1
-    set out = list_push(out, bytes_from_ints([255, 255, 255, 255, 0, 0, 0, 0]))
+    set sink = ar_put(sink, bytes_from_ints([255, 255, 255, 255, 0, 0, 0, 0]))?
     if file:
         let schema_table = fbw_schema(ArFbState([]), fields, keys, values)
         let dictionary_vector = fbw_add(schema_table.state, fbw_structs(len(dictionary_blocks) // 3, array_to_bytes(array_i64(dictionary_blocks))))
         let batch_vector = fbw_add(dictionary_vector.state, fbw_structs(len(batch_blocks) // 3, array_to_bytes(array_i64(batch_blocks))))
         let footer = fbw_add(batch_vector.state, fbw_table([ArFbSlot(0, 2, 4, -1), ArFbSlot(1, 4, 0, schema_table.id), ArFbSlot(2, 4, 0, dictionary_vector.id), ArFbSlot(3, 4, 0, batch_vector.id)], 5))
         let footer_bytes = fbw_assemble(footer.state)
-        set out = list_push(out, footer_bytes)
-        set out = list_push(out, array_to_bytes(array_to_i32(array_i64([len(footer_bytes)]))))
-        set out = list_push(out, bytes_from_ints([65, 82, 82, 79, 87, 49]))
-    return ar_checked_join(out, "the file")
+        set sink = ar_put(sink, footer_bytes)?
+        set sink = ar_put(sink, array_to_bytes(array_to_i32(array_i64([len(footer_bytes)]))))?
+        set sink = ar_put(sink, bytes_from_ints([65, 82, 82, 79, 87, 49]))?
+    return Ok(sink)
+
+fn ar_at_least_one(n: Int) -> Int:
+    if n < 1:
+        return 1
+    return n
 
 # ---------------------------------------------------------------------------------------------------------------
 # Public writers
@@ -3514,9 +3554,7 @@ pub fn frame_write_arrow_file(frame: Frame, path: Text) -> Result[Int, StdError]
     return frame_write_arrow_file_with(frame, path, arrow_write_options())
 
 pub fn frame_write_arrow_file_with(frame: Frame, path: Text, options: ArrowWriteOptions) -> Result[Int, StdError]:
-    let data = arw_write(frame, options, true, false)?
-    let wrote = source_write_bytes(path, data, "none", false)?
-    return Ok(frame_rows(frame))
+    return arw_write_path(frame, options, true, false, path)
 
 # Writes a Feather V2 file as pandas' `to_feather` does: `codec` is `lz4`, `zstd` or `uncompressed`. A frame with an
 # index is an error (as in pandas), and the rows come out in batches of 65,536. Returns the number of rows.
@@ -3524,9 +3562,4 @@ pub fn frame_write_feather(frame: Frame, path: Text, codec: Text) -> Result[Int,
     return frame_write_feather_with(frame, path, arrow_write_with_compression(feather_write_options(), codec))
 
 pub fn frame_write_feather_with(frame: Frame, path: Text, options: ArrowWriteOptions) -> Result[Int, StdError]:
-    let data = arw_write(frame, options, true, true)?
-    match source_write_bytes(path, data, "none", false):
-        Ok(count):
-            return Ok(frame_rows(frame))
-        Err(problem):
-            return Err(ar_path_failure(problem, path))
+    return arw_write_path(frame, options, true, true, path)

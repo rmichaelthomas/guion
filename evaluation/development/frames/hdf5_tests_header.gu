@@ -1,0 +1,49 @@
+fn cells_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+fn dump_frame(frame: Frame) -> List[Text]:
+    var lines: List[Text] = []
+    for column in frame_columns(frame):
+        set lines = list_push(lines, column_name(column) + "[" + column_kind(column) + "]:" + text_join(cells_of(column), "|"))
+    return lines
+
+fn short_lines(lines: List[Text]) -> Text:
+    var out: List[Text] = []
+    for line in lines:
+        if len(line) > 160:
+            set out = list_push(out, text_slice(line, 0, 160) + "...")
+        else:
+            set out = list_push(out, line)
+    return text_join(out, "\n")
+
+fn note(name: Text, text: Text) -> Unit:
+    write_text("fixtures/binary/hdf5/_diff_" + name + ".txt", text)
+
+# The entries are [path, expected lines...] (or [path, "ERR"] where the dataset holds an infinity).
+fn check_raw(file: Text, entries: List[List[Text]]) -> Unit:
+    match hdf_open(file):
+        Err(problem):
+            note("open", file + ": " + problem.code + ": " + problem.message + "\n")
+            assert(false)
+        Ok(handle):
+            var bad = 0
+            let parts = text_split_native(file, "/")
+            let tag = parts[len(parts) - 1]
+            for entry in entries:
+                let want = list_slice(entry, 1, len(entry))
+                match hdf_dataset_handle(handle, entry[0]):
+                    Ok(frame):
+                        let got = dump_frame(frame)
+                        if got != want:
+                            set bad = bad + 1
+                            note(tag + "_" + int_to_text(bad), file + " " + entry[0] + "\nGOT\n" + short_lines(got) + "\nWANT\n" + short_lines(want) + "\n")
+                    Err(problem):
+                        if want != ["ERR"]:
+                            set bad = bad + 1
+                            note(tag + "_" + int_to_text(bad), file + " " + entry[0] + ": " + problem.code + ": " + problem.message + "\n")
+            assert(bad == 0)

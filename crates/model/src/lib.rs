@@ -7186,6 +7186,36 @@ pub enum FramesFunction {
     OrcSpreadI64,
     /// `(values: Array[f64], valid: Array[bool])` -> `Result[Array[f64], Record[StdError]]` (format 116): as `OrcSpreadI64`, for floats. Pure.
     OrcSpreadF64,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZO1X data (the
+    /// HDF5 filter that PyTables writes as 305) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an `Err`.
+    /// Pure.
+    LzoDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): a Blosc 1
+    /// chunk, or the Blosc 2 frame that PyTables stores, decompressed into exactly `size` bytes
+    /// (BloscLZ, LZ4, zlib and Zstandard blocks, byte and bit shuffle). Anything that does not fit
+    /// its own header, or a result of another size, is an `Err`. Pure.
+    BloscDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZF data (the
+    /// HDF5 filter that h5py writes as 32000) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an
+    /// `Err`. Pure.
+    LzfDecompress,
+    /// `(data: Bytes)` -> `Result[Record[TextMapping], Record[StdError]]` (format 116): the items of a
+    /// pickled numpy object array whose items are all texts or `None`, as codes with the shape of
+    /// the array (-1 for `None`) and the distinct texts in order of first appearance. Nothing is run
+    /// or resolved. A pickle of any other shape, an item that is not a text, or a text that is not
+    /// UTF-8 is an `Err` and the caller reads the pickle in full. Pure.
+    PickleTexts,
+    /// `(data: Bytes)` -> `Result[Bytes, Record[StdError]]` (format 116): one LZO1X stream (the
+    /// HDF5 filter 305 PyTables writes) that `LzoDecompress` and the LZO library read back. Pure.
+    LzoCompress,
+    /// `(data: Bytes, typesize: Int, level: Int, codec: Int, shuffle: Bool)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 116): one Blosc 1 chunk (the HDF5 filter 32001
+    /// PyTables writes). `codec` is Blosc's compressor code: 0 BloscLZ, 1 LZ4, 2 LZ4HC (written
+    /// as LZ4), 3 Snappy, 4 zlib, 5 Zstandard; `level` 1 to 9; `shuffle` byte-shuffles each block
+    /// by `typesize`. An argument outside those is an `Err`. Pure.
+    BloscCompress,
 }
 
 impl FramesFunction {
@@ -7197,6 +7227,8 @@ impl FramesFunction {
     pub const IO_FIRST_FORMAT: u32 = 115;
     /// The first format of the ORC run-length kernels.
     pub const ORC_FIRST_FORMAT: u32 = 116;
+    /// The first format of the HDF5 filter kernels (LZO and Blosc).
+    pub const HDF_FIRST_FORMAT: u32 = 116;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7235,11 +7267,17 @@ impl FramesFunction {
             | FramesFunction::OrcDecimalsRange
             | FramesFunction::OrcSpreadI64
             | FramesFunction::OrcSpreadF64 => Self::ORC_FIRST_FORMAT,
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress
+            | FramesFunction::PickleTexts
+            | FramesFunction::LzoCompress
+            | FramesFunction::BloscCompress => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 47] = [
+    pub const ALL: [FramesFunction; 53] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7287,6 +7325,12 @@ impl FramesFunction {
         FramesFunction::OrcDecimalsRange,
         FramesFunction::OrcSpreadI64,
         FramesFunction::OrcSpreadF64,
+        FramesFunction::LzoDecompress,
+        FramesFunction::BloscDecompress,
+        FramesFunction::LzfDecompress,
+        FramesFunction::PickleTexts,
+        FramesFunction::LzoCompress,
+        FramesFunction::BloscCompress,
     ];
 
     pub fn code(self) -> u8 {
@@ -7346,6 +7390,12 @@ impl FramesFunction {
             FramesFunction::OrcDecimalsRange => "OrcDecimalsRange",
             FramesFunction::OrcSpreadI64 => "OrcSpreadI64",
             FramesFunction::OrcSpreadF64 => "OrcSpreadF64",
+            FramesFunction::LzoDecompress => "LzoDecompress",
+            FramesFunction::BloscDecompress => "BloscDecompress",
+            FramesFunction::LzfDecompress => "LzfDecompress",
+            FramesFunction::PickleTexts => "PickleTexts",
+            FramesFunction::LzoCompress => "LzoCompress",
+            FramesFunction::BloscCompress => "BloscCompress",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7403,6 +7453,12 @@ impl FramesFunction {
                 | FramesFunction::OrcDecimalsRange
                 | FramesFunction::OrcSpreadI64
                 | FramesFunction::OrcSpreadF64
+                | FramesFunction::LzoDecompress
+                | FramesFunction::BloscDecompress
+                | FramesFunction::LzfDecompress
+                | FramesFunction::PickleTexts
+                | FramesFunction::LzoCompress
+                | FramesFunction::BloscCompress
         )
     }
 
@@ -7509,6 +7565,15 @@ impl FramesFunction {
                 Type::Int,
                 Type::Int,
             ],
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress => {
+                vec![Type::Bytes, Type::Int]
+            }
+            FramesFunction::PickleTexts | FramesFunction::LzoCompress => vec![Type::Bytes],
+            FramesFunction::BloscCompress => {
+                vec![Type::Bytes, Type::Int, Type::Int, Type::Int, Type::Bool]
+            }
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7658,6 +7723,18 @@ impl FramesFunction {
             ),
             FramesFunction::OrcBloomBuild => Type::Result(
                 Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress
+            | FramesFunction::LzoCompress
+            | FramesFunction::BloscCompress => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PickleTexts => Type::Result(
+                Box::new(Type::Record("TextMapping".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::BytesExpand => Type::Result(
@@ -8791,6 +8868,13 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the frames package's ORC run-length functions require artifact format 116",
+            ));
+        }
+        if self.format_version < FramesFunction::HDF_FIRST_FORMAT && artifact_uses_frames_hdf(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's LZO, LZF and Blosc kernels require artifact format 116",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
@@ -11771,6 +11855,14 @@ fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
             matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::IO_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_hdf(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::HDF_FIRST_FORMAT)
         })
     })
 }

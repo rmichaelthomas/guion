@@ -1,0 +1,63 @@
+# A group that is hard-linked under several names stays one group when a key is written below one of the names: the key shows under every
+# name. The files are made by evaluation/development/frames/make_hdf5_hardlinks.py (h5py); verify_hdf5_written.py opens the results and checks
+# that the names are still one object.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn one() -> Frame:
+    match frame_new([column_i64("a", [1, 2, 3])]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+# Whether the key reads, by this name of its group (the key list names each object once, under the first name it finds).
+fn has(path: Text, key: Text) -> Bool:
+    return is_ok(frame_read_hdf(path, key))
+
+fn copy_of(name: Text) -> Text:
+    let out = "fixtures/binary/hdf5/_written/hl_" + name + "_out.h5"
+    let _gone = fs_remove(out)
+    assert(is_ok(fs_copy("fixtures/binary/hdf5/hard/hl_" + name + ".h5", out)))
+    return out
+
+fn check(name: Text) -> Unit:
+    let path = copy_of(name)
+    assert(is_ok(frame_write_hdf(one(), path, "hard/h1")))
+    assert(has(path, "hard/h1"))
+    assert(has(path, "foreign/sub01/h1"))
+    assert(has(path, "hard_again/h1"))
+    # a key below a group whose parent is linked at the top too, and the group linked at the top
+    assert(is_ok(frame_write_hdf(one(), path, "alias_b/x")))
+    assert(has(path, "a/b/x"))
+    assert(has(path, "alias_b/x"))
+    assert(has(path, "alias_a/b/x"))
+    assert(has(path, "hard/h1"))
+    assert(has(path, "foreign/sub01/h1"))
+    # a key that is not under a shared group is written as before, and the earlier keys stay
+    assert(is_ok(frame_write_hdf(one(), path, "plain/y")))
+    assert(has(path, "plain/y"))
+    assert(has(path, "hard_again/h1"))
+    # removing one shows at every name
+    assert(is_ok(hdf_remove(path, "hard_again/h1")))
+    assert( not has(path, "hard/h1"))
+    assert( not has(path, "foreign/sub01/h1"))
+    assert(has(path, "a/b/x"))
+
+fn test_hard_linked_group_earliest() -> Unit:
+    check("earliest")
+
+fn test_hard_linked_group_latest() -> Unit:
+    check("latest")
+
+fn test_hard_linked_group_v3() -> Unit:
+    check("v3")
+
+fn test_hard_linked_group_user_block() -> Unit:
+    check("userblock")

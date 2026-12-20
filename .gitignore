@@ -53,3 +53,5 @@ __pycache__/
 
 # Binary-format test fixtures (the diffs a failing test writes)
 /packages/frames/fixtures/binary/_diff_*
+/packages/frames/fixtures/binary/hdf5/_written/
+/packages/frames/fixtures/binary/hdf5/_diff_*
