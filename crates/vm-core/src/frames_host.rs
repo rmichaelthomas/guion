@@ -354,6 +354,21 @@ pub fn run_frames(
         FramesFunction::InfiniteRows => crate::frames_text::infinite_rows(&operands, span)?,
         FramesFunction::FiniteFlags => crate::frames_text::finite_flags(&operands, budget, span)?,
         FramesFunction::F64Blank => crate::frames_text::f64_blank(&operands, budget, span)?,
+        FramesFunction::OrcRleDecode => crate::frames_orc::rle_decode(&operands, budget, span)?,
+        FramesFunction::OrcByteRleDecode => {
+            crate::frames_orc::byte_rle_decode(&operands, budget, span)?
+        }
+        FramesFunction::OrcRleEncode => crate::frames_orc::rle_encode(&operands, budget, span)?,
+        FramesFunction::OrcByteRleEncode => {
+            crate::frames_orc::byte_rle_encode(&operands, budget, span)?
+        }
+        FramesFunction::OrcBoolEncode => crate::frames_orc::bool_encode(&operands, budget, span)?,
+        FramesFunction::OrcDecimalsDecode => {
+            crate::frames_orc::decimals_decode(&operands, budget, span)?
+        }
+        FramesFunction::OrcDecimalsEncode => {
+            crate::frames_orc::decimals_encode(&operands, budget, span)?
+        }
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

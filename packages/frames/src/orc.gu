@@ -449,336 +449,14 @@ fn orc_unframe_from(data: Bytes, codec: Int, block: Int, from: Int, stop: Int, l
 # Run-length decoders
 # ---------------------------------------------------------------------------------------------------------------
 
-fn orc_byte_at(data: Bytes, at: Int) -> Int:
-    if at < 0 or at >= len(data):
-        return 0
-    return data[at]
-
-# The width in bits a 5-bit code of RLE version 2 stands for.
-fn orc_width_of(code: Int) -> Int:
-    if code < 24:
-        return code + 1
-    if code == 24:
-        return 26
-    if code == 25:
-        return 28
-    if code == 26:
-        return 30
-    if code == 27:
-        return 32
-    if code == 28:
-        return 40
-    if code == 29:
-        return 48
-    if code == 30:
-        return 56
-    return 64
-
-# The width a patch (gap and value together) is stored in: the closest of the widths the format allows.
-fn orc_closest_width(bits: Int) -> Int:
-    if bits <= 24:
-        if bits == 0:
-            return 1
-        return bits
-    if bits <= 26:
-        return 26
-    if bits <= 28:
-        return 28
-    if bits <= 30:
-        return 30
-    if bits <= 32:
-        return 32
-    if bits <= 40:
-        return 40
-    if bits <= 48:
-        return 48
-    if bits <= 56:
-        return 56
-    return 64
-
-# `count` unsigned values of `width` bits each, read most significant bit first from `at`, each added to `base` through
-# `place`. Returns the values (as unsigned numbers, 64-bit wide values wrapped) and the byte after the packed bits.
-record OrcPacked:
-    values: Array[i64]
-    next: Int
-
-fn orc_unpack(data: Bytes, at: Int, count: Int, width: Int) -> Result[OrcPacked, StdError]:
-    let nbytes = (count * width + 7) // 8
-    if at < 0 or nbytes > len(data) - at:
-        return Err(orc_fail("a run of packed integers is cut short"))
-    var out = array_i64_zeros([count])
-    if width % 8 == 0:
-        let step = width // 8
-        var i = 0
-        var p = at
-        while i < count:
-            var v = 0
-            var k = 0
-            while k < step:
-                set v = v * 256 + data[p + k]
-                set k = k + 1
-            if v >= 9223372036854775808:
-                set v = v - 18446744073709551616
-            set out = array_set(out, i, v)
-            set p = p + step
-            set i = i + 1
-        return Ok(OrcPacked(out, at + nbytes))
-    let shifts = [128, 64, 32, 16, 8, 4, 2, 1]
-    var i = 0
-    var bit = at * 8
-    while i < count:
-        var v = 0
-        var k = 0
-        while k < width:
-            let byte = data[bit // 8]
-            let b = (byte // shifts[bit % 8]) % 2
-            set v = v * 2 + b
-            set bit = bit + 1
-            set k = k + 1
-        if v >= 9223372036854775808:
-            set v = v - 18446744073709551616
-        set out = array_set(out, i, v)
-        set i = i + 1
-    return Ok(OrcPacked(out, at + nbytes))
-
-# A signed or unsigned base-128 integer (`signed` zigzag) of the stream at `at`.
-fn orc_stream_varint(data: Bytes, at: Int, signed: Bool) -> OrcVar:
-    let v = orc_varint(data, at, len(data))
-    if v.next < 0:
-        return v
-    if signed:
-        return OrcVar(orc_unzig(v.value), v.next)
-    return v
-
-# Integer run-length encoding, version 1: runs (3 to 130 values with a step between -128 and 127) and literals (1 to 128).
-fn orc_rle_v1(data: Bytes, count: Int, signed: Bool) -> Result[Array[i64], StdError]:
-    var out = array_i64_zeros([count])
-    var at = 0
-    var done = 0
-    let size = len(data)
-    while done < count:
-        if at >= size:
-            return Err(orc_fail("an integer stream ends before its " + int_to_text(count) + " values"))
-        var control = data[at]
-        set at = at + 1
-        if control < 128:
-            let length = control + 3
-            if at >= size:
-                return Err(orc_fail("an integer run is cut short"))
-            var delta = data[at]
-            if delta >= 128:
-                set delta = delta - 256
-            set at = at + 1
-            let base = orc_stream_varint(data, at, signed)
-            if base.next < 0:
-                return Err(orc_fail("an integer run is cut short"))
-            set at = base.next
-            var k = 0
-            while k < length and done < count:
-                set out = array_set(out, done, orc_wrap(base.value + k * delta))
-                set done = done + 1
-                set k = k + 1
-        else:
-            let length = 256 - control
-            var k = 0
-            while k < length and done < count:
-                let v = orc_stream_varint(data, at, signed)
-                if v.next < 0:
-                    return Err(orc_fail("an integer run is cut short"))
-                set at = v.next
-                set out = array_set(out, done, orc_wrap(v.value))
-                set done = done + 1
-                set k = k + 1
-            if k < length:
-                let skipped = 0
-    return Ok(out)
-
-# Integer run-length encoding, version 2: short repeat, direct, patched base and delta runs.
-fn orc_rle_v2(data: Bytes, count: Int, signed: Bool) -> Result[Array[i64], StdError]:
-    var out = array_i64_zeros([count])
-    var at = 0
-    var done = 0
-    let size = len(data)
-    while done < count:
-        if at >= size:
-            return Err(orc_fail("an integer stream ends before its " + int_to_text(count) + " values"))
-        let first = data[at]
-        let kind = first // 64
-        if kind == 0:
-            let width = (first // 8) % 8 + 1
-            let repeat = first % 8 + 3
-            if size - at < 1 + width:
-                return Err(orc_fail("a short-repeat run is cut short"))
-            var v = 0
-            var k = 0
-            while k < width:
-                set v = v * 256 + data[at + 1 + k]
-                set k = k + 1
-            if signed:
-                set v = orc_unzig(v)
-            else if v >= 9223372036854775808:
-                set v = v - 18446744073709551616
-            set at = at + 1 + width
-            var j = 0
-            while j < repeat and done < count:
-                set out = array_set(out, done, v)
-                set done = done + 1
-                set j = j + 1
-        else if kind == 1:
-            if size - at < 2:
-                return Err(orc_fail("a direct run is cut short"))
-            let width = orc_width_of((first // 2) % 32)
-            let length = (first % 2) * 256 + data[at + 1] + 1
-            let packed = orc_unpack(data, at + 2, length, width)?
-            set at = packed.next
-            var j = 0
-            while j < length and done < count:
-                var v = array_get(packed.values, j)
-                if signed:
-                    if v < 0:
-                        set v = v + 18446744073709551616
-                    set v = orc_unzig(v)
-                set out = array_set(out, done, v)
-                set done = done + 1
-                set j = j + 1
-        else if kind == 2:
-            if size - at < 4:
-                return Err(orc_fail("a patched-base run is cut short"))
-            let width = orc_width_of((first // 2) % 32)
-            let length = (first % 2) * 256 + data[at + 1] + 1
-            let third = data[at + 2]
-            let base_bytes = third // 32 + 1
-            let patch_width = orc_width_of(third % 32)
-            let fourth = data[at + 3]
-            let gap_width = fourth // 32 + 1
-            let patch_count = fourth % 32
-            var p = at + 4
-            if size - p < base_bytes:
-                return Err(orc_fail("a patched-base run is cut short"))
-            var base = 0
-            var k = 0
-            while k < base_bytes:
-                set base = base * 256 + data[p + k]
-                set k = k + 1
-            set p = p + base_bytes
-            let sign_bit = orc_pow2(8 * base_bytes - 1)
-            if base >= sign_bit:
-                set base = 0 - (base - sign_bit)
-            let packed = orc_unpack(data, p, length, width)?
-            set p = packed.next
-            let entry = orc_closest_width(gap_width + patch_width)
-            let patches = orc_unpack(data, p, patch_count, entry)?
-            set p = patches.next
-            var values = packed.values
-            var position = 0
-            var j = 0
-            let patch_mod = orc_pow2(patch_width)
-            while j < patch_count:
-                var raw = array_get(patches.values, j)
-                if raw < 0:
-                    set raw = raw + 18446744073709551616
-                let gap = raw // patch_mod
-                let patch = raw % patch_mod
-                set position = position + gap
-                if patch != 0 or gap != 255:
-                    if position >= length:
-                        return Err(orc_fail("a patch of a patched-base run lies outside the run"))
-                    var low = array_get(values, position)
-                    if low < 0:
-                        set low = low + 18446744073709551616
-                    set values = array_set(values, position, orc_wrap(low + patch * (orc_pow2(width))))
-                set j = j + 1
-            set at = p
-            var q = 0
-            while q < length and done < count:
-                set out = array_set(out, done, orc_wrap(base + array_get(values, q)))
-                set done = done + 1
-                set q = q + 1
-        else:
-            if size - at < 2:
-                return Err(orc_fail("a delta run is cut short"))
-            let code = (first // 2) % 32
-            let length = (first % 2) * 256 + data[at + 1] + 1
-            var p = at + 2
-            let base = orc_stream_varint(data, p, signed)
-            if base.next < 0:
-                return Err(orc_fail("a delta run is cut short"))
-            set p = base.next
-            let step = orc_stream_varint(data, p, true)
-            if step.next < 0:
-                return Err(orc_fail("a delta run is cut short"))
-            set p = step.next
-            var current = orc_wrap(base.value)
-            if done < count:
-                set out = array_set(out, done, current)
-                set done = done + 1
-            if code == 0:
-                var j = 1
-                while j < length and done < count:
-                    set current = orc_wrap(current + step.value)
-                    set out = array_set(out, done, current)
-                    set done = done + 1
-                    set j = j + 1
-            else:
-                let width = orc_width_of(code)
-                set current = orc_wrap(current + step.value)
-                if length > 1 and done < count:
-                    set out = array_set(out, done, current)
-                    set done = done + 1
-                if length > 2:
-                    let packed = orc_unpack(data, p, length - 2, width)?
-                    set p = packed.next
-                    var j = 0
-                    while j < length - 2 and done < count:
-                        var d = array_get(packed.values, j)
-                        if d < 0:
-                            set d = d + 18446744073709551616
-                        if step.value < 0:
-                            set current = orc_wrap(current - d)
-                        else:
-                            set current = orc_wrap(current + d)
-                        set out = array_set(out, done, current)
-                        set done = done + 1
-                        set j = j + 1
-            set at = p
-    return Ok(out)
-
 # Byte run-length encoding: runs of 3 to 130 equal bytes and literals of 1 to 128 bytes. Gives exactly `count` bytes (the
 # stream may go on after them).
 fn orc_byte_rle(data: Bytes, count: Int) -> Result[Bytes, StdError]:
-    if not orc_promise_ok(count, len(data), 65):
-        return Err(orc_fail("a byte stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
-    var pieces: List[Bytes] = []
-    var at = 0
-    var done = 0
-    let size = len(data)
-    while done < count:
-        if at >= size:
-            return Err(orc_fail("a byte stream ends before its " + int_to_text(count) + " values"))
-        let control = data[at]
-        set at = at + 1
-        if control < 128:
-            if at >= size:
-                return Err(orc_fail("a byte run is cut short"))
-            var value = data[at]
-            set at = at + 1
-            var take = control + 3
-            if take > count - done:
-                set take = count - done
-            if value >= 128:
-                set value = value - 256
-            set pieces = list_push(pieces, array_to_bytes(array_i8_full([take], value)))
-            set done = done + take
-        else:
-            var take = 256 - control
-            if take > count - done:
-                set take = count - done
-            if take > size - at:
-                return Err(orc_fail("a literal byte run is cut short"))
-            set pieces = list_push(pieces, bytes_slice(data, at, at + take))
-            set at = at + take
-            set done = done + take
-    return Ok(bytes_join(pieces))
+    match native_orc_byte_rle_decode(data, count):
+        Ok(bytes):
+            return Ok(bytes)
+        Err(problem):
+            return Err(orc_fail(problem.message))
 
 # The bits of bytes, most significant bit first, as flags (`count` of them).
 fn orc_bits_msb(packed: Bytes, count: Int) -> Array[bool]:
@@ -806,13 +484,16 @@ fn orc_bools(data: Bytes, count: Int) -> Result[Array[bool], StdError]:
 fn orc_rle_ints(data: Bytes, count: Int, v2: Bool, signed: Bool) -> Result[Array[i64], StdError]:
     if count == 0:
         return Ok(orc_no_ints())
+    var mode = 0
     if v2:
-        if not orc_promise_ok(count, len(data), 256):
-            return Err(orc_fail("an integer stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
-        return orc_rle_v2(data, count, signed)
-    if not orc_promise_ok(count, len(data), 66):
-        return Err(orc_fail("an integer stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
-    return orc_rle_v1(data, count, signed)
+        set mode = mode + 1
+    if signed:
+        set mode = mode + 2
+    match native_orc_rle_decode(data, count, mode):
+        Ok(values):
+            return Ok(values)
+        Err(problem):
+            return Err(orc_fail(problem.message))
 
 # ---------------------------------------------------------------------------------------------------------------
 # The footer
@@ -917,8 +598,6 @@ fn orc_check_types(types: List[OrcType]) -> Result[Unit, StdError]:
         return Err(orc_fail("the file has no schema"))
     if count > orc_max_types():
         return Err(orc_fail("the schema has " + int_to_text(count) + " types, more than " + int_to_text(orc_max_types())))
-    if types[0].kind != 12:
-        return Err(orc_fail("the root type is " + orc_type_kind_name(types[0].kind) + ", not a struct"))
     var parent = array_i64_full([count], -1)
     var depth = array_i64_zeros([count])
     var id = 0
@@ -1306,79 +985,66 @@ fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], prese
         return column_from_codes(name, array_i64_zeros([rows]), [], valid)
     return column_from_codes(name, orc_spread_i64(remapped, valid), found.unique, valid)
 
-# Signed base-128 varints (zigzag), `count` of them, as unscaled decimal values (any size).
-fn orc_varints(data: Bytes, count: Int) -> Result[List[Int], StdError]:
-    if not orc_promise_ok(count, len(data), 1):
-        return Err(orc_fail("a decimal stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
-    var out: List[Int] = []
-    var at = 0
-    let size = len(data)
-    while len(out) < count:
-        var value = 0
-        var scale = 1
-        var used = 0
-        var finished = false
-        while at < size and not finished:
-            let b = data[at]
-            set at = at + 1
-            set used = used + 1
-            set value = value + (b % 128) * scale
-            set scale = scale * 128
-            if b < 128:
-                set finished = true
-            if used > 20 and not finished:
-                return Err(orc_fail("a decimal value has more than 140 bits"))
-        if not finished:
-            return Err(orc_fail("a decimal stream ends before its " + int_to_text(count) + " values"))
-        set out = list_push(out, orc_unzig(value))
-    return Ok(out)
+# Present values of 16 bytes each laid out one for each row (a zero value for a missing row).
+fn orc_spread_wide(data: Bytes, valid: Array[bool], rows: Int) -> Result[Bytes, StdError]:
+    if array_size(valid) == 0:
+        return Ok(data)
+    let present = len(data) // 16
+    let offsets = array_mul_scalar(array_sub_scalar(array_cumsum(array_i64_full([present + 2], 1)), 1), 16)
+    let padded = bytes_join([data, array_to_bytes(array_i64_zeros([2]))])
+    let codes = array_where(valid, orc_ranks(valid, present), array_i64_full([rows], present))
+    match native_bytes_expand(padded, offsets, codes):
+        Ok(spread):
+            return Ok(spread)
+        Err(problem):
+            return Err(orc_fail(problem.message))
 
-fn orc_pow10(count: Int) -> Int:
+fn orc_decimal_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int) -> Result[Column, StdError]:
+    var precision = t.precision
+    var scale = t.scale
+    let old_type = precision == 0 and scale == 0
+    if old_type:
+        # a type of Hive's first writers: precision 38, and the scale is the one the values carry
+        set precision = 38
+        set scale = 0
+    if precision < 1 or precision > 38 or scale < 0 or scale > precision:
+        return Err(orc_unsupported("a decimal of precision " + int_to_text(precision) + " and scale " + int_to_text(scale)))
+    let enc = orc_encoding(ctx, id)
+    var wide = orc_empty_bytes()
+    if present > 0 and not map_has(ctx.streams, orc_key(id, 5)):
+        # the newer layout of precisions up to 18: the unscaled values as one run-length stream, all of the type's scale
+        let plain = orc_rle_ints(orc_need(ctx, id, 1, present)?, present, true, true)?
+        if precision > 18:
+            return Err(orc_fail("column `" + name + "` is a decimal of precision " + int_to_text(precision) + " with no scale stream"))
+        let limit = orc_pow10_small(precision)
+        if array_max(plain) >= limit or array_min(plain) <= -limit:
+            return Err(orc_value_fail("column `" + name + "` has a decimal with more than " + int_to_text(precision) + " digits"))
+        let sign = array_where(array_lt_scalar(plain, 0), array_i64_full([present], -1), array_i64_zeros([present]))
+        set wide = array_to_bytes(array_flatten(array_transpose(array_stack([plain, sign]))))
+    else if present > 0:
+        let scales = orc_rle_ints(orc_need(ctx, id, 5, present)?, present, orc_is_v2(enc), true)?
+        if old_type:
+            set scale = array_max(scales)
+            if scale > 38:
+                return Err(orc_unsupported("a decimal of scale " + int_to_text(scale)))
+        match native_orc_decimals_decode(orc_need(ctx, id, 1, present)?, scales, scale, precision):
+            Ok(made):
+                set wide = made
+            Err(problem):
+                return Err(orc_value_fail("column `" + name + "`: " + problem.message))
+    let spread = orc_spread_wide(wide, valid, rows)?
+    var made = column_assemble(name, "decimal", valid, orc_no_ints(), spread, [], "")
+    set made = column_with_meta(made, "precision", int_to_text(precision))
+    set made = column_with_meta(made, "scale", int_to_text(scale))
+    return Ok(made)
+
+fn orc_pow10_small(count: Int) -> Int:
     var total = 1
     var at = 0
     while at < count:
         set total = total * 10
         set at = at + 1
     return total
-
-fn orc_decimal_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int) -> Result[Column, StdError]:
-    var precision = t.precision
-    var scale = t.scale
-    if precision == 0 and scale == 0:
-        # a type of Hive's first writers: precision 38 and scale 10
-        set precision = 38
-        set scale = 10
-    if precision < 1 or precision > 38 or scale < 0 or scale > precision:
-        return Err(orc_unsupported("a decimal of precision " + int_to_text(precision) + " and scale " + int_to_text(scale)))
-    let enc = orc_encoding(ctx, id)
-    let units = orc_varints(orc_need(ctx, id, 1, present)?, present)?
-    let scales = orc_rle_ints(orc_need(ctx, id, 5, present)?, present, orc_is_v2(enc), true)?
-    var values: List[Option[Int]] = []
-    var at = 0
-    var row = 0
-    while row < rows:
-        if array_size(valid) == 0 or array_get(valid, row):
-            var v = units[at]
-            let s = array_get(scales, at)
-            if s < 0 or s > 76:
-                return Err(orc_value_fail("column `" + name + "` has a decimal of scale " + int_to_text(s)))
-            if s < scale:
-                set v = v * orc_pow10(scale - s)
-            else if s > scale:
-                let cut = orc_pow10(s - scale)
-                if v % cut != 0:
-                    return Err(orc_value_fail("column `" + name + "` row " + int_to_text(row) + " has a decimal with more than " + int_to_text(scale) + " digits after the point"))
-                set v = v // cut
-            set values = list_push(values, Some(v))
-            set at = at + 1
-        else:
-            set values = list_push(values, None)
-        set row = row + 1
-    match column_decimal_unscaled(name, values, precision, scale):
-        Ok(made):
-            return Ok(made)
-        Err(problem):
-            return Err(orc_value_fail("column `" + name + "`: " + problem.message))
 
 fn orc_is_utc_zone(zone: Text) -> Bool:
     return zone == "" or zone == "UTC" or zone == "utc" or zone == "Z" or zone == "Etc/UTC" or zone == "GMT" or zone == "Etc/GMT" or zone == "UCT" or zone == "Etc/UCT" or zone == "Zulu" or zone == "Etc/Zulu" or zone == "Universal" or zone == "Etc/Universal" or zone == "GMT0" or zone == "Etc/GMT0" or zone == "Greenwich" or zone == "Etc/Greenwich"
@@ -1607,10 +1273,15 @@ pub fn orc_read_with_filters(options: OrcReadOptions, filters: List[List[Parquet
 pub fn orc_read_with_stripes(options: OrcReadOptions, stripes: List[Int]) -> OrcReadOptions:
     return OrcReadOptions(options.columns, options.filters, stripes)
 
+# A file whose root is not a struct (the examples of the ORC project have some) holds one column, named `_col0`.
 fn orc_field_ids(file: OrcFile) -> List[Int]:
+    if file.types[0].kind != 12:
+        return [0]
     return file.types[0].subtypes
 
 fn orc_field_names(file: OrcFile) -> List[Text]:
+    if file.types[0].kind != 12:
+        return ["_col0"]
     return file.types[0].names
 
 # The stripes to read, as numbers.

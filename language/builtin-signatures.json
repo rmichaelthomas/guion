@@ -6061,6 +6061,69 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "BytesExpand"
+    },
+    {
+      "name": "native_orc_rle_decode",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Array[i64], Record[StdError]]",
+      "operation": "OrcRleDecode"
+    },
+    {
+      "name": "native_orc_byte_rle_decode",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcByteRleDecode"
+    },
+    {
+      "name": "native_orc_rle_encode",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Bytes",
+      "operation": "OrcRleEncode"
+    },
+    {
+      "name": "native_orc_byte_rle_encode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "OrcByteRleEncode"
+    },
+    {
+      "name": "native_orc_bool_encode",
+      "parameters": [
+        "Array[bool]"
+      ],
+      "result": "Bytes",
+      "operation": "OrcBoolEncode"
+    },
+    {
+      "name": "native_orc_decimals_decode",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsDecode"
+    },
+    {
+      "name": "native_orc_decimals_encode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsEncode"
     }
   ]
 }

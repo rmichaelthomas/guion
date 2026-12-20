@@ -1918,6 +1918,72 @@ fn main() -> Int:
     );
 }
 
+/// The ORC run-length kernels (codes 36 to 42, artifact format 116) give the browser VM the same answers as the native
+/// runtime: values written and read back, runs of both versions, and the `Err` of a count the bytes cannot hold, a stream
+/// cut short or a decimal that loses digits or has too many.
+#[test]
+fn browser_orc_kernels_match_native() {
+    agree(
+        "frames-orc-kernels",
+        r##"import "std:types"
+
+fn ints_text(result: Result[Array[i64], StdError]) -> Text:
+    match result:
+        Ok(found):
+            var out = "i"
+            var at = 0
+            while at < array_size(found):
+                set out = out + "," + int_to_text(array_get(found, at))
+                set at = at + 1
+            return out
+        Err(problem):
+            return problem.code
+
+fn bytes_text(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let values = array_i64([5, 5, 5, 5, 5, 1, 2, 3, 4, 100, 7, 0 - 3, 0 - 9, 0 - 9, 0 - 9, 40000, 123456789012])
+    let packed = native_orc_rle_encode(values, 2)
+    var out = ints_text(native_orc_rle_decode(packed, 17, 3))
+    set out = out + "|" + int_to_text(len(packed))
+    set out = out + "|" + ints_text(native_orc_rle_decode(packed, 18, 3))
+    set out = out + "|" + ints_text(native_orc_rle_decode(bytes_from_ints([253, 1, 2, 3]), 3, 2))
+    set out = out + "|" + ints_text(native_orc_rle_decode(bytes_from_ints([1, 0, 14, 254, 2, 4]), 6, 2))
+    set out = out + "|" + ints_text(native_orc_rle_decode(bytes_from_ints([1]), 4, 3))
+    set out = out + "|" + ints_text(native_orc_rle_decode(bytes_from_ints([1]), 0 - 1, 3))
+    let flags = array_bool([true, false, true, true, false, false, false, false, true, true])
+    let boolean = native_orc_bool_encode(flags)
+    set out = out + "|" + int_to_text(len(boolean)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(boolean))))
+    let raw = bytes_from_ints([9, 9, 9, 9, 9, 9, 1, 2, 3])
+    let runs = native_orc_byte_rle_encode(raw)
+    set out = out + "|" + bytes_text(native_orc_byte_rle_decode(runs, 9))
+    set out = out + "|" + bytes_text(native_orc_byte_rle_decode(runs, 99))
+    set out = out + "|" + bytes_text(native_orc_byte_rle_decode(bytes_from_ints([253, 1]), 3))
+    let wide = bytes_from_ints([2, 4, 3])
+    set out = out + "|" + bytes_text(native_orc_decimals_decode(wide, array_i64([2, 3, 0]), 3, 10))
+    set out = out + "|" + bytes_text(native_orc_decimals_decode(wide, array_i64([2, 3, 0]), 1, 10))
+    set out = out + "|" + bytes_text(native_orc_decimals_decode(wide, array_i64([2, 3, 0]), 3, 1))
+    set out = out + "|" + bytes_text(native_orc_decimals_decode(wide, array_i64([2, 3, 0, 0]), 3, 10))
+    match native_orc_decimals_decode(wide, array_i64([2, 3, 0]), 3, 10):
+        Ok(made):
+            set out = out + "|" + bytes_text(native_orc_decimals_encode(made))
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["i,5,5,5,5,5,1,2,3,4,100,7,-3,-9,-9,-9,40000,123456789012|25|E_ORC_STREAM|i,-1,1,-2|i,7,7,7,7,1,2|E_ORC_STREAM|E_ORC_STREAM|3:622|9:60|E_ORC_STREAM|E_ORC_STREAM|48:3878|E_ORC_DECIMAL|E_ORC_DECIMAL|E_ORC_STREAM|4:214"],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

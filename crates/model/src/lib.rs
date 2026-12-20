@@ -7160,6 +7160,20 @@ pub enum FramesFunction {
     /// infinity); any other width, or bytes that are not a whole number of values, give an empty
     /// array. Pure.
     FiniteFlags,
+    /// `(data: Bytes, count: Int, mode: Int)` -> `Result[Array[i64], Record[StdError]]` (format 116): `count` integers of an ORC integer run-length stream; `mode` bit 0 is run-length encoding version 2 (version 1 when clear), bit 1 is signed. A stream that cannot hold `count` values, a run cut short or a result over the allocation limit is an `Err`. Pure.
+    OrcRleDecode,
+    /// `(data: Bytes, count: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): `count` bytes of an ORC byte run-length stream. Pure.
+    OrcByteRleDecode,
+    /// `(values: Array[i64], mode: Int)` -> `Bytes` (format 116): the values as an ORC integer run-length version 2 stream (short repeat, delta and direct runs); `mode` bit 1 is signed. Pure.
+    OrcRleEncode,
+    /// `(data: Bytes)` -> `Bytes` (format 116): the bytes as an ORC byte run-length stream. Pure.
+    OrcByteRleEncode,
+    /// `(flags: Array[bool])` -> `Bytes` (format 116): the flags packed most significant bit first and byte run-length encoded, as ORC writes a boolean or present stream. Pure.
+    OrcBoolEncode,
+    /// `(data: Bytes, scales: Array[i64], scale: Int, precision: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the zigzag varints of an ORC decimal column, each rescaled from its own scale to `scale` and checked against `precision`, as 16 little-endian two's-complement bytes each. A value that loses digits, has too many digits or a stream cut short is an `Err`. Pure.
+    OrcDecimalsDecode,
+    /// `(data: Bytes)` -> `Result[Bytes, Record[StdError]]` (format 116): 16-byte little-endian two's-complement decimals as the zigzag varints of an ORC decimal column. Pure.
+    OrcDecimalsEncode,
 }
 
 impl FramesFunction {
@@ -7169,6 +7183,8 @@ impl FramesFunction {
     /// The first format of the JSON reader, the row writer, the SQLite column functions, the text
     /// cell reader and the HTML reader.
     pub const IO_FIRST_FORMAT: u32 = 115;
+    /// The first format of the ORC run-length kernels.
+    pub const ORC_FIRST_FORMAT: u32 = 116;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7196,11 +7212,18 @@ impl FramesFunction {
             | FramesFunction::F64Blank
             | FramesFunction::InfiniteRows
             | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
+            FramesFunction::OrcRleDecode
+            | FramesFunction::OrcByteRleDecode
+            | FramesFunction::OrcRleEncode
+            | FramesFunction::OrcByteRleEncode
+            | FramesFunction::OrcBoolEncode
+            | FramesFunction::OrcDecimalsDecode
+            | FramesFunction::OrcDecimalsEncode => Self::ORC_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 36] = [
+    pub const ALL: [FramesFunction; 43] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7237,6 +7260,13 @@ impl FramesFunction {
         FramesFunction::F64Blank,
         FramesFunction::InfiniteRows,
         FramesFunction::FiniteFlags,
+        FramesFunction::OrcRleDecode,
+        FramesFunction::OrcByteRleDecode,
+        FramesFunction::OrcRleEncode,
+        FramesFunction::OrcByteRleEncode,
+        FramesFunction::OrcBoolEncode,
+        FramesFunction::OrcDecimalsDecode,
+        FramesFunction::OrcDecimalsEncode,
     ];
 
     pub fn code(self) -> u8 {
@@ -7285,6 +7315,13 @@ impl FramesFunction {
             FramesFunction::F64Blank => "F64Blank",
             FramesFunction::InfiniteRows => "InfiniteRows",
             FramesFunction::FiniteFlags => "FiniteFlags",
+            FramesFunction::OrcRleDecode => "OrcRleDecode",
+            FramesFunction::OrcByteRleDecode => "OrcByteRleDecode",
+            FramesFunction::OrcRleEncode => "OrcRleEncode",
+            FramesFunction::OrcByteRleEncode => "OrcByteRleEncode",
+            FramesFunction::OrcBoolEncode => "OrcBoolEncode",
+            FramesFunction::OrcDecimalsDecode => "OrcDecimalsDecode",
+            FramesFunction::OrcDecimalsEncode => "OrcDecimalsEncode",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7331,6 +7368,13 @@ impl FramesFunction {
                 | FramesFunction::F64Blank
                 | FramesFunction::InfiniteRows
                 | FramesFunction::FiniteFlags
+                | FramesFunction::OrcRleDecode
+                | FramesFunction::OrcByteRleDecode
+                | FramesFunction::OrcRleEncode
+                | FramesFunction::OrcByteRleEncode
+                | FramesFunction::OrcBoolEncode
+                | FramesFunction::OrcDecimalsDecode
+                | FramesFunction::OrcDecimalsEncode
         )
     }
 
@@ -7408,6 +7452,13 @@ impl FramesFunction {
             FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
             FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
             FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcRleDecode => vec![Type::Bytes, Type::Int, Type::Int],
+            FramesFunction::OrcByteRleDecode => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcRleEncode => vec![Type::Array(ElementType::I64), Type::Int],
+            FramesFunction::OrcByteRleEncode => vec![Type::Bytes],
+            FramesFunction::OrcBoolEncode => vec![Type::Array(ElementType::Bool)],
+            FramesFunction::OrcDecimalsDecode => vec![Type::Bytes, Type::Array(ElementType::I64), Type::Int, Type::Int],
+            FramesFunction::OrcDecimalsEncode => vec![Type::Bytes],
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7524,6 +7575,13 @@ impl FramesFunction {
             FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
+            FramesFunction::OrcRleDecode => Type::Result(Box::new(Type::Array(ElementType::I64)), Box::new(Type::Record("StdError".into()))),
+            FramesFunction::OrcByteRleDecode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
+            FramesFunction::OrcRleEncode => Type::Bytes,
+            FramesFunction::OrcByteRleEncode => Type::Bytes,
+            FramesFunction::OrcBoolEncode => Type::Bytes,
+            FramesFunction::OrcDecimalsDecode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
+            FramesFunction::OrcDecimalsEncode => Type::Result(Box::new(Type::Bytes), Box::new(Type::Record("StdError".into()))),
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
@@ -8229,7 +8287,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 115;
+    pub const CURRENT_VERSION: u32 = 116;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8648,6 +8706,12 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::ORC_FIRST_FORMAT && artifact_uses_frames_orc(self) {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's ORC run-length functions require artifact format 116",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
@@ -11616,10 +11680,18 @@ fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
     })
 }
 
+fn artifact_uses_frames_orc(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::ORC_FIRST_FORMAT)
+        })
+    })
+}
+
 fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
-            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::IO_FIRST_FORMAT)
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::IO_FIRST_FORMAT)
         })
     })
 }
