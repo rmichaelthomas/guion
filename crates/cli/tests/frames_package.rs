@@ -75,7 +75,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_display.gu", 75),
         ("tests_docio.gu", 42),
         ("tests_docio_pandas.gu", 65),
-        ("tests_frame.gu", 1084),
+        ("tests_frame.gu", 1086),
         ("tests_hdf5.gu", 8),
         ("tests_hdf5_big.gu", 2),
         ("tests_hdf5_chunks.gu", 6),
