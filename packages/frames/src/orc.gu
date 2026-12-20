@@ -1696,18 +1696,24 @@ pub record OrcReadOptions:
     columns: List[Text]
     filters: List[List[ParquetFilter]]
     stripes: List[Int]
+    chunk: Int
 
 pub fn orc_read_options() -> OrcReadOptions:
-    return OrcReadOptions([], [], [])
+    return OrcReadOptions([], [], [], 0)
 
 pub fn orc_read_with_columns(options: OrcReadOptions, columns: List[Text]) -> OrcReadOptions:
-    return OrcReadOptions(columns, options.filters, options.stripes)
+    return OrcReadOptions(columns, options.filters, options.stripes, options.chunk)
 
 pub fn orc_read_with_filters(options: OrcReadOptions, filters: List[List[ParquetFilter]]) -> OrcReadOptions:
-    return OrcReadOptions(options.columns, filters, options.stripes)
+    return OrcReadOptions(options.columns, filters, options.stripes, options.chunk)
 
 pub fn orc_read_with_stripes(options: OrcReadOptions, stripes: List[Int]) -> OrcReadOptions:
-    return OrcReadOptions(options.columns, options.filters, stripes)
+    return OrcReadOptions(options.columns, options.filters, stripes, options.chunk)
+
+# Reads each field of a stripe `groups` row groups at a time (0, the default, reads a field whole unless its streams are longer than a run may
+# hold in one value): the memory of a stripe's streams is what a run of that many groups needs. The values are the same.
+pub fn orc_read_with_chunk(options: OrcReadOptions, groups: Int) -> OrcReadOptions:
+    return OrcReadOptions(options.columns, options.filters, options.stripes, groups)
 
 # A file whose root is not a struct (the examples of the ORC project have some) holds one column, named `_col0`.
 fn orc_field_ids(file: OrcFile) -> List[Int]:
@@ -2387,36 +2393,125 @@ fn orc_empty_columns(file: OrcFile, data: OrcSrc, picks: List[Int]) -> Result[Li
         set out = list_push(out, orc_decode(ctx, ids[pick], names[pick], 0, 0)?)
     return Ok(out)
 
+# Whether an error says that a stream is longer than a run may hold in one value, raw or once decompressed.
+fn orc_over_limit(problem: StdError) -> Bool:
+    return text_contains(problem.message, "more than a run may hold") or text_contains(problem.message, "once decompressed") or text_contains(problem.message, "exceed the ceiling")
+
+fn orc_max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+# The runs cut into runs of at most `size` row groups.
+fn orc_split_runs(runs: List[List[Int]], size: Int) -> List[List[Int]]:
+    var out: List[List[Int]] = []
+    for run in runs:
+        var first = run[0]
+        while first <= run[1]:
+            let last = docio_min(first + size - 1, run[1])
+            set out = list_push(out, [first, last])
+            set first = last + 1
+    return out
+
+# A field decoded a run of `size` row groups at a time (the groups that stay, when filters kept some); `None` when the stripe's
+# row index cannot lead there.
+fn orc_decode_chunks(ctx: OrcCtx, id: Int, name: Text, kept: Option[List[Bool]], size: Int) -> Result[Option[Column], StdError]:
+    let stride = ctx.file.stride
+    if stride <= 0 or ctx.rows == 0:
+        return Ok(None)
+    let groups = (ctx.rows + stride - 1) // stride
+    var runs: List[List[Int]] = [[0, groups - 1]]
+    match kept:
+        Some(flags):
+            set runs = orc_runs(flags)
+        None:
+            let nothing = 0
+    if len(runs) == 0:
+        return Ok(None)
+    return orc_decode_groups(ctx, id, name, orc_split_runs(runs, size), groups)
+
+# A field whose streams are longer than a run may hold in one value, decoded a run of row groups at a time: as many groups as the
+# longest stream says a quarter of the limit holds, and half as many again while a run does not decode (compressed streams grow);
+# `None` when the row index cannot lead there, even a group at a time.
+fn orc_decode_big(ctx: OrcCtx, id: Int, name: Text, kept: Option[List[Bool]]) -> Result[Option[Column], StdError]:
+    let stride = ctx.file.stride
+    if stride <= 0 or ctx.rows == 0:
+        return Ok(None)
+    let groups = (ctx.rows + stride - 1) // stride
+    var longest = 1
+    for member in orc_subtree(ctx.file, id):
+        for kind in [0, 1, 2, 5]:
+            match map_get(ctx.streams, orc_key(member, kind)):
+                Some(stream):
+                    if stream.length > longest:
+                        set longest = stream.length
+                None:
+                    let nothing = 0
+    var size = orc_max(1, ((orc_range_limit() // 4) * groups) // longest)
+    var done = false
+    while not done:
+        match orc_decode_chunks(ctx, id, name, kept, size)?:
+            Some(column):
+                return Ok(Some(column))
+            None:
+                if size == 1:
+                    set done = true
+                set size = orc_max(1, size // 2)
+    return Ok(None)
+
+# One field of a stripe decoded as a whole or from the row groups that stay.
+fn orc_stripe_column(ctx: OrcCtx, id: Int, name: Text, kept: Option[List[Bool]], runs: List[List[Int]], rows: Array[i64]) -> Result[Column, StdError]:
+    match kept:
+        None:
+            return orc_decode(ctx, id, name, ctx.rows, 0)
+        Some(groups):
+            var made: Option[Column] = None
+            if len(runs) > 0:
+                set made = orc_decode_groups(ctx, id, name, runs, len(groups))?
+            else:
+                set made = Some(orc_decode(ctx, id, name, 0, 0)?)
+            match made:
+                Some(column):
+                    return Ok(column)
+                None:
+                    return Ok(column_take(orc_decode(ctx, id, name, ctx.rows, 0)?, rows))
+
 # One stripe as a frame of the fields `needed` (field numbers), with the rows the filters allow. The row groups the row index
 # rules out are not decoded: each field is decoded from the groups that stay (a field the row index cannot lead into is
-# decoded whole and cut down), and the filters then choose among those rows.
-fn orc_stripe_frame(data: OrcSrc, file: OrcFile, number: Int, needed: List[Int], plans: List[List[OrcPlan]]) -> Result[Frame, StdError]:
+# decoded whole and cut down), and the filters then choose among those rows. With `chunk` above 0 each field is decoded `chunk` row
+# groups at a time where the row index allows, and a field whose streams are longer than a run may hold in one value is decoded a
+# run of groups at a time whatever `chunk` is.
+fn orc_stripe_frame(data: OrcSrc, file: OrcFile, number: Int, needed: List[Int], plans: List[List[OrcPlan]], chunk: Int) -> Result[Frame, StdError]:
     let names = orc_pad_names(orc_field_names(file))
     let ids = orc_field_ids(file)
     let ctx = orc_stripe_ctx(data, file, file.stripes[number])?
     var kept: Option[List[Bool]] = None
     if len(plans) > 0:
         set kept = orc_kept_groups(ctx, plans)?
-    var columns: List[Column] = []
+    var runs: List[List[Int]] = []
+    var rows = array_i64_zeros([0])
     match kept:
-        None:
-            for pick in needed:
-                set columns = list_push(columns, orc_decode(ctx, ids[pick], names[pick], ctx.rows, 0)?)
         Some(groups):
-            let runs = orc_runs(groups)
-            let mask = orc_group_mask(ctx, groups)
-            let rows = array_filter(array_i64_range(0, ctx.rows, 1), mask)
-            for pick in needed:
-                var made: Option[Column] = None
-                if len(runs) > 0:
-                    set made = orc_decode_groups(ctx, ids[pick], names[pick], runs, len(groups))?
-                else:
-                    set made = Some(orc_decode(ctx, ids[pick], names[pick], 0, 0)?)
-                match made:
-                    Some(column):
-                        set columns = list_push(columns, column)
-                    None:
-                        set columns = list_push(columns, column_take(orc_decode(ctx, ids[pick], names[pick], ctx.rows, 0)?, rows))
+            set runs = orc_runs(groups)
+            set rows = array_filter(array_i64_range(0, ctx.rows, 1), orc_group_mask(ctx, groups))
+        None:
+            let nothing = 0
+    var columns: List[Column] = []
+    for pick in needed:
+        var found: Option[Column] = None
+        if chunk > 0:
+            set found = orc_decode_chunks(ctx, ids[pick], names[pick], kept, chunk)?
+        if not is_some(found):
+            match orc_stripe_column(ctx, ids[pick], names[pick], kept, runs, rows):
+                Ok(column):
+                    set found = Some(column)
+                Err(problem):
+                    if not (ctx.src.lazy and orc_over_limit(problem)):
+                        return Err(problem)
+                    set found = orc_decode_big(ctx, ids[pick], names[pick], kept)?
+                    if not is_some(found):
+                        return Err(problem)
+        set columns = list_push(columns, unwrap(found))
     var frame = frame_new(columns)?
     if len(plans) > 0:
         set frame = orc_filter_rows(frame, plans)?
@@ -2440,14 +2535,14 @@ fn orc_frame_limit() -> Int:
     return budget * 3 // 4
 
 # The bytes the column `id` and its parts take once decoded for the rows of a stripe, at least: fixed widths for the numbers, and for
-# text 56 bytes for each value besides the bytes of its streams (as they are in the file, which is no more than they are decoded); a dictionary column takes 8 for each row and 56 for each different text.
+# text 24 bytes for each value besides the bytes of its streams (as they are in the file, which is no more than they are decoded); a dictionary column takes 8 for each row and 56 for each different text.
 fn orc_column_estimate(ctx: OrcCtx, id: Int, depth: Int) -> Int:
     if depth > orc_max_depth() or id >= len(ctx.file.types):
         return 0
     let t = ctx.file.types[id]
     var total = ctx.rows * orc_row_bytes(ctx.file, id, orc_max_depth())
     if t.kind == 7 or t.kind == 8 or t.kind == 16 or t.kind == 17:
-        set total = ctx.rows * 56
+        set total = ctx.rows * 24
         for kind in [1, 2, 3]:
             match map_get(ctx.streams, orc_key(id, kind)):
                 Some(stream):
@@ -2458,7 +2553,7 @@ fn orc_column_estimate(ctx: OrcCtx, id: Int, depth: Int) -> Int:
             let encoding = ctx.encodings[id]
             if encoding.kind == 1 or encoding.kind == 3:
                 # a dictionary: a code for each row and an entry for each different text
-                set total = total - ctx.rows * 48 + encoding.dict_size * 56
+                set total = total - ctx.rows * 16 + encoding.dict_size * 56
     if t.kind >= 10 and t.kind <= 13:
         set total = ctx.rows * 8
         for sub in t.subtypes:
@@ -2499,6 +2594,14 @@ fn orc_column_bytes(column: Column) -> Int:
         for entry in column_dictionary(column):
             set total = total + 56 + len(bytes_from_text(entry))
     return total
+
+# How many row groups a stripe is decoded at a time: what the options say, or, for a file read as it is needed, enough groups for a
+# stripe whose decoding takes more than an eighth of what a frame may hold (`wide`, an estimate) to take a sixteenth at a time.
+fn orc_auto_chunk(file: OrcFile, number: Int, wide: Int, chunk: Int) -> Int:
+    if chunk > 0 or wide <= orc_frame_limit() // 8 or file.stride <= 0:
+        return chunk
+    let groups = (file.stripes[number].rows + file.stride - 1) // file.stride
+    return orc_max(1, (groups * (orc_frame_limit() // 16)) // wide)
 
 fn orc_frame_too_big(bytes: Int) -> StdError:
     return orc_fail("the columns asked for take " + int_to_text(bytes) + " bytes or more once decoded, more than a frame is built from (" + int_to_text(orc_frame_limit()) + " bytes, three quarters of the run's allocation limit; `allocation_limit_bytes` raises it)")
@@ -2542,7 +2645,7 @@ fn orc_read_file(data: OrcSrc, file: OrcFile, options: OrcReadOptions) -> Result
                 let wide = orc_stripe_estimate(data, file, number, [pick])?
                 if done_bytes + 2 * column_bytes + wide > orc_frame_limit():
                     return Err(orc_frame_too_big(done_bytes + 2 * column_bytes + wide))
-                let piece = orc_stripe_frame(data, file, number, [pick], plans)?
+                let piece = orc_stripe_frame(data, file, number, [pick], plans, orc_auto_chunk(file, number, wide, options.chunk))?
                 let made_column = frame_column(piece, names[pick])?
                 set column_bytes = column_bytes + orc_column_bytes(made_column)
                 set parts = list_push(parts, made_column)
@@ -2554,15 +2657,17 @@ fn orc_read_file(data: OrcSrc, file: OrcFile, options: OrcReadOptions) -> Result
     var stripes: List[Frame] = []
     var held = 0
     for number in numbers:
+        # a stripe decodes a run of row groups at a time when it is large; what the stripes keep is counted once they are made (the
+        # filters may keep few of a large stripe's rows), and more than a frame is built from stops the read with an error that names it
+        var wide_stripe = 0
         if data.lazy:
-            # a stripe that, with the stripes before it, is too large for a frame stops the read with an error that names the limit
-            let wide = orc_stripe_estimate(data, file, number, needed)?
-            if 2 * held + wide > orc_frame_limit():
-                return Err(orc_frame_too_big(2 * held + wide))
-        let part = orc_stripe_frame(data, file, number, needed, plans)?
+            set wide_stripe = orc_stripe_estimate(data, file, number, needed)?
+        let part = orc_stripe_frame(data, file, number, needed, plans, orc_auto_chunk(file, number, wide_stripe, options.chunk))?
         if data.lazy:
             for held_column in frame_columns(part):
                 set held = held + orc_column_bytes(held_column)
+            if 2 * held > orc_frame_limit():
+                return Err(orc_frame_too_big(2 * held))
         set stripes = list_push(stripes, part)
     var columns: List[Column] = []
     for pick in picks:

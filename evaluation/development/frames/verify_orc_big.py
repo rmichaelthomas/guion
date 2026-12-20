@@ -1,4 +1,4 @@
-"""Writes ORC files over 16 MiB with pyarrow (each codec, several stripes, nulls, dictionary and direct text, timestamps), has
+"""Writes ORC files over 16 MiB with pyarrow (each codec, several stripes, nulls, dictionary and direct text, timestamps), and 4,000,000 rows in one stripe of 256 MiB (streams of 30 to 32 MB, uncompressed and zstd, with nulls, direct and dictionary text and a list column; `VERIFY_ONLY=one` runs only these), and has one of them carry a false row index, has
 Guion read them as it reads a file larger than `max_file_bytes` (a range at a time), and compares what it reads with pyarrow's:
 
     PYTHONIOENCODING=utf-8 <venv>/bin/python3 -I verify_orc_big.py [guion-binary]
@@ -112,10 +112,142 @@ def expected(label, t):
     return lines
 
 
+ONE = 4000000
+
+
+def one_table():
+    """4,000,000 rows that a stripe of 256 MiB holds whole: streams of 30 to 32 MB (more than `max_file_bytes`)."""
+    rng = np.random.default_rng(11)
+    words = np.array(["w%03d" % i for i in range(200)])
+    lengths = rng.integers(0, 3, ONE)
+    items = rng.integers(-2**40, 2**40, int(lengths.sum()))
+    offsets = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int32)
+    return pa.table({
+        "id": pa.array(np.arange(ONE, dtype=np.int64)),
+        "x": pa.array(rng.random(ONE), mask=rng.random(ONE) < 0.1),
+        "n": pa.array(rng.integers(-2**62, 2**62, ONE)),
+        "s": pa.array(words[rng.integers(0, 200, ONE)], mask=rng.random(ONE) < 0.05),
+        "u": pa.array(words[rng.integers(0, 200, ONE)]),
+        "l": pa.ListArray.from_arrays(pa.array(offsets, type=pa.int32()), pa.array(items)),
+    })
+
+
+ONE_DRIVER = '''import "src/lib.gu"
+import "std:text"
+
+fn show(label: Text, frame: Frame) -> Unit:
+    print(label + " rows=" + int_to_text(frame_rows(frame)))
+    for column in frame_columns(frame):
+        let valid = column_valid(column)
+        var total = 0
+        var missing = 0
+        var at = 0
+        let rows = frame_rows(frame)
+        while at < rows:
+            if not array_get(valid, at):
+                set missing = missing + 1
+            else if at % 997 == 0:
+                set total = total + len(bytes_from_text(column_cell_text(column, at)))
+            set at = at + 1
+        print(label + " " + column_name(column) + " missing=" + int_to_text(missing) + " cells=" + int_to_text(total))
+
+fn read(label: Text, columns: List[Text], filters: List[List[ParquetFilter]], stripes: List[Int]) -> Unit:
+    var options = orc_read_options()
+    set options = orc_read_with_columns(options, columns)
+    set options = orc_read_with_filters(options, filters)
+    set options = orc_read_with_stripes(options, stripes)
+    match frame_read_orc_options("@PATH@", options):
+        Ok(frame):
+            show(label, frame)
+        Err(problem):
+            print(label + " " + problem.code + " " + problem.message)
+
+fn main() -> Int:
+@BODY@
+    return 0
+'''
+
+ONE_ALL = '''    for name in ["x", "n", "s", "u", "l"]:
+        read(name, [name], [], [])
+    read("range", ["id", "x", "s", "l"], [[parquet_filter_int("id", ">=", 1234567), parquet_filter_int("id", "<", 1294567)]], [])
+    read("stripe", ["n", "u"], [], [0])'''
+
+
+def one_driver(rel, body=ONE_ALL):
+    return ONE_DRIVER.replace("@PATH@", rel).replace("@BODY@", body)
+
+
+def one_expected(t):
+    lines = []
+    for name in ("x", "n", "s", "u", "l"):
+        lines += expected(name, t.select([name]))
+    lo, hi = 1234567, 1294567
+    lines += expected("range", t.select(["id", "x", "s", "l"]).slice(lo, hi - lo))
+    lines += expected("stripe", t.select(["n", "u"]))
+    return lines
+
+
+def lie(path, column):
+    """Swaps the row index entries of two row groups of `column` (an uncompressed file): a false row index of the same size."""
+    sys.path.insert(0, HERE)
+    import expected_orc
+    data = bytearray(open(path, "rb").read())
+    entries = expected_orc.index_positions(bytes(data), column)
+    for a in range(1, len(entries)):
+        for b in range(a + 1, min(a + 40, len(entries))):
+            va, vb = entries[a][2], entries[b][2]
+            ea = b"".join(expected_orc.varint(v) for v in va)
+            eb = b"".join(expected_orc.varint(v) for v in vb)
+            if va != vb and len(ea) == len(eb):
+                (sa, xa, _), (sb, xb, _) = entries[a], entries[b]
+                data[sa:xa] = eb
+                data[sb:xb] = ea
+                open(path, "wb").write(bytes(data))
+                return
+    raise SystemExit("no two row groups to swap")
+
+
+def one_stripe():
+    t = one_table()
+    failures = 0
+    for codec in ("uncompressed", "zstd"):
+        rel = "fixtures/binary/orc/out/pa_one_%s.orc" % codec
+        full = os.path.join(PKG, rel)
+        orc.write_table(t, full, compression=codec, stripe_size=256 << 20)
+        back = orc.ORCFile(full)
+        assert back.nstripes == 1, back.nstripes
+        script = os.path.join(PKG, "zz_verify.gu")
+        open(script, "w").write(one_driver(rel))
+        run = subprocess.run([GUION, "run", "--no-prompt", "zz_verify.gu"], cwd=PKG, capture_output=True, text=True)
+        got = run.stdout.splitlines()
+        want = one_expected(t)
+        status = "ok" if got == want else "DIFFERENT"
+        if got != want:
+            failures += 1
+            print(run.stderr[-500:])
+            for a, b in zip(got, want):
+                if a != b:
+                    print("  got ", a[:200], "\n  want", b)
+        print("one stripe %-13s %9d bytes  %s" % (codec, os.path.getsize(full), status))
+        if codec == "uncompressed":
+            # a false row index in the file: the read is an error, never other values
+            lie(full, 2)
+            open(script, "w").write(one_driver(rel, '    read("x", ["x"], [], [])'))
+            run = subprocess.run([GUION, "run", "--no-prompt", "zz_verify.gu"], cwd=PKG, capture_output=True, text=True)
+            first = run.stdout.splitlines()[0] if run.stdout else ""
+            status = "ok" if first.startswith("x E_FRAME_FORMAT") else "WRONG: " + first[:150]
+            if status != "ok":
+                failures += 1
+            print("one stripe false index: %s" % status)
+        os.remove(full)
+        os.remove(script)
+    return failures
+
+
 def main():
     t = table()
     failures = 0
-    for codec in ("uncompressed", "zlib", "snappy", "zstd", "lz4"):
+    for codec in (() if os.environ.get("VERIFY_ONLY") == "one" else ("uncompressed", "zlib", "snappy", "zstd", "lz4")):
         rel = "fixtures/binary/orc/out/pa_big_%s.orc" % codec
         full = os.path.join(PKG, rel)
         orc.write_table(t, full, compression=codec, stripe_size=6 << 20, compression_block_size=65536, row_index_stride=10000)
@@ -141,6 +273,7 @@ def main():
         print("%-13s %9d bytes %2d stripes  %s" % (codec, size, back.nstripes, status))
         os.remove(full)
         os.remove(script)
+    failures += one_stripe()
     return failures
 
 
