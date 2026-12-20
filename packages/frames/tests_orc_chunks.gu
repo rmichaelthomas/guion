@@ -13,7 +13,7 @@ fn orc_files(directory: Text) -> List[Text]:
     match fs_list_dir(directory):
         Ok(names):
             for name in names:
-                if text_ends_with(name, ".orc") and not text_starts_with(name, "crafted_") and not text_starts_with(name, "wide_"):
+                if text_ends_with(name, ".orc") and not text_starts_with(name, "crafted_"):
                     set out = list_push(out, directory + "/" + name)
         Err(_problem):
             assert(false)
