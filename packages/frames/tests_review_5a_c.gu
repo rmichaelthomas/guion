@@ -353,3 +353,69 @@ fn test_review_d13_a_parquet_bomb_is_an_error_not_a_fault() -> Unit:
     let made = frame_read_parquet("fixtures/binary/parquet_units/review_d/bomb_zeros.parquet")
     assert(is_ok(made) == false)
     assert(error(made).code == "E_PARQUET_LIMIT")
+
+# A timestamp partition key is written as pyarrow and pandas name the folder: the whole date and time, as many fraction
+# digits as the unit counts, the colons and the space percent-encoded (a colon cannot be in a folder name on Windows).
+fn partition_folders(source: Text, name: Text) -> List[Text]:
+    let frame = unwrap(frame_read_parquet(source))
+    let base = out_path("hive_" + name)
+    let cleared = fs_remove_all(base)
+    assert(is_ok(frame_write_parquet_partitioned(frame, base, ["x"], "none")))
+    return sort(unwrap(fs_list_dir(base)))
+
+fn test_review_d_timestamp_partition_folders_are_named_as_pyarrow_names_them() -> Unit:
+    let hive = "fixtures/binary/parquet_units/ds_hive/"
+    assert(partition_folders(hive + "t=2020-01-01 00%3A00%3A00/a.parquet", "ms") == ["x=2020-01-01%2000%3A00%3A00.123", "x=__HIVE_DEFAULT_PARTITION__"])
+    assert(partition_folders(hive + "t=2020-01-02 00%3A00%3A00/a.parquet", "ns") == ["x=2020-01-01%2000%3A00%3A00.123000000", "x=__HIVE_DEFAULT_PARTITION__"])
+    let micro = unwrap(frame_new([column_timestamp("x", [unwrap(parse_timestamp("2020-01-02T03:04:05Z"))]), column_from_i64("v", array_i64([1]), array_bool([true]))]))
+    let base = out_path("hive_us")
+    let cleared = fs_remove_all(base)
+    assert(is_ok(frame_write_parquet_partitioned(micro, base, ["x"], "none")))
+    assert(unwrap(fs_list_dir(base)) == ["x=2020-01-02%2003%3A04%3A05.000000"])
+    # and the folders it wrote read back, with the key as the text of the folder
+    let back = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+    assert(cells(col(back, "x")) == "2020-01-02 03:04:05.000000")
+
+# The reader takes the folder as pyarrow writes it and as it is written plain (made here, as Windows cannot make it).
+fn test_review_d_a_plain_timestamp_partition_folder_reads_like_the_encoded_one() -> Unit:
+    let base = out_path("hive_plain")
+    let cleared = fs_remove_all(base)
+    assert(is_ok(fs_make_dir(base)))
+    let folder = base + "/t=2020-01-01 00:00:00"
+    if is_ok(fs_make_dir(folder)):
+        let source = unwrap(frame_read_parquet("fixtures/binary/parquet_units/ds_hive/t=2020-01-01 00%3A00%3A00/a.parquet"))
+        assert(is_ok(frame_write_parquet(source, folder + "/a.parquet")))
+        let plain = unwrap(frame_read_parquet_dataset(base, parquet_read_options()))
+        let encoded = unwrap(frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_hive", parquet_read_with_filters(parquet_read_options(), [[parquet_filter_text("t", "==", "2020-01-01 00:00:00")]])))
+        assert(cells(col(plain, "t")) == "2020-01-01 00:00:00|2020-01-01 00:00:00")
+        assert(cells(col(plain, "t")) == cells(col(encoded, "t")))
+        assert(frame_rows(plain) == frame_rows(encoded))
+
+# Every Parquet writer refuses a read-only file that is there, as Python does, and leaves it as it was.
+fn test_review_d_parquet_writers_refuse_a_read_only_file() -> Unit:
+    let frame = unwrap(frame_read_parquet("fixtures/binary/parquet_units/ds_hive/t=2020-01-01 00%3A00%3A00/a.parquet"))
+    let base = out_path("readonly")
+    let cleared = fs_remove_all(base)
+    assert(is_ok(fs_make_dir(base)))
+    let path = base + "/f.parquet"
+    assert(is_ok(frame_write_parquet(frame, path)))
+    let before = unwrap(read_bytes(path))
+    if is_ok(fs_set_mode(path, 0o444)):
+        var codes: List[Text] = []
+        for refused in [frame_write_parquet(frame, path), frame_write_parquet_with(frame, path, "zstd"), frame_write_parquet_keyed(frame, path, "none", parquet_keys_none()), frame_write_parquet_options(frame, path, parquet_write_options())]:
+            assert(is_ok(refused) == false)
+            set codes = list_push(codes, error(refused).code)
+        # a dataset whose leaf file is read-only
+        let dataset = base + "/ds"
+        assert(is_ok(frame_write_parquet_partitioned(frame, dataset, ["x"], "none")))
+        let leaf = dataset + "/x=__HIVE_DEFAULT_PARTITION__/part-0.parquet"
+        let leaf_before = unwrap(read_bytes(leaf))
+        let locked = fs_set_mode(leaf, 0o444)
+        let again = frame_write_parquet_partitioned(frame, dataset, ["x"], "none")
+        let writable = fs_set_mode(leaf, 0o644)
+        let restored = fs_set_mode(path, 0o644)
+        assert(codes == ["R_FILE_PERMISSION", "R_FILE_PERMISSION", "R_FILE_PERMISSION", "R_FILE_PERMISSION"])
+        assert(unwrap(read_bytes(path)) == before)
+        assert(is_ok(again) == false)
+        assert(error(again).code == "R_FILE_PERMISSION")
+        assert(unwrap(read_bytes(leaf)) == leaf_before)

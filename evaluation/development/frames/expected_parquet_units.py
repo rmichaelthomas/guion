@@ -228,8 +228,9 @@ def dataset_cases():
     hive = fx("ds_hive")
     shutil.rmtree(hive, ignore_errors=True)
     for u, v, key in (("ms", 1577836800123, "2020-01-01 00:00:00"), ("ns", 1577836800123000000, "2020-01-02 00:00:00")):
-        os.makedirs(os.path.join(hive, "t=" + key))
-        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u)), "z": pa.array([v, 5], pa.time64("ns") if False else pa.int64())}), os.path.join(hive, "t=" + key, "a.parquet"))
+        folder = os.path.join(hive, "t=" + key.replace(":", "%3A"))  # pyarrow writes the value percent-encoded; a colon cannot be in a folder name on Windows
+        os.makedirs(folder)
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u)), "z": pa.array([v, 5], pa.time64("ns") if False else pa.int64())}), os.path.join(folder, "a.parquet"))
     h = pd.read_parquet(hive)
     lines = ["index=", "x[timestamp]:" + "|".join("NA" if pd.isna(v) else A.ts_text(int(v.value) if False else int(v.as_unit("ns").value), "ns") for v in h["x"]),
              "z[i64]:" + "|".join(str(int(v)) for v in h["z"]),

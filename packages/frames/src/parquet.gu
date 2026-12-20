@@ -246,7 +246,8 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
         return ParquetColumn(column.name, column.kind, ts_micros_array(column), column.floats, column.flags, codes, dictionary, column_valid(column), offsets, column_data(column), parquet_parts_of(column_children(column)))
     return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
 
-# Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns
+# Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do (a read-only file that is there is
+# `R_FILE_PERMISSION`, as for every writer). Returns
 # the number of rows written.
 pub fn frame_write_parquet(frame: Frame, path: Text) -> Result[Int, StdError]:
     return frame_write_parquet_with(frame, path, "snappy")
@@ -262,6 +263,7 @@ pub fn frame_write_parquet_with(frame: Frame, path: Text, codec: Text) -> Result
 # unannotated BYTE_ARRAY columns, so `bytes` whose every value is UTF-8 reads back as `text`.
 pub fn frame_write_parquet_keyed(frame: Frame, path: Text, codec: Text, keys: ParquetKeys) -> Result[Int, StdError]:
     let checked = pq_check_units(frame_columns(frame))?
+    let _writable = source_check_writable(path)?
     return parquet_write_columns_with(path, parquet_parts_of(frame_columns(frame)), codec, keys)
 
 # ---------------------------------------------------------------------------------------------
@@ -1290,6 +1292,8 @@ fn pq_write_part(column: Column) -> ParquetColumn:
 
 # Writes the frame to `path` (see `ParquetWriteOptions`) and returns the number of rows.
 pub fn frame_write_parquet_options(frame: Frame, path: Text, options: ParquetWriteOptions) -> Result[Int, StdError]:
+    # a file that is there with no write bit is refused, as Python's `open(path, "wb")` refuses it
+    let _writable = source_check_writable(path)?
     if options.index != "auto" and options.index != "true" and options.index != "false":
         return Err(StdError("E_PARQUET_ARGUMENT", "index must be `auto`, `true` or `false`", path, 0, 0))
     let index_names = frame_index_names(frame)
