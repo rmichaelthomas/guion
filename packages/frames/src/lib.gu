@@ -76,6 +76,8 @@ pub import "hdf5_base.gu"
 pub import "hdf5_filters.gu"
 pub import "hdf5.gu"
 pub import "hdf5_columns.gu"
+pub import "hdf_pickle.gu"
+pub import "hdf_pandas.gu"
 
 pub fn frames_version() -> Text:
     return "0.5.0"

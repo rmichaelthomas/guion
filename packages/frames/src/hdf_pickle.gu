@@ -1,0 +1,521 @@
+# A safe reader of the Python pickles that pandas and PyTables put in HDF5 files (the lists, tuples and dictionaries in a table's
+# attributes, the freq and tz of an index, and the pickled object arrays of the `fixed` format). Nothing is run: a pickle is a
+# small stack machine, and this one only builds a tree of values. The only globals it accepts are the short list in
+# `pk_allowed_global`; any other name is an `Err` naming it. Every count and length is checked against the bytes present, and the
+# number of steps, the stack and the memo are bounded.
+
+import "std:text"
+import "std:math"
+import "hdf5_base.gu"
+
+pub record PyVal:
+    kind: Text
+    i: Int
+    f: Float64
+    s: Text
+    b: Bytes
+    items: List[PyVal]
+    state: List[PyVal]
+
+fn pk_vals() -> List[PyVal]:
+    let none: List[PyVal] = []
+    return none
+
+pub fn py_val(kind: Text) -> PyVal:
+    return PyVal(kind, 0, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals())
+
+fn pk_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "HDF5 pickle: " + message, "", 0, 0)
+
+fn pk_denied(name: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5 pickle: `" + name + "` is not one of the few names this reader accepts, so the value is not read", "", 0, 0)
+
+# The names a pandas or PyTables pickle needs, and no others.
+fn pk_allowed_global(name: Text) -> Bool:
+    let exact = text_split_native("numpy._core.multiarray._reconstruct numpy.core.multiarray._reconstruct numpy.ndarray numpy.dtype numpy._core.multiarray.scalar numpy.core.multiarray.scalar datetime.timezone datetime.timedelta datetime.tzinfo pytz._UTC pytz._p pytz.UTC zoneinfo.ZoneInfo zoneinfo._unpickle builtins.set builtins.frozenset builtins.slice builtins.complex builtins.bytearray __builtin__.set copyreg._reconstructor builtins.object dateutil.tz.tz.tzutc dateutil.tz.tz.tzoffset dateutil.tz.tz.tzfile datetime.datetime datetime.date datetime.time pandas._libs.tslibs.timestamps._unpickle_timestamp pandas._libs.tslibs.timedeltas._timedelta_unpickle pandas._libs.tslibs.offsets.BaseOffset pandas._libs.tslibs.timestamps.Timestamp pandas._libs.tslibs.period.Period pandas._libs.tslibs.nattype.__nat_unpickle pandas._libs.missing.NAType collections.OrderedDict", " ")
+    if list_contains(exact, name):
+        return true
+    return text_starts_with(name, "pandas._libs.tslibs.offsets.") or text_starts_with(name, "pandas.tseries.offsets.")
+
+fn pk_byte(data: Bytes, at: Int) -> Int:
+    return h5_byte(data, at)
+
+fn pk_int_at(data: Bytes, at: Int, width: Int, signed: Bool) -> Result[Int, StdError]:
+    if at < 0 or at + width > len(data):
+        return Err(pk_fail("the pickle ends inside a number"))
+    var value = 0
+    var k = width - 1
+    while k >= 0:
+        set value = value * 256 + pk_byte(data, at + k)
+        set k = k - 1
+    if signed and pk_byte(data, at + width - 1) >= 128:
+        set value = value - h5_pow2(8 * width)
+    return Ok(value)
+
+# One line of text from `at` up to a newline (the newline is skipped); the text and the next position.
+record PkLine:
+    text: Bytes
+    next: Int
+
+fn pk_line(data: Bytes, at: Int) -> Result[PkLine, StdError]:
+    var end = at
+    let size = len(data)
+    while end < size and pk_byte(data, end) != 10:
+        set end = end + 1
+    if end >= size:
+        return Err(pk_fail("the pickle ends inside a line of text"))
+    return Ok(PkLine(bytes_slice(data, at, end), end + 1))
+
+fn pk_utf8(cp: Int) -> List[Int]:
+    if cp < 128:
+        return [cp]
+    if cp < 2048:
+        return [192 + cp // 64, 128 + cp % 64]
+    if cp < 65536:
+        return [224 + cp // 4096, 128 + (cp // 64) % 64, 128 + cp % 64]
+    return [240 + cp // 262144, 128 + (cp // 4096) % 64, 128 + (cp // 64) % 64, 128 + cp % 64]
+
+fn pk_hex_value(data: Bytes, at: Int, count: Int) -> Result[Int, StdError]:
+    var value = 0
+    var k = 0
+    while k < count:
+        let c = pk_byte(data, at + k)
+        var digit = 0 - 1
+        if c >= 48 and c <= 57:
+            set digit = c - 48
+        else if c >= 97 and c <= 102:
+            set digit = c - 87
+        else if c >= 65 and c <= 70:
+            set digit = c - 55
+        if digit < 0:
+            return Err(pk_fail("a text escape is not hexadecimal"))
+        set value = value * 16 + digit
+        set k = k + 1
+    return Ok(value)
+
+# The text of a protocol 0 unicode line (raw-unicode-escape: `\\uXXXX` and `\\UXXXXXXXX` stand for a character, a byte above 127 is
+# that Latin-1 character).
+fn pk_unicode_line(line: Bytes) -> Result[Text, StdError]:
+    var out: List[Int] = []
+    var at = 0
+    let size = len(line)
+    while at < size:
+        let c = pk_byte(line, at)
+        if c == 92 and at + 6 <= size and pk_byte(line, at + 1) == 117:
+            let cp = pk_hex_value(line, at + 2, 4)?
+            set out = list_concat(out, pk_utf8(cp))
+            set at = at + 6
+        else if c == 92 and at + 10 <= size and pk_byte(line, at + 1) == 85:
+            let cp = pk_hex_value(line, at + 2, 8)?
+            if cp > 1114111:
+                return Err(pk_fail("a text escape is beyond Unicode"))
+            set out = list_concat(out, pk_utf8(cp))
+            set at = at + 10
+        else if c >= 128:
+            set out = list_concat(out, pk_utf8(c))
+            set at = at + 1
+        else:
+            set out = list_push(out, c)
+            set at = at + 1
+    match text_from_bytes(bytes_from_ints(out)):
+        Some(text):
+            return Ok(text)
+        None:
+            return Err(pk_fail("a text is not valid UTF-8"))
+
+fn pk_text(data: Bytes, at: Int, count: Int) -> Result[Text, StdError]:
+    if at < 0 or count < 0 or at + count > len(data):
+        return Err(pk_fail("the pickle ends inside a text"))
+    match text_from_bytes(bytes_slice(data, at, at + count)):
+        Some(text):
+            return Ok(text)
+        None:
+            return Err(pk_fail("a text is not valid UTF-8"))
+
+fn pk_float_of(raw: Bytes) -> PyVal:
+    # 8 bytes, big-endian
+    var v = py_val("float")
+    let top = pk_byte(raw, 0)
+    let exp = (top % 128) * 16 + pk_byte(raw, 1) // 16
+    if exp == 2047:
+        let mantissa = (pk_byte(raw, 1) % 16) != 0 or pk_byte(raw, 2) != 0 or pk_byte(raw, 3) != 0 or pk_byte(raw, 4) != 0 or pk_byte(raw, 5) != 0 or pk_byte(raw, 6) != 0 or pk_byte(raw, 7) != 0
+        if mantissa:
+            set v = PyVal("float", 0, 0.0, "nan", h5_no_bytes(), pk_vals(), pk_vals())
+        else if top >= 128:
+            set v = PyVal("float", 0, 0.0, "-inf", h5_no_bytes(), pk_vals(), pk_vals())
+        else:
+            set v = PyVal("float", 0, 0.0, "inf", h5_no_bytes(), pk_vals(), pk_vals())
+        return v
+    match native_bytes_gather(raw, 0, 8, 8, 1, true):
+        Ok(little):
+            set v = PyVal("float", 0, array_get(array_f64_from_bytes(little), 0), "", h5_no_bytes(), pk_vals(), pk_vals())
+        Err(problem):
+            let nothing = 0
+    return v
+
+fn pk_drop(stack: List[PyVal], count: Int) -> List[PyVal]:
+    return list_slice(stack, 0, len(stack) - count)
+
+fn pk_from_mark(stack: List[PyVal], mark: Int) -> List[PyVal]:
+    return list_slice(stack, mark, len(stack))
+
+fn pk_tuple_of(items: List[PyVal]) -> PyVal:
+    return PyVal("tuple", 0, 0.0, "", h5_no_bytes(), items, pk_vals())
+
+fn pk_with_items(base: PyVal, items: List[PyVal]) -> PyVal:
+    return PyVal(base.kind, base.i, base.f, base.s, base.b, items, base.state)
+
+fn pk_memo_key(n: Int) -> Text:
+    return int_to_text(n)
+
+# Reads a pickle into a tree of values.
+pub fn py_unpickle(data: Bytes) -> Result[PyVal, StdError]:
+    var stack: List[PyVal] = []
+    var marks: List[Int] = []
+    var memo: Map[Text, PyVal] = {}
+    var next_memo = 0
+    var at = 0
+    let size = len(data)
+    let max_stack = 4000000
+    while true:
+        if at >= size:
+            return Err(pk_fail("the pickle ends without its stop mark"))
+        if len(stack) > max_stack:
+            return Err(h5_limit("a pickle's stack passes " + int_to_text(max_stack) + " values"))
+        let op = pk_byte(data, at)
+        set at = at + 1
+        if op == 46:
+            if len(stack) < 1:
+                return Err(pk_fail("the pickle stops with nothing built"))
+            return Ok(stack[len(stack) - 1])
+        else if op == 128:
+            set at = at + 1
+        else if op == 149:
+            set at = at + 8
+        else if op == 40:
+            set marks = list_push(marks, len(stack))
+        else if op == 48:
+            if len(stack) < 1:
+                return Err(pk_fail("the pickle drops a value that is not there"))
+            set stack = pk_drop(stack, 1)
+        else if op == 49:
+            if len(marks) < 1:
+                return Err(pk_fail("the pickle has no mark to drop to"))
+            set stack = list_slice(stack, 0, marks[len(marks) - 1])
+            set marks = list_slice(marks, 0, len(marks) - 1)
+        else if op == 50:
+            if len(stack) < 1:
+                return Err(pk_fail("the pickle copies a value that is not there"))
+            set stack = list_push(stack, stack[len(stack) - 1])
+        else if op == 78:
+            set stack = list_push(stack, py_val("none"))
+        else if op == 136:
+            set stack = list_push(stack, PyVal("bool", 1, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 137:
+            set stack = list_push(stack, PyVal("bool", 0, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 73 or op == 76:
+            let line = pk_line(data, at)?
+            set at = line.next
+            let text = text_trim(text_from_bytes_lossy(line.text))
+            if op == 73 and text == "00":
+                set stack = list_push(stack, PyVal("bool", 0, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+            else if op == 73 and text == "01":
+                set stack = list_push(stack, PyVal("bool", 1, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+            else:
+                var digits = text
+                if op == 76 and text_ends_with(digits, "L"):
+                    set digits = text_slice(digits, 0, len(digits) - 1)
+                match text_parse_int(digits):
+                    Ok(value):
+                        set stack = list_push(stack, PyVal("int", value, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+                    Err(problem):
+                        return Err(pk_fail("an integer is not a number"))
+        else if op == 74:
+            let value = pk_int_at(data, at, 4, true)?
+            set at = at + 4
+            set stack = list_push(stack, PyVal("int", value, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 75:
+            let value = pk_int_at(data, at, 1, false)?
+            set at = at + 1
+            set stack = list_push(stack, PyVal("int", value, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 77:
+            let value = pk_int_at(data, at, 2, false)?
+            set at = at + 2
+            set stack = list_push(stack, PyVal("int", value, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 138 or op == 139:
+            var width = 1
+            if op == 139:
+                set width = 4
+            let n = pk_int_at(data, at, width, false)?
+            set at = at + width
+            if n > 64 or at + n > size:
+                return Err(pk_fail("a long integer is longer than the pickle or than 64 bytes"))
+            if n == 0:
+                set stack = list_push(stack, PyVal("int", 0, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+            else:
+                let value = pk_int_at(data, at, n, true)?
+                set stack = list_push(stack, PyVal("int", value, 0.0, "", h5_no_bytes(), pk_vals(), pk_vals()))
+            set at = at + n
+        else if op == 70:
+            let line = pk_line(data, at)?
+            set at = line.next
+            match text_parse_float(text_trim(text_from_bytes_lossy(line.text))):
+                Ok(value):
+                    set stack = list_push(stack, PyVal("float", 0, value, "", h5_no_bytes(), pk_vals(), pk_vals()))
+                Err(problem):
+                    let t = text_lower(text_trim(text_from_bytes_lossy(line.text)))
+                    if t == "nan":
+                        set stack = list_push(stack, PyVal("float", 0, 0.0, "nan", h5_no_bytes(), pk_vals(), pk_vals()))
+                    else if t == "inf":
+                        set stack = list_push(stack, PyVal("float", 0, 0.0, "inf", h5_no_bytes(), pk_vals(), pk_vals()))
+                    else if t == "-inf":
+                        set stack = list_push(stack, PyVal("float", 0, 0.0, "-inf", h5_no_bytes(), pk_vals(), pk_vals()))
+                    else:
+                        return Err(pk_fail("a float is not a number"))
+        else if op == 71:
+            if at + 8 > size:
+                return Err(pk_fail("the pickle ends inside a float"))
+            set stack = list_push(stack, pk_float_of(bytes_slice(data, at, at + 8)))
+            set at = at + 8
+        else if op == 86:
+            let line = pk_line(data, at)?
+            set at = line.next
+            let text = pk_unicode_line(line.text)?
+            set stack = list_push(stack, PyVal("str", 0, 0.0, text, h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 88 or op == 140 or op == 141:
+            var width = 4
+            if op == 140:
+                set width = 1
+            else if op == 141:
+                set width = 8
+            let n = pk_int_at(data, at, width, false)?
+            set at = at + width
+            let text = pk_text(data, at, n)?
+            set at = at + n
+            set stack = list_push(stack, PyVal("str", 0, 0.0, text, h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 85 or op == 84 or op == 67 or op == 66 or op == 142:
+            var width = 1
+            if op == 84 or op == 66:
+                set width = 4
+            else if op == 142:
+                set width = 8
+            let n = pk_int_at(data, at, width, false)?
+            set at = at + width
+            if n < 0 or at + n > size:
+                return Err(pk_fail("the pickle ends inside a byte string"))
+            let raw = bytes_slice(data, at, at + n)
+            set at = at + n
+            if op == 85 or op == 84:
+                # a Python 2 string: text when it is ASCII or UTF-8
+                match text_from_bytes(raw):
+                    Some(text):
+                        set stack = list_push(stack, PyVal("str", 0, 0.0, text, h5_no_bytes(), pk_vals(), pk_vals()))
+                    None:
+                        set stack = list_push(stack, PyVal("bytes", 0, 0.0, "", raw, pk_vals(), pk_vals()))
+            else:
+                set stack = list_push(stack, PyVal("bytes", 0, 0.0, "", raw, pk_vals(), pk_vals()))
+        else if op == 93:
+            set stack = list_push(stack, py_val("list"))
+        else if op == 41:
+            set stack = list_push(stack, py_val("tuple"))
+        else if op == 125:
+            set stack = list_push(stack, py_val("dict"))
+        else if op == 143:
+            set stack = list_push(stack, py_val("set"))
+        else if op == 108 or op == 116 or op == 100 or op == 145:
+            if len(marks) < 1:
+                return Err(pk_fail("the pickle builds a collection with no mark"))
+            let mark = marks[len(marks) - 1]
+            set marks = list_slice(marks, 0, len(marks) - 1)
+            let items = pk_from_mark(stack, mark)
+            set stack = list_slice(stack, 0, mark)
+            if op == 108:
+                set stack = list_push(stack, PyVal("list", 0, 0.0, "", h5_no_bytes(), items, pk_vals()))
+            else if op == 116:
+                set stack = list_push(stack, pk_tuple_of(items))
+            else if op == 145:
+                set stack = list_push(stack, PyVal("set", 0, 0.0, "", h5_no_bytes(), items, pk_vals()))
+            else:
+                if len(items) % 2 != 0:
+                    return Err(pk_fail("a dictionary has a key without a value"))
+                set stack = list_push(stack, PyVal("dict", 0, 0.0, "", h5_no_bytes(), items, pk_vals()))
+        else if op == 133 or op == 134 or op == 135:
+            let n = op - 132
+            if len(stack) < n:
+                return Err(pk_fail("a tuple is made of values that are not there"))
+            let items = list_slice(stack, len(stack) - n, len(stack))
+            set stack = pk_drop(stack, n)
+            set stack = list_push(stack, pk_tuple_of(items))
+        else if op == 97 or op == 101 or op == 117 or op == 115 or op == 144:
+            var items: List[PyVal] = []
+            if op == 97 or op == 115:
+                var n = 1
+                if op == 115:
+                    set n = 2
+                if len(stack) < n + 1:
+                    return Err(pk_fail("an append has too few values"))
+                set items = list_slice(stack, len(stack) - n, len(stack))
+                set stack = pk_drop(stack, n)
+            else:
+                if len(marks) < 1:
+                    return Err(pk_fail("an append has no mark"))
+                let mark = marks[len(marks) - 1]
+                set marks = list_slice(marks, 0, len(marks) - 1)
+                if mark < 1 or mark > len(stack):
+                    return Err(pk_fail("an append mark is outside the stack"))
+                set items = pk_from_mark(stack, mark)
+                set stack = list_slice(stack, 0, mark)
+            if len(stack) < 1:
+                return Err(pk_fail("an append has nothing to append to"))
+            let target = stack[len(stack) - 1]
+            if op == 97 or op == 101:
+                if target.kind != "list":
+                    return Err(pk_fail("an append to a value that is not a list"))
+            else if op == 144:
+                if target.kind != "set":
+                    return Err(pk_fail("an add to a value that is not a set"))
+            else:
+                if target.kind != "dict" or len(items) % 2 != 0:
+                    return Err(pk_fail("a dictionary entry is malformed"))
+            set stack = list_push(pk_drop(stack, 1), pk_with_items(target, list_concat(target.items, items)))
+        else if op == 112 or op == 113 or op == 114 or op == 148:
+            var key = 0
+            if op == 112:
+                let line = pk_line(data, at)?
+                set at = line.next
+                match text_parse_int(text_trim(text_from_bytes_lossy(line.text))):
+                    Ok(value):
+                        set key = value
+                    Err(problem):
+                        return Err(pk_fail("a memo number is not a number"))
+            else if op == 113:
+                set key = pk_int_at(data, at, 1, false)?
+                set at = at + 1
+            else if op == 114:
+                set key = pk_int_at(data, at, 4, false)?
+                set at = at + 4
+            else:
+                set key = next_memo
+            if len(stack) < 1:
+                return Err(pk_fail("a memo entry has no value"))
+            if len(memo) > 4000000:
+                return Err(h5_limit("a pickle's memo passes 4000000 entries"))
+            set memo = map_set(memo, pk_memo_key(key), stack[len(stack) - 1])
+            set next_memo = next_memo + 1
+        else if op == 103 or op == 104 or op == 106:
+            var key = 0
+            if op == 103:
+                let line = pk_line(data, at)?
+                set at = line.next
+                match text_parse_int(text_trim(text_from_bytes_lossy(line.text))):
+                    Ok(value):
+                        set key = value
+                    Err(problem):
+                        return Err(pk_fail("a memo number is not a number"))
+            else if op == 104:
+                set key = pk_int_at(data, at, 1, false)?
+                set at = at + 1
+            else:
+                set key = pk_int_at(data, at, 4, false)?
+                set at = at + 4
+            match map_get(memo, pk_memo_key(key)):
+                Some(value):
+                    set stack = list_push(stack, value)
+                None:
+                    return Err(pk_fail("the pickle reads a memo entry it never made"))
+        else if op == 99:
+            let module = pk_line(data, at)?
+            let name = pk_line(data, module.next)?
+            set at = name.next
+            let full = text_from_bytes_lossy(module.text) + "." + text_from_bytes_lossy(name.text)
+            if not pk_allowed_global(full):
+                return Err(pk_denied(full))
+            set stack = list_push(stack, PyVal("global", 0, 0.0, full, h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 147:
+            if len(stack) < 2 or stack[len(stack) - 1].kind != "str" or stack[len(stack) - 2].kind != "str":
+                return Err(pk_fail("a global is not named by two texts"))
+            let full = stack[len(stack) - 2].s + "." + stack[len(stack) - 1].s
+            if not pk_allowed_global(full):
+                return Err(pk_denied(full))
+            set stack = pk_drop(stack, 2)
+            set stack = list_push(stack, PyVal("global", 0, 0.0, full, h5_no_bytes(), pk_vals(), pk_vals()))
+        else if op == 82 or op == 129:
+            if len(stack) < 2:
+                return Err(pk_fail("a call has too few values"))
+            let args = stack[len(stack) - 1]
+            let callable = stack[len(stack) - 2]
+            if callable.kind != "global" or args.kind != "tuple":
+                return Err(pk_fail("a call of something that is not an accepted name"))
+            set stack = pk_drop(stack, 2)
+            set stack = list_push(stack, PyVal("obj", 0, 0.0, callable.s, h5_no_bytes(), args.items, pk_vals()))
+        else if op == 146:
+            if len(stack) < 3:
+                return Err(pk_fail("a call has too few values"))
+            let callable = stack[len(stack) - 3]
+            let args = stack[len(stack) - 2]
+            if callable.kind != "global" or args.kind != "tuple":
+                return Err(pk_fail("a call of something that is not an accepted name"))
+            set stack = pk_drop(stack, 3)
+            set stack = list_push(stack, PyVal("obj", 0, 0.0, callable.s, h5_no_bytes(), args.items, pk_vals()))
+        else if op == 98:
+            if len(stack) < 2:
+                return Err(pk_fail("a build has too few values"))
+            let state = stack[len(stack) - 1]
+            let target = stack[len(stack) - 2]
+            if target.kind != "obj":
+                return Err(pk_fail("a build on something that is not an accepted object"))
+            set stack = pk_drop(stack, 2)
+            set stack = list_push(stack, PyVal("obj", 0, 0.0, target.s, h5_no_bytes(), target.items, [state]))
+        else if op == 151 or op == 150:
+            return Err(h5_unsupported("a pickle with out-of-band buffers"))
+        else:
+            return Err(h5_unsupported("the pickle opcode " + int_to_text(op)))
+    return Err(pk_fail("the pickle did not end"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading the values
+# ---------------------------------------------------------------------------------------------------------------
+
+pub fn py_is_nan(v: PyVal) -> Bool:
+    return v.kind == "float" and v.s == "nan"
+
+# The elements of a list or tuple, or none for any other value.
+pub fn py_seq(v: PyVal) -> List[PyVal]:
+    if v.kind == "list" or v.kind == "tuple" or v.kind == "set":
+        return v.items
+    return pk_vals()
+
+pub fn py_str_list(v: PyVal) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    if v.kind != "list" and v.kind != "tuple":
+        return Err(pk_fail("a list of names was expected"))
+    for item in v.items:
+        if item.kind == "str":
+            set out = list_push(out, item.s)
+        else if item.kind == "bytes":
+            set out = list_push(out, text_from_bytes_lossy(item.b))
+        else:
+            return Err(pk_fail("a list of names holds a value that is not a text"))
+    return Ok(out)
+
+# The value stored under a text key of a dictionary.
+pub fn py_dict_get(v: PyVal, key: Text) -> Option[PyVal]:
+    if v.kind != "dict":
+        return None
+    var k = 0
+    while k + 1 < len(v.items):
+        if v.items[k].kind == "str" and v.items[k].s == key:
+            return Some(v.items[k + 1])
+        set k = k + 2
+    return None
+
+# The value stored under an integer key of a dictionary.
+pub fn py_dict_get_int(v: PyVal, key: Int) -> Option[PyVal]:
+    if v.kind != "dict":
+        return None
+    var k = 0
+    while k + 1 < len(v.items):
+        if v.items[k].kind == "int" and v.items[k].i == key:
+            return Some(v.items[k + 1])
+        set k = k + 2
+    return None

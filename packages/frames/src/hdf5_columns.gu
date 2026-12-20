@@ -265,7 +265,7 @@ fn h5c_collection(f: H5File, addr: Int) -> Result[H5Heap1, StdError]:
 
 # The bytes of the variable-length elements `count` at `start + i * stride` of `raw`: one block of bytes per element and the
 # length of each (the element count of a sequence, the byte count of a string).
-fn h5c_vlen_blocks(f: H5File, raw: Bytes, start: Int, stride: Int, count: Int, unit: Int) -> Result[List[Bytes], StdError]:
+pub fn h5c_vlen_blocks(f: H5File, raw: Bytes, start: Int, stride: Int, count: Int, unit: Int) -> Result[List[Bytes], StdError]:
     var out: List[Bytes] = []
     if count == 0:
         return Ok(out)
@@ -449,7 +449,7 @@ pub fn h5_prod_list(values: List[Int]) -> Int:
 # A dataset as a frame
 # ---------------------------------------------------------------------------------------------------------------
 
-fn h5c_leaf(path: Text) -> Text:
+pub fn h5c_leaf(path: Text) -> Text:
     let parts = h5_split_path(path)
     if len(parts) == 0:
         return "value"
