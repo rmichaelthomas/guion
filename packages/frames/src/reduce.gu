@@ -349,6 +349,28 @@ pub fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) ->
         return low + whole
     return low + whole + 1
 
+# `Series.quantile` of sorted whole counts as pandas computes it: the neighbours' gap exact, the rest in float64 numpy's way (`low + gap * t`,
+# or `high - gap * (1 - t)` from halfway on), cut toward zero to a whole count. Beyond 2^53 the float carries pandas' own rounding.
+pub fn quantile_of_ticks_like_pandas(sorted: Array[i64], q: Float64, interpolation: Text) -> Int:
+    if interpolation != "linear":
+        return quantile_of_ticks(sorted, q, interpolation)
+    let last = array_size(sorted) - 1
+    let position = q * int_to_float(last)
+    let below = float_to_int(position)
+    var above = below + 1
+    if above > last:
+        set above = last
+    let t = position - int_to_float(below)
+    let low = array_get(sorted, below)
+    let high = array_get(sorted, above)
+    var gap = int_to_float(high) - int_to_float(low)
+    if (low >= 0) == (high >= 0) or (low > -4600000000000000000 and high < 4600000000000000000):
+        set gap = int_to_float(high - low)
+    var value = int_to_float(low) + gap * t
+    if t >= 0.5:
+        set value = int_to_float(high) - gap * (1.0 - t)
+    return float_to_int(value)
+
 # The standard deviation (divisor n - 1) of whole counts, cut toward zero to a whole count as pandas does for a timestamp or a duration;
 # the counts are taken from the smallest (the spread does not depend on the origin) when the range allows, so the digits of nanosecond
 # stamps survive the float. Fewer than two values give 0.

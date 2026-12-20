@@ -1811,7 +1811,7 @@ fn present_counts(column: Column) -> Array[i64]:
         return array_filter(column_ints(column), column_valid(column))
     return column_ints(column)
 
-# `bins` equal-width bins: the range split by float64 steps cut to whole counts, the outer edge moved by 0.1% of the range (a span of one
+# `bins` equal-width bins: `np.linspace(0, high - low, bins + 1)` cut to whole counts from the low end (a step is `(high - low) / bins` in float64), the outer edge moved by 0.1% of the range (a span of one
 # second on either side for a constant column).
 fn counting_edges_n(column: Column, bins: Int, right: Bool) -> Result[List[Int], StdError]:
     if bins < 1:
@@ -1839,9 +1839,10 @@ fn counting_edges_n(column: Column, bins: Int, right: Bool) -> Result[List[Int],
     var edges: List[Int] = []
     var at = 0
     while at < bins:
-        set edges = list_push(edges, float_to_int(int_to_float(at) * step + int_to_float(low)))
+        set edges = list_push(edges, low + float_to_int(int_to_float(at) * step))
         set at = at + 1
-    set edges = list_push(edges, high)
+    # the last point is `float(high - low)` as np.linspace puts it (a whole count only up to 2^53, as in pandas)
+    set edges = list_push(edges, low + float_to_int(int_to_float(high - low)))
     if adjust != 0:
         if right:
             set edges = list_set(edges, 0, edges[0] - adjust)

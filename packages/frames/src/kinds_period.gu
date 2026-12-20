@@ -6,6 +6,7 @@
 import "column.gu"
 import "common.gu"
 import "core_calendar.gu"
+import "timestamp.gu"
 
 fn checked_freq(text: Text) -> Result[Freq, StdError]:
     let freq = cal_freq_parse(text)
@@ -32,7 +33,8 @@ pub fn column_period_freq_text(column: Column) -> Result[Text, StdError]:
 
 fn micros_of(column: Column) -> Result[Array[i64], StdError]:
     if column_kind(column) == "timestamp":
-        return Ok(ts_micros_array(column))
+        # an aware column's period is the one on its own clock (pandas: the wall time)
+        return column_wall_micros(column)
     if column_kind(column) == "date":
         return Ok(array_mul_scalar(column_ints(column), 86400000000))
     return Err(kind_failure(column, "timestamp or date"))

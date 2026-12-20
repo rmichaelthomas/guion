@@ -1,0 +1,350 @@
+# Hand-written tests for the fourth independent review of stage 5a (docs/superpowers/plans/2026-12-19-batch-4-review-5a-d.md),
+# the findings that sit in the frames package.
+
+import "src/lib.gu"
+import "std:text"
+import "std:bytes"
+import "std:fs"
+import "std:time"
+
+fn main() -> Int:
+    return 0
+
+fn scratch() -> Text:
+    let made = fs_make_dir("fixtures/scratch_d")
+    return "fixtures/scratch_d/"
+
+fn small() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3]), column_text("s", ["x", "y", "z"])]))
+
+fn bigger() -> Frame:
+    return unwrap(frame_new([column_i64("a", [1, 2, 3, 4, 5, 6]), column_text("s", ["x", "y", "z", "u", "v", "w"])]))
+
+fn bytes_at(path: Text) -> Bytes:
+    return unwrap(read_bytes(path))
+
+fn leftovers(dir: Text) -> List[Text]:
+    var out: List[Text] = []
+    for name in unwrap(fs_list_dir(dir)):
+        if text_contains(name, ".part"):
+            set out = list_push(out, name)
+    return out
+
+fn write_named(name: Text, frame: Frame, path: Text) -> Result[Int, StdError]:
+    if name == "csv":
+        return frame_write_csv(frame, path)
+    if name == "json":
+        return frame_write_json(frame, path, "records")
+    return frame_write_jsonl(frame, path)
+
+# Finding 2: the CSV, JSON and JSONL writers wrote through a file emptied first; a failure lost the old file.
+fn check_writer_failure(name: Text) -> Unit:
+    let dir = scratch() + name + "/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f." + name
+    assert(is_ok(write_named(name, small(), path)))
+    let before = bytes_at(path)
+    # An unwritable directory: the write is refused and the old file is whole, with no half-written sibling.
+    let locked = fs_set_mode(dir, 0o555)
+    let again = write_named(name, bigger(), path)
+    let unlocked = fs_set_mode(dir, 0o755)
+    assert(is_ok(again) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    # A read-only file is refused, as Python refuses it, and is not replaced.
+    let readonly = fs_set_mode(path, 0o444)
+    let refused = write_named(name, bigger(), path)
+    let writable = fs_set_mode(path, 0o644)
+    assert(is_ok(refused) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    let gone = fs_remove_all(dir)
+
+fn test_review_d2_a_csv_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("csv")
+
+fn test_review_d2_a_json_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("json")
+
+fn test_review_d2_a_jsonl_write_that_fails_keeps_the_old_file() -> Unit:
+    check_writer_failure("jsonl")
+
+# A frame that fails after the first chunk was written: the old file is whole and no piece file is left.
+fn test_review_d2_a_csv_frame_failing_halfway_keeps_the_old_file() -> Unit:
+    let dir = scratch() + "half/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f.csv"
+    assert(is_ok(frame_write_csv(small(), path)))
+    let before = bytes_at(path)
+    var xs: List[Int] = []
+    var ss: List[Text] = []
+    var i = 0
+    while i < 100001:
+        set xs = list_push(xs, i)
+        set ss = list_push(ss, "t")
+        set i = i + 1
+    set ss = list_set(ss, 100000, "a,b")
+    let frame = unwrap(frame_new([column_i64("a", xs), column_text("s", ss)]))
+    var o = csv_write_options()
+    set o = csv_write_with_quoting(o, "none")
+    let result = frame_write_csv_opts(frame, path, o)
+    assert(is_ok(result) == false)
+    assert(bytes_at(path) == before)
+    assert(len(leftovers(dir)) == 0)
+    let gone = fs_remove_all(dir)
+
+fn test_review_d2_the_other_writers_refuse_a_read_only_file_too() -> Unit:
+    let dir = scratch() + "ro/"
+    let made = fs_make_dir(dir)
+    let path = dir + "f.arrow"
+    assert(is_ok(frame_write_arrow_file(small(), path)))
+    let before = bytes_at(path)
+    let readonly = fs_set_mode(path, 0o444)
+    let refused = frame_write_arrow_file(bigger(), path)
+    let writable = fs_set_mode(path, 0o644)
+    assert(is_ok(refused) == false)
+    assert(bytes_at(path) == before)
+    let gone = fs_remove_all(dir)
+
+fn arrow_dir() -> Text:
+    return "fixtures/binary/review_d/"
+
+fn text_of(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+# Finding 3: a compressed buffer that unpacks to more than max_file_bytes (16 MiB by default) trapped; it is an Err that names the limit.
+fn test_review_d3_a_compressed_buffer_over_the_file_limit_is_an_err_not_a_trap_zstd() -> Unit:
+    let read = frame_read_feather(arrow_dir() + "big_buffer_zstd.arrow")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "max_file_bytes"))
+
+fn test_review_d3_a_compressed_buffer_over_the_file_limit_is_an_err_not_a_trap_lz4() -> Unit:
+    let read = frame_read_arrow_file(arrow_dir() + "big_buffer_lz4.arrow")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "max_file_bytes"))
+
+fn test_review_d3_a_text_buffer_over_the_file_limit_is_not_written() -> Unit:
+    var big = "abcdefgh"
+    var i = 0
+    while i < 21:
+        set big = big + big
+        set i = i + 1
+    let frame = unwrap(frame_new([column_text("s", [big, "x"])]))
+    var o = arrow_write_options()
+    set o = arrow_write_with_compression(o, "lz4")
+    let wrote = frame_write_feather_with(frame, scratch() + "big.arrow", o)
+    assert(is_ok(wrote) == false)
+    assert(error(wrote).code == "E_FRAME_FORMAT")
+
+# Low: bytes that are not UTF-8 under a null text slot are ignored.
+fn test_review_d_low_garbage_bytes_under_a_null_text_slot_are_accepted() -> Unit:
+    let frame = unwrap(frame_read_feather(arrow_dir() + "garbage_under_null.arrow"))
+    let t = unwrap(frame_column(frame, "t"))
+    assert(column_cell_text(t, 0) == "a")
+    assert(array_get(column_is_missing(t), 1))
+    assert(column_cell_text(t, 2) == "b")
+
+# The Feather V1 reader: columns that all point at one array are bounded by one work budget; a few that share an array still read.
+fn test_review_d_feather_v1_columns_that_share_an_array_read_when_the_total_is_reasonable() -> Unit:
+    let frame = unwrap(frame_read_feather(arrow_dir() + "v1_shared_3.feather"))
+    assert(frame_rows(frame) == 16384)
+    assert(len(frame_columns(frame)) == 3)
+    assert(array_get(column_ints(unwrap(frame_column(frame, "c"))), 0) == array_get(column_ints(unwrap(frame_column(frame, "a"))), 0))
+
+fn test_review_d_feather_v1_with_2000_columns_over_one_array_is_refused() -> Unit:
+    let read = frame_read_feather(arrow_dir() + "v1_shared_2000.feather")
+    assert(is_ok(read) == false)
+    assert(error(read).code == "E_FRAME_FORMAT")
+    assert(text_contains(error(read).message, "overlap"))
+
+# Finding 5: strL under version 114 trapped; pandas says `strl is not supported in format 114`.
+fn test_review_d5_strl_in_format_114_is_an_err_with_the_pandas_reason() -> Unit:
+    let frame = unwrap(frame_new([column_text("s", ["a", "bb"])]))
+    let o = stata_write_with_strl(stata_write_options(), ["s"])
+    let made = stata_write_bytes(frame, o)
+    assert(is_ok(made) == false)
+    assert(error(made).code == "E_FRAME_VALUE")
+    assert(text_contains(error(made).message, "strl is not supported in format 114"))
+    let newer = stata_write_with_version(o, 118)
+    assert(is_ok(stata_write_bytes(frame, newer)))
+
+# Low: cp950 F9 FE is U+2593 as Python reads it (the decoder behind `big5` gave U+FFED).
+fn test_review_d_low_cp950_f9fe_is_the_shade_block_python_reads() -> Unit:
+    let frame = unwrap(frame_read_excel(arrow_dir() + "xls_biff5_cp950_f9fe.xls"))
+    let h = unwrap(frame_column(frame, "h"))
+    assert(column_cell_text(h, 0) == "a\u{2593}b")
+
+fn stamps(unit: Text, zone: Text, counts: List[Int], valid: List[Bool]) -> Column:
+    var column = column_from_ints_kind("t", "timestamp", array_i64(counts), array_bool(valid))
+    if unit != "us":
+        set column = column_with_meta(column, "unit", unit)
+    if zone != "":
+        set column = column_with_meta(column, "tz", zone)
+    return column
+
+fn all_valid(count: Int) -> List[Bool]:
+    var out: List[Bool] = []
+    var i = 0
+    while i < count:
+        set out = list_push(out, true)
+        set i = i + 1
+    return out
+
+fn flags_text(flags: Array[bool]) -> Text:
+    var out: List[Text] = []
+    var i = 0
+    while i < array_size(flags):
+        if array_get(flags, i):
+            set out = list_push(out, "true")
+        else:
+            set out = list_push(out, "false")
+        set i = i + 1
+    return text_join(out, ",")
+
+# Finding 6: a column with a time zone and one without are not mixed.
+fn test_review_d6_naive_and_zoned_columns_are_refused_by_subtract_compare_search_and_replace() -> Unit:
+    let naive = stamps("us", "", [1000000, 2000000, 3000000], all_valid(3))
+    let zoned = stamps("ms", "UTC", [1000, 2000, 3000], all_valid(3))
+    let mask = column_from_bool("m", array_bool([true, false, true]), array_bool_zeros([0]))
+    let subtracted = column_sub(naive, zoned)
+    assert(is_ok(subtracted) == false)
+    assert(error(subtracted).code == "E_FRAME_KIND")
+    assert(text_contains(error(subtracted).message, "timestamp[ms, UTC]"))
+    assert(text_contains(error(subtracted).message, "timestamp"))
+    assert(is_ok(column_compare_columns(naive, "<", zoned)) == false)
+    assert(is_ok(column_compare_columns(zoned, "==", naive)) == false)
+    assert(error(column_searchsorted(naive, zoned, "left")).code == "E_FRAME_KIND")
+    assert(error(column_where_column(naive, mask, zoned)).code == "E_FRAME_KIND")
+    assert(error(column_mask_column(zoned, mask, naive)).code == "E_FRAME_KIND")
+    let holes = stamps("us", "", [1000000, 0, 3000000], [true, false, true])
+    assert(error(column_fill_column(holes, zoned)).code == "E_FRAME_KIND")
+
+fn test_review_d6_isin_of_naive_in_zoned_is_false_and_two_zones_still_subtract() -> Unit:
+    let naive = stamps("us", "", [1000000, 2000000], all_valid(2))
+    let zoned = stamps("us", "UTC", [1000000, 2000000], all_valid(2))
+    assert(flags_text(unwrap(column_isin_column(naive, zoned))) == "false,false")
+    let paris = stamps("us", "Europe/Paris", [1000000, 5000000], all_valid(2))
+    let diff = unwrap(column_sub(paris, zoned))
+    assert(array_get(column_ints(diff), 1) == 3000000)
+
+# Finding 7: two zones in where / mask / fillna keep the first column's zone; concat of two zones, or of aware with naive, is json.
+fn test_review_d7_where_with_two_zones_keeps_the_first_zone_and_the_instants() -> Unit:
+    let paris = stamps("us", "Europe/Paris", [1000000, 2000000, 3000000], all_valid(3))
+    let york = stamps("us", "America/New_York", [9000000, 8000000, 7000000], all_valid(3))
+    let mask = column_from_bool("m", array_bool([true, false, true]), array_bool_zeros([0]))
+    let made = unwrap(column_where_column(paris, mask, york))
+    assert(column_kind(made) == "timestamp")
+    assert(column_tz(made) == Some("Europe/Paris"))
+    assert(ints_text(column_ints(made)) == "1000000,8000000,3000000")
+    let masked = unwrap(column_mask_column(paris, mask, york))
+    assert(column_tz(masked) == Some("Europe/Paris"))
+    assert(ints_text(column_ints(masked)) == "9000000,2000000,7000000")
+
+fn ints_text(values: Array[i64]) -> Text:
+    var out: List[Text] = []
+    var i = 0
+    while i < array_size(values):
+        set out = list_push(out, int_to_text(array_get(values, i)))
+        set i = i + 1
+    return text_join(out, ",")
+
+fn test_review_d7_fillna_with_two_zones_keeps_the_first_zone() -> Unit:
+    let paris = stamps("us", "Europe/Paris", [1000000, 0], [true, false])
+    let york = stamps("us", "America/New_York", [9000000, 8000000], all_valid(2))
+    let made = unwrap(column_fill_column(paris, york))
+    assert(column_tz(made) == Some("Europe/Paris"))
+    assert(ints_text(column_ints(made)) == "1000000,8000000")
+
+fn test_review_d7_concat_of_two_zones_or_of_aware_with_naive_is_json() -> Unit:
+    let a = unwrap(frame_new([stamps("ms", "UTC", [1000], all_valid(1))]))
+    let b = unwrap(frame_new([stamps("ms", "", [2000], all_valid(1))]))
+    let c = unwrap(frame_new([stamps("ms", "America/New_York", [3000], all_valid(1))]))
+    let aware_naive = unwrap(frame_concat([a, b]))
+    assert(column_kind(unwrap(frame_column(aware_naive, "t"))) == "json")
+    assert(frame_rows(aware_naive) == 2)
+    let two_zones = unwrap(frame_concat([a, c]))
+    assert(column_kind(unwrap(frame_column(two_zones, "t"))) == "json")
+    let same = unwrap(frame_concat([a, a]))
+    assert(column_kind(unwrap(frame_column(same, "t"))) == "timestamp")
+    assert(column_tz(unwrap(frame_column(same, "t"))) == Some("UTC"))
+
+# Finding 8: describe, mean and quartiles of timestamps cut toward zero as pandas does.
+fn test_review_d8_mean_of_timestamps_is_cut_toward_zero() -> Unit:
+    let negative = stamps("us", "", [-11479779209629, 10781592533, -378659609041252, 120398187205182, 120398187205182, -138571283855, -627970810320643], all_valid(7))
+    assert(scalar_ticks(unwrap(column_mean_scalar(negative)), "us") == -111063087693211)
+    let seconds = stamps("s", "", [1619703361, 1619703362, 1619703361, 1619703362, 1619703361, 1619703362, 1619703361, 1619703362], all_valid(8))
+    assert(scalar_ticks(unwrap(column_mean_scalar(seconds)), "s") == 1619703361)
+    let below = stamps("s", "", [-3, -4], all_valid(2))
+    assert(scalar_ticks(unwrap(column_mean_scalar(below)), "s") == -3)
+
+fn test_review_d8_describe_of_timestamps_cuts_the_mean_and_the_quartiles() -> Unit:
+    let t = stamps("us", "", [-11479779209629, 10781592533, -378659609041252, 120398187205182, 120398187205182, -138571283855, -627970810320643], all_valid(7))
+    let described = unwrap(frame_describe_with(unwrap(frame_new([t])), describe_options()))
+    let cells = unwrap(frame_column(described, "t"))
+    assert(column_cell_text(cells, 1) == "\"1966-06-25 13:08:32.306789\"")
+    assert(column_cell_text(cells, 3) == "\"1963-10-27 05:58:25.874560\"")
+
+fn test_review_d8_nanosecond_mean_and_quartile_follow_pandas_float_arithmetic() -> Unit:
+    # pandas: pd.Series(pd.to_datetime([-356155786896651467, 332379699472589464])): 25% 1964-03-03 02:48:04.695658784, 50% 1969-08-16 09:45:56.287968960
+    let t = stamps("ns", "", [-356155786896651467, 332379699472589464], all_valid(2))
+    let q = unwrap(column_quantiles(t, [0.25, 0.5], "linear"))
+    assert(array_get(column_ints(q), 0) == -184021915304341216)
+    assert(array_get(column_ints(q), 1) == -11888043712031040)
+
+# Finding 9: the period of a column with a time zone is the one on its own clock.
+fn test_review_d9_to_period_of_a_zoned_column_uses_the_local_wall_clock() -> Unit:
+    let york = stamps("s", "America/New_York", [11905], all_valid(1))
+    let months = unwrap(column_to_period(york, "M"))
+    assert(column_cell_text(unwrap(column_cast(months, "text")), 0) == "1969-12")
+    let paris = stamps("s", "Europe/Paris", [-8793], all_valid(1))
+    let hours = unwrap(column_to_period(paris, "h"))
+    assert(column_cell_text(unwrap(column_cast(hours, "text")), 0) == "1969-12-31 22:00")
+
+# Low: resample of an all-missing time column keeps the columns; merge on two zones; merge left keeps the left unit when nothing matches.
+fn test_review_d_low_resample_of_an_all_missing_time_column_keeps_its_columns() -> Unit:
+    let t = stamps("ms", "", [0], [false])
+    let f = unwrap(frame_new([t, column_i64("n", [1])]))
+    let r = unwrap(frame_resample(f, "t", "1D", ["n:sum", "n:count"]))
+    assert(frame_rows(r) == 0)
+    assert(frame_names(r) == ["t", "n_sum", "n_count"])
+    assert(column_unit(unwrap(frame_column(r, "t"))) == "ms")
+
+fn test_review_d_low_merge_on_two_zones_matches_instants_and_keeps_the_left_zone() -> Unit:
+    let left = unwrap(frame_new([stamps("s", "Europe/Paris", [100, 200, 300], all_valid(3)), column_i64("l", [1, 2, 3])]))
+    let right = unwrap(frame_new([stamps("s", "America/New_York", [300, 100], all_valid(2)), column_i64("r", [10, 20])]))
+    let merged = unwrap(frame_merge(left, right, join_with_on(join_options("left"), ["t"])))
+    let t = unwrap(frame_column(merged, "t"))
+    assert(column_tz(t) == Some("Europe/Paris"))
+    assert(ints_text(column_ints(t)) == "100,200,300")
+    assert(ints_text(column_ints(unwrap(frame_column(merged, "r")))) == "20,0,10")
+    assert(flags_text(column_valid(unwrap(frame_column(merged, "r")))) == "true,false,true")
+
+fn test_review_d_low_merge_left_without_a_match_keeps_the_left_unit() -> Unit:
+    let left = unwrap(frame_new([stamps("us", "", [-34835320095626], all_valid(1)), column_i64("l", [1])]))
+    let right = unwrap(frame_new([stamps("ns", "", [-482637555208152750, 0], [true, false]), column_i64("r", [1, 2])]))
+    let merged = unwrap(frame_merge(left, right, join_with_on(join_options("left"), ["t"])))
+    assert(column_unit(unwrap(frame_column(merged, "t"))) == "us")
+    let matching = unwrap(frame_new([stamps("ns", "", [-34835320095626000], all_valid(1)), column_i64("r", [1])]))
+    let found = unwrap(frame_merge(left, matching, join_with_on(join_options("left"), ["t"])))
+    assert(column_unit(unwrap(frame_column(found, "t"))) == "ns")
+
+# Low: the ODS writer is an Err at the limit of a file built in memory (64 MiB), not a fault.
+fn test_review_d_low_ods_writer_is_an_err_over_the_memory_limit() -> Unit:
+    var xs: List[Int] = []
+    var ss: List[Text] = []
+    var i = 0
+    while i < 150000:
+        set xs = list_push(xs, i * 7919)
+        set ss = list_push(ss, "row number " + int_to_text(i) + " with some padding text to make it larger")
+        set i = i + 1
+    let frame = unwrap(frame_new([column_i64("a", xs), column_text("s", ss)]))
+    let wrote = frame_write_ods(frame, scratch() + "big.ods", "S")
+    assert(is_ok(wrote) == false)
+    assert(text_contains(error(wrote).message, "more than a run may hold"))

@@ -517,13 +517,19 @@ fn ods_sheet_xml(frame: Frame, name: Text, options: ExcelWriteOptions) -> Result
             set col = col + 1
         set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
     var row = 0
+    var size = 0
+    let room = docio_min(docio_output_limit(), docio_limit("text_bytes"))
     while row < rows:
         var cells: List[Text] = []
         var col = 0
         while col < width:
             set cells = list_push(cells, columns[col][row])
             set col = col + 1
-        set lines = list_push(lines, "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>")
+        let line = "<table:table-row>" + lead + text_join(cells, "") + "</table:table-row>"
+        set size = size + len(line)
+        if size > room:
+            return Err(ods_limit_failure(size))
+        set lines = list_push(lines, line)
         set row = row + 1
     return Ok("<table:table table:name=\"" + xml_escape_attribute(name) + "\"><table:table-column table:number-columns-repeated=\"" + int_to_text(max_int(width + options.startcol, 1)) + "\"/>" + text_join(lines, "") + "</table:table>")
 
@@ -543,6 +549,7 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
     if len(sheets) != len(frames) or len(frames) == 0:
         return Err(ods_failure("there must be one sheet name for each frame, and at least one"))
     var tables: List[Text] = []
+    var built = 0
     var at = 0
     while at < len(frames):
         let name = sheets[at]
@@ -553,7 +560,11 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
                 return Err(ods_failure("a sheet name cannot hold `" + c + "`"))
         if list_contains(tables, name):
             return Err(ods_failure("two sheets are named `" + name + "`"))
-        set tables = list_push(tables, ods_sheet_xml(frames[at], name, options)?)
+        let table = ods_sheet_xml(frames[at], name, options)?
+        set built = built + ods_text_bytes(table)
+        if built > docio_output_limit():
+            return Err(ods_limit_failure(built))
+        set tables = list_push(tables, table)
         set at = at + 1
     var names_seen: List[Text] = []
     for name in sheets:
@@ -570,6 +581,24 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
             return Ok(bytes)
         Err(problem):
             return Err(ods_failure(problem.code + ": " + problem.message))
+
+fn ods_limit_failure(bytes: Int) -> StdError:
+    return ods_failure("the sheets would take at least " + int_to_text(bytes) + " bytes of XML, more than a run may hold (max_file_bytes is " + int_to_text(docio_limit("file_bytes")) + ", and a file built in memory is at most 64 MiB; raise it in guion.toml [runtime] or write fewer rows)")
+
+# The UTF-8 size of a text, counted in slices so that a text too big for one `Bytes` value is counted, not refused.
+fn ods_text_bytes(text: Text) -> Int:
+    let chars = len(text)
+    if chars <= 4000000:
+        return len(bytes_from_text(text))
+    var total = 0
+    var at = 0
+    while at < chars:
+        var stop = at + 4000000
+        if stop > chars:
+            set stop = chars
+        set total = total + len(bytes_from_text(text_slice(text, at, stop)))
+        set at = stop
+    return total
 
 # Writes one frame as the sheet `sheet` of a new `.ods` file; returns the bytes written.
 pub fn frame_write_ods(frame: Frame, path: Text, sheet: Text) -> Result[Int, StdError]:

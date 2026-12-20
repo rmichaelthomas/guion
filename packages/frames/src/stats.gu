@@ -283,7 +283,7 @@ pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) 
                 set exact = list_push(exact, 0)
                 set there = list_push(there, false)
             else:
-                set exact = list_push(exact, quantile_of_ticks(sorted, q, interpolation))
+                set exact = list_push(exact, quantile_of_ticks_like_pandas(sorted, q, interpolation))
                 set there = list_push(there, true)
         return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), column_kind(column), array_i64(exact), array_bool(there)), column_meta(column)))
     let values = quantile_input(column)?
@@ -545,6 +545,77 @@ fn one_of_kind(column: Column, ticks: Int) -> Scalar:
     let made = column_from_ints_kind(column_name(column), column_kind(column), array_i64([ticks]), array_bool_zeros([0]))
     return column_get(column_with_meta_map(made, column_meta(column)), 0)
 
+# numpy's float64 sum of a block of values: under 8 values one by one; up to 128 with eight running sums (value `i` goes to sum `i % 8`)
+# joined as ((0 + 1) + (2 + 3)) + ((4 + 5) + (6 + 7)), then the tail one by one; more than that in two halves, the first a multiple of 8.
+fn np_block_sum(values: Array[f64], start: Int, n: Int) -> Float64:
+    if n < 8:
+        var total = 0.0
+        var at = 0
+        while at < n:
+            set total = total + array_get(values, start + at)
+            set at = at + 1
+        return total
+    if n <= 128:
+        var r0 = array_get(values, start)
+        var r1 = array_get(values, start + 1)
+        var r2 = array_get(values, start + 2)
+        var r3 = array_get(values, start + 3)
+        var r4 = array_get(values, start + 4)
+        var r5 = array_get(values, start + 5)
+        var r6 = array_get(values, start + 6)
+        var r7 = array_get(values, start + 7)
+        var at = 8
+        let stop = n - n % 8
+        while at < stop:
+            set r0 = r0 + array_get(values, start + at)
+            set r1 = r1 + array_get(values, start + at + 1)
+            set r2 = r2 + array_get(values, start + at + 2)
+            set r3 = r3 + array_get(values, start + at + 3)
+            set r4 = r4 + array_get(values, start + at + 4)
+            set r5 = r5 + array_get(values, start + at + 5)
+            set r6 = r6 + array_get(values, start + at + 6)
+            set r7 = r7 + array_get(values, start + at + 7)
+            set at = at + 8
+        var total = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7))
+        while at < n:
+            set total = total + array_get(values, start + at)
+            set at = at + 1
+        return total
+    var half = n // 2
+    set half = half - half % 8
+    return np_block_sum(values, start, half) + np_block_sum(values, start + half, n - half)
+
+# `np.sum(ints, dtype=float64)`: blocks of 8192 values summed as above and added in order.
+fn np_sum_f64(values: Array[f64]) -> Float64:
+    var total = 0.0
+    var at = 0
+    let n = array_size(values)
+    while at < n:
+        var size = n - at
+        if size > 8192:
+            set size = 8192
+        set total = total + np_block_sum(values, at, size)
+        set at = at + size
+    return total
+
+# The mean of the whole counts of a timestamp or duration column as pandas takes it: the counts (a missing one as 0) summed in float64 the way
+# numpy sums them, divided by the number present in float64, and cut toward zero to a whole count. Where every partial sum is exact in a
+# float64 this is the exact mean cut toward zero; beyond 2^53 it carries pandas' own rounding, to the last count.
+fn ticks_mean_like_pandas(column: Column) -> Int:
+    let present = present_ints(column)
+    let count = array_size(present)
+    var whole = column_int_view(column)
+    if column_missing(column) > 0:
+        set whole = array_where(column_valid(column), whole, array_i64_zeros([column_len(column)]))
+    let rows = array_size(whole)
+    var sum = 0.0
+    let bound = 9007199254740992 // rows
+    if array_max(whole) <= bound and array_min(whole) >= 0 - bound:
+        set sum = int_to_float(exact_sum(whole))
+    else:
+        set sum = np_sum_f64(array_to_f64(whole))
+    return float_to_int(sum / int_to_float(count))
+
 fn exact_sum(values: Array[i64]) -> Int:
     var total = 0
     var at = 0
@@ -621,8 +692,7 @@ pub fn column_mean_scalar(column: Column) -> Result[Scalar, StdError]:
     if kind == "bool":
         return Ok(scalar_f64(array_mean(array_filter(column_float_view(column), column_valid(column)))))
     if kind == "duration" or kind == "timestamp":
-        let total = exact_sum(present_ints(column))
-        return Ok(one_of_kind(column, divide_even(total, column_count(column))))
+        return Ok(one_of_kind(column, ticks_mean_like_pandas(column)))
     if kind == "decimal":
         var total = 0
         var row = 0

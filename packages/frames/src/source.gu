@@ -409,11 +409,28 @@ pub fn source_pack(data: Bytes, path: Text, compression: Text) -> Result[Bytes, 
     let kind = source_compression(path, compression)?
     return deflate_for(data, kind, path, path)
 
+# A file that is there with no write bit for its owner is refused (`R_FILE_PERMISSION`), as Python's `open(path, "w")`
+# refuses it; writing by rename would otherwise replace it.
+pub fn source_check_writable(path: Text) -> Result[Unit, StdError]:
+    match fs_exists(path):
+        Ok(there):
+            if there:
+                match fs_mode(path):
+                    Ok(mode):
+                        if (mode / 128) % 2 == 0:
+                            return Err(StdError("R_FILE_PERMISSION", "cannot write `" + path + "`: permission denied", path, 0, 0))
+                    Err(_unsupported):
+                        return Ok(no_result())
+        Err(problem):
+            return Err(source_failure(problem, path))
+    return Ok(no_result())
+
 # Writes bytes to `path` and returns how many bytes of data were given, compressed as `compression` says; `append` adds to a file that is there
 # (a gzip, bz2, zstd or xz file takes one more member, which every reader reads as one stream).
 pub fn source_write_bytes(path: Text, data: Bytes, compression: Text, append: Bool) -> Result[Int, StdError]:
     if source_is_url(path):
         return Err(format_failure("an address cannot be written to", path))
+    let _writable = source_check_writable(path)?
     let kind = source_compression(path, compression)?
     if append and (kind == "zip" or kind == "tar" or text_starts_with(kind, "tar.")):
         return Err(format_failure("a " + kind + " archive cannot be appended to", path))
@@ -435,3 +452,6 @@ pub fn source_write_bytes(path: Text, data: Bytes, compression: Text, append: Bo
 pub fn source_write_text(path: Text, text: Text, compression: Text, encoding: Text, errors: Text, append: Bool) -> Result[Int, StdError]:
     let data = source_encode(text, encoding, errors, path)?
     return source_write_bytes(path, data, compression, append)
+
+pub fn no_result() -> Unit:
+    let finished = 0

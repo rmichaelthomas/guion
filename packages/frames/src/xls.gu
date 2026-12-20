@@ -181,6 +181,10 @@ fn xls_cp950_leads(lead: Int) -> List[Text]:
         return text_chars("讖艷贛釀鑪靂靈靄韆顰驟鬢魘鱟鷹鷺鹼鹽鼇齷齲廳欖灣籬籮蠻觀躡釁鑲鑰顱饞髖鬣黌灤矚讚鑷韉驢驥纜讜躪釅鑽鑾鑼鱷鱸黷豔鑿鸚爨驪鬱鸛鸞籲ヾゝゞ々ぁあぃいぅうぇえぉおかがきぎくぐけげこごさざしじすずせぜそぞただちぢっつづてでとどなにぬねのはばぱひびぴふぶぷへべぺほぼぽまみむめもゃやゅゆょよらりるれろゎわゐゑをんァアィイゥウェ")
     return text_chars("エォオカガキギクグケゲコゴサザシジスズセゼソゾタダチヂッツヅテデトドナニヌネノハバパヒビピフブプヘベペホボポマミムメモャヤュユョヨラリルレロヮワヰヱヲンヴヵヶДЕЁЖЗИЙКЛМУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя①②③④⑤⑥⑦⑧⑨⑩⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽��")
 
+# The one pair the decoder behind "big5" reads differently from Python's cp950 outside the C6 and C7 leads: F9 FE is U+2593 there, not U+FFED.
+fn xls_cp950_text(text: Text) -> Text:
+    return text_replace(text, "\u{ffed}", "\u{2593}")
+
 # Code page 950: the text through the decoder, except for the pairs that start with C6 or C7.
 fn xls_decode_950(piece: Bytes) -> Result[Text, StdError]:
     let ints = bytes_to_ints(piece)
@@ -191,7 +195,7 @@ fn xls_decode_950(piece: Bytes) -> Result[Text, StdError]:
     if not special:
         match encoding_decode(piece, "big5"):
             Ok(text):
-                return Ok(text)
+                return Ok(xls_cp950_text(text))
             Err(problem):
                 return Err(xls_failure("a text cannot be decoded: " + problem.message))
     var parts: List[Text] = []
@@ -209,7 +213,7 @@ fn xls_decode_950(piece: Bytes) -> Result[Text, StdError]:
                 if at > run_from:
                     match encoding_decode(bytes_slice(piece, run_from, at), "big5"):
                         Ok(text):
-                            set parts = list_push(parts, text)
+                            set parts = list_push(parts, xls_cp950_text(text))
                         Err(problem):
                             return Err(xls_failure("a text cannot be decoded: " + problem.message))
                 var slot = t - 64
@@ -229,7 +233,7 @@ fn xls_decode_950(piece: Bytes) -> Result[Text, StdError]:
     if run_from < n:
         match encoding_decode(bytes_slice(piece, run_from, n), "big5"):
             Ok(text):
-                set parts = list_push(parts, text)
+                set parts = list_push(parts, xls_cp950_text(text))
             Err(problem):
                 return Err(xls_failure("a text cannot be decoded: " + problem.message))
     return Ok(text_join(parts, ""))

@@ -366,7 +366,30 @@ fn unify_units(columns: List[Column]) -> Result[List[Column], StdError]:
         set out = list_push(out, column_as_unit(column, finest)?)
     return Ok(out)
 
+# Timestamp columns that do not share one time zone (two zones, or aware with naive) join as `json`, pandas' `object`.
+fn zone_text(column: Column) -> Text:
+    match map_get(column_meta(column), "tz"):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+fn zones_unlike(columns: List[Column]) -> Bool:
+    if column_kind(columns[0]) != "timestamp":
+        return false
+    for column in columns:
+        if column_kind(column) != "timestamp":
+            return false
+        if zone_text(column) != zone_text(columns[0]):
+            return true
+    return false
+
 fn concat_columns(parts: List[Column]) -> Result[Column, StdError]:
+    if zones_unlike(parts):
+        var objects: List[Column] = []
+        for part in parts:
+            set objects = list_push(objects, column_to_json(part))
+        return concat_columns(objects)
     let columns = unify_units(parts)?
     let joined = concat_plain(columns)?
     var result = joined

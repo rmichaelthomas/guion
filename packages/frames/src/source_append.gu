@@ -35,3 +35,58 @@ pub fn source_write_text_in_mode(path: Text, text: Text, compression: Text, enco
             Err(problem):
                 return Err(append_failure(problem, path))
     return source_write_text(path, text, compression, how, errors, append)
+
+# A file written in pieces beside the one it will replace: the old file stays whole until every piece is written and the
+# new file is renamed over it, so a full disk or a failing frame leaves the old file as it was.
+pub record PartialFile:
+    writer: FileWriter
+    temporary: Text
+    path: Text
+
+# Opens the file for `path`. A file that is there and cannot be written to (no write bit for its owner) is refused, as
+# Python's `open(path, "w")` refuses it, instead of being replaced by a rename.
+pub fn partial_open(path: Text) -> Result[PartialFile, StdError]:
+    let _writable = source_check_writable(path)?
+    var number = 0
+    var temporary = path + ".part0"
+    while number < 1000:
+        set temporary = path + ".part" + int_to_text(number)
+        match fs_exists(temporary):
+            Ok(taken):
+                if not taken:
+                    break
+            Err(problem):
+                return Err(append_failure(problem, path))
+        set number = number + 1
+    match fs_open_writer(temporary):
+        Ok(writer):
+            return Ok(PartialFile(writer, temporary, path))
+        Err(problem):
+            return Err(append_failure(problem, path))
+
+pub fn partial_write(file: PartialFile, text: Text) -> Result[Unit, StdError]:
+    match fs_write(file.writer, text):
+        Ok(_done):
+            return Ok(no_result())
+        Err(problem):
+            return Err(append_failure(problem, file.path))
+
+# Closes the piece file and puts it in place of the old file.
+pub fn partial_finish(file: PartialFile) -> Result[Unit, StdError]:
+    match fs_close_writer(file.writer):
+        Ok(_closed):
+            let _closed_ok = 0
+        Err(problem):
+            let _gone = fs_remove(file.temporary)
+            return Err(append_failure(problem, file.path))
+    match fs_rename(file.temporary, file.path):
+        Ok(_moved):
+            return Ok(no_result())
+        Err(problem):
+            let _gone = fs_remove(file.temporary)
+            return Err(append_failure(problem, file.path))
+
+# Gives the piece file up: closes and removes it; the old file is untouched.
+pub fn partial_abandon(file: PartialFile) -> Unit:
+    let _closed = fs_close_writer(file.writer)
+    let _gone = fs_remove(file.temporary)

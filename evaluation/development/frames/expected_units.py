@@ -756,19 +756,15 @@ for unit in UNITS:
             try:
                 v = pf(S)
                 tot = v.as_unit("ns").value
-                if unit == "ns" and nm in ("median", "mean"):
-                    # pandas goes through float64 here and loses digits; the exact value is worked out from the integers
+                if unit == "ns" and nm == "median":
+                    # pandas goes through float64 for the median of nanoseconds and loses digits; the exact value is worked out from the integers
                     pres = sorted(x for x, ok in zip(c.vals, c.valid) if ok)
-                    if nm == "mean":
-                        q, r = divmod(sum(pres), len(pres))
-                        tot = q + (1 if (2 * r > len(pres) or (2 * r == len(pres) and q % 2)) else 0)
+                    m = len(pres)
+                    if m % 2:
+                        tot = pres[m // 2]
                     else:
-                        m = len(pres)
-                        if m % 2:
-                            tot = pres[m // 2]
-                        else:
-                            a2 = pres[m // 2 - 1] + pres[m // 2]
-                            tot = a2 // 2 + (1 if a2 % 2 and (a2 // 2) % 2 else 0)
+                        a2 = pres[m // 2 - 1] + pres[m // 2]
+                        tot = a2 // 2 + (1 if a2 % 2 and (a2 // 2) % 2 else 0)
             except Exception:
                 continue
             opcase("ts_%s_scalar_%s" % (nm, tag), pre + ["out_scalar(%s(t))" % fn_], [sc("timestamp", tot)])
@@ -788,7 +784,7 @@ for unit in UNITS:
         for op, f in [("<", lambda a, b: a < b), (">=", lambda a, b: a >= b), ("==", lambda a, b: a == b)]:
             res = f(S, pts)
             lines = ["NA" if not ok else ("true" if r else "false") for r, ok in zip(res, c.valid)]
-            opcase("ts_cmp_scalar_%s_%s_%s" % ({"<": "lt", ">=": "ge", "==": "eq"}[op], tag, "x"), pre + ["out_col(column_compare_columns(t, \"%s\", unwrap(column_full(\"t\", %s, column_len(t)))))" % (op, gp)] if False else pre + ["out_col(Ok(column_from_bool(\"x\", unwrap(column_compare_columns(t, \"%s\", unwrap(column_full(\"t\", %s, column_len(t))))), column_valid(t))))" % (op, gp)], ["x[bool//]:" + "|".join(lines)])
+            opcase("ts_cmp_scalar_%s_%s_%s" % ({"<": "lt", ">=": "ge", "==": "eq"}[op], tag, "x"), pre + ["out_col(column_compare_columns(t, \"%s\", unwrap(constant_of(t, %s, column_len(t)))))" % (op, gp)] if False else pre + ["out_col(Ok(column_from_bool(\"x\", unwrap(column_compare_columns(t, \"%s\", unwrap(constant_of(t, %s, column_len(t))))), column_valid(t))))" % (op, gp)], ["x[bool//]:" + "|".join(lines)])
         # fill and shift with a scalar of nanoseconds
         stamp = pts
         try:
@@ -884,18 +880,7 @@ for unit in UNITS:
         more2("argmax", "out_scalar(Ok(scalar_i64(unwrap(unwrap(column_argmax(t))))))", lambda: ["i64:%d" % int(S.reset_index(drop=True).idxmax())])
         more2("value_counts_value", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(t)), \"value\"))))", lambda: S.value_counts(sort=True).reset_index().iloc[:, 0].rename("x"))
         more2("value_counts_count", "out_col(Ok(unwrap(frame_column(unwrap(column_value_counts(t)), \"count\"))))", lambda: S.value_counts(sort=True).reset_index().iloc[:, 1].rename("x").astype("int64"))
-        if unit == "ns":
-            # pandas interpolates in float64 and loses the last digits of a nanosecond count; the exact value is worked out here
-            pres = sorted(x for x, ok in zip(c.vals, c.valid) if ok)
-            def qlin(q):
-                pos = q * (len(pres) - 1)
-                b = int(pos)
-                a = min(b + 1, len(pres) - 1)
-                fr = pos - b
-                return pres[b] + int((pres[a] - pres[b]) * fr)
-            more2("quantile", "out_col(column_quantiles(t, [0.5, 0.25], \"linear\"))", lambda: ["x[timestamp/ns/%s]:" % tz + "|".join(str(qlin(q)) for q in [0.5, 0.25])])
-        else:
-            more2("quantile", "out_col(column_quantiles(t, [0.5, 0.25], \"linear\"))", lambda: S.quantile([0.5, 0.25]).reset_index(drop=True).rename("x"))
+        more2("quantile", "out_col(column_quantiles(t, [0.5, 0.25], \"linear\"))", lambda: S.quantile([0.5, 0.25]).reset_index(drop=True).rename("x"))
         more2("quantile_nearest", "out_col(column_quantiles(t, [0.5, 0.9], \"nearest\"))", lambda: S.quantile([0.5, 0.9], interpolation="nearest").reset_index(drop=True).rename("x"))
         exact = unit == "ns"   # pandas goes through float64 for nanoseconds and loses digits: the exact value is worked out from the integers
         def gmm(fn):
@@ -1089,18 +1074,6 @@ for unit in UNITS:
                 lines.append("NA")
             else:
                 lines.append('"%s"' % v)
-        if unit == "ns":
-            # pandas goes through float64 for the mean and the quartiles of nanoseconds and loses digits: worked out from the integers
-            n_ = len(pres)
-            def qpos(q):
-                pos = q * (n_ - 1)
-                b = int(pos); a = min(b + 1, n_ - 1); fr = pos - b
-                return pres[b] + int((pres[a] - pres[b]) * fr)
-            mean_ = pres[0] + sum(v - pres[0] for v in pres) // n_
-            def txt(ns):
-                return '"%s"' % (pd.Timestamp(ns, unit="ns") if kind == "timestamp" else pd.Timedelta(ns, unit="ns"))
-            exact = {"mean": txt(mean_), "25%": txt(qpos(0.25)), "50%": txt(qpos(0.5)), "75%": txt(qpos(0.75))}
-            lines = [exact.get(name, line) for name, line in zip(want.index, lines)]
         opcase("describe_%s_%s" % (kind, unit), ["let f = %s" % gframe([c]), "out_stats(frame_describe_with(f, describe_options()))"], ["|".join(lines)])
 
 

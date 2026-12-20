@@ -8467,15 +8467,15 @@ fn test_op_ts_get_scalar_s_naive() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_s_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|true|true|true")
+    same("ts_cmp_scalar_lt_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|true|true|true")
 
 fn test_op_ts_cmp_scalar_ge_s_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_ge_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_cmp_scalar_eq_s_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_s_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_s_naive() -> Unit:
     let t = cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
@@ -8503,15 +8503,15 @@ fn test_op_ts_get_scalar_s_uspacific() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_s_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "US/Pacific", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|true|true|true")
+    same("ts_cmp_scalar_lt_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|true|true|true")
 
 fn test_op_ts_cmp_scalar_ge_s_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "US/Pacific", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_ge_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_cmp_scalar_eq_s_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "s", "US/Pacific", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_s_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836803000000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_s_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "s", "US/Pacific", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true])
@@ -8539,15 +8539,15 @@ fn test_op_ts_get_scalar_ms_naive() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_ms_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
+    same("ts_cmp_scalar_lt_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
 
 fn test_op_ts_cmp_scalar_ge_ms_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
+    same("ts_cmp_scalar_ge_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
 
 fn test_op_ts_cmp_scalar_eq_ms_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_ms_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_ms_naive() -> Unit:
     let t = cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
@@ -8575,15 +8575,15 @@ fn test_op_ts_get_scalar_ms_uspacific() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_ms_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "US/Pacific", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
+    same("ts_cmp_scalar_lt_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
 
 fn test_op_ts_cmp_scalar_ge_ms_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "US/Pacific", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
+    same("ts_cmp_scalar_ge_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
 
 fn test_op_ts_cmp_scalar_eq_ms_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ms", "US/Pacific", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_ms_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123000001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_ms_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "ms", "US/Pacific", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true])
@@ -8611,15 +8611,15 @@ fn test_op_ts_get_scalar_us_naive() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_us_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
+    same("ts_cmp_scalar_lt_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
 
 fn test_op_ts_cmp_scalar_ge_us_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
+    same("ts_cmp_scalar_ge_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
 
 fn test_op_ts_cmp_scalar_eq_us_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_us_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_us_naive() -> Unit:
     let t = cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
@@ -8647,15 +8647,15 @@ fn test_op_ts_get_scalar_us_uspacific() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_us_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "US/Pacific", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
+    same("ts_cmp_scalar_lt_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|false")
 
 fn test_op_ts_cmp_scalar_ge_us_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "US/Pacific", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
+    same("ts_cmp_scalar_ge_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|true")
 
 fn test_op_ts_cmp_scalar_eq_us_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "us", "US/Pacific", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_us_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123457001), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_us_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "us", "US/Pacific", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true])
@@ -8675,7 +8675,7 @@ fn test_op_ts_median_scalar_ns_naive() -> Unit:
 
 fn test_op_ts_mean_scalar_ns_naive() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_mean_scalar_ns_naive", out_scalar(column_mean_scalar(t)), "timestamp:1314849600269547.324")
+    same("ts_mean_scalar_ns_naive", out_scalar(column_mean_scalar(t)), "timestamp:1314849600269547.264")
 
 fn test_op_ts_get_scalar_ns_naive() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
@@ -8683,15 +8683,15 @@ fn test_op_ts_get_scalar_ns_naive() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_ns_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|true")
+    same("ts_cmp_scalar_lt_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|true")
 
 fn test_op_ts_cmp_scalar_ge_ns_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|false")
+    same("ts_cmp_scalar_ge_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|false")
 
 fn test_op_ts_cmp_scalar_eq_ns_naive_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_ns_naive_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_ns_naive() -> Unit:
     let t = cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
@@ -8719,7 +8719,7 @@ fn test_op_ts_median_scalar_ns_uspacific() -> Unit:
 
 fn test_op_ts_mean_scalar_ns_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_mean_scalar_ns_uspacific", out_scalar(column_mean_scalar(t)), "timestamp:1314849600269547.324")
+    same("ts_mean_scalar_ns_uspacific", out_scalar(column_mean_scalar(t)), "timestamp:1314849600269547.264")
 
 fn test_op_ts_get_scalar_ns_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
@@ -8727,15 +8727,15 @@ fn test_op_ts_get_scalar_ns_uspacific() -> Unit:
 
 fn test_op_ts_cmp_scalar_lt_ns_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_lt_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|true")
+    same("ts_cmp_scalar_lt_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "<", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:true|true|true|NA|false|true|true")
 
 fn test_op_ts_cmp_scalar_ge_ns_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_ge_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|false")
+    same("ts_cmp_scalar_ge_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, ">=", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|true|false|false")
 
 fn test_op_ts_cmp_scalar_eq_ns_uspacific_x() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
-    same("ts_cmp_scalar_eq_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(column_full("t", scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
+    same("ts_cmp_scalar_eq_ns_uspacific_x", out_col(Ok(column_from_bool("x", unwrap(column_compare_columns(t, "==", unwrap(constant_of(t, scalar_of_nanos("timestamp", 1577836800123456792), column_len(t))))), column_valid(t)))), "x[bool//]:false|false|false|NA|false|false|false")
 
 fn test_op_ts_fill_ns_ns_uspacific() -> Unit:
     let t = cspec("t", "timestamp", "ns", "US/Pacific", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])
@@ -9713,7 +9713,7 @@ fn test_op_value_counts_count_ns_naive() -> Unit:
 fn test_op_quantile_ns_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
-    same("quantile_ns_naive", out_col(column_quantiles(t, [0.5, 0.25], "linear")), "x[timestamp/ns/]:1577836800123456789|1577836800123456789")
+    same("quantile_ns_naive", out_col(column_quantiles(t, [0.5, 0.25], "linear")), "x[timestamp/ns/]:1577836800123456768|1577836800123456768")
 
 fn test_op_quantile_nearest_ns_naive() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
@@ -9836,7 +9836,7 @@ fn test_op_value_counts_count_ns_utc() -> Unit:
 fn test_op_quantile_ns_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
     let t = unwrap(frame_column(f, "t"))
-    same("quantile_ns_utc", out_col(column_quantiles(t, [0.5, 0.25], "linear")), "x[timestamp/ns/UTC]:1577836800123456789|1577836800123456789")
+    same("quantile_ns_utc", out_col(column_quantiles(t, [0.5, 0.25], "linear")), "x[timestamp/ns/UTC]:1577836800123456768|1577836800123456768")
 
 fn test_op_quantile_nearest_ns_utc() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "UTC", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7]), column_i64("k", [0, 1, 0, 1, 0, 1, 0])])
@@ -10473,7 +10473,7 @@ fn test_op_describe_duration_us() -> Unit:
 
 fn test_op_describe_timestamp_ns() -> Unit:
     let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true])])
-    same("describe_timestamp_ns", out_stats(frame_describe_with(f, describe_options())), "6|\"2011-09-01 04:00:00.269547324\"|\"1969-12-31 00:00:00.123456789\"|\"2020-01-01 00:00:00.123456789\"|\"2020-01-01 00:00:00.123456789\"|\"2020-01-01 00:00:00.123456790\"|\"2020-01-01 00:00:00.999999999\"")
+    same("describe_timestamp_ns", out_stats(frame_describe_with(f, describe_options())), "6|\"2011-09-01 04:00:00.269547264\"|\"1969-12-31 00:00:00.123456789\"|\"2020-01-01 00:00:00.123456768\"|\"2020-01-01 00:00:00.123456768\"|\"2020-01-01 00:00:00.123456768\"|\"2020-01-01 00:00:00.999999999\"")
 
 fn test_op_describe_duration_ns() -> Unit:
     let f = build([cspec("t", "duration", "ns", "", [3000000001, 1000000002, 0, 1000000002, -5000000003, 90000000000004], [true, true, false, true, true, true])])

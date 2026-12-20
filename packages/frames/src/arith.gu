@@ -215,6 +215,7 @@ fn temporal_binary(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
     let x0 = column_int_view(a)
     let y0 = column_int_view(b)
     if (ka == "timestamp" and kb == "timestamp") and op == "-":
+        let _zones = column_zones_check(a, b, "subtract")?
         let pair = same_unit(a, b)?
         return Ok(duration_of(name, array_sub(column_ints(pair[0]), column_ints(pair[1])), valid, column_unit(pair[0])))
     if (ka == "timestamp" and kb == "duration") or (ka == "duration" and kb == "timestamp"):
@@ -616,6 +617,7 @@ fn compare_mask(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]
     if ka == "bool" and kb == "bool":
         return compare_ints(column_int_view(a), op, column_int_view(b))
     if ka == kb and (ka == "timestamp" or ka == "duration"):
+        let _zones = column_zones_check(a, b, "compare")?
         let pair = same_unit(a, b)?
         return compare_ints(column_ints(pair[0]), op, column_ints(pair[1]))
     if ka == "time" and kb == "time":

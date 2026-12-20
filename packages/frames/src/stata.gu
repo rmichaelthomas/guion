@@ -1981,6 +1981,8 @@ record StwPrepared:
 
 fn stw_prepare(frame: Frame, options: StataWriteOptions) -> Result[StwPrepared, StdError]:
     let version = options.version
+    if version == 114 and len(options.convert_strl) > 0:
+        return Err(st_value_fail("strl is not supported in format 114"))
     let utf8 = version >= 118
     let source = stw_columns(frame, options)?
     var originals: List[Text] = []
