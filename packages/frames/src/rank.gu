@@ -16,6 +16,8 @@ import "frame.gu"
 import "kinds_category.gu"
 import "kinds_decimal.gu"
 import "kinds_interval.gu"
+import "kinds_units.gu"
+import "core_calendar.gu"
 import "options.gu"
 import "reduce.gu"
 import "scalar.gu"
@@ -192,8 +194,17 @@ pub fn column_searchsorted(column: Column, values: Column, side: Text) -> Result
             set out = list_push(out, search_text(haystack, column_cell_text(values, row), side == "right"))
             set row = row + 1
         return Ok(array_i64(out))
-    let a = order_key(column)?
-    let b = order_key(values)?
+    var left = column
+    var right = values
+    if (kind == "timestamp" or kind == "duration" or kind == "time") and column_unit(column) != column_unit(values):
+        # times counted in different units are compared in the finer one
+        var finer = column_unit(column)
+        if cal_unit_per_second(column_unit(values)) > cal_unit_per_second(finer):
+            set finer = column_unit(values)
+        set left = column_as_unit(column, finer)?
+        set right = column_as_unit(values, finer)?
+    let a = order_key(left)?
+    let b = order_key(right)?
     if column_is_numeric_value(column) and (a.is_float or b.is_float or kind != column_kind(values)):
         let hay = column_float_view(column)
         let needles = column_float_view(values)

@@ -98,6 +98,16 @@ pub fn scalar_is_missing(scalar: Scalar) -> Bool:
 # The cell at `row` of `column`, as a scalar: missing for a missing row. A `list`, `struct` or
 # `map` cell is a `json` scalar (an array or an object, as `column_json_cell` writes it) and a
 # `json` column's cell its value. `row` must be in range.
+# Microseconds as counts of `unit` (a coarser unit rounds down).
+fn ticks_of_micros(micros: Int, unit: Text) -> Int:
+    if unit == "ns":
+        return micros * 1000
+    if unit == "ms":
+        return micros // 1000
+    if unit == "s":
+        return micros // 1000000
+    return micros
+
 pub fn column_get(column: Column, row: Int) -> Scalar:
     if not array_get(column_valid(column), row):
         return scalar_missing()
@@ -111,13 +121,14 @@ pub fn column_get(column: Column, row: Int) -> Scalar:
     if kind == "text":
         return scalar_text(column_dictionary(column)[array_get(column_codes(column), row)])
     if kind == "timestamp":
-        return scalar_of("timestamp", array_get(column_ints(column), row), 0.0, false, "", no_bytes(), json_null(), false)
+        # a scalar holds a timestamp in microseconds (as `Instant` does), whatever the unit of the column
+        return scalar_of("timestamp", ts_micros_at(column, row), 0.0, false, "", no_bytes(), json_null(), false)
     if kind == "bytes":
         return scalar_bytes(unwrap(column_get_bytes(column, row)))
     if kind == "date":
         return scalar_date(array_get(column_ints(column), row))
     if kind == "time":
-        return scalar_time(array_get(column_ints(column), row))
+        return scalar_time(ts_micros_at(column, row))
     if kind == "duration":
         return scalar_duration(array_get(column_ints(column), row) * 1000000 // cal_unit_per_second(column_unit(column)))
     if kind == "decimal":
@@ -234,7 +245,8 @@ pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, St
     if kind == "i64" and scalar.kind == "i64":
         return Ok(column_with_meta_map(column_from_i64(column_name(column), array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
     if kind == "timestamp" and scalar.kind == "timestamp":
-        return Ok(column_with_meta_map(column_from_timestamp(column_name(column), array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+        # the scalar counts microseconds; the column counts its own unit (a coarser one takes the value rounded down)
+        return Ok(column_with_meta_map(column_from_timestamp(column_name(column), array_set(column_ints(column), row, ticks_of_micros(scalar.int, column_unit(column))), now), column_meta(column)))
     if kind == "f64" and (scalar.kind == "f64" or scalar.kind == "i64"):
         var value = scalar.float
         if scalar.kind == "i64":
@@ -258,7 +270,7 @@ pub fn column_set(column: Column, row: Int, scalar: Scalar) -> Result[Column, St
     if kind == "date" and scalar.kind == "date":
         return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "date", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
     if kind == "time" and scalar.kind == "time":
-        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "time", array_set(column_ints(column), row, scalar.int), now), column_meta(column)))
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "time", array_set(column_ints(column), row, ticks_of_micros(scalar.int, column_unit(column))), now), column_meta(column)))
     if kind == "duration" and scalar.kind == "duration":
         let ticks = scalar.int * cal_unit_per_second(column_unit(column)) // 1000000
         return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "duration", array_set(column_ints(column), row, ticks), now), column_meta(column)))

@@ -20,6 +20,7 @@ import "column.gu"
 import "frame.gu"
 import "cells.gu"
 import "show.gu"
+import "timestamp.gu"
 import "docio.gu"
 
 # read_command and write_command: a command followed by its arguments (empty to try the platform's tools); sep: the
@@ -246,25 +247,34 @@ pub fn frame_to_clipboard_text(frame: Frame, options: ClipboardOptions) -> Text:
         if not list_contains(index, column_name(column)):
             set head = list_push(head, clip_quote(column_name(column), sep))
     set lines = list_push(lines, text_join(head, sep))
+    # a timestamp column shows as pandas writes it: every digit of its unit, and the offset of an aware column
+    var stamps: Map[Text, List[Text]] = {}
+    for column in frame_columns(frame):
+        if column_kind(column) == "timestamp":
+            set stamps = map_set(stamps, column_name(column), column_timestamp_display(column, " "))
     var row = 0
     while row < frame_rows(frame):
         var fields: List[Text] = []
         for name in index:
-            set fields = list_push(fields, clip_cell(frame, name, row, sep))
+            set fields = list_push(fields, clip_cell(frame, name, row, sep, stamps))
         for column in frame_columns(frame):
             if not list_contains(index, column_name(column)):
-                set fields = list_push(fields, clip_cell(frame, column_name(column), row, sep))
+                set fields = list_push(fields, clip_cell(frame, column_name(column), row, sep, stamps))
         set lines = list_push(lines, text_join(fields, sep))
         set row = row + 1
     return text_join(lines, "\n") + "\n"
 
-fn clip_cell(frame: Frame, name: Text, row: Int, sep: Text) -> Text:
+fn clip_cell(frame: Frame, name: Text, row: Int, sep: Text, stamps: Map[Text, List[Text]]) -> Text:
     match frame_column(frame, name):
         Ok(column):
             let valid = column_valid(column)
             if array_size(valid) > 0 and not array_get(valid, row):
                 return ""
-            return clip_quote(column_cell_text(column, row), sep)
+            match map_get(stamps, name):
+                Some(texts):
+                    return clip_quote(texts[row], sep)
+                None:
+                    return clip_quote(column_cell_text(column, row), sep)
         Err(problem):
             return ""
 

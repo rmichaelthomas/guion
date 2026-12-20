@@ -3,6 +3,8 @@
 
 import "std:time"
 import "column.gu"
+import "core_calendar.gu"
+import "kinds_units.gu"
 
 # `index` names the columns that label the rows: none (the default, rows are their positions), one
 # (an `Index`) or several (a `MultiIndex`, in order). The index columns are ordinary columns of
@@ -343,7 +345,29 @@ fn same_categories(columns: List[Column]) -> Bool:
             return false
     return true
 
-fn concat_columns(columns: List[Column]) -> Result[Column, StdError]:
+# Timestamp or duration columns of different units join in the finest of them (as pandas' concat does), each one multiplied up.
+fn unify_units(columns: List[Column]) -> Result[List[Column], StdError]:
+    let kind = column_kind(columns[0])
+    if kind != "timestamp" and kind != "duration" and kind != "time":
+        return Ok(columns)
+    var finest = "s"
+    var mixed = false
+    for column in columns:
+        if column_kind(column) != kind:
+            return Ok(columns)
+        if column_unit(column) != column_unit(columns[0]):
+            set mixed = true
+        if cal_unit_per_second(column_unit(column)) > cal_unit_per_second(finest):
+            set finest = column_unit(column)
+    if not mixed:
+        return Ok(columns)
+    var out: List[Column] = []
+    for column in columns:
+        set out = list_push(out, column_as_unit(column, finest)?)
+    return Ok(out)
+
+fn concat_columns(parts: List[Column]) -> Result[Column, StdError]:
+    let columns = unify_units(parts)?
     let joined = concat_plain(columns)?
     var result = joined
     if column_kind(columns[0]) == "category":

@@ -18,6 +18,7 @@ import "interpolate.gu"
 import "kinds_duration.gu"
 import "kinds_interval.gu"
 import "kinds_period.gu"
+import "kinds_units.gu"
 import "options.gu"
 import "offsets.gu"
 import "timestamp.gu"
@@ -87,11 +88,11 @@ fn bin_anchors(time: Column, times: Array[i64], offset: Offset) -> Result[Array[
     match column_tz(time):
         Some(zone):
             if zone != "UTC" and offset_is_clock(offset):
-                let ends = column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([first, last]), array_bool_zeros([0])), column_meta(time))
+                let ends = column_without_meta(column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([first, last]), array_bool_zeros([0])), column_meta(time)), "unit")
                 let walls = column_wall_micros(ends)?
                 let wanted = array_i64([midnight_of(array_get(walls, 0)), 0, ceil_day(array_get(walls, 1))])
-                let marks = column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([0, 0, 0]), array_bool_zeros([0])), column_meta(time))
-                let placed = column_from_wall_micros(marks, wanted, array_bool_full([3], true), "earliest", "shift_forward")?
+                let marks = column_without_meta(column_with_meta_map(column_from_ints_kind("", "timestamp", array_i64([0, 0, 0]), array_bool_zeros([0])), column_meta(time)), "unit")
+                let placed = column_from_wall_micros_fresh(marks, wanted, array_bool_full([3], true), "earliest", "shift_forward")?
                 return Ok(column_ints(placed))
         None:
             let nothing = 0
@@ -208,11 +209,13 @@ fn time_axis(column: Column, offset: Offset) -> Result[TimeAxis, StdError]:
 fn labels_column(name: Text, like: Column, labels: Array[i64], in_wall: Bool) -> Result[Column, StdError]:
     var shaped = column_rename(like, name)
     if in_wall:
-        return column_from_wall_micros(shaped, labels, array_bool_full([array_size(labels)], true), "earliest", "shift_forward")
+        return column_from_wall_micros_fresh(shaped, labels, array_bool_full([array_size(labels)], true), "earliest", "shift_forward")
     let valid = array_bool_full([array_size(labels)], true)
+    # the bins are counted in microseconds; the labels come back in the unit of the time column
     var made = column_from_ints_kind(name, "timestamp", labels, valid)
     set made = column_with_meta_map(made, column_meta(like))
-    return Ok(made)
+    set made = column_without_meta(made, "unit")
+    return column_as_unit(made, column_unit(like))
 
 fn aggregation_kind(spec: Text) -> Text:
     let at = text_find(spec, ":", 0)

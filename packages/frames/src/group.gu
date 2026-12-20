@@ -84,7 +84,7 @@ pub fn frame_sort(frame: Frame, keys: List[Text], ascending: List[Bool]) -> Resu
 # Dense group codes for one column, in first-seen order; missing values form one group.
 pub fn column_group_codes(column: Column) -> Array[i64]:
     var codes = column_codes(column)
-    if column_kind(column) == "i64" or column_kind(column) == "timestamp":
+    if column_stores_ints(column):
         set codes = array_factorize(column_ints(column))
     else:
         if column_kind(column) == "f64":
@@ -200,7 +200,12 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
     if how == "last":
         return Ok(group_pick(column, present_codes, groups, true, name))
     let kind = column_kind(column)
-    if kind == "timestamp" and (how == "min" or how == "max"):
+    if kind == "duration" and how == "sum":
+        var spans = column_ints(column)
+        if gaps:
+            set spans = array_filter(spans, column_valid(column))
+        return Ok(column_with_meta_map(column_from_ints_kind(name, "duration", array_sum_by(spans, present_codes, groups), no_mask()), column_meta(column)))
+    if (kind == "timestamp" or kind == "duration" or kind == "time") and (how == "min" or how == "max"):
         var stamps = column_ints(column)
         if gaps:
             set stamps = array_filter(stamps, column_valid(column))
@@ -208,9 +213,10 @@ fn aggregate(column: Column, how: Text, name: Text, codes: Array[i64], groups: I
         let absent = array_filter(array_i64_range(0, groups, 1), array_not(filled_stamps))
         let padded_stamps = array_concat([stamps, array_i64_zeros([array_size(absent)])])
         let padded_owners = array_concat([present_codes, absent])
+        # the result counts the unit (and keeps the zone) of the column
         if how == "min":
-            return Ok(column_from_timestamp(name, array_min_by(padded_stamps, padded_owners, groups), filled_stamps))
-        return Ok(column_from_timestamp(name, array_max_by(padded_stamps, padded_owners, groups), filled_stamps))
+            return Ok(column_with_meta_map(column_from_ints_kind(name, kind, array_min_by(padded_stamps, padded_owners, groups), filled_stamps), column_meta(column)))
+        return Ok(column_with_meta_map(column_from_ints_kind(name, kind, array_max_by(padded_stamps, padded_owners, groups), filled_stamps), column_meta(column)))
     if kind != "i64" and kind != "f64":
         return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs i64 or f64 (`min` and `max` also take a timestamp)"))
     let filled = array_gt_scalar(counts, 0)
@@ -940,7 +946,7 @@ fn aggregate_group_column(grouped: Grouped, column: Column, how: Text, name: Tex
         return Ok([aggregate(column, how, name, codes, groups)?])
     if how == "mode" and (kind == "text" or kind == "category"):
         return Ok([mode_text_groups(grouped, column_retag_dictionary(column, "text"), name)?])
-    if (how == "min" or how == "max") and kind != "i64" and kind != "f64" and kind != "timestamp":
+    if (how == "min" or how == "max") and kind != "i64" and kind != "f64" and kind != "timestamp" and kind != "duration" and kind != "time":
         return Ok([extreme_column(grouped, column, how, name)?])
     if how == "sum" and kind == "text":
         return Ok([text_sum_groups(grouped, column, name)?])
@@ -952,7 +958,7 @@ fn aggregate_group_column(grouped: Grouped, column: Column, how: Text, name: Tex
     else if kind == "f32":
         set source = float_column_of(column)
     let base = column_kind(source)
-    if is_function(how) and (base == "i64" or base == "f64" or base == "timestamp"):
+    if is_function(how) and (base == "i64" or base == "f64" or base == "timestamp" or ((base == "duration" or base == "time") and (how == "min" or how == "max" or (how == "sum" and base == "duration")))):
         return Ok([aggregate(source, how, name, codes, groups)?])
     if base != "i64" and base != "f64":
         return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` is " + kind + "; `" + how + "` needs a number"))

@@ -3,6 +3,7 @@
 import "column.gu"
 import "common.gu"
 import "frame.gu"
+import "kinds_units.gu"
 import "rank.gu"
 import "options.gu"
 import "reduce.gu"
@@ -21,6 +22,11 @@ fn numeric_error(column: Column) -> StdError:
 # (pandas' default `skipna=True`), so the rows after it carry on from the last present value. An
 # `i64` column stays `i64` and a total outside the 64-bit range raises `R_ARRAY_OVERFLOW`.
 pub fn column_cumsum(column: Column) -> Result[Column, StdError]:
+    if column_kind(column) == "duration":
+        var spans = column_ints(column)
+        if column_missing(column) > 0:
+            set spans = array_where(column_valid(column), spans, array_i64_zeros([column_len(column)]))
+        return Ok(column_with_meta_map(column_from_ints_kind(column_name(column), "duration", array_cumsum(spans), column_valid(column)), column_meta(column)))
     if not is_numeric(column):
         return Err(numeric_error(column))
     if column_kind(column) == "i64":
@@ -275,6 +281,49 @@ pub fn duration_micros(text: Text) -> Result[Int, StdError]:
             set step = 1
         else:
             return Err(value_error("`" + unit + "` in `" + text + "` is not a time unit (W D h min s ms us)"))
+        set total = total + count * step
+        set terms = terms + 1
+    if terms == 0:
+        return Err(value_error("a time span is empty"))
+    return Ok(total)
+
+# The same reading as nanoseconds (it also takes `us` and `ns` terms such as `1500ns`).
+pub fn duration_nanos(text: Text) -> Result[Int, StdError]:
+    let chars = text_chars(text)
+    var at = 0
+    var total = 0
+    var terms = 0
+    while at < len(chars):
+        var digits = ""
+        while at < len(chars) and chars[at] >= "0" and chars[at] <= "9":
+            set digits = digits + chars[at]
+            set at = at + 1
+        var unit = ""
+        while at < len(chars) and not (chars[at] >= "0" and chars[at] <= "9"):
+            set unit = unit + chars[at]
+            set at = at + 1
+        if digits == "" or unit == "":
+            return Err(value_error("`" + text + "` is not a time span such as `2s`, `1D` or `1h30min`"))
+        let count = unwrap(text_parse_int(digits))
+        var step = 0
+        if unit == "D" or unit == "d":
+            set step = 86400000000000
+        else if unit == "W":
+            set step = 7 * 86400000000000
+        else if unit == "h" or unit == "H":
+            set step = 3600000000000
+        else if unit == "min" or unit == "T":
+            set step = 60000000000
+        else if unit == "s" or unit == "S":
+            set step = 1000000000
+        else if unit == "ms" or unit == "L":
+            set step = 1000000
+        else if unit == "us" or unit == "U":
+            set step = 1000
+        else if unit == "ns" or unit == "N":
+            set step = 1
+        else:
+            return Err(value_error("`" + unit + "` in `" + text + "` is not a time unit (W D h min s ms us ns)"))
         set total = total + count * step
         set terms = terms + 1
     if terms == 0:
@@ -733,12 +782,17 @@ fn spec_bounds(spec: WindowSpec, rows: Int, times: Option[Column]) -> Result[Win
                 return Err(value_error("a time window runs along a timestamp column, `" + column_name(axis) + "` is " + column_kind(axis)))
             if column_missing(axis) > 0:
                 return Err(value_error("a time window needs timestamps with none missing"))
-            let span = duration_micros(spec.window_offset)?
-            if span < 0:
+            let nanos = duration_nanos(spec.window_offset)?
+            if nanos < 0:
                 return Err(value_error("a time window must not be negative"))
             var micros = ts_micros_array(axis)
+            var span = nanos // 1000
             if column_kind(axis) == "date":
                 set micros = array_mul_scalar(column_ints(axis), 86400000000)
+            else if column_unit(axis) == "ns" or nanos % 1000 != 0:
+                # nanoseconds in the times or in the span: the window runs in nanoseconds, so no digit of either is lost
+                set micros = column_ints(column_as_unit(axis, "ns")?)
+                set span = nanos
             return window_time_bounds(micros, span, spec.center, closed)
         None:
             return Err(value_error("a time window `" + spec.window_offset + "` needs the timestamp column it runs along (`on`)"))

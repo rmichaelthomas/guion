@@ -36,6 +36,7 @@ import "cells.gu"
 import "source.gu"
 import "scalar.gu"
 import "kinds_date.gu"
+import "core_calendar.gu"
 import "kinds_duration.gu"
 import "docio.gu"
 import "kinds.gu"
@@ -1762,7 +1763,7 @@ fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int
         else if kind == "timestamp":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_datetime)
-            let serial = xl_serial_of_micros(array_get(column.ints, row), options.date1904)
+            let serial = xl_serial_of_micros(ts_micros_at(column, row), options.date1904)
             if not xl_serial_writable(serial, options.date1904):
                 return Err(xl_write_failure("a time in column `" + column.name + "` is before " + xl_epoch_text(options.date1904) + " and has no Excel serial number"))
             set mids = list_push(mids, style_attr + "><v>" + float_to_text(serial) + "</v></c>")
@@ -1776,11 +1777,11 @@ fn xl_column_mids(column: Column, options: ExcelWriteOptions, slot_datetime: Int
         else if kind == "time":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_time)
-            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(array_get(column.ints, row)) / 86400000000.0) + "</v></c>")
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(ts_micros_at(column, row)) / 86400000000.0) + "</v></c>")
         else if kind == "duration":
             if slot == 0:
                 set style_attr = xl_style_attr(slot_duration)
-            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(array_get(column.ints, row)) / 86400000000.0) + "</v></c>")
+            set mids = list_push(mids, style_attr + "><v>" + float_to_text(int_to_float(array_get(column.ints, row)) / (86400.0 * int_to_float(cal_unit_per_second(column_unit(column))))) + "</v></c>")
         else if kind_is_number(kind) and kind != "decimal":
             set mids = list_push(mids, style_attr + "><v>" + column_cell_text(column, row) + "</v></c>")
         else:

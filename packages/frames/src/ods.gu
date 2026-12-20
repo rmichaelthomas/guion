@@ -474,11 +474,11 @@ fn ods_column_cells(column: Column, options: ExcelWriteOptions) -> Result[List[T
             let shown = column_cell_text(column, row)
             set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_d\" office:value-type=\"date\" calcext:value-type=\"date\" office:date-value=\"" + shown + "\"><text:p>" + shown + "</text:p></table:table-cell>")
         else if kind == "time":
-            let micros = array_get(column.ints, row)
+            let micros = ts_micros_at(column, row)
             let shown = column_cell_text(column, row)
             set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_t\" office:value-type=\"time\" calcext:value-type=\"time\" office:time-value=\"" + ods_duration_text(micros) + "\"><text:p>" + shown + "</text:p></table:table-cell>")
         else if kind == "duration":
-            let micros = array_get(column.ints, row)
+            let micros = ts_micros_at(column, row)
             set cells = list_push(cells, "<table:table-cell table:style-name=\"ce_t\" office:value-type=\"time\" calcext:value-type=\"time\" office:time-value=\"" + ods_duration_text(micros) + "\"><text:p>" + ods_duration_text(micros) + "</text:p></table:table-cell>")
         else if kind_is_number(kind) and kind != "decimal":
             set cells = list_push(cells, ods_float_cell(column_cell_text(column, row)))

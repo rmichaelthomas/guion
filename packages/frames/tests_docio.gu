@@ -460,7 +460,7 @@ fn test_sql_insert_columns_binds_values_and_checks_shapes() -> Unit:
     # Frames of kinds the typed path does not take (timestamps) are written row by row, with the same result.
     let stamped = unwrap(frame_new([column_i64("a", [1, 2]), column_from_timestamp("d", array_i64([0, 86400000000]), array_bool_zeros([0]))]))
     assert(unwrap(frame_write_sql(stamped, db, "u", sql_write_options())) == 2)
-    assert(column_cell_text(unwrap(frame_column(unwrap(frame_read_sql_table(db, "u", [])), "d")), 1) == "1970-01-02")
+    assert(column_cell_text(unwrap(frame_column(unwrap(frame_read_sql_table(db, "u", [])), "d")), 1) == "1970-01-02 00:00:00")
 
 # ---- Parquet -------------------------------------------------------------------------------------------
 
