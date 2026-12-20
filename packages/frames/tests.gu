@@ -953,7 +953,7 @@ fn test_timestamp_keys_group_and_join() -> Unit:
     assert(cells(gcol(extremes, "t_last")) == ["2024-03-01 10:20:30", "1900-01-01 00:00:01"])
     assert(cells(gcol(extremes, "t_nunique")) == ["2", "3"])
     assert(error_code(frame_group(keyed, ["k"], ["t:sum"])) == "E_FRAME_KIND")
-    assert(error_code(frame_group(keyed, ["k"], ["t:mean"])) == "E_FRAME_KIND")
+    assert(column_kind(gcol(unwrap(frame_group(keyed, ["k"], ["t:mean"])), "t_mean")) == "timestamp")
     let other = unwrap(frame_new([column_from_timestamp("t", array_i64([1709288430000000, 951782400000000, 978307200000000]), array_bool_zeros([0])), column_i64("z", [10, 20, 30])]))
     let inner = unwrap(frame_join(moment_frame(), other, ["t"], "inner"))
     assert(cells(gcol(inner, "n")) == ["0", "3", "6"])

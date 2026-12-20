@@ -289,6 +289,9 @@ fn quantile_of_ticks(sorted: Array[i64], q: Float64, interpolation: Text) -> Int
         if fraction > 0.5 or (fraction == 0.5 and above % 2 == 0):
             return high
         return low
+    if low > -9000000000000000 and high < 9000000000000000 and low < 9000000000000000 and high > -9000000000000000:
+        # as pandas: the counts go through float64 (exact up to 2^53) and are cut to whole counts
+        return float_to_int(math_floor(int_to_float(low) + int_to_float(high - low) * fraction))
     return low + float_to_int(int_to_float(high - low) * fraction)
 
 pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) -> Result[Column, StdError]:
