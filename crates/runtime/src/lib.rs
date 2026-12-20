@@ -9710,6 +9710,16 @@ impl Instance {
             allocation_limit: budget.allocation.limit(),
             floor,
             effectful,
+            // Items that can reach an outside effect cannot be run again, so they cannot be given a
+            // share and judged afterwards: they draw on one counted pool, as `start` tasks do.
+            shared_pool: (effectful && !exact).then(|| {
+                let pool = guion_vm_core::AllocationPool::with_remaining(
+                    budget.allocation.limit(),
+                    started_alloc,
+                );
+                pool.begin_sharing();
+                Arc::new(pool)
+            }),
             entry,
         };
         let len = items.values.len();
@@ -9875,6 +9885,11 @@ impl Instance {
             if stops {
                 break;
             }
+        }
+        if let Some(shared) = &items.shared_pool {
+            committed.alloc = started_alloc.saturating_sub(shared.remaining());
+            committed.peak = started_alloc.saturating_sub(shared.low_water());
+            committed.refused |= shared.was_refused();
         }
         // What the call used goes to the budget it ran under, all at once.
         budget.allocation.commit_parallel(
@@ -10148,6 +10163,8 @@ struct ParallelItems {
     floor: usize,
     /// Whether the item function can reach an outside effect.
     effectful: bool,
+    /// The one counted pool that items which can reach an outside effect draw on together.
+    shared_pool: Option<Arc<guion_vm_core::AllocationPool>>,
     /// Where the item function begins, for the trace of an item-level failure.
     entry: Span,
 }
@@ -10238,6 +10255,7 @@ impl ParallelItems {
             allocation_limit: self.allocation_limit,
             floor: self.floor,
             effectful: self.effectful,
+            shared_pool: self.shared_pool.clone(),
             entry: self.entry,
         }
     }
@@ -10352,15 +10370,23 @@ impl ParallelItems {
                 String::new(),
             );
         }
-        let pool =
-            guion_vm_core::AllocationPool::with_remaining(self.allocation_limit, alloc.min(cap));
-        if cap < alloc {
-            pool.limit_to_share();
-        }
+        let pool = match &self.shared_pool {
+            Some(shared) => shared.clone(),
+            None => {
+                let pool = guion_vm_core::AllocationPool::with_remaining(
+                    self.allocation_limit,
+                    alloc.min(cap),
+                );
+                if cap < alloc {
+                    pool.limit_to_share();
+                }
+                Arc::new(pool)
+            }
+        };
         let budget = Arc::new(Budget {
             remaining: guion_vm_core::CachePadded::new(AtomicU64::new(steps)),
             instruction_limit: self.instruction_limit,
-            allocation: Arc::new(pool),
+            allocation: pool,
             allocation_floor: self.floor,
             cancellation: self.cancellation.clone(),
             local_cancellation: Some(cancel.clone()),
@@ -10513,6 +10539,26 @@ impl ParallelItems {
         );
         // An item that ran on a smaller share than it is owed reports as if it had run on all of it.
         let shrunk = alloc.saturating_sub(alloc.min(cap));
+        if self.shared_pool.is_some() {
+            // What the items hold is counted in the shared pool, not per item; the call charges it
+            // once, when they have all finished.
+            return ItemRun {
+                result,
+                output,
+                errors,
+                thread_id: thread_id.clone(),
+                start_alloc: alloc,
+                start_steps: steps,
+                low: alloc,
+                end_alloc: alloc,
+                steps_used: steps.saturating_sub(budget.remaining.load(Ordering::Relaxed)),
+                refused: limit_fault,
+                nested: false,
+                effectful: self.effectful,
+                started,
+                capped_out: false,
+            };
+        }
         let refused = pool.was_refused() || limit_fault;
         ItemRun {
             result,

@@ -26,10 +26,15 @@ impl Drop for Scratch {
 
 /// Runs `source` under `allocation_limit_bytes` and returns its output and its peak resident size in bytes.
 fn run_measured(scratch: &Path, source: &str, limit: usize) -> (String, u64) {
+    run_measured_with(scratch, source, limit, "[\"read\"]")
+}
+
+/// The same, with the project's `files` grant given.
+fn run_measured_with(scratch: &Path, source: &str, limit: usize, files: &str) -> (String, u64) {
     std::fs::write(scratch.join("main.gu"), source).unwrap();
     std::fs::write(
         scratch.join("guion.toml"),
-        format!("[project]\nname = \"w\"\nversion = \"0.1.0\"\nentry = \"main.gu\"\n\n[capabilities]\nfiles = [\"read\"]\n\n[runtime]\nallocation_limit_bytes = {limit}\nmax_parallelism = 8\n"),
+        format!("[project]\nname = \"w\"\nversion = \"0.1.0\"\nentry = \"main.gu\"\n\n[capabilities]\nfiles = {files}\n\n[runtime]\nallocation_limit_bytes = {limit}\nmax_parallelism = 8\n"),
     )
     .unwrap();
     let flag = if cfg!(target_os = "macos") {
@@ -96,6 +101,50 @@ fn main() -> Int:
     // each item holds about 40 MB and runs alone against the allowance, so the call succeeds
     assert_eq!(output.trim(), "pmap ok");
     // eight workers at once held about 450 MB before the workers shared the allowance
+    assert!(
+        peak < 260_000_000,
+        "peak {peak} bytes is far over the limit {limit}"
+    );
+}
+
+#[test]
+fn parallel_map_items_that_write_files_share_the_runs_allowance() {
+    let scratch = Scratch::new("allocation-workers-pmap-effect");
+    // The same items, but each also writes a file, so none can be run again: they draw on one pool
+    // between them instead of each having the whole limit.
+    let source = r#"import "std:text"
+
+fn hold(n: Int) -> Int:
+    var items: List[Text] = []
+    var i = 0
+    while i < 500000:
+        set items = list_push(items, "thread item " + int_to_text(i * n))
+        set i = i + 1
+    var spin = 0
+    var k = 0
+    while k < 8000000:
+        set spin = spin + k
+        set k = k + 1
+    write_text("out_" + int_to_text(n) + ".txt", "held " + int_to_text(len(items)))
+    return len(items) + spin % 2
+
+fn main() -> Int:
+    let r = parallel_map([1, 2, 3, 4, 5, 6, 7, 8], hold, 8)
+    if is_ok(r):
+        print("pmap ok")
+    else:
+        print("pmap err " + task_code(error(r)))
+    return 0
+"#;
+    let limit = 100_000_000;
+    let (output, peak) = run_measured_with(&scratch.0, source, limit, "[\"read\", \"write\"]");
+    println!(
+        "{} peak {peak} bytes under a limit of {limit}",
+        output.trim()
+    );
+    // which item is refused depends on timing, but the run as a whole never holds more than the limit
+    assert!(output.trim().starts_with("pmap "), "{output}");
+    // eight items held at once before they shared the pool
     assert!(
         peak < 260_000_000,
         "peak {peak} bytes is far over the limit {limit}"
