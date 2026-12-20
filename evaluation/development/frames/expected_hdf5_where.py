@@ -78,10 +78,14 @@ PT_WHERE = ["k>10", "dur>Timedelta('2 days')", "dur<'2 days'", "dur==NaT", "dur!
 
 ES_WHERE = [r"s=='x\\y'", r"s=='x\y'", r"s=='a\nb'", r"s=='\x41'", r"s=='\u00f1'", r"s=='a\tb'", r"s=='a\'b'", r's=="a\'b"', r's=="q\"r"', r"s=='x\\'",
             r"s=='\a'", r"s=='\007'", r"s=='\101'", r"s=='\U000000f1'", r"s in ['x\y','A']", r"s!='\y'", r"s=='\xZ'",
-            r"s=='\u12'", r"s=='\z'"]
+            r"s=='\u12'", r"s=='\z'",
+            r"s==r'x\y'", r"s!=r'x\y'", r's==r"x\y"', r"s in [r'x\y','A']", r"s==R'x\y'", r"s==r'a\'b'", r"s==r'a\nb'", r"s==r'\x41'"]
 TZ_WHERE = ["dz>Timestamp('2020-01-10 05:00+00:00')", "dz>Timestamp('2020-01-10 05:00:00-05:00')", "dz>Timestamp('2020-01-10T05:00:00Z')", "dz==Timestamp('2020-01-04 05:00+00:00')",
             "dz>'2020-01-10 05:00+00:00'", "dz>='2020-01-10 05:00:00-05:00'", "d>Timestamp('2020-01-10 05:00+00:00')", "dz>NaT", "dz<NaT", "dz==NaT", "dz!=NaT",
             "d>NaT", "d<NaT", "d>=NaT", "d!=NaT", "td>NaT", "td!=NaT", "td==NaT", "f==nan", "f!=nan", "f>nan", "i==nan", "sn==nan", "s==nan", "i>NaT", "f>NaT",
+            "d<=NaT", "dz<=NaT", "td<=NaT", "d>Timestamp('NaT')", "d==Timestamp('NaT')", "d!=Timestamp('NaT')", "d<=Timestamp('NaT')", "d>='NaT'", "d>'NaT'", "d<='NaT'",
+            "d=='NaT'", "d!='NaT'", "dz>'NaT'", "dz<='NaT'", "dz==Timestamp('NaT')", "td>Timedelta('NaT')", "td<=Timedelta('NaT')", "td=='NaT'", "d in ['NaT']",
+            "d in [Timestamp('NaT')]", "d in [NaT, '2020-01-04']", "d not in ['NaT']",
             "dz>Timestamp('2020-01-10',tz='UTC')", "dz>pd.Timestamp('2020-01-10 05:00', tz='Asia/Tokyo')", "index>Timestamp('2021-01-10 05:00+00:00')"]
 
 
