@@ -987,8 +987,8 @@ These sections list every public function added in frames round 2 for `group.gu`
 - `fn row_f64(row: FrameRow, name: Text) -> Option[Float64]`
 - `fn row_text(row: FrameRow, name: Text) -> Option[Text]`
 - `fn row_bool(row: FrameRow, name: Text) -> Option[Bool]`
-- `fn row_timestamp(row: FrameRow, name: Text) -> Result[Option[Instant], StdError]`
-  `Ok(None)` for a missing cell or another kind. An `Instant` holds whole microseconds, so a cell of a nanosecond column with digits below the microsecond is `E_FRAME_VALUE` (read it with `row_get`, whose `Scalar` carries them in `nanos`), never floored silently.
+- `fn row_timestamp(row: FrameRow, name: Text) -> Option[Instant]`
+  `None` for a missing cell or another kind. An `Instant` counts whole microseconds, so a cell of a nanosecond column is floored to the microsecond; read the cell with `row_get` for the exact value (its `Scalar` carries the nanoseconds in `nanos`).
 - `fn frame_apply_rows_scalar(frame: Frame, f: fn(FrameRow) -> Scalar) -> Result[Column, StdError]`
   `apply(f, axis=1)` giving a scalar of any kind for each row (the result column is named `apply`; kinds combine as `column_from_scalars`). `f` runs for every row, missing cells included.
 - `fn frame_apply_rows_f64(frame: Frame, f: fn(FrameRow) -> Float64) -> Result[Column, StdError]`
