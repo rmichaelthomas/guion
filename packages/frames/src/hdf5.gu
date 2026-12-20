@@ -1505,50 +1505,53 @@ fn h5_fixed_array_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdE
     let counts = h5_grid_counts(ds, ds.space.maxdims)
     let cd = h5_chunk_dims(ds)
     let page_size = h5_pow2(page_bits)
-    var elements: List[List[Int]] = []
+    # the array cannot hold more elements than the dataset has chunks (a claim beyond that is a damaged file, and no list is made for it)
+    var cells = 1
+    for n in counts:
+        if cells > count:
+            set cells = count + 1
+        else:
+            set cells = cells * h5_max(n, 1)
+    if count > cells:
+        return Err(h5_fail("a fixed array claims " + int_to_text(count) + " elements for a dataset of " + int_to_text(cells) + " chunks"))
     if count <= page_size:
         let b = h5_read(f, block, 6 + f.osz + count * esize + 4)?
         if h5_sig(b) != "FADB":
             return Err(h5_fail("a fixed array data block has no FADB signature"))
         let ok2 = h5_check_sum(b, "a fixed array data block")?
-        var i = 0
-        while i < count:
-            set elements = list_push(elements, h5_array_element(f, ds, b, 6 + f.osz + i * esize, esize))
-            set i = i + 1
-    else:
-        let pages = h5_ceil_div(count, page_size)
-        let bitmap = (pages + 7) // 8
-        let prefix = 6 + f.osz + bitmap + 4
-        let head = h5_read(f, block, prefix)?
-        if h5_sig(head) != "FADB":
-            return Err(h5_fail("a fixed array data block has no FADB signature"))
-        let ok2 = h5_check_sum(head, "a fixed array data block")?
-        var page = 0
-        while page < pages:
-            let first = page * page_size
-            let in_page = h5_min(page_size, count - first)
-            let flag = int_and(h5_byte(head, 6 + f.osz + page // 8), h5_pow2(7 - page % 8))
-            if flag == 0:
-                var i = 0
-                while i < in_page:
-                    set elements = list_push(elements, [f.undef, 0, 0])
-                    set i = i + 1
-            else:
-                let at = prefix + page * (page_size * esize + 4)
-                let b = h5_read(f, block + at, in_page * esize + 4)?
-                let ok3 = h5_check_sum(b, "a fixed array page")?
-                var i = 0
-                while i < in_page:
-                    set elements = list_push(elements, h5_array_element(f, ds, b, i * esize, esize))
-                    set i = i + 1
-            set page = page + 1
-    var i = 0
-    while i < len(elements):
-        let e = elements[i]
-        if not h5_is_undef(f, e[0]):
-            set out = list_push(out, H5Chunk(h5_scale_up(h5_unravel(i, counts), cd), e[0], e[1], e[2]))
-        set i = i + 1
+        return Ok(h5_fixed_emit(f, ds, b, 6 + f.osz, 0, count, esize, counts, cd))
+    let pages = h5_ceil_div(count, page_size)
+    let bitmap = (pages + 7) // 8
+    let prefix = 6 + f.osz + bitmap + 4
+    let head = h5_read(f, block, prefix)?
+    if h5_sig(head) != "FADB":
+        return Err(h5_fail("a fixed array data block has no FADB signature"))
+    let ok2 = h5_check_sum(head, "a fixed array data block")?
+    var page = 0
+    while page < pages:
+        let first = page * page_size
+        let in_page = h5_min(page_size, count - first)
+        let flag = int_and(h5_byte(head, 6 + f.osz + page // 8), h5_pow2(7 - page % 8))
+        # a page that was never written holds no chunk: nothing is made for its elements
+        if flag != 0:
+            let at = prefix + page * (page_size * esize + 4)
+            let b = h5_read(f, block + at, in_page * esize + 4)?
+            let ok3 = h5_check_sum(b, "a fixed array page")?
+            for made in h5_fixed_emit(f, ds, b, 0, first, in_page, esize, counts, cd):
+                set out = list_push(out, made)
+        set page = page + 1
     return Ok(out)
+
+# The chunks of `n` consecutive elements (the first is number `first` of the array) that are stored in `b` from byte `at`.
+fn h5_fixed_emit(f: H5File, ds: H5Dataset, b: Bytes, at: Int, first: Int, n: Int, esize: Int, counts: List[Int], cd: List[Int]) -> List[H5Chunk]:
+    var made: List[H5Chunk] = []
+    var i = 0
+    while i < n:
+        let e = h5_array_element(f, ds, b, at + i * esize, esize)
+        if not h5_is_undef(f, e[0]):
+            set made = list_push(made, H5Chunk(h5_scale_up(h5_unravel(first + i, counts), cd), e[0], e[1], e[2]))
+        set i = i + 1
+    return made
 
 fn h5_ea_super_tables(min_elems: Int, nsblks: Int) -> List[List[Int]]:
     var out: List[List[Int]] = []

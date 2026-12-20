@@ -83,7 +83,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_hdf5_store.gu", 9),
         ("tests_hdf5_write.gu", 45),
         ("tests_hdf5_filters_write.gu", 19),
-        ("tests_hdf5_hostile.gu", 10),
+        ("tests_hdf5_hostile.gu", 19),
         ("tests_hdf5_where.gu", 118),
         ("tests_hdf5_preserve.gu", 6),
         ("tests_hdf5_big.gu", 5),

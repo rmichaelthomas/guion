@@ -1918,7 +1918,7 @@ fn main() -> Int:
     );
 }
 
-/// `native_lzo_decompress`, `native_blosc_decompress`, `native_lzf_decompress` and `native_pickle_texts` (codes 36 to 39, format 116) give the browser VM the same answers as
+/// `native_lzo_decompress`, `native_blosc_decompress`, `native_lzf_decompress` and `native_pickle_texts`, `native_lzo_compress` and `native_blosc_compress` (codes 36 to 41, format 116) give the browser VM the same answers as
 /// the native runtime, the `Err` of damaged data and of a wrong stated size included.
 #[test]
 fn browser_lzo_and_blosc_functions_match_native() {
@@ -1964,13 +1964,33 @@ fn transcript() -> Text:
             set out = out + "|ok"
         Err(problem):
             set out = out + "|" + problem.code
+    var items: List[Int] = []
+    var n = 0
+    while n < 50:
+        set items = list_push(items, 1)
+        set items = list_push(items, 2)
+        set items = list_push(items, 3)
+        set items = list_push(items, 4)
+        set n = n + 1
+    let sample = bytes_from_ints(items)
+    match native_lzo_compress(sample):
+        Ok(packed):
+            set out = out + "|" + shown(native_lzo_decompress(packed, 200))
+        Err(problem):
+            set out = out + "|" + problem.code
+    for codec in [0, 1, 3, 4, 5, 9]:
+        match native_blosc_compress(sample, 4, 5, codec, true):
+            Ok(packed):
+                set out = out + "|" + shown(native_blosc_decompress(packed, 200))
+            Err(problem):
+                set out = out + "|" + problem.code
     return out
 
 fn main() -> Int:
     return 0
 "##,
         "transcript",
-        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0|-1:1:3|E_PICKLE_SHAPE"],
+        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA|9:816|E_LZF_DATA|E_LZF_DATA|0:0|-1:1:3|E_PICKLE_SHAPE|200:500|200:500|200:500|200:500|200:500|200:500|E_BLOSC_ARGUMENT"],
     );
 }
 

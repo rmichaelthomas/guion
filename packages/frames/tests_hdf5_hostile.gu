@@ -90,3 +90,65 @@ fn test_table_without_the_infinity() -> Unit:
             assert(frame_rows(frame) == 2)
         Err(problem):
             assert(false)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Structures changed in a real file (make_hdf5_hostile_structures.py): each is read at once, as an error, with no list or buffer in
+# proportion to what the structure claims.
+# ---------------------------------------------------------------------------------------------------------------
+
+fn structure(name: Text) -> Text:
+    return dir() + "struct_" + name + ".h5"
+
+fn dataset_refused(name: Text) -> Unit:
+    match hdf_dataset(structure(name), "d"):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn group_walk_refused(name: Text) -> Unit:
+    match hdf_walk(structure(name)):
+        Ok(_nodes):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_a_fixed_array_that_claims_as_many_elements_as_the_file_has_bytes() -> Unit:
+    dataset_refused("fixed_array")
+    match hdf_dataset(structure("fixed_array"), "d"):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "fixed array claims"))
+
+fn test_dimensions_of_a_terabyte_with_nothing_stored() -> Unit:
+    dataset_refused("dims_contiguous")
+    dataset_refused("dims_chunked")
+    dataset_refused("dims_wide")
+    dataset_refused("dims_latest")
+    match hdf_dataset(structure("dims_latest"), "e"):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)
+
+fn test_an_extensible_array_with_absurd_counts() -> Unit:
+    dataset_refused("extensible_array")
+
+fn test_a_fractal_heap_whose_indirect_block_points_at_itself() -> Unit:
+    group_walk_refused("heap_cycle")
+
+fn test_a_fractal_heap_pointing_outside_the_file() -> Unit:
+    group_walk_refused("heap_outside")
+
+fn test_a_fractal_heap_with_absurd_rows() -> Unit:
+    group_walk_refused("heap_rows")
+
+fn test_a_btree_node_that_is_its_own_child() -> Unit:
+    group_walk_refused("bt2_cycle")
+
+fn test_a_btree_of_a_great_stated_depth() -> Unit:
+    group_walk_refused("bt2_depth")
+
+fn test_a_btree_with_absurd_counts() -> Unit:
+    group_walk_refused("bt2_counts")
