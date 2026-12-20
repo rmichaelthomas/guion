@@ -1,0 +1,51 @@
+# Parquet files over `max_file_bytes` (16 MiB by default): the key-value metadata is read from the footer alone and rewritten by copying
+# the pages a piece at a time, so a big frame is written with pandas' metadata and its index as a small one is.
+
+import "src/lib.gu"
+import "std:fs"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn big_frame(rows: Int) -> Frame:
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    let mixed = array_mul_scalar(array_to_f64(numbers), 1.1)
+    return unwrap(frame_new([column_from_i64("id", numbers, valid), column_from_f64("x", mixed, valid)]))
+
+fn test_a_big_frame_is_written_with_pandas_metadata_and_read_back() -> Unit:
+    let path = "temp:big.parquet"
+    let rows = 2500000
+    let options = parquet_write_with_codec(parquet_write_options(), "none")
+    assert(unwrap(frame_write_parquet_options(big_frame(rows), path, options)) == rows)
+    assert(unwrap(fs_size(path)) > 16777216)
+    let keys = unwrap(parquet_key_values(path))
+    assert(map_has(keys, "pandas"))
+    # the pages are the ones that were there, and the old metadata stays beside nothing else
+    unwrap(parquet_set_key_values(path, ["one", "two"], ["1", "é"]))
+    let again = unwrap(parquet_key_values(path))
+    assert(unwrap(map_get(again, "two")) == "é")
+    assert(map_has(again, "pandas") == false)
+    let back = unwrap(frame_read_parquet_options(path, parquet_read_options()))
+    assert(frame_rows(back) == rows)
+    let ids = column_ints(unwrap(frame_column(back, "id")))
+    assert(array_sum(ids) == rows * (rows - 1) // 2)
+    assert(array_get(column_floats(unwrap(frame_column(back, "x"))), rows - 1) == array_get(array_mul_scalar(array_to_f64(array_i64_range(rows - 1, rows, 1)), 1.1), 0))
+    # no piece file is left beside it
+    assert(len(unwrap(fs_list_dir("temp:"))) == 1)
+
+fn test_a_big_file_that_is_not_parquet_is_an_err() -> Unit:
+    let path = "temp:junk.parquet"
+    let writer = unwrap(fs_open_writer(path))
+    var piece = "abcdefgh"
+    while len(piece) < 1048576:
+        set piece = piece + piece
+    var at = 0
+    while at < 17:
+        unwrap(fs_write(writer, piece))
+        set at = at + 1
+    unwrap(fs_close_writer(writer))
+    assert(is_ok(parquet_key_values(path)) == false)
+    assert(is_ok(parquet_set_key_values(path, ["a"], ["b"])) == false)
+    assert(unwrap(fs_size(path)) == 17 * 1048576)
