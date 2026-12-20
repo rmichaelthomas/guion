@@ -523,6 +523,9 @@ impl FileReaderRegistry {
             Ok(metadata) => Some(metadata),
             Err(_) => None,
         };
+        // Windows has no Unix mode: the existing file only matters for the check above.
+        #[cfg(not(unix))]
+        let _ = &existing;
         let mut attempt = 0;
         let (file, path) = loop {
             let mut piece_name = name.to_os_string();
