@@ -68,3 +68,25 @@ fn test_decompress_sizes_past_64_bits() -> Unit:
             assert(false)
         Err(problem):
             assert(len(problem.message) > 0)
+
+# A file with an infinity (a float column cannot hold one) names the column by its own name.
+fn names_column(path: Text, options: HdfReadOptions) -> Unit:
+    match frame_read_hdf_with(path, "k", options):
+        Ok(frame):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "column `x` row 1"))
+
+fn test_infinity_names_its_column_fixed() -> Unit:
+    names_column(dir() + "inf_fixed.h5", hdf_read_options())
+
+fn test_infinity_names_its_column_table() -> Unit:
+    names_column(dir() + "inf_table.h5", hdf_read_options())
+
+# The table can still be read without that column.
+fn test_table_without_the_infinity() -> Unit:
+    match frame_read_hdf_with(dir() + "inf_table.h5", "k", HdfReadOptions(["y"], None, None, "", "")):
+        Ok(frame):
+            assert(frame_rows(frame) == 2)
+        Err(problem):
+            assert(false)

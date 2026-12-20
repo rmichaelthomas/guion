@@ -22,6 +22,7 @@ import "hdf5_filters.gu"
 import "hdf5.gu"
 import "hdf5_columns.gu"
 import "hdf_pickle.gu"
+import "hdf_where.gu"
 
 fn hp_fail(message: Text) -> StdError:
     return StdError("E_FRAME_PARSE", "HDF5: " + message, "", 0, 0)
@@ -761,6 +762,15 @@ pub fn hp_assemble(index: List[Column], data: List[Column], rows: Int) -> Result
             var name = column_name(column)
             if name == "":
                 set name = "__index_level_" + int_to_text(level) + "__"
+            # a frame keeps a name once: an index level named like a column (which pandas allows) is read as `NAME_level`
+            var clash = true
+            while clash:
+                set clash = list_contains(names, name)
+                for d in data:
+                    if column_name(d) == name:
+                        set clash = true
+                if clash:
+                    set name = name + "_level"
             set columns = list_push(columns, column_rename(column, name))
             set names = list_push(names, name)
             set level = level + 1
@@ -804,7 +814,12 @@ pub fn hp_read_fixed_frame(f: H5File, group: HpNode, start: Int, stop: Int, enco
     while b < nblocks:
         let items = hp_index_columns(f, group, "block" + int_to_text(b) + "_items", 0, 0 - 1, encoding)?
         let item_names = hp_cell_names(items[0])
-        let values = hp_array_columns(f, hp_join(group.path, "block" + int_to_text(b) + "_values"), "v", start, stop, encoding)?
+        var values: List[Column] = []
+        match hp_array_columns(f, hp_join(group.path, "block" + int_to_text(b) + "_values"), "v", start, stop, encoding):
+            Ok(read):
+                set values = read
+            Err(problem):
+                return Err(hp_rename_in_message(problem, "v", "", item_names))
         if len(values) != len(item_names):
             return Err(hp_fail("block " + int_to_text(b) + " has " + int_to_text(len(values)) + " columns for " + int_to_text(len(item_names)) + " names"))
         var j = 0
@@ -928,12 +943,57 @@ fn hp_fixed_rows(f: H5File, node: HpNode, kind: Text, encoding: Text) -> Result[
     let index = hp_index_columns(f, node, key, 0, 0 - 1, encoding)?
     return Ok(hp_index_len(index))
 
+# A message of the form "... column `OLD` ..." with `OLD` (`stem` then `_N`, or `N` when `stem` is empty, or `stem` alone when the
+# block has one column) replaced by the name of column N of `names`: the file's own names, not the ones the reader makes up.
+fn hp_rename_in_message(problem: StdError, stem: Text, prefix: Text, names: List[Text]) -> StdError:
+    if not text_contains(problem.message, "holds an infinity"):
+        return problem
+    var k = 0
+    while k < len(names):
+        var old = int_to_text(k)
+        if prefix != "":
+            set old = prefix + "_" + int_to_text(k)
+        if len(names) == 1 and (old == "0" or prefix != ""):
+            if text_contains(problem.message, "column `" + stem + "`"):
+                set old = stem
+        if text_contains(problem.message, "column `" + old + "` "):
+            return StdError(problem.code, text_replace(problem.message, "column `" + old + "` ", "column `" + names[k] + "` "), problem.path, problem.line, problem.column)
+        set k = k + 1
+    return problem
+
+# The same for a table's members.
+fn hp_name_infinity(f: H5File, table: HpTable, table_node: HpNode, problem: StdError) -> StdError:
+    if not text_contains(problem.message, "holds an infinity"):
+        return problem
+    var out = problem
+    for vname in table.values_names:
+        var names: List[Text] = [vname]
+        match hp_table_attr(f, table_node, vname + "_kind"):
+            Some(v):
+                match hp_seq_names(v, vname + "_kind"):
+                    Ok(found):
+                        set names = found
+                    Err(e):
+                        let nothing = 0
+            None:
+                let nothing = 0
+        set out = hp_rename_in_message(out, vname, vname, names)
+    return out
+
+# The options with a `where` of the form `columns=[...]` turned into the columns it picks.
+fn hp_options(given: HdfReadOptions) -> HdfReadOptions:
+    let picked = hp_where_columns(given.where)
+    if len(picked) > 0:
+        return HdfReadOptions(picked, given.start, given.stop, "", given.encoding)
+    return given
+
 fn hp_node_kind(f: H5File, node: HpNode) -> Result[Text, StdError]:
     if not hp_has_attr(node, "pandas_type"):
         return Err(hp_format("`" + node.path + "` is not a pandas object (it has no pandas_type attribute)"))
     return Ok(hp_attr_text(f, node, "pandas_type", ""))
 
-pub fn hdf_read_handle(f: H5File, key: Text, options: HdfReadOptions) -> Result[Frame, StdError]:
+pub fn hdf_read_handle(f: H5File, key: Text, given: HdfReadOptions) -> Result[Frame, StdError]:
+    let options = hp_options(given)
     let path = hp_key_path(f, key)?
     let node = hp_node(f, path)?
     let kind = hp_node_kind(f, node)?
@@ -1310,7 +1370,12 @@ pub fn hp_read_table(f: H5File, group: HpNode, table: HpTable, start: Int, stop:
         if first < 0:
             set last = 0
             set first = 0
-    let members = hp_table_rows(f, ds, first, last, table.encoding, only)?
+    var members: Map[Text, List[Column]] = {}
+    match hp_table_rows(f, ds, first, last, table.encoding, only):
+        Ok(found):
+            set members = found
+        Err(problem):
+            return Err(hp_name_infinity(f, table, table_node, problem))
     # the index
     var index: List[Column] = []
     var k = 0
@@ -1452,20 +1517,39 @@ pub fn hp_where_rows(f: H5File, node: HpNode, table: HpTable, expr: Text, start:
         if list_contains(wanted, column_name(c)) and not list_contains(taken, column_name(c)):
             set columns = list_push(columns, c)
     let rows = part.rows
-    set columns = list_push(columns, column_from_i64("__row__", array_i64_range(0, rows, 1), array_bool_zeros([0])))
-    let flat = frame_new(columns)?
-    match frame_query(flat, expr):
+    var env_columns: Map[Text, Column] = {}
+    for c in columns:
+        set env_columns = map_set(env_columns, column_name(c), c)
+    if not map_has(env_columns, "index"):
+        # a table with no index column of its own (a plain range or a multi-index) is queried by row number
+        set env_columns = map_set(env_columns, "index", column_from_i64("index", array_i64_range(start, start + rows, 1), array_bool_zeros([0])))
+    match wh_evaluate(expr, WhEnv(env_columns, rows, table.nan_rep)):
         Ok(hit):
-            return Ok(column_ints(frame_column(hit, "__row__")?))
+            return Ok(array_filter(array_i64_range(0, rows, 1), hit.mask))
         Err(problem):
             return Err(hp_value("the where expression `" + expr + "` is not valid for this table (only the index and the data columns " + text_join(hp_queryable(table), ", ") + " can be queried): " + problem.message))
+
+# The columns a `where` of the form `columns=[...]` picks, or none (a `where` that is anything else).
+fn hp_where_columns(expr: Text) -> List[Text]:
+    match wh_tokens(expr):
+        Ok(toks):
+            if len(toks) > 2 and toks[0].kind == "name" and toks[0].text == "columns" and toks[1].kind == "op" and toks[1].text == "=":
+                var names: List[Text] = []
+                for t in toks:
+                    if t.kind == "str":
+                        set names = list_push(names, t.text)
+                return names
+            return hp_no_texts()
+        Err(problem):
+            return hp_no_texts()
 
 pub fn frame_read_hdf_where(path: Text, key: Text, expr: Text) -> Result[Frame, StdError]:
     let options = hdf_read_options()
     return frame_read_hdf_with(path, key, HdfReadOptions(options.columns, options.start, options.stop, expr, options.encoding))
 
 # The frames of a table in pieces of `size` rows, as pandas' `iterator` and `chunksize` give them.
-pub fn frame_read_hdf_chunks(path: Text, key: Text, options: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+pub fn frame_read_hdf_chunks(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+    let options = hp_options(given)
     if size < 1:
         return Err(hp_value("chunksize must be 1 or more, not " + int_to_text(size)))
     let f = h5_open(path)?

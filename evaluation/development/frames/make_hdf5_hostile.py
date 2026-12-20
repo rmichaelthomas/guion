@@ -37,6 +37,10 @@ def main():
     pickled("pickle_nest", b"\x80\x02" + b"]" * 100000 + b"a" * 99999 + b".")
     pickled("pickle_memo", b"\x80\x02N" + b"r\xfe\xff\xff\x7f" + b".")
     pickled("pickle_text_escapes", b"\x80\x02V" + b"\\u00e9" * 30000 + b"\n.")
+    # an infinity in the second float column: the error must name the column by its name
+    inf = pd.DataFrame({"y": [1.0, 2.0], "x": [1.0, float("inf")]}, index=pd.Index(["r1", "r2"], name="k"))
+    inf.to_hdf(os.path.join(OUT, "inf_fixed.h5"), key="k", format="fixed")
+    inf.to_hdf(os.path.join(OUT, "inf_table.h5"), key="k", format="table", data_columns=True)
     for f in sorted(os.listdir(OUT)):
         print(f, os.path.getsize(os.path.join(OUT, f)))
 
