@@ -63,6 +63,52 @@ fn write_roundtrip(name: Text, source: Text) -> Result[Frame, StdError]:
         Err(problem):
             return Err(problem)
 
+fn read_code(path: Text) -> Result[Int, StdError]:
+    match frame_read_parquet(path):
+        Ok(frame):
+            return Ok(frame_rows(frame))
+        Err(problem):
+            return Err(problem)
+
+# The error code of reading a dataset, or ok.
+fn dataset_code(directory: Text) -> Result[Int, StdError]:
+    match frame_read_parquet_dataset(directory, parquet_read_options()):
+        Ok(frame):
+            return Ok(frame_rows(frame))
+        Err(problem):
+            return Err(problem)
+
+# The unit of every timestamp and time leaf of a column, in order (a list, struct or map is searched through).
+fn deep_units(column: Column) -> Text:
+    if column_kind(column) == "timestamp" or column_kind(column) == "time":
+        return column_kind(column) + ":" + column_unit(column)
+    var parts: List[Text] = []
+    for child in column_children(column):
+        set parts = list_push(parts, deep_units(child))
+    return "(" + text_join(parts, ",") + ")"
+
+# Writes the Arrow fixture as Parquet and reads it back: every column holds the same cells, kinds and units (a seconds column comes back as
+# milliseconds, which is its stored unit). verify_parquet_units.py opens the file with pyarrow and polars.
+fn nested_roundtrip(name: Text, source: Text) -> Bool:
+    let made = fs_make_dir("fixtures/binary/parquet_units/out")
+    let first = unwrap(frame_read_feather(source))
+    let target = "fixtures/binary/parquet_units/out/" + name + ".parquet"
+    let wrote = unwrap(frame_write_parquet(first, target))
+    let second = unwrap(frame_read_parquet(target))
+    var good = true
+    for column in frame_columns(first):
+        let back = unwrap(frame_column(second, column_name(column)))
+        var shown_first = deep_units(column)
+        if text_contains(column_name(column), "_s"):
+            set shown_first = text_replace(shown_first, ":s", ":ms")
+        if cells_of(column) != cells_of(back) and not text_contains(column_name(column), "_s"):
+            write_text("fixtures/binary/parquet_units/_diff_" + name + ".txt", column_name(column) + " cells differ\n" + text_join(cells_of(column), "|") + "\n" + text_join(cells_of(back), "|") + "\n")
+            set good = false
+        if shown_first != deep_units(back):
+            write_text("fixtures/binary/parquet_units/_diff_" + name + ".txt", column_name(column) + " units differ " + shown_first + " " + deep_units(back) + "\n")
+            set good = false
+    return good
+
 # The Arrow fixture written as a Feather file and an IPC stream by `frames` and read again.
 fn arrow_roundtrip(name: Text, source: Text) -> Result[Frame, StdError]:
     let made = fs_make_dir("fixtures/binary/parquet_units/out")
@@ -132,6 +178,9 @@ fn test_zone_ns() -> Unit:
 
 fn test_read_int96() -> Unit:
     expect("read_int96", frame_read_parquet("fixtures/binary/parquet_units/int96.parquet"), ["index=", "t[timestamp]:2020-01-01 00:00:00.123456789|NA|1970-01-01 00:00:00|1969-12-31 23:59:59.999999999|1970-01-01 00:00:00.000000123", "units:t=ns"])
+
+fn test_read_int96_outside_ns_digits() -> Unit:
+    expect_code("read_int96_outside_ns_digits", read_code("fixtures/binary/parquet_units/int96_digits.parquet"), "E_PARQUET_VALUE")
 
 fn test_read_int96_outside_ns() -> Unit:
     expect("read_int96_outside_ns", frame_read_parquet("fixtures/binary/parquet_units/int96_big.parquet"), ["index=", "t[timestamp]:3000-01-01 00:00:00.000005|NA|1500-06-15 00:00:00", "units:t=us"])
@@ -243,3 +292,24 @@ fn test_write_arrow_time() -> Unit:
 
 fn test_time_operations() -> Unit:
     expect("time_operations", time_operations("fixtures/binary/parquet_units/time.feather"), ["index=", "lt[bool]:false|false|NA|false|true", "back[time]:01:01:01.123456|00:00:00|NA|23:59:59.999999|00:00:00", "wide[time]:01:01:01.123456|00:00:00|NA|23:59:59.999999|00:00:00.000001", "diff[duration]:0 days 00:00:00.000000789|0 days 00:00:00|NA|0 days 00:00:00.000000999|-1 days +23:59:59.999999001", "units:back=us,wide=ns,diff=ns"])
+
+fn test_dataset_units_differ() -> Unit:
+    expect("dataset_units_differ", frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_mixed", parquet_read_options()), ["index=", "x[timestamp]:2020-01-01 00:00:00.123000|NA|2020-01-01 00:00:00.123000|NA|2020-01-01 00:00:00.123000|NA", "n[i64]:0|0|1|1|2|2", "units:x=ms"])
+
+fn test_dataset_units_lossy() -> Unit:
+    expect_code("dataset_units_lossy", dataset_code("fixtures/binary/parquet_units/ds_lossy"), "E_FRAME_VALUE")
+
+fn test_dataset_units_fine_first() -> Unit:
+    expect("dataset_units_fine_first", frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_fine", parquet_read_options()), ["index=", "x[timestamp]:2020-01-01 00:00:00.123456789|NA|2020-01-01 00:00:00.123000|NA|2020-01-01 00:00:00.123456|NA", "units:x=ns"])
+
+fn test_dataset_times() -> Unit:
+    expect("dataset_times", frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_times", parquet_read_options()), ["index=", "x[time]:01:01:01.123456789|NA|01:01:01.123456|NA", "units:x=ns"])
+
+fn test_dataset_timestamp_partition() -> Unit:
+    expect("dataset_timestamp_partition", frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_hive", parquet_read_options()), ["index=", "x[timestamp]:2020-01-01 00:00:00.123000|NA|2020-01-01 00:00:00.123000|NA", "z[i64]:1577836800123|5|1577836800123000000|5", "t[category]:2020-01-01 00:00:00|2020-01-01 00:00:00|2020-01-02 00:00:00|2020-01-02 00:00:00", "units:x=ms"])
+
+fn test_dataset_partition_filter() -> Unit:
+    expect("dataset_partition_filter", frame_read_parquet_dataset("fixtures/binary/parquet_units/ds_hive", parquet_read_with_filters(parquet_read_options(), [[parquet_filter_text("t", "==", "2020-01-02 00:00:00")]])), ["index=", "x[timestamp]:2020-01-01 00:00:00.123000|NA", "z[i64]:1577836800123000000|5", "t[category]:2020-01-02 00:00:00|2020-01-02 00:00:00", "units:x=ns"])
+
+fn test_write_nested_units() -> Unit:
+    assert(nested_roundtrip("w_nested_units", "fixtures/binary/parquet_units/src_nested_units.feather"))

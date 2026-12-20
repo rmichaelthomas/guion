@@ -10,6 +10,7 @@ import "frame.gu"
 import "source.gu"
 import "kinds_category.gu"
 import "kinds_date.gu"
+import "kinds_units.gu"
 import "docio.gu"
 
 fn parquet_failure(problem: StdError, path: Text) -> StdError:
@@ -33,7 +34,7 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
     if part.kind == "timestamp":
-        let made = parquet_timestamp_column(part)
+        let made = parquet_timestamp_column(part)?
         # The file's zone (the one dictionary entry) is the column's `tz`, as pandas reads a timezone-aware file.
         if len(part.dictionary) > 0:
             return Ok(column_with_meta(made, "tz", part.dictionary[0]))
@@ -54,23 +55,29 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
 # (1 milliseconds, 3 nanoseconds; none for microseconds); for nanoseconds `codes` hold the nanoseconds below the microsecond.
 # A nanosecond column keeps every digit as pandas does (datetime64[ns]); an INT96 value outside the years 1677 to 2262
 # does not fit nanoseconds in 64 bits, so that column is read in microseconds (not wrapped, and without the nanoseconds).
-fn parquet_timestamp_column(part: ParquetColumn) -> Column:
+fn parquet_timestamp_column(part: ParquetColumn) -> Result[Column, StdError]:
     var unit = 0
     if array_size(part.offsets) > 0:
         set unit = array_get(part.offsets, 0)
     if unit == 1:
-        return column_with_meta(column_from_timestamp(part.name, array_div_scalar(part.ints, 1000), part.valid), "unit", "ms")
+        return Ok(column_with_meta(column_from_timestamp(part.name, array_div_scalar(part.ints, 1000), part.valid), "unit", "ms"))
     if unit == 3 and array_size(part.ints) > 0 and array_size(part.codes) == array_size(part.ints):
         # the years 1677 to 2262 hold nanoseconds in 64 bits; the two ends need the remainder too
         let limit = 9223372036854775
         if array_max(part.ints) <= limit and array_min(part.ints) >= 0 - limit - 1:
             let nanos = array_add(array_mul_scalar(part.ints, 1000), part.codes)
             if array_all(array_eq(array_div_scalar(nanos, 1000), part.ints)):
-                return column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns")
-        return column_from_timestamp(part.name, part.ints, part.valid)
+                return Ok(column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns"))
+        # Outside them the column is read in microseconds, which is exact only when no value has digits below the microsecond.
+        var row = 0
+        while row < array_size(part.codes):
+            if array_get(part.codes, row) != 0:
+                return Err(StdError("E_PARQUET_VALUE", "column `" + part.name + "`: row " + int_to_text(row) + " is an INT96 or nanosecond timestamp outside the years 1677 to 2262 with digits below the microsecond, which fit neither nanoseconds nor microseconds in 64 bits", "", 0, 0))
+            set row = row + 1
+        return Ok(column_from_timestamp(part.name, part.ints, part.valid))
     if unit == 3:
-        return column_with_meta(column_from_timestamp(part.name, part.ints, part.valid), "unit", "ns")
-    return column_from_timestamp(part.name, part.ints, part.valid)
+        return Ok(column_with_meta(column_from_timestamp(part.name, part.ints, part.valid), "unit", "ns"))
+    return Ok(column_from_timestamp(part.name, part.ints, part.valid))
 
 fn parquet_time_column(part: ParquetColumn) -> Result[Column, StdError]:
     if array_get(part.offsets, 0) == 13 and array_size(part.codes) == array_size(part.ints):
@@ -1490,6 +1497,30 @@ fn list_sort_int(values: List[Int]) -> List[Int]:
         set i = i + 1
     return out
 
+# The files of a dataset may store a timestamp or a time of day in different units. As pyarrow (and so pandas) reads them, the unit of
+# the first file is the column's, and a later file is cast to it when that loses no digit: `E_FRAME_VALUE` otherwise.
+fn pq_align_units(frames: List[Frame]) -> Result[List[Frame], StdError]:
+    if len(frames) < 2:
+        return Ok(frames)
+    let first = frames[0]
+    var out: List[Frame] = [first]
+    var at = 1
+    while at < len(frames):
+        var columns: List[Column] = []
+        for column in frame_columns(frames[at]):
+            var made = column
+            if (column_kind(column) == "timestamp" or column_kind(column) == "time") and frame_has(first, column_name(column)):
+                let want = frame_column(first, column_name(column))?
+                if column_kind(want) == column_kind(column) and column_unit(want) != column_unit(column):
+                    set made = column_as_unit(column, column_unit(want))?
+                    let back = column_as_unit(made, column_unit(column))?
+                    if column_len(column) > 0 and not array_all(array_eq(column_ints(back), column_ints(column))):
+                        return Err(frame_error("E_FRAME_VALUE", "column `" + column_name(column) + "` of a later file has digits that the unit of the first file (" + column_unit(want) + ") cannot hold"))
+            set columns = list_push(columns, made)
+        set out = list_push(out, frame_new(columns)?)
+        set at = at + 1
+    return Ok(out)
+
 # Reads a folder of Parquet files as one frame (`read_parquet` of a directory). The `k=v` folders are columns, after the
 # file's own, as `category` columns whose categories are sorted (as pandas reads them); a filter on a partition
 # column decides which files are read at all. The files are read in path order and must have the same columns.
@@ -1570,7 +1601,7 @@ pub fn frame_read_parquet_dataset(directory: Text, options: ParquetReadOptions) 
         let first = frame_read_parquet_options(directory + "/" + files[0], parquet_read_with_filters(file_options, []))?
         set combined = frame_slice(first, 0, 0)
     else:
-        set combined = frame_concat(frames)?
+        set combined = frame_concat(pq_align_units(frames)?)?
     var columns: List[Column] = frame_columns(combined)
     var column_at = 0
     for name in partition_names:

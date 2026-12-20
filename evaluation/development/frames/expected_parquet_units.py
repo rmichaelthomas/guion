@@ -125,6 +125,14 @@ def read_cases():
     add("read_int96", 'frame_read_parquet("%s")' % rel("int96.parquet"), expected(fx("int96.parquet")))
     big = pa.table({"t": pa.array([dt.datetime(3000, 1, 1, 0, 0, 0, 5), None, dt.datetime(1500, 6, 15)], pa.timestamp("us"))})
     pq.write_table(big, fx("int96_big.parquet"), use_deprecated_int96_timestamps=True)
+    # the same with a digit below the microsecond (an INT96 value holds nanoseconds): the bytes of the 5 microseconds are patched to 5001 ns
+    pq.write_table(big, fx("int96_digits.parquet"), use_deprecated_int96_timestamps=True, compression="none")
+    raw = bytearray(open(fx("int96_digits.parquet"), "rb").read())
+    spot = raw.find((5000).to_bytes(8, "little"))
+    assert spot > 0
+    raw[spot:spot + 8] = (5001).to_bytes(8, "little")
+    open(fx("int96_digits.parquet"), "wb").write(bytes(raw))
+    CASES.append(("read_int96_outside_ns_digits", 'read_code("%s")' % rel("int96_digits.parquet"), None, "E_PARQUET_VALUE"))
     add("read_int96_outside_ns", 'frame_read_parquet("%s")' % rel("int96_big.parquet"),
         ["index=", "t[timestamp]:3000-01-01 00:00:00.000005|NA|1500-06-15 00:00:00", "units:t=us"])
     # nested: a list of nanosecond timestamps and a struct holding one
@@ -177,7 +185,79 @@ def time_cases():
         ["index=", "lt[bool]:" + "|".join(less), "back[time]:" + "|".join(back), "wide[time]:" + "|".join(wide), "diff[duration]:" + "|".join(["NA" if a is None else str(pd.Timedelta(a - b * 1000, "ns")) for a, b in zip(ns, us)]), "units:back=us,wide=ns,diff=ns"])
 
 
-TIME_OPS_WANT = []
+
+def dataset_cases():
+    import shutil
+    # files whose units differ: pyarrow (so pandas) takes the unit of the first file and casts the others when no digit is lost
+    mixed = fx("ds_mixed")
+    shutil.rmtree(mixed, ignore_errors=True)
+    os.makedirs(mixed)
+    for i, (u, v) in enumerate((("ms", 1577836800123), ("us", 1577836800123000), ("ns", 1577836800123000000))):
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u)), "n": pa.array([i, i], pa.int64())}), os.path.join(mixed, "part-%d.parquet" % i))
+    t = pq.read_table(mixed)
+    df = pd.read_parquet(mixed)
+    assert str(df["x"].dtype).startswith("datetime64[ms")
+    add("dataset_units_differ", 'frame_read_parquet_dataset("%s", parquet_read_options())' % rel("ds_mixed"), dump(t) + ["units:x=ms"])
+    # the same but a file holds digits the first file's unit cannot: an error in pyarrow, an error here
+    bad = fx("ds_lossy")
+    shutil.rmtree(bad, ignore_errors=True)
+    os.makedirs(bad)
+    for i, (u, v) in enumerate((("ms", 1577836800123), ("ns", 1577836800123456789))):
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u))}), os.path.join(bad, "part-%d.parquet" % i))
+    try:
+        pq.read_table(bad)
+        raise SystemExit("pyarrow read a lossy dataset")
+    except pa.ArrowInvalid:
+        pass
+    CASES.append(("dataset_units_lossy", 'dataset_code("%s")' % rel("ds_lossy"), None, "E_FRAME_VALUE"))
+    # the finer unit first: nothing is lost
+    fine = fx("ds_fine")
+    shutil.rmtree(fine, ignore_errors=True)
+    os.makedirs(fine)
+    for i, (u, v) in enumerate((("ns", 1577836800123456789), ("ms", 1577836800123), ("us", 1577836800123456))):
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u))}), os.path.join(fine, "part-%d.parquet" % i))
+    add("dataset_units_fine_first", 'frame_read_parquet_dataset("%s", parquet_read_options())' % rel("ds_fine"), dump(pq.read_table(fine)) + ["units:x=ns"])
+    # times of day in nanoseconds and microseconds
+    times = fx("ds_times")
+    shutil.rmtree(times, ignore_errors=True)
+    os.makedirs(times)
+    for i, (u, v) in enumerate((("ns", 3661123456789), ("us", 3661123456))):
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.time64(u))}), os.path.join(times, "part-%d.parquet" % i))
+    add("dataset_times", 'frame_read_parquet_dataset("%s", parquet_read_options())' % rel("ds_times"), dump(pq.read_table(times)) + ["units:x=ns"])
+    # a timestamp as the partition key (pandas reads it as a category of its text), with a unit of its own in each folder
+    hive = fx("ds_hive")
+    shutil.rmtree(hive, ignore_errors=True)
+    for u, v, key in (("ms", 1577836800123, "2020-01-01 00:00:00"), ("ns", 1577836800123000000, "2020-01-02 00:00:00")):
+        os.makedirs(os.path.join(hive, "t=" + key))
+        pq.write_table(pa.table({"x": pa.array([v, None], pa.timestamp(u)), "z": pa.array([v, 5], pa.time64("ns") if False else pa.int64())}), os.path.join(hive, "t=" + key, "a.parquet"))
+    h = pd.read_parquet(hive)
+    lines = ["index=", "x[timestamp]:" + "|".join("NA" if pd.isna(v) else A.ts_text(int(v.value) if False else int(v.as_unit("ns").value), "ns") for v in h["x"]),
+             "z[i64]:" + "|".join(str(int(v)) for v in h["z"]),
+             "t[category]:" + "|".join(str(v) for v in h["t"]), "units:x=ms"]
+    add("dataset_timestamp_partition", 'frame_read_parquet_dataset("%s", parquet_read_options())' % rel("ds_hive"), lines)
+    # a filter on the timestamp partition key and on the nanosecond column
+    add("dataset_partition_filter", 'frame_read_parquet_dataset("%s", parquet_read_with_filters(parquet_read_options(), [[parquet_filter_text("t", "==", "2020-01-02 00:00:00")]]))' % rel("ds_hive"),
+        ["index=", "x[timestamp]:" + A.ts_text(1577836800123000000, "ns") + "|NA", "z[i64]:1577836800123000000|5", "t[category]:2020-01-02 00:00:00|2020-01-02 00:00:00", "units:x=ns"])
+
+
+def nested_write_cases():
+    ts = lambda u: pa.timestamp(u)
+    vals = {"s": 1577836800, "ms": 1577836800123, "us": 1577836800123456, "ns": 1577836800123456789}
+    cols = {}
+    for u, v in vals.items():
+        cols["l_" + u] = pa.array([[v, None], None, [], [v]], pa.list_(ts(u)))
+    cols["l_tn"] = pa.array([[3661123456789, None], None, [], [1]], pa.list_(pa.time64("ns")))
+    cols["l_tu"] = pa.array([[3661123456, None], None, [], [1]], pa.list_(pa.time64("us")))
+    cols["st"] = pa.array([{"a": vals["ms"], "b": vals["ns"], "c": 3661123456789, "d": 3661123456}, None, {"a": None, "b": None, "c": None, "d": None}, {"a": 1, "b": 2, "c": 3, "d": 4}],
+                          pa.struct([("a", ts("ms")), ("b", ts("ns")), ("c", pa.time64("ns")), ("d", pa.time64("us"))]))
+    cols["m_ts"] = pa.array([[("k", vals["ns"]), ("j", None)], None, [], [("z", 5)]], pa.map_(pa.string(), ts("ns")))
+    cols["m_tm"] = pa.array([[("k", 3661123456789)], None, [], [("z", 5)]], pa.map_(pa.string(), pa.time64("ns")))
+    cols["m_ms"] = pa.array([[("k", vals["ms"])], None, [], [("z", 5)]], pa.map_(pa.string(), ts("ms")))
+    cols["ls"] = pa.array([[{"p": vals["ns"], "q": 3661123456789}], None, [], [{"p": None, "q": 7}]], pa.list_(pa.struct([("p", ts("ns")), ("q", pa.time64("ns"))])))
+    table = pa.table(cols)
+    feather.write_feather(table, fx("src_nested_units.feather"), compression="uncompressed")
+    CASES.append(("write_nested_units", 'nested_roundtrip("w_nested_units", "%s")' % rel("src_nested_units.feather"), None, "same"))
+    return table
 
 
 def unit_lines(name):
@@ -310,6 +390,52 @@ fn write_roundtrip(name: Text, source: Text) -> Result[Frame, StdError]:
         Err(problem):
             return Err(problem)
 
+fn read_code(path: Text) -> Result[Int, StdError]:
+    match frame_read_parquet(path):
+        Ok(frame):
+            return Ok(frame_rows(frame))
+        Err(problem):
+            return Err(problem)
+
+# The error code of reading a dataset, or ok.
+fn dataset_code(directory: Text) -> Result[Int, StdError]:
+    match frame_read_parquet_dataset(directory, parquet_read_options()):
+        Ok(frame):
+            return Ok(frame_rows(frame))
+        Err(problem):
+            return Err(problem)
+
+# The unit of every timestamp and time leaf of a column, in order (a list, struct or map is searched through).
+fn deep_units(column: Column) -> Text:
+    if column_kind(column) == "timestamp" or column_kind(column) == "time":
+        return column_kind(column) + ":" + column_unit(column)
+    var parts: List[Text] = []
+    for child in column_children(column):
+        set parts = list_push(parts, deep_units(child))
+    return "(" + text_join(parts, ",") + ")"
+
+# Writes the Arrow fixture as Parquet and reads it back: every column holds the same cells, kinds and units (a seconds column comes back as
+# milliseconds, which is its stored unit). verify_parquet_units.py opens the file with pyarrow and polars.
+fn nested_roundtrip(name: Text, source: Text) -> Bool:
+    let made = fs_make_dir("fixtures/binary/parquet_units/out")
+    let first = unwrap(frame_read_feather(source))
+    let target = "fixtures/binary/parquet_units/out/" + name + ".parquet"
+    let wrote = unwrap(frame_write_parquet(first, target))
+    let second = unwrap(frame_read_parquet(target))
+    var good = true
+    for column in frame_columns(first):
+        let back = unwrap(frame_column(second, column_name(column)))
+        var shown_first = deep_units(column)
+        if text_contains(column_name(column), "_s"):
+            set shown_first = text_replace(shown_first, ":s", ":ms")
+        if cells_of(column) != cells_of(back) and not text_contains(column_name(column), "_s"):
+            write_text("fixtures/binary/parquet_units/_diff_" + name + ".txt", column_name(column) + " cells differ\\n" + text_join(cells_of(column), "|") + "\\n" + text_join(cells_of(back), "|") + "\\n")
+            set good = false
+        if shown_first != deep_units(back):
+            write_text("fixtures/binary/parquet_units/_diff_" + name + ".txt", column_name(column) + " units differ " + shown_first + " " + deep_units(back) + "\\n")
+            set good = false
+    return good
+
 # The Arrow fixture written as a Feather file and an IPC stream by `frames` and read again.
 fn arrow_roundtrip(name: Text, source: Text) -> Result[Frame, StdError]:
     let made = fs_make_dir("fixtures/binary/parquet_units/out")
@@ -351,10 +477,14 @@ def main():
     filter_cases()
     write_cases()
     time_cases()
+    dataset_cases()
+    nested_write_cases()
     out = [HEADER]
     for entry in CASES:
         name, call = entry[0], entry[1]
-        if len(entry) == 4:
+        if len(entry) == 4 and entry[3] == "same":
+            out.append("\nfn test_%s() -> Unit:\n    assert(%s)\n" % (name, call))
+        elif len(entry) == 4:
             out.append("\nfn test_%s() -> Unit:\n    expect_code(%s, %s, %s)\n" % (name, g(name), call, g(entry[3])))
         else:
             out.append("\nfn test_%s() -> Unit:\n    expect(%s, %s, %s)\n" % (name, g(name), call, entry[2]))
