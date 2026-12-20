@@ -1415,13 +1415,13 @@ Speed (`bench_hdf5.py`, 1,000,000 rows of an integer, a text, two float and a bo
 
 | lane | frames | pandas | frames / pandas |
 |---|---|---|---|
-| `read_fixed` | 84 | 71 | 1.18 |
-| `read_table` | 64 | 209 | 0.31 |
-| `read_table_zlib` | 225 | 387 | 0.58 |
-| `read_where` (10,000 of 1,000,000 rows, `id` a data column) | 36 | 20 | 1.80 |
-| `write_fixed` | 142 | 149 | 0.95 |
-| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 327 | 555 | 0.59 |
-| `write_table_noindex` (pandas with `index=False`) | 328 | 253 | 1.30 |
-| `write_table_zlib` (level 5) | 824 | 1828 | 0.45 |
+| `read_fixed` | 84 | 73 | 1.15 |
+| `read_table` | 66 | 212 | 0.31 |
+| `read_table_zlib` | 229 | 387 | 0.59 |
+| `read_where` (10,000 of 1,000,000 rows, `id` a data column) | 38 | 21 | 1.81 |
+| `write_fixed` | 157 | 130 | 1.21 |
+| `write_table` (pandas with its default `index=True`, which builds PyTables' index) | 318 | 547 | 0.58 |
+| `write_table_noindex` (pandas with `index=False`) | 316 | 245 | 1.29 |
+| `write_table_zlib` (level 5) | 801 | 1783 | 0.45 |
 
-The worst lane is `read_where` at 1.8 times pandas, inside the 2-times target; the others are within 1.3 times or faster. The checksums of each lane agree between frames and pandas.
+The worst lane is `read_where` at 1.8 times pandas, inside the 2-times target; the others are within 1.3 times or faster. (The blosc and lzo write lanes are not in this benchmark: they run in Rust at the speed of the compressor, about 40 MB/s for the LZO matcher.) The checksums of each lane agree between frames and pandas.

@@ -658,6 +658,43 @@ struct Cont {
 
 const PICKLE_DEPTH: u8 = 6;
 
+/// The pickle's memo: entries put one after another sit in a vector (a hash map costs a pickle of a million texts a third more
+/// time); an index far past the end goes to a map, so it costs one entry, not a vector of that length.
+#[derive(Default)]
+struct Memo {
+    dense: Vec<Option<Pv>>,
+    sparse: HashMap<usize, Pv>,
+    count: usize,
+}
+
+impl Memo {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn put(&mut self, index: usize, value: Pv) {
+        if index < self.dense.len() {
+            if self.dense[index].is_none() {
+                self.count += 1;
+            }
+            self.dense[index] = Some(value);
+        } else if index <= self.dense.len() + 16 && self.sparse.is_empty() {
+            self.dense.resize(index, None);
+            self.dense.push(Some(value));
+            self.count += 1;
+        } else if self.sparse.insert(index, value).is_none() {
+            self.count += 1;
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<&Pv> {
+        match self.dense.get(index) {
+            Some(Some(value)) => Some(value),
+            _ => self.sparse.get(&index),
+        }
+    }
+}
+
 fn pv_depth(value: &Pv) -> u8 {
     match value {
         Pv::Tuple(c) | Pv::List(c) => c.borrow().depth,
@@ -723,7 +760,7 @@ pub(crate) fn pickle_texts_within(
 fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
     const BAD: &str = "not a pickled array of texts";
     let mut stack: Vec<Pv> = Vec::new();
-    let mut memo: HashMap<usize, Pv> = HashMap::new();
+    let mut memo = Memo::default();
     let mut ip = 0usize;
     let mut found: Option<PickledTexts> = None;
     let take = |ip: &mut usize, n: usize| -> Result<(usize, usize), String> {
@@ -742,14 +779,13 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
         }
         v
     };
-    let remember =
-        |memo: &mut HashMap<usize, Pv>, index: usize, value: &Pv| -> Result<(), String> {
-            if index > src.len() {
-                return Err(BAD.to_owned());
-            }
-            memo.insert(index, value.clone());
-            Ok(())
-        };
+    let remember = |memo: &mut Memo, index: usize, value: &Pv| -> Result<(), String> {
+        if index > src.len() {
+            return Err(BAD.to_owned());
+        }
+        memo.put(index, value.clone());
+        Ok(())
+    };
     loop {
         let op = at(src, ip).map_err(|_| BAD.to_owned())?;
         ip += 1;
@@ -884,7 +920,7 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
                 let width = if op == b'h' { 1 } else { 4 };
                 let (a, b) = take(&mut ip, width)?;
                 let index = number(&src[a..b]);
-                match memo.get(&index) {
+                match memo.get(index) {
                     Some(value) => stack.push(value.clone()),
                     None => return Err(BAD.to_owned()),
                 }
