@@ -16,6 +16,8 @@ import "std:time"
 import "column.gu"
 import "kinds_narrow.gu"
 import "hdf5_base.gu"
+import "hdf_pickle.gu"
+import "std:bytes"
 
 pub record WTok:
     kind: Text
@@ -88,8 +90,11 @@ pub fn wh_tokens(expr: Text) -> Result[List[WTok], StdError]:
             var closed = false
             while end < n:
                 if chars[end] == "\\" and end + 1 < n:
-                    set body = list_push(body, chars[end + 1])
-                    set end = end + 2
+                    if chars[end + 1] == "N":
+                        return Err(wh_fail("the where expression has a `\\N{name}` escape, which is not read; write the character itself"))
+                    let esc = wh_escape(chars, end + 1)
+                    set body = list_push(body, esc.text)
+                    set end = esc.next
                 else if chars[end] == c:
                     set closed = true
                     set end = end + 1
@@ -115,6 +120,79 @@ pub fn wh_tokens(expr: Text) -> Result[List[WTok], StdError]:
                 return Err(wh_fail("the where expression has a character `" + c + "` it cannot use"))
     return Ok(out)
 
+# One escape of a Python string literal, as pandas' `where` parser (which is Python's) reads it; `at` is the character after the
+# backslash. An escape Python does not know stays as the backslash and the character.
+record WhEscape:
+    text: Text
+    next: Int
+
+fn wh_hex_value(c: Text) -> Int:
+    let digits = text_chars("0123456789abcdef")
+    var k = 0
+    let low = text_lower(c)
+    while k < 16:
+        if digits[k] == low:
+            return k
+        set k = k + 1
+    return -1
+
+# `count` hex digits from `at`, or -1 when they are not all there.
+fn wh_hex_run(chars: List[Text], at: Int, count: Int) -> Int:
+    if at + count > len(chars):
+        return -1
+    var value = 0
+    var k = 0
+    while k < count:
+        let d = wh_hex_value(chars[at + k])
+        if d < 0:
+            return -1
+        set value = value * 16 + d
+        set k = k + 1
+    return value
+
+fn wh_code_text(code: Int) -> Text:
+    return text_from_bytes_lossy(bytes_from_ints(pk_utf8(code)))
+
+fn wh_escape(chars: List[Text], at: Int) -> WhEscape:
+    let c = chars[at]
+    if c == "\\" or c == "'" or c == "\"":
+        return WhEscape(c, at + 1)
+    if c == "n":
+        return WhEscape("\n", at + 1)
+    if c == "t":
+        return WhEscape("\t", at + 1)
+    if c == "r":
+        return WhEscape("\r", at + 1)
+    if c == "a":
+        return WhEscape(wh_code_text(7), at + 1)
+    if c == "b":
+        return WhEscape(wh_code_text(8), at + 1)
+    if c == "f":
+        return WhEscape(wh_code_text(12), at + 1)
+    if c == "v":
+        return WhEscape(wh_code_text(11), at + 1)
+    if c == "\n":
+        return WhEscape("", at + 1)
+    if c >= "0" and c <= "7":
+        var value = 0
+        var end = at
+        while end < len(chars) and end < at + 3 and chars[end] >= "0" and chars[end] <= "7":
+            set value = value * 8 + unwrap(text_parse_int(chars[end]))
+            set end = end + 1
+        return WhEscape(wh_code_text(value), end)
+    var digits = 0
+    if c == "x":
+        set digits = 2
+    if c == "u":
+        set digits = 4
+    if c == "U":
+        set digits = 8
+    if digits > 0:
+        let value = wh_hex_run(chars, at + 1, digits)
+        if value >= 0 and value < 1114112 and not (value >= 55296 and value < 57344):
+            return WhEscape(wh_code_text(value), at + 1 + digits)
+    return WhEscape("\\" + c, at + 1)
+
 fn wh_is_op(t: WTok, text: Text) -> Bool:
     return t.kind == "op" and t.text == text
 
@@ -137,12 +215,38 @@ fn wh_pow10(n: Int) -> Int:
 pub fn wh_parse_time(text: Text) -> Result[Int, StdError]:
     var t = text_trim(text)
     var formats = ["%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d", "%Y%m%d", "%Y/%m/%d", "%Y/%m/%d %H:%M:%S", "%Y-%m", "%Y"]
+    var shift = 0
     if text_ends_with(t, "Z"):
         set t = text_slice(t, 0, len(t) - 1)
+    else:
+        # a UTC offset after a time (`+00:00`, `-05:00`, `+0530`): the time is read as UTC, so the offset is taken off
+        let chars = text_chars(t)
+        let n = len(chars)
+        var width = 0
+        if n > 6 and (chars[n - 6] == "+" or chars[n - 6] == "-") and chars[n - 3] == ":":
+            set width = 6
+        else if n > 5 and (chars[n - 5] == "+" or chars[n - 5] == "-") and text_contains(text_slice(t, 0, n - 5), ":"):
+            set width = 5
+        if width > 0:
+            let tail = text_join(list_slice(chars, n - width + 1, n), "")
+            let digits = text_replace(tail, ":", "")
+            match text_parse_int(text_slice(digits, 0, 2)):
+                Ok(hours):
+                    match text_parse_int(text_slice(digits, 2, 4)):
+                        Ok(minutes):
+                            if len(digits) == 4 and (text_contains(text_slice(t, 0, n - width), " ") or text_contains(text_slice(t, 0, n - width), "T")):
+                                set shift = (hours * 60 + minutes) * 60000000000
+                                if chars[n - width] == "-":
+                                    set shift = 0 - shift
+                                set t = text_slice(t, 0, n - width)
+                        Err(problem):
+                            let nothing = 0
+                Err(problem):
+                    let nothing = 0
     for format in formats:
         match parse_timestamp_with(t, format):
             Ok(instant):
-                return Ok(instant.unix_microseconds * 1000)
+                return Ok(instant.unix_microseconds * 1000 - shift)
             Err(problem):
                 let nothing = 0
     return Err(wh_fail("`" + text + "` is not a time the where expression can read"))
@@ -604,6 +708,9 @@ fn wh_compare(column: Column, op: Text, lit: WLit, env: WhEnv) -> Result[Array[b
             return Ok(array_not(found))
         return Ok(found)
     if kind == "text":
+        # the name `nan` is read as the text `nan` (what a missing cell is stored as), so `sn==nan` finds the missing cells
+        if lit.kind == "nan":
+            return wh_text_mask(column, op, ["nan"], env)
         if lit.kind == "list":
             var texts: List[Text] = []
             for item in lit.items:
@@ -645,13 +752,10 @@ fn wh_compare(column: Column, op: Text, lit: WLit, env: WhEnv) -> Result[Array[b
         if array_size(valid) > 0:
             set present = valid
         # a NaT, like a NaN, equals nothing but a NaT and is unequal to everything else
-        if lit.kind == "nat":
-            if op == "==":
-                return Ok(array_not(present))
-            if op == "!=":
-                return Ok(present)
-            return Ok(wh_all(column_len(column), false))
         let stored = wh_stored_ints(column)
+        # a NaT is the smallest integer, as the column stores it, and is compared as one (`d>NaT` holds of every time, not of a NaT)
+        if lit.kind == "nat":
+            return wh_cmp_int(stored, op, hdf_min_i64())
         var ns = 0
         if lit.kind == "list":
             return Err(wh_fail("a list of times is only used with `in`"))

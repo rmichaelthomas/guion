@@ -66,7 +66,7 @@ fn pk_line(data: Bytes, at: Int) -> Result[PkLine, StdError]:
         return Err(pk_fail("the pickle ends inside a line of text"))
     return Ok(PkLine(bytes_slice(data, at, end), end + 1))
 
-fn pk_utf8(cp: Int) -> List[Int]:
+pub fn pk_utf8(cp: Int) -> List[Int]:
     if cp < 128:
         return [cp]
     if cp < 2048:

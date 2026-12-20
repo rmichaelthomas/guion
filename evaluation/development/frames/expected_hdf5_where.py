@@ -50,7 +50,8 @@ def frames():
         "k": np.arange(24),
     })
     pt.loc[4, "dur"] = pd.NaT
-    return {"t": t, "mi": mi, "pt": pt}
+    es = pd.DataFrame({"s": ["x\\y", "a\nb", "A", "\u00f1", "a\tb", "a'b", 'q"r', "x\\", "\x07", "é", "xy"], "k": np.arange(11)})
+    return {"t": t, "mi": mi, "pt": pt, "es": es}
 
 
 T_WHERE = ["i>3", "i>=3 & i<7", "i==4 | i==5", "i!=4", "~(i>3)", "(i>3) & ~(i>6)", "i>3 & i<7 | i==-2", "i in [1,2,3]", "i not in [1,2,3]",
@@ -75,6 +76,15 @@ PT_WHERE = ["k>10", "dur>Timedelta('2 days')", "dur<'2 days'", "dur==NaT", "dur!
             "k>5 & dur>'1 days'", "index>3", "index<10 & k>2", "dur in [Timedelta('7 hours')]", "dur<Timedelta(hours=100)"]
 
 
+ES_WHERE = [r"s=='x\\y'", r"s=='x\y'", r"s=='a\nb'", r"s=='\x41'", r"s=='\u00f1'", r"s=='a\tb'", r"s=='a\'b'", r's=="a\'b"', r's=="q\"r"', r"s=='x\\'",
+            r"s=='\a'", r"s=='\007'", r"s=='\101'", r"s=='\U000000f1'", r"s in ['x\y','A']", r"s!='\y'", r"s=='\xZ'",
+            r"s=='\u12'", r"s=='\z'"]
+TZ_WHERE = ["dz>Timestamp('2020-01-10 05:00+00:00')", "dz>Timestamp('2020-01-10 05:00:00-05:00')", "dz>Timestamp('2020-01-10T05:00:00Z')", "dz==Timestamp('2020-01-04 05:00+00:00')",
+            "dz>'2020-01-10 05:00+00:00'", "dz>='2020-01-10 05:00:00-05:00'", "d>Timestamp('2020-01-10 05:00+00:00')", "dz>NaT", "dz<NaT", "dz==NaT", "dz!=NaT",
+            "d>NaT", "d<NaT", "d>=NaT", "d!=NaT", "td>NaT", "td!=NaT", "td==NaT", "f==nan", "f!=nan", "f>nan", "i==nan", "sn==nan", "s==nan", "i>NaT", "f>NaT",
+            "dz>Timestamp('2020-01-10',tz='UTC')", "dz>pd.Timestamp('2020-01-10 05:00', tz='Asia/Tokyo')", "index>Timestamp('2021-01-10 05:00+00:00')"]
+
+
 def main():
     os.makedirs(DIR, exist_ok=True)
     if os.path.exists(PATH):
@@ -84,7 +94,7 @@ def main():
         for k, df in fr.items():
             s.put(k, df, format="table", data_columns=True)
     n = 0
-    for key, wheres, cols in (("t", T_WHERE, ["i", "f"]), ("mi", MI_WHERE, ["x", "s"]), ("pt", PT_WHERE, ["k", "dur"])):
+    for key, wheres, cols in (("t", T_WHERE + TZ_WHERE, ["i", "f"]), ("mi", MI_WHERE, ["x", "s"]), ("pt", PT_WHERE, ["k", "dur"]), ("es", ES_WHERE, ["k"])):
         for w in wheres:
             columns = None if w.startswith("columns=") else cols
             try:
