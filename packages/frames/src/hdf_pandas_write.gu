@@ -378,17 +378,27 @@ fn hw_longest(encoded: List[Bytes], codes: Array[i64], valid: Array[bool], rows:
         return array_max(array_where(valid, each, array_i64_zeros([rows])))
     return array_max(each)
 
+# Whether a row that is present holds the dictionary entry `at`.
+fn hw_entry_used(codes: Array[i64], valid: Array[bool], at: Int) -> Bool:
+    let hit = array_eq_scalar(codes, at)
+    if array_size(valid) > 0:
+        return array_any(array_and(hit, valid))
+    return array_any(hit)
+
 fn hw_sentinel(dictionary: List[Text], codes: Array[i64], valid: Array[bool], rep: Text) -> Text:
     if rep != "":
         return rep
-    var used: Map[Text, Int] = {}
-    var k = 0
-    for e in dictionary:
-        set used = map_set(used, e, k)
-        set k = k + 1
     var s = "nan"
-    while map_has(used, s):
-        set s = "_" + s + "_"
+    var again = true
+    while again:
+        set again = false
+        var k = 0
+        for e in dictionary:
+            if e == s and hw_entry_used(codes, valid, k):
+                set again = true
+            set k = k + 1
+        if again:
+            set s = "_" + s + "_"
     return s
 
 # The column prepared for writing. `min_size` is the width in bytes a text column must have at least.
@@ -566,6 +576,35 @@ fn hw_level_name(name: Text, position: Int) -> Text:
         return "level_" + int_to_text(position)
     return name
 
+# A time zone as pandas stores it: the name of a named zone, a `datetime.timezone` for UTC and for a fixed offset.
+pub fn hw_tz_value(tz: Text) -> Result[Text, StdError]:
+    let head = "cdatetime\ntimezone\n(cdatetime\ntimedelta\n("
+    if tz == "UTC" or tz == "utc" or tz == "Z":
+        return Ok(head + "I0\nI0\nI0\ntRtR")
+    let sign = text_slice(tz, 0, 1)
+    if (sign == "+" or sign == "-") and len(tz) >= 3:
+        let parts = text_split_native(text_slice(tz, 1, len(tz)), ":")
+        match text_parse_int(parts[0]):
+            Ok(hours):
+                var minutes = 0
+                if len(parts) > 1:
+                    match text_parse_int(parts[1]):
+                        Ok(m):
+                            set minutes = m
+                        Err(_e):
+                            return Err(hw_unsupported("a time zone `" + tz + "`"))
+                var seconds = hours * 3600 + minutes * 60
+                if sign == "-":
+                    set seconds = 0 - seconds
+                var days = 0
+                if seconds < 0:
+                    set days = 0 - 1
+                    set seconds = seconds + 86400
+                return Ok(head + "I" + int_to_text(days) + "\nI" + int_to_text(seconds) + "\nI0\ntRtR")
+            Err(_e):
+                return Err(hw_unsupported("a time zone `" + tz + "`"))
+    return Ok(pk_text(tz))
+
 fn hw_attr_none(name: Text) -> Bytes:
     return w5_attr_ascii(name, "N.")
 
@@ -579,7 +618,7 @@ fn hw_info_entry(c: HwCol, index_name: Text, is_index: Bool) -> Result[Text, Std
         set values = list_push(values, pk_text(index_name))
     if c.tz != "":
         set keys = list_push(keys, pk_text("tz"))
-        set values = list_push(values, pk_text(c.tz))
+        set values = list_push(values, hw_tz_value(c.tz)?)
     if c.kind == "period" and is_index:
         set keys = list_push(keys, pk_text("freq"))
         set values = list_push(values, pk_offset(c.freq)?)
@@ -723,9 +762,10 @@ pub fn hw_table_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series:
             for c in data_cols:
                 if column_name(c) == name:
                     set found = true
-            if not found:
+            if not found and not list_contains(level_names, name):
                 return Err(hw_fail("data_columns names `" + name + "`, which is not a column"))
-            set data_names = list_push(data_names, name)
+            if found:
+                set data_names = list_push(data_names, name)
     for name in data_names:
         if not list_contains(wanted, name):
             set wanted = list_push(wanted, name)
@@ -809,7 +849,7 @@ fn hw_meta_text_of(c: HwCol) -> Text:
 
 fn hw_member_attrs(m: HwMember) -> Result[List[Bytes], StdError]:
     var out: List[Bytes] = []
-    if len(m.cols) == 0:
+    if len(m.cols) == 0 or m.name == "index":
         return Ok(out)
     var names: List[Text] = []
     for c in m.cols:
@@ -1067,7 +1107,7 @@ fn hf_index_array(path: Text, c: Column, opts: HdfWriteOptions, name_attr: Text)
     if col.kind == "time":
         set attrs = list_concat(attrs, [w5_attr_text("index_class", "datetime"), w5_attr_ascii("freq", "N.")])
         if col.tz != "":
-            set attrs = list_push(attrs, w5_attr_text("tz", col.tz))
+            set attrs = list_push(attrs, hw_tz_attr(col.tz))
     if col.kind == "delta":
         set attrs = list_push(attrs, w5_attr_ascii("freq", "N."))
     if col.kind == "period":
@@ -1076,12 +1116,22 @@ fn hf_index_array(path: Text, c: Column, opts: HdfWriteOptions, name_attr: Text)
         return Err(hw_unsupported("a categorical index cannot be written in the fixed format"))
     return Ok(hf_array(path, datatype, [col.rows], col.raw, col.dtype, col.width, attrs))
 
+# The `tz` attribute: a text for a named zone, a pickle for UTC and fixed offsets.
+fn hw_tz_attr(tz: Text) -> Bytes:
+    match hw_tz_value(tz):
+        Ok(v):
+            if text_starts_with(v, "V"):
+                return w5_attr_text("tz", tz)
+            return pk_attr("tz", v)
+        Err(_e):
+            return w5_attr_text("tz", tz)
+
 fn hf_block_attrs(c: HwCol) -> List[Bytes]:
     var attrs: List[Bytes] = []
     if c.kind == "time" or c.kind == "delta" or c.kind == "period":
         set attrs = list_push(attrs, w5_attr_text("value_type", c.dtype))
     if c.tz != "":
-        set attrs = list_push(attrs, w5_attr_text("tz", c.tz))
+        set attrs = list_push(attrs, hw_tz_attr(c.tz))
     return attrs
 
 fn hf_vlarray(path: Text, items: List[Bytes], value_type: Text) -> W5Entry:

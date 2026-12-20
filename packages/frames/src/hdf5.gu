@@ -1392,7 +1392,7 @@ fn h5_prod(values: List[Int]) -> Int:
     return total
 
 # The dimensions of the chunk, without the trailing element-size dimension of a layout.
-fn h5_chunk_dims(ds: H5Dataset) -> List[Int]:
+pub fn h5_chunk_dims(ds: H5Dataset) -> List[Int]:
     return list_slice(ds.layout.chunk, 0, len(ds.space.dims))
 
 fn h5_chunk_bytes(ds: H5Dataset) -> Int:
