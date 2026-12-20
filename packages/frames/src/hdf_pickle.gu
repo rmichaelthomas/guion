@@ -545,6 +545,10 @@ pub fn py_unpickle(data: Bytes) -> Result[PyVal, StdError]:
         else:
             return Err(h5_unsupported("the pickle opcode " + int_to_text(op)))
         if has:
+            # Python pickles a long list in batches of a thousand, so the stack of a real pickle is shallow; a pickle that piles up
+            # values without end (a million DUPs) is an `Err`, not a list past the run's collection limit
+            if top >= 400000:
+                return Err(pk_fail("the pickle holds more values at once than a pickled array does"))
             if top < len(stack):
                 set stack = list_set(stack, top, pending)
             else:

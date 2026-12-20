@@ -152,3 +152,11 @@ fn test_a_btree_of_a_great_stated_depth() -> Unit:
 
 fn test_a_btree_with_absurd_counts() -> Unit:
     group_walk_refused("bt2_counts")
+
+# A pickle of 1,000,000 DUPs (1 MB): the stack the machine would build is past the run's collection limit, which was an uncatchable trap.
+fn test_a_pickle_that_piles_up_a_million_values_is_an_err() -> Unit:
+    match frame_read_hdf(dir() + "pickle_dup_many.h5", "k"):
+        Ok(_frame):
+            assert(false)
+        Err(problem):
+            assert(len(problem.message) > 0)

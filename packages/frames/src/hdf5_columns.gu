@@ -213,6 +213,45 @@ fn h5c_odd_ints(name: Text, t: H5Type, data: Bytes, count: Int) -> Result[Array[
             set total = array_where(high, array_sub_scalar(total, modulus), total)
     return Ok(total)
 
+# An integer of 8 bytes with a bit offset and a precision of its own (up to 64 bits in all): the bits from `offset` up for
+# `precision` bits, as the library reads them, sign-extended when the type is signed. The two halves of each value are kept apart,
+# so no step passes 63 bits.
+fn h5c_wide_ints(t: H5Type, data: Bytes, count: Int) -> Result[Array[i64], StdError]:
+    let off = t.bit_offset
+    let prec = h5_min(t.prec, 64 - off)
+    if off < 0 or off > 63 or prec < 1:
+        return Err(h5_unsupported("an integer type of 8 bytes with a precision of " + int_to_text(t.prec) + " bits at bit " + int_to_text(off)))
+    var lo = array_i64_zeros([count])
+    var hi = array_i64_zeros([count])
+    match native_bytes_gather(data, 0, 8, 4, count, false):
+        Ok(raw):
+            set lo = array_to_i64(array_u32_from_bytes(raw))
+        Err(problem):
+            return Err(h5_fail(problem.message))
+    match native_bytes_gather(data, 4, 8, 4, count, false):
+        Ok(raw):
+            set hi = array_to_i64(array_u32_from_bytes(raw))
+        Err(problem):
+            return Err(h5_fail(problem.message))
+    var value = array_i64_zeros([count])
+    if off >= 32:
+        let shifted = array_div_scalar(hi, h5_pow2(off - 32))
+        set value = array_sub(shifted, array_mul_scalar(array_div_scalar(shifted, h5_pow2(prec)), h5_pow2(prec)))
+    else:
+        let low_part = array_div_scalar(lo, h5_pow2(off))
+        let hb = prec - (32 - off)
+        if hb <= 0:
+            set value = array_sub(low_part, array_mul_scalar(array_div_scalar(low_part, h5_pow2(prec)), h5_pow2(prec)))
+        else:
+            let high_part = array_sub(hi, array_mul_scalar(array_div_scalar(hi, h5_pow2(hb)), h5_pow2(hb)))
+            set value = array_add(array_mul_scalar(high_part, h5_pow2(32 - off)), low_part)
+    if t.signed and prec < 64:
+        # the sign bit is bit prec-1: values from 2^(prec-1) up are negative (2^63 is not an i64, so it is taken in two steps)
+        let half = h5_pow2(prec - 1)
+        let high = array_ge_scalar(value, half)
+        set value = array_where(high, array_sub_scalar(array_sub_scalar(value, half), half), value)
+    return Ok(value)
+
 fn h5c_int_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, count: Int) -> Result[Column, StdError]:
     let data = h5c_gather(raw, start, stride, t, count, t.big and t.size > 1)?
     let std = t.prec == t.size * 8 and t.bit_offset == 0
@@ -223,8 +262,11 @@ fn h5c_int_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, co
         if t.signed:
             return Ok(column_from_i64(name, values, h5c_no_flags()))
         return Ok(column_from_u64_bits(name, values, h5c_no_flags()))
-    if t.size > 8 or t.size < 1 or (t.size == 8 and (t.bit_offset != 0 or t.prec > 63)):
+    if t.size > 8 or t.size < 1:
         return Err(h5_unsupported("an integer type of " + int_to_text(t.size) + " bytes with a precision of " + int_to_text(t.prec) + " bits at bit " + int_to_text(t.bit_offset)))
+    if t.size == 8:
+        let wide = h5c_wide_ints(t, data, count)?
+        return Ok(column_from_i64(name, wide, h5c_no_flags()))
     let values = h5c_odd_ints(name, t, data, count)?
     return Ok(column_from_i64(name, values, h5c_no_flags()))
 

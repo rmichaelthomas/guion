@@ -228,12 +228,44 @@ fn h5_nbit(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, StdEr
         return Err(h5_fail("an n-bit chunk of " + int_to_text(count) + " values of " + int_to_text(size) + " bytes where " + int_to_text(expected) + " bytes are expected"))
     if size != 1 and size != 2 and size != 4 and size != 8:
         return Err(h5_unsupported("the n-bit filter on a value of " + int_to_text(size) + " bytes"))
-    if precision < 1 or offset < 0 or precision + offset > size * 8 or precision + offset > 63:
+    if precision < 1 or offset < 0 or precision + offset > size * 8 or precision > 63:
         return Err(h5_unsupported("the n-bit filter with a precision of " + int_to_text(precision) + " bits at offset " + int_to_text(offset)))
     var values = h5_unpack_bits(data, 0, count, precision)?
+    if offset > 0 and precision + offset > 63:
+        return Ok(h5_shifted_wide(values, offset, big))
     if offset > 0:
         set values = array_mul_scalar(values, h5_pow2(offset))
     return Ok(h5_ints_to_bytes(values, size, big, false))
+
+# Values of up to 63 bits moved up by `offset` into 8 bytes, where the result passes 63 bits: the halves of 32 bits are shifted
+# apart and put together as bytes.
+fn h5_shifted_wide(values: Array[i64], offset: Int, big: Bool) -> Bytes:
+    let count = array_size(values)
+    let split = h5_pow2(32)
+    let vh = array_div_scalar(values, split)
+    let vl = array_sub(values, array_mul_scalar(vh, split))
+    var out_lo = array_i64_zeros([count])
+    var out_hi = array_i64_zeros([count])
+    if offset >= 32:
+        set out_hi = array_mul_scalar(values, h5_pow2(offset - 32))
+    else:
+        let keep = h5_pow2(32 - offset)
+        let top = array_div_scalar(vl, keep)
+        set out_lo = array_mul_scalar(array_sub(vl, array_mul_scalar(top, keep)), h5_pow2(offset))
+        set out_hi = array_add(array_mul_scalar(vh, h5_pow2(offset)), top)
+    let words = array_concat([array_to_u32(out_lo), array_to_u32(out_hi)])
+    let at = array_i64_range(0, count * 2, 1)
+    let half = array_div_scalar(at, 2)
+    let even = array_eq_scalar(array_sub(at, array_mul_scalar(half, 2)), 0)
+    let pick = array_where(even, half, array_add_scalar(half, count))
+    let raw = array_to_bytes(array_take(words, pick))
+    if big and count > 0:
+        match native_bytes_gather(raw, 0, 8, 8, count, true):
+            Ok(swapped):
+                return swapped
+            Err(problem):
+                return raw
+    return raw
 
 # `count` values of `width` bits each, the first in the high bits of the first byte, from `data` at byte `at`.
 pub fn h5_unpack_bits(data: Bytes, at: Int, count: Int, width: Int) -> Result[Array[i64], StdError]:
