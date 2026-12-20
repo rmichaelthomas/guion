@@ -42,32 +42,26 @@ fn package_tests_pass() {
     );
 }
 
+/// Every tests file runs once, `tests.gu` first and the others in name order, and each passes the
+/// number of tests listed here. A file that is not listed fails the test. Running one named file
+/// or a directory argument is `test_discovery.rs`'s subject.
 #[test]
 fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
-    let tested = guion(&package(), &["test"]);
-    assert!(tested.status.success(), "{}", text(&tested));
-    let all = text(&tested);
-    let first = all.find("1466 tests passed").expect("tests.gu ran");
-    let second = all.find("1084 tests passed").expect("tests_frame.gu ran");
-    let third = all.find("15 tests passed").expect("tests_kernels.gu ran");
-    assert!(first < second && second < third, "{all}");
-    let mut named = guion(&package(), &["test", "."]);
-    assert!(named.status.success(), "{}", text(&named));
-    named = guion(&package(), &["test", "tests_frame.gu"]);
-    assert!(
-        text(&named).contains("1084 tests passed"),
-        "{}",
-        text(&named)
-    );
-    named = guion(&package(), &["test", "tests_kernels.gu"]);
-    assert!(text(&named).contains("15 tests passed"), "{}", text(&named));
-    // The other tests files, each by its own count (a whole line, so "73 tests passed" is not
-    // found inside a larger count).
-    for (file, count) in [
-        ("tests_textio.gu", 387),
+    let expected = [
+        ("tests.gu", 1466),
+        ("tests_arrow.gu", 232),
+        ("tests_arrow_options.gu", 348),
+        ("tests_cat.gu", 6),
+        ("tests_cells_native.gu", 6),
         ("tests_display.gu", 75),
-        ("tests_style.gu", 149),
-        ("tests_style_excel.gu", 8),
+        ("tests_docio.gu", 42),
+        ("tests_docio_pandas.gu", 65),
+        ("tests_frame.gu", 1084),
+        ("tests_html_random.gu", 28),
+        ("tests_json_nan.gu", 43),
+        ("tests_kernels.gu", 15),
+        ("tests_parquet_nan.gu", 28),
+        ("tests_parquet_units.gu", 57),
         ("tests_review.gu", 38),
         ("tests_review_5a.gu", 10),
         ("tests_review_5a_c.gu", 28),
@@ -76,40 +70,42 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_review_clipboard.gu", 2),
         ("tests_review_excel.gu", 19),
         ("tests_review_html.gu", 10),
-        ("tests_html_random.gu", 28),
         ("tests_review_parquet.gu", 15),
         ("tests_review_sql.gu", 7),
         ("tests_review_xml.gu", 5),
-        ("tests_docio.gu", 42),
-        ("tests_docio_pandas.gu", 65),
-        ("tests_cat.gu", 6),
-        ("tests_parquet_nan.gu", 28),
-        ("tests_json_nan.gu", 43),
-        ("tests_cells_native.gu", 6),
+        ("tests_sas.gu", 128),
+        ("tests_spss.gu", 213),
+        ("tests_spss_options.gu", 544),
+        ("tests_stata.gu", 173),
+        ("tests_stata_options.gu", 254),
+        ("tests_style.gu", 149),
+        ("tests_style_excel.gu", 8),
+        ("tests_textio.gu", 387),
         ("tests_time.gu", 81),
         ("tests_tzio.gu", 7),
+        ("tests_units.gu", 2154),
         ("tests_xls.gu", 129),
         ("tests_xlsb.gu", 86),
-        ("tests_sas.gu", 128),
-        ("tests_arrow.gu", 232),
-        ("tests_stata.gu", 173),
-        ("tests_spss.gu", 213),
-        ("tests_units.gu", 2154),
-        ("tests_stata_options.gu", 254),
-        ("tests_spss_options.gu", 544),
-        ("tests_arrow_options.gu", 348),
-        ("tests_parquet_units.gu", 57),
-    ] {
-        named = guion(&package(), &["test", file]);
-        assert!(named.status.success(), "{file}: {}", text(&named));
-        let line = format!("{count} tests passed");
-        assert!(
-            text(&named).lines().any(|found| found.trim() == line),
-            "{file}: expected `{line}`\n{}",
-            text(&named)
-        );
-        assert!(all.lines().any(|found| found.trim() == line), "{all}");
-    }
+    ];
+    let mut present: Vec<String> = std::fs::read_dir(package())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("tests_") && name.ends_with(".gu"))
+        .collect();
+    present.sort();
+    present.insert(0, "tests.gu".to_string());
+    let listed: Vec<&str> = expected.iter().map(|(file, _)| *file).collect();
+    assert_eq!(present, listed);
+
+    let tested = guion(&package(), &["test"]);
+    let all = text(&tested);
+    assert!(tested.status.success(), "{all}");
+    let counts: Vec<usize> = all
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(" tests passed")?.parse().ok())
+        .collect();
+    let wanted: Vec<usize> = expected.iter().map(|(_, count)| *count).collect();
+    assert_eq!(counts, wanted, "{listed:?}");
 }
 
 /// A server that answers GET with the bytes of the fixture the path names, until `stop` is set.

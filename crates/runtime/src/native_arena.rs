@@ -424,6 +424,7 @@ static INTERNED_TYPES: std::sync::Mutex<Vec<guion_model::Type>> = std::sync::Mut
 
 /// A number that names `ty` for as long as the process runs; the same type always gets the same
 /// number.
+#[cfg(feature = "jit")]
 pub(crate) fn intern_type(ty: &guion_model::Type) -> i64 {
     let mut table = INTERNED_TYPES
         .lock()

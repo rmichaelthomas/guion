@@ -14,9 +14,10 @@ fn agree(label: &str, source: &str, expected: &str) {
     agree_with(label, source, expected, true);
 }
 
-/// `machine` false for programs the analyses keep in the interpreter (the answer is the same).
+/// `machine` false for programs the analyses keep in the interpreter (the answer is the same). A
+/// build without the `jit` feature has no machine code to enter and checks the answers only.
 fn agree_with(label: &str, source: &str, expected: &str, machine: bool) {
-    match same_tiers(label, source, machine) {
+    match same_tiers(label, source, machine && cfg!(feature = "jit")) {
         Ok(output) => assert_eq!(output, expected, "{label}"),
         Err(error) => panic!("{label}: {error}"),
     }

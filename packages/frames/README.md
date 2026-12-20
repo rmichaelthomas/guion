@@ -1,6 +1,6 @@
 # frames
 
-Data frames for Guion (version 0.4.0): named columns of equal length, read from CSV, JSONL or Parquet, filtered, sorted, grouped, joined and written back out. The heavy work runs in Guion's built-in array kernels.
+Data frames for Guion (version 0.5.0): named columns of equal length, read from CSV, JSON, Parquet, Excel, Arrow, Stata, SAS, SPSS, XML, HTML or SQLite, filtered, sorted, grouped, joined and written back out. The heavy work runs in Guion's built-in array kernels.
 
 Use it from a project with `guion add frames --path PATH/TO/frames --approve-capabilities` and `import "pkg:frames/src/lib.gu"`. Check the library with `guion check tests.gu` and test it with `guion test tests.gu`.
 
@@ -76,7 +76,7 @@ Every operation that names a column or can meet bad input returns `Result[..., S
 
 `reduce.gu` holds the numeric reducers the column, group and window functions share, over the present values as `Array[f64]`: `reduce_values(values, had_missing, func, options)` (`sum prod mean median min max std var sem skew kurt count nunique`) and `column_reduce(column, func, options)` with `ReduceOptions` (`reduce_options()`, `reduce_with_skipna`, `reduce_with_min_count`, `reduce_with_ddof`: `skipna` false makes a missing value give a missing result, `min_count` is what `sum` and `prod` need, `ddof` is the divisor of `std`, `var` and `sem`); `reduce_skew` and `reduce_kurt` (pandas' bias-corrected `G1` and `G2`; missing for fewer than 3 or 4 values or all values equal), `reduce_sem`, `reduce_std`, `reduce_var`, `reduce_prod`, `reduce_median`, `reduce_quantile(values, q, interpolation)` (`linear`, `lower`, `higher`, `midpoint`, `nearest` as numpy; `quantile_sorted(sorted, q, interpolation)` for values already sorted and arguments already checked), `reduce_mode(values)` (every most frequent value, ascending) and `rank_values(values, valid, options)` (`Series.rank` with `RankOptions`: methods `average`, `min`, `max`, `first`, `dense`, `na_option` `keep`, `top`, `bottom`, `pct`; the result is a `Ranked` of `ranks` and `valid`). Every value is checked against pandas 3.1.1 (`evaluation/development/frames/expected_reduce.py`).
 
-## Round 2: kinds, arithmetic, text, dates, missing data, ordering, statistics
+## Kinds, arithmetic, text, dates, missing data, ordering, statistics
 
 The functions below were added with the new column kinds (`category`, `date`, `time`, `duration`, `period`, `interval`, `decimal`, the narrow integers and floats, `sparse`). Each file is listed with its public functions and what they do; every function that can meet bad input returns `Result[..., StdError]` with the codes above. Results are checked against pandas 3.1.1 in `tests.gu` (the generators are `expected_*.py` in [evaluation/development/frames](../../evaluation/development/frames/README.md)).
 
@@ -477,7 +477,7 @@ The functions below were added with the new column kinds (`category`, `date`, `t
 - `column_map_keys(column: Column) -> Result[Column, StdError]`, `column_map_values(column: Column) -> Result[Column, StdError]` — Key access on a `map` column.
 - `column_map_lookup(column: Column, key: Scalar) -> Result[Column, StdError]` — `.map` lookup: the value of `key` in each row's map (the first entry with that key), missing where the row is missing or has no such key.
 
-### Round 2: how missing values and options behave, and where Guion differs from pandas
+### How missing values and options behave, and where Guion differs from pandas
 
 - Missing values (NA-12): `i64` is nullable, so `i64 / i64` is `f64` with a missing value where either side is missing, and `i64 + i64` stays `i64` with a missing value; a comparison that gives a `bool` column (`column_compare_columns_column`, `column_compare_column`, `frame_compare`) is missing where either side is missing (`missing == missing` is missing, not true), while the `Array[bool]` mask forms (`column_compare_columns`, `column_compare`) are false there. Reductions skip missing values unless `ReduceOptions.skipna` is false; `min_count` and `ddof` act as in pandas. Every `_with` reduction in `stats.gu` takes a `ReduceOptions`.
 - Division by zero is `E_FRAME_VALUE` (pandas gives `inf` or `NaN`); the `_or_missing` forms and `column_pct_change` give a missing value instead.
@@ -516,7 +516,7 @@ Not yet provided: time zones other than a fixed offset in the text (and the time
 
 On a seeded 1,000,000-row frame (Apple M1 Pro, pandas 3.1.1, outputs checked against pandas; method and every lane in [evaluation/development/frames](../../evaluation/development/frames/README.md)): group `std` and `var` take 0.7 of pandas' time, a right join 0.75, `drop_duplicates` on two keys 0.3, `melt` 0.7, `cumsum` 0.6, `value_counts` 0.08 and the text methods 0.02 to 0.1 (text works once per distinct value); `group` `median` is 1.8 times pandas, `nunique` 1.4, an outer join 1.3, `rolling` mean level, `drop_duplicates` on a column of mostly distinct floats 2.9, `pivot` 3.1, `describe` 3.0 and `column_year` 2.9. Two are slower still: `column_parse_timestamp` (33.8 times, 3.3 s for a million distinct values, one `parse_timestamp_with` call of about 3.1 microseconds per value) and `frame_write_jsonl` (the earlier Python-style writer, kept as `frame_write_jsonl`; `frame_to_json_text` with `lines` writes the same text in 0.5 of pandas' time). Results: `evaluation/development/frames/results_breadth.json`.
 
-## Batch 4 additions: grouping, index, join, reshape, apply, query
+## Grouping, index, join, reshape, apply, query
 
 These sections list every public function added in frames round 2 for `group.gu`, `index.gu`, `join.gu`, `reshape.gu`, `apply.gu` and `query.gu`, with the signature and the first lines of its doc comment. `frame_groupby` and `frame_merge` follow pandas' defaults (sorted keys, missing keys dropped from groups and matching in merges, `_x` and `_y` suffixes); the older `frame_group` and `frame_join` keep their own rules. Every kernel here carries `Frame.index` through.
 
@@ -1068,7 +1068,7 @@ interpolate 31 and 22.4, rank 49 and 121, cummax 15 and 5.4, hash 8 and 4.8, tex
 building a million texts. Mapping and hashing now run on all cores; about 80 ms of the rest is making the million
 `Text` values (allocator refills and page faults) and dropping them again, which one thread does. The benchmarks are `evaluation/development/frames/programs_group/` (`group.gu`, `group_pd.py`).
 
-## Batch 4 additions: time zones, windows, time series
+## Time zones, windows, time series
 
 Stage 3 of frames round 2 adds time zones to timestamp columns, locale names, rolling, expanding, exponentially weighted and weighted windows, pandas' offsets and frequencies, `date_range`, holiday calendars, resampling and the other time-series reindexing functions. `ewm.gu`, `offsets.gu`, `holidays.gu`, `timeseries.gu` and `weights.gu` are new modules; the rest extend `timestamp.gu` and `window.gu`. Every function below is checked against pandas 3.1.1 (and scipy 1.18 for the window weights) by `tests_time.gu`, built from `evaluation/development/frames/expected_time_*.py`. The runtime's time zone data is tzdata 2026c; the pandas used for the checks reads 2026f, and no date in the checks falls on a rule that differs.
 
