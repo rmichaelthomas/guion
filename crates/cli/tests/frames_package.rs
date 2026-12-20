@@ -73,7 +73,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_display.gu", 75),
         ("tests_docio.gu", 42),
         ("tests_docio_pandas.gu", 65),
-        ("tests_frame.gu", 1084),
+        ("tests_frame.gu", 1086),
         ("tests_html_random.gu", 28),
         ("tests_json_nan.gu", 43),
         ("tests_kernels.gu", 15),
