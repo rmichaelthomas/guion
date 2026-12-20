@@ -1,0 +1,560 @@
+# HDF5 values as columns: the elements of a datatype, read from the bytes of a dataset or of an attribute, become a column of the
+# frames package (a narrow or wide number, a bool, text, a category for an enumeration, a list, a struct, bytes).
+
+import "std:text"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "docio.gu"
+import "hdf5_base.gu"
+import "hdf5_filters.gu"
+import "hdf5.gu"
+import "kinds_category.gu"
+
+fn h5c_no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn h5c_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn h5c_no_columns() -> List[Column]:
+    let none: List[Column] = []
+    return none
+
+fn h5c_check(count: Int, name: Text) -> Result[Int, StdError]:
+    if count < 0 or count > docio_limit("allocation_bytes"):
+        return Err(h5_limit("column `" + name + "` of " + int_to_text(count) + " values is more than a run may hold"))
+    return Ok(count)
+
+# The `count` values of a type of `t.size` bytes at `start + i * stride` of `raw`, as one block, each value turned to
+# little-endian when the type is big-endian.
+fn h5c_gather(raw: Bytes, start: Int, stride: Int, t: H5Type, count: Int, reverse: Bool) -> Result[Bytes, StdError]:
+    if count == 0:
+        return Ok(h5_no_bytes())
+    match native_bytes_gather(raw, start, stride, t.size, count, reverse):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(h5_fail("the data holds fewer bytes than its shape needs (" + problem.message + ")"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Floats
+# ---------------------------------------------------------------------------------------------------------------
+
+# For each 16-bit pattern of an IEEE half-precision number: its value (0 for a NaN or an infinity) and what it is (0 a number,
+# 1 a NaN, 2 an infinity).
+fn h5c_half_table() -> List[Array[i64]]:
+    var values: List[Float64] = []
+    var kinds: List[Int] = []
+    var bits = 0
+    while bits < 65536:
+        let sign = bits // 32768
+        let exp = (bits // 1024) % 32
+        let mant = bits % 1024
+        var v = 0.0
+        var kind = 0
+        if exp == 0:
+            set v = int_to_float(mant) / 16777216.0
+        else if exp == 31:
+            set kind = 1
+            if mant == 0:
+                set kind = 2
+        else:
+            set v = (1.0 + int_to_float(mant) / 1024.0) * native_math_pow(2.0, int_to_float(exp - 15))
+        if sign == 1:
+            set v = 0.0 - v
+        set values = list_push(values, v)
+        set kinds = list_push(kinds, kind)
+        set bits = bits + 1
+    return [array_to_i64(array_f64(values)), array_i64(kinds)]
+
+fn h5c_float_present(name: Text, data: Bytes, width: Int) -> Result[Array[bool], StdError]:
+    let infinite = native_f64_infinite_rows(data, width)
+    if array_size(infinite) > 0:
+        return Err(StdError("E_FRAME_PARSE", "HDF5: column `" + name + "` row " + int_to_text(array_get(infinite, 0)) + " holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)", "", 0, 0))
+    return Ok(native_f64_finite_flags(data, width))
+
+fn h5c_float_column(name: Text, t: H5Type, data: Bytes, count: Int) -> Result[Column, StdError]:
+    let std4 = t.size == 4 and t.fl[0] == 31 and t.fl[1] == 23 and t.fl[2] == 8 and t.fl[3] == 0 and t.fl[4] == 23 and t.fl[5] == 127
+    let std8 = t.size == 8 and t.fl[0] == 63 and t.fl[1] == 52 and t.fl[2] == 11 and t.fl[3] == 0 and t.fl[4] == 52 and t.fl[5] == 1023
+    let std2 = t.size == 2 and t.fl[0] == 15 and t.fl[1] == 10 and t.fl[2] == 5 and t.fl[3] == 0 and t.fl[4] == 10 and t.fl[5] == 15
+    if std8:
+        let present = h5c_float_present(name, data, 8)?
+        if array_all(present):
+            return Ok(column_from_f64(name, array_f64_from_bytes(data), h5c_no_flags()))
+        return Ok(column_from_f64(name, array_f64_from_bytes(native_f64_blank(data, 8)), present))
+    if std4:
+        let present = h5c_float_present(name, data, 4)?
+        if array_all(present):
+            return Ok(column_assemble(name, "f32", h5c_no_flags(), h5c_no_ints(), data, h5c_no_columns(), ""))
+        return Ok(column_assemble(name, "f32", present, h5c_no_ints(), native_f64_blank(data, 4), h5c_no_columns(), ""))
+    if std2:
+        let idx = array_to_i64(array_u16_from_bytes(data))
+        var table: List[Float64] = []
+        var kinds: List[Int] = []
+        var bits = 0
+        while bits < 65536:
+            let sign = bits // 32768
+            let exp = (bits // 1024) % 32
+            let mant = bits % 1024
+            var v = 0.0
+            var kind = 0
+            if exp == 0:
+                set v = int_to_float(mant) / 16777216.0
+            else if exp == 31:
+                set kind = 1
+                if mant == 0:
+                    set kind = 2
+            else:
+                set v = (1.0 + int_to_float(mant) / 1024.0) * native_math_pow(2.0, int_to_float(exp - 15))
+            if sign == 1:
+                set v = 0.0 - v
+            set table = list_push(table, v)
+            set kinds = list_push(kinds, kind)
+            set bits = bits + 1
+        let values = array_take(array_f64(table), idx)
+        let flags = array_take(array_i64(kinds), idx)
+        if array_any(array_eq_scalar(flags, 2)):
+            return Err(StdError("E_FRAME_PARSE", "HDF5: column `" + name + "` row " + int_to_text(array_argmax(array_to_i64(array_eq_scalar(flags, 2)))) + " holds an infinity, which a float column cannot hold (read the other columns by naming them, or clean the file)", "", 0, 0))
+        return Ok(column_from_f32(name, values, array_eq_scalar(flags, 0)))
+    if t.size > 16 or t.size < 1:
+        return Err(h5_unsupported("a floating-point type of " + int_to_text(t.size) + " bytes"))
+    # any other layout: the fields of each value, taken apart
+    let sign_at = t.fl[0]
+    let exp_at = t.fl[1]
+    let exp_size = t.fl[2]
+    let man_at = t.fl[3]
+    let man_size = t.fl[4]
+    let bias = t.fl[5]
+    let norm = t.fl[6]
+    if exp_size < 1 or exp_size > 30 or man_size < 1 or man_size > 112 or sign_at >= t.size * 8:
+        return Err(h5_unsupported("a floating-point type with fields the reader cannot place"))
+    var values: List[Float64] = []
+    var valid: List[Bool] = []
+    var i = 0
+    while i < count:
+        let word = h5_ux(data, i * t.size, t.size)
+        let sign = int_and(int_shift_right(word, sign_at), 1)
+        let exp = int_and(int_shift_right(word, exp_at), h5_pow2(exp_size) - 1)
+        var man = int_and(int_shift_right(word, man_at), h5_pow2(man_size) - 1)
+        var v = 0.0
+        var ok = true
+        if exp == h5_pow2(exp_size) - 1:
+            set ok = false
+            if man == 0 or (norm == 1 and man == h5_pow2(man_size - 1)):
+                return Err(StdError("E_FRAME_PARSE", "HDF5: column `" + name + "` row " + int_to_text(i) + " holds an infinity, which a float column cannot hold", "", 0, 0))
+        else:
+            var e = exp - bias
+            if norm == 2:
+                if exp == 0:
+                    set e = 1 - bias
+                else:
+                    set man = man + h5_pow2(man_size)
+            else if exp == 0 and norm != 1:
+                set e = 1 - bias
+            set v = int_to_float(man) * native_math_pow(2.0, int_to_float(e - man_size))
+            if norm == 1:
+                set v = int_to_float(man) * native_math_pow(2.0, int_to_float(e - (man_size - 1)))
+            if sign == 1:
+                set v = 0.0 - v
+        set values = list_push(values, v)
+        set valid = list_push(valid, ok)
+        set i = i + 1
+    return Ok(column_from_f64(name, array_f64(values), array_bool(valid)))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Integers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn h5c_int_kind(size: Int, signed: Bool) -> Text:
+    if size == 1:
+        if signed:
+            return "i8"
+        return "u8"
+    if size == 2:
+        if signed:
+            return "i16"
+        return "u16"
+    if size == 4:
+        if signed:
+            return "i32"
+        return "u32"
+    if signed:
+        return "i64"
+    return "u64"
+
+# Integers of any width up to 8 bytes, a bit offset and a precision of their own, as `i64` values.
+fn h5c_odd_ints(name: Text, t: H5Type, data: Bytes, count: Int) -> Result[Array[i64], StdError]:
+    var total = array_i64_zeros([count])
+    var k = t.size - 1
+    while k >= 0:
+        let part = native_bytes_gather(data, k, t.size, 1, count, false)
+        match part:
+            Ok(raw):
+                set total = array_add(array_mul_scalar(total, 256), array_to_i64(array_u8_from_bytes(raw)))
+            Err(problem):
+                return Err(h5_fail(problem.message))
+        set k = k - 1
+    if t.size == 8 and not t.signed:
+        return Ok(total)
+    if t.bit_offset > 0:
+        set total = array_div_scalar(total, h5_pow2(t.bit_offset))
+    let prec = h5_min(t.prec, t.size * 8 - t.bit_offset)
+    if prec < 63:
+        let modulus = h5_pow2(prec)
+        set total = array_sub(total, array_mul_scalar(array_div_scalar(total, modulus), modulus))
+        if t.signed:
+            let high = array_ge_scalar(total, h5_pow2(prec - 1))
+            set total = array_where(high, array_sub_scalar(total, modulus), total)
+    return Ok(total)
+
+fn h5c_int_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, count: Int) -> Result[Column, StdError]:
+    let data = h5c_gather(raw, start, stride, t, count, t.big and t.size > 1)?
+    let std = t.prec == t.size * 8 and t.bit_offset == 0
+    if std and (t.size == 1 or t.size == 2 or t.size == 4):
+        return Ok(column_assemble(name, h5c_int_kind(t.size, t.signed), h5c_no_flags(), h5c_no_ints(), data, h5c_no_columns(), ""))
+    if std and t.size == 8:
+        let values = array_i64_from_bytes(data)
+        if t.signed:
+            return Ok(column_from_i64(name, values, h5c_no_flags()))
+        return Ok(column_from_u64_bits(name, values, h5c_no_flags()))
+    if t.size > 8 or t.size < 1:
+        return Err(h5_unsupported("an integer type of " + int_to_text(t.size) + " bytes"))
+    let values = h5c_odd_ints(name, t, data, count)?
+    return Ok(column_from_i64(name, values, h5c_no_flags()))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Global heap and variable-length values
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Heap1:
+    data: Bytes
+    starts: List[Int]
+    lens: List[Int]
+
+# The objects of one global heap collection: where each object's bytes are (by index) and how long.
+fn h5c_collection(f: H5File, addr: Int) -> Result[H5Heap1, StdError]:
+    let head = h5_read(f, addr, 8 + f.lsz)?
+    if h5_sig(head) != "GCOL":
+        return Err(h5_fail("a global heap collection has no GCOL signature"))
+    let size = h5_ux(head, 8, f.lsz)
+    if size < 8 + f.lsz or size > f.size:
+        return Err(h5_fail("a global heap collection claims " + int_to_text(size) + " bytes"))
+    let data = h5_read(f, addr, size)?
+    var starts: List[Int] = [0]
+    var lens: List[Int] = [0]
+    var at = 8 + f.lsz
+    let entry = 8 + f.lsz
+    var guard = 0
+    while at + entry <= size and guard < 1000000:
+        let index = h5_ux(data, at, 2)
+        if index == 0:
+            set at = size
+        else:
+            let object_size = h5_ux(data, at + 8, f.lsz)
+            if object_size > size or at + entry + object_size > size:
+                return Err(h5_fail("a global heap object runs past its collection"))
+            while len(starts) <= index:
+                set starts = list_push(starts, 0)
+                set lens = list_push(lens, 0)
+            set starts = list_set(starts, index, at + entry)
+            set lens = list_set(lens, index, object_size)
+            set at = at + entry + (object_size + 7) // 8 * 8
+        set guard = guard + 1
+    return Ok(H5Heap1(data, starts, lens))
+
+# The bytes of the variable-length elements `count` at `start + i * stride` of `raw`: one block of bytes per element and the
+# length of each (the element count of a sequence, the byte count of a string).
+fn h5c_vlen_blocks(f: H5File, raw: Bytes, start: Int, stride: Int, count: Int, unit: Int) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if count == 0:
+        return Ok(out)
+    let lens = native_bytes_gather(raw, start, stride, 4, count, false)
+    let addrs = native_bytes_gather(raw, start + 4, stride, f.osz, count, false)
+    let ids = native_bytes_gather(raw, start + 4 + f.osz, stride, 4, count, false)
+    if not is_ok(lens) or not is_ok(addrs) or not is_ok(ids):
+        return Err(h5_fail("the data holds fewer bytes than its shape needs"))
+    let length_values = array_to_i64(array_u32_from_bytes(unwrap(lens)))
+    var addr_values = array_to_i64(array_u32_from_bytes(unwrap(addrs)))
+    if f.osz == 8:
+        set addr_values = array_i64_from_bytes(unwrap(addrs))
+    let id_values = array_to_i64(array_u32_from_bytes(unwrap(ids)))
+    var cache: Map[Text, H5Heap1] = {}
+    var i = 0
+    while i < count:
+        let n = array_get(length_values, i)
+        let addr = array_get(addr_values, i)
+        if n == 0 and (addr == 0 or addr == f.undef):
+            set out = list_push(out, h5_no_bytes())
+        else:
+            let key = int_to_text(addr)
+            if not map_has(cache, key):
+                set cache = map_set(cache, key, h5c_collection(f, addr)?)
+            let heap = unwrap(map_get(cache, key))
+            let id = array_get(id_values, i)
+            if id < 1 or id >= len(heap.starts) or heap.starts[id] == 0:
+                return Err(h5_fail("a variable-length value names a global heap object that is not there"))
+            let take = n * unit
+            if take > heap.lens[id]:
+                return Err(h5_fail("a variable-length value is longer than its heap object"))
+            set out = list_push(out, bytes_slice(heap.data, heap.starts[id], heap.starts[id] + take))
+        set i = i + 1
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Text
+# ---------------------------------------------------------------------------------------------------------------
+
+fn h5c_text_error(name: Text, problem: StdError, encoding: Text) -> StdError:
+    return h5_fail("column `" + name + "` is not valid " + encoding + " text (" + problem.message + "); name another encoding")
+
+fn h5c_encoding(t: H5Type, encoding: Text) -> Text:
+    if encoding != "":
+        return encoding
+    return "utf-8"
+
+fn h5c_text_column_of(name: Text, data: Bytes, offsets: Array[i64], trim: Int, encoding: Text) -> Result[Column, StdError]:
+    match native_bytes_text_column(data, offsets, encoding, trim):
+        Ok(mapped):
+            return column_from_codes(name, mapped.codes, mapped.unique, h5c_no_flags())
+        Err(problem):
+            return Err(h5c_text_error(name, problem, encoding))
+
+fn h5c_string_column(name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, count: Int, encoding: Text) -> Result[Column, StdError]:
+    if t.size == 0:
+        return Ok(column_text(name, h5c_repeat_text("", count)))
+    let data = h5c_gather(raw, start, stride, t, count, false)?
+    var trim = 3
+    if t.pad == 1:
+        set trim = 1
+    else if t.pad == 2:
+        set trim = 2
+    return h5c_text_column_of(name, data, array_i64_range(0, (count + 1) * t.size, t.size), trim, h5c_encoding(t, encoding))
+
+fn h5c_repeat_text(value: Text, count: Int) -> List[Text]:
+    var out: List[Text] = []
+    var i = 0
+    while i < count:
+        set out = list_push(out, value)
+        set i = i + 1
+    return out
+
+fn h5c_vlen_string_column(f: H5File, name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, count: Int, encoding: Text) -> Result[Column, StdError]:
+    let blocks = h5c_vlen_blocks(f, raw, start, stride, count, 1)?
+    var lens: List[Int] = [0]
+    var total = 0
+    for block in blocks:
+        set total = total + len(block)
+        set lens = list_push(lens, total)
+    return h5c_text_column_of(name, bytes_join(blocks), array_i64(lens), 0, h5c_encoding(t, encoding))
+
+# ---------------------------------------------------------------------------------------------------------------
+# One column from the elements of any type
+# ---------------------------------------------------------------------------------------------------------------
+
+fn h5c_is_bool_enum(t: H5Type) -> Bool:
+    return len(t.names) == 2 and t.names[0] == "FALSE" and t.names[1] == "TRUE" and t.values[0] == 0 and t.values[1] == 1
+
+# The column named `name` of the `count` elements of `t` found at `start + i * stride` in `raw`.
+pub fn h5c_column(f: H5File, name: Text, t: H5Type, raw: Bytes, start: Int, stride: Int, count: Int, encoding: Text, depth: Int) -> Result[Column, StdError]:
+    if depth > 32:
+        return Err(h5_fail("datatypes nest too deep"))
+    let checked = h5c_check(count, name)?
+    if t.cls == 0 or t.cls == 2:
+        return h5c_int_column(name, t, raw, start, stride, count)
+    if t.cls == 4:
+        if t.size == 1:
+            let data = h5c_gather(raw, start, stride, t, count, false)?
+            if count == 0:
+                return Ok(column_from_bool(name, array_bool_zeros([0]), h5c_no_flags()))
+            return Ok(column_from_bool(name, array_ne_scalar(array_u8_from_bytes(data), 0), h5c_no_flags()))
+        let wide = H5Type(0, t.version, t.size, t.flags, t.big, false, 0, 0, t.prec, t.bit_offset, t.fl, t.members, t.base, t.dims, t.names, t.values, t.tag, t.raw)
+        return h5c_int_column(name, wide, raw, start, stride, count)
+    if t.cls == 1:
+        let data = h5c_gather(raw, start, stride, t, count, t.big and t.size > 1)?
+        return h5c_float_column(name, t, data, count)
+    if t.cls == 3:
+        return h5c_string_column(name, t, raw, start, stride, count, encoding)
+    if t.cls == 8:
+        let base = t.base[0]
+        let codes_col = h5c_int_column(name, base, raw, start, stride, count)?
+        var values = array_i64_zeros([count])
+        if count > 0:
+            set values = narrow_ints(codes_col)
+            if column_kind(codes_col) == "i64":
+                set values = column_ints(codes_col)
+        if h5c_is_bool_enum(t):
+            return Ok(column_from_bool(name, array_ne_scalar(values, 0), h5c_no_flags()))
+        var codes = array_i64_zeros([count])
+        var valid = array_bool_zeros([count])
+        var k = 0
+        while k < len(t.values):
+            let hit = array_eq_scalar(values, t.values[k])
+            set codes = array_where(hit, array_i64_full([count], k), codes)
+            set valid = array_or(valid, hit)
+            set k = k + 1
+        if count > 0 and not array_all(valid):
+            return Err(h5_fail("column `" + name + "` holds a value that its enumeration does not name"))
+        return column_category_from_codes(name, codes, t.names, false)
+    if t.cls == 6:
+        var fields: List[Column] = []
+        for member in t.members:
+            set fields = list_push(fields, h5c_column(f, member.name, member.type, raw, start + member.offset, stride, count, encoding, depth + 1)?)
+        if len(fields) == 0:
+            return Err(h5_unsupported("a compound type with no member"))
+        return column_from_struct(name, fields, h5c_no_flags())
+    if t.cls == 10:
+        let base = t.base[0]
+        let n = h5_prod_list(t.dims)
+        if n * base.size != t.size or n < 0:
+            return Err(h5_fail("an array type whose size does not match its dimensions"))
+        if count == 0:
+            let empty = h5c_column(f, name, base, h5_no_bytes(), 0, base.size, 0, encoding, depth + 1)?
+            return column_from_list(name, array_i64([0]), empty, h5c_no_flags())
+        let packed = h5c_gather(raw, start, stride, t, count, false)?
+        let child = h5c_column(f, name, base, packed, 0, base.size, count * n, encoding, depth + 1)?
+        return column_from_list(name, array_i64_range(0, (count + 1) * n, n), child, h5c_no_flags())
+    if t.cls == 9:
+        if t.pad == 1:
+            return h5c_vlen_string_column(f, name, t, raw, start, stride, count, encoding)
+        let base = t.base[0]
+        let blocks = h5c_vlen_blocks(f, raw, start, stride, count, base.size)?
+        var offsets: List[Int] = [0]
+        var total = 0
+        for block in blocks:
+            set total = total + len(block) // h5_max(1, base.size)
+            set offsets = list_push(offsets, total)
+        let child = h5c_column(f, name, base, bytes_join(blocks), 0, base.size, total, encoding, depth + 1)?
+        return column_from_list(name, array_i64(offsets), child, h5c_no_flags())
+    if t.cls == 5:
+        let data = h5c_gather(raw, start, stride, t, count, false)?
+        return column_from_bytes(name, array_i64_range(0, (count + 1) * t.size, t.size), data, h5c_no_flags())
+    if t.cls == 7:
+        if t.size == f.osz:
+            let data = h5c_gather(raw, start, stride, t, count, false)?
+            if t.size == 8:
+                return Ok(column_from_u64_bits(name, array_i64_from_bytes(data), h5c_no_flags()))
+            return Ok(column_from_i64(name, array_to_i64(array_u32_from_bytes(data)), h5c_no_flags()))
+        let data = h5c_gather(raw, start, stride, t, count, false)?
+        return column_from_bytes(name, array_i64_range(0, (count + 1) * t.size, t.size), data, h5c_no_flags())
+    return Err(h5_unsupported("datatype class " + int_to_text(t.cls)))
+
+pub fn h5_prod_list(values: List[Int]) -> Int:
+    var total = 1
+    for v in values:
+        set total = total * v
+    return total
+
+# ---------------------------------------------------------------------------------------------------------------
+# A dataset as a frame
+# ---------------------------------------------------------------------------------------------------------------
+
+fn h5c_leaf(path: Text) -> Text:
+    let parts = h5_split_path(path)
+    if len(parts) == 0:
+        return "value"
+    return parts[len(parts) - 1]
+
+# The columns of rows of a block of `raw`: a compound type gives one column per member, a one-dimensional dataset one column
+# named `name`, a two-dimensional one a column per position of the second dimension (named 0, 1, ...), more dimensions a list.
+fn h5c_block_columns(f: H5File, ds: H5Dataset, name: Text, raw: Bytes, rows: Int, encoding: Text) -> Result[List[Column], StdError]:
+    let dims = ds.space.dims
+    let rank = len(dims)
+    let t = ds.type
+    var out: List[Column] = []
+    if rank <= 1:
+        if t.cls == 6:
+            let whole = h5c_column(f, name, t, raw, 0, t.size, rows, encoding, 0)?
+            return Ok(column_children(whole))
+        return Ok([h5c_column(f, name, t, raw, 0, t.size, rows, encoding, 0)?])
+    if rank == 2:
+        var j = 0
+        while j < dims[1]:
+            set out = list_push(out, h5c_column(f, int_to_text(j), t, raw, j * t.size, dims[1] * t.size, rows, encoding, 0)?)
+            set j = j + 1
+        return Ok(out)
+    let inner = h5_prod_list(list_slice(dims, 1, rank))
+    let leaf = h5c_column(f, name, t, raw, 0, t.size, rows * inner, encoding, 0)?
+    var level = leaf
+    var k = rank - 1
+    var width = 1
+    while k >= 1:
+        set width = width * dims[k]
+        set level = column_from_list(name, array_i64_range(0, (rows * h5_prod_list(list_slice(dims, 1, k)) + 1) * dims[k], dims[k]), level, h5c_no_flags())?
+        set k = k - 1
+    return Ok([level])
+
+# Rows `start` to `stop` of a dataset as a frame.
+pub fn h5_dataset_frame(f: H5File, ds: H5Dataset, name: Text, start: Int, stop: Int, encoding: Text) -> Result[Frame, StdError]:
+    let rows = h5_rows(ds)
+    if start < 0 or stop > rows or start > stop:
+        return Err(h5_fail("rows " + int_to_text(start) + " to " + int_to_text(stop) + " are outside a dataset of " + int_to_text(rows)))
+    if ds.space.kind == 2:
+        return Ok(frame_empty())
+    let row_bytes = h5_row_bytes(ds)
+    var step = rows
+    if row_bytes > 0:
+        set step = h5_max(1, h5_block_limit() // row_bytes)
+    var frames: List[Frame] = []
+    var at = start
+    if start == stop:
+        let raw = h5_no_bytes()
+        let columns = h5c_block_columns(f, ds, name, raw, 0, encoding)?
+        return frame_new(columns)
+    while at < stop:
+        let to = h5_min(stop, at + step)
+        let raw = h5_read_rows(f, ds, at, to)?
+        let columns = h5c_block_columns(f, ds, name, raw, to - at, encoding)?
+        set frames = list_push(frames, frame_new(columns)?)
+        set at = to
+    if len(frames) == 1:
+        return Ok(frames[0])
+    return frame_concat(frames)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Attributes as values
+# ---------------------------------------------------------------------------------------------------------------
+
+# An attribute as a column (one row per element; a scalar is one row).
+pub fn h5_attr_column(f: H5File, attr: H5Attr) -> Result[Column, StdError]:
+    var count = h5_space_count(attr.space)
+    if attr.space.kind == 0:
+        set count = 1
+    if count * attr.type.size > len(attr.data):
+        return Err(h5_fail("attribute `" + attr.name + "` holds fewer bytes than its shape needs"))
+    return h5c_column(f, attr.name, attr.type, attr.data, 0, attr.type.size, count, "", 0)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Public readers of any HDF5 file
+# ---------------------------------------------------------------------------------------------------------------
+
+pub fn hdf_open(path: Text) -> Result[H5File, StdError]:
+    return h5_open(path)
+
+pub fn hdf_open_bytes(data: Bytes) -> Result[H5File, StdError]:
+    return h5_open_bytes(data)
+
+fn hdf_dataset_of(f: H5File, name: Text) -> Result[H5Dataset, StdError]:
+    let header = h5_resolve(f, name, 0)?
+    if not h5_is_dataset(header):
+        return Err(StdError("E_FRAME_COLUMN", "HDF5: `" + name + "` is not a dataset", "", 0, 0))
+    return h5_open_dataset(f, header)
+
+# One dataset of an open file as a frame: a compound dataset gives a column per member, a one-dimensional one a column named after
+# the dataset, a two-dimensional one a column per position of the second dimension (named `0`, `1`, ...), and more dimensions one
+# list column.
+pub fn hdf_dataset_handle(f: H5File, name: Text) -> Result[Frame, StdError]:
+    let ds = hdf_dataset_of(f, name)?
+    return h5_dataset_frame(f, ds, h5c_leaf(name), 0, h5_rows(ds), "")
+
+pub fn hdf_dataset_handle_rows(f: H5File, name: Text, start: Int, stop: Int, encoding: Text) -> Result[Frame, StdError]:
+    let ds = hdf_dataset_of(f, name)?
+    return h5_dataset_frame(f, ds, h5c_leaf(name), start, stop, encoding)
+
+pub fn hdf_dataset(path: Text, name: Text) -> Result[Frame, StdError]:
+    let f = h5_open(path)?
+    return hdf_dataset_handle(f, name)
+
+pub fn hdf_dataset_rows(path: Text, name: Text, start: Int, stop: Int) -> Result[Frame, StdError]:
+    let f = h5_open(path)?
+    return hdf_dataset_handle_rows(f, name, start, stop, "")

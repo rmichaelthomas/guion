@@ -1,0 +1,178 @@
+# Shared by the HDF5 reader and writer: errors, the fields of a measured block, the checksum of the newer structures.
+
+import "std:text"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------------------------------------------
+
+pub fn h5_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "HDF5: " + message, "", 0, 0)
+
+pub fn h5_unsupported(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5: " + message, "", 0, 0)
+
+pub fn h5_limit(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5: " + message, "", 0, 0)
+
+pub fn h5_no_bytes() -> Bytes:
+    return bytes_from_ints([])
+
+pub fn h5_no_ints() -> List[Int]:
+    let none: List[Int] = []
+    return none
+
+pub fn h5_no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+# ---------------------------------------------------------------------------------------------------------------
+# Little-endian fields of a block that has been measured first
+# ---------------------------------------------------------------------------------------------------------------
+
+# An unsigned little-endian field of `width` bytes at `at`; 0 when it lies outside the block (callers measure the block first, so
+# this is a guard that never faults, not a way to read past the end).
+pub fn h5_ux(b: Bytes, at: Int, width: Int) -> Int:
+    if at < 0 or width < 1 or width > 16 or at > len(b) - width:
+        return 0
+    let parts = bytes_to_ints(bytes_slice(b, at, at + width))
+    var value = 0
+    var index = width - 1
+    while index >= 0:
+        set value = value * 256 + parts[index]
+        set index = index - 1
+    return value
+
+# The first four bytes of a block as text (a signature), `?` when they are not text.
+pub fn h5_sig(b: Bytes) -> Text:
+    if len(b) < 4:
+        return "?"
+    match text_from_bytes(bytes_slice(b, 0, 4)):
+        Some(text):
+            return text
+        None:
+            return "?"
+
+pub fn h5_byte(b: Bytes, at: Int) -> Int:
+    if at < 0 or at >= len(b):
+        return 0
+    return bytes_to_ints(bytes_slice(b, at, at + 1))[0]
+
+# `width` bytes at `at`, or an `Err` naming `what` when the block ends first.
+pub fn h5_need(b: Bytes, at: Int, width: Int, what: Text) -> Result[Int, StdError]:
+    if at < 0 or width < 0 or at > len(b) - width:
+        return Err(h5_fail(what + " is cut short"))
+    return Ok(width)
+
+pub fn h5_pow2(count: Int) -> Int:
+    var value = 1
+    var at = 0
+    while at < count:
+        set value = value * 2
+        set at = at + 1
+    return value
+
+# ---------------------------------------------------------------------------------------------------------------
+# Lookup3, the checksum the newer structures carry
+# ---------------------------------------------------------------------------------------------------------------
+
+fn h5_rot(x: Int, k: Int) -> Int:
+    return int_rotate_left(x, k, 32)
+
+fn h5_m32(x: Int) -> Int:
+    return int_and(x, 4294967295)
+
+# The Jenkins lookup3 hash (`hashlittle`, initial value 0) of the bytes, as the HDF5 library takes it for a checksum.
+pub fn h5_lookup3(b: Bytes) -> Int:
+    let total = len(b)
+    var a = h5_m32(3735928559 + total)
+    var bb = a
+    var c = a
+    if total == 0:
+        return c
+    let padded = (total + 11) // 12 * 12
+    var data = b
+    if padded != total:
+        set data = bytes_join([b, array_to_bytes(array_u8_zeros([padded - total]))])
+    let words = array_u32_from_bytes(data)
+    let blocks = (total - 1) // 12
+    var at = 0
+    var block = 0
+    while block < blocks:
+        set a = h5_m32(a + array_get(words, at))
+        set bb = h5_m32(bb + array_get(words, at + 1))
+        set c = h5_m32(c + array_get(words, at + 2))
+        set a = h5_m32(a - c)
+        set a = int_xor(a, h5_rot(c, 4))
+        set c = h5_m32(c + bb)
+        set bb = h5_m32(bb - a)
+        set bb = int_xor(bb, h5_rot(a, 6))
+        set a = h5_m32(a + c)
+        set c = h5_m32(c - bb)
+        set c = int_xor(c, h5_rot(bb, 8))
+        set bb = h5_m32(bb + a)
+        set a = h5_m32(a - c)
+        set a = int_xor(a, h5_rot(c, 16))
+        set c = h5_m32(c + bb)
+        set bb = h5_m32(bb - a)
+        set bb = int_xor(bb, h5_rot(a, 19))
+        set a = h5_m32(a + c)
+        set c = h5_m32(c - bb)
+        set c = int_xor(c, h5_rot(bb, 4))
+        set bb = h5_m32(bb + a)
+        set at = at + 3
+        set block = block + 1
+    set a = h5_m32(a + array_get(words, at))
+    set bb = h5_m32(bb + array_get(words, at + 1))
+    set c = h5_m32(c + array_get(words, at + 2))
+    set c = int_xor(c, bb)
+    set c = h5_m32(c - h5_rot(bb, 14))
+    set a = int_xor(a, c)
+    set a = h5_m32(a - h5_rot(c, 11))
+    set bb = int_xor(bb, a)
+    set bb = h5_m32(bb - h5_rot(a, 25))
+    set c = int_xor(c, bb)
+    set c = h5_m32(c - h5_rot(bb, 16))
+    set a = int_xor(a, c)
+    set a = h5_m32(a - h5_rot(c, 4))
+    set bb = int_xor(bb, a)
+    set bb = h5_m32(bb - h5_rot(a, 14))
+    set c = int_xor(c, bb)
+    set c = h5_m32(c - h5_rot(bb, 24))
+    return c
+
+# The block whose last four bytes are the lookup3 checksum of the bytes before them.
+pub fn h5_check_sum(b: Bytes, what: Text) -> Result[Int, StdError]:
+    if len(b) < 4:
+        return Err(h5_fail(what + " is cut short"))
+    let body = bytes_slice(b, 0, len(b) - 4)
+    if h5_lookup3(body) != h5_ux(b, len(b) - 4, 4):
+        return Err(h5_fail(what + " fails its checksum"))
+    return Ok(0)
+
+pub fn h5_min(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+pub fn h5_max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+pub fn h5_log2(n: Int) -> Int:
+    var bits = 0
+    var value = n
+    while value > 1:
+        set value = value // 2
+        set bits = bits + 1
+    return bits
+
+pub fn h5_enc_size(n: Int) -> Int:
+    var size = 1
+    var limit = 256
+    while n >= limit:
+        set size = size + 1
+        set limit = limit * 256
+    return size
+

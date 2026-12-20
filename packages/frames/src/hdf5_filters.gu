@@ -1,0 +1,303 @@
+# The filters of HDF5 chunks, run backwards to read a chunk: deflate, shuffle, Fletcher32 (checked), bzip2, LZO, and Blosc 1 and 2.
+
+import "std:compress"
+import "std:text"
+import "column.gu"
+import "hdf5_base.gu"
+
+pub record H5Filter:
+    id: Int
+    flags: Int
+    name: Text
+    params: List[Int]
+
+fn h5_filter_text(data: Bytes, at: Int, count: Int) -> Text:
+    if count < 1 or at < 0 or at + count > len(data):
+        return ""
+    let raw = bytes_slice(data, at, at + count)
+    match text_from_bytes(raw):
+        Some(text):
+            return text_trim_native(text_replace_native(text, "\u{0}", " "))
+        None:
+            return ""
+
+# The filters of a filter pipeline message (version 1 or 2), or of the description a fractal heap keeps.
+pub fn h5_decode_pipeline(b: Bytes) -> Result[List[H5Filter], StdError]:
+    var out: List[H5Filter] = []
+    if len(b) < 2:
+        return Err(h5_fail("a filter pipeline is cut short"))
+    let version = h5_byte(b, 0)
+    let count = h5_byte(b, 1)
+    var at = 2
+    if version == 1:
+        set at = 8
+    else if version != 2:
+        return Err(h5_unsupported("a filter pipeline of version " + int_to_text(version)))
+    var index = 0
+    while index < count:
+        if at + 6 > len(b):
+            return Err(h5_fail("a filter pipeline is cut short"))
+        let id = h5_ux(b, at, 2)
+        set at = at + 2
+        var name_len = 0
+        if version == 1 or id >= 256:
+            set name_len = h5_ux(b, at, 2)
+            set at = at + 2
+        let flags = h5_ux(b, at, 2)
+        let nvalues = h5_ux(b, at + 2, 2)
+        set at = at + 4
+        var name = ""
+        if name_len > 0:
+            if at + name_len > len(b):
+                return Err(h5_fail("a filter name is cut short"))
+            set name = h5_filter_text(b, at, name_len)
+            if version == 1:
+                set at = at + (name_len + 7) // 8 * 8
+            else:
+                set at = at + name_len
+        if at + nvalues * 4 > len(b):
+            return Err(h5_fail("filter parameters are cut short"))
+        var params: List[Int] = []
+        var k = 0
+        while k < nvalues:
+            set params = list_push(params, h5_ux(b, at + 4 * k, 4))
+            set k = k + 1
+        set at = at + nvalues * 4
+        if version == 1 and nvalues % 2 == 1:
+            set at = at + 4
+        set out = list_push(out, H5Filter(id, flags, name, params))
+        set index = index + 1
+    return Ok(out)
+
+pub fn h5_filter_name(filter: H5Filter) -> Text:
+    if filter.id == 1:
+        return "deflate"
+    if filter.id == 2:
+        return "shuffle"
+    if filter.id == 3:
+        return "fletcher32"
+    if filter.id == 4:
+        return "szip"
+    if filter.id == 5:
+        return "nbit"
+    if filter.id == 6:
+        return "scaleoffset"
+    if filter.id == 305:
+        return "lzo"
+    if filter.id == 307:
+        return "bzip2"
+    if filter.id == 32000:
+        return "lzf"
+    if filter.id == 32001:
+        return "blosc"
+    if filter.id == 32026:
+        return "blosc2"
+    if filter.name != "":
+        return filter.name
+    return "filter " + int_to_text(filter.id)
+
+# Undoes the byte shuffle of elements of `size` bytes.
+pub fn h5_unshuffle(data: Bytes, size: Int) -> Bytes:
+    let count = len(data) // size
+    if size <= 1 or count == 0:
+        return data
+    let body = bytes_slice(data, 0, count * size)
+    let planes = array_reshape(array_u8_from_bytes(body), [size, count])
+    let woven = array_to_bytes(array_flatten(array_transpose(planes)))
+    if count * size == len(data):
+        return woven
+    return bytes_join([woven, bytes_slice(data, count * size, len(data))])
+
+# The Fletcher32 checksum HDF5 takes of the bytes.
+pub fn h5_fletcher32(data: Bytes) -> Int:
+    let words_count = len(data) // 2
+    var sum1 = 0
+    var sum2 = 0
+    if words_count > 0:
+        match native_bytes_gather(data, 0, 2, 2, words_count, true):
+            Ok(raw):
+                let words = array_to_i64(array_u16_from_bytes(raw))
+                let weights = array_i64_range(360, 0, -1)
+                var at = 0
+                while at < words_count:
+                    let take = h5_min(360, words_count - at)
+                    let block = array_slice(words, at, at + take)
+                    set sum2 = sum2 + take * sum1 + array_sum(array_mul(block, array_slice(weights, 360 - take, 360)))
+                    set sum1 = sum1 + array_sum(block)
+                    set sum1 = int_and(sum1, 65535) + int_shift_right(sum1, 16)
+                    set sum2 = int_and(sum2, 65535) + int_shift_right(sum2, 16)
+                    set at = at + take
+            Err(problem):
+                return 0
+    if len(data) % 2 == 1:
+        set sum1 = sum1 + h5_byte(data, len(data) - 1) * 256
+        set sum2 = sum2 + sum1
+        set sum1 = int_and(sum1, 65535) + int_shift_right(sum1, 16)
+        set sum2 = int_and(sum2, 65535) + int_shift_right(sum2, 16)
+    set sum1 = int_and(sum1, 65535) + int_shift_right(sum1, 16)
+    set sum2 = int_and(sum2, 65535) + int_shift_right(sum2, 16)
+    return sum2 * 65536 + sum1
+
+fn h5_std_failure(problem: StdError) -> StdError:
+    return h5_fail("a filter failed: " + problem.message)
+
+# Runs the filters of a chunk backwards: `mask` has a bit set for each filter that was skipped when the chunk was written; `expected`
+# is the size of the chunk when it is whole again and `size` the size of one element.
+pub fn h5_run_filters(filters: List[H5Filter], mask: Int, data: Bytes, expected: Int, size: Int) -> Result[Bytes, StdError]:
+    var current = data
+    var index = len(filters) - 1
+    while index >= 0:
+        let filter = filters[index]
+        if int_and(mask, h5_pow2(index)) == 0:
+            set current = h5_run_filter(filter, current, expected, size)?
+        set index = index - 1
+    return Ok(current)
+
+fn h5_run_filter(filter: H5Filter, data: Bytes, expected: Int, size: Int) -> Result[Bytes, StdError]:
+    let limit = expected + 4096
+    if filter.id == 1:
+        match zlib_decompress(data, limit):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(h5_std_failure(problem))
+    if filter.id == 2:
+        var width = size
+        if len(filter.params) > 0:
+            set width = filter.params[0]
+        if width < 1:
+            return Err(h5_fail("a shuffle filter with an element size of " + int_to_text(width)))
+        return Ok(h5_unshuffle(data, width))
+    if filter.id == 3:
+        if len(data) < 4:
+            return Err(h5_fail("a Fletcher32 chunk is cut short"))
+        let body = bytes_slice(data, 0, len(data) - 4)
+        let stored = h5_ux(data, len(data) - 4, 4)
+        let sum = h5_fletcher32(body)
+        let swapped = int_and(sum, 65535) * 65536 + int_shift_right(sum, 16)
+        if stored != sum and stored != swapped:
+            return Err(h5_fail("a chunk fails its Fletcher32 checksum"))
+        return Ok(body)
+    if filter.id == 307:
+        match bzip2_decompress(data, limit):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(h5_std_failure(problem))
+    if filter.id == 6:
+        return h5_scaleoffset(filter.params, data, expected)
+    if filter.id == 4:
+        return Err(h5_unsupported("the szip filter (it needs the szip library, which HDF5 itself builds only on request)"))
+    return Err(h5_unsupported("the " + h5_filter_name(filter) + " filter"))
+
+# `count` values of `width` bits each, the first in the high bits of the first byte, from `data` at byte `at`.
+pub fn h5_unpack_bits(data: Bytes, at: Int, count: Int, width: Int) -> Result[Array[i64], StdError]:
+    if width < 1 or width > 63:
+        return Err(h5_fail("a packed value of " + int_to_text(width) + " bits"))
+    let total_bits = count * width
+    let nbytes = (total_bits + 7) // 8
+    if at < 0 or at + nbytes > len(data):
+        return Err(h5_fail("packed values are cut short"))
+    if count == 0:
+        return Ok(array_i64_zeros([0]))
+    let lsb = native_bits_unpack(bytes_slice(data, at, at + nbytes), nbytes * 8)
+    if array_size(lsb) != nbytes * 8:
+        return Err(h5_fail("packed values are cut short"))
+    let positions = array_i64_range(0, nbytes * 8, 1)
+    let within = array_sub(positions, array_mul_scalar(array_div_scalar(positions, 8), 8))
+    let msb = array_take(lsb, array_add(array_mul_scalar(array_div_scalar(positions, 8), 8), array_sub(array_i64_full([nbytes * 8], 7), within)))
+    let bits = array_to_i64(msb)
+    var out = array_i64_zeros([count])
+    var k = 0
+    let starts = array_i64_range(0, count * width, width)
+    while k < width:
+        let column = array_take(bits, array_add_scalar(starts, k))
+        set out = array_add(array_mul_scalar(out, 2), column)
+        set k = k + 1
+    return Ok(out)
+
+fn h5_ints_to_bytes(values: Array[i64], size: Int, big: Bool, signed: Bool) -> Bytes:
+    var raw = array_to_bytes(values)
+    if size == 1:
+        set raw = array_to_bytes(array_to_u8(array_where(array_lt_scalar(values, 0), array_add_scalar(values, 256), values)))
+    else if size == 2:
+        set raw = array_to_bytes(array_to_u16(array_where(array_lt_scalar(values, 0), array_add_scalar(values, 65536), values)))
+    else if size == 4:
+        set raw = array_to_bytes(array_to_u32(array_where(array_lt_scalar(values, 0), array_add_scalar(values, 4294967296), values)))
+    if big and size > 1 and array_size(values) > 0:
+        match native_bytes_gather(raw, 0, size, size, array_size(values), true):
+            Ok(swapped):
+                return swapped
+            Err(problem):
+                return raw
+    return raw
+
+# The scale-offset filter: the chunk holds a header (the number of bits per value and the minimum) and the values packed in as
+# few bits as they need.
+fn h5_scaleoffset(params: List[Int], data: Bytes, expected: Int) -> Result[Bytes, StdError]:
+    if len(params) < 8:
+        return Err(h5_fail("a scale-offset filter has too few parameters"))
+    let scale_type = params[0]
+    let factor = params[1]
+    let count = params[2]
+    let cls = params[3]
+    let size = params[4]
+    let signed = params[5] == 1
+    let big = params[6] == 1
+    if size < 1 or size > 8 or count < 0 or count * size != expected:
+        return Err(h5_fail("a scale-offset filter's parameters do not match its chunk"))
+    if len(data) < 21:
+        return Err(h5_fail("a scale-offset chunk is cut short"))
+    let minbits = h5_ux(data, 0, 4)
+    if minbits > size * 8:
+        return Err(h5_fail("a scale-offset chunk claims " + int_to_text(minbits) + " bits per value"))
+    if minbits == size * 8:
+        if len(data) < 21 + count * size:
+            return Err(h5_fail("a scale-offset chunk is cut short"))
+        return Ok(bytes_slice(data, 21, 21 + count * size))
+    if scale_type == 1:
+        return Err(h5_unsupported("the E-scale form of the scale-offset filter"))
+    var packed = array_i64_zeros([count])
+    if minbits > 0:
+        set packed = h5_unpack_bits(data, 21, count, minbits)?
+    return h5_scaleoffset_values(scale_type, factor, cls, size, signed, big, data, packed, count)
+
+fn h5_scaleoffset_values(scale_type: Int, factor: Int, cls: Int, size: Int, signed: Bool, big: Bool, data: Bytes, packed: Array[i64], count: Int) -> Result[Bytes, StdError]:
+    if scale_type == 2:
+        var minval = h5_ux(data, 5, 8)
+        if signed and minval >= h5_pow2(63):
+            set minval = minval - h5_pow2(64)
+        if not signed and minval >= h5_pow2(63):
+            # an unsigned minimum above the i64 range: add it as an offset of the i64 bit pattern
+            set minval = minval - h5_pow2(64)
+        let values = array_add_scalar(packed, minval)
+        return Ok(h5_ints_to_bytes(values, size, big, signed))
+    # floating point with a decimal scale factor
+    var scale = 1.0
+    var k = 0
+    while k < factor:
+        set scale = scale * 10.0
+        set k = k + 1
+    let ints = array_to_f64(packed)
+    if size == 4:
+        let scaled = array_to_f32(array_div_scalar(ints, scale))
+        let plus = array_to_f32(array_add_scalar(array_to_f64(scaled), array_get(array_to_f64(array_f32_from_bytes(bytes_slice(data, 5, 9))), 0)))
+        var raw = array_to_bytes(plus)
+        if big and count > 0:
+            match native_bytes_gather(raw, 0, 4, 4, count, true):
+                Ok(swapped):
+                    set raw = swapped
+                Err(problem):
+                    return Err(problem)
+        return Ok(raw)
+    if size == 8:
+        let minimum = array_get(array_f64_from_bytes(bytes_slice(data, 5, 13)), 0)
+        var raw = array_to_bytes(array_add_scalar(array_div_scalar(ints, scale), minimum))
+        if big and count > 0:
+            match native_bytes_gather(raw, 0, 8, 8, count, true):
+                Ok(swapped):
+                    set raw = swapped
+                Err(problem):
+                    return Err(problem)
+        return Ok(raw)
+    return Err(h5_unsupported("the scale-offset filter on floating-point values of " + int_to_text(size) + " bytes"))

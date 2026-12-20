@@ -72,6 +72,10 @@ pub import "sas.gu"
 pub import "arrow_ipc.gu"
 pub import "stata.gu"
 pub import "spss.gu"
+pub import "hdf5_base.gu"
+pub import "hdf5_filters.gu"
+pub import "hdf5.gu"
+pub import "hdf5_columns.gu"
 
 pub fn frames_version() -> Text:
     return "0.5.0"
