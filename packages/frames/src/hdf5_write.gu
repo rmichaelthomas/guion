@@ -1,0 +1,647 @@
+# The HDF5 file writer: superblock 2, object headers 2, groups that keep their links in the header, contiguous and chunked datasets
+# (the chunks indexed by a version 1 B-tree, as every HDF5 library reads and extends), variable-length datasets through global
+# heaps, deflate, bzip2 and shuffle filters, and the attributes pandas and PyTables keep. A file is described as a list of entries
+# (groups and datasets by path), built in memory, children first, then written whole through a temporary file that is renamed
+# over the old one, so a stopped write leaves the old file as it was.
+
+import "std:text"
+import "std:math"
+import "std:compress"
+import "std:fs"
+import "hdf5_base.gu"
+
+pub fn w5_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
+
+fn w5_none() -> List[Bytes]:
+    let none: List[Bytes] = []
+    return none
+
+fn w5_empty() -> Bytes:
+    return bytes_from_ints([])
+
+# An integer of `width` bytes, little-endian (a negative value in two's complement).
+pub fn w5_u(value: Int, width: Int) -> Bytes:
+    var v = value
+    if v < 0:
+        set v = v + h5_pow2(8 * width)
+    var parts: List[Int] = []
+    var k = 0
+    while k < width:
+        set parts = list_push(parts, v % 256)
+        set v = v // 256
+        set k = k + 1
+    return bytes_from_ints(parts)
+
+pub fn w5_cat(parts: List[Bytes]) -> Bytes:
+    return bytes_join(parts)
+
+fn w5_zeros(count: Int) -> Bytes:
+    var parts: List[Int] = []
+    var k = 0
+    while k < count:
+        set parts = list_push(parts, 0)
+        set k = k + 1
+    return bytes_from_ints(parts)
+
+fn w5_undef() -> Int:
+    return h5_pow2(64) - 1
+
+# ---------------------------------------------------------------------------------------------------------------
+# Datatype and dataspace messages
+# ---------------------------------------------------------------------------------------------------------------
+
+pub fn w5_type_int(size: Int, signed: Bool) -> Bytes:
+    var flag = 0
+    if signed:
+        set flag = 8
+    return w5_cat([bytes_from_ints([16, flag, 0, 0]), w5_u(size, 4), w5_u(0, 2), w5_u(size * 8, 2)])
+
+pub fn w5_type_float(size: Int) -> Bytes:
+    if size == 4:
+        return w5_cat([bytes_from_ints([17, 32, 31, 0]), w5_u(4, 4), w5_u(0, 2), w5_u(32, 2), bytes_from_ints([23, 8, 0, 23]), w5_u(127, 4)])
+    return w5_cat([bytes_from_ints([17, 32, 63, 0]), w5_u(8, 4), w5_u(0, 2), w5_u(64, 2), bytes_from_ints([52, 11, 0, 52]), w5_u(1023, 4)])
+
+# A fixed-length string of `size` bytes, padded with zeros.
+pub fn w5_type_string(size: Int) -> Bytes:
+    return w5_cat([bytes_from_ints([19, 1, 0, 0]), w5_u(size, 4)])
+
+# PyTables' boolean: an enumeration of FALSE and TRUE over one unsigned byte.
+pub fn w5_type_bool() -> Bytes:
+    let base = w5_cat([bytes_from_ints([16, 0, 0, 0]), w5_u(1, 4), w5_u(0, 2), w5_u(8, 2)])
+    return w5_cat([bytes_from_ints([24, 2, 0, 0]), w5_u(1, 4), base, bytes_from_text("FALSE"), w5_zeros(3), bytes_from_text("TRUE"), w5_zeros(4), bytes_from_ints([0, 1])])
+
+pub fn w5_type_array(count: Int, base: Bytes, base_size: Int) -> Bytes:
+    return w5_cat([bytes_from_ints([58, 0, 0, 0]), w5_u(count * base_size, 4), bytes_from_ints([1]), w5_u(count, 4), base])
+
+# A compound type: member names, offsets and their type messages; `size` is the size of a row.
+pub fn w5_type_compound(size: Int, names: List[Text], offsets: List[Int], types: List[Bytes]) -> Bytes:
+    var width = 1
+    if size >= 256:
+        set width = 2
+    if size >= 65536:
+        set width = 4
+    var parts: List[Bytes] = [bytes_from_ints([54, len(names) % 256, len(names) // 256, 0]), w5_u(size, 4)]
+    var k = 0
+    while k < len(names):
+        set parts = list_push(parts, bytes_from_text(names[k]))
+        set parts = list_push(parts, bytes_from_ints([0]))
+        set parts = list_push(parts, w5_u(offsets[k], width))
+        set parts = list_push(parts, types[k])
+        set k = k + 1
+    return w5_cat(parts)
+
+# A simple dataspace; `maxdims` empty means the same as `dims`, a negative maximum is unlimited.
+pub fn w5_space(dims: List[Int], maxdims: List[Int]) -> Bytes:
+    var flags = 0
+    if len(maxdims) > 0:
+        set flags = 1
+    var parts: List[Bytes] = [bytes_from_ints([2, len(dims), flags, 1])]
+    for d in dims:
+        set parts = list_push(parts, w5_u(d, 8))
+    for m in maxdims:
+        if m < 0:
+            set parts = list_push(parts, w5_u(w5_undef(), 8))
+        else:
+            set parts = list_push(parts, w5_u(m, 8))
+    return w5_cat(parts)
+
+pub fn w5_space_scalar() -> Bytes:
+    return bytes_from_ints([2, 0, 0, 0])
+
+pub fn w5_space_null() -> Bytes:
+    return bytes_from_ints([2, 0, 0, 2])
+
+# ---------------------------------------------------------------------------------------------------------------
+# Attributes
+# ---------------------------------------------------------------------------------------------------------------
+
+# An attribute message (version 3): a datatype, a dataspace and the value bytes.
+pub fn w5_attr(name: Text, datatype: Bytes, space: Bytes, data: Bytes) -> Bytes:
+    let label = w5_cat([bytes_from_text(name), bytes_from_ints([0])])
+    return w5_cat([bytes_from_ints([3, 0]), w5_u(len(label), 2), w5_u(len(datatype), 2), w5_u(len(space), 2), bytes_from_ints([1]), label, datatype, space, data])
+
+# A text attribute (a scalar string; PyTables reads a text that ends in a dot as a pickle).
+pub fn w5_attr_text(name: Text, value: Text) -> Bytes:
+    let raw = bytes_from_text(value)
+    var size = len(raw)
+    if size == 0:
+        set size = 1
+    var padded = raw
+    if len(raw) == 0:
+        set padded = bytes_from_ints([0])
+    return w5_attr(name, w5_type_string(size), w5_space_scalar(), padded)
+
+pub fn w5_attr_int(name: Text, value: Int) -> Bytes:
+    return w5_attr(name, w5_type_int(8, true), w5_space_scalar(), w5_u(value, 8))
+
+pub fn w5_attr_flag(name: Text, value: Bool) -> Bytes:
+    var v = 0
+    if value:
+        set v = 1
+    return w5_attr(name, w5_type_int(1, false), w5_space_scalar(), bytes_from_ints([v]))
+
+# The empty title PyTables writes: a string attribute with no data.
+pub fn w5_attr_empty(name: Text) -> Bytes:
+    return w5_attr(name, w5_type_string(1), w5_space_null(), w5_empty())
+
+# ---------------------------------------------------------------------------------------------------------------
+# Object headers
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record W5Msg:
+    type: Int
+    data: Bytes
+
+pub fn w5_msg(type: Int, data: Bytes) -> W5Msg:
+    return W5Msg(type, data)
+
+# A version 2 object header holding the messages.
+pub fn w5_header(messages: List[W5Msg]) -> Result[Bytes, StdError]:
+    var body: List[Bytes] = []
+    for m in messages:
+        if len(m.data) > 65535:
+            return Err(StdError("E_FRAME_FORMAT", "HDF5: a message of " + int_to_text(len(m.data)) + " bytes does not fit an object header (the limit is 65535; an attribute that large would need dense storage)", "", 0, 0))
+        set body = list_push(body, w5_cat([bytes_from_ints([m.type]), w5_u(len(m.data), 2), bytes_from_ints([0]), m.data]))
+    let joined = w5_cat(body)
+    var code = 0
+    var width = 1
+    if len(joined) >= 256:
+        set code = 1
+        set width = 2
+    if len(joined) >= 65536:
+        set code = 2
+        set width = 4
+    let head = w5_cat([bytes_from_text("OHDR"), bytes_from_ints([2, code]), w5_u(len(joined), width), joined])
+    return Ok(w5_cat([head, w5_u(h5_lookup3(head), 4)]))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The file as it is built: the bytes so far, in pieces, and where the next piece goes
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record W5:
+    parts: List[Bytes]
+    pos: Int
+
+pub record W5At:
+    w: W5
+    addr: Int
+
+pub fn w5_new() -> W5:
+    return W5([w5_zeros(48)], 48)
+
+# Appends `data`, aligned to 8 bytes, and gives its address.
+pub fn w5_put(w: W5, data: Bytes) -> W5At:
+    let pad = (8 - w.pos % 8) % 8
+    var parts = w.parts
+    var pos = w.pos
+    if pad > 0:
+        set parts = list_push(parts, w5_zeros(pad))
+        set pos = pos + pad
+    let addr = pos
+    set parts = list_push(parts, data)
+    return W5At(W5(parts, pos + len(data)), addr)
+
+# The finished file: the superblock in front, the root group at `root`.
+pub fn w5_finish(w: W5, root: Int) -> Bytes:
+    let head = w5_cat([bytes_from_ints([137, 72, 68, 70, 13, 10, 26, 10, 2, 8, 8, 0]), w5_u(0, 8), w5_u(w5_undef(), 8), w5_u(w.pos, 8), w5_u(root, 8)])
+    let first = w5_cat([head, w5_u(h5_lookup3(head), 4)])
+    return w5_cat(list_concat([first], list_slice(w.parts, 1, len(w.parts))))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Global heaps and variable-length elements
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record W5Heaped:
+    w: W5
+    refs: List[Bytes]
+
+# Puts the payloads `blocks` in global heap collections (60000 objects at most to a collection); gives, for each payload, the
+# 12 bytes a variable-length element keeps after its length: the collection's address and the object's index. `counts` is the
+# length each element states (the number of items of a sequence, or the number of bytes of a string).
+pub fn w5_heap_put(w: W5, blocks: List[Bytes], counts: List[Int]) -> W5Heaped:
+    var placed = w
+    var out: List[Bytes] = []
+    var at = 0
+    while at < len(blocks):
+        let upto = h5_min(len(blocks), at + 60000)
+        var body: List[Bytes] = []
+        var used = 16
+        var k = at
+        while k < upto:
+            let size = len(blocks[k])
+            let padded = (size + 7) // 8 * 8
+            set body = list_push(body, w5_cat([w5_u(k - at + 1, 2), w5_u(1, 2), w5_u(0, 4), w5_u(size, 8), blocks[k], w5_zeros(padded - size)]))
+            set used = used + 16 + padded
+            set k = k + 1
+        var total = h5_max(4096, used + 16)
+        set total = (total + 7) // 8 * 8
+        let free = total - used - 16
+        let collection = w5_cat(list_concat(list_concat([bytes_from_text("GCOL"), bytes_from_ints([1, 0, 0, 0]), w5_u(total, 8)], body), [w5_u(0, 2), w5_u(0, 2), w5_u(0, 4), w5_u(free + 16, 8), w5_zeros(free)]))
+        let put = w5_put(placed, collection)
+        set placed = put.w
+        set k = at
+        while k < upto:
+            set out = list_push(out, w5_cat([w5_u(put.addr, 8), w5_u(k - at + 1, 4)]))
+            set k = k + 1
+        set at = upto
+    return W5Heaped(placed, out)
+
+# The datatype of a variable-length sequence of `base` (a datatype message); `string` for a text.
+pub fn w5_type_vlen(base: Bytes, string: Bool) -> Bytes:
+    var kind = 0
+    if string:
+        set kind = 1
+    return w5_cat([bytes_from_ints([25, kind, 0, 0]), w5_u(16, 4), base])
+
+# ---------------------------------------------------------------------------------------------------------------
+# Entries: the groups and datasets of a file, by path
+# ---------------------------------------------------------------------------------------------------------------
+
+# kind 0 group, 1 contiguous dataset, 2 chunked dataset (stored chunks as given), 3 variable-length dataset (one row each).
+pub record W5Entry:
+    path: Text
+    kind: Int
+    datatype: Bytes
+    dims: List[Int]
+    maxdims: List[Int]
+    fill: Bytes
+    data: Bytes
+    chunk: List[Int]
+    offsets: List[List[Int]]
+    stored: List[Bytes]
+    masks: List[Int]
+    filters: Bytes
+    vlens: List[Bytes]
+    vcounts: List[Int]
+    attrs: List[Bytes]
+
+fn w5_no_ints() -> List[Int]:
+    let none: List[Int] = []
+    return none
+
+fn w5_no_rows() -> List[List[Int]]:
+    let none: List[List[Int]] = []
+    return none
+
+pub fn w5_e_group(path: Text, attrs: List[Bytes]) -> W5Entry:
+    return W5Entry(path, 0, w5_empty(), w5_no_ints(), w5_no_ints(), w5_empty(), w5_empty(), w5_no_ints(), w5_no_rows(), w5_none(), w5_no_ints(), w5_empty(), w5_none(), w5_no_ints(), attrs)
+
+pub fn w5_e_contig(path: Text, datatype: Bytes, dims: List[Int], data: Bytes, attrs: List[Bytes]) -> W5Entry:
+    return W5Entry(path, 1, datatype, dims, w5_no_ints(), w5_empty(), data, w5_no_ints(), w5_no_rows(), w5_none(), w5_no_ints(), w5_empty(), w5_none(), w5_no_ints(), attrs)
+
+# A chunked dataset whose chunks are stored already (`stored`, with the start of each in `offsets` and the filter mask of each).
+pub fn w5_e_chunked(path: Text, datatype: Bytes, dims: List[Int], maxdims: List[Int], fill: Bytes, chunk: List[Int], offsets: List[List[Int]], stored: List[Bytes], masks: List[Int], filters: Bytes, attrs: List[Bytes]) -> W5Entry:
+    return W5Entry(path, 2, datatype, dims, maxdims, fill, w5_empty(), chunk, offsets, stored, masks, filters, w5_none(), w5_no_ints(), attrs)
+
+# A dataset of variable-length elements, one payload each, `counts` the length each states; `base` is the element's base type.
+pub fn w5_e_vlen(path: Text, datatype: Bytes, vlens: List[Bytes], counts: List[Int], attrs: List[Bytes]) -> W5Entry:
+    return W5Entry(path, 3, datatype, [len(vlens)], [0 - 1], w5_empty(), w5_empty(), w5_no_ints(), w5_no_rows(), w5_none(), w5_no_ints(), w5_empty(), vlens, counts, attrs)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Chunk indexes: a version 1 B-tree, nodes of 64 entries at most, each node padded to its full size
+# ---------------------------------------------------------------------------------------------------------------
+
+record W5Leaf:
+    offsets: List[Int]
+    size: Int
+    mask: Int
+    addr: Int
+
+fn w5_key(size: Int, mask: Int, offsets: List[Int]) -> Bytes:
+    var parts: List[Bytes] = [w5_u(size, 4), w5_u(mask, 4)]
+    for o in offsets:
+        set parts = list_push(parts, w5_u(o, 8))
+    set parts = list_push(parts, w5_u(0, 8))
+    return w5_cat(parts)
+
+fn w5_node(level: Int, nd: Int, entries: List[W5Leaf], right: List[Int], left_addr: Int, right_addr: Int) -> Bytes:
+    let key_size = 8 + 8 * (nd + 1)
+    let full = 24 + 64 * 8 + 65 * key_size
+    var parts: List[Bytes] = [bytes_from_text("TREE"), bytes_from_ints([1, level]), w5_u(len(entries), 2), w5_u(left_addr, 8), w5_u(right_addr, 8)]
+    var used = 24
+    for e in entries:
+        set parts = list_push(parts, w5_key(e.size, e.mask, e.offsets))
+        set parts = list_push(parts, w5_u(e.addr, 8))
+        set used = used + key_size + 8
+    set parts = list_push(parts, w5_key(0, 0, right))
+    set used = used + key_size
+    set parts = list_push(parts, w5_zeros(full - used))
+    return w5_cat(parts)
+
+# Writes the index over the chunks (in the order of their offsets); gives the address of its root node. `extent` is the first
+# offset past the last chunk, in each dimension.
+fn w5_btree(w: W5, leaves: List[W5Leaf], nd: Int, extent: List[Int]) -> W5At:
+    var placed = w
+    var level = 0
+    var current = leaves
+    var right = extent
+    let key_size = 8 + 8 * (nd + 1)
+    let full = 24 + 64 * 8 + 65 * key_size
+    if len(current) == 0:
+        let empty: List[W5Leaf] = []
+        return w5_put(placed, w5_node(0, nd, empty, extent, w5_undef(), w5_undef()))
+    while true:
+        let nodes = (len(current) + 63) // 64
+        let pad = (8 - placed.pos % 8) % 8
+        let base = placed.pos + pad
+        var next: List[W5Leaf] = []
+        var i = 0
+        var n = 0
+        while n < nodes:
+            let upto = h5_min(len(current), i + 64)
+            let group = list_slice(current, i, upto)
+            var edge = right
+            if upto < len(current):
+                set edge = current[upto].offsets
+            var left_addr = w5_undef()
+            var right_addr = w5_undef()
+            if n > 0:
+                set left_addr = base + (n - 1) * full
+            if n < nodes - 1:
+                set right_addr = base + (n + 1) * full
+            let at = w5_put(placed, w5_node(level, nd, group, edge, left_addr, right_addr))
+            set placed = at.w
+            set next = list_push(next, W5Leaf(group[0].offsets, 0, 0, at.addr))
+            set i = upto
+            set n = n + 1
+        if nodes == 1:
+            return W5At(placed, next[0].addr)
+        set current = next
+        set level = level + 1
+    return W5At(placed, 0)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Object headers of datasets and groups
+# ---------------------------------------------------------------------------------------------------------------
+
+fn w5_layout_chunked(addr: Int, chunk: List[Int], elem: Int) -> Bytes:
+    var parts: List[Bytes] = [bytes_from_ints([3, 2, len(chunk) + 1]), w5_u(addr, 8)]
+    for c in chunk:
+        set parts = list_push(parts, w5_u(c, 4))
+    set parts = list_push(parts, w5_u(elem, 4))
+    return w5_cat(parts)
+
+fn w5_fill_message(entry: W5Entry) -> W5Msg:
+    if len(entry.fill) > 0:
+        return W5Msg(5, entry.fill)
+    return w5_fill()
+
+fn w5_emit_dataset(w: W5, entry: W5Entry) -> Result[W5At, StdError]:
+    var placed = w
+    var messages: List[W5Msg] = []
+    if entry.kind == 1:
+        var addr = w5_undef()
+        if len(entry.data) > 0:
+            let at = w5_put(placed, entry.data)
+            set placed = at.w
+            set addr = at.addr
+        set messages = [W5Msg(1, w5_space(entry.dims, entry.maxdims)), W5Msg(3, entry.datatype), w5_fill_message(entry), W5Msg(8, w5_cat([bytes_from_ints([3, 1]), w5_u(addr, 8), w5_u(len(entry.data), 8)]))]
+    else if entry.kind == 2 or entry.kind == 3:
+        var chunk = entry.chunk
+        var offsets = entry.offsets
+        var stored = entry.stored
+        var masks = entry.masks
+        var elem = 0
+        var dims = entry.dims
+        var datatype = entry.datatype
+        if entry.kind == 3:
+            # one row per element: a 16-byte reference to the heap object each
+            var blocks: List[Bytes] = []
+            for v in entry.vlens:
+                set blocks = list_push(blocks, v)
+            let heaped = w5_heap_put(placed, blocks, entry.vcounts)
+            set placed = heaped.w
+            var rows: List[Bytes] = []
+            var k = 0
+            while k < len(entry.vlens):
+                set rows = list_push(rows, w5_cat([w5_u(entry.vcounts[k], 4), heaped.refs[k]]))
+                set k = k + 1
+            let body = w5_cat(rows)
+            set chunk = [h5_max(1, len(entry.vlens))]
+            set elem = 16
+            set offsets = [[0]]
+            set masks = [0]
+            if len(entry.vlens) == 0:
+                set offsets = w5_no_rows()
+                set masks = w5_no_ints()
+                set stored = w5_none()
+            else:
+                set stored = [w5_cat([body, w5_zeros((chunk[0] - len(entry.vlens)) * 16)])]
+        else:
+            set elem = w5_elem_size(entry)
+        var leaves: List[W5Leaf] = []
+        var k = 0
+        var extent: List[Int] = []
+        while k < len(stored):
+            let at = w5_put(placed, stored[k])
+            set placed = at.w
+            set leaves = list_push(leaves, W5Leaf(offsets[k], len(stored[k]), masks[k], at.addr))
+            set k = k + 1
+        if len(leaves) > 0:
+            let last = offsets[len(offsets) - 1]
+            var d = 0
+            while d < len(last):
+                set extent = list_push(extent, last[d] + chunk[d])
+                set d = d + 1
+        else:
+            var d = 0
+            while d < len(chunk):
+                set extent = list_push(extent, 0)
+                set d = d + 1
+        let tree = w5_btree(placed, leaves, len(chunk), extent)
+        set placed = tree.w
+        set messages = [W5Msg(1, w5_space(dims, entry.maxdims)), W5Msg(3, datatype), w5_fill_message(entry)]
+        if len(entry.filters) > 0:
+            set messages = list_push(messages, W5Msg(11, entry.filters))
+        set messages = list_push(messages, W5Msg(8, w5_layout_chunked(tree.addr, chunk, elem)))
+    else:
+        return Err(w5_fail("an entry of kind " + int_to_text(entry.kind) + " is not a dataset"))
+    for a in entry.attrs:
+        set messages = list_push(messages, W5Msg(12, a))
+    return Ok(w5_put(placed, w5_header(messages)?))
+
+# The size in bytes of one element of an entry's datatype (the first four bytes after the class word of a datatype message).
+fn w5_elem_size(entry: W5Entry) -> Int:
+    return h5_ux(entry.datatype, 4, 4)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Groups, children first
+# ---------------------------------------------------------------------------------------------------------------
+
+fn w5_parent_of(path: Text) -> Text:
+    var at = len(path) - 1
+    while at > 0 and bytes_slice(bytes_from_text(path), at, at + 1) != bytes_from_text("/"):
+        set at = at - 1
+    if at <= 0:
+        return ""
+    return text_slice(path, 0, at)
+
+fn w5_child_name(path: Text, prefix: Text) -> Text:
+    let rest = text_slice(path, len(prefix) + 1, len(path))
+    let cut = text_find(rest, "/", 0)
+    if cut < 0:
+        return rest
+    return text_slice(rest, 0, cut)
+
+fn w5_emit_group(w: W5, entries: List[W5Entry], prefix: Text, attrs: List[Bytes]) -> Result[W5At, StdError]:
+    var placed = w
+    var links: List[W5Link] = []
+    var seen: List[Text] = []
+    for e in entries:
+        if text_starts_with(e.path, prefix + "/") and len(e.path) > len(prefix) + 1:
+            let name = w5_child_name(e.path, prefix)
+            if not list_contains(seen, name):
+                set seen = list_push(seen, name)
+                let child = prefix + "/" + name
+                var found: Option[W5Entry] = None
+                for c in entries:
+                    if c.path == child:
+                        set found = Some(c)
+                var at = 0
+                match found:
+                    Some(c):
+                        if c.kind == 0:
+                            let group = w5_emit_group(placed, entries, child, c.attrs)?
+                            set placed = group.w
+                            set at = group.addr
+                        else:
+                            let ds = w5_emit_dataset(placed, c)?
+                            set placed = ds.w
+                            set at = ds.addr
+                    None:
+                        let group = w5_emit_group(placed, entries, child, w5_none())?
+                        set placed = group.w
+                        set at = group.addr
+                set links = list_push(links, W5Link(name, at))
+    return w5_group(placed, links, attrs)
+
+# The bytes of the whole file for the entries (the root group's own attributes are those of the entry at "/", if any).
+pub fn w5_build(entries: List[W5Entry]) -> Result[Bytes, StdError]:
+    var root_attrs: List[Bytes] = []
+    var rest: List[W5Entry] = []
+    for e in entries:
+        if e.path == "/":
+            set root_attrs = e.attrs
+        else:
+            set rest = list_push(rest, e)
+    let root = w5_emit_group(w5_new(), rest, "", root_attrs)?
+    return Ok(w5_finish(root.w, root.addr))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Chunked data, compressed here
+# ---------------------------------------------------------------------------------------------------------------
+
+# The pipeline message for a filter list: shuffle (when `shuffle` is the element size, over 1), then deflate (`zlib`) or bzip2.
+pub fn w5_pipeline(lib: Text, level: Int, shuffle: Int) -> Bytes:
+    if level <= 0:
+        return w5_empty()
+    var count = 1
+    var body: List[Bytes] = []
+    if shuffle > 1:
+        set count = 2
+        set body = list_push(body, w5_cat([w5_u(2, 2), w5_u(0, 2), w5_u(1, 2), w5_u(shuffle, 4)]))
+    if lib == "bzip2":
+        set body = list_push(body, w5_cat([w5_u(307, 2), w5_u(0, 2), w5_u(1, 2), w5_u(level, 4)]))
+    else:
+        set body = list_push(body, w5_cat([w5_u(1, 2), w5_u(0, 2), w5_u(1, 2), w5_u(level, 4)]))
+    return w5_cat(list_concat([bytes_from_ints([2, count])], body))
+
+pub fn w5_shuffle(data: Bytes, size: Int) -> Bytes:
+    if size <= 1 or len(data) == 0:
+        return data
+    let elements = len(data) // size
+    if elements == 0:
+        return data
+    let used = elements * size
+    let shaped = array_reshape(array_u8_from_bytes(bytes_slice(data, 0, used)), [elements, size])
+    let moved = array_to_bytes(array_flatten(array_transpose(shaped)))
+    if used == len(data):
+        return moved
+    return w5_cat([moved, bytes_slice(data, used, len(data))])
+
+fn w5_pack(data: Bytes, lib: Text, level: Int, shuffle: Int) -> Result[Bytes, StdError]:
+    if level <= 0:
+        return Ok(data)
+    let shuffled = w5_shuffle(data, shuffle)
+    if lib == "bzip2":
+        return Ok(bzip2_compress(shuffled))
+    match zlib_compress_level(shuffled, level):
+        Ok(packed):
+            return Ok(packed)
+        Err(problem):
+            return Err(w5_fail("compression failed: " + problem.message))
+
+# A one-dimensional chunked dataset of `rows` rows of `row_size` bytes (the way PyTables keeps a table: it can grow, `chunk_rows`
+# rows to a chunk), compressed with `lib` at `level` (0: not) after a shuffle by `shuffle` bytes.
+pub fn w5_e_rows(path: Text, datatype: Bytes, rows: Int, row_size: Int, data: Bytes, chunk_rows: Int, lib: Text, level: Int, shuffle: Int, attrs: List[Bytes]) -> Result[W5Entry, StdError]:
+    if chunk_rows < 1:
+        return Err(w5_fail("a chunk of no rows"))
+    let chunk_bytes = chunk_rows * row_size
+    var offsets: List[List[Int]] = []
+    var stored: List[Bytes] = []
+    var masks: List[Int] = []
+    var at = 0
+    while at < rows:
+        let upto = h5_min(rows, at + chunk_rows)
+        var piece = bytes_slice(data, at * row_size, upto * row_size)
+        if len(piece) < chunk_bytes:
+            set piece = w5_cat([piece, w5_zeros(chunk_bytes - len(piece))])
+        set stored = list_push(stored, w5_pack(piece, lib, level, shuffle)?)
+        set offsets = list_push(offsets, [at])
+        set masks = list_push(masks, 0)
+        set at = upto
+    return Ok(w5_e_chunked(path, datatype, [rows], [0 - 1], w5_empty(), [chunk_rows], offsets, stored, masks, w5_pipeline(lib, level, shuffle), attrs))
+
+# Writes `data` to `path` through a file beside it that is renamed over it: a stopped write leaves the old file whole.
+pub fn w5_write_atomic(path: Text, data: Bytes) -> Result[Int, StdError]:
+    var number = 0
+    var temporary = path + ".part0"
+    while number < 1000:
+        set temporary = path + ".part" + int_to_text(number)
+        match fs_exists(temporary):
+            Ok(taken):
+                if not taken:
+                    break
+            Err(problem):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+        set number = number + 1
+    match write_bytes(temporary, data):
+        Ok(_written):
+            let _ok = 0
+        Err(problem):
+            let _gone = fs_remove(temporary)
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+    match fs_rename(temporary, path):
+        Ok(_moved):
+            return Ok(len(data))
+        Err(problem):
+            let _gone = fs_remove(temporary)
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Groups and the fill message
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record W5Link:
+    name: Text
+    addr: Int
+
+fn w5_link_msg(link: W5Link) -> Result[W5Msg, StdError]:
+    let raw = bytes_from_text(link.name)
+    if len(raw) == 0 or len(raw) > 255:
+        return Err(w5_fail("a name of " + int_to_text(len(raw)) + " bytes (names are 1 to 255 bytes)"))
+    return Ok(W5Msg(6, w5_cat([bytes_from_ints([1, 0, len(raw)]), raw, w5_u(link.addr, 8)])))
+
+pub fn w5_group(w: W5, links: List[W5Link], attrs: List[Bytes]) -> Result[W5At, StdError]:
+    var messages: List[W5Msg] = [W5Msg(2, w5_cat([bytes_from_ints([0, 0]), w5_u(w5_undef(), 8), w5_u(w5_undef(), 8)])), W5Msg(10, bytes_from_ints([0, 0]))]
+    for link in links:
+        set messages = list_push(messages, w5_link_msg(link)?)
+    for a in attrs:
+        set messages = list_push(messages, W5Msg(12, a))
+    let header = w5_header(messages)?
+    return Ok(w5_put(w, header))
+
+# The fill message: allocated when written, never filled, no value.
+pub fn w5_fill() -> W5Msg:
+    return W5Msg(5, bytes_from_ints([2, 2, 2, 0]))

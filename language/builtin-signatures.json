@@ -6061,6 +6061,24 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "BytesExpand"
+    },
+    {
+      "name": "native_lzo_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzoDecompress"
+    },
+    {
+      "name": "native_blosc_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BloscDecompress"
     }
   ]
 }

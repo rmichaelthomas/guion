@@ -57,6 +57,7 @@ pub mod data;
     clippy::type_complexity
 )]
 pub mod deflate;
+mod frames_hdf;
 pub mod frames_host;
 mod frames_json;
 mod frames_sas;

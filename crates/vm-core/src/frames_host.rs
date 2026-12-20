@@ -354,6 +354,12 @@ pub fn run_frames(
         FramesFunction::InfiniteRows => crate::frames_text::infinite_rows(&operands, span)?,
         FramesFunction::FiniteFlags => crate::frames_text::finite_flags(&operands, budget, span)?,
         FramesFunction::F64Blank => crate::frames_text::f64_blank(&operands, budget, span)?,
+        FramesFunction::LzoDecompress => {
+            crate::frames_hdf::lzo_decompress(&operands, budget, span)?
+        }
+        FramesFunction::BloscDecompress => {
+            crate::frames_hdf::blosc_decompress(&operands, budget, span)?
+        }
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

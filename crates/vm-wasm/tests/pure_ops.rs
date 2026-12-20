@@ -1918,6 +1918,42 @@ fn main() -> Int:
     );
 }
 
+/// `native_lzo_decompress` and `native_blosc_decompress` (codes 36 and 37, format 116) give the browser VM the same answers as
+/// the native runtime, the `Err` of damaged data and of a wrong stated size included.
+#[test]
+fn browser_lzo_and_blosc_functions_match_native() {
+    agree(
+        "frames-lzo-blosc",
+        r##"import "std:types"
+
+fn shown(result: Result[Bytes, StdError]) -> Text:
+    match result:
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(array_sum(array_to_i64(array_u8_from_bytes(data))))
+        Err(problem):
+            return problem.code
+
+fn transcript() -> Text:
+    let lzo = bytes_from_ints([25, 97, 98, 99, 100, 101, 102, 103, 104, 17, 0, 0])
+    var out = shown(native_lzo_decompress(lzo, 8))
+    set out = out + "|" + shown(native_lzo_decompress(lzo, 7))
+    set out = out + "|" + shown(native_lzo_decompress(bytes_from_ints([25, 97]), 8))
+    set out = out + "|" + shown(native_lzo_decompress(lzo, 0 - 1))
+    set out = out + "|" + shown(native_lzo_decompress(bytes_from_ints([]), 0))
+    let blosc = bytes_from_ints([2, 1, 2, 1, 4, 0, 0, 0, 4, 0, 0, 0, 20, 0, 0, 0, 1, 2, 3, 4])
+    set out = out + "|" + shown(native_blosc_decompress(blosc, 4))
+    set out = out + "|" + shown(native_blosc_decompress(blosc, 5))
+    set out = out + "|" + shown(native_blosc_decompress(bytes_from_ints([1, 2, 3]), 4))
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["8:804|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|E_LZO_DATA|4:10|E_BLOSC_DATA|E_BLOSC_DATA"],
+    );
+}
+
 /// The Frames operations that touch files answer `R_HOST_UNSUPPORTED`, as their neighbours do.
 #[test]
 fn frames_round_two_file_operations_are_unsupported_in_the_browser() {

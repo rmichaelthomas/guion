@@ -7160,6 +7160,16 @@ pub enum FramesFunction {
     /// infinity); any other width, or bytes that are not a whole number of values, give an empty
     /// array. Pure.
     FiniteFlags,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZO1X data (the
+    /// HDF5 filter that PyTables writes as 305) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an `Err`.
+    /// Pure.
+    LzoDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): a Blosc 1
+    /// chunk, or the Blosc 2 frame that PyTables stores, decompressed into exactly `size` bytes
+    /// (BloscLZ, LZ4, zlib and Zstandard blocks, byte and bit shuffle). Anything that does not fit
+    /// its own header, or a result of another size, is an `Err`. Pure.
+    BloscDecompress,
 }
 
 impl FramesFunction {
@@ -7169,6 +7179,8 @@ impl FramesFunction {
     /// The first format of the JSON reader, the row writer, the SQLite column functions, the text
     /// cell reader and the HTML reader.
     pub const IO_FIRST_FORMAT: u32 = 115;
+    /// The first format of the HDF5 filter kernels (LZO and Blosc).
+    pub const HDF_FIRST_FORMAT: u32 = 116;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7196,11 +7208,14 @@ impl FramesFunction {
             | FramesFunction::F64Blank
             | FramesFunction::InfiniteRows
             | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
+            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => {
+                Self::HDF_FIRST_FORMAT
+            }
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 36] = [
+    pub const ALL: [FramesFunction; 38] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7237,6 +7252,8 @@ impl FramesFunction {
         FramesFunction::F64Blank,
         FramesFunction::InfiniteRows,
         FramesFunction::FiniteFlags,
+        FramesFunction::LzoDecompress,
+        FramesFunction::BloscDecompress,
     ];
 
     pub fn code(self) -> u8 {
@@ -7285,6 +7302,8 @@ impl FramesFunction {
             FramesFunction::F64Blank => "F64Blank",
             FramesFunction::InfiniteRows => "InfiniteRows",
             FramesFunction::FiniteFlags => "FiniteFlags",
+            FramesFunction::LzoDecompress => "LzoDecompress",
+            FramesFunction::BloscDecompress => "BloscDecompress",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7331,6 +7350,8 @@ impl FramesFunction {
                 | FramesFunction::F64Blank
                 | FramesFunction::InfiniteRows
                 | FramesFunction::FiniteFlags
+                | FramesFunction::LzoDecompress
+                | FramesFunction::BloscDecompress
         )
     }
 
@@ -7408,6 +7429,9 @@ impl FramesFunction {
             FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
             FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
             FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
+            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => {
+                vec![Type::Bytes, Type::Int]
+            }
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7524,6 +7548,10 @@ impl FramesFunction {
             FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
+            FramesFunction::LzoDecompress | FramesFunction::BloscDecompress => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
@@ -8229,7 +8257,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 115;
+    pub const CURRENT_VERSION: u32 = 116;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8648,6 +8676,13 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::HDF_FIRST_FORMAT && artifact_uses_frames_hdf(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's LZO and Blosc kernels require artifact format 116",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
@@ -11619,7 +11654,15 @@ fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
 fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
-            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::IO_FIRST_FORMAT)
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::IO_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_hdf(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::HDF_FIRST_FORMAT)
         })
     })
 }
