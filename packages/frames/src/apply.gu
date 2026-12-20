@@ -972,11 +972,16 @@ pub fn row_bool(row: FrameRow, name: Text) -> Option[Bool]:
         return Some(cell.flag)
     return None
 
-pub fn row_timestamp(row: FrameRow, name: Text) -> Option[Instant]:
+# The timestamp of a cell as an `Instant` (which holds whole microseconds): `Ok(None)` when the cell is missing or is not a
+# timestamp. A cell of a nanosecond column with digits below the microsecond is `E_FRAME_VALUE`, never silently floored: read
+# it with `row_get`, whose `Scalar` carries them in `nanos`.
+pub fn row_timestamp(row: FrameRow, name: Text) -> Result[Option[Instant], StdError]:
     let cell = row_get(row, name)
     if not cell.missing and cell.kind == "timestamp":
-        return Some(Instant(cell.int))
-    return None
+        if cell.nanos != 0:
+            return Err(frame_error("E_FRAME_VALUE", "`" + name + "` has " + int_to_text(cell.nanos) + " nanoseconds below the microsecond, which an Instant cannot hold (read it with row_get, whose Scalar carries them)"))
+        return Ok(Some(Instant(cell.int)))
+    return Ok(None)
 
 fn frame_row_scalars(frame: Frame, f: fn(FrameRow) -> Scalar) -> List[Scalar]:
     var out: List[Scalar] = []

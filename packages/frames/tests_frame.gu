@@ -3060,7 +3060,7 @@ fn ap_probe(row: FrameRow) -> Text:
         set out = out + "!"
     if scalar_is_missing(row_get(row, "zz")):
         set out = out + "?"
-    match row_timestamp(row, "a"):
+    match unwrap(row_timestamp(row, "a")):
         Some(at):
             set out = out + "T"
         None:
@@ -3068,7 +3068,7 @@ fn ap_probe(row: FrameRow) -> Text:
     return out
 
 fn ap_ts_row(row: FrameRow) -> Int:
-    match row_timestamp(row, "ts"):
+    match unwrap(row_timestamp(row, "ts")):
         Some(at):
             return at.unix_microseconds
         None:

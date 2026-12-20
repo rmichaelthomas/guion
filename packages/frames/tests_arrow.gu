@@ -911,3 +911,87 @@ fn test_review_flatbuffer_loops_dictionaries_file() -> Unit:
 fn test_review_flatbuffer_loops_numbers_stream() -> Unit:
     assert(loop_mutants("fixtures/binary/arrow/numbers.arrows", 0, 1504) > 300)
 
+
+# ---- Hostile schemas: offsets that all point at the same place -----------------------------------------------------
+# Every offset is bounds-checked, but the walk of a schema must also be bounded in total: fields may share one table of a
+# million children, or one long name. Each of these is a few megabytes at most and must be refused (Err) at once.
+
+fn hs_u32s(values: Array[i64]) -> Bytes:
+    return array_to_bytes(array_to_i32(values))
+
+fn hs_u16(value: Int) -> List[Int]:
+    return [value % 256, value // 256]
+
+fn hs_string(name_len: Int) -> Bytes:
+    return bytes_join([hs_u32s(array_i64([name_len])), array_to_bytes(array_u8_full([name_len + 1], 110))])
+
+# A stream holding a schema of `top` fields that all are one field table. That field has `kids` children, all one leaf, a name
+# of `name_len` bytes and `pairs` key-value entries, all one pair.
+fn hs_stream(top: Int, kids: Int, name_len: Int, pairs: Int) -> Bytes:
+    let field_vt = 46 + 4 * top
+    let field_at = field_vt + 18
+    let name_at = field_at + 20
+    let name_bytes = hs_string(name_len)
+    let after_name = name_at + len(name_bytes)
+    var children_at = 0
+    var leaf_vt = after_name
+    if kids > 0:
+        set children_at = after_name
+        set leaf_vt = after_name + 4 + 4 * kids
+    let leaf_at = leaf_vt + 18
+    let leaf_name_at = leaf_at + 20
+    let leaf_end = leaf_name_at + len(hs_string(1))
+    let pairs_at = leaf_end
+    let pair_at = pairs_at + 4 + 4 * pairs + 8
+    var code = 2
+    var children_slot = 0
+    var pairs_slot = 0
+    if kids > 0:
+        set code = 13
+        set children_slot = 8
+    if pairs > 0:
+        set pairs_slot = 16
+    let head = bytes_join([hs_u32s(array_i64([14])), bytes_from_ints(list_concat(list_concat(hs_u16(10), hs_u16(12)), list_concat(list_concat(hs_u16(0), hs_u16(8)), hs_u16(4)))), hs_u32s(array_i64([10, 16])), bytes_from_ints([1, 0, 0, 0]), bytes_from_ints(list_concat(list_concat(hs_u16(8), hs_u16(8)), list_concat(hs_u16(0), hs_u16(4)))), hs_u32s(array_i64([8, 4])), hs_u32s(array_i64([top])), hs_u32s(array_sub(array_i64_full([top], field_at - 46), array_mul_scalar(array_i64_range(0, top, 1), 4)))])
+    var field_vtable: List[Int] = list_concat(list_concat(hs_u16(18), hs_u16(20)), list_concat(list_concat(hs_u16(4), hs_u16(0)), list_concat(hs_u16(12), hs_u16(0))))
+    set field_vtable = list_concat(field_vtable, list_concat(list_concat(hs_u16(0), hs_u16(children_slot)), hs_u16(pairs_slot)))
+    var children_ref = 0
+    if kids > 0:
+        set children_ref = children_at - (field_at + 8)
+    var pairs_ref = 0
+    if pairs > 0:
+        set pairs_ref = pairs_at - (field_at + 16)
+    let field = bytes_join([bytes_from_ints(field_vtable), hs_u32s(array_i64([18, name_at - (field_at + 4), children_ref])), bytes_from_ints([code, 0, 0, 0]), hs_u32s(array_i64([pairs_ref])), name_bytes])
+    var middle = bytes_from_ints([])
+    if kids > 0:
+        set middle = bytes_join([hs_u32s(array_i64([kids])), hs_u32s(array_sub(array_i64_full([kids], leaf_at - (children_at + 4)), array_mul_scalar(array_i64_range(0, kids, 1), 4)))])
+    var leaf_vtable: List[Int] = list_concat(list_concat(hs_u16(18), hs_u16(20)), list_concat(list_concat(hs_u16(4), hs_u16(0)), list_concat(hs_u16(12), hs_u16(0))))
+    set leaf_vtable = list_concat(leaf_vtable, list_concat(list_concat(hs_u16(0), hs_u16(0)), hs_u16(0)))
+    let leaf = bytes_join([bytes_from_ints(leaf_vtable), hs_u32s(array_i64([18, leaf_name_at - (leaf_at + 4), 0])), bytes_from_ints([2, 0, 0, 0]), hs_u32s(array_i64([0])), hs_string(1)])
+    var tail = bytes_from_ints([])
+    if pairs > 0:
+        # a vector of `pairs` entries all pointing at one key-value table (its key and its value are one-byte names)
+        let table_vt = pairs_at + 4 + 4 * pairs
+        set tail = bytes_join([hs_u32s(array_i64([pairs])), hs_u32s(array_sub(array_i64_full([pairs], pair_at - (pairs_at + 4)), array_mul_scalar(array_i64_range(0, pairs, 1), 4))), bytes_from_ints(list_concat(list_concat(hs_u16(8), hs_u16(12)), list_concat(hs_u16(4), hs_u16(8)))), hs_u32s(array_i64([8, 12, 8])), hs_string(1), hs_string(1)])
+    let metadata = bytes_join([head, field, middle, leaf, tail])
+    return bytes_join([bytes_from_ints([255, 255, 255, 255]), hs_u32s(array_i64([len(metadata)])), metadata])
+
+fn hs_refused(data: Bytes) -> Bool:
+    match frame_read_arrow_bytes(data):
+        Ok(frame):
+            return false
+        Err(problem):
+            return text_contains(problem.message, "more than its own size")
+
+fn test_hostile_an_unshared_schema_is_not_refused_for_its_size() -> Unit:
+    # one field with three children (nothing shared): the walk finishes within the budget, so the refusal below is the sharing
+    # (the leaves have no type table, which is a refusal of its own kind)
+    assert(hs_refused(hs_stream(1, 3, 4, 0)) == false)
+
+fn test_hostile_many_fields_sharing_one_table_of_many_children_are_refused_at_once() -> Unit:
+    assert(hs_refused(hs_stream(20000, 200000, 4, 0)))
+
+fn test_hostile_many_fields_sharing_one_long_name_are_refused_at_once() -> Unit:
+    assert(hs_refused(hs_stream(20000, 0, 200000, 0)))
+
+fn test_hostile_many_fields_sharing_one_list_of_key_values_are_refused_at_once() -> Unit:
+    assert(hs_refused(hs_stream(20000, 0, 4, 200000)))

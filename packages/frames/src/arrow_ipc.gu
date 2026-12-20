@@ -184,21 +184,49 @@ record ArSchema:
 fn ar_max_fields() -> Int:
     return 1000000
 
-fn ar_key_values(fb: ArFb, vector: Int) -> List[List[Text]]:
+# The schema is walked on one budget, spent on every field visited (16, less than the bytes of any real field), every vector element
+# followed (4, the bytes of its entry) and every byte of a name, zone or key-value text read. Offsets in Flatbuffers may all point at one place (many fields sharing one table of
+# a million children, or one long name), so a bound on each step does not bound the whole walk; the budget is the length
+# of the metadata, which an honest schema, whose tables do not overlap, cannot exceed. A schema that spends it is refused.
+fn ar_spend(budget: Int, cost: Int) -> Result[Int, StdError]:
+    if cost > budget:
+        return Err(ar_fail("the schema walks more than its own size (offsets that share tables, vectors or names), or has too many fields"))
+    return Ok(budget - cost)
+
+# The length in bytes of the text field `id` of `table` (0 when it holds none).
+fn ar_text_len(fb: ArFb, table: Int, id: Int) -> Int:
+    let at = arfb_ref(fb, table, id)
+    if at < 0 or not arfb_ok(fb, at, 4):
+        return 0
+    return arfb_uint(fb, at, 4)
+
+record ArKeyValues:
+    keys: List[Text]
+    values: List[Text]
+    left: Int
+
+fn ar_key_values(fb: ArFb, vector: Int, budget: Int) -> Result[ArKeyValues, StdError]:
     var keys: List[Text] = []
     var values: List[Text] = []
     let count = arfb_len(fb, vector, 4)
+    var left = ar_spend(budget, 4 * count)?
     var at = 0
     while at < count:
         let entry = arfb_element(fb, vector, at)
+        set left = ar_spend(left, ar_text_len(fb, entry, 0) + ar_text_len(fb, entry, 1))?
         set keys = list_push(keys, arfb_text_field(fb, entry, 0))
         set values = list_push(values, arfb_text_field(fb, entry, 1))
         set at = at + 1
-    return [keys, values]
+    return Ok(ArKeyValues(keys, values, left))
 
-fn ar_field(fb: ArFb, table: Int, depth: Int, budget: Int) -> Result[ArField, StdError]:
+record ArFieldOut:
+    field: ArField
+    left: Int
+
+fn ar_field(fb: ArFb, table: Int, depth: Int, budget_in: Int) -> Result[ArFieldOut, StdError]:
     if depth > 64:
         return Err(ar_fail("the schema nests fields deeper than 64 levels"))
+    var budget = ar_spend(budget_in, 16 + ar_text_len(fb, table, 0))?
     let name = arfb_text_field(fb, table, 0)
     let nullable = arfb_int(fb, table, 1, 1, false, 0) != 0
     let code = arfb_int(fb, table, 2, 1, false, 0)
@@ -224,6 +252,7 @@ fn ar_field(fb: ArFb, table: Int, depth: Int, budget: Int) -> Result[ArField, St
         set b = arfb_int(fb, type_table, 1, 4, true, 32)
     else if code == 10:
         set a = arfb_int(fb, type_table, 0, 2, true, 0)
+        set budget = ar_spend(budget, ar_text_len(fb, type_table, 1))?
         set tz = arfb_text_field(fb, type_table, 1)
     else if code == 11:
         set a = arfb_int(fb, type_table, 0, 2, true, 0)
@@ -236,6 +265,7 @@ fn ar_field(fb: ArFb, table: Int, depth: Int, budget: Int) -> Result[ArField, St
         # the type ids of the children (`tz` of a union holds them as `3,5,9`; empty means 0, 1, 2, ...)
         let id_vector = arfb_ref(fb, type_table, 1)
         let id_count = arfb_len(fb, id_vector, 4)
+        set budget = ar_spend(budget, 4 * id_count)?
         var id_at = 0
         var id_list: List[Text] = []
         while id_at < id_count:
@@ -259,16 +289,16 @@ fn ar_field(fb: ArFb, table: Int, depth: Int, budget: Int) -> Result[ArField, St
             return Err(ar_unsupported("a dictionary of a kind other than dense array"))
     let children_vector = arfb_ref(fb, table, 5)
     let child_count = arfb_len(fb, children_vector, 4)
-    if child_count > budget:
-        return Err(ar_fail("the schema has too many fields"))
+    set budget = ar_spend(budget, 4 * child_count)?
     var children: List[ArField] = []
     var at = 0
     while at < child_count:
-        let child = ar_field(fb, arfb_element(fb, children_vector, at), depth + 1, budget - child_count)?
-        set children = list_push(children, child)
+        let child = ar_field(fb, arfb_element(fb, children_vector, at), depth + 1, budget)?
+        set budget = child.left
+        set children = list_push(children, child.field)
         set at = at + 1
-    let pairs = ar_key_values(fb, arfb_ref(fb, table, 6))
-    return Ok(ArField(name, nullable, code, a, b, c, signed, tz, dict_id, index_bits, index_signed, ordered, children, pairs[0], pairs[1]))
+    let pairs = ar_key_values(fb, arfb_ref(fb, table, 6), budget)?
+    return Ok(ArFieldOut(ArField(name, nullable, code, a, b, c, signed, tz, dict_id, index_bits, index_signed, ordered, children, pairs.keys, pairs.values), pairs.left))
 
 fn ar_schema(fb: ArFb, header: Int) -> Result[ArSchema, StdError]:
     let vector = arfb_ref(fb, header, 1)
@@ -276,13 +306,15 @@ fn ar_schema(fb: ArFb, header: Int) -> Result[ArSchema, StdError]:
     if count > ar_max_fields():
         return Err(ar_fail("the schema has too many fields"))
     var fields: List[ArField] = []
+    var budget = ar_spend(array_size(fb.a), 4 * count)?
     var at = 0
     while at < count:
-        let field = ar_field(fb, arfb_element(fb, vector, at), 0, ar_max_fields())?
-        set fields = list_push(fields, field)
+        let field = ar_field(fb, arfb_element(fb, vector, at), 0, budget)?
+        set budget = field.left
+        set fields = list_push(fields, field.field)
         set at = at + 1
-    let pairs = ar_key_values(fb, arfb_ref(fb, header, 2))
-    return Ok(ArSchema(fields, pairs[0], pairs[1], arfb_int(fb, header, 0, 2, true, 0) == 1))
+    let pairs = ar_key_values(fb, arfb_ref(fb, header, 2), budget)?
+    return Ok(ArSchema(fields, pairs.keys, pairs.values, arfb_int(fb, header, 0, 2, true, 0) == 1))
 
 # ---------------------------------------------------------------------------------------------------------------
 # Messages

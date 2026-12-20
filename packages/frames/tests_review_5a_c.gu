@@ -319,3 +319,20 @@ fn test_review_c_clip_of_timestamps_keeps_the_nanoseconds_of_its_bounds() -> Uni
     assert(ints_of(made)[2] == 1578178800000000001)
     assert(ints_of(made)[4] == 1577946600500000000)
     assert(missing_of(made) == [false, false, false, true, false])
+
+fn rt_probe(row: FrameRow) -> Int:
+    match row_timestamp(row, "t"):
+        Ok(found):
+            match found:
+                Some(at):
+                    return at.unix_microseconds
+                None:
+                    return -1
+        Err(problem):
+            return -2
+
+fn test_review_c_row_timestamp_refuses_nanoseconds_an_instant_cannot_hold() -> Unit:
+    let whole = column_with_meta(column_from_timestamp("t", array_i64([1577836800123456000, 0]), array_bool([true, false])), "unit", "ns")
+    let digits = column_with_meta(column_from_timestamp("t", array_i64([1577836800123456789]), array_bool([true])), "unit", "ns")
+    assert(ints_of(unwrap(frame_apply_rows_i64(unwrap(frame_new([whole])), rt_probe))) == [1577836800123456, -1])
+    assert(ints_of(unwrap(frame_apply_rows_i64(unwrap(frame_new([digits])), rt_probe))) == [-2])

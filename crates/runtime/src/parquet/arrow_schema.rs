@@ -8,6 +8,7 @@
 use super::metadata::FileMetaData;
 use super::{ColumnView, Kind};
 use guion_vm_core::{base64_standard_decode, base64_standard_encode};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// The `offsets` code a duration column carries in a leaf: 20 seconds, 21 milliseconds, 22 microseconds, 23 nanoseconds.
@@ -27,18 +28,44 @@ const MAX_FIELDS: usize = 1 << 20;
 
 // ---- reading ------------------------------------------------------------------------------
 
-struct Fb<'a>(&'a [u8]);
+/// A flatbuffer's bytes and the budget for the whole walk. Offsets in a flatbuffer may all point at one place, so bounds on
+/// each step do not bound the total work: every table visited, every vector entry followed and every byte of a name copied
+/// spends from one budget, set from the length of the entry (an honest schema's tables do not overlap, so it cannot visit
+/// more than its own size). When the budget runs out the whole entry is ignored.
+struct Fb<'a> {
+    bytes: &'a [u8],
+    budget: Cell<usize>,
+    spent_out: Cell<bool>,
+}
 
-impl Fb<'_> {
+impl<'a> Fb<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Fb {
+            bytes,
+            budget: Cell::new(bytes.len()),
+            spent_out: Cell::new(false),
+        }
+    }
+    /// Spends `cost` from the budget; `None` (and the entry is dropped) when it is gone.
+    fn spend(&self, cost: usize) -> Option<()> {
+        let left = self.budget.get();
+        if cost > left {
+            self.spent_out.set(true);
+            self.budget.set(0);
+            return None;
+        }
+        self.budget.set(left - cost);
+        Some(())
+    }
     fn u8_at(&self, at: usize) -> Option<u8> {
-        self.0.get(at).copied()
+        self.bytes.get(at).copied()
     }
     fn u16_at(&self, at: usize) -> Option<u16> {
-        let bytes = self.0.get(at..at.checked_add(2)?)?;
+        let bytes = self.bytes.get(at..at.checked_add(2)?)?;
         Some(u16::from_le_bytes([bytes[0], bytes[1]]))
     }
     fn u32_at(&self, at: usize) -> Option<u32> {
-        let bytes = self.0.get(at..at.checked_add(4)?)?;
+        let bytes = self.bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
     /// Where field `id` of the table at `table` is stored, or `None` when the table does not hold it.
@@ -64,43 +91,50 @@ impl Fb<'_> {
     fn table_field(&self, table: usize, id: usize) -> Option<usize> {
         self.follow(self.field(table, id)?)
     }
+    /// A name, copied; its bytes are spent from the budget.
     fn string_field(&self, table: usize, id: usize) -> Option<String> {
         let at = self.table_field(table, id)?;
         let len = self.u32_at(at)? as usize;
         let start = at.checked_add(4)?;
-        let bytes = self.0.get(start..start.checked_add(len)?)?;
+        let bytes = self.bytes.get(start..start.checked_add(len)?)?;
+        self.spend(len)?;
         String::from_utf8(bytes.to_vec()).ok()
     }
-    /// The tables of a vector-of-tables field.
-    fn table_vector(&self, table: usize, id: usize) -> Option<Vec<usize>> {
+    /// A vector-of-tables field as (where its entries start, how many); no entry is read or collected.
+    fn table_vector(&self, table: usize, id: usize) -> Option<(usize, usize)> {
         let at = self.table_field(table, id)?;
         let len = self.u32_at(at)? as usize;
-        if len > MAX_FIELDS || at.checked_add(4)?.checked_add(len.checked_mul(4)?)? > self.0.len() {
+        let first = at.checked_add(4)?;
+        if first.checked_add(len.checked_mul(4)?)? > self.bytes.len() {
             return None;
         }
-        let mut out = Vec::with_capacity(len);
-        for index in 0..len {
-            out.push(self.follow(at + 4 + index * 4)?);
-        }
-        Some(out)
+        Some((first, len))
+    }
+    /// The table the entry `index` of a vector points at; each entry followed spends one from the budget.
+    fn entry(&self, first: usize, index: usize) -> Option<usize> {
+        self.spend(1)?;
+        self.follow(first + index * 4)
     }
 }
 
 /// One field's stored columns, in Parquet's order: a list contributes its element, a struct its fields, a map its key and
-/// its value. `None` when the field is shaped in a way this does not follow.
+/// its value. `None` when the field is shaped in a way this does not follow (or the budget is gone).
 fn leaves(fb: &Fb<'_>, field: usize, depth: usize, out: &mut Vec<Hint>) -> Option<()> {
     if depth > MAX_DEPTH || out.len() > MAX_FIELDS {
         return None;
     }
+    // each table visited
+    fb.spend(1)?;
     let kind = fb.field(field, 2).and_then(|at| fb.u8_at(at)).unwrap_or(0);
     match kind {
         // List, LargeList, FixedSizeList, Struct_, Map: the children hold the leaves.
         12 | 16 | 21 | 13 | 17 => {
-            let children = fb.table_vector(field, 5)?;
-            if children.is_empty() {
+            let (first, len) = fb.table_vector(field, 5)?;
+            if len == 0 {
                 return None;
             }
-            for child in children {
+            for index in 0..len {
+                let child = fb.entry(first, index)?;
                 leaves(fb, child, depth + 1, out)?;
             }
             Some(())
@@ -137,7 +171,8 @@ fn leaves(fb: &Fb<'_>, field: usize, depth: usize, out: &mut Vec<Hint>) -> Optio
 }
 
 /// The hints of every top-level column named in the file's `ARROW:schema`, by name (the first of a repeated name), each
-/// with one entry per stored column. A column the schema describes in a way that does not match is left out.
+/// with one entry per stored column. A column the schema describes in a way that does not match is left out; an entry that
+/// is damaged, or that walks more than its own size allows, is ignored whole.
 pub fn read_hints(meta: &FileMetaData) -> HashMap<String, Vec<Hint>> {
     let mut found = HashMap::new();
     for (key, value) in &meta.key_value {
@@ -147,25 +182,36 @@ pub fn read_hints(meta: &FileMetaData) -> HashMap<String, Vec<Hint>> {
         let Some(bytes) = base64_standard_decode(value.trim()) else {
             continue;
         };
-        if let Some(fields) = schema_fields(&bytes) {
-            let fb = Fb(&bytes);
-            for field in fields {
+        let fb = Fb::new(&bytes);
+        if let Some((first, len)) = schema_fields(&fb) {
+            for index in 0..len {
+                let Some(field) = fb.entry(first, index) else {
+                    break;
+                };
                 let Some(name) = fb.string_field(field, 0) else {
+                    if fb.spent_out.get() {
+                        break;
+                    }
                     continue;
                 };
                 let mut hints = Vec::new();
                 if leaves(&fb, field, 0, &mut hints).is_some() {
                     found.entry(name).or_insert(hints);
                 }
+                if fb.spent_out.get() {
+                    break;
+                }
             }
+        }
+        if fb.spent_out.get() {
+            found.clear();
         }
         break;
     }
     found
 }
 
-fn schema_fields(bytes: &[u8]) -> Option<Vec<usize>> {
-    let fb = Fb(bytes);
+fn schema_fields(fb: &Fb<'_>) -> Option<(usize, usize)> {
     // An encapsulated message: a continuation marker, the length, then the message; older writers leave the marker out.
     let start = if fb.u32_at(0)? == 0xFFFF_FFFF { 8 } else { 4 };
     let message = fb.follow(start)?;
@@ -503,6 +549,173 @@ mod tests {
                 let _ = read_hints(&meta(&base64_standard_encode(&damaged)));
             }
         }
+    }
+
+    // ---- hostile shapes: offsets that all point at the same place ----
+
+    /// A field table of type `type_id` named `name`: (table, where its children pointer is).
+    fn field_table(
+        out: &mut Out,
+        type_id: u8,
+        name_at: Option<usize>,
+        name: &str,
+    ) -> (usize, usize) {
+        let (table, refs) = out.table(&[
+            (0, Slot::Ref),
+            (2, Slot::U8(type_id)),
+            (3, Slot::Ref),
+            (5, Slot::Ref),
+        ]);
+        let at = name_at.unwrap_or_else(|| out.string(name));
+        out.point(refs[0], at);
+        // the type table, empty
+        let (type_table, _) = out.table(&[]);
+        out.point(refs[1], type_table);
+        (table, refs[2])
+    }
+
+    /// Starts a schema message with `top` entries in its field vector; returns the buffer and where the entries start.
+    fn start(top: usize) -> (Out, usize, usize) {
+        let mut out = Out { buf: vec![0; 4] };
+        let (message, message_refs) =
+            out.table(&[(0, Slot::I16(4)), (1, Slot::U8(1)), (2, Slot::Ref)]);
+        let (schema, schema_refs) = out.table(&[(1, Slot::Ref)]);
+        out.point(message_refs[0], schema);
+        out.align(4);
+        let vector = out.buf.len();
+        out.buf.extend_from_slice(&(top as u32).to_le_bytes());
+        let first = out.buf.len();
+        out.buf.resize(first + top * 4, 0);
+        out.point(schema_refs[0], vector);
+        (out, message, first)
+    }
+
+    fn vector(out: &mut Out, count: usize) -> (usize, usize) {
+        out.align(4);
+        let at = out.buf.len();
+        out.buf.extend_from_slice(&(count as u32).to_le_bytes());
+        let first = out.buf.len();
+        out.buf.resize(first + count * 4, 0);
+        (at, first)
+    }
+
+    fn finish(mut out: Out, message: usize) -> String {
+        out.buf[0..4].copy_from_slice(&(message as u32).to_le_bytes());
+        out.align(8);
+        let mut framed = 0xFFFF_FFFFu32.to_le_bytes().to_vec();
+        framed.extend_from_slice(&(out.buf.len() as u32).to_le_bytes());
+        framed.extend_from_slice(&out.buf);
+        base64_standard_encode(&framed)
+    }
+
+    fn fast(entry: &str) -> HashMap<String, Vec<Hint>> {
+        let started = std::time::Instant::now();
+        let hints = read_hints(&meta(entry));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "took {:?}",
+            started.elapsed()
+        );
+        hints
+    }
+
+    #[test]
+    fn many_fields_sharing_one_table_with_a_million_children_are_ignored_quickly() {
+        // 100,000 top-level fields, every one pointing at the same struct whose million children are all one leaf
+        let (mut out, message, top_first) = start(100_000);
+        let (shared, children_ref) = field_table(&mut out, 13, None, "s");
+        let (vector_at, kids_first) = vector(&mut out, 1_000_000);
+        out.point(children_ref, vector_at);
+        let (leaf, _) = field_table(&mut out, 2, None, "x");
+        for index in 0..1_000_000 {
+            out.point(kids_first + index * 4, leaf);
+        }
+        for index in 0..100_000 {
+            out.point(top_first + index * 4, shared);
+        }
+        let hints = fast(&finish(out, message));
+        assert!(hints.is_empty(), "the entry is ignored whole");
+    }
+
+    #[test]
+    fn levels_with_huge_child_vectors_cost_no_memory_and_little_time() {
+        // 64 nested structs, each with 30,000 children that all point at one leaf except the first, which is the next level
+        let levels = 64;
+        let width = 30_000;
+        let (mut out, message, top_first) = start(1);
+        let mut tables = Vec::new();
+        let mut vectors = Vec::new();
+        for _ in 0..levels {
+            let (table, children_ref) = field_table(&mut out, 13, None, "s");
+            let (vector_at, first) = vector(&mut out, width);
+            out.point(children_ref, vector_at);
+            tables.push(table);
+            vectors.push(first);
+        }
+        let (leaf, _) = field_table(&mut out, 2, None, "x");
+        for level in 0..levels {
+            for index in 0..width {
+                let target = if index == 0 && level + 1 < levels {
+                    tables[level + 1]
+                } else {
+                    leaf
+                };
+                out.point(vectors[level] + index * 4, target);
+            }
+        }
+        out.point(top_first, tables[0]);
+        let _ = fast(&finish(out, message));
+    }
+
+    #[test]
+    fn many_fields_sharing_one_long_name_do_not_copy_it_over_and_over() {
+        let (mut out, message, top_first) = start(100_000);
+        let name = "n".repeat(1 << 20);
+        let (shared, _) = field_table(&mut out, 2, None, &name);
+        for index in 0..100_000 {
+            out.point(top_first + index * 4, shared);
+        }
+        let hints = fast(&finish(out, message));
+        assert!(hints.is_empty(), "the entry is ignored whole");
+    }
+
+    #[test]
+    fn a_plain_schema_stays_inside_its_budget() {
+        // the budget never refuses an honest schema: many columns, each with its own name
+        let ns = [23i64];
+        let names: Vec<String> = (0..2000).map(|index| format!("column_{index}")).collect();
+        let columns: Vec<ColumnView<'_>> = names
+            .iter()
+            .map(|name| view(name, Kind::I64, &ns, vec![]))
+            .collect();
+        let (_, value) = schema_entry(&columns).unwrap();
+        assert_eq!(read_hints(&meta(&value)).len(), 2000);
+    }
+
+    #[test]
+    fn seeded_random_mutations_of_a_real_entry_never_panic_or_stall() {
+        let bytes = base64_standard_decode(PYARROW).unwrap();
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            let mut damaged = bytes.clone();
+            for _ in 0..(1 + next() % 6) {
+                let at = (next() % damaged.len() as u64) as usize;
+                damaged[at] = next() as u8;
+            }
+            if next() % 4 == 0 {
+                let keep = (next() % damaged.len() as u64) as usize;
+                damaged.truncate(keep);
+            }
+            let _ = read_hints(&meta(&base64_standard_encode(&damaged)));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
