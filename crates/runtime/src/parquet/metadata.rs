@@ -840,8 +840,12 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
                 writer.field_struct(1);
                 writer.end_struct();
             }
-            LogicalType::Timestamp { utc, unit } => {
-                writer.field_struct(8);
+            LogicalType::Timestamp { utc, unit } | LogicalType::Time { utc, unit } => {
+                writer.field_struct(if matches!(logical, LogicalType::Time { .. }) {
+                    7
+                } else {
+                    8
+                });
                 writer.field_bool(1, *utc);
                 writer.field_struct(2);
                 writer.field_struct(match unit {
@@ -861,7 +865,7 @@ pub fn write_schema_element(writer: &mut Writer, element: &SchemaElement) {
                 writer.field_struct(2);
                 writer.end_struct();
             }
-            // The writer produces only the four above; every other value is for completeness.
+            // The writer produces only the five above; every other value is for completeness.
             _ => {}
         }
         writer.end_struct();

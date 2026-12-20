@@ -9,6 +9,7 @@ import "column.gu"
 import "frame.gu"
 import "source.gu"
 import "kinds_category.gu"
+import "kinds_date.gu"
 import "docio.gu"
 
 fn parquet_failure(problem: StdError, path: Text) -> StdError:
@@ -22,13 +23,17 @@ fn parquet_columns_of(parts: List[ParquetColumn]) -> Result[List[Column], StdErr
 
 fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "i64":
+        # A TIME column: `offsets` hold 12 (microseconds) or 13 (nanoseconds; `ints` are whole microseconds and `codes` the
+        # nanoseconds below them). It is a `time` column, with every digit.
+        if array_size(part.offsets) > 0 and array_get(part.offsets, 0) >= 12:
+            return parquet_time_column(part)
         return Ok(column_from_i64(part.name, part.ints, part.valid))
     if part.kind == "f64":
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
     if part.kind == "timestamp":
-        let made = column_from_timestamp(part.name, part.ints, part.valid)
+        let made = parquet_timestamp_column(part)
         # The file's zone (the one dictionary entry) is the column's `tz`, as pandas reads a timezone-aware file.
         if len(part.dictionary) > 0:
             return Ok(column_with_meta(made, "tz", part.dictionary[0]))
@@ -44,6 +49,33 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
     if part.kind == "struct":
         return column_from_struct(part.name, parquet_columns_of(part.children)?, part.valid)
     return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+
+# A timestamp part in the unit the file stores: `ints` are whole microseconds (rounded down) and `offsets` hold the unit code
+# (1 milliseconds, 3 nanoseconds; none for microseconds); for nanoseconds `codes` hold the nanoseconds below the microsecond.
+# A nanosecond column keeps every digit as pandas does (datetime64[ns]); an INT96 value outside the years 1677 to 2262
+# does not fit nanoseconds in 64 bits, so that column is read in microseconds (not wrapped, and without the nanoseconds).
+fn parquet_timestamp_column(part: ParquetColumn) -> Column:
+    var unit = 0
+    if array_size(part.offsets) > 0:
+        set unit = array_get(part.offsets, 0)
+    if unit == 1:
+        return column_with_meta(column_from_timestamp(part.name, array_div_scalar(part.ints, 1000), part.valid), "unit", "ms")
+    if unit == 3 and array_size(part.ints) > 0 and array_size(part.codes) == array_size(part.ints):
+        # the years 1677 to 2262 hold nanoseconds in 64 bits; the two ends need the remainder too
+        let limit = 9223372036854775
+        if array_max(part.ints) <= limit and array_min(part.ints) >= 0 - limit - 1:
+            let nanos = array_add(array_mul_scalar(part.ints, 1000), part.codes)
+            if array_all(array_eq(array_div_scalar(nanos, 1000), part.ints)):
+                return column_with_meta(column_from_timestamp(part.name, nanos, part.valid), "unit", "ns")
+        return column_from_timestamp(part.name, part.ints, part.valid)
+    if unit == 3:
+        return column_with_meta(column_from_timestamp(part.name, part.ints, part.valid), "unit", "ns")
+    return column_from_timestamp(part.name, part.ints, part.valid)
+
+fn parquet_time_column(part: ParquetColumn) -> Result[Column, StdError]:
+    if array_get(part.offsets, 0) == 13 and array_size(part.codes) == array_size(part.ints):
+        return column_from_nanos_of_day(part.name, array_add(array_mul_scalar(part.ints, 1000), part.codes), part.valid)
+    return column_from_micros_of_day(part.name, part.ints, part.valid)
 
 fn parquet_frame(parts: List[ParquetColumn], path: Text) -> Result[Frame, StdError]:
     var seen: Map[Text, Int] = {}
@@ -108,6 +140,25 @@ pub fn frame_read_parquet_columns_with(path: Text, columns: List[Text], keys: Pa
         set at = at + 1
     return frame_new(shown)
 
+# A timestamp in seconds or milliseconds is written in microseconds first: a value that does not fit is an error, not a wrap.
+fn pq_check_units(columns: List[Column]) -> Result[Int, StdError]:
+    for column in columns:
+        if column.kind == "timestamp" and column.meta != "" and column_len(column) > 0:
+            let unit = column_unit(column)
+            var limit = 0
+            if unit == "s":
+                set limit = 9223372036854
+            else if unit == "ms":
+                set limit = 9223372036854775
+            if limit > 0 and (array_max(column.ints) > limit or array_min(column.ints) < 0 - limit):
+                return Err(frame_error("E_FRAME_VALUE", "column `" + column.name + "` holds a timestamp that does not fit microseconds in 64 bits"))
+        let inner = pq_check_units(column_children(column))?
+    return Ok(0)
+
+# The nanoseconds below the microsecond of a time column in nanoseconds.
+fn ts_sub_micro(column: Column) -> Array[i64]:
+    return array_sub(column.ints, array_mul_scalar(array_div_scalar(column.ints, 1000), 1000))
+
 fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
     var parts: List[ParquetColumn] = []
     for column in columns:
@@ -127,6 +178,25 @@ fn parquet_part_of(column: Column) -> ParquetColumn:
                     set dictionary = [zone]
             None:
                 let nothing = 0
+    if column.kind == "time":
+        # A time of day is an `i64` column the file annotates as TIME(MICROS) or TIME(NANOS): whole microseconds in `ints`, and for
+        # nanoseconds the nanoseconds below them in `codes`.
+        if column.meta != "" and column_unit(column) == "ns":
+            return ParquetColumn(column.name, "i64", array_div_scalar(column.ints, 1000), column.floats, column.flags, ts_sub_micro(column), dictionary, column_valid(column), array_i64([13]), column_data(column), parquet_parts_of(column_children(column)))
+        return ParquetColumn(column.name, "i64", column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), array_i64([12]), column_data(column), parquet_parts_of(column_children(column)))
+    if column.kind == "timestamp" and column.meta != "":
+        # Each unit is written as itself: milliseconds and nanoseconds as TIMESTAMP(MILLIS) and TIMESTAMP(NANOS), seconds (which
+        # Parquet has no unit for) as milliseconds, as pyarrow does. `ints` are whole microseconds and, for nanoseconds, `codes` hold
+        # the nanoseconds below them (the layout the reader gives).
+        let unit = column_unit(column)
+        var offsets: Array[i64] = column_offsets(column)
+        var codes = column.codes
+        if unit == "ns":
+            set offsets = array_i64([3])
+            set codes = ts_nanos_array(column)
+        else if unit == "ms" or unit == "s":
+            set offsets = array_i64([1])
+        return ParquetColumn(column.name, column.kind, ts_micros_array(column), column.floats, column.flags, codes, dictionary, column_valid(column), offsets, column_data(column), parquet_parts_of(column_children(column)))
     return ParquetColumn(column.name, column.kind, column.ints, column.floats, column.flags, column.codes, dictionary, column_valid(column), column_offsets(column), column_data(column), parquet_parts_of(column_children(column)))
 
 # Writes the frame as a Parquet file compressed with Snappy, as pandas and pyarrow do. Returns
@@ -144,6 +214,7 @@ pub fn frame_write_parquet_with(frame: Frame, path: Text, codec: Text) -> Result
 # std:parquet). `list`, `map`, `struct` and `bytes` columns are written as LIST, MAP, group and
 # unannotated BYTE_ARRAY columns, so `bytes` whose every value is UTF-8 reads back as `text`.
 pub fn frame_write_parquet_keyed(frame: Frame, path: Text, codec: Text, keys: ParquetKeys) -> Result[Int, StdError]:
+    let checked = pq_check_units(frame_columns(frame))?
     return parquet_write_columns_with(path, parquet_parts_of(frame_columns(frame)), codec, keys)
 
 # ---------------------------------------------------------------------------------------------
@@ -698,6 +769,49 @@ fn pq_text_holds(entry: Text, op: Text, wanted: List[Text]) -> Bool:
         return entry > value
     return entry >= value
 
+# The unit a timestamp column is stored in: seconds are stored as milliseconds, as pyarrow does.
+fn pq_pandas_unit(column: Column) -> Text:
+    let unit = column_unit(column)
+    if unit == "s":
+        return "ms"
+    return unit
+
+# The Arrow unit code of that unit (0 s, 1 ms, 2 us, 3 ns).
+fn pq_arrow_unit(column: Column) -> Int:
+    let unit = pq_pandas_unit(column)
+    if unit == "ms":
+        return 1
+    if unit == "ns":
+        return 3
+    return 2
+
+# The rows of a timestamp column that satisfy a filter whose values are microseconds: a nanosecond column is compared with every digit.
+fn pq_mask_timestamps(column: Column, op: Text, wanted: List[Int]) -> Array[bool]:
+    let micros = ts_micros_array(column)
+    if column_unit(column) != "ns":
+        return pq_mask_ints(micros, op, wanted)
+    let rest = array_gt_scalar(ts_nanos_array(column), 0)
+    let whole = array_not(rest)
+    if op == "in" or op == "not in":
+        var mask = array_bool_zeros([array_size(micros)])
+        for value in wanted:
+            set mask = array_or(mask, array_and(array_eq_scalar(micros, value), whole))
+        if op == "not in":
+            return array_not(mask)
+        return mask
+    let value = wanted[0]
+    if op == "==":
+        return array_and(array_eq_scalar(micros, value), whole)
+    if op == "!=":
+        return array_not(array_and(array_eq_scalar(micros, value), whole))
+    if op == "<":
+        return array_lt_scalar(micros, value)
+    if op == "<=":
+        return array_or(array_lt_scalar(micros, value), array_and(array_eq_scalar(micros, value), whole))
+    if op == ">":
+        return array_or(array_gt_scalar(micros, value), array_and(array_eq_scalar(micros, value), rest))
+    return array_ge_scalar(micros, value)
+
 # The rows of `column` that satisfy the filter; a missing row is false.
 fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
     let kind = column_kind(column)
@@ -705,6 +819,8 @@ fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], 
     if (kind == "i64" or kind == "timestamp" or kind == "bool") and (filter.kind == "int" or filter.kind == "bool" or filter.kind == "timestamp"):
         if kind == "bool":
             set mask = pq_mask_ints(array_to_i64(column_flags(column)), filter.op, filter.ints)
+        else if kind == "timestamp":
+            set mask = pq_mask_timestamps(column, filter.op, filter.ints)
         else:
             set mask = pq_mask_ints(column_ints(column), filter.op, filter.ints)
     else if kind == "i64" and filter.kind == "float":
@@ -831,7 +947,7 @@ fn pq_pandas_entry(column: Column) -> Text:
         set pandas_type = "bytes"
         set numpy_type = "object"
     else if kind == "timestamp":
-        set numpy_type = "datetime64[us]"
+        set numpy_type = "datetime64[" + pq_pandas_unit(column) + "]"
         match map_get(column_meta(column), "tz"):
             Some(zone):
                 if zone != "":
@@ -1772,9 +1888,9 @@ fn pq_arrow_schema(columns: List[Column]) -> Text:
                     let skip = 0
             if zone != "":
                 set string_id = next_id + 1
-                set type_object = fb_table([FbSlot(0, 2, 2, -1), FbSlot(1, 4, 0, string_id)], 2)
+                set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1), FbSlot(1, 4, 0, string_id)], 2)
             else:
-                set type_object = fb_table([FbSlot(0, 2, 2, -1)], 2)
+                set type_object = fb_table([FbSlot(0, 2, pq_arrow_unit(column), -1)], 2)
         else:
             return ""
         set tail = list_push(tail, type_object)

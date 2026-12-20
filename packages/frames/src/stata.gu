@@ -439,7 +439,12 @@ pub fn stata_reader_from_bytes(data: Bytes) -> Result[StataReader, StdError]:
     return Err(st_format("This is either not a valid Stata dataset or a Stata dataset from a version pandas does not support (detected: " + int_to_text(first) + ")"))
 
 pub fn stata_reader_open(path: Text) -> Result[StataReader, StdError]:
-    let data = source_read_bytes(path, "infer")?
+    return stata_reader_open_with(path, "infer")
+
+# As `stata_reader_open`, for a file compressed as `compression` says (`pd.read_stata(compression=)`: `infer` by the name of the
+# file, or `none`, `gzip`, `bz2`, `zstd`, `xz`, `zip`, `tar` and the `tar.` forms).
+pub fn stata_reader_open_with(path: Text, compression: Text) -> Result[StataReader, StdError]:
+    let data = source_read_bytes(path, compression)?
     match stata_reader_from_bytes(data):
         Ok(reader):
             return Ok(reader)
@@ -1199,6 +1204,20 @@ pub fn frame_read_stata_with(path: Text, options: StataReadOptions) -> Result[Fr
 
 pub fn frame_read_stata(path: Text) -> Result[Frame, StdError]:
     return frame_read_stata_with(path, stata_read_options())
+
+# `pd.read_stata(path, compression=compression, ...)`.
+pub fn frame_read_stata_compressed(path: Text, compression: Text, options: StataReadOptions) -> Result[Frame, StdError]:
+    let reader = stata_reader_open_with(path, compression)?
+    match stata_read_all(reader, options):
+        Ok(frame):
+            return Ok(frame)
+        Err(problem):
+            return Err(StdError(problem.code, problem.message, path, problem.line, problem.column))
+
+# `pd.read_stata(path, compression=compression, chunksize=size, ...)`.
+pub fn frame_read_stata_chunks_compressed(path: Text, compression: Text, size: Int, options: StataReadOptions) -> Result[List[Frame], StdError]:
+    let reader = stata_reader_open_with(path, compression)?
+    return stata_read_chunks(reader, size, options)
 
 pub fn frame_read_stata_chunks(path: Text, size: Int, options: StataReadOptions) -> Result[List[Frame], StdError]:
     let reader = stata_reader_open(path)?
@@ -2233,6 +2252,13 @@ pub fn stata_write_bytes(frame: Frame, options: StataWriteOptions) -> Result[Sta
 pub fn frame_write_stata_with(frame: Frame, path: Text, options: StataWriteOptions) -> Result[StataWritten, StdError]:
     let built = stata_write_bytes(frame, options)?
     let size = source_write_bytes(path, built.data, "infer", false)?
+    return Ok(StataWritten(size, built.warnings))
+
+# `to_stata(path, compression=compression, ...)`: `infer` compresses by the name of the file, the others as named (`none`, `gzip`, `bz2`,
+# `zstd`, `xz`, `zip`).
+pub fn frame_write_stata_compressed(frame: Frame, path: Text, options: StataWriteOptions, compression: Text) -> Result[StataWritten, StdError]:
+    let built = stata_write_bytes(frame, options)?
+    let size = source_write_bytes(path, built.data, compression, false)?
     return Ok(StataWritten(size, built.warnings))
 
 pub fn frame_write_stata(frame: Frame, path: Text) -> Result[Int, StdError]:

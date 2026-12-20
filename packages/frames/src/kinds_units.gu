@@ -20,8 +20,10 @@ fn factor(from: Text, to: Text) -> Int:
 # The column in another unit. To a finer unit the values multiply (a value out of the 64-bit range
 # is `E_FRAME_VALUE`); to a coarser unit they are rounded down, as pandas' `as_unit`.
 pub fn column_as_unit(column: Column, unit: Text) -> Result[Column, StdError]:
-    if column_kind(column) != "timestamp" and column_kind(column) != "duration":
-        return Err(kind_failure(column, "timestamp or duration"))
+    if column_kind(column) != "timestamp" and column_kind(column) != "duration" and column_kind(column) != "time":
+        return Err(kind_failure(column, "timestamp, duration or time"))
+    if column_kind(column) == "time" and unit != "us" and unit != "ns":
+        return Err(value_error("a time of day is in `us` or `ns`, not `" + unit + "`"))
     if cal_unit_per_second(unit) == 0:
         return Err(value_error("a unit is s, ms, us or ns, not `" + unit + "`"))
     let from = column_unit(column)

@@ -284,7 +284,8 @@ fn temporal_binary(a: Column, b: Column, op: Text) -> Result[Column, StdError]:
             return Ok(column_from_ints_kind(name, "date", array_add(x0, days), valid))
         return Ok(column_from_ints_kind(name, "date", array_sub(x0, days), valid))
     if ka == "time" and kb == "time" and op == "-":
-        return Ok(duration_of(name, array_sub(x0, y0), valid, "us"))
+        let pair = same_unit(a, b)?
+        return Ok(duration_of(name, array_sub(column_ints(pair[0]), column_ints(pair[1])), valid, column_unit(pair[0])))
     if ka == "period" and kind_is_integral(kb) and (op == "+" or op == "-"):
         var moved = array_add(x0, y0)
         if op == "-":
@@ -615,6 +616,9 @@ fn compare_mask(a: Column, op: Text, b: Column) -> Result[Array[bool], StdError]
     if ka == "bool" and kb == "bool":
         return compare_ints(column_int_view(a), op, column_int_view(b))
     if ka == kb and (ka == "timestamp" or ka == "duration"):
+        let pair = same_unit(a, b)?
+        return compare_ints(column_ints(pair[0]), op, column_ints(pair[1]))
+    if ka == "time" and kb == "time":
         let pair = same_unit(a, b)?
         return compare_ints(column_ints(pair[0]), op, column_ints(pair[1]))
     if ka == kb and (ka == "date" or ka == "time" or ka == "period"):

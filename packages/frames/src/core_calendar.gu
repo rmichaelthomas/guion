@@ -82,6 +82,15 @@ pub fn cal_time_text(micros: Int) -> Text:
     let rest = seconds - hours * 3600 - minutes * 60
     return cal_zpad(hours, 2) + ":" + cal_zpad(minutes, 2) + ":" + cal_zpad(rest, 2) + fraction_text(micros - seconds * 1000000)
 
+# The time of day from nanoseconds since midnight: as `cal_time_text`, and with nine digits of fraction when there is a sub-microsecond part.
+pub fn cal_time_text_ns(nanos: Int) -> Text:
+    let micros = nanos // 1000
+    let rest = nanos - micros * 1000
+    if rest == 0:
+        return cal_time_text(micros)
+    let seconds = micros // 1000000
+    return cal_time_text(seconds * 1000000) + "." + cal_zpad(nanos - seconds * 1000000000, 9)
+
 # How many of a unit make one microsecond, or the other way: the unit names are `s`, `ms`, `us`
 # and `ns`. `cal_unit_per_second` is how many of the unit make a second; an unknown name is 0.
 pub fn cal_unit_per_second(unit: Text) -> Int:

@@ -1130,7 +1130,9 @@ fn test_parquet_read_gives_the_kinds_missing_values_and_cells() -> Unit:
     assert(column_kind(stamps) == "timestamp")
     assert(array_get(column_ints(stamps), 6) == -1)
     let nanos = unwrap(frame_column(frame, "ts_ns"))
-    assert(array_get(column_ints(nanos), 7) == -1000001)
+    # nanoseconds are read as nanoseconds (pandas: datetime64[ns, UTC]), not floored to a microsecond
+    assert(column_unit(nanos) == "ns")
+    assert(array_get(column_ints(nanos), 7) == -1000000001)
     let days = unwrap(frame_column(frame, "date32"))
     assert(column_kind(days) == "timestamp")
     assert(array_get(column_ints(days), 6) == -86400000000)

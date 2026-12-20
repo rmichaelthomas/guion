@@ -64,7 +64,28 @@ pub fn column_from_micros_of_day(name: Text, micros: Array[i64], valid: Array[bo
         return Err(value_error("a time of day is 0 up to 86,400,000,000 microseconds"))
     return Ok(column_from_ints_kind(name, "time", micros, valid))
 
+# A `time` column from nanoseconds since midnight (0 up to a day), with the unit `ns` (so it keeps every digit); a value outside is
+# `E_FRAME_VALUE`. A column of microseconds is the same without the unit.
+pub fn column_from_nanos_of_day(name: Text, nanos: Array[i64], valid: Array[bool]) -> Result[Column, StdError]:
+    var safe = nanos
+    if array_size(valid) != 0:
+        set safe = array_where(valid, nanos, array_i64_zeros([array_size(nanos)]))
+    if array_size(safe) > 0 and (array_min(safe) < 0 or array_max(safe) >= 86400000000000):
+        return Err(value_error("a time of day is 0 up to 86,400,000,000,000 nanoseconds"))
+    return Ok(column_with_meta(column_from_ints_kind(name, "time", nanos, valid), "unit", "ns"))
+
+# The microseconds since midnight of a time (rounded down for a column in nanoseconds).
 pub fn column_get_time(column: Column, row: Int) -> Option[Int]:
     if column_kind(column) != "time" or not array_get(column_valid(column), row):
         return None
+    if column_unit(column) == "ns":
+        return Some(array_get(column_ints(column), row) // 1000)
     return Some(array_get(column_ints(column), row))
+
+# The nanoseconds since midnight of a time, whatever its unit.
+pub fn column_get_time_nanos(column: Column, row: Int) -> Option[Int]:
+    if column_kind(column) != "time" or not array_get(column_valid(column), row):
+        return None
+    if column_unit(column) == "ns":
+        return Some(array_get(column_ints(column), row))
+    return Some(array_get(column_ints(column), row) * 1000)

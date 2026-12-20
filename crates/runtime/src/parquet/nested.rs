@@ -901,6 +901,16 @@ fn leaf_column(node: &Node, levels: &Levels<'_>) -> Column {
                 .zip(&out.valid)
                 .map(|(entry, ok)| if *ok { values.ints[pick(entry)] } else { 0 })
                 .collect();
+            if matches!(values.kind, Kind::Timestamp | Kind::I64) {
+                out.offsets = values.offsets.clone();
+                if !values.codes.is_empty() {
+                    out.codes = rows
+                        .iter()
+                        .zip(&out.valid)
+                        .map(|(entry, ok)| if *ok { values.codes[pick(entry)] } else { 0 })
+                        .collect();
+                }
+            }
         }
         Kind::F64 => {
             out.floats = rows
@@ -1059,6 +1069,7 @@ pub fn read_top(
             def: Vec::new(),
             builder: {
                 let mut builder = Builder::new(&name, conv.kind(), 0);
+                builder.unit = conv.unit_code();
                 builder.defer_infinity = true;
                 builder
             },

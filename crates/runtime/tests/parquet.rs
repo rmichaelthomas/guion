@@ -1181,3 +1181,63 @@ fn a_timestamp_zone_is_written_and_read_back() {
         same_cells(column_of(&columns, name), column_of(&back, name));
     }
 }
+
+/// The unit of a timestamp column rides in `offsets` (1 milliseconds, 3 nanoseconds), `ints` stay whole microseconds and `codes` hold the
+/// nanoseconds below them; a time of day is an `i64` column with `offsets` 12 or 13. Each unit is written and read as itself.
+#[test]
+fn timestamp_and_time_units_are_written_and_read_as_themselves() {
+    let column = |name: &str, kind: Kind, ints: Vec<i64>, codes: Vec<i64>, unit: i64| Column {
+        name: name.into(),
+        kind,
+        ints,
+        floats: vec![],
+        flags: vec![],
+        codes,
+        dictionary: vec![],
+        valid: vec![true, false, true, true],
+        offsets: vec![unit],
+        data: vec![],
+        children: vec![],
+    };
+    // 2020-01-01 00:00:00.123456789, nothing, the instant before the epoch (-1 ns), and a whole millisecond
+    let columns = vec![
+        column(
+            "ns",
+            Kind::Timestamp,
+            vec![1_577_836_800_123_456, 0, -1, 7_000],
+            vec![789, 0, 999, 0],
+            3,
+        ),
+        column(
+            "ms",
+            Kind::Timestamp,
+            vec![1_577_836_800_123_000, 0, -1_000, 7_000],
+            vec![],
+            1,
+        ),
+        column(
+            "tn",
+            Kind::I64,
+            vec![3_661_123_456, 0, 0, 86_399_999_999],
+            vec![789, 0, 1, 999],
+            13,
+        ),
+        column("tu", Kind::I64, vec![3_661_123_456, 0, 0, 5], vec![], 12),
+    ];
+    let path = std::env::temp_dir().join(format!("guion-units-{}.parquet", std::process::id()));
+    write_to(&path, &columns, "snappy").unwrap();
+    let names: Vec<String> = Vec::new();
+    let back = with_meter(1 << 30, |meter| {
+        let mut source = Source::open(&path)?;
+        read::read_columns(&mut source, &names, meter, &Keys::default())
+    })
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    for name in ["ns", "ms", "tn", "tu"] {
+        let (want, got) = (column_of(&columns, name), column_of(&back, name));
+        assert_eq!(got.ints, want.ints, "{name}");
+        assert_eq!(got.offsets, want.offsets, "{name}");
+        assert_eq!(got.codes, want.codes, "{name}");
+        assert_eq!(got.valid, want.valid, "{name}");
+    }
+}
