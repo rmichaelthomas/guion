@@ -890,27 +890,6 @@ fn promoted_pair(a: Column, b: Column) -> Result[List[Column], StdError]:
         return Ok([float_column_of(a), float_column_of(b)])
     return Ok([column_to_json(a), column_to_json(b)])
 
-# `other` counted in the unit of `column` when that unit is the coarser one and every value of `other` is a whole number of it (pandas
-# keeps a `s` column `s` when it takes `ms` values that are whole seconds); otherwise `other` as it is (the join then takes the finer unit).
-fn column_in_unit_of(other: Column, column: Column) -> Column:
-    if column_kind(other) != column_kind(column) or (column_kind(column) != "timestamp" and column_kind(column) != "duration"):
-        return other
-    let from = cal_unit_per_second(column_unit(other))
-    let to = cal_unit_per_second(column_unit(column))
-    if from <= to:
-        return other
-    let times = from // to
-    var ints = column_ints(other)
-    if column_missing(other) > 0:
-        set ints = array_where(column_valid(other), ints, array_i64_zeros([column_len(other)]))
-    if column_len(other) > 0 and array_any(array_ne(ints, array_mul_scalar(array_div_scalar(ints, times), times))):
-        return other
-    match column_as_unit(other, column_unit(column)):
-        Ok(made):
-            return made
-        Err(problem):
-            return other
-
 # Rows of `column` where `replace` is false and the matching rows of `other` (one row repeats)
 # where it is true.
 fn column_replace_rows(column: Column, replace: Array[bool], other: Column) -> Result[Column, StdError]:
@@ -1057,7 +1036,7 @@ fn column_isin_present(column: Column, keys: Column) -> Result[Array[bool], StdE
         set right = float_column_of(keys)
     else if column_kind(column) != column_kind(keys) and column_kind(column) != "category" and column_kind(column) != "text":
         return Ok(array_bool_zeros([column_len(column)]))
-    else if (column_kind(column) == "timestamp" or column_kind(column) == "duration") and column_kind(column) == column_kind(keys) and column_unit(column) != column_unit(keys):
+    else if (column_kind(column) == "timestamp" or column_kind(column) == "duration" or column_kind(column) == "time") and column_kind(column) == column_kind(keys) and column_unit(column) != column_unit(keys):
         # times counted in different units are compared in the finer one
         var finer = column_unit(column)
         if cal_unit_per_second(column_unit(keys)) > cal_unit_per_second(finer):
@@ -1068,7 +1047,7 @@ fn column_isin_present(column: Column, keys: Column) -> Result[Array[bool], StdE
 
 # `Series.isin(other_column)`.
 pub fn column_isin_column(column: Column, values: Column) -> Result[Array[bool], StdError]:
-    if column_kind(values) == "timestamp" or column_kind(values) == "duration":
+    if column_kind(values) == "timestamp" or column_kind(values) == "duration" or column_kind(values) == "time":
         # the values stay a column, so a time keeps every digit of its unit (a scalar holds microseconds)
         var hit = array_bool_zeros([column_len(column)])
         let present = column_filter(values, column_valid(values))

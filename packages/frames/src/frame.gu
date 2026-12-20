@@ -348,7 +348,7 @@ fn same_categories(columns: List[Column]) -> Bool:
 # Timestamp or duration columns of different units join in the finest of them (as pandas' concat does), each one multiplied up.
 fn unify_units(columns: List[Column]) -> Result[List[Column], StdError]:
     let kind = column_kind(columns[0])
-    if kind != "timestamp" and kind != "duration":
+    if kind != "timestamp" and kind != "duration" and kind != "time":
         return Ok(columns)
     var finest = "s"
     var mixed = false

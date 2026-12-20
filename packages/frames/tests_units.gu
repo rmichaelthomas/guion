@@ -78,7 +78,7 @@ fn col_line(column: Column) -> Text:
     var unit = ""
     var tz = ""
     var kind = column_kind(column)
-    if kind == "timestamp" or kind == "duration":
+    if kind == "timestamp" or kind == "duration" or kind == "time":
         set unit = column_unit(column)
     match column_tz(column):
         Some(zone):
@@ -148,6 +148,15 @@ fn styler_html(frame: Frame) -> Text:
             return text
         Err(problem):
             return "ERR " + problem.code
+
+fn out_scalar(got: Result[Scalar, StdError]) -> Text:
+    match got:
+        Ok(scalar):
+            if scalar.missing:
+                return "NA"
+            return scalar.kind + ":" + int_to_text(scalar.int)
+        Err(problem):
+            return "ERR " + problem.code + " " + problem.message
 
 fn same(name: Text, got: Text, want: Text) -> Unit:
     if got != want:
@@ -8013,3 +8022,395 @@ fn test_op_asof_tol_2s_ns() -> Unit:
     let l = build([cspec("t", "timestamp", "ns", "", [1577836800123456000, 1577836800123456500, 1577836800123457000, 1577836800123458500, 1577836800123458501], [true, true, true, true, true]), column_i64("l", [1, 2, 3, 4, 5])])
     let r = build([cspec("t", "timestamp", "ns", "", [1577836800123456001, 1577836800123457001, 1577836800123458502], [true, true, true]), column_i64("r", [10, 20, 30])])
     same("asof_tol_2s_ns", out_frame(frame_merge_asof(l, r, asof_with_tolerance(asof_with_has_tolerance(asof_with_on(asof_options(), "t"), true), 2000000.0))), "t[timestamp/ns/]:1577836800123456000|1577836800123456500|1577836800123457000|1577836800123458500|1577836800123458501\nl[i64//]:1|2|3|4|5\nr[i64//]:NA|10|10|20|20")
+
+fn test_op_time_sort_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sort_us", out_col(column_sort(t, true, false)), "x[time/us/]:0|1|1|3723123456|3723123457|86399999999|NA")
+
+fn test_op_time_sort_desc_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sort_desc_us", out_col(column_sort(t, false, true)), "x[time/us/]:NA|86399999999|3723123457|3723123456|1|1|0")
+
+fn test_op_time_unique_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_unique_us", out_col(Ok(column_unique(t))), "x[time/us/]:3723123456|1|NA|86399999999|3723123457|0")
+
+fn test_op_time_ffill_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_ffill_us", out_col(column_ffill(t)), "x[time/us/]:3723123456|1|1|86399999999|1|3723123457|0")
+
+fn test_op_time_bfill_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_bfill_us", out_col(column_bfill(t)), "x[time/us/]:3723123456|1|86399999999|86399999999|1|3723123457|0")
+
+fn test_op_time_shift_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_shift_us", out_col(column_shift(t, 2, None)), "x[time/us/]:NA|NA|3723123456|1|NA|86399999999|1")
+
+fn test_op_time_cummax_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cummax_us", out_col(column_cummax(t)), "x[time/us/]:3723123456|3723123456|NA|86399999999|86399999999|86399999999|86399999999")
+
+fn test_op_time_cummin_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cummin_us", out_col(column_cummin(t)), "x[time/us/]:3723123456|1|NA|1|1|1|0")
+
+fn test_op_time_dropdup_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_dropdup_us", out_col(column_drop_duplicates(t, "first")), "x[time/us/]:3723123456|1|NA|86399999999|3723123457|0")
+
+fn test_op_time_nlargest_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_nlargest_us", out_col(column_nlargest(t, 3, "first")), "x[time/us/]:86399999999|3723123457|3723123456")
+
+fn test_op_time_groupsum_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_groupsum_us", out_frame(frame_group(f, ["t"], ["n:sum"])), "t[time/us/]:3723123456|1|NA|86399999999|3723123457|0\nn_sum[i64//]:1|7|3|4|6|7")
+
+fn test_op_time_groupmax_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_groupmax_us", out_frame(frame_group(f, ["n"], ["t:max"])), "n[i64//]:1|2|3|4|5|6|7\nt_max[time/us/]:3723123456|1|NA|86399999999|1|3723123457|0")
+
+fn test_op_time_sortframe_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sortframe_us", out_frame(frame_sort(f, ["t", "n"], [true, false])), "t[time/us/]:0|1|1|3723123456|3723123457|86399999999|NA\nn[i64//]:7|5|2|1|6|4|3")
+
+fn test_op_time_factorize_codes_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_factorize_codes_us", out_col(Ok(unwrap(column_factorize(t, false)).codes)), "x[i64//]:0|1|-1|2|1|3|4")
+
+fn test_op_time_factorize_uniques_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_factorize_uniques_us", out_col(Ok(unwrap(column_factorize(t, false)).uniques)), "x[time/us/]:3723123456|1|86399999999|3723123457|0")
+
+fn test_op_time_isin_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_isin_us", out_col(Ok(column_from_bool("x", unwrap(column_isin_column(t, t)), array_bool_zeros([0])))), "x[bool//]:true|true|true|true|true|true|true")
+
+fn test_op_time_min_scalar_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_min_scalar_us", out_scalar(column_min_scalar(t)), "time:0")
+
+fn test_op_time_max_scalar_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_max_scalar_us", out_scalar(column_max_scalar(t)), "time:86399999999")
+
+fn test_op_time_get_scalar_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_get_scalar_us", out_scalar(Ok(column_get(t, 0))), "time:3723123456")
+
+fn test_op_time_cast_i64_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cast_i64_us", out_col(column_cast(t, "i64")), "x[i64//]:3723123456|1|NA|86399999999|1|3723123457|0")
+
+fn test_op_time_cast_text_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cast_text_us", out_col(column_cast(t, "text")), "x[text//]:01:02:03.123456|00:00:00.000001|NA|23:59:59.999999|00:00:00.000001|01:02:03.123457|00:00:00")
+
+fn test_op_time_eq_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_eq_us_ns", out_col(column_compare_columns_column(t, "==", u)), "x[bool//]:false|true|NA|false|true|false|true")
+
+fn test_op_time_lt_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_lt_us_ns", out_col(column_compare_columns_column(t, "<", u)), "x[bool//]:true|false|NA|true|false|false|false")
+
+fn test_op_time_concat_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_concat_us_ns", out_col(column_concat([t, u])), "x[time/ns/]:3723123456000|1000|NA|86399999999000|1000|3723123457000|0|3723123456789|1000|NA|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_where_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_where_us_ns", out_col(column_where_column(t, column_from_bool("m", array_bool([true, false, true, false, true, false, true]), array_bool_zeros([0])), u)), "x[time/ns/]:3723123456000|1000|NA|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_sub_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_sub_us_ns", out_col(column_sub(t, u)), "x[duration/ns/]:-789|0|NA|-999|0|210|0")
+
+fn test_op_time_merge_us_ns() -> Unit:
+    let l = build([cspec("t", "time", "us", "", [1, 2, 3], [true, true, true]), column_i64("l", [1, 2, 3])])
+    let r = build([cspec("t", "time", "ns", "", [2000, 3000, 4000], [true, true, true]), column_i64("r", [10, 20, 30])])
+    same("time_merge_us_ns", out_frame(frame_merge(l, r, join_with_on(join_options("inner"), ["t"]))), "t[time/ns/]:2000|3000\nl[i64//]:2|3\nr[i64//]:10|20")
+
+fn test_op_time_sort_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sort_ns", out_col(column_sort(t, true, false)), "x[time/ns/]:0|1000|1000|3723123456789|3723123456790|86399999999999|NA")
+
+fn test_op_time_sort_desc_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sort_desc_ns", out_col(column_sort(t, false, true)), "x[time/ns/]:NA|86399999999999|3723123456790|3723123456789|1000|1000|0")
+
+fn test_op_time_unique_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_unique_ns", out_col(Ok(column_unique(t))), "x[time/ns/]:3723123456789|1000|NA|86399999999999|3723123456790|0")
+
+fn test_op_time_ffill_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_ffill_ns", out_col(column_ffill(t)), "x[time/ns/]:3723123456789|1000|1000|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_bfill_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_bfill_ns", out_col(column_bfill(t)), "x[time/ns/]:3723123456789|1000|86399999999999|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_shift_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_shift_ns", out_col(column_shift(t, 2, None)), "x[time/ns/]:NA|NA|3723123456789|1000|NA|86399999999999|1000")
+
+fn test_op_time_cummax_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cummax_ns", out_col(column_cummax(t)), "x[time/ns/]:3723123456789|3723123456789|NA|86399999999999|86399999999999|86399999999999|86399999999999")
+
+fn test_op_time_cummin_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cummin_ns", out_col(column_cummin(t)), "x[time/ns/]:3723123456789|1000|NA|1000|1000|1000|0")
+
+fn test_op_time_dropdup_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_dropdup_ns", out_col(column_drop_duplicates(t, "first")), "x[time/ns/]:3723123456789|1000|NA|86399999999999|3723123456790|0")
+
+fn test_op_time_nlargest_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_nlargest_ns", out_col(column_nlargest(t, 3, "first")), "x[time/ns/]:86399999999999|3723123456790|3723123456789")
+
+fn test_op_time_groupsum_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_groupsum_ns", out_frame(frame_group(f, ["t"], ["n:sum"])), "t[time/ns/]:3723123456789|1000|NA|86399999999999|3723123456790|0\nn_sum[i64//]:1|7|3|4|6|7")
+
+fn test_op_time_groupmax_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_groupmax_ns", out_frame(frame_group(f, ["n"], ["t:max"])), "n[i64//]:1|2|3|4|5|6|7\nt_max[time/ns/]:3723123456789|1000|NA|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_sortframe_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_sortframe_ns", out_frame(frame_sort(f, ["t", "n"], [true, false])), "t[time/ns/]:0|1000|1000|3723123456789|3723123456790|86399999999999|NA\nn[i64//]:7|5|2|1|6|4|3")
+
+fn test_op_time_factorize_codes_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_factorize_codes_ns", out_col(Ok(unwrap(column_factorize(t, false)).codes)), "x[i64//]:0|1|-1|2|1|3|4")
+
+fn test_op_time_factorize_uniques_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_factorize_uniques_ns", out_col(Ok(unwrap(column_factorize(t, false)).uniques)), "x[time/ns/]:3723123456789|1000|86399999999999|3723123456790|0")
+
+fn test_op_time_isin_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_isin_ns", out_col(Ok(column_from_bool("x", unwrap(column_isin_column(t, t)), array_bool_zeros([0])))), "x[bool//]:true|true|true|true|true|true|true")
+
+fn test_op_time_min_scalar_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_min_scalar_ns", out_scalar(column_min_scalar(t)), "time:0")
+
+fn test_op_time_max_scalar_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_max_scalar_ns", out_scalar(column_max_scalar(t)), "time:86399999999")
+
+fn test_op_time_get_scalar_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_get_scalar_ns", out_scalar(Ok(column_get(t, 0))), "time:3723123456")
+
+fn test_op_time_cast_i64_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cast_i64_ns", out_col(column_cast(t, "i64")), "x[i64//]:3723123456789|1000|NA|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_cast_text_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("time_cast_text_ns", out_col(column_cast(t, "text")), "x[text//]:01:02:03.123456789|00:00:00.000001|NA|23:59:59.999999999|00:00:00.000001|01:02:03.123456790|00:00:00")
+
+fn test_op_time_eq_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_eq_ns_us", out_col(column_compare_columns_column(t, "==", u)), "x[bool//]:false|true|NA|false|true|false|true")
+
+fn test_op_time_lt_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_lt_ns_us", out_col(column_compare_columns_column(t, "<", u)), "x[bool//]:false|false|NA|false|false|true|false")
+
+fn test_op_time_concat_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_concat_ns_us", out_col(column_concat([t, u])), "x[time/ns/]:3723123456789|1000|NA|86399999999999|1000|3723123456790|0|3723123456000|1000|NA|86399999999000|1000|3723123457000|0")
+
+fn test_op_time_where_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_where_ns_us", out_col(column_where_column(t, column_from_bool("m", array_bool([true, false, true, false, true, false, true]), array_bool_zeros([0])), u)), "x[time/ns/]:3723123456789|1000|NA|86399999999000|1000|3723123457000|0")
+
+fn test_op_time_sub_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    let u = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_sub_ns_us", out_col(column_sub(t, u)), "x[duration/ns/]:789|0|NA|999|0|-210|0")
+
+fn test_op_time_merge_ns_us() -> Unit:
+    let l = build([cspec("t", "time", "ns", "", [1000, 2000, 3000], [true, true, true]), column_i64("l", [1, 2, 3])])
+    let r = build([cspec("t", "time", "us", "", [2, 3, 4], [true, true, true]), column_i64("r", [10, 20, 30])])
+    same("time_merge_ns_us", out_frame(frame_merge(l, r, join_with_on(join_options("inner"), ["t"]))), "t[time/ns/]:2000|3000\nl[i64//]:2|3\nr[i64//]:10|20")
+
+fn test_op_fill_whole_s() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_whole_s", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000000)))), "x[timestamp/s/]:1577836803|1577836800|1577836801|1577836802|1577836800|-86399|1577836802")
+
+fn test_op_shiftfill_whole_s() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_whole_s", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000000))))), "x[timestamp/s/]:1577836802|1577836802|1577836803|1577836800|1577836801|NA|1577836800")
+
+fn test_op_fill_frac_s() -> Unit:
+    let f = build([cspec("t", "timestamp", "s", "", [1577836803, 1577836800, 1577836801, 0, 1577836800, -86399, 1577836802], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_frac_s", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000500)))), "x[timestamp/us/]:1577836803000000|1577836800000000|1577836801000000|1577836802000500|1577836800000000|-86399000000|1577836802000000")
+
+fn test_op_fill_whole_ms() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_whole_ms", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000000)))), "x[timestamp/ms/]:1577836800123|1577836800122|1577836800123|1577836802000|1577836800999|-86399877|1577836801000")
+
+fn test_op_shiftfill_whole_ms() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_whole_ms", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000000))))), "x[timestamp/ms/]:1577836802000|1577836802000|1577836800123|1577836800122|1577836800123|NA|1577836800999")
+
+fn test_op_fill_frac_ms() -> Unit:
+    let f = build([cspec("t", "timestamp", "ms", "", [1577836800123, 1577836800122, 1577836800123, 0, 1577836800999, -86399877, 1577836801000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_frac_ms", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000500)))), "x[timestamp/us/]:1577836800123000|1577836800122000|1577836800123000|1577836802000500|1577836800999000|-86399877000|1577836801000000")
+
+fn test_op_fill_whole_us() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_whole_us", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000000)))), "x[timestamp/us/]:1577836800123457|1577836800123456|1577836800123456|1577836802000000|1577836800999999|-86399876544|1577836800124000")
+
+fn test_op_shiftfill_whole_us() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_whole_us", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000000))))), "x[timestamp/us/]:1577836802000000|1577836802000000|1577836800123457|1577836800123456|1577836800123456|NA|1577836800999999")
+
+fn test_op_fill_frac_us() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_frac_us", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000500)))), "x[timestamp/us/]:1577836800123457|1577836800123456|1577836800123456|1577836802000500|1577836800999999|-86399876544|1577836800124000")
+
+fn test_op_shiftfill_frac_us() -> Unit:
+    let f = build([cspec("t", "timestamp", "us", "", [1577836800123457, 1577836800123456, 1577836800123456, 0, 1577836800999999, -86399876544, 1577836800124000], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_frac_us", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000500))))), "x[timestamp/us/]:1577836802000500|1577836802000500|1577836800123457|1577836800123456|1577836800123456|NA|1577836800999999")
+
+fn test_op_fill_whole_ns() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_whole_ns", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000000)))), "x[timestamp/ns/]:1577836800123456791|1577836800123456789|1577836800123456789|1577836802000000000|1577836800999999999|-86399876543211|1577836800123456790")
+
+fn test_op_shiftfill_whole_ns() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_whole_ns", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000000))))), "x[timestamp/ns/]:1577836802000000000|1577836802000000000|1577836800123456791|1577836800123456789|1577836800123456789|NA|1577836800999999999")
+
+fn test_op_fill_frac_ns() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("fill_frac_ns", out_col(column_fill(t, scalar_timestamp(Instant(1577836802000500)))), "x[timestamp/ns/]:1577836800123456791|1577836800123456789|1577836800123456789|1577836802000500000|1577836800999999999|-86399876543211|1577836800123456790")
+
+fn test_op_shiftfill_frac_ns() -> Unit:
+    let f = build([cspec("t", "timestamp", "ns", "", [1577836800123456791, 1577836800123456789, 1577836800123456789, 0, 1577836800999999999, -86399876543211, 1577836800123456790], [true, true, true, false, true, true, true]), column_i64("n", [1, 2, 3, 4, 5, 6, 7])])
+    let t = unwrap(frame_column(f, "t"))
+    same("shiftfill_frac_ns", out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(1577836802000500))))), "x[timestamp/ns/]:1577836802000500000|1577836802000500000|1577836800123456791|1577836800123456789|1577836800123456789|NA|1577836800999999999")
+
+fn test_op_time_fill_us() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_fill_us", out_col(column_fill(t, scalar_time(1234567))), "x[time/us/]:3723123456|1|1234567|86399999999|1|3723123457|0")
+
+fn test_op_time_fill_ns() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_fill_ns", out_col(column_fill(t, scalar_time(1234567))), "x[time/ns/]:3723123456789|1000|1234567000|86399999999999|1000|3723123456790|0")
+
+fn test_op_time_file_xlsx_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1500, 0, 86399000000], [true, true, false, true])])
+    same("time_file_xlsx_us", out_frame(frame_read_excel_bytes(unwrap(frame_write_excel_bytes(f, "Sheet1", excel_write_options_noindex())), excel_read_options())), "t[time/us/]:3723123000|2000|NA|86399000000")
+
+fn test_op_time_file_ods_us() -> Unit:
+    let f = build([cspec("t", "time", "us", "", [3723123456, 1500, 0, 86399000000], [true, true, false, true])])
+    same("time_file_ods_us", out_frame(roundtrip_ods(f)), "t[time/us/]:3723123000|2000|NA|86399000000")
+
+fn test_op_time_file_xlsx_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1500000, 0, 86399000000000], [true, true, false, true])])
+    same("time_file_xlsx_ns", out_frame(frame_read_excel_bytes(unwrap(frame_write_excel_bytes(f, "Sheet1", excel_write_options_noindex())), excel_read_options())), "t[time/us/]:3723123000|2000|NA|86399000000")
+
+fn test_op_time_file_ods_ns() -> Unit:
+    let f = build([cspec("t", "time", "ns", "", [3723123456789, 1500000, 0, 86399000000000], [true, true, false, true])])
+    same("time_file_ods_ns", out_frame(roundtrip_ods(f)), "t[time/us/]:3723123000|2000|NA|86399000000")
+
+fn test_op_time_median_us() -> Unit:
+    let t = cspec("t", "time", "us", "", [3723123456, 1, 0, 86399999999, 1, 3723123457, 0], [true, true, false, true, true, true, true])
+    same("time_median_us", out_scalar(column_median_scalar(t)), "time:1861561728")
+
+fn test_op_time_searchsorted_left_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [0, 1, 1, 3723123456, 3723123457, 86399999999], [true, true, true, true, true, true])
+    let u = cspec("u", "time", "ns", "", [3723123456789, 1000], [true, true])
+    same("time_searchsorted_left_us_ns", out_col(Ok(column_from_i64("x", unwrap(column_searchsorted(t, u, "left")), array_bool_zeros([0])))), "x[i64//]:4|1")
+
+fn test_op_time_searchsorted_right_us_ns() -> Unit:
+    let t = cspec("t", "time", "us", "", [0, 1, 1, 3723123456, 3723123457, 86399999999], [true, true, true, true, true, true])
+    let u = cspec("u", "time", "ns", "", [3723123456789, 1000], [true, true])
+    same("time_searchsorted_right_us_ns", out_col(Ok(column_from_i64("x", unwrap(column_searchsorted(t, u, "right")), array_bool_zeros([0])))), "x[i64//]:4|3")
+
+fn test_op_time_median_ns() -> Unit:
+    let t = cspec("t", "time", "ns", "", [3723123456789, 1000, 0, 86399999999999, 1000, 3723123456790, 0], [true, true, false, true, true, true, true])
+    same("time_median_ns", out_scalar(column_median_scalar(t)), "time:1861561728")
+
+fn test_op_time_searchsorted_left_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [0, 1000, 1000, 3723123456789, 3723123456790, 86399999999999], [true, true, true, true, true, true])
+    let u = cspec("u", "time", "us", "", [3723123456, 1], [true, true])
+    same("time_searchsorted_left_ns_us", out_col(Ok(column_from_i64("x", unwrap(column_searchsorted(t, u, "left")), array_bool_zeros([0])))), "x[i64//]:3|1")
+
+fn test_op_time_searchsorted_right_ns_us() -> Unit:
+    let t = cspec("t", "time", "ns", "", [0, 1000, 1000, 3723123456789, 3723123456790, 86399999999999], [true, true, true, true, true, true])
+    let u = cspec("u", "time", "us", "", [3723123456, 1], [true, true])
+    same("time_searchsorted_right_ns_us", out_col(Ok(column_from_i64("x", unwrap(column_searchsorted(t, u, "right")), array_bool_zeros([0])))), "x[i64//]:3|3")

@@ -553,6 +553,192 @@ for unit in UNITS:
             continue
         opcase("asof_tol_%s_%s" % (tol, unit), ["let l = %s" % gframe(left), "let r = %s" % gframe(right), "out_frame(frame_merge_asof(l, r, asof_with_tolerance(asof_with_has_tolerance(asof_with_on(asof_options(), \"t\"), true), %s)))" % ("1.0" if tol == "1us" else "2000000.0")], pd_dump(am))
 
+
+# ---- the `time` kind (time of day): microseconds, or nanoseconds with unit ns ----------------------------------------------------
+# pandas cannot hold nanoseconds of a day, so the expected values are worked out here from the integers (and the text forms are
+# the ones polars and pyarrow give).
+T_US = [3723123456, 1, None, 86399999999, 1, 3723123457, 0]
+T_NS = [3723123456789, 1000, None, 86399999999999, 1000, 3723123456790, 0]
+TIME_PER = {"us": 1000, "ns": 1}   # nanoseconds per tick
+
+
+def tline(name, unit, vals):
+    return "%s[time/%s/]:%s" % (name, unit if unit != "us" else "us", "|".join("NA" if v is None else str(v) for v in vals))
+
+
+def tcol(unit, name="t", vals=None):
+    v = (T_NS if unit == "ns" else T_US) if vals is None else vals
+    return Col(name, "time", unit, "", [x if x is not None else 0 for x in v], [x is not None for x in v])
+
+
+def to_ns(unit, vals):
+    return [None if v is None else v * TIME_PER[unit] for v in vals]
+
+
+def time_text(ticks, unit):
+    ns = ticks * TIME_PER[unit]
+    h, rem = divmod(ns, 3600 * 10**9)
+    m, rem = divmod(rem, 60 * 10**9)
+    sec, frac = divmod(rem, 10**9)
+    out = "%02d:%02d:%02d" % (h, m, sec)
+    if frac:
+        out += (".%06d" % (frac // 1000)) if frac % 1000 == 0 else ".%09d" % frac
+    return out
+
+
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    c = tcol(unit)
+    n = Col("n", "i64", None, None, list(range(1, len(base) + 1)))
+    pre = ["let f = %s" % gframe([c, n]), "let t = unwrap(frame_column(f, \"t\"))"]
+    present = [v for v in base if v is not None]
+
+    def tc(name, gexpr, lines):
+        opcase("time_%s_%s" % (name, unit), pre + [gexpr], lines)
+
+    srt = sorted(present)
+    tc("sort", "out_col(column_sort(t, true, false))", [tline("x", unit, srt + [None])])
+    tc("sort_desc", "out_col(column_sort(t, false, true))", [tline("x", unit, [None] + srt[::-1])])
+    seen = []
+    for v in base:
+        if v not in seen:
+            seen.append(v)
+    tc("unique", "out_col(Ok(column_unique(t)))", [tline("x", unit, seen)])
+    ff = []
+    last = None
+    for v in base:
+        last = v if v is not None else last
+        ff.append(last)
+    tc("ffill", "out_col(column_ffill(t))", [tline("x", unit, ff)])
+    bf = []
+    nxt = None
+    for v in base[::-1]:
+        nxt = v if v is not None else nxt
+        bf.append(nxt)
+    tc("bfill", "out_col(column_bfill(t))", [tline("x", unit, bf[::-1])])
+    tc("shift", "out_col(column_shift(t, 2, None))", [tline("x", unit, [None, None] + base[:-2])])
+    run, cm = None, []
+    for v in base:
+        if v is not None:
+            run = v if run is None else max(run, v)
+        cm.append(None if v is None else run)
+    tc("cummax", "out_col(column_cummax(t))", [tline("x", unit, cm)])
+    run, cm = None, []
+    for v in base:
+        if v is not None:
+            run = v if run is None else min(run, v)
+        cm.append(None if v is None else run)
+    tc("cummin", "out_col(column_cummin(t))", [tline("x", unit, cm)])
+    dd = []
+    for v in base:
+        if v not in dd and v is not None:
+            dd.append(v)
+    tc("dropdup", "out_col(column_drop_duplicates(t, \"first\"))", [tline("x", unit, seen)])
+    tc("nlargest", "out_col(column_nlargest(t, 3, \"first\"))", [tline("x", unit, sorted(dd, reverse=True)[:3])])
+    # group by the time, sum n
+    groups = {}
+    for v, k in zip(base, range(1, len(base) + 1)):
+        groups[v] = groups.get(v, 0) + k
+    opcase("time_groupsum_%s" % unit, pre + ["out_frame(frame_group(f, [\"t\"], [\"n:sum\"]))"], [tline("t", unit, list(groups.keys())), "n_sum[i64//]:" + "|".join(str(v) for v in groups.values())])
+    opcase("time_groupmax_%s" % unit, pre + ["out_frame(frame_group(f, [\"n\"], [\"t:max\"]))"], ["n[i64//]:" + "|".join(str(k) for k in range(1, len(base) + 1)), tline("t_max", unit, base)])
+    order = sorted([(v, -k) for v, k in zip(base, range(1, len(base) + 1)) if v is not None]) + [(None, -k) for v, k in zip(base, range(1, len(base) + 1)) if v is None]
+    order = sorted([p for p in order if p[0] is not None], key=lambda p: (p[0], p[1])) + [p for p in order if p[0] is None]
+    opcase("time_sortframe_%s" % unit, pre + ["out_frame(frame_sort(f, [\"t\", \"n\"], [true, false]))"], [tline("t", unit, [p[0] for p in order]), "n[i64//]:" + "|".join(str(-p[1]) for p in order)])
+    codes = [(-1 if v is None else seen.index(v) - (1 if None in seen and seen.index(None) < seen.index(v) else 0)) for v in base]
+    tc("factorize_codes", "let r = unwrap(column_factorize(t, false))\n    out_col(Ok(r.codes))" if False else "out_col(Ok(unwrap(column_factorize(t, false)).codes))", ["x[i64//]:" + "|".join(str(v) for v in codes)])
+    tc("factorize_uniques", "out_col(Ok(unwrap(column_factorize(t, false)).uniques))", [tline("x", unit, [v for v in seen if v is not None])])
+    tc("isin", "out_col(Ok(column_from_bool(\"x\", unwrap(column_isin_column(t, t)), array_bool_zeros([0]))))", ["x[bool//]:" + "|".join("true" for _ in base)])
+    # reductions as scalars hold microseconds
+    mn = min(present) * TIME_PER[unit] // 1000
+    mx = max(present) * TIME_PER[unit] // 1000
+    tc("min_scalar", "out_scalar(column_min_scalar(t))", ["time:%d" % mn])
+    tc("max_scalar", "out_scalar(column_max_scalar(t))", ["time:%d" % mx])
+    tc("get_scalar", "out_scalar(Ok(column_get(t, 0)))", ["time:%d" % (base[0] * TIME_PER[unit] // 1000)])
+    tc("cast_i64", "out_col(column_cast(t, \"i64\"))", ["x[i64//]:" + "|".join("NA" if v is None else str(v) for v in base)])
+    tc("cast_text", "out_col(column_cast(t, \"text\"))", ["x[text//]:" + "|".join("NA" if v is None else time_text(v, unit) for v in base)])
+    # across units: a column of the other unit
+    other = "us" if unit == "ns" else "ns"
+    oc = tcol(other)
+    opre = ["let t = %s" % c.guion(), "let u = %s" % oc.guion()]
+    fine = "ns"
+    tn = to_ns(unit, base)
+    un = to_ns(other, T_NS if other == "ns" else T_US)
+    res = ["true" if (a is not None and b is not None and a == b) else ("NA" if a is None or b is None else "false") for a, b in zip(tn, un)]
+    opcase("time_eq_%s_%s" % (unit, other), opre + ['out_col(column_compare_columns_column(t, "==", u))'], ["x[bool//]:" + "|".join(res)])
+    res = ["NA" if a is None or b is None else ("true" if a < b else "false") for a, b in zip(tn, un)]
+    opcase("time_lt_%s_%s" % (unit, other), opre + ['out_col(column_compare_columns_column(t, "<", u))'], ["x[bool//]:" + "|".join(res)])
+    opcase("time_concat_%s_%s" % (unit, other), opre + ["out_frame(frame_concat([unwrap(frame_new([t])), unwrap(frame_new([u]))]))"] if False else opre + ["out_col(column_concat([t, u]))"], [tline("x", "ns", tn + un)])
+    opcase("time_where_%s_%s" % (unit, other), opre + ["out_col(column_where_column(t, column_from_bool(\"m\", array_bool([true, false, true, false, true, false, true]), array_bool_zeros([0])), u))"], [tline("x", "ns" if (unit == "ns" or other == "ns") and not (unit == "ns" and False) else unit, [a if m else b for a, b, m in zip(tn, un, [True, False, True, False, True, False, True])])])
+    opcase("time_sub_%s_%s" % (unit, other), opre + ["out_col(column_sub(t, u))"], ["x[duration/ns/]:" + "|".join("NA" if a is None or b is None else str(a - b) for a, b in zip(tn, un))])
+    lt = [Col("t", "time", unit, "", [v * 1 for v in [1000, 2000, 3000]] if unit == "ns" else [1, 2, 3], None), Col("l", "i64", None, None, [1, 2, 3])]
+    rt = [Col("t", "time", other, "", [2000, 3000, 4000] if other == "ns" else [2, 3, 4], None), Col("r", "i64", None, None, [10, 20, 30])]
+    opcase("time_merge_%s_%s" % (unit, other), ["let l = %s" % gframe(lt), "let r = %s" % gframe(rt), 'out_frame(frame_merge(l, r, join_with_on(join_options("inner"), ["t"])))'], [tline("t", "ns", [2000, 3000]), "l[i64//]:2|3", "r[i64//]:10|20"])
+
+
+# ---- a scalar put into a column of every unit (fillna, shift fill, set) --------------------------------------------------------------
+import datetime as _dt
+for unit in UNITS:
+    c = fine_col(unit, "")
+    n = Col("n", "i64", None, None, list(range(1, len(c.vals) + 1)))
+    df = pframe([c, n])
+    S = df.t
+    for label, val, micros in [("whole", _dt.datetime(2020, 1, 1, 0, 0, 2), 1577836802000000), ("frac", _dt.datetime(2020, 1, 1, 0, 0, 2, 500), 1577836802000500)]:
+        pre = ["let f = %s" % gframe([c, n]), "let t = unwrap(frame_column(f, \"t\"))"]
+        stamp = pd.Timestamp(val)
+        opcase("fill_%s_%s" % (label, unit), pre + ["out_col(column_fill(t, scalar_timestamp(Instant(%d))))" % micros], pd_dump(S.fillna(stamp).rename("x")))
+        try:
+            sf = S.shift(2, fill_value=stamp).rename("x")
+        except Exception:
+            continue  # pandas refuses a value its unit cannot hold
+        opcase("shiftfill_%s_%s" % (label, unit), pre + ["out_col(column_shift(t, 2, Some(scalar_timestamp(Instant(%d)))))" % micros], pd_dump(sf))
+
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    c = tcol(unit)
+    pre = ["let t = %s" % c.guion()]
+    filled = [(1234567 * TIME_PER[unit] // TIME_PER[unit]) * (1000 // TIME_PER[unit]) if v is None else v for v in base]
+    opcase("time_fill_%s" % unit, pre + ["out_col(column_fill(t, scalar_time(1234567)))"], [tline("x", unit, filled)])
+
+
+# ---- time of day in spreadsheets: written, read back (the reader keeps the millisecond) ----------------------------------------------
+for unit in ["us", "ns"]:
+    base = [3723123456, 1500, None, 86399000000] if unit == "us" else [3723123456789, 1500000, None, 86399000000000]
+    c = tcol(unit, vals=base)
+    pre = ["let f = %s" % gframe([c])]
+    back = [None if v is None else (round(v * TIME_PER[unit] / 1000 / 1000) * 1000) for v in base]
+    for fmt, g in [("xlsx", 'out_frame(frame_read_excel_bytes(unwrap(frame_write_excel_bytes(f, "Sheet1", excel_write_options_noindex())), excel_read_options()))'), ("ods", "out_frame(roundtrip_ods(f))")]:
+        opcase("time_file_%s_%s" % (fmt, unit), pre + [g], [tline("t", "us", back)])
+
+
+for unit in ["us", "ns"]:
+    base = T_NS if unit == "ns" else T_US
+    c = tcol(unit)
+    pre = ["let t = %s" % c.guion()]
+    pr = sorted(v for v in base if v is not None)
+    per = TIME_PER[unit]
+    tot = sum(v for v in base if v is not None)
+    cnt = len(pr)
+    # mean rounds half to even to the tick, the scalar then holds microseconds
+    q, r = divmod(tot, cnt)
+    mean_ticks = q + (1 if (2 * r > cnt or (2 * r == cnt and q % 2 == 1)) else 0)
+    n_ = len(pr)
+    if n_ % 2:
+        med = pr[n_ // 2]
+    else:
+        tot2 = pr[n_ // 2 - 1] + pr[n_ // 2]
+        med = tot2 // 2 + (1 if tot2 % 2 == 1 and (tot2 // 2) % 2 == 1 else 0)
+    opcase("time_median_%s" % unit, pre + ["out_scalar(column_median_scalar(t))"], ["time:%d" % (med * per // 1000)])
+    sortd = Col("t", "time", unit, "", [v if unit == "ns" else v for v in pr], None)
+    probes = [pr[0], pr[1], pr[-1] + 0, 5]
+    other = "us" if unit == "ns" else "ns"
+    pb = [v * TIME_PER[other] // TIME_PER[other] for v in (T_NS[:1] + [T_NS[1]] if other == "ns" else T_US[:2])]
+    pbc = Col("u", "time", other, "", pb, None)
+    import bisect as _b
+    sn = [v * per for v in pr]
+    pn = [v * TIME_PER[other] for v in pb]
+    for side, fn in [("left", _b.bisect_left), ("right", _b.bisect_right)]:
+        opcase("time_searchsorted_%s_%s_%s" % (side, unit, other), ["let t = %s" % sortd.guion(), "let u = %s" % pbc.guion(), "out_col(Ok(column_from_i64(\"x\", unwrap(column_searchsorted(t, u, \"%s\")), array_bool_zeros([0]))))" % side], ["x[i64//]:" + "|".join(str(fn(sn, v)) for v in pn)])
+
 # ---- output ---------------------------------------------------------------------------------------------------------------
 HEADER = '''# Generated by evaluation/development/frames/expected_units.py from pandas 3.1.1. Regenerate with the script; do not edit.
 # Timestamp and duration columns of every unit (s, ms, us, ns), zoned or not, in writers and operations.
@@ -634,7 +820,7 @@ fn col_line(column: Column) -> Text:
     var unit = ""
     var tz = ""
     var kind = column_kind(column)
-    if kind == "timestamp" or kind == "duration":
+    if kind == "timestamp" or kind == "duration" or kind == "time":
         set unit = column_unit(column)
     match column_tz(column):
         Some(zone):
@@ -704,6 +890,15 @@ fn styler_html(frame: Frame) -> Text:
             return text
         Err(problem):
             return "ERR " + problem.code
+
+fn out_scalar(got: Result[Scalar, StdError]) -> Text:
+    match got:
+        Ok(scalar):
+            if scalar.missing:
+                return "NA"
+            return scalar.kind + ":" + int_to_text(scalar.int)
+        Err(problem):
+            return "ERR " + problem.code + " " + problem.message
 
 fn same(name: Text, got: Text, want: Text) -> Unit:
     if got != want:

@@ -196,7 +196,7 @@ pub fn column_searchsorted(column: Column, values: Column, side: Text) -> Result
         return Ok(array_i64(out))
     var left = column
     var right = values
-    if (kind == "timestamp" or kind == "duration") and column_unit(column) != column_unit(values):
+    if (kind == "timestamp" or kind == "duration" or kind == "time") and column_unit(column) != column_unit(values):
         # times counted in different units are compared in the finer one
         var finer = column_unit(column)
         if cal_unit_per_second(column_unit(values)) > cal_unit_per_second(finer):
