@@ -709,14 +709,14 @@ fn ar_nan_rows(name: Text, rows: Array[i64], data: Bytes, wide: Bool, valid: Arr
     return Ok(present)
 
 # A `float64` column: the values with every NaN read as missing.
-fn ar_double_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
+pub fn ar_double_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
     let rows = native_f64_nonfinite_rows(data, 8)
     if array_size(rows) == 0:
         return Ok(column_from_f64(name, array_f64_from_bytes(data), valid))
     let present = ar_nan_rows(name, rows, data, true, valid, length)?
     return Ok(column_from_f64(name, array_f64_from_bytes(native_f64_blank(data, 8)), present))
 
-fn ar_single_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
+pub fn ar_single_column(name: Text, data: Bytes, valid: Array[bool], length: Int) -> Result[Column, StdError]:
     let rows = native_f64_nonfinite_rows(data, 4)
     if array_size(rows) == 0:
         return Ok(column_assemble(name, "f32", valid, ar_no_ints(), data, [], ""))

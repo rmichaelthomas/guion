@@ -1,0 +1,1704 @@
+# ORC files: the columnar format of Hive, Spark and Trino that pyarrow (`pandas.read_orc`, `DataFrame.to_orc`), pyorc and
+# polars read and write. The tail of a file (postscript, footer, metadata) is Protocol Buffers, read here in Guion; every
+# stream is cut out of its stripe, unframed (none, zlib, snappy, LZO, LZ4 or zstd chunks) and decoded by the run-length
+# readers below. Every count, offset and length is checked against the bytes that are there before it is used, a stream can
+# promise no more values than its bytes can hold, and nesting is bounded, so a damaged or hostile file is an `Err`
+# (`E_FRAME_FORMAT` for the structure, `E_FRAME_PARSE` for a value that cannot be read), never a fault.
+
+import "std:text"
+import "std:json"
+import "std:encoding"
+import "std:compress"
+import "std:fs"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "source.gu"
+import "docio.gu"
+import "convert.gu"
+import "kinds_date.gu"
+import "kinds_duration.gu"
+import "kinds_decimal.gu"
+import "timestamp.gu"
+import "std:time"
+import "arrow_ipc.gu"
+import "parquet.gu"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Errors and small helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn orc_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "ORC: " + message, "", 0, 0)
+
+fn orc_value_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "ORC: " + message, "", 0, 0)
+
+fn orc_unsupported(what: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "ORC: " + what + " is not supported", "", 0, 0)
+
+fn orc_path_failure(problem: StdError, path: Text) -> StdError:
+    return StdError(problem.code, problem.message, path, problem.line, problem.column)
+
+fn orc_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn orc_no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+fn orc_empty_bytes() -> Bytes:
+    return bytes_from_ints([])
+
+fn orc_two64() -> Int:
+    return 18446744073709551616
+
+# A number wrapped into the signed 64-bit range (the arithmetic of the format is that of Java's `long`).
+fn orc_wrap(value: Int) -> Int:
+    if value >= -9223372036854775808 and value <= 9223372036854775807:
+        return value
+    return (value + 9223372036854775808) % 18446744073709551616 - 9223372036854775808
+
+fn orc_pow2(bits: Int) -> Int:
+    var total = 1
+    var k = 0
+    while k < bits:
+        set total = total * 2
+        set k = k + 1
+    return total
+
+fn orc_unzig(value: Int) -> Int:
+    if value % 2 == 0:
+        return value // 2
+    return 0 - (value // 2) - 1
+
+# The least number of bytes that hold `count` values of at most `per_byte` values for each byte of the stream; a stream
+# cannot promise more values than that, so a claim above it is refused before anything is allocated.
+fn orc_promise_ok(count: Int, size: Int, per_byte: Int) -> Bool:
+    return count >= 0 and count <= size * per_byte + per_byte
+
+# ---------------------------------------------------------------------------------------------------------------
+# Protocol Buffers
+# ---------------------------------------------------------------------------------------------------------------
+
+record OrcPb:
+    num: Int
+    wire: Int
+    value: Int
+    start: Int
+    end: Int
+
+record OrcVar:
+    value: Int
+    next: Int
+
+# A base-128 varint at `at`; `next` is -1 when it runs past `limit` or is longer than ten bytes.
+fn orc_varint(data: Bytes, at: Int, limit: Int) -> OrcVar:
+    var value = 0
+    var scale = 1
+    var i = at
+    var used = 0
+    while i < limit and used < 10:
+        let b = data[i]
+        set value = value + (b % 128) * scale
+        set scale = scale * 128
+        set i = i + 1
+        set used = used + 1
+        if b < 128:
+            return OrcVar(value % 18446744073709551616, i)
+    return OrcVar(0, -1)
+
+fn orc_pb(data: Bytes, start: Int, end: Int) -> Result[List[OrcPb], StdError]:
+    var out: List[OrcPb] = []
+    var at = start
+    while at < end:
+        let key = orc_varint(data, at, end)
+        if key.next < 0:
+            return Err(orc_fail("a protocol buffer field is cut short"))
+        let num = key.value // 8
+        let wire = key.value % 8
+        set at = key.next
+        if num == 0:
+            return Err(orc_fail("a protocol buffer field has number 0"))
+        if wire == 0:
+            let v = orc_varint(data, at, end)
+            if v.next < 0:
+                return Err(orc_fail("a protocol buffer varint is cut short"))
+            set out = list_push(out, OrcPb(num, wire, v.value, 0, 0))
+            set at = v.next
+        else if wire == 1:
+            if end - at < 8:
+                return Err(orc_fail("a protocol buffer field is cut short"))
+            var value = 0
+            var k = 7
+            while k >= 0:
+                set value = value * 256 + data[at + k]
+                set k = k - 1
+            set out = list_push(out, OrcPb(num, wire, value, at, at + 8))
+            set at = at + 8
+        else if wire == 5:
+            if end - at < 4:
+                return Err(orc_fail("a protocol buffer field is cut short"))
+            var value = 0
+            var k = 3
+            while k >= 0:
+                set value = value * 256 + data[at + k]
+                set k = k - 1
+            set out = list_push(out, OrcPb(num, wire, value, at, at + 4))
+            set at = at + 4
+        else if wire == 2:
+            let size = orc_varint(data, at, end)
+            if size.next < 0 or size.value > end - size.next:
+                return Err(orc_fail("a protocol buffer field is longer than the bytes that are there"))
+            set out = list_push(out, OrcPb(num, wire, size.value, size.next, size.next + size.value))
+            set at = size.next + size.value
+        else:
+            return Err(orc_fail("a protocol buffer field of wire type " + int_to_text(wire) + " is not part of the format"))
+    return Ok(out)
+
+fn orc_pb_int(fields: List[OrcPb], num: Int, default: Int) -> Int:
+    for f in fields:
+        if f.num == num and f.wire != 2:
+            return f.value
+    return default
+
+fn orc_pb_has(fields: List[OrcPb], num: Int) -> Bool:
+    for f in fields:
+        if f.num == num:
+            return true
+    return false
+
+fn orc_pb_all(fields: List[OrcPb], num: Int) -> List[OrcPb]:
+    var out: List[OrcPb] = []
+    for f in fields:
+        if f.num == num:
+            set out = list_push(out, f)
+    return out
+
+# The first length-delimited field `num` parsed as a message (no fields when it is not there).
+fn orc_pb_sub(data: Bytes, fields: List[OrcPb], num: Int) -> Result[List[OrcPb], StdError]:
+    for f in fields:
+        if f.num == num and f.wire == 2:
+            return orc_pb(data, f.start, f.end)
+    return Ok([])
+
+fn orc_pb_text(data: Bytes, f: OrcPb) -> Text:
+    match encoding_utf8_decode(bytes_slice(data, f.start, f.end)):
+        Ok(text):
+            return text
+        Err(problem):
+            return encoding_utf8_decode_lossy(bytes_slice(data, f.start, f.end))
+
+fn orc_pb_text_of(data: Bytes, fields: List[OrcPb], num: Int) -> Text:
+    for f in fields:
+        if f.num == num and f.wire == 2:
+            return orc_pb_text(data, f)
+    return ""
+
+# A repeated integer field, packed or not.
+fn orc_pb_ints(data: Bytes, fields: List[OrcPb], num: Int) -> Result[List[Int], StdError]:
+    var out: List[Int] = []
+    for f in fields:
+        if f.num == num:
+            if f.wire == 0:
+                set out = list_push(out, f.value)
+            else if f.wire == 2:
+                var at = f.start
+                while at < f.end:
+                    let v = orc_varint(data, at, f.end)
+                    if v.next < 0:
+                        return Err(orc_fail("a packed list of numbers is cut short"))
+                    set out = list_push(out, v.value)
+                    set at = v.next
+    return Ok(out)
+
+# A double (wire type 1) as a Float64.
+fn orc_pb_double(data: Bytes, f: OrcPb) -> Float64:
+    if f.wire != 1:
+        return 0.0
+    let value = array_get(array_f64_from_bytes(bytes_slice(data, f.start, f.end)), 0)
+    return value
+
+# ---------------------------------------------------------------------------------------------------------------
+# Compression: the chunks of a stream
+# ---------------------------------------------------------------------------------------------------------------
+
+fn orc_codec_name(code: Int) -> Text:
+    if code == 0:
+        return "none"
+    if code == 1:
+        return "zlib"
+    if code == 2:
+        return "snappy"
+    if code == 3:
+        return "lzo"
+    if code == 4:
+        return "lz4"
+    if code == 5:
+        return "zstd"
+    return "codec " + int_to_text(code)
+
+# LZO1X: the block format of the LZO library (the one Hive's LZO codec and ORC's `LZO` kind write). The output is bounded by
+# `limit`; a match that reaches before the start of the output, or a read past the input, is an `Err`.
+fn orc_lzo_decompress(data: Bytes, limit: Int) -> Result[Bytes, StdError]:
+    let size = len(data)
+    var out: List[Int] = []
+    var ip = 0
+    var state = 0
+    if size == 0:
+        return Ok(orc_empty_bytes())
+    var t = data[0]
+    if t > 17:
+        set ip = 1
+        set t = t - 17
+        if t < 4:
+            # copy t literals, then go on with a match
+            if ip + t > size:
+                return Err(orc_fail("an LZO chunk is cut short"))
+            var k = 0
+            while k < t:
+                set out = list_push(out, data[ip + k])
+                set k = k + 1
+            set ip = ip + t
+            set state = t
+        else:
+            if ip + t > size or len(out) + t > limit:
+                return Err(orc_fail("an LZO chunk is cut short"))
+            var k = 0
+            while k < t:
+                set out = list_push(out, data[ip + k])
+                set k = k + 1
+            set ip = ip + t
+            set state = 4
+    while ip < size:
+        set t = data[ip]
+        set ip = ip + 1
+        var next = 0
+        var copy_len = 0
+        var distance = 0
+        var is_match = false
+        if t < 16:
+            if state == 0:
+                if t == 0:
+                    var zeros = 0
+                    while ip < size and data[ip] == 0:
+                        set zeros = zeros + 1
+                        set ip = ip + 1
+                        if zeros > size:
+                            return Err(orc_fail("an LZO chunk is damaged"))
+                    if ip >= size:
+                        return Err(orc_fail("an LZO chunk is cut short"))
+                    set t = t + zeros * 255 + 15 + data[ip]
+                    set ip = ip + 1
+                set t = t + 3
+                if ip + t > size or len(out) + t > limit:
+                    return Err(orc_fail("an LZO chunk is longer than its limit or cut short"))
+                var k = 0
+                while k < t:
+                    set out = list_push(out, data[ip + k])
+                    set k = k + 1
+                set ip = ip + t
+                set state = 4
+            else:
+                if ip >= size:
+                    return Err(orc_fail("an LZO chunk is cut short"))
+                set next = t % 4
+                if state != 4:
+                    set distance = 1 + t // 4 + data[ip] * 4
+                    set copy_len = 2
+                else:
+                    set distance = 2049 + t // 4 + data[ip] * 4
+                    set copy_len = 3
+                set ip = ip + 1
+                set is_match = true
+        else if t >= 64:
+            if ip >= size:
+                return Err(orc_fail("an LZO chunk is cut short"))
+            set next = t % 4
+            set distance = 1 + (t // 4) % 8 + data[ip] * 8
+            set ip = ip + 1
+            set copy_len = t // 32 + 1
+            set is_match = true
+        else if t >= 32:
+            var length = t % 32
+            if length == 0:
+                var zeros = 0
+                while ip < size and data[ip] == 0:
+                    set zeros = zeros + 1
+                    set ip = ip + 1
+                    if zeros > size:
+                        return Err(orc_fail("an LZO chunk is damaged"))
+                if ip >= size:
+                    return Err(orc_fail("an LZO chunk is cut short"))
+                set length = zeros * 255 + 31 + data[ip]
+                set ip = ip + 1
+            if ip + 2 > size:
+                return Err(orc_fail("an LZO chunk is cut short"))
+            let pair = data[ip] + 256 * data[ip + 1]
+            set ip = ip + 2
+            set distance = 1 + pair // 4
+            set next = pair % 4
+            set copy_len = length + 2
+            set is_match = true
+        else:
+            var length = t % 8
+            let far = (t // 8) % 2
+            if length == 0:
+                var zeros = 0
+                while ip < size and data[ip] == 0:
+                    set zeros = zeros + 1
+                    set ip = ip + 1
+                    if zeros > size:
+                        return Err(orc_fail("an LZO chunk is damaged"))
+                if ip >= size:
+                    return Err(orc_fail("an LZO chunk is cut short"))
+                set length = zeros * 255 + 7 + data[ip]
+                set ip = ip + 1
+            if ip + 2 > size:
+                return Err(orc_fail("an LZO chunk is cut short"))
+            let pair = data[ip] + 256 * data[ip + 1]
+            set ip = ip + 2
+            set next = pair % 4
+            set distance = pair // 4 + far * 16384
+            if distance == 0:
+                # the end-of-stream marker
+                return Ok(bytes_from_ints(out))
+            set distance = distance + 16384
+            set copy_len = length + 2
+            set is_match = true
+        if is_match:
+            if distance > len(out) or len(out) + copy_len > limit:
+                return Err(orc_fail("an LZO chunk has a match that reaches outside its output"))
+            var from = len(out) - distance
+            var k = 0
+            while k < copy_len:
+                set out = list_push(out, out[from + k])
+                set k = k + 1
+            set state = next
+            if next > 0:
+                if ip + next > size or len(out) + next > limit:
+                    return Err(orc_fail("an LZO chunk is cut short"))
+                var j = 0
+                while j < next:
+                    set out = list_push(out, data[ip + j])
+                    set j = j + 1
+                set ip = ip + next
+    return Ok(bytes_from_ints(out))
+
+# One chunk's payload decompressed, never past `block` bytes.
+fn orc_decompress_chunk(payload: Bytes, codec: Int, block: Int) -> Result[Bytes, StdError]:
+    if codec == 1:
+        match deflate_decompress(payload, block):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(orc_fail("a zlib chunk is damaged: " + problem.message))
+    if codec == 2:
+        match snappy_decompress(payload, block):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(orc_fail("a snappy chunk is damaged: " + problem.message))
+    if codec == 3:
+        return orc_lzo_decompress(payload, block)
+    if codec == 4:
+        match lz4_decompress(payload, block):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(orc_fail("an LZ4 chunk is damaged: " + problem.message))
+    if codec == 5:
+        match zstd_decompress(payload, block):
+            Ok(out):
+                return Ok(out)
+            Err(problem):
+                return Err(orc_fail("a zstd chunk is damaged: " + problem.message))
+    return Err(orc_unsupported("compression kind " + int_to_text(codec)))
+
+# The chunks of `data` (3-byte headers: the length shifted left once, the low bit set for a chunk stored as it is) joined,
+# starting at `from` and stopping when the output holds `limit` bytes or the input ends.
+fn orc_unframe_from(data: Bytes, codec: Int, block: Int, from: Int, stop: Int, limit: Int) -> Result[Bytes, StdError]:
+    if codec == 0:
+        return Ok(bytes_slice(data, from, stop))
+    var pieces: List[Bytes] = []
+    var at = from
+    var total = 0
+    while at < stop:
+        if stop - at < 3:
+            return Err(orc_fail("a compressed stream ends inside a chunk header"))
+        let header = data[at] + 256 * data[at + 1] + 65536 * data[at + 2]
+        let length = header // 2
+        set at = at + 3
+        if length > stop - at:
+            return Err(orc_fail("a compressed chunk of " + int_to_text(length) + " bytes runs past its stream"))
+        let payload = bytes_slice(data, at, at + length)
+        set at = at + length
+        if header % 2 == 1:
+            if length > block:
+                return Err(orc_fail("a chunk stored as it is holds " + int_to_text(length) + " bytes, more than the block size " + int_to_text(block)))
+            set pieces = list_push(pieces, payload)
+            set total = total + length
+        else:
+            let made = orc_decompress_chunk(payload, codec, block)?
+            set pieces = list_push(pieces, made)
+            set total = total + len(made)
+        if total > limit:
+            return Err(orc_fail("a stream holds more than " + int_to_text(limit) + " bytes once decompressed (the run's limit)"))
+    return Ok(bytes_join(pieces))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Run-length decoders
+# ---------------------------------------------------------------------------------------------------------------
+
+fn orc_byte_at(data: Bytes, at: Int) -> Int:
+    if at < 0 or at >= len(data):
+        return 0
+    return data[at]
+
+# The width in bits a 5-bit code of RLE version 2 stands for.
+fn orc_width_of(code: Int) -> Int:
+    if code < 24:
+        return code + 1
+    if code == 24:
+        return 26
+    if code == 25:
+        return 28
+    if code == 26:
+        return 30
+    if code == 27:
+        return 32
+    if code == 28:
+        return 40
+    if code == 29:
+        return 48
+    if code == 30:
+        return 56
+    return 64
+
+# The width a patch (gap and value together) is stored in: the closest of the widths the format allows.
+fn orc_closest_width(bits: Int) -> Int:
+    if bits <= 24:
+        if bits == 0:
+            return 1
+        return bits
+    if bits <= 26:
+        return 26
+    if bits <= 28:
+        return 28
+    if bits <= 30:
+        return 30
+    if bits <= 32:
+        return 32
+    if bits <= 40:
+        return 40
+    if bits <= 48:
+        return 48
+    if bits <= 56:
+        return 56
+    return 64
+
+# `count` unsigned values of `width` bits each, read most significant bit first from `at`, each added to `base` through
+# `place`. Returns the values (as unsigned numbers, 64-bit wide values wrapped) and the byte after the packed bits.
+record OrcPacked:
+    values: Array[i64]
+    next: Int
+
+fn orc_unpack(data: Bytes, at: Int, count: Int, width: Int) -> Result[OrcPacked, StdError]:
+    let nbytes = (count * width + 7) // 8
+    if at < 0 or nbytes > len(data) - at:
+        return Err(orc_fail("a run of packed integers is cut short"))
+    var out = array_i64_zeros([count])
+    if width % 8 == 0:
+        let step = width // 8
+        var i = 0
+        var p = at
+        while i < count:
+            var v = 0
+            var k = 0
+            while k < step:
+                set v = v * 256 + data[p + k]
+                set k = k + 1
+            if v >= 9223372036854775808:
+                set v = v - 18446744073709551616
+            set out = array_set(out, i, v)
+            set p = p + step
+            set i = i + 1
+        return Ok(OrcPacked(out, at + nbytes))
+    let shifts = [128, 64, 32, 16, 8, 4, 2, 1]
+    var i = 0
+    var bit = at * 8
+    while i < count:
+        var v = 0
+        var k = 0
+        while k < width:
+            let byte = data[bit // 8]
+            let b = (byte // shifts[bit % 8]) % 2
+            set v = v * 2 + b
+            set bit = bit + 1
+            set k = k + 1
+        if v >= 9223372036854775808:
+            set v = v - 18446744073709551616
+        set out = array_set(out, i, v)
+        set i = i + 1
+    return Ok(OrcPacked(out, at + nbytes))
+
+# A signed or unsigned base-128 integer (`signed` zigzag) of the stream at `at`.
+fn orc_stream_varint(data: Bytes, at: Int, signed: Bool) -> OrcVar:
+    let v = orc_varint(data, at, len(data))
+    if v.next < 0:
+        return v
+    if signed:
+        return OrcVar(orc_unzig(v.value), v.next)
+    return v
+
+# Integer run-length encoding, version 1: runs (3 to 130 values with a step between -128 and 127) and literals (1 to 128).
+fn orc_rle_v1(data: Bytes, count: Int, signed: Bool) -> Result[Array[i64], StdError]:
+    var out = array_i64_zeros([count])
+    var at = 0
+    var done = 0
+    let size = len(data)
+    while done < count:
+        if at >= size:
+            return Err(orc_fail("an integer stream ends before its " + int_to_text(count) + " values"))
+        var control = data[at]
+        set at = at + 1
+        if control < 128:
+            let length = control + 3
+            if at >= size:
+                return Err(orc_fail("an integer run is cut short"))
+            var delta = data[at]
+            if delta >= 128:
+                set delta = delta - 256
+            set at = at + 1
+            let base = orc_stream_varint(data, at, signed)
+            if base.next < 0:
+                return Err(orc_fail("an integer run is cut short"))
+            set at = base.next
+            var k = 0
+            while k < length and done < count:
+                set out = array_set(out, done, orc_wrap(base.value + k * delta))
+                set done = done + 1
+                set k = k + 1
+        else:
+            let length = 256 - control
+            var k = 0
+            while k < length and done < count:
+                let v = orc_stream_varint(data, at, signed)
+                if v.next < 0:
+                    return Err(orc_fail("an integer run is cut short"))
+                set at = v.next
+                set out = array_set(out, done, orc_wrap(v.value))
+                set done = done + 1
+                set k = k + 1
+            if k < length:
+                let skipped = 0
+    return Ok(out)
+
+# Integer run-length encoding, version 2: short repeat, direct, patched base and delta runs.
+fn orc_rle_v2(data: Bytes, count: Int, signed: Bool) -> Result[Array[i64], StdError]:
+    var out = array_i64_zeros([count])
+    var at = 0
+    var done = 0
+    let size = len(data)
+    while done < count:
+        if at >= size:
+            return Err(orc_fail("an integer stream ends before its " + int_to_text(count) + " values"))
+        let first = data[at]
+        let kind = first // 64
+        if kind == 0:
+            let width = (first // 8) % 8 + 1
+            let repeat = first % 8 + 3
+            if size - at < 1 + width:
+                return Err(orc_fail("a short-repeat run is cut short"))
+            var v = 0
+            var k = 0
+            while k < width:
+                set v = v * 256 + data[at + 1 + k]
+                set k = k + 1
+            if signed:
+                set v = orc_unzig(v)
+            else if v >= 9223372036854775808:
+                set v = v - 18446744073709551616
+            set at = at + 1 + width
+            var j = 0
+            while j < repeat and done < count:
+                set out = array_set(out, done, v)
+                set done = done + 1
+                set j = j + 1
+        else if kind == 1:
+            if size - at < 2:
+                return Err(orc_fail("a direct run is cut short"))
+            let width = orc_width_of((first // 2) % 32)
+            let length = (first % 2) * 256 + data[at + 1] + 1
+            let packed = orc_unpack(data, at + 2, length, width)?
+            set at = packed.next
+            var j = 0
+            while j < length and done < count:
+                var v = array_get(packed.values, j)
+                if signed:
+                    if v < 0:
+                        set v = v + 18446744073709551616
+                    set v = orc_unzig(v)
+                set out = array_set(out, done, v)
+                set done = done + 1
+                set j = j + 1
+        else if kind == 2:
+            if size - at < 4:
+                return Err(orc_fail("a patched-base run is cut short"))
+            let width = orc_width_of((first // 2) % 32)
+            let length = (first % 2) * 256 + data[at + 1] + 1
+            let third = data[at + 2]
+            let base_bytes = third // 32 + 1
+            let patch_width = orc_width_of(third % 32)
+            let fourth = data[at + 3]
+            let gap_width = fourth // 32 + 1
+            let patch_count = fourth % 32
+            var p = at + 4
+            if size - p < base_bytes:
+                return Err(orc_fail("a patched-base run is cut short"))
+            var base = 0
+            var k = 0
+            while k < base_bytes:
+                set base = base * 256 + data[p + k]
+                set k = k + 1
+            set p = p + base_bytes
+            let sign_bit = orc_pow2(8 * base_bytes - 1)
+            if base >= sign_bit:
+                set base = 0 - (base - sign_bit)
+            let packed = orc_unpack(data, p, length, width)?
+            set p = packed.next
+            let entry = orc_closest_width(gap_width + patch_width)
+            let patches = orc_unpack(data, p, patch_count, entry)?
+            set p = patches.next
+            var values = packed.values
+            var position = 0
+            var j = 0
+            let patch_mod = orc_pow2(patch_width)
+            while j < patch_count:
+                var raw = array_get(patches.values, j)
+                if raw < 0:
+                    set raw = raw + 18446744073709551616
+                let gap = raw // patch_mod
+                let patch = raw % patch_mod
+                set position = position + gap
+                if patch != 0 or gap != 255:
+                    if position >= length:
+                        return Err(orc_fail("a patch of a patched-base run lies outside the run"))
+                    var low = array_get(values, position)
+                    if low < 0:
+                        set low = low + 18446744073709551616
+                    set values = array_set(values, position, orc_wrap(low + patch * (orc_pow2(width))))
+                set j = j + 1
+            set at = p
+            var q = 0
+            while q < length and done < count:
+                set out = array_set(out, done, orc_wrap(base + array_get(values, q)))
+                set done = done + 1
+                set q = q + 1
+        else:
+            if size - at < 2:
+                return Err(orc_fail("a delta run is cut short"))
+            let code = (first // 2) % 32
+            let length = (first % 2) * 256 + data[at + 1] + 1
+            var p = at + 2
+            let base = orc_stream_varint(data, p, signed)
+            if base.next < 0:
+                return Err(orc_fail("a delta run is cut short"))
+            set p = base.next
+            let step = orc_stream_varint(data, p, true)
+            if step.next < 0:
+                return Err(orc_fail("a delta run is cut short"))
+            set p = step.next
+            var current = orc_wrap(base.value)
+            if done < count:
+                set out = array_set(out, done, current)
+                set done = done + 1
+            if code == 0:
+                var j = 1
+                while j < length and done < count:
+                    set current = orc_wrap(current + step.value)
+                    set out = array_set(out, done, current)
+                    set done = done + 1
+                    set j = j + 1
+            else:
+                let width = orc_width_of(code)
+                set current = orc_wrap(current + step.value)
+                if length > 1 and done < count:
+                    set out = array_set(out, done, current)
+                    set done = done + 1
+                if length > 2:
+                    let packed = orc_unpack(data, p, length - 2, width)?
+                    set p = packed.next
+                    var j = 0
+                    while j < length - 2 and done < count:
+                        var d = array_get(packed.values, j)
+                        if d < 0:
+                            set d = d + 18446744073709551616
+                        if step.value < 0:
+                            set current = orc_wrap(current - d)
+                        else:
+                            set current = orc_wrap(current + d)
+                        set out = array_set(out, done, current)
+                        set done = done + 1
+                        set j = j + 1
+            set at = p
+    return Ok(out)
+
+# Byte run-length encoding: runs of 3 to 130 equal bytes and literals of 1 to 128 bytes. Gives exactly `count` bytes (the
+# stream may go on after them).
+fn orc_byte_rle(data: Bytes, count: Int) -> Result[Bytes, StdError]:
+    if not orc_promise_ok(count, len(data), 65):
+        return Err(orc_fail("a byte stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
+    var pieces: List[Bytes] = []
+    var at = 0
+    var done = 0
+    let size = len(data)
+    while done < count:
+        if at >= size:
+            return Err(orc_fail("a byte stream ends before its " + int_to_text(count) + " values"))
+        let control = data[at]
+        set at = at + 1
+        if control < 128:
+            if at >= size:
+                return Err(orc_fail("a byte run is cut short"))
+            var value = data[at]
+            set at = at + 1
+            var take = control + 3
+            if take > count - done:
+                set take = count - done
+            if value >= 128:
+                set value = value - 256
+            set pieces = list_push(pieces, array_to_bytes(array_i8_full([take], value)))
+            set done = done + take
+        else:
+            var take = 256 - control
+            if take > count - done:
+                set take = count - done
+            if take > size - at:
+                return Err(orc_fail("a literal byte run is cut short"))
+            set pieces = list_push(pieces, bytes_slice(data, at, at + take))
+            set at = at + take
+            set done = done + take
+    return Ok(bytes_join(pieces))
+
+# The bits of bytes, most significant bit first, as flags (`count` of them).
+fn orc_bits_msb(packed: Bytes, count: Int) -> Array[bool]:
+    let nbytes = len(packed)
+    if count == 0 or nbytes == 0:
+        return array_bool_zeros([0])
+    let values = array_to_i64(array_u8_from_bytes(packed))
+    var planes: List[Array[bool]] = []
+    var power = 128
+    while power >= 1:
+        let shifted = array_div_scalar(values, power)
+        let odd = array_sub(shifted, array_mul_scalar(array_div_scalar(shifted, 2), 2))
+        set planes = list_push(planes, array_ne_scalar(odd, 0))
+        set power = power // 2
+    let all = array_flatten(array_transpose(array_stack(planes)))
+    return array_slice(all, 0, count)
+
+# A boolean stream: byte run-length encoded bits.
+fn orc_bools(data: Bytes, count: Int) -> Result[Array[bool], StdError]:
+    if count == 0:
+        return Ok(array_bool_zeros([0]))
+    let packed = orc_byte_rle(data, (count + 7) // 8)?
+    return Ok(orc_bits_msb(packed, count))
+
+fn orc_rle_ints(data: Bytes, count: Int, v2: Bool, signed: Bool) -> Result[Array[i64], StdError]:
+    if count == 0:
+        return Ok(orc_no_ints())
+    if v2:
+        if not orc_promise_ok(count, len(data), 256):
+            return Err(orc_fail("an integer stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
+        return orc_rle_v2(data, count, signed)
+    if not orc_promise_ok(count, len(data), 66):
+        return Err(orc_fail("an integer stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
+    return orc_rle_v1(data, count, signed)
+
+# ---------------------------------------------------------------------------------------------------------------
+# The footer
+# ---------------------------------------------------------------------------------------------------------------
+
+# One type of the schema (types are numbered in preorder: a type's number is its column's number).
+record OrcType:
+    kind: Int
+    subtypes: List[Int]
+    names: List[Text]
+    max_length: Int
+    precision: Int
+    scale: Int
+    attr_keys: List[Text]
+    attr_values: List[Text]
+
+record OrcStripe:
+    offset: Int
+    index_len: Int
+    data_len: Int
+    footer_len: Int
+    rows: Int
+    key_id: Int
+
+# What a column's statistics hold (of a file, a stripe or a row group): `kind` names the family (`int`, `double`, `text`,
+# `date`, `timestamp`, `bool`, `decimal`, `other`); a range is only used when `has_range`; text bounds that were cut short
+# (`exact` false) are bounds, not values; a timestamp's bounds are in microseconds, widened to cover the digits below.
+record OrcStats:
+    count: Int
+    has_null: Bool
+    kind: Text
+    has_range: Bool
+    min_int: Int
+    max_int: Int
+    min_float: Float64
+    max_float: Float64
+    min_text: Text
+    max_text: Text
+    exact: Bool
+    trues: Int
+
+fn orc_no_stats() -> OrcStats:
+    return OrcStats(-1, true, "other", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+
+record OrcFile:
+    compression: Int
+    block: Int
+    version: List[Int]
+    writer_version: Int
+    meta_start: Int
+    meta_len: Int
+    header_len: Int
+    content_len: Int
+    stripes: List[OrcStripe]
+    types: List[OrcType]
+    rows: Int
+    stride: Int
+    writer: Int
+    calendar: Int
+    software: Text
+    meta_keys: List[Text]
+    meta_values: List[Bytes]
+    stats: List[OrcStats]
+    encrypted: Bool
+    footer_start: Int
+    footer_len: Int
+    size: Int
+
+fn orc_max_types() -> Int:
+    return 100000
+
+fn orc_max_depth() -> Int:
+    return 64
+
+fn orc_type_kind_name(kind: Int) -> Text:
+    let names = ["boolean", "tinyint", "smallint", "int", "bigint", "float", "double", "string", "binary", "timestamp", "array", "map", "struct", "uniontype", "decimal", "date", "varchar", "char", "timestamp with local time zone"]
+    if kind >= 0 and kind < len(names):
+        return names[kind]
+    return "type " + int_to_text(kind)
+
+fn orc_parse_type(data: Bytes, f: OrcPb) -> Result[OrcType, StdError]:
+    let fields = orc_pb(data, f.start, f.end)?
+    let kind = orc_pb_int(fields, 1, 0)
+    if kind > 18:
+        return Err(orc_unsupported("the type kind " + int_to_text(kind)))
+    let subtypes = orc_pb_ints(data, fields, 2)?
+    var names: List[Text] = []
+    for n in orc_pb_all(fields, 3):
+        set names = list_push(names, orc_pb_text(data, n))
+    var keys: List[Text] = []
+    var values: List[Text] = []
+    for a in orc_pb_all(fields, 7):
+        let pair = orc_pb(data, a.start, a.end)?
+        set keys = list_push(keys, orc_pb_text_of(data, pair, 1))
+        set values = list_push(values, orc_pb_text_of(data, pair, 2))
+    return Ok(OrcType(kind, subtypes, names, orc_pb_int(fields, 4, 0), orc_pb_int(fields, 5, 0), orc_pb_int(fields, 6, 0), keys, values))
+
+# Checks the schema is a tree numbered in preorder, with the child counts each kind has.
+fn orc_check_types(types: List[OrcType]) -> Result[Unit, StdError]:
+    let count = len(types)
+    if count == 0:
+        return Err(orc_fail("the file has no schema"))
+    if count > orc_max_types():
+        return Err(orc_fail("the schema has " + int_to_text(count) + " types, more than " + int_to_text(orc_max_types())))
+    if types[0].kind != 12:
+        return Err(orc_fail("the root type is " + orc_type_kind_name(types[0].kind) + ", not a struct"))
+    var parent = array_i64_full([count], -1)
+    var depth = array_i64_zeros([count])
+    var id = 0
+    while id < count:
+        let t = types[id]
+        let k = len(t.subtypes)
+        if t.kind == 10 and k != 1:
+            return Err(orc_fail("a list type has " + int_to_text(k) + " children"))
+        if t.kind == 11 and k != 2:
+            return Err(orc_fail("a map type has " + int_to_text(k) + " children"))
+        if t.kind == 13 and (k < 1 or k > 255):
+            return Err(orc_fail("a union type has " + int_to_text(k) + " children"))
+        if t.kind == 12 and len(t.names) != k:
+            return Err(orc_fail("a struct type has " + int_to_text(k) + " fields and " + int_to_text(len(t.names)) + " names"))
+        if t.kind != 10 and t.kind != 11 and t.kind != 12 and t.kind != 13 and k != 0:
+            return Err(orc_fail("a " + orc_type_kind_name(t.kind) + " type has children"))
+        for child in t.subtypes:
+            if child <= id or child >= count:
+                return Err(orc_fail("a type refers to the child " + int_to_text(child) + ", which does not follow it in the schema"))
+            if array_get(parent, child) != -1:
+                return Err(orc_fail("a type is the child of two types"))
+            set parent = array_set(parent, child, id)
+            let d = array_get(depth, id) + 1
+            if d > orc_max_depth():
+                return Err(orc_fail("types nest deeper than " + int_to_text(orc_max_depth()) + " levels"))
+            set depth = array_set(depth, child, d)
+        set id = id + 1
+    var orphan = 1
+    while orphan < count:
+        if array_get(parent, orphan) == -1:
+            return Err(orc_fail("a type belongs to no struct, list, map or union"))
+        set orphan = orphan + 1
+    return Ok(orc_unit())
+
+fn orc_unit() -> Unit:
+    let nothing = 0
+
+# A ColumnStatistics message.
+fn orc_parse_stats(data: Bytes, start: Int, end: Int) -> Result[OrcStats, StdError]:
+    let fields = orc_pb(data, start, end)?
+    let count = orc_pb_int(fields, 1, -1)
+    var has_null = true
+    if orc_pb_has(fields, 10):
+        set has_null = orc_pb_int(fields, 10, 1) != 0
+    var out = OrcStats(count, has_null, "other", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+    for f in fields:
+        if f.wire != 2:
+            continue
+        if f.num == 2:
+            let sub = orc_pb(data, f.start, f.end)?
+            if orc_pb_has(sub, 1) and orc_pb_has(sub, 2):
+                set out = OrcStats(count, has_null, "int", true, orc_unzig(orc_pb_int(sub, 1, 0)), orc_unzig(orc_pb_int(sub, 2, 0)), 0.0, 0.0, "", "", true, -1)
+            else:
+                set out = OrcStats(count, has_null, "int", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+        if f.num == 3:
+            let sub = orc_pb(data, f.start, f.end)?
+            var lo = 0.0
+            var hi = 0.0
+            var ok = false
+            for g in sub:
+                if g.num == 1 and g.wire == 1:
+                    set lo = orc_pb_double(data, g)
+                if g.num == 2 and g.wire == 1:
+                    set hi = orc_pb_double(data, g)
+            if orc_pb_has(sub, 1) and orc_pb_has(sub, 2) and lo <= hi:
+                set ok = true
+            set out = OrcStats(count, has_null, "double", ok, 0, 0, lo, hi, "", "", true, -1)
+        if f.num == 4:
+            let sub = orc_pb(data, f.start, f.end)?
+            var lo = orc_pb_text_of(data, sub, 1)
+            var hi = orc_pb_text_of(data, sub, 2)
+            var exact = true
+            var ok = orc_pb_has(sub, 1) and orc_pb_has(sub, 2)
+            if not ok and orc_pb_has(sub, 4) and orc_pb_has(sub, 5):
+                set lo = orc_pb_text_of(data, sub, 4)
+                set hi = orc_pb_text_of(data, sub, 5)
+                set exact = false
+                set ok = true
+            set out = OrcStats(count, has_null, "text", ok, 0, 0, 0.0, 0.0, lo, hi, exact, -1)
+        if f.num == 5:
+            let sub = orc_pb(data, f.start, f.end)?
+            var trues = -1
+            for g in sub:
+                if g.num == 1:
+                    if g.wire == 0:
+                        set trues = g.value
+                    else if g.wire == 2:
+                        let first = orc_varint(data, g.start, g.end)
+                        if first.next >= 0:
+                            set trues = first.value
+            set out = OrcStats(count, has_null, "bool", trues >= 0, 0, 0, 0.0, 0.0, "", "", true, trues)
+        if f.num == 6:
+            set out = OrcStats(count, has_null, "decimal", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+        if f.num == 7:
+            let sub = orc_pb(data, f.start, f.end)?
+            if orc_pb_has(sub, 1) and orc_pb_has(sub, 2):
+                set out = OrcStats(count, has_null, "date", true, orc_unzig(orc_pb_int(sub, 1, 0)), orc_unzig(orc_pb_int(sub, 2, 0)), 0.0, 0.0, "", "", true, -1)
+            else:
+                set out = OrcStats(count, has_null, "date", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+        if f.num == 9:
+            let sub = orc_pb(data, f.start, f.end)?
+            if orc_pb_has(sub, 3) and orc_pb_has(sub, 4):
+                let lo = orc_unzig(orc_pb_int(sub, 3, 0)) * 1000
+                let hi = orc_unzig(orc_pb_int(sub, 4, 0)) * 1000 + 999
+                set out = OrcStats(count, has_null, "timestamp", lo <= hi, lo, hi, 0.0, 0.0, "", "", true, -1)
+            else:
+                set out = OrcStats(count, has_null, "timestamp", false, 0, 0, 0.0, 0.0, "", "", true, -1)
+    return Ok(out)
+
+# The postscript, footer and schema of a file.
+fn orc_open(data: Bytes) -> Result[OrcFile, StdError]:
+    let size = len(data)
+    if size < 4 or data[0] != 79 or data[1] != 82 or data[2] != 67:
+        return Err(orc_fail("this is not an ORC file (it does not begin with `ORC`)"))
+    let ps_len = data[size - 1]
+    if ps_len == 0 or ps_len > size - 1 - 3:
+        return Err(orc_fail("the postscript is outside the file"))
+    let ps_start = size - 1 - ps_len
+    let ps = orc_pb(data, ps_start, size - 1)?
+    if orc_pb_text_of(data, ps, 8000) != "ORC":
+        return Err(orc_fail("the postscript does not end in the magic `ORC`"))
+    let footer_len = orc_pb_int(ps, 1, 0)
+    let codec = orc_pb_int(ps, 2, 0)
+    var block = orc_pb_int(ps, 3, 262144)
+    let meta_len = orc_pb_int(ps, 5, 0)
+    if codec > 5:
+        return Err(orc_unsupported("the compression kind " + int_to_text(codec)))
+    if block <= 0 or block > 1073741824:
+        return Err(orc_fail("the compression block size is " + int_to_text(block)))
+    if footer_len > ps_start - 3 or meta_len > ps_start - 3 - footer_len:
+        return Err(orc_fail("the footer and metadata are longer than the file"))
+    let footer_start = ps_start - footer_len
+    let meta_start = footer_start - meta_len
+    let limit = source_max_output()
+    let footer_bytes = orc_unframe_from(data, codec, block, footer_start, ps_start, limit)?
+    let fields = orc_pb(footer_bytes, 0, len(footer_bytes))?
+    var types: List[OrcType] = []
+    for f in orc_pb_all(fields, 4):
+        set types = list_push(types, orc_parse_type(footer_bytes, f)?)
+    let checked = orc_check_types(types)?
+    var stripes: List[OrcStripe] = []
+    for f in orc_pb_all(fields, 3):
+        let s = orc_pb(footer_bytes, f.start, f.end)?
+        let stripe = OrcStripe(orc_pb_int(s, 1, 0), orc_pb_int(s, 2, 0), orc_pb_int(s, 3, 0), orc_pb_int(s, 4, 0), orc_pb_int(s, 5, 0), orc_pb_int(s, 6, 0))
+        if stripe.offset < 3 or stripe.offset > footer_start or stripe.index_len > footer_start - stripe.offset or stripe.data_len > footer_start - stripe.offset - stripe.index_len or stripe.footer_len > footer_start - stripe.offset - stripe.index_len - stripe.data_len:
+            return Err(orc_fail("a stripe lies outside the file"))
+        set stripes = list_push(stripes, stripe)
+    var total = 0
+    for stripe in stripes:
+        set total = total + stripe.rows
+    let rows = orc_pb_int(fields, 6, total)
+    if rows != total:
+        return Err(orc_fail("the stripes hold " + int_to_text(total) + " rows and the footer says " + int_to_text(rows)))
+    var keys: List[Text] = []
+    var values: List[Bytes] = []
+    for f in orc_pb_all(fields, 5):
+        let item = orc_pb(footer_bytes, f.start, f.end)?
+        set keys = list_push(keys, orc_pb_text_of(footer_bytes, item, 1))
+        var value = orc_empty_bytes()
+        for g in item:
+            if g.num == 2 and g.wire == 2:
+                set value = bytes_slice(footer_bytes, g.start, g.end)
+        set values = list_push(values, value)
+    var stats: List[OrcStats] = []
+    for f in orc_pb_all(fields, 7):
+        set stats = list_push(stats, orc_parse_stats(footer_bytes, f.start, f.end)?)
+    var version: List[Int] = []
+    set version = orc_pb_ints(data, ps, 4)?
+    var encrypted = false
+    for f in orc_pb_all(fields, 10):
+        if f.end > f.start:
+            set encrypted = true
+    return Ok(OrcFile(codec, block, version, orc_pb_int(ps, 6, 0), meta_start, meta_len, orc_pb_int(fields, 1, 3), orc_pb_int(fields, 2, 0), stripes, types, rows, orc_pb_int(fields, 8, 0), orc_pb_int(fields, 9, 0), orc_pb_int(fields, 11, 0), orc_pb_text_of(footer_bytes, fields, 12), keys, values, stats, encrypted, footer_start, footer_len, size))
+
+# ---------------------------------------------------------------------------------------------------------------
+# A stripe: its streams
+# ---------------------------------------------------------------------------------------------------------------
+
+record OrcStream:
+    kind: Int
+    column: Int
+    start: Int
+    length: Int
+
+record OrcEnc:
+    kind: Int
+    dict_size: Int
+
+# What the readers of one stripe share.
+record OrcCtx:
+    data: Bytes
+    file: OrcFile
+    streams: Map[Int, OrcStream]
+    encodings: List[OrcEnc]
+    zone: Text
+    rows: Int
+
+fn orc_key(column: Int, kind: Int) -> Int:
+    return column * 256 + kind
+
+fn orc_empty_ctx(data: Bytes, file: OrcFile) -> OrcCtx:
+    let none: Map[Int, OrcStream] = {}
+    return OrcCtx(data, file, none, [], "", 0)
+
+# Reads the footer of a stripe and lays out where each of its streams is.
+fn orc_stripe_ctx(data: Bytes, file: OrcFile, stripe: OrcStripe) -> Result[OrcCtx, StdError]:
+    let footer_at = stripe.offset + stripe.index_len + stripe.data_len
+    let raw = orc_unframe_from(data, file.compression, file.block, footer_at, footer_at + stripe.footer_len, source_max_output())?
+    let fields = orc_pb(raw, 0, len(raw))?
+    var streams: Map[Int, OrcStream] = {}
+    var pos = stripe.offset
+    let end = stripe.offset + stripe.index_len + stripe.data_len
+    let columns = len(file.types)
+    for f in orc_pb_all(fields, 1):
+        let s = orc_pb(raw, f.start, f.end)?
+        let kind = orc_pb_int(s, 1, 0)
+        let column = orc_pb_int(s, 2, 0)
+        let length = orc_pb_int(s, 3, 0)
+        if length > end - pos:
+            return Err(orc_fail("a stream of " + int_to_text(length) + " bytes runs past its stripe"))
+        if column >= columns:
+            return Err(orc_fail("a stream belongs to the column " + int_to_text(column) + ", and the schema has " + int_to_text(columns)))
+        if kind <= 10:
+            if map_has(streams, orc_key(column, kind)):
+                return Err(orc_fail("a stripe has two streams of kind " + int_to_text(kind) + " for the column " + int_to_text(column)))
+            set streams = map_set(streams, orc_key(column, kind), OrcStream(kind, column, pos, length))
+        set pos = pos + length
+    var encodings: List[OrcEnc] = []
+    for f in orc_pb_all(fields, 2):
+        let e = orc_pb(raw, f.start, f.end)?
+        set encodings = list_push(encodings, OrcEnc(orc_pb_int(e, 1, 0), orc_pb_int(e, 2, 0)))
+    if len(encodings) > columns:
+        return Err(orc_fail("a stripe has " + int_to_text(len(encodings)) + " column encodings for " + int_to_text(columns) + " columns"))
+    return Ok(OrcCtx(data, file, streams, encodings, orc_pb_text_of(raw, fields, 3), stripe.rows))
+
+fn orc_encoding(ctx: OrcCtx, column: Int) -> OrcEnc:
+    if column < len(ctx.encodings):
+        return ctx.encodings[column]
+    return OrcEnc(0, 0)
+
+fn orc_is_v2(enc: OrcEnc) -> Bool:
+    return enc.kind == 2 or enc.kind == 3
+
+# The decompressed bytes of a stream; `None` when the stripe has no such stream.
+fn orc_stream(ctx: OrcCtx, column: Int, kind: Int) -> Result[Option[Bytes], StdError]:
+    match map_get(ctx.streams, orc_key(column, kind)):
+        None:
+            return Ok(None)
+        Some(s):
+            let made = orc_unframe_from(ctx.data, ctx.file.compression, ctx.file.block, s.start, s.start + s.length, source_max_output())?
+            return Ok(Some(made))
+
+# A stream that must be there when `needed` values are to be read from it.
+fn orc_need(ctx: OrcCtx, column: Int, kind: Int, needed: Int) -> Result[Bytes, StdError]:
+    match orc_stream(ctx, column, kind)?:
+        Some(bytes):
+            return Ok(bytes)
+        None:
+            if needed == 0:
+                return Ok(orc_empty_bytes())
+            return Err(orc_fail("the column " + int_to_text(column) + " has no stream of kind " + int_to_text(kind)))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Columns
+# ---------------------------------------------------------------------------------------------------------------
+
+# The rank of each row among the present rows, for putting a compact array back at the rows that have a value.
+fn orc_ranks(valid: Array[bool], present: Int) -> Array[i64]:
+    let ranks = array_sub_scalar(array_cumsum(array_to_i64(valid)), 1)
+    var top = present - 1
+    if top < 0:
+        set top = 0
+    return array_clip(ranks, 0, top)
+
+fn orc_spread_i64(values: Array[i64], valid: Array[bool]) -> Array[i64]:
+    if array_size(valid) == 0:
+        return values
+    let rows = array_size(valid)
+    if array_size(values) == 0:
+        return array_i64_zeros([rows])
+    return array_where(valid, array_take(values, orc_ranks(valid, array_size(values))), array_i64_zeros([rows]))
+
+fn orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Array[f64]:
+    if array_size(valid) == 0:
+        return values
+    let rows = array_size(valid)
+    if array_size(values) == 0:
+        return array_f64_zeros([rows])
+    return array_where(valid, array_take(values, orc_ranks(valid, array_size(values))), array_f64_zeros([rows]))
+
+fn orc_spread_bool(values: Array[bool], valid: Array[bool]) -> Array[bool]:
+    if array_size(valid) == 0:
+        return values
+    let rows = array_size(valid)
+    if array_size(values) == 0:
+        return array_bool_zeros([rows])
+    return array_where(valid, array_take(values, orc_ranks(valid, array_size(values))), array_bool_zeros([rows]))
+
+# The present flags of a column over `rows` entries: empty when there is no present stream (every row has a value).
+fn orc_present(ctx: OrcCtx, column: Int, rows: Int) -> Result[Array[bool], StdError]:
+    match orc_stream(ctx, column, 0)?:
+        None:
+            return Ok(orc_no_flags())
+        Some(bytes):
+            let flags = orc_bools(bytes, rows)?
+            if rows == 0 or array_all(flags):
+                return Ok(orc_no_flags())
+            return Ok(flags)
+
+fn orc_count_valid(valid: Array[bool], rows: Int) -> Int:
+    if array_size(valid) == 0:
+        return rows
+    return array_count(valid)
+
+fn orc_pow10_table() -> Array[i64]:
+    return array_i64([1, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000])
+
+# The most items a nested column may add up to in one stripe (a list that claims more is refused before it is built).
+fn orc_item_limit() -> Int:
+    return docio_min(docio_limit("allocation_bytes") // 16, docio_limit("collection_items") * 1000)
+
+fn orc_lengths(ctx: OrcCtx, id: Int, present: Int, valid: Array[bool], rows: Int) -> Result[Array[i64], StdError]:
+    let enc = orc_encoding(ctx, id)
+    let data = orc_need(ctx, id, 2, present)?
+    let lengths = orc_rle_ints(data, present, orc_is_v2(enc), false)?
+    if present > 0:
+        if array_min(lengths) < 0 or array_max(lengths) > orc_item_limit():
+            return Err(orc_value_fail("column " + int_to_text(id) + " has a length outside 0 to " + int_to_text(orc_item_limit())))
+        if array_sum(lengths) > orc_item_limit():
+            return Err(orc_value_fail("column " + int_to_text(id) + " holds more than " + int_to_text(orc_item_limit()) + " items in one stripe (the run's allocation limit)"))
+    return Ok(orc_spread_i64(lengths, valid))
+
+fn orc_offsets_of(lengths: Array[i64]) -> Array[i64]:
+    return array_concat([array_i64_zeros([1]), array_cumsum(lengths)])
+
+fn orc_pad_names(names: List[Text]) -> List[Text]:
+    return docio_dedupe_names(names)
+
+fn orc_text_mapping(name: Text, data: Bytes, offsets: Array[i64]) -> Result[TextMapping, StdError]:
+    match native_bytes_text_column(data, offsets, "utf-8", 0):
+        Ok(found):
+            return Ok(found)
+        Err(problem):
+            return Err(orc_value_fail("column `" + name + "`: " + problem.message))
+
+fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], present: Int, rows: Int, binary: Bool) -> Result[Column, StdError]:
+    let enc = orc_encoding(ctx, id)
+    let dictionary = enc.kind == 1 or enc.kind == 3
+    if not dictionary:
+        let compact = orc_lengths(ctx, id, present, orc_no_flags(), present)?
+        let lengths = orc_spread_i64(compact, valid)
+        let data = orc_need(ctx, id, 1, present)?
+        var total = 0
+        if array_size(compact) > 0:
+            set total = array_sum(compact)
+        if total > len(data):
+            return Err(orc_fail("the column `" + name + "` has " + int_to_text(total) + " bytes of text and its stream holds " + int_to_text(len(data))))
+        let offsets = orc_offsets_of(lengths)
+        if binary:
+            return column_from_bytes(name, offsets, bytes_slice(data, 0, total), valid)
+        if present == 0:
+            return column_from_codes(name, array_i64_zeros([rows]), [], valid)
+        let found = orc_text_mapping(name, bytes_slice(data, 0, total), orc_offsets_of(compact))?
+        return column_from_codes(name, orc_spread_i64(found.codes, valid), found.unique, valid)
+    if binary:
+        return Err(orc_fail("a binary column `" + name + "` is dictionary encoded"))
+    let entries = enc.dict_size
+    let lens = orc_rle_ints(orc_need(ctx, id, 2, entries)?, entries, orc_is_v2(enc), false)?
+    let bytes = orc_need(ctx, id, 3, entries)?
+    var total = 0
+    if entries > 0:
+        if array_min(lens) < 0:
+            return Err(orc_fail("a dictionary entry has a negative length"))
+        set total = array_sum(lens)
+    if total > len(bytes):
+        return Err(orc_fail("the dictionary of `" + name + "` has " + int_to_text(total) + " bytes of text and its stream holds " + int_to_text(len(bytes))))
+    let codes = orc_rle_ints(orc_need(ctx, id, 1, present)?, present, orc_is_v2(enc), false)?
+    if present > 0 and (array_min(codes) < 0 or array_max(codes) >= entries):
+        return Err(orc_value_fail("column `" + name + "` has a dictionary code outside its " + int_to_text(entries) + " entries"))
+    if entries == 0:
+        return column_from_codes(name, array_i64_zeros([rows]), [], valid)
+    let found = orc_text_mapping(name, bytes_slice(bytes, 0, total), orc_offsets_of(lens))?
+    let remapped = array_take(found.codes, array_clip(codes, 0, entries - 1))
+    if present == 0:
+        return column_from_codes(name, array_i64_zeros([rows]), [], valid)
+    return column_from_codes(name, orc_spread_i64(remapped, valid), found.unique, valid)
+
+# Signed base-128 varints (zigzag), `count` of them, as unscaled decimal values (any size).
+fn orc_varints(data: Bytes, count: Int) -> Result[List[Int], StdError]:
+    if not orc_promise_ok(count, len(data), 1):
+        return Err(orc_fail("a decimal stream of " + int_to_text(len(data)) + " bytes cannot hold " + int_to_text(count) + " values"))
+    var out: List[Int] = []
+    var at = 0
+    let size = len(data)
+    while len(out) < count:
+        var value = 0
+        var scale = 1
+        var used = 0
+        var finished = false
+        while at < size and not finished:
+            let b = data[at]
+            set at = at + 1
+            set used = used + 1
+            set value = value + (b % 128) * scale
+            set scale = scale * 128
+            if b < 128:
+                set finished = true
+            if used > 20 and not finished:
+                return Err(orc_fail("a decimal value has more than 140 bits"))
+        if not finished:
+            return Err(orc_fail("a decimal stream ends before its " + int_to_text(count) + " values"))
+        set out = list_push(out, orc_unzig(value))
+    return Ok(out)
+
+fn orc_pow10(count: Int) -> Int:
+    var total = 1
+    var at = 0
+    while at < count:
+        set total = total * 10
+        set at = at + 1
+    return total
+
+fn orc_decimal_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int) -> Result[Column, StdError]:
+    var precision = t.precision
+    var scale = t.scale
+    if precision == 0 and scale == 0:
+        # a type of Hive's first writers: precision 38 and scale 10
+        set precision = 38
+        set scale = 10
+    if precision < 1 or precision > 38 or scale < 0 or scale > precision:
+        return Err(orc_unsupported("a decimal of precision " + int_to_text(precision) + " and scale " + int_to_text(scale)))
+    let enc = orc_encoding(ctx, id)
+    let units = orc_varints(orc_need(ctx, id, 1, present)?, present)?
+    let scales = orc_rle_ints(orc_need(ctx, id, 5, present)?, present, orc_is_v2(enc), true)?
+    var values: List[Option[Int]] = []
+    var at = 0
+    var row = 0
+    while row < rows:
+        if array_size(valid) == 0 or array_get(valid, row):
+            var v = units[at]
+            let s = array_get(scales, at)
+            if s < 0 or s > 76:
+                return Err(orc_value_fail("column `" + name + "` has a decimal of scale " + int_to_text(s)))
+            if s < scale:
+                set v = v * orc_pow10(scale - s)
+            else if s > scale:
+                let cut = orc_pow10(s - scale)
+                if v % cut != 0:
+                    return Err(orc_value_fail("column `" + name + "` row " + int_to_text(row) + " has a decimal with more than " + int_to_text(scale) + " digits after the point"))
+                set v = v // cut
+            set values = list_push(values, Some(v))
+            set at = at + 1
+        else:
+            set values = list_push(values, None)
+        set row = row + 1
+    match column_decimal_unscaled(name, values, precision, scale):
+        Ok(made):
+            return Ok(made)
+        Err(problem):
+            return Err(orc_value_fail("column `" + name + "`: " + problem.message))
+
+fn orc_is_utc_zone(zone: Text) -> Bool:
+    return zone == "" or zone == "UTC" or zone == "utc" or zone == "Z" or zone == "Etc/UTC" or zone == "GMT" or zone == "Etc/GMT" or zone == "UCT" or zone == "Etc/UCT" or zone == "Zulu" or zone == "Etc/Zulu" or zone == "Universal" or zone == "Etc/Universal" or zone == "GMT0" or zone == "Etc/GMT0" or zone == "Greenwich" or zone == "Etc/Greenwich"
+
+fn orc_zone_seconds(instant: Int, zone: Text) -> Result[Int, StdError]:
+    match time_zone_offset(Instant(instant * 1000000), zone):
+        Ok(seconds):
+            return Ok(seconds)
+        Err(problem):
+            return Err(orc_value_fail("the writer's time zone `" + zone + "` is not one this runtime knows: " + problem.message))
+
+# The seconds between 1970-01-01 UTC and 2015-01-01 00:00:00 on the wall clock of the writer's zone: the origin of a
+# TIMESTAMP column's seconds.
+fn orc_epoch_of(zone: Text) -> Result[Int, StdError]:
+    if orc_is_utc_zone(zone):
+        return Ok(1420070400)
+    let first = orc_zone_seconds(1420070400, zone)?
+    let second = orc_zone_seconds(1420070400 - first, zone)?
+    return Ok(1420070400 - second)
+
+# A TIMESTAMP column keeps seconds from 2015-01-01 on the wall clock of the writer's zone and the nanoseconds of the second;
+# the column is the wall clock of that zone (as pyarrow reads it). A TIMESTAMP WITH LOCAL TIME ZONE keeps UTC and is read as
+# an instant in UTC. Times that fit 64-bit nanoseconds (the years 1677 to 2262) are in nanoseconds as pandas has them; the
+# others are in microseconds, exact, where pyarrow wraps.
+fn orc_timestamp_column(ctx: OrcCtx, id: Int, name: Text, instant: Bool, valid: Array[bool], present: Int, rows: Int) -> Result[Column, StdError]:
+    let enc = orc_encoding(ctx, id)
+    let secs = orc_rle_ints(orc_need(ctx, id, 1, present)?, present, orc_is_v2(enc), true)?
+    let coded = orc_rle_ints(orc_need(ctx, id, 5, present)?, present, orc_is_v2(enc), false)?
+    if present == 0:
+        let none = column_from_timestamp(name, array_i64_zeros([rows]), valid)
+        if instant:
+            return Ok(column_with_meta(none, "tz", "UTC"))
+        return Ok(none)
+    var origin = 1420070400
+    if not instant:
+        set origin = orc_epoch_of(ctx.zone)?
+    if array_min(secs) < -62135596800 - origin or array_max(secs) > 253402300799 - origin + 86400:
+        return Err(orc_value_fail("column `" + name + "` has a time outside the years 1 to 9999"))
+    if array_min(coded) < 0:
+        return Err(orc_value_fail("column `" + name + "` has a negative nanosecond count"))
+    let zeros = array_sub(coded, array_mul_scalar(array_div_scalar(coded, 8), 8))
+    let nanos = array_mul(array_div_scalar(coded, 8), array_take(orc_pow10_table(), zeros))
+    if array_max(nanos) > 999999999:
+        return Err(orc_value_fail("column `" + name + "` has a nanosecond count above 999,999,999"))
+    var unix = array_add_scalar(secs, origin)
+    let borrow = array_and(array_lt_scalar(unix, 0), array_gt_scalar(nanos, 999999))
+    set unix = array_sub(unix, array_to_i64(borrow))
+    if not instant and not orc_is_utc_zone(ctx.zone):
+        let offsets = zone_offsets(array_mul_scalar(unix, 1000000), array_bool_full([present], true), ctx.zone)?
+        set unix = array_add(unix, array_div_scalar(offsets, 1000000))
+    let sub = array_sub(nanos, array_mul_scalar(array_div_scalar(nanos, 1000), 1000))
+    let has_sub = array_any(array_ne_scalar(sub, 0))
+    let fits_ns = array_max(unix) <= 9223372035 and array_min(unix) >= -9223372035
+    var made = column_from_timestamp(name, orc_spread_i64(array_add(array_mul_scalar(unix, 1000000), array_div_scalar(nanos, 1000)), valid), valid)
+    if fits_ns:
+        let total = array_add(array_mul_scalar(unix, 1000000000), nanos)
+        set made = column_with_meta(column_from_timestamp(name, orc_spread_i64(total, valid), valid), "unit", "ns")
+    else if has_sub:
+        return Err(orc_value_fail("column `" + name + "` has times outside the years 1677 to 2262 with digits below the microsecond, which fit neither nanoseconds nor microseconds in 64 bits"))
+    if instant:
+        return Ok(column_with_meta(made, "tz", "UTC"))
+    return Ok(made)
+
+fn orc_kind_i(kind: Int) -> Text:
+    if kind == 1:
+        return "i8"
+    if kind == 2:
+        return "i16"
+    return "i32"
+
+# `rows` entries of the column `id` as one column named `name`. The streams of a column hold values for the rows of its
+# parent that are present, so a child asks for as many rows as its parent has values.
+fn orc_decode(ctx: OrcCtx, id: Int, name: Text, rows: Int, depth: Int) -> Result[Column, StdError]:
+    if depth > orc_max_depth():
+        return Err(orc_fail("columns nest deeper than " + int_to_text(orc_max_depth()) + " levels"))
+    let t = ctx.file.types[id]
+    let kind = t.kind
+    let valid = orc_present(ctx, id, rows)?
+    let present = orc_count_valid(valid, rows)
+    let enc = orc_encoding(ctx, id)
+    if kind == 0:
+        let flags = orc_bools(orc_need(ctx, id, 1, present)?, present)?
+        return Ok(column_from_bool(name, orc_spread_bool(flags, valid), valid))
+    if kind == 1:
+        let bytes = orc_byte_rle(orc_need(ctx, id, 1, present)?, present)?
+        var values = orc_no_ints()
+        if present > 0:
+            set values = array_to_i64(array_i8_from_bytes(bytes))
+        return column_from_narrow(name, "i8", orc_spread_i64(values, valid), valid)
+    if kind == 2 or kind == 3 or kind == 4:
+        let values = orc_rle_ints(orc_need(ctx, id, 1, present)?, present, orc_is_v2(enc), true)?
+        let spread = orc_spread_i64(values, valid)
+        if kind == 4:
+            return Ok(column_from_i64(name, spread, valid))
+        return column_from_narrow(name, orc_kind_i(kind), spread, valid)
+    if kind == 5 or kind == 6:
+        var width = 4
+        if kind == 6:
+            set width = 8
+        let bytes = orc_need(ctx, id, 1, present)?
+        if len(bytes) < present * width:
+            return Err(orc_fail("the column `" + name + "` has a float stream of " + int_to_text(len(bytes)) + " bytes for " + int_to_text(present) + " values"))
+        let used = bytes_slice(bytes, 0, present * width)
+        if kind == 6:
+            var floats = array_f64_zeros([0])
+            if present > 0:
+                set floats = array_f64_from_bytes(used)
+            return ar_double_column(name, array_to_bytes(orc_spread_f64(floats, valid)), valid, rows)
+        var singles = array_f64_zeros([0])
+        if present > 0:
+            set singles = array_to_f64(array_f32_from_bytes(used))
+        let wide = orc_spread_f64(singles, valid)
+        return ar_single_column(name, array_to_bytes(array_to_f32(wide)), valid, rows)
+    if kind == 7 or kind == 16 or kind == 17 or kind == 8:
+        return orc_string_column(ctx, id, name, valid, present, rows, kind == 8)
+    if kind == 9 or kind == 18:
+        return orc_timestamp_column(ctx, id, name, kind == 18, valid, present, rows)
+    if kind == 14:
+        return orc_decimal_column(ctx, id, name, t, valid, present, rows)
+    if kind == 15:
+        let days = orc_rle_ints(orc_need(ctx, id, 1, present)?, present, orc_is_v2(enc), true)?
+        return Ok(column_from_days(name, orc_spread_i64(days, valid), valid))
+    if kind == 10:
+        let lengths = orc_lengths(ctx, id, present, valid, rows)?
+        let total = array_sum(lengths)
+        let child = orc_decode(ctx, t.subtypes[0], "element", total, depth + 1)?
+        return column_from_list(name, orc_offsets_of(lengths), child, valid)
+    if kind == 11:
+        let lengths = orc_lengths(ctx, id, present, valid, rows)?
+        let total = array_sum(lengths)
+        let keys = orc_decode(ctx, t.subtypes[0], "key", total, depth + 1)?
+        let values = orc_decode(ctx, t.subtypes[1], "value", total, depth + 1)?
+        return column_from_map(name, orc_offsets_of(lengths), keys, values, valid)
+    if kind == 12:
+        return orc_struct_column(ctx, id, name, t, valid, present, rows, depth)
+    if kind == 13:
+        return orc_union_column(ctx, id, name, t, valid, present, rows, depth)
+    return Err(orc_unsupported("the type " + orc_type_kind_name(kind)))
+
+# A child column that has `present` rows put back at the `valid` rows of `rows`.
+fn orc_scatter(column: Column, valid: Array[bool], present: Int, rows: Int) -> Column:
+    if array_size(valid) == 0:
+        return column
+    if column_len(column) == 0:
+        return column_take_or_missing(column, array_i64_full([rows], -1))
+    let ranks = array_sub_scalar(array_cumsum(array_to_i64(valid)), 1)
+    return column_take_or_missing(column, array_where(valid, ranks, array_i64_full([rows], -1)))
+
+fn orc_struct_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int, depth: Int) -> Result[Column, StdError]:
+    if len(t.subtypes) == 0:
+        var empties: List[Option[Json]] = []
+        var row = 0
+        while row < rows:
+            if array_size(valid) == 0 or array_get(valid, row):
+                set empties = list_push(empties, Some(json_object()))
+            else:
+                set empties = list_push(empties, None)
+            set row = row + 1
+        return Ok(column_json_opt(name, empties))
+    var parts: List[Column] = []
+    let names = orc_pad_names(t.names)
+    var at = 0
+    while at < len(t.subtypes):
+        let child = orc_decode(ctx, t.subtypes[at], names[at], present, depth + 1)?
+        set parts = list_push(parts, orc_scatter(child, valid, present, rows))
+        set at = at + 1
+    return column_from_struct(name, parts, valid)
+
+fn orc_union_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int, depth: Int) -> Result[Column, StdError]:
+    let tags_bytes = orc_byte_rle(orc_need(ctx, id, 1, present)?, present)?
+    var tags = orc_no_ints()
+    if present > 0:
+        set tags = array_to_i64(array_u8_from_bytes(tags_bytes))
+    let count = len(t.subtypes)
+    if present > 0 and array_max(tags) >= count:
+        return Err(orc_value_fail("column `" + name + "` has a union tag " + int_to_text(array_max(tags)) + " and only " + int_to_text(count) + " variants"))
+    var children: List[Column] = []
+    var at = 0
+    while at < count:
+        var members = 0
+        if present > 0:
+            set members = array_count(array_eq_scalar(tags, at))
+        let child = orc_decode(ctx, t.subtypes[at], "variant", members, depth + 1)?
+        set children = list_push(children, column_to_json(child))
+        set at = at + 1
+    var used: List[Int] = []
+    set at = 0
+    while at < count:
+        set used = list_push(used, 0)
+        set at = at + 1
+    var items: List[Option[Json]] = []
+    var row = 0
+    var slot = 0
+    while row < rows:
+        if array_size(valid) == 0 or array_get(valid, row):
+            let tag = array_get(tags, slot)
+            set items = list_push(items, column_get_json(children[tag], used[tag]))
+            set used = list_set(used, tag, used[tag] + 1)
+            set slot = slot + 1
+        else:
+            set items = list_push(items, None)
+        set row = row + 1
+    return Ok(column_json_opt(name, items))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading a file
+# ---------------------------------------------------------------------------------------------------------------
+
+# What to read: `columns` (empty for every column, in the order given otherwise), `filters` (rows that satisfy a conjunction
+# of one of the groups; pyarrow's disjunctive normal form, as `frame_read_parquet_filtered`) and `stripes` (empty for every
+# stripe, else the numbers of the stripes to read, from 0).
+pub record OrcReadOptions:
+    columns: List[Text]
+    filters: List[List[ParquetFilter]]
+    stripes: List[Int]
+
+pub fn orc_read_options() -> OrcReadOptions:
+    return OrcReadOptions([], [], [])
+
+pub fn orc_read_with_columns(options: OrcReadOptions, columns: List[Text]) -> OrcReadOptions:
+    return OrcReadOptions(columns, options.filters, options.stripes)
+
+pub fn orc_read_with_filters(options: OrcReadOptions, filters: List[List[ParquetFilter]]) -> OrcReadOptions:
+    return OrcReadOptions(options.columns, filters, options.stripes)
+
+pub fn orc_read_with_stripes(options: OrcReadOptions, stripes: List[Int]) -> OrcReadOptions:
+    return OrcReadOptions(options.columns, options.filters, stripes)
+
+fn orc_field_ids(file: OrcFile) -> List[Int]:
+    return file.types[0].subtypes
+
+fn orc_field_names(file: OrcFile) -> List[Text]:
+    return file.types[0].names
+
+# The stripes to read, as numbers.
+fn orc_pick_stripes(file: OrcFile, wanted: List[Int]) -> Result[List[Int], StdError]:
+    var out: List[Int] = []
+    if len(wanted) == 0:
+        var at = 0
+        while at < len(file.stripes):
+            set out = list_push(out, at)
+            set at = at + 1
+        return Ok(out)
+    for number in wanted:
+        if number < 0 or number >= len(file.stripes):
+            return Err(frame_error("E_FRAME_ARGUMENT", "ORC: stripe " + int_to_text(number) + " is not in the file, which has " + int_to_text(len(file.stripes))))
+        set out = list_push(out, number)
+    return Ok(out)
+
+# The indexes into the top-level fields of the columns asked for (all of them for none asked).
+fn orc_pick_fields(file: OrcFile, wanted: List[Text]) -> Result[List[Int], StdError]:
+    let names = orc_field_names(file)
+    var out: List[Int] = []
+    if len(wanted) == 0:
+        var at = 0
+        while at < len(names):
+            set out = list_push(out, at)
+            set at = at + 1
+        return Ok(out)
+    for name in wanted:
+        match list_index_of(names, name):
+            Some(at):
+                set out = list_push(out, at)
+            None:
+                return Err(frame_error("E_FRAME_COLUMN", "ORC: the file has no column `" + name + "`"))
+    return Ok(out)
+
+fn orc_fields_columns(file: OrcFile, data: Bytes, picks: List[Int], numbers: List[Int]) -> Result[List[List[Column]], StdError]:
+    let names = orc_pad_names(orc_field_names(file))
+    let ids = orc_field_ids(file)
+    var pieces: List[List[Column]] = []
+    for pick in picks:
+        set pieces = list_push(pieces, [])
+    if len(numbers) == 0:
+        let ctx = orc_empty_ctx(data, file)
+        var at = 0
+        while at < len(picks):
+            let made = orc_decode(ctx, ids[picks[at]], names[picks[at]], 0, 0)?
+            set pieces = list_set(pieces, at, [made])
+            set at = at + 1
+        return Ok(pieces)
+    for number in numbers:
+        let ctx = orc_stripe_ctx(data, file, file.stripes[number])?
+        var at = 0
+        while at < len(picks):
+            let made = orc_decode(ctx, ids[picks[at]], names[picks[at]], ctx.rows, 0)?
+            set pieces = list_set(pieces, at, list_push(pieces[at], made))
+            set at = at + 1
+    return Ok(pieces)
+
+fn orc_join_pieces(pieces: List[Column]) -> Result[Column, StdError]:
+    if len(pieces) == 1:
+        return Ok(pieces[0])
+    return column_concat(pieces)
+
+pub fn frame_read_orc_bytes_with(data: Bytes, options: OrcReadOptions) -> Result[Frame, StdError]:
+    let file = orc_open(data)?
+    if file.encrypted:
+        return Err(orc_unsupported("column encryption"))
+    let picks = orc_pick_fields(file, options.columns)?
+    let numbers = orc_pick_stripes(file, options.stripes)?
+    let pieces = orc_fields_columns(file, data, picks, numbers)?
+    var columns: List[Column] = []
+    for piece in pieces:
+        set columns = list_push(columns, orc_join_pieces(piece)?)
+    return frame_new(columns)
+
+pub fn frame_read_orc_bytes(data: Bytes) -> Result[Frame, StdError]:
+    return frame_read_orc_bytes_with(data, orc_read_options())
+
+pub fn frame_read_orc_options(path: Text, options: OrcReadOptions) -> Result[Frame, StdError]:
+    let data = source_read_bytes(path, "none")?
+    match frame_read_orc_bytes_with(data, options):
+        Ok(frame):
+            return Ok(frame)
+        Err(problem):
+            return Err(orc_path_failure(problem, path))
+
+pub fn frame_read_orc(path: Text) -> Result[Frame, StdError]:
+    return frame_read_orc_options(path, orc_read_options())
+
+pub fn frame_read_orc_columns(path: Text, columns: List[Text]) -> Result[Frame, StdError]:
+    return frame_read_orc_options(path, orc_read_with_columns(orc_read_options(), columns))
