@@ -810,10 +810,14 @@ pub fn hp_read_fixed_frame(f: H5File, group: HpNode, start: Int, stop: Int, enco
     let index = hp_index_columns(f, group, "axis1", start, stop, encoding)?
     let rows = hp_index_len(index)
     var found: Map[Text, Column] = {}
+    var held = 0
     var b = 0
     while b < nblocks:
         let items = hp_index_columns(f, group, "block" + int_to_text(b) + "_items", 0, 0 - 1, encoding)?
         let item_names = hp_cell_names(items[0])
+        set held = held + len(item_names)
+        if rows > 0 and rows > h5_frame_limit() // (8 * (held + 1)):
+            return Err(h5_limit("" + int_to_text(rows) + " rows of " + int_to_text(held + 1) + " columns are more than a frame is built from (" + int_to_text(h5_frame_limit()) + " bytes; `allocation_limit_bytes` raises it)"))
         var values: List[Column] = []
         match hp_array_columns(f, hp_join(group.path, "block" + int_to_text(b) + "_values"), "v", start, stop, encoding):
             Ok(read):

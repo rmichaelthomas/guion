@@ -1,0 +1,29 @@
+# A frame of eight million rows is written to an Arrow file by `frame_write_arrow_file` (one call: the batches are cut to a few MiB) with the default limits: the file is cut into batches that are
+# written as they are made, so no value is as large as the file (a file built in memory as one value is still an `Err` that says to
+# write it to a path, not a stopped program). fixtures/binary/hdf5/_written/big_*.arrow are opened with pandas by
+# evaluation/development/frames/verify_hdf5_written.py.
+
+import "src/lib.gu"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn eight_million() -> Frame:
+    let rows = 8000000
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    match frame_new([column_from_i64("id", numbers, valid), column_from_f64("x", array_mul_scalar(array_to_f64(numbers), 0.5), valid)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn test_eight_million_rows_to_an_arrow_file_in_one_call() -> Unit:
+    match frame_write_arrow_file(eight_million(), "fixtures/binary/hdf5/_written/big_8m.arrow"):
+        Ok(rows):
+            assert(rows == 8000000)
+        Err(problem):
+            write_text("fixtures/binary/_diff_big.txt", problem.code + ": " + problem.message + "\n")
+            assert(false)

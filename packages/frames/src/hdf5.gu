@@ -1777,12 +1777,20 @@ pub fn h5_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
 pub fn h5_block_limit() -> Int:
     return h5_min(docio_limit("file_bytes"), 16777216)
 
-# The most bytes of one dataset a frame is built from: a quarter of what the run may allocate (raise `allocation_limit_bytes` for more).
+# The most bytes of one dataset a frame is built from: three eighths of what the run may allocate (raise `allocation_limit_bytes` for more).
 pub fn h5_total_limit() -> Int:
     let budget = docio_limit("allocation_bytes")
     if budget < 0:
-        return 268435456 // 4
-    return budget // 4
+        return 268435456 * 3 // 8
+    return budget * 3 // 8
+
+# The most bytes the columns of one frame may hold, as the blocks of a fixed frame are read into it: nine sixteenths of what the run may
+# allocate (the rest is what joining a column's blocks takes).
+pub fn h5_frame_limit() -> Int:
+    let budget = docio_limit("allocation_bytes")
+    if budget < 0:
+        return 268435456 * 9 // 16
+    return budget * 9 // 16
 
 pub fn h5_check_total(rows: Int, start: Int, stop: Int, row_bytes: Int) -> Result[Int, StdError]:
     let count = stop - start

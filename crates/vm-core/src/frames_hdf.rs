@@ -734,8 +734,8 @@ pub(crate) fn pickle_texts(src: &[u8]) -> Result<PickledTexts, String> {
     pickle_texts_within(src, None)
 }
 
-/// The same, with the allocation budget the run has: the most the machine can hold (a value or memo entry for each byte of the
-/// pickle) is charged first, and an `Err` says when the run cannot afford it.
+/// The same, with the allocation budget the run has: what the machine holds (a value on its stack, in a list or tuple, or in the memo,
+/// 24 bytes each) is charged as it grows, and an `Err` says when the run cannot afford it.
 pub(crate) fn pickle_texts_within(
     src: &[u8],
     budget: Option<&crate::Budget>,
@@ -744,22 +744,22 @@ pub(crate) fn pickle_texts_within(
     if src.len() >= u32::MAX as usize {
         return Err(BAD.to_owned());
     }
-    let held = src.len().saturating_mul(64).saturating_add(4096);
+    let mut charged = 0usize;
+    let result = pickle_machine(src, budget, &mut charged);
     if let Some(budget) = budget {
-        if !budget.allocate(held) {
-            return Err("the pickle is too large for the allocation limit".to_owned());
-        }
-    }
-    let result = pickle_machine(src);
-    if let Some(budget) = budget {
-        budget.refund_allocation(held);
+        budget.refund_allocation(charged);
     }
     result
 }
 
-fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
+fn pickle_machine(
+    src: &[u8],
+    budget: Option<&crate::Budget>,
+    charged: &mut usize,
+) -> Result<PickledTexts, String> {
     const BAD: &str = "not a pickled array of texts";
     let mut stack: Vec<Pv> = Vec::new();
+    let mut cont_items = 0usize;
     let mut memo = Memo::default();
     let mut ip = 0usize;
     let mut found: Option<PickledTexts> = None;
@@ -858,6 +858,7 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
                     Some(_) => {}
                     None => return Err(BAD.to_owned()),
                 }
+                cont_items += 1;
             }
             b'e' | b'u' | 0x90 | b'l' | b't' | b'1' | 0x91 => {
                 let mark = stack
@@ -865,6 +866,7 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
                     .rposition(|v| matches!(v, Pv::Mark))
                     .ok_or_else(|| BAD.to_owned())?;
                 let items: Vec<Pv> = stack.drain(mark + 1..).collect();
+                cont_items += items.len();
                 stack.pop();
                 match op {
                     b'e' => match stack.last_mut() {
@@ -888,6 +890,7 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
                     return Err(BAD.to_owned());
                 }
                 let items = stack.split_off(stack.len() - n);
+                cont_items += n;
                 stack.push(Pv::Tuple(pv_cont(items)?));
             }
             b's' => {
@@ -1003,6 +1006,17 @@ fn pickle_machine(src: &[u8]) -> Result<PickledTexts, String> {
         }
         if stack.len() > 1 << 20 {
             return Err(BAD.to_owned());
+        }
+        if let Some(budget) = budget {
+            // the values held now (the items of lists and tuples count as they were drained from the stack)
+            let bytes = (stack.len() + memo.len() + cont_items).saturating_mul(24);
+            if bytes > *charged + (1 << 20) {
+                let more = bytes - *charged;
+                if !budget.allocate(more) {
+                    return Err("the pickle is too large for the allocation limit".to_owned());
+                }
+                *charged += more;
+            }
         }
     }
     found.ok_or_else(|| BAD.to_owned())

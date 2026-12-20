@@ -536,7 +536,7 @@ fn hs_edit(path: Text, f: H5File, at: Text, entries: List[W5Entry], remove: Bool
                 set failed = Some(problem)
         set done = upto
     if not is_some(failed):
-        match w5_write_parts(file, w.parts):
+        match w5_write_parts(file, w.parts, w.defers):
             Ok(_written):
                 let _ok = 0
             Err(problem):
@@ -587,7 +587,6 @@ pub fn frame_write_hdf_with(frame: Frame, path: Text, key: Text, opts: HdfWriteO
     let at = hw_path(key)
     if at == "/":
         return Err(hw_fail("a key names a group below the root, not `/`"))
-    let _fits = hw_check_size(frame)?
     let there = hs_exists(path)?
     if opts.mode == "r+" and not there:
         return Err(StdError("R_FILE_NOT_FOUND", "HDF5: mode r+ needs the file `" + path + "`, which is not there", path, 0, 0))

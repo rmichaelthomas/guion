@@ -253,5 +253,36 @@ for name, keys, rows, minimum in [("big_fixed", ["k%d" % i for i in range(6)], 1
         print("FAIL", name, type(e).__name__, str(e)[:200])
     files.append(path)
 
+# tests_hdf5_huge_*.gu, tests_arrow_big*.gu, tests_stata_big.gu: files of millions of rows open with pandas and hold what was written
+def big_check(label, path, load):
+    if not os.path.exists(path):
+        return
+    try:
+        load(path)
+        print("ok  ", label)
+    except Exception as e:  # noqa: BLE001
+        bad.append(label)
+        print("FAIL", label, type(e).__name__, str(e)[:200])
+    files.append(path)
+
+
+def numbers(got, rows, a, b):
+    assert len(got) == rows, len(got)
+    assert got[a].iloc[-1] == rows - 1 and got[a].iloc[0] == 0
+    assert got[b].iloc[-1] == (rows - 1) * 0.5 and abs(got[b].sum() - 0.5 * rows * (rows - 1) / 2) < 1e-3 * rows
+
+
+for nm in ("big_8m_fixed", "big_8m_table"):
+    big_check(nm, os.path.join(WRITTEN, nm + ".h5"), lambda p: numbers(pd.read_hdf(p, "k"), 8000000, "a", "b"))
+for nm in ("big_text_fixed", "big_text_table"):
+    def text_load(p):
+        got = pd.read_hdf(p, "k")
+        assert len(got) == 600000 and got["t"].iloc[-1] == "key599999" and got["t"].nunique() == 600000
+        assert got["n"].iloc[-1] == 599999
+    big_check(nm, os.path.join(WRITTEN, nm + ".h5"), text_load)
+for nm in ("big_8m.feather", "big_8m.arrow"):
+    big_check(nm, os.path.join(WRITTEN, nm), lambda p: numbers(pd.read_feather(p), 8000000, "id", "x"))
+big_check("big_8m.dta", os.path.join(WRITTEN, "big_8m.dta"), lambda p: numbers(pd.read_stata(p), 8000000, "id", "x"))
+
 print("%d files, %d failed" % (len(files), len(bad)))
 sys.exit(1 if bad else 0)
