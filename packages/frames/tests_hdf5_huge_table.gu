@@ -1,0 +1,58 @@
+# Eight million rows of two numbers written in the table format.
+# The runtime limits are the defaults. Each of these big writes is a file of its own: the allocator keeps what a test held, so a second one in
+# the same run would be counted with it. fixtures/binary/hdf5/_written/big_*.h5 are opened with pandas by evaluation/development/frames/verify_hdf5_written.py.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn fixed() -> HdfWriteOptions:
+    return hdf_write_options()
+
+fn table() -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("table", "w", false, [], 0, "zlib", o.min_itemsize, "", false, false, "UTF-8", "strict", false)
+
+fn eight_million() -> Frame:
+    let rows = 8000000
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    match frame_new([column_from_i64("a", numbers, valid), column_from_f64("b", array_mul_scalar(array_to_f64(numbers), 0.5), valid)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+# The tail of a big file, read as a range: the rows and what the last of them holds.
+fn tail_ok(path: Text, rows: Int) -> Bool:
+    let options = HdfReadOptions([], Some(rows - 10), Some(rows), "", "")
+    match frame_read_hdf_with(path, "k", options):
+        Ok(back):
+            if frame_rows(back) != 10:
+                return false
+            match frame_column(back, "a"):
+                Ok(c):
+                    return column_cell_text(c, 9) == int_to_text(rows - 1)
+                Err(_missing):
+                    return false
+        Err(_problem):
+            return false
+
+fn test_eight_million_rows_table_with_the_defaults() -> Unit:
+    let path = "fixtures/binary/hdf5/_written/big_8m_table.h5"
+    match frame_write_hdf_with(eight_million(), path, "k", table()):
+        Ok(size):
+            assert(size > 150000000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+    assert(tail_ok(path, 8000000))
+    match frame_read_hdf(path, "k"):
+        Ok(_back):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "allocation_limit_bytes"))

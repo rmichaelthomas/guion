@@ -1,0 +1,1796 @@
+# pandas' HDF5 files (`DataFrame.to_hdf`, `read_hdf`, `HDFStore`): the `fixed` and `table` layouts that pandas and PyTables write,
+# read from the plain HDF5 file layer in `hdf5.gu`, and written back so that pandas, PyTables and h5py open the result.
+#
+# The file is untrusted input. Every count is checked against the bytes before it is used, the pickles that pandas keeps in
+# attributes and in object columns are read by the safe reader in `hdf_pickle.gu` (it only accepts a short list of names), and
+# anything this reader does not have is an `Err` that names it.
+
+import "std:text"
+import "std:math"
+import "column.gu"
+import "frame.gu"
+import "docio.gu"
+import "convert.gu"
+import "source.gu"
+import "kinds_category.gu"
+import "kinds_period.gu"
+import "kinds_duration.gu"
+import "kinds_narrow.gu"
+import "query.gu"
+import "hdf5_base.gu"
+import "hdf5_filters.gu"
+import "hdf5.gu"
+import "hdf5_columns.gu"
+import "hdf_pickle.gu"
+import "hdf_where.gu"
+
+fn hp_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_PARSE", "HDF5: " + message, "", 0, 0)
+
+fn hp_format(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5: " + message, "", 0, 0)
+
+fn hp_value(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
+
+fn hp_no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn hp_no_columns() -> List[Column]:
+    let none: List[Column] = []
+    return none
+
+fn hp_no_ints() -> Array[i64]:
+    return array_i64_zeros([0])
+
+fn hp_no_flags() -> Array[bool]:
+    return array_bool_zeros([0])
+
+# ---------------------------------------------------------------------------------------------------------------
+# Attributes
+# ---------------------------------------------------------------------------------------------------------------
+
+# An open group or dataset: its path, its header and its attributes.
+pub record HpNode:
+    path: Text
+    header: H5Header
+    attrs: List[H5Attr]
+
+fn hp_join(path: Text, name: Text) -> Text:
+    if path == "" or path == "/":
+        return "/" + name
+    return path + "/" + name
+
+pub fn hp_node(f: H5File, path: Text) -> Result[HpNode, StdError]:
+    let header = h5_resolve(f, path, 0)?
+    let attrs = h5_attrs(f, header)?
+    return Ok(HpNode(path, header, attrs))
+
+fn hp_has_node(f: H5File, path: Text) -> Bool:
+    return is_ok(h5_resolve(f, path, 0))
+
+fn hp_trim_nul(raw: Bytes) -> Bytes:
+    var end = len(raw)
+    while end > 0 and h5_byte(raw, end - 1) == 0:
+        set end = end - 1
+    return bytes_slice(raw, 0, end)
+
+# An attribute's value as a Python value: a number, a text, or the value of the pickle that PyTables keeps in a string that ends with a dot.
+pub fn hp_attr_py(f: H5File, node: HpNode, name: Text) -> Option[PyVal]:
+    match h5_find_attr(node.attrs, name):
+        None:
+            return None
+        Some(attr):
+            if attr.space.kind == 2:
+                return None
+            let t = attr.type
+            if t.cls == 3:
+                if len(attr.data) < t.size:
+                    return None
+                let raw = hp_trim_nul(bytes_slice(attr.data, 0, t.size))
+                if len(raw) > 0 and h5_byte(raw, len(raw) - 1) == 46 and raw != bytes_from_ints([48, 46]):
+                    match py_unpickle(raw):
+                        Ok(value):
+                            return Some(value)
+                        Err(problem):
+                            let nothing = 0
+                var v = py_val("str")
+                match text_from_bytes(raw):
+                    Some(text):
+                        set v = PyVal("str", 0, 0.0, text, h5_no_bytes(), pk_none_items(), pk_none_items())
+                    None:
+                        set v = PyVal("bytes", 0, 0.0, "", raw, pk_none_items(), pk_none_items())
+                return Some(v)
+            if (t.cls == 0 or t.cls == 4) and attr.space.kind == 0 and len(attr.data) >= t.size and t.size >= 1 and t.size <= 8:
+                var value = 0
+                var k = t.size - 1
+                while k >= 0:
+                    if t.big:
+                        set value = value * 256 + h5_byte(attr.data, t.size - 1 - k)
+                    else:
+                        set value = value * 256 + h5_byte(attr.data, k)
+                    set k = k - 1
+                if t.cls == 0 and t.signed and value >= h5_pow2(8 * t.size - 1):
+                    set value = value - h5_pow2(8 * t.size)
+                return Some(PyVal("int", value, 0.0, "", h5_no_bytes(), pk_none_items(), pk_none_items()))
+            if t.cls == 9 and t.pad == 1:
+                match h5_attr_column(f, attr):
+                    Ok(column):
+                        if column_len(column) == 1:
+                            return Some(PyVal("str", 0, 0.0, column_cell_text(column, 0), h5_no_bytes(), pk_none_items(), pk_none_items()))
+                    Err(problem):
+                        let nothing = 0
+            return None
+
+fn pk_none_items() -> List[PyVal]:
+    let none: List[PyVal] = []
+    return none
+
+pub fn hp_attr_text(f: H5File, node: HpNode, name: Text, fallback: Text) -> Text:
+    match hp_attr_py(f, node, name):
+        Some(v):
+            if v.kind == "str":
+                return v.s
+            if v.kind == "bytes":
+                return text_from_bytes_lossy(v.b)
+            if v.kind == "int":
+                return int_to_text(v.i)
+            return fallback
+        None:
+            return fallback
+
+pub fn hp_attr_int(f: H5File, node: HpNode, name: Text, fallback: Int) -> Int:
+    match hp_attr_py(f, node, name):
+        Some(v):
+            if v.kind == "int" or v.kind == "bool":
+                return v.i
+            return fallback
+        None:
+            return fallback
+
+pub fn hp_has_attr(node: HpNode, name: Text) -> Bool:
+    return is_some(h5_find_attr(node.attrs, name))
+
+# The text of a Python value that names something (a name stored as text; None is the empty name).
+fn hp_name_of(v: PyVal) -> Text:
+    if v.kind == "str":
+        return v.s
+    if v.kind == "bytes":
+        return text_from_bytes_lossy(v.b)
+    if v.kind == "int":
+        return int_to_text(v.i)
+    if v.kind == "float":
+        return "nan"
+    return ""
+
+# ---------------------------------------------------------------------------------------------------------------
+# Time zones and frequencies
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_offset_text(seconds: Int) -> Text:
+    var sign = "+"
+    var s = seconds
+    if s < 0:
+        set sign = "-"
+        set s = 0 - s
+    let hours = s // 3600
+    let minutes = (s % 3600) // 60
+    var hh = int_to_text(hours)
+    if hours < 10:
+        set hh = "0" + hh
+    var mm = int_to_text(minutes)
+    if minutes < 10:
+        set mm = "0" + mm
+    return sign + hh + ":" + mm
+
+# The zone a pickled `tz` attribute names: `UTC`, a fixed offset, or a zone name.
+pub fn hp_tz_name(v: PyVal) -> Result[Text, StdError]:
+    if v.kind == "str":
+        return Ok(v.s)
+    if v.kind == "bytes":
+        return Ok(text_from_bytes_lossy(v.b))
+    if v.kind == "none":
+        return Ok("")
+    if v.kind == "obj":
+        if v.s == "pytz._UTC" or v.s == "pytz.UTC":
+            return Ok("UTC")
+        if v.s == "pytz._p" and len(v.items) >= 1 and v.items[0].kind == "str":
+            let name = v.items[0].s
+            if name == "UTC":
+                return Ok("UTC")
+            return Ok(name)
+        if v.s == "zoneinfo.ZoneInfo._unpickle" or v.s == "zoneinfo._unpickle" or v.s == "zoneinfo.ZoneInfo":
+            if len(v.items) >= 1 and v.items[0].kind == "str":
+                return Ok(v.items[0].s)
+        if v.s == "datetime.timezone":
+            if len(v.items) == 0:
+                return Ok("UTC")
+            let delta = v.items[0]
+            if delta.kind == "obj" and delta.s == "datetime.timedelta":
+                var seconds = 0
+                if len(delta.items) >= 1 and delta.items[0].kind == "int":
+                    set seconds = seconds + delta.items[0].i * 86400
+                if len(delta.items) >= 2 and delta.items[1].kind == "int":
+                    set seconds = seconds + delta.items[1].i
+                if seconds == 0:
+                    return Ok("UTC")
+                return Ok(hp_offset_text(seconds))
+        if v.s == "dateutil.tz.tz.tzutc":
+            return Ok("UTC")
+    return Err(hp_format("a time zone that is not a name, UTC or a fixed offset"))
+
+fn hp_month_name(month: Int) -> Result[Text, StdError]:
+    let names = text_split_native("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC", " ")
+    if month < 1 or month > 12:
+        return Err(hp_fail("a frequency has the month " + int_to_text(month)))
+    return Ok(names[month - 1])
+
+fn hp_day_name(day: Int) -> Result[Text, StdError]:
+    let names = text_split_native("MON TUE WED THU FRI SAT SUN", " ")
+    if day < 0 or day > 6:
+        return Err(hp_fail("a frequency has the weekday " + int_to_text(day)))
+    return Ok(names[day])
+
+# The period frequency a pickled offset names (`MonthEnd` is `M`, `QuarterEnd(startingMonth=6)` is `Q-JUN`).
+pub fn hp_freq_text(v: PyVal) -> Result[Text, StdError]:
+    if v.kind == "str":
+        return Ok(v.s)
+    if v.kind != "obj":
+        return Err(hp_format("a frequency that is not an offset"))
+    if len(v.items) >= 1 and v.items[0].kind == "int" and v.items[0].i != 1:
+        return Err(hp_format("a frequency that is a multiple of a base frequency (" + int_to_text(v.items[0].i) + " times)"))
+    var extra = 0 - 1
+    if len(v.items) >= 3 and v.items[2].kind == "int":
+        set extra = v.items[2].i
+    let prefix = "pandas._libs.tslibs.offsets."
+    if not text_starts_with(v.s, prefix):
+        return Err(hp_format("a frequency named `" + v.s + "`"))
+    let name = text_slice(v.s, len(prefix), len(v.s))
+    if name == "Day":
+        return Ok("D")
+    if name == "MonthEnd":
+        return Ok("M")
+    if name == "BusinessDay":
+        return Ok("B")
+    if name == "Hour":
+        return Ok("h")
+    if name == "Minute":
+        return Ok("min")
+    if name == "Second":
+        return Ok("s")
+    if name == "Milli":
+        return Ok("ms")
+    if name == "Micro":
+        return Ok("us")
+    if name == "Nano":
+        return Ok("ns")
+    if name == "YearEnd":
+        if extra < 0:
+            return Ok("Y-DEC")
+        return Ok("Y-" + hp_month_name(extra)?)
+    if name == "QuarterEnd":
+        if extra < 0:
+            return Ok("Q-DEC")
+        return Ok("Q-" + hp_month_name(extra)?)
+    if name == "Week":
+        if extra < 0:
+            return Ok("W-SUN")
+        return Ok("W-" + hp_day_name(extra)?)
+    return Err(hp_format("a frequency named `" + name + "`"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Small column helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_full_mask(column: Column) -> Array[bool]:
+    let valid = column_valid(column)
+    if array_size(valid) == 0:
+        return array_bool_full([column_len(column)], true)
+    return valid
+
+# A text column with the cells equal to `rep` made missing (PyTables writes a missing text as a stand-in string).
+fn hp_text_blank(column: Column, rep: Text) -> Result[Column, StdError]:
+    if column_kind(column) != "text":
+        return Ok(column)
+    let names = column_dictionary(column)
+    var hit = 0 - 1
+    var k = 0
+    while k < len(names):
+        if names[k] == rep:
+            set hit = k
+        set k = k + 1
+    if hit < 0:
+        return Ok(column)
+    let mask = hp_full_mask(column)
+    let keep = array_and(mask, array_not(array_eq_scalar(column_codes(column), hit)))
+    return column_from_codes(column_name(column), column_codes(column), names, keep)
+
+fn hp_unit_of(kind: Text, fallback: Text) -> Text:
+    # "datetime64[us]" -> "us"; "datetime64" -> the fallback
+    let open = text_find(kind, "[", 0)
+    if open < 0:
+        return fallback
+    let close = text_find(kind, "]", 0)
+    if close < open:
+        return fallback
+    return text_slice(kind, open + 1, close)
+
+fn hp_ints_of(column: Column) -> Result[Array[i64], StdError]:
+    let kind = column_kind(column)
+    if kind == "i64":
+        return Ok(column_ints(column))
+    if kind == "timestamp" or kind == "duration" or kind == "period":
+        return Ok(column_ints(column))
+    if kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32" or kind == "u64":
+        let wide = column_widen(column)?
+        return Ok(column_ints(wide))
+    return Err(hp_fail("a column of kind " + kind + " holds numbers where integers were expected"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Datasets as columns
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_min_i64() -> Int:
+    return 0 - 9223372036854775807 - 1
+
+# The numbers of a column as a timestamp, duration or period column, by the `value_type` that pandas wrote beside them.
+fn hp_typed(column: Column, value_type: Text, tz: Text) -> Result[Column, StdError]:
+    if text_starts_with(value_type, "datetime64"):
+        let ints = hp_ints_of(column)?
+        let valid = array_not(array_eq_scalar(ints, hp_min_i64()))
+        var made = column_from_timestamp(column_name(column), ints, valid)
+        let unit = hp_unit_of(value_type, "ns")
+        if unit != "us":
+            set made = column_with_meta(made, "unit", unit)
+        if tz != "":
+            set made = column_with_meta(made, "tz", tz)
+        return Ok(made)
+    if text_starts_with(value_type, "timedelta64"):
+        let ints = hp_ints_of(column)?
+        let valid = array_not(array_eq_scalar(ints, hp_min_i64()))
+        return column_duration_units(column_name(column), ints, valid, hp_unit_of(value_type, "ns"))
+    if text_starts_with(value_type, "period"):
+        let ints = hp_ints_of(column)?
+        let valid = array_not(array_eq_scalar(ints, hp_min_i64()))
+        return column_period_ordinals(column_name(column), ints, valid, hp_unit_of(value_type, "D"))
+    return Ok(column)
+
+fn hp_empty_column(name: Text, value_type: Text) -> Column:
+    if value_type == "bool":
+        return column_from_bool(name, array_bool_zeros([0]), array_bool_zeros([0]))
+    if text_starts_with(value_type, "float"):
+        return column_from_f64(name, array_f64_zeros([0]), array_bool_zeros([0]))
+    if text_starts_with(value_type, "datetime64"):
+        return column_from_timestamp(name, array_i64_zeros([0]), array_bool_zeros([0]))
+    if value_type == "object" or value_type == "str" or text_starts_with(value_type, "string") or text_starts_with(value_type, "bytes"):
+        return column_text(name, hp_no_texts())
+    return column_from_i64(name, array_i64_zeros([0]), array_bool_zeros([0]))
+
+# ---- Python values as cells ----------------------------------------------------------------------------------
+
+fn hp_cell_json(v: PyVal) -> Json:
+    if v.kind == "str":
+        return json_text(v.s)
+    if v.kind == "bool":
+        if v.i != 0:
+            return unwrap(json_parse("true"))
+        return unwrap(json_parse("false"))
+    if v.kind == "int":
+        return unwrap(json_parse(int_to_text(v.i)))
+    if v.kind == "float":
+        if v.s != "":
+            return json_null()
+        return unwrap(json_parse(float_to_text(v.f)))
+    if v.kind == "bytes":
+        return json_text(text_from_bytes_lossy(v.b))
+    return json_null()
+
+fn hp_is_missing(v: PyVal) -> Bool:
+    return v.kind == "none" or (v.kind == "float" and v.s == "nan")
+
+# A column from the cells of an object array: text when every present cell is a text, integers, floats or booleans likewise, JSON
+# for a mixture. A float that is infinite is an `Err`.
+fn hp_cells_column(name: Text, cells: List[PyVal]) -> Result[Column, StdError]:
+    var texts = 0
+    var ints = 0
+    var floats = 0
+    var bools = 0
+    var others = 0
+    var row = 0
+    for cell in cells:
+        if hp_is_missing(cell):
+            let nothing = 0
+        else if cell.kind == "str":
+            set texts = texts + 1
+        else if cell.kind == "int":
+            set ints = ints + 1
+        else if cell.kind == "float":
+            if cell.s != "":
+                return Err(hp_value("column `" + name + "` row " + int_to_text(row) + " holds an infinity, which a float column cannot hold"))
+            set floats = floats + 1
+        else if cell.kind == "bool":
+            set bools = bools + 1
+        else:
+            set others = others + 1
+        set row = row + 1
+    let present = texts + ints + floats + bools + others
+    if others == 0 and (present == texts or present == 0):
+        var values: List[Option[Text]] = []
+        for cell in cells:
+            if cell.kind == "str":
+                set values = list_push(values, Some(cell.s))
+            else:
+                set values = list_push(values, None)
+        return Ok(column_text_opt(name, values))
+    if others == 0 and present == ints:
+        var values: List[Option[Int]] = []
+        for cell in cells:
+            if cell.kind == "int":
+                set values = list_push(values, Some(cell.i))
+            else:
+                set values = list_push(values, None)
+        return Ok(column_i64_opt(name, values))
+    if others == 0 and present == floats + ints and floats > 0:
+        var values: List[Option[Float64]] = []
+        for cell in cells:
+            if cell.kind == "float" and cell.s == "":
+                set values = list_push(values, Some(cell.f))
+            else if cell.kind == "int":
+                set values = list_push(values, Some(int_to_float(cell.i)))
+            else:
+                set values = list_push(values, None)
+        return Ok(column_f64_opt(name, values))
+    if others == 0 and present == bools:
+        var values: List[Option[Bool]] = []
+        for cell in cells:
+            if cell.kind == "bool":
+                set values = list_push(values, Some(cell.i != 0))
+            else:
+                set values = list_push(values, None)
+        return Ok(column_bool_opt(name, values))
+    var items: List[Option[Json]] = []
+    for cell in cells:
+        if hp_is_missing(cell):
+            set items = list_push(items, None)
+        else:
+            set items = list_push(items, Some(hp_cell_json(cell)))
+    return Ok(column_json_opt(name, items))
+
+# The shape and elements of a pickled numpy array of objects.
+record HpNdarray:
+    shape: List[Int]
+    fortran: Bool
+    cells: List[PyVal]
+
+fn hp_ndarray(v: PyVal) -> Result[HpNdarray, StdError]:
+    if v.kind != "obj" or (v.s != "numpy._core.multiarray._reconstruct" and v.s != "numpy.core.multiarray._reconstruct") or len(v.state) != 1:
+        return Err(hp_format("an object column that is not a pickled numpy array"))
+    let state = v.state[0]
+    if state.kind != "tuple" or len(state.items) < 5 or state.items[1].kind != "tuple":
+        return Err(hp_fail("a pickled array has no shape"))
+    var shape: List[Int] = []
+    for d in state.items[1].items:
+        if d.kind != "int" or d.i < 0:
+            return Err(hp_fail("a pickled array has a shape that is not whole numbers"))
+        set shape = list_push(shape, d.i)
+    let data = state.items[4]
+    if data.kind != "list":
+        return Err(hp_format("a pickled array that does not hold objects"))
+    var total = 1
+    for d in shape:
+        set total = total * d
+        if total > 4000000000:
+            return Err(hp_fail("a pickled array claims more than 4000000000 cells"))
+    if total != len(data.items):
+        return Err(hp_fail("a pickled array has " + int_to_text(len(data.items)) + " cells where its shape needs " + int_to_text(total)))
+    return Ok(HpNdarray(shape, state.items[3].kind == "bool" and state.items[3].i != 0, data.items))
+
+# The descriptor of the one row of a variable-length dataset of bytes (a PyTables VLArray that holds a pickle), and the dataset.
+fn hp_vlarray_row(f: H5File, path: Text) -> Result[Bytes, StdError]:
+    let header = h5_resolve(f, path, 0)?
+    let ds = h5_open_dataset(f, header)?
+    if h5_rows(ds) < 1:
+        return Err(hp_fail("`" + path + "` holds no pickled value"))
+    if ds.type.cls != 9:
+        return Err(hp_fail("`" + path + "` is not a variable-length dataset"))
+    return h5_read_rows(f, ds, 0, 1)
+
+# The bytes of the one row of a variable-length dataset of bytes.
+fn hp_vlarray_bytes(f: H5File, path: Text, raw: Bytes) -> Result[Bytes, StdError]:
+    let header = h5_resolve(f, path, 0)?
+    let ds = h5_open_dataset(f, header)?
+    let blocks = h5c_vlen_blocks(f, raw, 0, ds.type.size, 1, 1)?
+    if len(blocks) != 1:
+        return Err(hp_fail("`" + path + "` holds no pickled value"))
+    return Ok(blocks[0])
+
+# The object array of a `fixed` object block, as columns (one per second-dimension position). A pickle that lies in a global heap
+# collection of more than 16 MiB (50,000 rows of 1,000 bytes is 50 MB) is decoded by the host straight from the file.
+fn hp_object_columns(f: H5File, path: Text, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
+    let row = hp_vlarray_row(f, path)?
+    let place = h5c_vlen_big_place(f, row, 0, 1)?
+    if len(place) == 2:
+        if place[1] > docio_limit("allocation_bytes") // 3:
+            return Err(h5_limit("the pickled array of `" + path + "` is " + int_to_text(place[1]) + " bytes, too much for the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
+        match native_pickle_texts_range(f.path, f.base + place[0], place[1]):
+            Ok(mapped):
+                return hp_text_array_columns(mapped, start, stop, name)
+            Err(problem):
+                return Err(hp_fail("the pickled array of `" + path + "` is " + int_to_text(place[1]) + " bytes and is not an array of texts (" + problem.message + "); only a pickle of up to 16 MiB is read generally"))
+    let raw = hp_vlarray_bytes(f, path, row)?
+    match native_pickle_texts(raw):
+        Ok(mapped):
+            return hp_text_array_columns(mapped, start, stop, name)
+        Err(problem):
+            let general = 0
+    return hp_object_columns_general(raw, start, stop, name)
+
+# The columns of a pickled array whose items are all texts or `None` (read natively): one per position of a second dimension.
+fn hp_text_array_columns(mapped: TextMapping, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
+    let shape = array_shape(mapped.codes)
+    var rows = 0
+    var cols = 1
+    if len(shape) == 1:
+        set rows = shape[0]
+    else if len(shape) == 2:
+        set rows = shape[0]
+        set cols = shape[1]
+    else:
+        return Err(hp_format("an object array of " + int_to_text(len(shape)) + " dimensions"))
+    var from = start
+    var to = stop
+    if to > rows or to < 0:
+        set to = rows
+    if from < 0 or from > to:
+        set from = to
+    if cols > 100000:
+        return Err(h5_limit("an object array of " + int_to_text(cols) + " columns is more than a frame may hold (100000)"))
+    var out: List[Column] = []
+    var c = 0
+    while c < cols:
+        var picked = array_i64_zeros([0])
+        if len(shape) == 1:
+            set picked = array_slice(mapped.codes, from, to)
+        else:
+            set picked = array_take(array_flatten(mapped.codes), array_i64_range(from * cols + c, to * cols + c, cols))
+        var cname = name
+        if len(shape) == 2:
+            set cname = int_to_text(c)
+        set out = list_push(out, column_from_codes(cname, picked, mapped.unique, array_ge_scalar(picked, 0))?)
+        set c = c + 1
+    return Ok(out)
+
+fn hp_object_columns_general(raw: Bytes, start: Int, stop: Int, name: Text) -> Result[List[Column], StdError]:
+    let value = py_unpickle(raw)?
+    let arr = hp_ndarray(value)?
+    var rows = 0
+    var cols = 1
+    if len(arr.shape) == 1:
+        set rows = arr.shape[0]
+    else if len(arr.shape) == 2:
+        set rows = arr.shape[0]
+        set cols = arr.shape[1]
+    else:
+        return Err(hp_format("an object array of " + int_to_text(len(arr.shape)) + " dimensions"))
+    var from = start
+    var to = stop
+    if to > rows or to < 0:
+        set to = rows
+    if from < 0 or from > to:
+        set from = 0
+    var out: List[Column] = []
+    var c = 0
+    while c < cols:
+        var cells: List[PyVal] = []
+        var r = from
+        while r < to:
+            if arr.fortran:
+                set cells = list_push(cells, arr.cells[c * rows + r])
+            else:
+                set cells = list_push(cells, arr.cells[r * cols + c])
+            set r = r + 1
+        var cname = name
+        if len(arr.shape) == 2:
+            set cname = int_to_text(c)
+        set out = list_push(out, hp_cells_column(cname, cells)?)
+        set c = c + 1
+    return Ok(out)
+
+# A dataset of a pandas file as columns (a one-dimensional dataset is one column named `name`, a two-dimensional one a column per
+# position of its second dimension). `start` and `stop` pick rows. The attributes beside it (`value_type`, `tz`) pick the kind of
+# the numbers, and an empty array is the one-cell stand-in that pandas writes, with its real shape in an attribute.
+pub fn hp_array_columns(f: H5File, path: Text, name: Text, start: Int, stop: Int, encoding: Text) -> Result[List[Column], StdError]:
+    let node = hp_node(f, path)?
+    let value_type = hp_attr_text(f, node, "value_type", "")
+    match hp_attr_py(f, node, "shape"):
+        Some(shape):
+            if shape.kind == "tuple" or shape.kind == "list":
+                var total = 1
+                for d in shape.items:
+                    if d.kind == "int":
+                        set total = total * d.i
+                if total == 0 and (len(shape.items) == 1 or len(shape.items) == 2):
+                    if len(shape.items) == 2 and shape.items[0].kind == "int":
+                        var made: List[Column] = []
+                        var c = 0
+                        while c < shape.items[0].i and c < 100000:
+                            set made = list_push(made, hp_empty_column(int_to_text(c), value_type))
+                            set c = c + 1
+                        return Ok(made)
+                    return Ok([hp_empty_column(name, value_type)])
+        None:
+            let nothing = 0
+    let header = node.header
+    let ds = h5_open_dataset(f, header)?
+    if ds.type.cls == 9 and ds.type.pad == 0:
+        return hp_object_columns(f, path, start, stop, name)
+    let total = h5_rows(ds)
+    var to = stop
+    if to < 0 or to > total:
+        set to = total
+    var from = start
+    if from < 0:
+        set from = 0
+    if from > to:
+        set from = to
+    let frame = hdf_dataset_handle_rows(f, path, from, to, encoding)?
+    var out: List[Column] = []
+    var tz = ""
+    match hp_attr_py(f, node, "tz"):
+        Some(v):
+            set tz = hp_tz_name(v)?
+        None:
+            let nothing = 0
+    var k = 0
+    for column in frame.columns:
+        var named = column
+        if len(frame.columns) == 1:
+            set named = column_rename(column, name)
+        set named = hp_typed(named, value_type, tz)?
+        set out = list_push(out, named)
+        set k = k + 1
+    return Ok(out)
+
+# The integer at `row` of an integer column of any width.
+fn column_get_int_cell(column: Column, row: Int) -> Option[Int]:
+    match column_widen(column):
+        Ok(wide):
+            if row < 0 or row >= column_len(wide):
+                return None
+            return Some(array_get(column_ints(wide), row))
+        Err(problem):
+            return None
+
+# ---------------------------------------------------------------------------------------------------------------
+# Indexes
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_py_name(f: H5File, node: HpNode, key: Text) -> Text:
+    match hp_attr_py(f, node, key):
+        Some(v):
+            return hp_name_of(v)
+        None:
+            return ""
+
+fn hp_py_bool(f: H5File, node: HpNode, key: Text) -> Bool:
+    match hp_attr_py(f, node, key):
+        Some(v):
+            return v.i != 0
+        None:
+            return false
+
+fn hp_one(columns: List[Column], what: Text) -> Result[Column, StdError]:
+    if len(columns) != 1:
+        return Err(hp_fail(what + " holds " + int_to_text(len(columns)) + " columns where one was expected"))
+    return Ok(columns[0])
+
+# The index stored at `path` (one dataset: its `kind`, `name` and the other attributes pandas keeps beside it), rows `start` to
+# `stop` (a category's categories and a multi-index level are read in full by the caller).
+pub fn hp_regular_index(f: H5File, path: Text, start: Int, stop: Int, encoding: Text) -> Result[Column, StdError]:
+    let node = hp_node(f, path)?
+    let kind = hp_attr_text(f, node, "kind", "")
+    let name = hp_py_name(f, node, "name")
+    if kind == "category":
+        let cols = hp_array_columns(f, path, name, start, stop, encoding)?
+        let codes = hp_ints_of(hp_one(cols, "a category index")?)?
+        let categories = hp_regular_index(f, path + "_categories", 0, 0 - 1, encoding)?
+        return column_category_from_codes_with(name, codes, categories, hp_py_bool(f, node, "ordered"))
+    let cols = hp_array_columns(f, path, name, start, stop, encoding)?
+    let column = hp_one(cols, "an index")?
+    var tz = ""
+    match hp_attr_py(f, node, "tz"):
+        Some(v):
+            set tz = hp_tz_name(v)?
+        None:
+            let nothing = 0
+    if kind == "string":
+        var rep = "nan"
+        if hp_has_attr(node, "nan_rep"):
+            set rep = hp_attr_text(f, node, "nan_rep", "")
+        if rep == "":
+            return Ok(column)
+        return hp_text_blank(column, rep)
+    if text_starts_with(kind, "datetime64") or text_starts_with(kind, "timedelta64"):
+        return hp_typed(column, kind, tz)
+    if kind == "integer" and hp_attr_text(f, node, "index_class", "") == "period":
+        match hp_attr_py(f, node, "freq"):
+            Some(freq):
+                let ints = hp_ints_of(column)?
+                return column_period_ordinals(name, ints, array_not(array_eq_scalar(ints, hp_min_i64())), hp_freq_text(freq)?)
+            None:
+                return Err(hp_fail("a period index has no frequency"))
+    if kind == "integer" or kind == "float" or kind == "bool" or kind == "object" or kind == "":
+        return Ok(column)
+    if kind == "date":
+        let ints = hp_ints_of(column)?
+        return Ok(column_from_ints_kind(name, "date", array_sub_scalar(ints, 719163), array_bool_zeros([0])))
+    return Err(hp_format("an index of kind `" + kind + "`"))
+
+# The columns of an index: one for a regular index, one per level for a multi-index.
+pub fn hp_index_columns(f: H5File, group: HpNode, key: Text, start: Int, stop: Int, encoding: Text) -> Result[List[Column], StdError]:
+    let variety = hp_attr_text(f, group, key + "_variety", "regular")
+    if variety == "regular":
+        let column = hp_regular_index(f, hp_join(group.path, key), start, stop, encoding)?
+        return Ok([column])
+    if variety != "multi":
+        return Err(hp_format("an index variety `" + variety + "`"))
+    let levels = hp_attr_int(f, group, key + "_nlevels", 0)
+    if levels < 1 or levels > 1000:
+        return Err(hp_fail("a multi-index claims " + int_to_text(levels) + " levels"))
+    var out: List[Column] = []
+    var i = 0
+    while i < levels:
+        let level = hp_regular_index(f, hp_join(group.path, key + "_level" + int_to_text(i)), 0, 0 - 1, encoding)?
+        let label_cols = hp_array_columns(f, hp_join(group.path, key + "_label" + int_to_text(i)), "labels", start, stop, encoding)?
+        let codes = hp_ints_of(hp_one(label_cols, "the labels of a multi-index level")?)?
+        if array_size(codes) > 0 and array_max(codes) >= column_len(level):
+            return Err(hp_fail("a multi-index label points past its level"))
+        set out = list_push(out, column_rename(column_take_or_missing(level, codes), column_name(level)))
+        set i = i + 1
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Frames from columns
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_is_plain_range(column: Column) -> Bool:
+    if column_kind(column) != "i64" or column_name(column) != "":
+        return false
+    let n = column_len(column)
+    if array_size(column_valid(column)) > 0 and not array_all(column_valid(column)):
+        return false
+    if n == 0:
+        return true
+    return array_all(array_eq(column_ints(column), array_i64_range(0, n, 1)))
+
+# A frame from index columns and data columns: an unnamed index is called `__index_level_N__`, and a plain unnamed 0..n-1 index
+# is no index.
+pub fn hp_assemble(index: List[Column], data: List[Column], rows: Int) -> Result[Frame, StdError]:
+    var columns: List[Column] = []
+    var names: List[Text] = []
+    var drop = false
+    if len(index) == 1 and hp_is_plain_range(index[0]):
+        set drop = true
+    if not drop:
+        var level = 0
+        for column in index:
+            var name = column_name(column)
+            if name == "":
+                set name = "__index_level_" + int_to_text(level) + "__"
+            # a frame keeps a name once: an index level named like a column (which pandas allows) is read as `NAME_level`
+            var clash = true
+            while clash:
+                set clash = list_contains(names, name)
+                for d in data:
+                    if column_name(d) == name:
+                        set clash = true
+                if clash:
+                    set name = name + "_level"
+            set columns = list_push(columns, column_rename(column, name))
+            set names = list_push(names, name)
+            set level = level + 1
+    for column in data:
+        set columns = list_push(columns, column)
+    let made = frame_new(columns)?
+    var framed = made
+    if len(columns) == 0:
+        set framed = frame_with_empty_rows(made, rows)
+    return frame_with_index(framed, names)
+
+fn hp_index_len(index: List[Column]) -> Int:
+    if len(index) == 0:
+        return 0
+    return column_len(index[0])
+
+# ---------------------------------------------------------------------------------------------------------------
+# The `fixed` format
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_cell_names(column: Column) -> List[Text]:
+    var out: List[Text] = []
+    var row = 0
+    while row < column_len(column):
+        set out = list_push(out, column_cell_text(column, row))
+        set row = row + 1
+    return out
+
+pub fn hp_read_fixed_frame(f: H5File, group: HpNode, start: Int, stop: Int, encoding: Text) -> Result[Frame, StdError]:
+    let nblocks = hp_attr_int(f, group, "nblocks", 0)
+    if nblocks < 0 or nblocks > 100000:
+        return Err(hp_fail("a frame claims " + int_to_text(nblocks) + " blocks"))
+    let axis0 = hp_index_columns(f, group, "axis0", 0, 0 - 1, encoding)?
+    if len(axis0) != 1:
+        return Err(hp_format("a frame whose columns are a multi-index"))
+    let names = hp_cell_names(axis0[0])
+    let index = hp_index_columns(f, group, "axis1", start, stop, encoding)?
+    let rows = hp_index_len(index)
+    var found: Map[Text, Column] = {}
+    var held = 0
+    var b = 0
+    while b < nblocks:
+        let items = hp_index_columns(f, group, "block" + int_to_text(b) + "_items", 0, 0 - 1, encoding)?
+        let item_names = hp_cell_names(items[0])
+        set held = held + len(item_names)
+        if rows > 0 and rows > h5_frame_limit() // (8 * (held + 1)):
+            return Err(h5_limit("" + int_to_text(rows) + " rows of " + int_to_text(held + 1) + " columns are more than a frame is built from (" + int_to_text(h5_frame_limit()) + " bytes; `allocation_limit_bytes` raises it)"))
+        var values: List[Column] = []
+        match hp_array_columns(f, hp_join(group.path, "block" + int_to_text(b) + "_values"), "v", start, stop, encoding):
+            Ok(read):
+                set values = read
+            Err(problem):
+                return Err(hp_rename_in_message(problem, "v", "", item_names))
+        if len(values) != len(item_names):
+            return Err(hp_fail("block " + int_to_text(b) + " has " + int_to_text(len(values)) + " columns for " + int_to_text(len(item_names)) + " names"))
+        var j = 0
+        while j < len(values):
+            if column_len(values[j]) != rows:
+                return Err(hp_fail("block " + int_to_text(b) + " has " + int_to_text(column_len(values[j])) + " rows where the index has " + int_to_text(rows)))
+            set found = map_set(found, item_names[j], column_rename(values[j], item_names[j]))
+            set j = j + 1
+        set b = b + 1
+    var data: List[Column] = []
+    for name in names:
+        match map_get(found, name):
+            Some(column):
+                set data = list_push(data, column)
+            None:
+                return Err(hp_fail("column `" + name + "` is in no block"))
+    return hp_assemble(index, data, rows)
+
+pub fn hp_read_fixed_series(f: H5File, group: HpNode, start: Int, stop: Int, encoding: Text) -> Result[Frame, StdError]:
+    let index = hp_index_columns(f, group, "index", start, stop, encoding)?
+    let rows = hp_index_len(index)
+    var name = hp_py_name(f, group, "name")
+    if name == "":
+        set name = "0"
+    let values = hp_array_columns(f, hp_join(group.path, "values"), name, start, stop, encoding)?
+    let column = hp_one(values, "a series")?
+    if column_len(column) != rows:
+        return Err(hp_fail("a series has " + int_to_text(column_len(column)) + " values for " + int_to_text(rows) + " index entries"))
+    return hp_assemble(index, [column], rows)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Keys and the read entry points
+# ---------------------------------------------------------------------------------------------------------------
+
+# The top-level pandas objects of an open file: the groups that carry a `pandas_type`, outside any other such group.
+pub fn hdf_keys_handle(f: H5File) -> Result[List[Text], StdError]:
+    let nodes = h5_walk(f, "/")?
+    var out: List[Text] = []
+    var inside = ""
+    for node in nodes:
+        if node.kind == "group":
+            if inside != "" and text_starts_with(node.path, inside + "/"):
+                let nothing = 0
+            else:
+                let header = h5_header(f, node.addr)?
+                let attrs = h5_attrs(f, header)?
+                if is_some(h5_find_attr(attrs, "pandas_type")):
+                    set out = list_push(out, node.path)
+                    set inside = node.path
+    return Ok(out)
+
+pub fn hdf_keys(path: Text) -> Result[List[Text], StdError]:
+    let f = h5_open(path)?
+    return hdf_keys_handle(f)
+
+pub fn hp_key_path(f: H5File, key: Text) -> Result[Text, StdError]:
+    var wanted = key
+    if wanted != "" and not text_starts_with(wanted, "/"):
+        set wanted = "/" + wanted
+    if wanted == "":
+        let keys = hdf_keys_handle(f)?
+        if len(keys) == 0:
+            return Err(StdError("E_FRAME_COLUMN", "HDF5: the file holds no pandas object", "", 0, 0))
+        if len(keys) > 1:
+            return Err(StdError("E_FRAME_COLUMN", "HDF5: the file holds several objects (" + text_join(keys, ", ") + "); name one with the key", "", 0, 0))
+        return Ok(keys[0])
+    return Ok(wanted)
+
+# What `frame_read_hdf_with` reads: `columns` (tables only), the rows `start` to `stop` and the `where` selection (tables only). `start`
+# and `stop` are Python's slice bounds as pandas passes them on: absent is the first row and the end, a negative one counts from
+# the end, one beyond the rows is the end of the rows, and a `start` past the `stop` gives no rows.
+pub record HdfReadOptions:
+    columns: List[Text]
+    start: Option[Int]
+    stop: Option[Int]
+    where: Text
+    encoding: Text
+
+pub fn hdf_read_options() -> HdfReadOptions:
+    return HdfReadOptions(hp_no_texts(), None, None, "", "")
+
+record HpRange:
+    first: Int
+    last: Int
+
+# The rows `start` to `stop` of `total` rows, as absolute positions with 0 <= first <= last <= total.
+fn hp_range(start: Option[Int], stop: Option[Int], total: Int) -> HpRange:
+    var first = 0
+    var last = total
+    match start:
+        Some(v):
+            set first = v
+            if first < 0:
+                set first = first + total
+        None:
+            let nothing = 0
+    match stop:
+        Some(v):
+            set last = v
+            if last < 0:
+                set last = last + total
+        None:
+            let nothing = 0
+    if first < 0:
+        set first = 0
+    if first > total:
+        set first = total
+    if last < 0:
+        set last = 0
+    if last > total:
+        set last = total
+    if first > last:
+        set first = last
+    return HpRange(first, last)
+
+# The number of rows of a fixed frame or series: those of its index.
+fn hp_fixed_rows(f: H5File, node: HpNode, kind: Text, encoding: Text) -> Result[Int, StdError]:
+    var key = "index"
+    if kind == "frame":
+        set key = "axis1"
+    let index = hp_index_columns(f, node, key, 0, 0 - 1, encoding)?
+    return Ok(hp_index_len(index))
+
+# A message of the form "... column `OLD` ..." with `OLD` (`stem` then `_N`, or `N` when `stem` is empty, or `stem` alone when the
+# block has one column) replaced by the name of column N of `names`: the file's own names, not the ones the reader makes up.
+fn hp_rename_in_message(problem: StdError, stem: Text, prefix: Text, names: List[Text]) -> StdError:
+    if not text_contains(problem.message, "holds an infinity"):
+        return problem
+    var k = 0
+    while k < len(names):
+        var old = int_to_text(k)
+        if prefix != "":
+            set old = prefix + "_" + int_to_text(k)
+        if len(names) == 1 and (old == "0" or prefix != ""):
+            if text_contains(problem.message, "column `" + stem + "`"):
+                set old = stem
+        if text_contains(problem.message, "column `" + old + "` "):
+            return StdError(problem.code, text_replace(problem.message, "column `" + old + "` ", "column `" + names[k] + "` "), problem.path, problem.line, problem.column)
+        set k = k + 1
+    return problem
+
+# The same for a table's members.
+fn hp_name_infinity(f: H5File, table: HpTable, table_node: HpNode, problem: StdError) -> StdError:
+    if not text_contains(problem.message, "holds an infinity"):
+        return problem
+    var out = problem
+    for vname in table.values_names:
+        var names: List[Text] = [vname]
+        match hp_table_attr(f, table_node, vname + "_kind"):
+            Some(v):
+                match hp_seq_names(v, vname + "_kind"):
+                    Ok(found):
+                        set names = found
+                    Err(e):
+                        let nothing = 0
+            None:
+                let nothing = 0
+        set out = hp_rename_in_message(out, vname, vname, names)
+    return out
+
+# The options with a `where` of the form `columns=[...]` turned into the columns it picks.
+fn hp_options(given: HdfReadOptions) -> HdfReadOptions:
+    let picked = hp_where_columns(given.where)
+    if len(picked) > 0:
+        return HdfReadOptions(picked, given.start, given.stop, "", given.encoding)
+    return given
+
+pub fn hp_node_kind(f: H5File, node: HpNode) -> Result[Text, StdError]:
+    if not hp_has_attr(node, "pandas_type"):
+        return Err(hp_format("`" + node.path + "` is not a pandas object (it has no pandas_type attribute)"))
+    return Ok(hp_attr_text(f, node, "pandas_type", ""))
+
+pub fn hdf_read_handle(f: H5File, key: Text, given: HdfReadOptions) -> Result[Frame, StdError]:
+    let options = hp_options(given)
+    let path = hp_key_path(f, key)?
+    let node = hp_node(f, path)?
+    let kind = hp_node_kind(f, node)?
+    var encoding = options.encoding
+    if encoding == "":
+        set encoding = hp_attr_text(f, node, "encoding", "UTF-8")
+    if kind == "frame" or kind == "series":
+        if len(options.columns) > 0:
+            return Err(hp_value("a column selection cannot be used on a `fixed` format store (`" + path + "`); this store must be read in whole"))
+        if options.where != "":
+            return Err(hp_value("a where selection cannot be used on a `fixed` format store (`" + path + "`); this store must be read in whole"))
+        var first = 0
+        var last = 0 - 1
+        if is_some(options.start) or is_some(options.stop):
+            let r = hp_range(options.start, options.stop, hp_fixed_rows(f, node, kind, encoding)?)
+            set first = r.first
+            set last = r.last
+        if kind == "frame":
+            return hp_read_fixed_frame(f, node, first, last, encoding)
+        return hp_read_fixed_series(f, node, first, last, encoding)
+    if kind == "frame_table" or kind == "series_table":
+        let table = hp_open_table(f, node)?
+        var rows = hp_no_ints_rows()
+        var pick = false
+        let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+        let r = hp_range(options.start, options.stop, h5_rows(ds))
+        if options.where != "":
+            set rows = hp_where_rows(f, node, table, options.where, r.first, r.last)?
+            set pick = true
+        var frame = hp_read_table(f, node, table, r.first, r.last, options.columns, rows, pick)?
+        if kind == "series_table":
+            set frame = hp_rename_single(frame, "values", "0")
+        return Ok(frame)
+    return Err(hp_format("a pandas object of type `" + kind + "`"))
+
+# A series' frame has one data column; pandas names it `values` when the series had no name.
+fn hp_rename_single(frame: Frame, from: Text, to: Text) -> Frame:
+    var columns: List[Column] = []
+    for column in frame.columns:
+        if column_name(column) == from and not list_contains(frame.index, from):
+            set columns = list_push(columns, column_rename(column, to))
+        else:
+            set columns = list_push(columns, column)
+    return Frame(columns, frame.rows, frame.index, frame.attrs)
+
+pub fn frame_read_hdf_with(path: Text, key: Text, options: HdfReadOptions) -> Result[Frame, StdError]:
+    let f = h5_open(path)?
+    return hdf_read_handle(f, key, options)
+
+pub fn frame_read_hdf(path: Text, key: Text) -> Result[Frame, StdError]:
+    return frame_read_hdf_with(path, key, hdf_read_options())
+
+# ---------------------------------------------------------------------------------------------------------------
+# The `table` format
+# ---------------------------------------------------------------------------------------------------------------
+
+# The columns of one member of the table's compound type, one for a plain member, one per position for an array member.
+fn hp_member_columns(f: H5File, ds: H5Dataset, member: H5Member, raw: Bytes, rows: Int, encoding: Text) -> Result[List[Column], StdError]:
+    let stride = ds.type.size
+    var out: List[Column] = []
+    if member.type.cls == 10:
+        if len(member.type.dims) != 1 or len(member.type.base) != 1:
+            return Err(hp_format("a table column that is an array of more than one dimension"))
+        let base = member.type.base[0]
+        let width = member.type.dims[0]
+        if width < 0 or width > 1000000:
+            return Err(h5_limit("a table block of " + int_to_text(width) + " columns"))
+        var j = 0
+        while j < width:
+            set out = list_push(out, h5c_column(f, member.name + "_" + int_to_text(j), base, raw, member.offset + j * base.size, stride, rows, encoding, 0)?)
+            set j = j + 1
+        return Ok(out)
+    return Ok([h5c_column(f, member.name, member.type, raw, member.offset, stride, rows, encoding, 0)?])
+
+# Rows `start` to `stop` of a table dataset, per member name (only the members in `only`; all of them when it is empty).
+fn hp_table_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int, encoding: Text, only: List[Text]) -> Result[Map[Text, List[Column]], StdError]:
+    if ds.type.cls != 6:
+        return Err(hp_fail("a table is not stored as a compound dataset"))
+    let total = h5_rows(ds)
+    var to = stop
+    if to < 0 or to > total:
+        set to = total
+    var from = start
+    if from < 0:
+        set from = 0
+    if from > to:
+        set from = to
+    let row_bytes = h5_row_bytes(ds)
+    let _total = h5_check_total(to, from, to, row_bytes)?
+    var step = h5_max(1, to - from)
+    if row_bytes > 0:
+        set step = h5_max(1, h5_block_limit() // row_bytes)
+    var parts: Map[Text, List[List[Column]]] = {}
+    var at = from
+    var first = true
+    while at < to or first:
+        set first = false
+        var upto = h5_min(to, at + step)
+        var raw = h5_no_bytes()
+        if upto > at:
+            set raw = h5_read_rows(f, ds, at, upto)?
+        for member in ds.type.members:
+            if len(only) == 0 or list_contains(only, member.name):
+                let cols = hp_member_columns(f, ds, member, raw, upto - at, encoding)?
+                var prior: List[List[Column]] = []
+                match map_get(parts, member.name):
+                    Some(p):
+                        set prior = p
+                    None:
+                        let nothing = 0
+                set parts = map_set(parts, member.name, list_push(prior, cols))
+        set at = upto
+        if upto >= to:
+            set first = false
+            set at = to + 1
+    var out: Map[Text, List[Column]] = {}
+    for member in ds.type.members:
+        if len(only) > 0 and not list_contains(only, member.name):
+            continue
+        var pieces: List[List[Column]] = []
+        match map_get(parts, member.name):
+            Some(p):
+                set pieces = p
+            None:
+                let nothing = 0
+        if len(pieces) == 0:
+            return Err(hp_fail("a table has no rows to read"))
+        var merged: List[Column] = []
+        var j = 0
+        while j < len(pieces[0]):
+            if len(pieces) == 1:
+                set merged = list_push(merged, pieces[0][j])
+            else:
+                var same: List[Column] = []
+                for piece in pieces:
+                    set same = list_push(same, piece[j])
+                set merged = list_push(merged, column_concat(same)?)
+            set j = j + 1
+        set out = map_set(out, member.name, merged)
+    return Ok(out)
+
+# What pandas wrote about a table, from the group attributes.
+pub record HpTable:
+    node: HpNode
+    table_path: Text
+    index_names: List[Text]
+    values_names: List[Text]
+    columns: List[Text]
+    levels: List[Text]
+    info: PyVal
+    nan_rep: Text
+    has_nan_rep: Bool
+    col_nan_rep: Bool
+    mi_nan_rep: Bool
+    encoding: Text
+    kind: Text
+
+fn hp_seq_names(v: PyVal, what: Text) -> Result[List[Text], StdError]:
+    var out: List[Text] = []
+    if v.kind == "none":
+        return Ok(out)
+    if v.kind != "list" and v.kind != "tuple":
+        return Err(hp_fail(what + " is not a list"))
+    for item in v.items:
+        if item.kind == "str":
+            set out = list_push(out, item.s)
+        else if item.kind == "bytes":
+            set out = list_push(out, text_from_bytes_lossy(item.b))
+        else if item.kind == "int":
+            set out = list_push(out, int_to_text(item.i))
+        else:
+            return Err(hp_format(what + " holds a name that is not a text"))
+    return Ok(out)
+
+pub fn hp_open_table(f: H5File, node: HpNode) -> Result[HpTable, StdError]:
+    var index_names: List[Text] = []
+    match hp_attr_py(f, node, "index_cols"):
+        Some(v):
+            for item in py_seq(v):
+                if item.kind == "tuple" and len(item.items) == 2 and item.items[1].kind == "str":
+                    set index_names = list_push(index_names, item.items[1].s)
+                else:
+                    return Err(hp_fail("the index columns of a table are not (axis, name) pairs"))
+        None:
+            return Err(hp_fail("a table has no index_cols"))
+    var values_names: List[Text] = []
+    match hp_attr_py(f, node, "values_cols"):
+        Some(v):
+            set values_names = hp_seq_names(v, "values_cols")?
+        None:
+            return Err(hp_fail("a table has no values_cols"))
+    var columns: List[Text] = []
+    match hp_attr_py(f, node, "non_index_axes"):
+        Some(v):
+            if len(py_seq(v)) >= 1:
+                let first = py_seq(v)[0]
+                if first.kind == "tuple" and len(first.items) == 2:
+                    set columns = hp_seq_names(first.items[1], "non_index_axes")?
+        None:
+            let nothing = 0
+    var levels: List[Text] = []
+    match hp_attr_py(f, node, "levels"):
+        Some(v):
+            if v.kind == "list":
+                set levels = hp_seq_names(v, "levels")?
+        None:
+            let nothing = 0
+    var info = py_val("dict")
+    match hp_attr_py(f, node, "info"):
+        Some(v):
+            set info = v
+        None:
+            let nothing = 0
+    var nan_rep = "nan"
+    var has_nan_rep = false
+    match hp_attr_py(f, node, "nan_rep"):
+        Some(v):
+            if v.kind == "str":
+                set nan_rep = v.s
+                set has_nan_rep = true
+            else if v.kind == "bytes":
+                set nan_rep = text_from_bytes_lossy(v.b)
+                set has_nan_rep = true
+        None:
+            let nothing = 0
+    return Ok(HpTable(node, hp_join(node.path, "table"), index_names, values_names, columns, levels, info, nan_rep, has_nan_rep, hp_py_bool(f, node, "data_col_nan_rep"), hp_py_bool(f, node, "mi_level_nan_rep"), hp_attr_text(f, node, "encoding", "UTF-8"), hp_attr_text(f, node, "table_type", "")))
+
+# The `info` entry of a column (`tz`, `freq`, `ordered`, `index_name`).
+fn hp_info_entry(table: HpTable, name: Text) -> PyVal:
+    match py_dict_get(table.info, name):
+        Some(v):
+            return v
+        None:
+            return py_val("dict")
+
+fn hp_info_tz(table: HpTable, name: Text) -> Result[Text, StdError]:
+    match py_dict_get(hp_info_entry(table, name), "tz"):
+        Some(v):
+            return hp_tz_name(v)
+        None:
+            return Ok("")
+
+fn hp_info_ordered(table: HpTable, name: Text) -> Bool:
+    match py_dict_get(hp_info_entry(table, name), "ordered"):
+        Some(v):
+            return v.i != 0
+        None:
+            return false
+
+# An attribute of the table dataset (the per-column `NAME_kind`, `NAME_dtype`, `NAME_meta`, `NAME_nan_rep`).
+fn hp_table_attr(f: H5File, table_node: HpNode, name: Text) -> Option[PyVal]:
+    return hp_attr_py(f, table_node, name)
+
+fn hp_table_attr_text(f: H5File, table_node: HpNode, name: Text, fallback: Text) -> Text:
+    return hp_attr_text(f, table_node, name, fallback)
+
+# The categories stored beside a table column, in `meta/NAME/meta`.
+fn hp_categories(f: H5File, table: HpTable, name: Text) -> Result[Option[Column], StdError]:
+    let path = hp_join(hp_join(hp_join(table.node.path, "meta"), name), "meta")
+    if not hp_has_node(f, path):
+        return Ok(None)
+    let node = hp_node(f, path)?
+    let spec = hp_open_table(f, node)?
+    let frame = hp_read_table(f, node, spec, 0, 0 - 1, hp_no_texts(), hp_no_ints_rows(), false)?
+    for column in frame.columns:
+        if column_name(column) == "values" or len(frame.columns) == 1:
+            return Ok(Some(column_rename(column, "categories")))
+    return Ok(None)
+
+fn hp_no_ints_rows() -> Array[i64]:
+    return array_i64_zeros([0])
+
+# One stored column of a table made into a column of the frame.
+fn hp_table_value(f: H5File, table: HpTable, table_node: HpNode, member: Text, column: Column, name: Text, is_index: Bool, encoding: Text) -> Result[Column, StdError]:
+    var dtype = hp_table_attr_text(f, table_node, member + "_dtype", "")
+    var kind = hp_table_attr_text(f, table_node, member + "_kind", "")
+    var meta = hp_table_attr_text(f, table_node, member + "_meta", "")
+    var tz = hp_info_tz(table, member)?
+    var named = column_rename(column, name)
+    if is_index:
+        set kind = hp_table_attr_text(f, table_node, member + "_kind", "")
+        if text_starts_with(kind, "datetime64") or text_starts_with(kind, "timedelta64"):
+            return hp_typed(named, kind, tz)
+        if kind == "string":
+            var rep = "nan"
+            if hp_has_attr(table_node, member + "_nan_rep"):
+                set rep = hp_attr_text(f, table_node, member + "_nan_rep", "")
+            if rep == "":
+                return Ok(named)
+            return hp_text_blank(named, rep)
+        if kind == "date":
+            let ints = hp_ints_of(named)?
+            return Ok(column_from_ints_kind(name, "date", array_sub_scalar(ints, 719163), array_bool_zeros([0])))
+        match py_dict_get(hp_info_entry(table, member), "freq"):
+            Some(freq):
+                if kind == "integer" and freq.kind == "obj":
+                    let ints = hp_ints_of(named)?
+                    return column_period_ordinals(name, ints, array_not(array_eq_scalar(ints, hp_min_i64())), hp_freq_text(freq)?)
+            None:
+                let nothing = 0
+        if meta == "category" or kind == "category":
+            return hp_table_category(f, table, member, named, name)
+        return Ok(named)
+    if meta == "category":
+        return hp_table_category(f, table, member, named, name)
+    if text_starts_with(dtype, "datetime64") or text_starts_with(dtype, "timedelta64") or text_starts_with(dtype, "period"):
+        return hp_typed(named, dtype, tz)
+    if dtype == "date":
+        let ints = hp_ints_of(named)?
+        return Ok(column_from_ints_kind(name, "date", array_sub_scalar(ints, 719163), array_bool_zeros([0])))
+    if text_starts_with(dtype, "complex"):
+        return Err(hp_format("a complex column (`" + name + "`)"))
+    if text_starts_with(dtype, "bytes") or text_starts_with(dtype, "string"):
+        var rep = ""
+        var use = false
+        if table.col_nan_rep or (table.mi_nan_rep and list_contains(table.levels, member)):
+            if hp_has_attr(table_node, member + "_nan_rep"):
+                set rep = hp_attr_text(f, table_node, member + "_nan_rep", "")
+                set use = true
+        else:
+            set rep = table.nan_rep
+            set use = true
+        if use and rep != "":
+            return hp_text_blank(named, rep)
+        return Ok(named)
+    return Ok(named)
+
+fn hp_table_category(f: H5File, table: HpTable, member: Text, column: Column, name: Text) -> Result[Column, StdError]:
+    let codes = hp_ints_of(column)?
+    var categories = column_from_f64(name, array_f64_zeros([0]), array_bool_zeros([0]))
+    match hp_categories(f, table, member)?:
+        Some(found):
+            set categories = found
+        None:
+            let nothing = 0
+    return column_category_from_codes_with(name, codes, categories, hp_info_ordered(table, member))
+
+# The frame of a table: rows `start` to `stop` (all when stop is negative); only `rows` of them when `pick` is true; and only the
+# columns in `want` (all when it is empty).
+pub fn hp_read_table(f: H5File, group: HpNode, table: HpTable, start: Int, stop: Int, want: List[Text], rows: Array[i64], pick: Bool) -> Result[Frame, StdError]:
+    let table_node = hp_node(f, table.table_path)?
+    let ds = h5_open_dataset(f, table_node.header)?
+    # only the stored members that hold the index, a level or a wanted column are decoded
+    var only: List[Text] = []
+    if len(want) > 0:
+        for iname in table.index_names:
+            set only = list_push(only, iname)
+        for vname in table.values_names:
+            var names: List[Text] = [vname]
+            match hp_table_attr(f, table_node, vname + "_kind"):
+                Some(v):
+                    set names = hp_seq_names(v, vname + "_kind")?
+                None:
+                    let nothing = 0
+            for n in names:
+                if list_contains(want, n) or list_contains(table.levels, n):
+                    set only = list_push(only, vname)
+                    break
+    # rows that were picked: read only the stretch of the table they lie in
+    var first = start
+    var last = stop
+    var picked = rows
+    if pick and array_size(rows) > 0:
+        var base = start
+        if base < 0:
+            set base = 0
+        let low = array_min(rows)
+        let high = array_max(rows) + 1
+        set first = base + low
+        set last = base + high
+        set picked = array_sub_scalar(rows, low)
+    else if pick:
+        set last = first
+        if first < 0:
+            set last = 0
+            set first = 0
+    var members: Map[Text, List[Column]] = {}
+    match hp_table_rows(f, ds, first, last, table.encoding, only):
+        Ok(found):
+            set members = found
+        Err(problem):
+            return Err(hp_name_infinity(f, table, table_node, problem))
+    # the index
+    var index: List[Column] = []
+    var k = 0
+    for iname in table.index_names:
+        match map_get(members, iname):
+            Some(cols):
+                if len(cols) != 1:
+                    return Err(hp_fail("the index column `" + iname + "` is not one column"))
+                set index = list_push(index, hp_table_value(f, table, table_node, iname, cols[0], hp_info_index_name(table, iname), true, table.encoding)?)
+            None:
+                return Err(hp_fail("the table has no index column `" + iname + "`"))
+        set k = k + 1
+    # the data columns by name
+    var found: Map[Text, Column] = {}
+    var stored_order: List[Text] = []
+    for vname in table.values_names:
+        match map_get(members, vname):
+            Some(cols):
+                var names: List[Text] = []
+                match hp_table_attr(f, table_node, vname + "_kind"):
+                    Some(v):
+                        set names = hp_seq_names(v, vname + "_kind")?
+                    None:
+                        set names = [vname]
+                if len(names) != len(cols):
+                    return Err(hp_fail("`" + vname + "` holds " + int_to_text(len(cols)) + " columns for " + int_to_text(len(names)) + " names"))
+                var j = 0
+                while j < len(cols):
+                    if len(want) == 0 or list_contains(want, names[j]) or list_contains(table.levels, names[j]):
+                        set found = map_set(found, names[j], hp_table_value(f, table, table_node, vname, cols[j], names[j], false, table.encoding)?)
+                        set stored_order = list_push(stored_order, names[j])
+                    set j = j + 1
+            None:
+                if len(only) == 0 or list_contains(only, vname):
+                    return Err(hp_fail("the table has no column `" + vname + "`"))
+    var order = table.columns
+    if len(order) == 0:
+        set order = stored_order
+    var data: List[Column] = []
+    var selected: List[Text] = order
+    if len(want) > 0:
+        set selected = []
+        for w in want:
+            if list_contains(order, w) and not list_contains(selected, w):
+                set selected = list_push(selected, w)
+    var levels_cols: List[Column] = []
+    for lname in table.levels:
+        match map_get(found, lname):
+            Some(c):
+                set levels_cols = list_push(levels_cols, c)
+            None:
+                return Err(hp_fail("a multi-index level `" + lname + "` is not stored"))
+    for name in selected:
+        if not list_contains(table.levels, name):
+            match map_get(found, name):
+                Some(c):
+                    set data = list_push(data, c)
+                None:
+                    return Err(hp_fail("column `" + name + "` is not stored"))
+    var final_index = index
+    if len(table.levels) > 0:
+        var named: List[Column] = []
+        var li = 0
+        for c in levels_cols:
+            if column_name(c) == "level_" + int_to_text(li):
+                set named = list_push(named, column_rename(c, ""))
+            else:
+                set named = list_push(named, c)
+            set li = li + 1
+        set final_index = named
+    var rowcount = 0
+    if len(index) > 0:
+        set rowcount = column_len(index[0])
+    if pick:
+        var picked_index: List[Column] = []
+        for c in final_index:
+            set picked_index = list_push(picked_index, column_take(c, picked))
+        var picked_data: List[Column] = []
+        for c in data:
+            set picked_data = list_push(picked_data, column_take(c, picked))
+        set final_index = picked_index
+        set data = picked_data
+        set rowcount = array_size(picked)
+    return hp_assemble(final_index, data, rowcount)
+
+fn hp_info_index_name(table: HpTable, member: Text) -> Text:
+    match py_dict_get(hp_info_entry(table, member), "index_name"):
+        Some(v):
+            return hp_name_of(v)
+        None:
+            return ""
+
+# ---------------------------------------------------------------------------------------------------------------
+# `where`: a query over the index and the data columns of a table
+# ---------------------------------------------------------------------------------------------------------------
+
+# The columns of a table that a `where` may name: the index (as `index`, and by its name) and the data columns.
+pub fn hp_queryable(table: HpTable) -> List[Text]:
+    var out: List[Text] = []
+    for n in table.index_names:
+        set out = list_push(out, n)
+    for n in table.values_names:
+        if not text_starts_with(n, "values_block_"):
+            set out = list_push(out, n)
+    return out
+
+fn hp_data_names(table: HpTable) -> List[Text]:
+    var out: List[Text] = []
+    for n in table.values_names:
+        if not text_starts_with(n, "values_block_"):
+            set out = list_push(out, n)
+    return out
+
+# The rows (counted from `start`) of the table for which `expr` holds. Only the index and the data columns can be named, as in pandas.
+pub fn hp_where_rows(f: H5File, node: HpNode, table: HpTable, expr: Text, start: Int, stop: Int) -> Result[Array[i64], StdError]:
+    let wanted = hp_data_names(table)
+    var read_names = wanted
+    if len(read_names) == 0:
+        set read_names = ["__no_data_columns__"]
+    let part = hp_read_table(f, node, table, start, stop, read_names, hp_no_ints_rows(), false)?
+    var columns: List[Column] = []
+    var k = 0
+    let index_cols = frame_index_columns(part)
+    for c in index_cols:
+        var name = column_name(c)
+        if len(index_cols) == 1:
+            set columns = list_push(columns, column_rename(c, "index"))
+            if name != "" and name != "index" and not text_starts_with(name, "__index_level_"):
+                set columns = list_push(columns, column_rename(c, name))
+        else:
+            if name == "":
+                set name = "level_" + int_to_text(k)
+            set columns = list_push(columns, column_rename(c, name))
+        set k = k + 1
+    var taken: List[Text] = []
+    for c in columns:
+        set taken = list_push(taken, column_name(c))
+    for c in frame_columns(part):
+        if list_contains(wanted, column_name(c)) and not list_contains(taken, column_name(c)):
+            set columns = list_push(columns, c)
+    let rows = part.rows
+    var env_columns: Map[Text, Column] = {}
+    for c in columns:
+        set env_columns = map_set(env_columns, column_name(c), c)
+    if not map_has(env_columns, "index"):
+        # a table with no index column of its own (a plain range or a multi-index) is queried by row number
+        set env_columns = map_set(env_columns, "index", column_from_i64("index", array_i64_range(start, start + rows, 1), array_bool_zeros([0])))
+    match wh_evaluate(expr, WhEnv(env_columns, rows, table.nan_rep)):
+        Ok(hit):
+            return Ok(array_filter(array_i64_range(0, rows, 1), hit.mask))
+        Err(problem):
+            return Err(hp_value("the where expression `" + expr + "` is not valid for this table (only the index and the data columns " + text_join(hp_queryable(table), ", ") + " can be queried): " + problem.message))
+
+# The columns a `where` of the form `columns=[...]` picks, or none (a `where` that is anything else).
+fn hp_where_columns(expr: Text) -> List[Text]:
+    match wh_tokens(expr):
+        Ok(toks):
+            if len(toks) > 2 and toks[0].kind == "name" and toks[0].text == "columns" and toks[1].kind == "op" and toks[1].text == "=":
+                var names: List[Text] = []
+                for t in toks:
+                    if t.kind == "str":
+                        set names = list_push(names, t.text)
+                return names
+            return hp_no_texts()
+        Err(problem):
+            return hp_no_texts()
+
+pub fn frame_read_hdf_where(path: Text, key: Text, expr: Text) -> Result[Frame, StdError]:
+    let options = hdf_read_options()
+    return frame_read_hdf_with(path, key, HdfReadOptions(options.columns, options.start, options.stop, expr, options.encoding))
+
+# The frames of a table in pieces of `size` rows, as pandas' `iterator` and `chunksize` give them.
+# A table opened to be read a chunk at a time (`read_hdf(..., chunksize=)`): the rows each chunk holds are read when it is asked for,
+# so a table larger than memory can be walked. `chunks` is how many there are, `rows` how many rows in all.
+pub record HdfChunkReader:
+    file: H5File
+    node: HpNode
+    table: HpTable
+    kind: Text
+    options: HdfReadOptions
+    first: Int
+    last: Int
+    picked: Array[i64]
+    use_where: Bool
+    size: Int
+    rows: Int
+    chunks: Int
+
+pub fn hdf_chunk_reader(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[HdfChunkReader, StdError]:
+    let options = hp_options(given)
+    if size < 1:
+        return Err(hp_value("chunksize must be 1 or more, not " + int_to_text(size)))
+    let f = h5_open(path)?
+    let hkey = hp_key_path(f, key)?
+    let node = hp_node(f, hkey)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_value("chunks can only be read from a `table` format store (`" + hkey + "`)"))
+    let table = hp_open_table(f, node)?
+    let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+    let r = hp_range(options.start, options.stop, h5_rows(ds))
+    var picked = hp_no_ints_rows()
+    let use_where = options.where != ""
+    var rows = r.last - r.first
+    if use_where:
+        set picked = hp_where_rows(f, node, table, options.where, r.first, r.last)?
+        set rows = array_size(picked)
+    return Ok(HdfChunkReader(f, node, table, kind, options, r.first, r.last, picked, use_where, size, rows, (rows + size - 1) // size))
+
+# Chunk `number` (counted from 0) of the reader: the next `size` rows, the last one the rest.
+pub fn hdf_chunk_read(reader: HdfChunkReader, number: Int) -> Result[Frame, StdError]:
+    if number < 0 or number >= reader.chunks:
+        return Err(hp_value("chunk " + int_to_text(number) + " is outside the " + int_to_text(reader.chunks) + " chunks of the table"))
+    let at = number * reader.size
+    let upto = h5_min(reader.rows, at + reader.size)
+    var piece = frame_empty()
+    if reader.use_where:
+        set piece = hp_read_table(reader.file, reader.node, reader.table, reader.first, reader.last, reader.options.columns, array_slice(reader.picked, at, upto), true)?
+    else:
+        set piece = hp_read_table(reader.file, reader.node, reader.table, reader.first + at, reader.first + upto, reader.options.columns, hp_no_ints_rows(), false)?
+    if reader.kind == "series_table":
+        set piece = hp_rename_single(piece, "values", "0")
+    return Ok(piece)
+
+pub fn frame_read_hdf_chunks(path: Text, key: Text, given: HdfReadOptions, size: Int) -> Result[List[Frame], StdError]:
+    let reader = hdf_chunk_reader(path, key, given, size)?
+    var out: List[Frame] = []
+    var number = 0
+    while number < reader.chunks:
+        set out = list_push(out, hdf_chunk_read(reader, number)?)
+        set number = number + 1
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# What a file holds
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record HdfInfo:
+    key: Text
+    kind: Text
+    format: Text
+    rows: Int
+
+# The groups of the file that hold a pandas object (`HDFStore.groups()`), as keys.
+pub fn hdf_groups(path: Text) -> Result[List[Text], StdError]:
+    return hdf_keys(path)
+
+# Every object in the file, groups and datasets, as paths (`HDFStore.walk()` flattened).
+pub fn hdf_walk(path: Text) -> Result[List[Text], StdError]:
+    let f = h5_open(path)?
+    let nodes = h5_walk(f, "/")?
+    var out: List[Text] = []
+    for n in nodes:
+        set out = list_push(out, n.path)
+    return Ok(out)
+
+# One entry for each pandas object (`HDFStore.info()`).
+pub fn hdf_info(path: Text) -> Result[List[HdfInfo], StdError]:
+    let f = h5_open(path)?
+    var out: List[HdfInfo] = []
+    for key in hdf_keys_handle(f)?:
+        let node = hp_node(f, key)?
+        let kind = hp_attr_text(f, node, "pandas_type", "")
+        var format = "fixed"
+        var rows = 0
+        if text_ends_with(kind, "_table"):
+            set format = "table"
+            set rows = hp_attr_int(f, node, "nrows", 0)
+            match hp_node(f, key + "/table"):
+                Ok(t):
+                    let ds = h5_open_dataset(f, t.header)?
+                    set rows = h5_rows(ds)
+                Err(_e):
+                    let nothing = 0
+        set out = list_push(out, HdfInfo(key, kind, format, rows))
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Single columns and several tables at once (`HDFStore.select_column`, `select_as_multiple`)
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hp_table_of(f: H5File, key: Text) -> Result[HpTable, StdError]:
+    let path = hp_key_path(f, key)?
+    let node = hp_node(f, path)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_format("object [" + path + "] is not a table, and cannot be used here: it was not written with the table format"))
+    return hp_open_table(f, node)
+
+# The data columns of the table at `key` (`HDFStore.get_storer(key).data_columns`): the columns a `where` can name besides the index.
+pub fn hdf_data_columns(path: Text, key: Text) -> Result[List[Text], StdError]:
+    let f = h5_open(path)?
+    let table = hp_table_of(f, key)?
+    return Ok(hp_data_names(table))
+
+# One column of a table (`HDFStore.select_column`): the index (`index`, or the name of one of its levels) or a data column, for the rows
+# `start` to `stop`, as a column named as asked.
+pub fn hdf_select_column(path: Text, key: Text, column: Text, start: Option[Int], stop: Option[Int]) -> Result[Column, StdError]:
+    let f = h5_open(path)?
+    let rkey = hp_key_path(f, key)?
+    let node = hp_node(f, rkey)?
+    let kind = hp_node_kind(f, node)?
+    if kind != "frame_table" and kind != "series_table":
+        return Err(hp_value("can only read_column with a table"))
+    let table = hp_open_table(f, node)?
+    let data = hp_data_names(table)
+    var queryable = column == "index" or list_contains(table.index_names, column) or list_contains(data, column)
+    if not queryable:
+        return Err(StdError("E_FRAME_COLUMN", "HDF5: column [" + column + "] not found in the table", "", 0, 0))
+    var want = hp_no_texts()
+    if list_contains(data, column):
+        set want = [column]
+    else:
+        set want = ["__no_data_columns__"]
+    let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+    let r = hp_range(start, stop, h5_rows(ds))
+    let frame = hp_read_table(f, node, table, r.first, r.last, want, hp_no_ints_rows(), false)?
+    if list_contains(data, column):
+        for c in frame_columns(frame):
+            if column_name(c) == column:
+                return Ok(c)
+    var found: Option[Column] = None
+    let index_cols = frame_index_columns(frame)
+    if len(index_cols) == 1:
+        if column == "index" or column_name(index_cols[0]) == column:
+            set found = Some(index_cols[0])
+    else:
+        var k = 0
+        while k < len(index_cols):
+            var name = column_name(index_cols[k])
+            if name == "":
+                set name = "level_" + int_to_text(k)
+            if name == column:
+                set found = Some(index_cols[k])
+            set k = k + 1
+    match found:
+        Some(c):
+            return Ok(column_rename(c, column))
+        None:
+            return Err(StdError("E_FRAME_COLUMN", "HDF5: column [" + column + "] not found in the table", "", 0, 0))
+
+# Several tables read as one frame (`HDFStore.select_as_multiple`): the rows that `where` picks from the `selector` table (the first of
+# `keys` when it is empty), the columns of every table side by side. The tables must have the same number of rows.
+pub fn hdf_select_as_multiple(path: Text, keys: List[Text], selector: Text, options: HdfReadOptions) -> Result[Frame, StdError]:
+    if len(keys) == 0:
+        return Err(hp_value("keys must have a non-zero length"))
+    let f = h5_open(path)?
+    if len(keys) == 1:
+        return hdf_read_handle(f, keys[0], options)
+    let given = hp_options(options)
+    var chosen = selector
+    if chosen == "":
+        set chosen = keys[0]
+    var names: List[Text] = [chosen]
+    for k in keys:
+        set names = list_push(names, k)
+    var nrows = 0 - 1
+    for k in names:
+        let table = hp_table_of(f, k)?
+        let ds = h5_open_dataset(f, hp_node(f, table.table_path)?.header)?
+        if nrows < 0:
+            set nrows = h5_rows(ds)
+        else if h5_rows(ds) != nrows:
+            return Err(hp_value("all tables must have exactly the same nrows!"))
+    let r = hp_range(given.start, given.stop, nrows)
+    var rows = hp_no_ints_rows()
+    var pick = false
+    if given.where != "":
+        let stable = hp_table_of(f, chosen)?
+        let snode = hp_node(f, hp_key_path(f, chosen)?)?
+        set rows = hp_where_rows(f, snode, stable, given.where, r.first, r.last)?
+        set pick = true
+    var frames: List[Frame] = []
+    for k in keys:
+        let node = hp_node(f, hp_key_path(f, k)?)?
+        let table = hp_open_table(f, node)?
+        var want = hp_no_texts()
+        if len(given.columns) > 0:
+            for c in given.columns:
+                if list_contains(table.columns, c):
+                    set want = list_push(want, c)
+            if len(want) == 0:
+                set want = ["__no_data_columns__"]
+        set frames = list_push(frames, hp_read_table(f, node, table, r.first, r.last, want, rows, pick)?)
+    # every table has the same rows in the same order: the columns go side by side under the first table's index
+    var columns: List[Column] = []
+    var taken: List[Text] = []
+    var number = 0
+    for fr in frames:
+        for c in frame_columns(fr):
+            if number == 0 or not list_contains(fr.index, column_name(c)):
+                set columns = list_push(columns, c)
+                set taken = list_push(taken, column_name(c))
+        set number = number + 1
+    let joined = frame_new(columns)?
+    if len(frames[0].index) == 0:
+        return Ok(joined)
+    return frame_with_index(joined, frames[0].index)

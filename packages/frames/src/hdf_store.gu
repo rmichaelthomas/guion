@@ -1,0 +1,747 @@
+# HDF5 files as pandas' `HDFStore` keeps them: put (replace a key), append (add rows to a table), remove, and the keys of a file. A
+# file that is there is changed the way the HDF5 library changes one: its bytes stay as they are, what is new is added after them,
+# and the links on the way to the key (the groups from the root down) are written again to point at it, so everything else in the
+# file (attributes, other links, references, filters, other tables and their indexes) stays exactly as it was, whether this reader
+# understands it or not. The file is written through a file beside it that is renamed over the old one (a stopped write leaves the
+# old file whole, and the permissions and links of the old file are kept).
+
+import "std:text"
+import "std:fs"
+import "column.gu"
+import "frame.gu"
+import "docio.gu"
+import "hdf5_base.gu"
+import "hdf5.gu"
+import "hdf5_filters.gu"
+import "hdf5_columns.gu"
+import "hdf_pickle.gu"
+import "hdf_pandas.gu"
+import "hdf5_write.gu"
+import "hdf_pandas_write.gu"
+import "source_append.gu"
+
+fn hs_unsupported_lib(lib: Text) -> StdError:
+    if text_starts_with(lib, "blosc2"):
+        return StdError("E_FRAME_FORMAT", "HDF5: writing with the `" + lib + "` library is not supported (Blosc 2 is read, not written; zlib, bzip2, lzo and blosc are written)", "", 0, 0)
+    return StdError("E_FRAME_VALUE", "HDF5: complib only supports zlib, lzo, bzip2, blosc, blosc:blosclz, blosc:lz4, blosc:lz4hc, blosc:zlib and blosc:zstd here, not `" + lib + "`", "", 0, 0)
+
+fn hs_options_check(opts: HdfWriteOptions) -> Result[Unit, StdError]:
+    if opts.format != "fixed" and opts.format != "table":
+        return Err(hw_fail("format must be fixed or table, not `" + opts.format + "`"))
+    if opts.mode != "a" and opts.mode != "w" and opts.mode != "r+":
+        return Err(hw_fail("mode must be a, w or r+, not `" + opts.mode + "`"))
+    if opts.complevel < 0 or opts.complevel > 9:
+        return Err(hw_fail("complevel must be 0 to 9, not " + int_to_text(opts.complevel)))
+    if not w5_known_lib(opts.complib):
+        return Err(hs_unsupported_lib(opts.complib))
+    if opts.format == "fixed" and opts.append:
+        return Err(hw_fail("only the table format can be appended to"))
+    return Ok(w5_unit())
+
+# ---------------------------------------------------------------------------------------------------------------
+# Appending to a table
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hs_text_sizes(f: H5File, key: Text) -> Result[Map[Text, Int], StdError]:
+    var sizes: Map[Text, Int] = {}
+    let node = hp_node(f, key)?
+    let header = h5_resolve(f, key + "/table", 0)?
+    let ds = h5_open_dataset(f, header)?
+    let table = hp_node(f, key + "/table")?
+    for m in ds.type.members:
+        var t = m.type
+        if t.cls == 10 and len(t.base) > 0:
+            set t = t.base[0]
+        if t.cls == 3 and m.name != "index":
+            match hp_attr_py(f, table, m.name + "_kind"):
+                Some(v):
+                    for name in py_str_list(v)?:
+                        set sizes = map_set(sizes, name, t.size)
+                None:
+                    let nothing = 0
+    return Ok(sizes)
+
+fn hs_filter_of(f: H5File, key: Text, opts: HdfWriteOptions) -> Result[HdfWriteOptions, StdError]:
+    let header = h5_resolve(f, key + "/table", 0)?
+    let ds = h5_open_dataset(f, header)?
+    var level = 0
+    var lib = "zlib"
+    for filter in ds.filters:
+        if filter.id == 1:
+            set lib = "zlib"
+            if len(filter.params) > 0:
+                set level = filter.params[0]
+        else if filter.id == 307:
+            set lib = "bzip2"
+            if len(filter.params) > 0:
+                set level = filter.params[0]
+        else if filter.id == 305:
+            set lib = "lzo"
+            if len(filter.params) > 0:
+                set level = filter.params[0]
+        else if filter.id == 32001:
+            set lib = "blosc"
+            if len(filter.params) > 4:
+                set level = filter.params[4]
+            if len(filter.params) > 6:
+                if filter.params[6] == 0:
+                    set lib = "blosc:blosclz"
+                else if filter.params[6] == 1:
+                    set lib = "blosc:lz4"
+                else if filter.params[6] == 2:
+                    set lib = "blosc:lz4hc"
+                else if filter.params[6] == 3:
+                    set lib = "blosc:snappy"
+                else if filter.params[6] == 4:
+                    set lib = "blosc:zlib"
+                else if filter.params[6] == 5:
+                    set lib = "blosc:zstd"
+        else if filter.id != 2 and filter.id != 3:
+            return Err(h5_unsupported("appending to a table that is compressed with " + h5_filter_name(filter) + ": write it again with zlib, bzip2, lzo or blosc"))
+    return Ok(HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, level, lib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, opts.encoding, opts.errors, opts.series))
+
+fn hs_range_index(frame: Frame, start: Int) -> Result[Frame, StdError]:
+    let rows = frame_rows(frame)
+    let index = column_from_ints_kind("__index_level_0__", "i64", array_i64_range(start, start + rows, 1), array_bool_zeros([0]))
+    var columns: List[Column] = [index]
+    for c in frame_columns(frame):
+        set columns = list_push(columns, c)
+    let made = frame_new(columns)?
+    return frame_with_index(made, ["__index_level_0__"])
+
+# The frame the table at `key` holds once `frame` is added to it, with the options the table was written with.
+fn hs_append_frame(path: Text, key: Text, frame: Frame, opts: HdfWriteOptions) -> Result[Frame, StdError]:
+    let f = h5_open(path)?
+    let node = hp_node(f, key)?
+    let kind = hp_attr_text(f, node, "pandas_type", "")
+    if not text_ends_with(kind, "_table"):
+        return Err(hw_fail("`" + key + "` is not a table, and only a table can be appended to"))
+    let old_frame = frame_read_hdf(path, key)?
+    var old = old_frame
+    var added = frame
+    let old_names = frame_index_names(old)
+    let new_names = frame_index_names(added)
+    if len(old_names) != len(new_names):
+        # a stored range index and an unnamed one: both counted by position, as pandas stores them
+        if len(old_names) == 0:
+            set old = hs_range_index(old, 0)?
+        if len(new_names) == 0:
+            set added = hs_range_index(added, 0)?
+    else if len(old_names) == 0:
+        set old = hs_range_index(old, 0)?
+        set added = hs_range_index(added, 0)?
+    # the same columns, in the table's order
+    var order: List[Text] = []
+    for c in frame_columns(old):
+        set order = list_push(order, column_name(c))
+    if len(frame_columns(added)) != len(order):
+        return Err(hw_fail("cannot match existing table structure for the columns on appending data: the table has " + int_to_text(len(order)) + " columns and the rows to add have " + int_to_text(len(frame_columns(added)))))
+    for name in order:
+        if not frame_has(added, name):
+            return Err(hw_fail("cannot match existing table structure on appending data: the column `" + name + "` is not in the rows to add"))
+    set added = frame_select(added, order)?
+    set added = frame_with_index(added, frame_index_names(old))?
+    var k = 0
+    while k < len(order):
+        let a = frame_columns(old)[k]
+        let b = frame_columns(added)[k]
+        if column_kind(a) != column_kind(b):
+            return Err(hw_fail("invalid combination of values on appending data: the column `" + order[k] + "` is " + column_kind(a) + " in the table and " + column_kind(b) + " in the rows to add"))
+        set k = k + 1
+    return frame_concat([old, added])
+
+# The options a table written earlier keeps for what is appended to it (its data columns, text widths, nan_rep and compression).
+fn hs_append_options(path: Text, key: Text, frame: Frame, opts: HdfWriteOptions) -> Result[HdfWriteOptions, StdError]:
+    let f = h5_open(path)?
+    let node = hp_node(f, key)?
+    var data_columns: List[Text] = []
+    match hp_attr_py(f, node, "data_columns"):
+        Some(v):
+            set data_columns = py_str_list(v)?
+        None:
+            let nothing = 0
+    var nan_rep = ""
+    let stored_rep = hp_attr_text(f, node, "nan_rep", "")
+    if stored_rep != "" and stored_rep != "N.":
+        set nan_rep = stored_rep
+    var sizes = hs_text_sizes(f, key)?
+    # a text longer than a column's width cannot be appended (pandas refuses it); the width the caller asks for is a floor
+    for c in frame_columns(frame):
+        if column_kind(c) == "text":
+            match map_get(sizes, column_name(c)):
+                Some(width):
+                    var longest = 0
+                    for d in column_dictionary(c):
+                        set longest = h5_max(longest, len(bytes_from_text(d)))
+                    if longest > width:
+                        return Err(hw_fail("Trying to store a string with len [" + int_to_text(longest) + "] in [" + column_name(c) + "] column but this column has a limit of [" + int_to_text(width) + "]! Consider using min_itemsize to preset the sizes on these columns"))
+                None:
+                    let nothing = 0
+    let base = HdfWriteOptions("table", opts.mode, true, data_columns, opts.complevel, opts.complib, sizes, nan_rep, opts.dropna, opts.index, hp_attr_text(f, node, "encoding", opts.encoding), hp_attr_text(f, node, "errors", opts.errors), text_starts_with(hp_attr_text(f, node, "pandas_type", ""), "series"))
+    return hs_filter_of(f, key, base)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Editing a file that is there
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hs_link_named(links: List[H5Link], name: Text) -> Option[H5Link]:
+    for l in links:
+        if l.name == name:
+            return Some(l)
+    return None
+
+fn hs_split(path: Text) -> List[Text]:
+    return text_split_native(text_slice(path, 1, len(path)), "/")
+
+# The addresses of the groups from the root to the one that holds the key (None for one that is not there yet), and whether the
+# key's own link is there. A step that is not a group is an error.
+record HsChain:
+    groups: List[Option[Int]]
+    present: Bool
+
+fn hs_chain(f: H5File, parts: List[Text]) -> Result[HsChain, StdError]:
+    var groups: List[Option[Int]] = [Some(f.root)]
+    var present = false
+    var k = 0
+    while k < len(parts):
+        var next: Option[Int] = None
+        match groups[k]:
+            Some(addr):
+                let header = h5_header(f, addr)?
+                if not h5_is_group(header):
+                    return Err(hw_fail("`/" + text_join(list_slice(parts, 0, k), "/") + "` is a dataset, so nothing can be written below it"))
+                match hs_link_named(h5_group_links(f, header)?, parts[k]):
+                    Some(link):
+                        if k == len(parts) - 1:
+                            set present = true
+                        else if link.kind != 0:
+                            return Err(hw_fail("`/" + text_join(list_slice(parts, 0, k + 1), "/") + "` is a link, and a key is written through groups only"))
+                        else:
+                            set next = Some(link.addr)
+                    None:
+                        let nothing = 0
+            None:
+                let nothing = 0
+        if k < len(parts) - 1:
+            set groups = list_push(groups, next)
+        set k = k + 1
+    return Ok(HsChain(groups, present))
+
+# The messages of a group's header that are not its links, as they are (a link, its info, the symbol table of an old group and
+# the continuation of a header are written anew).
+fn hs_kept_messages(f: H5File, header: H5Header) -> Result[List[W5Msg], StdError]:
+    var out: List[W5Msg] = []
+    for m in header.msgs:
+        if m.type != 0 and m.type != 2 and m.type != 6 and m.type != 10 and m.type != 16 and m.type != 17:
+            set out = list_push(out, W5Msg(m.type, h5_msg_data(f, m)?, int_and(m.flags, 253)))
+    return Ok(out)
+
+fn hs_w5_link(f: H5File, l: H5Link) -> W5Link:
+    return W5Link(l.name, l.addr, l.kind, l.target, l.file)
+
+# The group at `old` as a new object with the link `name` pointing at `child` (or without it), everything else of it as it was.
+fn hs_group(f: H5File, w: W5, old: Option[Int], name: Text, child: Option[Int]) -> Result[W5At, StdError]:
+    var links: List[W5Link] = []
+    var extra: List[W5Msg] = []
+    match old:
+        Some(addr):
+            let header = h5_header(f, addr)?
+            for l in h5_group_links(f, header)?:
+                if l.name != name:
+                    set links = list_push(links, hs_w5_link(f, l))
+            set extra = hs_kept_messages(f, header)?
+        None:
+            let nothing = 0
+    match child:
+        Some(at):
+            set links = list_push(links, w5_hard(name, at))
+        None:
+            let nothing = 0
+    return w5_group_with(w, links, [], extra)
+
+# Whether more than one link names the group at `addr`: the reference count of a version 1 header, or the reference count message
+# (type 22) a version 2 header carries then.
+fn hs_refcount(f: H5File, addr: Int) -> Result[Int, StdError]:
+    let head = h5_read(f, addr, 8)?
+    if h5_byte(head, 0) == 1:
+        return Ok(h5_ux(head, 4, 4))
+    let header = h5_header(f, addr)?
+    for m in header.msgs:
+        if m.type == 22:
+            let data = h5_msg_data(f, m)?
+            if len(data) >= 5:
+                return Ok(h5_ux(data, 1, 4))
+            return Ok(2)
+    return Ok(1)
+
+fn hs_shared(f: H5File, addr: Int) -> Result[Bool, StdError]:
+    return Ok(hs_refcount(f, addr)? > 1)
+
+# The groups that have a path to one of `start` (and those themselves): a group written again is a new object, so every group
+# that holds a hard link to it is written again too, up to the root, and a hard-linked group keeps being one group.
+fn hs_ancestors(f: H5File, start: List[Int]) -> Result[List[Int], StdError]:
+    var need = false
+    for addr in start:
+        if hs_shared(f, addr)? and addr != f.root:
+            set need = true
+    if not need:
+        return Ok(start)
+    # every group reachable from the root, and the groups each holds a hard link to
+    var order: List[Int] = [f.root]
+    var seen: Map[Int, Int] = {}
+    set seen = map_set(seen, f.root, 0)
+    var children: List[List[Int]] = []
+    var at = 0
+    while at < len(order):
+        let header = h5_header(f, order[at])?
+        var kids: List[Int] = []
+        if h5_is_group(header):
+            for l in h5_group_links(f, header)?:
+                if l.kind == 0:
+                    match map_get(seen, l.addr):
+                        Some(_known):
+                            set kids = list_push(kids, l.addr)
+                        None:
+                            let inner = h5_header(f, l.addr)?
+                            if h5_is_group(inner):
+                                set seen = map_set(seen, l.addr, len(order))
+                                set order = list_push(order, l.addr)
+                                set kids = list_push(kids, l.addr)
+                if len(order) > 1000000:
+                    return Err(h5_limit("a file with more than 1,000,000 groups cannot have a hard-linked group changed"))
+        set children = list_push(children, kids)
+        set at = at + 1
+    var marked: Map[Int, Bool] = {}
+    for addr in start:
+        set marked = map_set(marked, addr, true)
+    var changed = true
+    while changed:
+        set changed = false
+        var i = 0
+        while i < len(order):
+            if not is_some(map_get(marked, order[i])):
+                for kid in children[i]:
+                    if is_some(map_get(marked, kid)):
+                        set marked = map_set(marked, order[i], true)
+                        set changed = true
+                        break
+            set i = i + 1
+    var out: List[Int] = []
+    for addr in order:
+        if is_some(map_get(marked, addr)):
+            set out = list_push(out, addr)
+    for addr in start:
+        if not is_some(map_get(seen, addr)):
+            set out = list_push(out, addr)
+    return Ok(out)
+
+# A group written again: its links as they were, those to groups written again pointing at the new objects, the link `skip` (if
+# any) left out, and `extra` (the key's own link) added; everything else of it as it was.
+fn hs_rewrite(f: H5File, w: W5, old: Int, moved: Map[Int, Int], skip: Text, extra: Option[W5Link]) -> Result[W5At, StdError]:
+    let header = h5_header(f, old)?
+    var links: List[W5Link] = []
+    for l in h5_group_links(f, header)?:
+        if l.name != skip:
+            var link = hs_w5_link(f, l)
+            if l.kind == 0:
+                match map_get(moved, l.addr):
+                    Some(now):
+                        set link = w5_hard(l.name, now)
+                    None:
+                        let nothing = 0
+            set links = list_push(links, link)
+    match extra:
+        Some(link):
+            set links = list_push(links, link)
+        None:
+            let nothing = 0
+    var kept = hs_kept_messages(f, header)?
+    # a group with several names keeps its count of them (a version 1 header has it in its prefix; this writes version 2)
+    let count = hs_refcount(f, old)?
+    var counted = false
+    for m in kept:
+        if m.type == 22:
+            set counted = true
+    if count > 1 and not counted:
+        set kept = list_push(kept, W5Msg(22, w5_cat([bytes_from_ints([0]), w5_u(count, 4)]), 0))
+    return w5_group_with(w, links, [], kept)
+
+fn hs_block() -> Int:
+    return h5_min(docio_limit("file_bytes"), 4194304)
+
+# The bytes `at` to `upto` of the old file.
+fn hs_old_bytes(f: H5File, at: Int, upto: Int) -> Result[Bytes, StdError]:
+    if not f.lazy:
+        return Ok(bytes_slice(f.whole, at, upto))
+    match native_fs_read_range(f.path, int_to_text(at), int_to_text(upto - at)):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(h5_limit(file_error_message(problem)))
+
+# The first bytes of the old file with the superblock changed to name the new root group and the new end of the file.
+fn hs_patched(f: H5File, head: Bytes, root: Int, eof: Int) -> Result[Bytes, StdError]:
+    var sb = head
+    let at = f.sb_at
+    let osz = f.osz
+    if f.version <= 1:
+        var p = at + 24
+        if f.version == 1:
+            set p = at + 28
+        let entry = p + 4 * osz
+        set sb = w5_cat([bytes_slice(sb, 0, p + 2 * osz), w5_u(eof, osz), bytes_slice(sb, p + 3 * osz, entry + osz), w5_u(root, osz), w5_zeros(8 + 16 + 0), bytes_slice(sb, entry + 2 * osz + 24, len(sb))])
+        return Ok(sb)
+    let tail = at + 12 + 4 * osz
+    set sb = w5_cat([bytes_slice(sb, 0, at + 12 + 2 * osz), w5_u(eof, osz), w5_u(root, osz)])
+    let sum = h5_lookup3(w5_cat([bytes_slice(sb, at, len(sb))]))
+    return Ok(w5_cat([sb, w5_u(sum, 4), bytes_slice(head, tail + 4, len(head))]))
+
+# Changes the key of the file at `path` (`at`, its path): the entries are what is written there (none: the key is removed).
+fn hs_edit(path: Text, f: H5File, at: Text, entries: List[W5Entry], remove: Bool) -> Result[Int, StdError]:
+    if f.osz != 8 or f.lsz != 8:
+        return Err(h5_unsupported("changing a file whose offsets are " + int_to_text(f.osz) + " bytes (only files of 8-byte offsets and lengths can be changed)"))
+    let parts = hs_split(at)
+    let chain = hs_chain(f, parts)?
+    if remove and not chain.present:
+        return Err(StdError("E_FRAME_COLUMN", "HDF5: no object named " + at + " in the file", path, 0, 0))
+    var w = w5_new_at(f.size - f.base)
+    var child: Option[Int] = None
+    if not remove:
+        var attrs: List[Bytes] = []
+        for e in entries:
+            if e.path == at:
+                set attrs = e.attrs
+        let sub = w5_emit_group(w, entries, at, attrs)?
+        set w = sub.w
+        set child = Some(sub.addr)
+    # the levels of the path that are not in the file yet are made new, the deepest first
+    var k = len(parts) - 1
+    var deepest = len(parts) - 1
+    while deepest > 0 and not is_some(chain.groups[deepest]):
+        set deepest = deepest - 1
+    while k > deepest:
+        let made = hs_group(f, w, None, parts[k], child)?
+        set w = made.w
+        set child = Some(made.addr)
+        set k = k - 1
+    # the groups that are in the file are written again, each after the groups it points to that are written again
+    var chain_level: Map[Int, Int] = {}
+    var existing: List[Int] = []
+    var level = 0
+    while level <= deepest:
+        match chain.groups[level]:
+            Some(addr):
+                if is_some(map_get(chain_level, addr)):
+                    return Err(hw_fail("the path `" + at + "` goes through the same group twice"))
+                set chain_level = map_set(chain_level, addr, level)
+                set existing = list_push(existing, addr)
+            None:
+                let nothing = 0
+        set level = level + 1
+    let todo = hs_ancestors(f, existing)?
+    var moved: Map[Int, Int] = {}
+    var left = todo
+    while len(left) > 0:
+        var next: List[Int] = []
+        var progress = false
+        for addr in left:
+            var skip = ""
+            var below = -1
+            match map_get(chain_level, addr):
+                Some(at_level):
+                    set skip = parts[at_level]
+                    if at_level < deepest:
+                        set below = at_level + 1
+                None:
+                    let nothing = 0
+            # a group that holds a hard link to itself would have to point at its own new address, which is not known until it is
+            # written: refused, and the file is not changed (the other cycles are refused the same way below)
+            for own in h5_group_links(f, h5_header(f, addr)?)?:
+                if own.kind == 0 and own.addr == addr and own.name != skip:
+                    return Err(hw_fail("the group on the path to `" + at + "` holds a hard link to itself (`" + own.name + "`), which cannot be written again"))
+            # the groups it points to that are written again must be done first
+            var ready = true
+            var link_set = left
+            for other in left:
+                if other != addr:
+                    var points = false
+                    for l in h5_group_links(f, h5_header(f, addr)?)?:
+                        if l.kind == 0 and l.addr == other and l.name != skip:
+                            set points = true
+                    if points:
+                        set ready = false
+            if below >= 0:
+                match chain.groups[below]:
+                    Some(under):
+                        if not is_some(map_get(moved, under)):
+                            set ready = false
+                    None:
+                        let nothing = 0
+            if ready:
+                var extra: Option[W5Link] = None
+                match map_get(chain_level, addr):
+                    Some(at_level):
+                        if at_level == deepest:
+                            match child:
+                                Some(c):
+                                    set extra = Some(w5_hard(parts[at_level], c))
+                                None:
+                                    let nothing = 0
+                        else:
+                            match chain.groups[at_level + 1]:
+                                Some(under):
+                                    match map_get(moved, under):
+                                        Some(now):
+                                            set extra = Some(w5_hard(parts[at_level], now))
+                                        None:
+                                            let nothing = 0
+                                None:
+                                    let nothing = 0
+                    None:
+                        let nothing = 0
+                let made = hs_rewrite(f, w, addr, moved, skip, extra)?
+                set w = made.w
+                set moved = map_set(moved, addr, made.addr)
+                set progress = true
+            else:
+                set next = list_push(next, addr)
+        if not progress:
+            return Err(hw_fail("the groups on the path to `" + at + "` link to each other in a cycle, which cannot be written again"))
+        set left = next
+    var root = f.root
+    match map_get(moved, f.root):
+        Some(now):
+            set root = now
+        None:
+            let nothing = 0
+    # the old file's bytes, the superblock patched, then what is new
+    let file = partial_open(path)?
+    let block = hs_block()
+    var failed: Option[StdError] = None
+    var done = 0
+    var first = true
+    while done < f.size and not is_some(failed):
+        let upto = h5_min(f.size, done + block)
+        match hs_old_bytes(f, done, upto):
+            Ok(data):
+                var out = data
+                if first:
+                    match hs_patched(f, data, root, f.base + w.pos):
+                        Ok(patched):
+                            set out = patched
+                        Err(problem):
+                            set failed = Some(problem)
+                    set first = false
+                match partial_write_bytes(file, out):
+                    Ok(_written):
+                        let _ok = 0
+                    Err(problem):
+                        set failed = Some(problem)
+            Err(problem):
+                set failed = Some(problem)
+        set done = upto
+    if not is_some(failed):
+        match w5_write_parts(file, w.parts, w.defers):
+            Ok(_written):
+                let _ok = 0
+            Err(problem):
+                set failed = Some(problem)
+    match failed:
+        Some(problem):
+            partial_abandon(file)
+            return Err(problem)
+        None:
+            let _ok = 0
+    let _finished = partial_finish(file)?
+    return Ok(f.base + w.pos)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Entry points
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hs_new_entries(frame: Frame, at: Text, opts: HdfWriteOptions) -> Result[List[W5Entry], StdError]:
+    if opts.format == "fixed":
+        return hw_fixed_entries(frame, at, opts, opts.series)
+    return hw_table_entries(frame, at, opts, opts.series)
+
+fn hs_exists(path: Text) -> Result[Bool, StdError]:
+    match fs_exists(path):
+        Ok(there):
+            return Ok(there)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+# A file that is not there, or is written anew (mode `w`): the root group, the groups down to the key, and the key's entries.
+fn hs_write_new(path: Text, at: Text, entries: List[W5Entry]) -> Result[Int, StdError]:
+    var all: List[W5Entry] = [hw_root_entry()]
+    let parts = hs_split(at)
+    var prefix = ""
+    var k = 0
+    while k < len(parts) - 1:
+        set prefix = prefix + "/" + parts[k]
+        set all = list_push(all, hw_group_entry(prefix, []))
+        set k = k + 1
+    set all = list_concat(all, entries)
+    let root = w5_build(all)?
+    return w5_write_file(path, root.w, root.addr)
+
+# Writes `frame` at `key` of the file at `path`: `mode` `w` starts a new file, `a` adds the key to the file (replacing it if it is
+# there), `r+` needs the file; `append` adds rows to the table at the key. Gives the size of the file.
+pub fn frame_write_hdf_with(frame: Frame, path: Text, key: Text, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    let _ok = hs_options_check(opts)?
+    let at = hw_path(key)
+    if at == "/":
+        return Err(hw_fail("a key names a group below the root, not `/`"))
+    let there = hs_exists(path)?
+    if opts.mode == "r+" and not there:
+        return Err(StdError("R_FILE_NOT_FOUND", "HDF5: mode r+ needs the file `" + path + "`, which is not there", path, 0, 0))
+    if not there or opts.mode == "w":
+        if opts.append:
+            let use = HdfWriteOptions("table", opts.mode, true, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, opts.encoding, opts.errors, opts.series)
+            return hs_write_new(path, at, hs_new_entries(frame, at, use)?)
+        return hs_write_new(path, at, hs_new_entries(frame, at, opts)?)
+    let f = h5_open(path)?
+    let chain = hs_chain(f, hs_split(at))?
+    var added = frame
+    var use = opts
+    if opts.append:
+        if chain.present:
+            set use = hs_append_options(path, at, frame, opts)?
+            set added = hs_append_frame(path, at, frame, use)?
+        else:
+            set use = HdfWriteOptions("table", opts.mode, true, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, opts.encoding, opts.errors, opts.series)
+    return hs_edit(path, f, at, hs_new_entries(added, at, use)?, false)
+
+pub fn frame_write_hdf(frame: Frame, path: Text, key: Text) -> Result[Int, StdError]:
+    return frame_write_hdf_with(frame, path, key, hdf_write_options())
+
+# Removes the key (and everything below it) from the file; a key that is not there is an error.
+pub fn hdf_remove(path: Text, key: Text) -> Result[Int, StdError]:
+    let at = hw_path(key)
+    let f = h5_open(path)?
+    return hs_edit(path, f, at, [], true)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Several tables, and copies (`HDFStore.append_to_multiple`, `copy`)
+# ---------------------------------------------------------------------------------------------------------------
+
+# How `hdf_append_to_multiple` splits a frame: the table `key` gets `columns`, or (None) every column no other table names.
+pub record HdfSplit:
+    key: Text
+    columns: Option[List[Text]]
+
+# Appends the columns of `frame` to several tables (`HDFStore.append_to_multiple`): `splits` says which columns go to which table
+# (one of them None: the rest), `selector` is the table that is queried, whose columns (or `data_columns`) become data columns.
+# `opts` are the options of every append (complib, complevel, nan_rep, min_itemsize, encoding, mode); `dropna` first drops the rows in
+# which every column of some table is missing. Gives the size of the file.
+pub fn hdf_append_to_multiple(frame: Frame, path: Text, splits: List[HdfSplit], selector: Text, data_columns: Option[List[Text]], dropna: Bool, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    var selector_columns: Option[List[Text]] = None
+    var remain: Option[Text] = None
+    var named: List[Text] = []
+    var found = false
+    for s in splits:
+        if s.key == selector:
+            set found = true
+        match s.columns:
+            Some(cols):
+                set named = list_concat(named, cols)
+                if s.key == selector:
+                    set selector_columns = Some(cols)
+            None:
+                if is_some(remain):
+                    return Err(hw_fail("append_to_multiple can only have one value in d that is None"))
+                set remain = Some(s.key)
+    if not found:
+        return Err(hw_fail("append_to_multiple requires a selector that is in passed dict"))
+    var rest: List[Text] = []
+    for c in frame_columns(frame):
+        if not list_contains(frame_index_names(frame), column_name(c)) and not list_contains(named, column_name(c)):
+            set rest = list_push(rest, column_name(c))
+    var table_columns: List[List[Text]] = []
+    for s in splits:
+        match s.columns:
+            Some(cols):
+                set table_columns = list_push(table_columns, cols)
+            None:
+                set table_columns = list_push(table_columns, rest)
+    var use_frame = frame
+    if dropna:
+        var keep = array_bool_full([frame_rows(frame)], true)
+        var tables: List[Frame] = []
+        for cols in table_columns:
+            set tables = list_push(tables, frame_select(frame, cols)?)
+        var k = 0
+        while k < len(tables):
+            var any_present = array_bool_full([frame_rows(frame)], false)
+            for c in tables[k].columns:
+                if not list_contains(tables[k].index, column_name(c)):
+                    set any_present = array_or(any_present, column_valid(c))
+            set keep = array_and(keep, any_present)
+            set k = k + 1
+        set use_frame = frame_take(frame, array_filter(array_i64_range(0, frame_rows(frame), 1), keep))
+    var wanted: List[Text] = []
+    match data_columns:
+        Some(cols):
+            set wanted = cols
+        None:
+            match selector_columns:
+                Some(cols):
+                    set wanted = cols
+                None:
+                    set wanted = rest
+    var size = 0
+    var k = 0
+    while k < len(splits):
+        let part = frame_select(use_frame, table_columns[k])?
+        var dc: List[Text] = []
+        if splits[k].key == selector:
+            set dc = wanted
+        var mode = "a"
+        if k == 0:
+            set mode = opts.mode
+        let each = HdfWriteOptions("table", mode, true, dc, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, opts.index, opts.encoding, opts.errors, false)
+        set size = frame_write_hdf_with(part, path, splits[k].key, each)?
+        set k = k + 1
+    return Ok(size)
+
+# Copies the keys of the file at `path` (all of them when `keys` is empty) into the file at `dest` (`HDFStore.copy`): each object is
+# read and written again, a table as a table with the data columns it had and a fixed object as fixed, compressed as `opts` says.
+# `opts.mode` is the mode of `dest`; a key already there is replaced when `overwrite` is true and has the rows appended when not.
+pub fn hdf_copy(path: Text, dest: Text, keys: List[Text], overwrite: Bool, opts: HdfWriteOptions) -> Result[Int, StdError]:
+    let f = h5_open(path)?
+    var all = keys
+    if len(all) == 0:
+        set all = hdf_keys_handle(f)?
+    var size = 0
+    var first = true
+    for key in all:
+        let rkey = hp_key_path(f, key)?
+        let node = hp_node(f, rkey)?
+        let kind = hp_node_kind(f, node)?
+        let frame = hdf_read_handle(f, rkey, hdf_read_options())?
+        var mode = "a"
+        if first:
+            set mode = opts.mode
+        set first = false
+        var there = false
+        match fs_exists(dest):
+            Ok(yes):
+                set there = yes
+            Err(_problem):
+                set there = false
+        if there and mode != "w" and overwrite:
+            match hdf_keys(dest):
+                Ok(have):
+                    if list_contains(have, rkey):
+                        let _removed = hdf_remove(dest, rkey)?
+                Err(_problem):
+                    let _skipped = 0
+        let encoding = hp_attr_text(f, node, "encoding", opts.encoding)
+        if text_ends_with(kind, "_table"):
+            let wanted = hdf_data_columns(path, rkey)?
+            let each = HdfWriteOptions("table", mode, true, wanted, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, true, encoding, opts.errors, text_starts_with(kind, "series"))
+            set size = frame_write_hdf_with(frame, dest, rkey, each)?
+        else:
+            let each = HdfWriteOptions("fixed", mode, false, [], opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, true, encoding, opts.errors, text_starts_with(kind, "series"))
+            set size = frame_write_hdf_with(frame, dest, rkey, each)?
+    return Ok(size)

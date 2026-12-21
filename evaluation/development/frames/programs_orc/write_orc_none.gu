@@ -1,0 +1,19 @@
+import "pkg:frames/src/lib.gu"
+
+# Times frame_write_orc_with (none) on a frame read from the CSV, then reads the last file back for the checksum.
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/rows.csv"))
+    let options = orc_write_with_compression(orc_write_options(), "none")
+    let warm = unwrap(frame_write_orc_with(frame, "data/out_guion_none.orc", options))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        let rows = unwrap(frame_write_orc_with(frame, "data/out_guion_none.orc", options))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let back = unwrap(frame_read_orc("data/out_guion_none.orc"))
+    let x = unwrap(frame_column(back, "x"))
+    print(frame_rows(back))
+    print(column_sum(x))
+    print(column_count(x))
+    print(array_sum(column_ints(unwrap(frame_column(back, "id")))))

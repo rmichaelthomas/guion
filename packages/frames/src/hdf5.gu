@@ -1,0 +1,2106 @@
+# HDF5 files, read: the file format itself, with no pandas layout on top (that is `hdf_pandas.gu`).
+#
+# Superblock versions 0 to 3 (a user block too), object headers 1 and 2 with their continuation blocks, groups by symbol table
+# (B-tree 1 and local heap) and by link messages (compact, or dense through a fractal heap and a version 2 B-tree), datasets
+# stored compact, contiguous or chunked with every chunk index (B-tree 1, single chunk, implicit, fixed array, extensible array,
+# B-tree 2), the datatypes of the format, the global heap, attributes (compact and dense), fill values, shared messages, and the
+# filters in `hdf5_filters.gu`. A file is untrusted: every count, offset and length is checked against the bytes the file has
+# before it is used, every chain of pointers is followed with a record of where it has been, and a damaged file is an `Err`
+# (`E_FRAME_PARSE`; `E_FRAME_FORMAT` for something the format has that this reader does not).
+
+import "std:text"
+import "std:json"
+import "std:fs"
+import "column.gu"
+import "source.gu"
+import "docio.gu"
+import "hdf5_base.gu"
+import "hdf5_filters.gu"
+
+# ---------------------------------------------------------------------------------------------------------------
+# The file and its superblock
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5File:
+    path: Text
+    size: Int
+    whole: Bytes
+    lazy: Bool
+    base: Int
+    osz: Int
+    lsz: Int
+    undef: Int
+    version: Int
+    root: Int
+    leaf_k: Int
+    int_k: Int
+    ext: Int
+    sohm_table: Int
+    sohm_count: Int
+    sohm_heap_msgs: Bool
+    sb_at: Int
+
+pub fn h5_is_undef(f: H5File, addr: Int) -> Bool:
+    return addr == f.undef
+
+# Bytes of the file at an address relative to the base address; a range outside the file is an `Err`.
+pub fn h5_read(f: H5File, rel: Int, count: Int) -> Result[Bytes, StdError]:
+    let at = f.base + rel
+    if rel < 0 or count < 0 or at < 0 or at > f.size - count:
+        return Err(h5_fail("a structure at " + int_to_text(rel) + " of " + int_to_text(count) + " bytes lies outside the file (" + int_to_text(f.size) + " bytes)"))
+    if count == 0:
+        return Ok(h5_no_bytes())
+    if not f.lazy:
+        return Ok(bytes_slice(f.whole, at, at + count))
+    if count > 16777216:
+        return Err(h5_limit("a structure of " + int_to_text(count) + " bytes (a text column of a `fixed` frame is stored as one pickle) is more than a value of the run may hold at once (16777216 bytes)"))
+    match native_fs_read_range(f.path, int_to_text(at), int_to_text(count)):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(h5_limit(file_error_message(problem)))
+
+fn h5_raw_read(path: Text, size: Int, whole: Bytes, lazy: Bool, at: Int, count: Int) -> Result[Bytes, StdError]:
+    if at < 0 or count < 0 or at > size - count:
+        return Err(h5_fail("the file ends inside its superblock"))
+    if not lazy:
+        return Ok(bytes_slice(whole, at, at + count))
+    match native_fs_read_range(path, int_to_text(at), int_to_text(count)):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(h5_limit(file_error_message(problem)))
+
+fn h5_signature() -> Bytes:
+    return bytes_from_ints([137, 72, 68, 70, 13, 10, 26, 10])
+
+# Opens the file whose bytes are `whole` (or that is read as needed when `lazy`): finds the superblock at 0, 512, 1024, ... and
+# reads it.
+fn h5_open_source(path: Text, size: Int, whole: Bytes, lazy: Bool) -> Result[H5File, StdError]:
+    var at = 0
+    var found = -1
+    while at <= size - 8 and found < 0:
+        let head = h5_raw_read(path, size, whole, lazy, at, 8)?
+        if head == h5_signature():
+            set found = at
+        else if at == 0:
+            set at = 512
+        else:
+            set at = at * 2
+    if found < 0:
+        return Err(h5_fail("this is not an HDF5 file (no signature)"))
+    let count = h5_min(size - found, 128)
+    let sb = h5_raw_read(path, size, whole, lazy, found, count)?
+    let version = h5_byte(sb, 8)
+    if version > 3:
+        return Err(h5_unsupported("superblock version " + int_to_text(version)))
+    var osz = 8
+    var lsz = 8
+    var base = 0
+    var root = 0
+    var leaf_k = 4
+    var int_k = 16
+    var ext = 0
+    var eof = 0
+    if version <= 1:
+        set osz = h5_byte(sb, 13)
+        set lsz = h5_byte(sb, 14)
+        if (osz != 2 and osz != 4 and osz != 8) or (lsz != 2 and lsz != 4 and lsz != 8):
+            return Err(h5_fail("a size of offsets or lengths of " + int_to_text(osz) + " and " + int_to_text(lsz) + " bytes"))
+        set leaf_k = h5_ux(sb, 16, 2)
+        set int_k = h5_ux(sb, 18, 2)
+        var p = 24
+        if version == 1:
+            set p = 28
+        if len(sb) < p + 4 * osz + 2 * osz + 24:
+            return Err(h5_fail("the superblock is cut short"))
+        set base = h5_ux(sb, p, osz)
+        set eof = h5_ux(sb, p + 2 * osz, osz)
+        set root = h5_ux(sb, p + 4 * osz + osz, osz)
+    else:
+        set osz = h5_byte(sb, 9)
+        set lsz = h5_byte(sb, 10)
+        if (osz != 2 and osz != 4 and osz != 8) or (lsz != 2 and lsz != 4 and lsz != 8):
+            return Err(h5_fail("a size of offsets or lengths of " + int_to_text(osz) + " and " + int_to_text(lsz) + " bytes"))
+        if len(sb) < 12 + 4 * osz + 4:
+            return Err(h5_fail("the superblock is cut short"))
+        set base = h5_ux(sb, 12, osz)
+        set ext = h5_ux(sb, 12 + osz, osz)
+        set eof = h5_ux(sb, 12 + 2 * osz, osz)
+        set root = h5_ux(sb, 12 + 3 * osz, osz)
+        let checked = h5_check_sum(bytes_slice(sb, 0, 12 + 4 * osz + 4), "the superblock")?
+    let undef = h5_pow2(8 * osz) - 1
+    if eof > size and eof != undef:
+        return Err(h5_fail("the file is shorter than its superblock says (" + int_to_text(size) + " bytes, the end address is " + int_to_text(eof) + ")"))
+    if base > size:
+        return Err(h5_fail("the base address is outside the file"))
+    var file = H5File(path, size, whole, lazy, base, osz, lsz, undef, version, root, leaf_k, int_k, ext, undef, 0, false, found)
+    if version >= 2 and ext != undef:
+        set file = h5_read_extension(file)?
+    return Ok(file)
+
+# The superblock extension: its shared-message table, when it has one.
+fn h5_read_extension(f: H5File) -> Result[H5File, StdError]:
+    let header = h5_header(f, f.ext)?
+    var table = f.undef
+    var count = 0
+    for msg in header.msgs:
+        if msg.type == 15 and len(msg.data) >= 2 + f.osz:
+            set table = h5_ux(msg.data, 1, f.osz)
+            set count = h5_byte(msg.data, 1 + f.osz)
+    return Ok(H5File(f.path, f.size, f.whole, f.lazy, f.base, f.osz, f.lsz, f.undef, f.version, f.root, f.leaf_k, f.int_k, f.ext, table, count, false, f.sb_at))
+
+# Opens a file by path. A plain file larger than the run's file limit is read as it is needed; other files (also a compressed one,
+# by its extension) are read whole.
+pub fn h5_open(path: Text) -> Result[H5File, StdError]:
+    var plain = true
+    match source_compression(path, "infer"):
+        Ok(kind):
+            if kind != "none":
+                set plain = false
+        Err(problem):
+            return Err(problem)
+    if source_is_url(path):
+        set plain = false
+    if plain:
+        match fs_size(path):
+            Ok(size):
+                if size > docio_limit("file_bytes"):
+                    return h5_open_source(path, size, h5_no_bytes(), true)
+            Err(problem):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+    let data = source_read_bytes(path, "infer")?
+    return h5_open_source(path, len(data), data, false)
+
+pub fn h5_open_bytes(data: Bytes) -> Result[H5File, StdError]:
+    return h5_open_source("", len(data), data, false)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Object headers
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Msg:
+    type: Int
+    flags: Int
+    data: Bytes
+
+pub record H5Header:
+    addr: Int
+    version: Int
+    msgs: List[H5Msg]
+
+fn h5_max_messages() -> Int:
+    return 2000000
+
+# The messages of the object header at `addr`, the continuation blocks followed once each.
+pub fn h5_header(f: H5File, addr: Int) -> Result[H5Header, StdError]:
+    if h5_is_undef(f, addr):
+        return Err(h5_fail("an object has no address"))
+    let first = h5_read(f, addr, 16)?
+    var msgs: List[H5Msg] = []
+    var pending: List[Int] = []
+    var seen: List[Int] = [addr]
+    var version = 1
+    var queue: List[Bytes] = []
+    var creation_order = false
+    if h5_sig(first) == "OHDR":
+        # version 2: OHDR
+        set version = 2
+        if h5_byte(first, 4) != 2:
+            return Err(h5_unsupported("an object header of version " + int_to_text(h5_byte(first, 4))))
+        let flags = h5_byte(first, 5)
+        var at = 6
+        if int_and(flags, 32) != 0:
+            set at = at + 16
+        if int_and(flags, 16) != 0:
+            set at = at + 4
+        let width = h5_pow2(int_and(flags, 3))
+        let head = h5_read(f, addr, at + width)?
+        let size = h5_ux(head, at, width)
+        if size > f.size:
+            return Err(h5_fail("an object header claims " + int_to_text(size) + " bytes"))
+        let chunk = h5_read(f, addr, at + width + size + 4)?
+        let checked = h5_check_sum(chunk, "an object header")?
+        set creation_order = int_and(flags, 4) != 0
+        set queue = [bytes_slice(chunk, at + width, at + width + size)]
+        var index = 0
+        while index < len(queue):
+            let block = queue[index]
+            set index = index + 1
+            var pos = 0
+            let mh = 4
+            var step = mh
+            if creation_order:
+                set step = 6
+            while pos + step <= len(block):
+                let type = h5_byte(block, pos)
+                let size2 = h5_ux(block, pos + 1, 2)
+                let mflags = h5_byte(block, pos + 3)
+                if pos + step + size2 > len(block):
+                    return Err(h5_fail("a header message runs past its block"))
+                let data = bytes_slice(block, pos + step, pos + step + size2)
+                set pos = pos + step + size2
+                if type == 16:
+                    if len(data) < f.osz + f.lsz:
+                        return Err(h5_fail("a continuation message is cut short"))
+                    let at2 = h5_ux(data, 0, f.osz)
+                    let length = h5_ux(data, f.osz, f.lsz)
+                    if list_contains(seen, at2):
+                        return Err(h5_fail("object header continuation blocks form a cycle"))
+                    set seen = list_push(seen, at2)
+                    if length > f.size or length < 8:
+                        return Err(h5_fail("a continuation block of " + int_to_text(length) + " bytes"))
+                    let extra = h5_read(f, at2, length)?
+                    if h5_sig(extra) != "OCHK":
+                        return Err(h5_fail("a continuation block has no OCHK signature"))
+                    let ok = h5_check_sum(extra, "an object header continuation block")?
+                    set queue = list_push(queue, bytes_slice(extra, 4, length - 4))
+                else if type != 0:
+                    set msgs = list_push(msgs, H5Msg(type, mflags, data))
+                if len(msgs) > h5_max_messages():
+                    return Err(h5_fail("an object header holds more than " + int_to_text(h5_max_messages()) + " messages"))
+        return Ok(H5Header(addr, 2, msgs))
+    if h5_byte(first, 0) != 1:
+        return Err(h5_fail("an object header at " + int_to_text(addr) + " has no known version"))
+    let size = h5_ux(first, 8, 4)
+    if size > f.size:
+        return Err(h5_fail("an object header claims " + int_to_text(size) + " bytes"))
+    let chunk = h5_read(f, addr + 16, size)?
+    set queue = [chunk]
+    var index = 0
+    while index < len(queue):
+        let block = queue[index]
+        set index = index + 1
+        var pos = 0
+        while pos + 8 <= len(block):
+            let type = h5_ux(block, pos, 2)
+            let size2 = h5_ux(block, pos + 2, 2)
+            let mflags = h5_byte(block, pos + 4)
+            if pos + 8 + size2 > len(block):
+                return Err(h5_fail("a header message runs past its block"))
+            let data = bytes_slice(block, pos + 8, pos + 8 + size2)
+            set pos = pos + 8 + size2
+            if type == 16:
+                if len(data) < f.osz + f.lsz:
+                    return Err(h5_fail("a continuation message is cut short"))
+                let at2 = h5_ux(data, 0, f.osz)
+                let length = h5_ux(data, f.osz, f.lsz)
+                if list_contains(seen, at2):
+                    return Err(h5_fail("object header continuation blocks form a cycle"))
+                set seen = list_push(seen, at2)
+                if length > f.size:
+                    return Err(h5_fail("a continuation block of " + int_to_text(length) + " bytes"))
+                set queue = list_push(queue, h5_read(f, at2, length)?)
+            else if type != 0:
+                set msgs = list_push(msgs, H5Msg(type, mflags, data))
+            if len(msgs) > h5_max_messages():
+                return Err(h5_fail("an object header holds more than " + int_to_text(h5_max_messages()) + " messages"))
+    return Ok(H5Header(addr, 1, msgs))
+
+# The data of a header message: a shared one is looked up where it is kept.
+pub fn h5_msg_data(f: H5File, msg: H5Msg) -> Result[Bytes, StdError]:
+    if int_and(msg.flags, 2) == 0:
+        return Ok(msg.data)
+    let data = msg.data
+    let version = h5_byte(data, 0)
+    var addr = f.undef
+    if version == 1:
+        if len(data) < 8 + f.osz:
+            return Err(h5_fail("a shared message is cut short"))
+        set addr = h5_ux(data, 8, f.osz)
+    else if version == 2:
+        if len(data) < 2 + f.osz:
+            return Err(h5_fail("a shared message is cut short"))
+        set addr = h5_ux(data, 2, f.osz)
+    else if version == 3:
+        let kind = h5_byte(data, 1)
+        if kind == 1:
+            if len(data) < 10:
+                return Err(h5_fail("a shared message is cut short"))
+            return h5_sohm_object(f, bytes_slice(data, 2, 10))
+        if len(data) < 2 + f.osz:
+            return Err(h5_fail("a shared message is cut short"))
+        set addr = h5_ux(data, 2, f.osz)
+    else:
+        return Err(h5_unsupported("a shared message of version " + int_to_text(version)))
+    let target = h5_header(f, addr)?
+    for other in target.msgs:
+        if other.type == msg.type and int_and(other.flags, 2) == 0:
+            return Ok(other.data)
+    return Err(h5_fail("a shared message points at an object that does not hold it"))
+
+# A shared message kept in the shared-message heap, found by its heap id.
+fn h5_sohm_object(f: H5File, id: Bytes) -> Result[Bytes, StdError]:
+    if h5_is_undef(f, f.sohm_table):
+        return Err(h5_fail("a shared message names a heap, and the file has no shared-message table"))
+    let table = h5_read(f, f.sohm_table, 8 + f.sohm_count * (14 + 2 * f.osz))?
+    if h5_sig(table) != "SMTB":
+        return Err(h5_fail("the shared-message table has no SMTB signature"))
+    var index = 0
+    while index < f.sohm_count:
+        let at = 4 + index * (14 + 2 * f.osz)
+        let heap = h5_ux(table, at + 14 + f.osz, f.osz)
+        if not h5_is_undef(f, heap):
+            let opened = h5_fheap_open(f, heap)?
+            return h5_fheap_get(f, opened, id)
+        set index = index + 1
+    return Err(h5_fail("the shared-message table has no heap"))
+
+pub fn h5_find_msg(header: H5Header, type: Int) -> Option[H5Msg]:
+    for msg in header.msgs:
+        if msg.type == type:
+            return Some(msg)
+    return None
+
+pub fn h5_msgs_of(header: H5Header, type: Int) -> List[H5Msg]:
+    var out: List[H5Msg] = []
+    for msg in header.msgs:
+        if msg.type == type:
+            set out = list_push(out, msg)
+    return out
+
+# ---------------------------------------------------------------------------------------------------------------
+# Version 2 B-trees
+# ---------------------------------------------------------------------------------------------------------------
+
+# The number of bytes that hold the number `n`.
+pub record H5Bt2:
+    kind: Int
+    node_size: Int
+    rec_size: Int
+    depth: Int
+    root: Int
+    root_count: Int
+    total: Int
+
+fn h5_bt2_open(f: H5File, addr: Int) -> Result[H5Bt2, StdError]:
+    let size = 12 + 2 * f.osz + 8 + f.lsz
+    let b = h5_read(f, addr, 22 + f.osz + f.lsz)?
+    if h5_sig(b) != "BTHD":
+        return Err(h5_fail("a version 2 B-tree has no BTHD signature"))
+    if h5_byte(b, 4) != 0:
+        return Err(h5_unsupported("a version 2 B-tree of version " + int_to_text(h5_byte(b, 4))))
+    let checked = h5_check_sum(b, "a version 2 B-tree header")?
+    let kind = h5_byte(b, 5)
+    let node_size = h5_ux(b, 6, 4)
+    let rec_size = h5_ux(b, 10, 2)
+    let depth = h5_ux(b, 12, 2)
+    let root = h5_ux(b, 16, f.osz)
+    let root_count = h5_ux(b, 16 + f.osz, 2)
+    let total = h5_ux(b, 18 + f.osz, f.lsz)
+    if node_size < 16 or node_size > f.size or rec_size < 1 or depth > 64:
+        return Err(h5_fail("a version 2 B-tree header is out of range"))
+    return Ok(H5Bt2(kind, node_size, rec_size, depth, root, root_count, total))
+
+# For each depth, how many records a node holds, and how many bytes the count and the total count of a child take.
+fn h5_bt2_geometry(f: H5File, tree: H5Bt2) -> List[List[Int]]:
+    let prefix = 10
+    var info: List[List[Int]] = []
+    let max0 = (tree.node_size - prefix) // tree.rec_size
+    set info = [[max0, max0, 0]]
+    var depth = 1
+    while depth <= tree.depth:
+        let below = info[depth - 1]
+        let pointer = f.osz + h5_enc_size(below[0]) + below[2]
+        let max_nrec = (tree.node_size - (prefix + pointer)) // (tree.rec_size + pointer)
+        let cum = (max_nrec + 1) * below[1] + max_nrec
+        set info = list_push(info, [max_nrec, cum, h5_enc_size(cum)])
+        set depth = depth + 1
+    return info
+
+# Every record of the tree, in order, as the bytes of the record.
+pub fn h5_bt2_records(f: H5File, addr: Int) -> Result[List[Bytes], StdError]:
+    let tree = h5_bt2_open(f, addr)?
+    var out: List[Bytes] = []
+    if tree.total == 0 or h5_is_undef(f, tree.root):
+        return Ok(out)
+    if tree.total > f.size:
+        return Err(h5_fail("a version 2 B-tree claims " + int_to_text(tree.total) + " records"))
+    let info = h5_bt2_geometry(f, tree)
+    var seen: List[Int] = []
+    return h5_bt2_node(f, tree, info, tree.root, tree.root_count, tree.depth, seen, out)
+
+fn h5_bt2_node(f: H5File, tree: H5Bt2, info: List[List[Int]], addr: Int, count: Int, depth: Int, seen: List[Int], out: List[Bytes]) -> Result[List[Bytes], StdError]:
+    if list_contains(seen, addr):
+        return Err(h5_fail("a version 2 B-tree visits a node twice"))
+    var visited = list_push(seen, addr)
+    var result = out
+    if count > info[depth][0]:
+        return Err(h5_fail("a version 2 B-tree node holds more records than fit"))
+    let node = h5_read(f, addr, tree.node_size)?
+    let want = 1112691012
+    if depth == 0:
+        if h5_sig(node) != "BTLF":
+            return Err(h5_fail("a version 2 B-tree leaf has no BTLF signature"))
+        if 6 + count * tree.rec_size + 4 > tree.node_size:
+            return Err(h5_fail("a version 2 B-tree leaf is cut short"))
+        let ok = h5_check_sum(bytes_slice(node, 0, 6 + count * tree.rec_size + 4), "a version 2 B-tree leaf")?
+        var index = 0
+        while index < count:
+            set result = list_push(result, bytes_slice(node, 6 + index * tree.rec_size, 6 + (index + 1) * tree.rec_size))
+            set index = index + 1
+        return Ok(result)
+    if h5_sig(node) != "BTIN":
+        return Err(h5_fail("a version 2 B-tree node has no BTIN signature"))
+    let below = info[depth - 1]
+    let n_size = h5_enc_size(below[0])
+    let t_size = below[2]
+    let pointer = f.osz + n_size + t_size
+    let body = 6 + count * tree.rec_size + (count + 1) * pointer + 4
+    if body > tree.node_size:
+        return Err(h5_fail("a version 2 B-tree node is cut short"))
+    let ok = h5_check_sum(bytes_slice(node, 0, body), "a version 2 B-tree node")?
+    var child = 0
+    while child <= count:
+        let p = 6 + count * tree.rec_size + child * pointer
+        let child_addr = h5_ux(node, p, f.osz)
+        let child_count = h5_ux(node, p + f.osz, n_size)
+        set result = h5_bt2_node(f, tree, info, child_addr, child_count, depth - 1, visited, result)?
+        if child < count:
+            set result = list_push(result, bytes_slice(node, 6 + child * tree.rec_size, 6 + (child + 1) * tree.rec_size))
+        set child = child + 1
+    return Ok(result)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fractal heaps
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Heap:
+    id_len: Int
+    filter_len: Int
+    flags: Int
+    max_managed: Int
+    huge_next: Int
+    huge_tree: Int
+    width: Int
+    start_size: Int
+    max_direct: Int
+    max_bits: Int
+    start_rows: Int
+    root: Int
+    root_rows: Int
+    root_filtered_size: Int
+    root_filter_mask: Int
+    filters: List[H5Filter]
+    off_size: Int
+    len_size: Int
+
+pub fn h5_fheap_open(f: H5File, addr: Int) -> Result[H5Heap, StdError]:
+    let head = h5_read(f, addr, 256)?
+    if h5_sig(head) != "FRHP":
+        return Err(h5_fail("a fractal heap has no FRHP signature"))
+    if h5_byte(head, 4) != 0:
+        return Err(h5_unsupported("a fractal heap of version " + int_to_text(h5_byte(head, 4))))
+    let id_len = h5_ux(head, 5, 2)
+    let filter_len = h5_ux(head, 7, 2)
+    let flags = h5_byte(head, 9)
+    let max_managed = h5_ux(head, 10, 4)
+    var at = 14
+    let huge_next = h5_ux(head, at, f.lsz)
+    set at = at + f.lsz
+    let huge_tree = h5_ux(head, at, f.osz)
+    set at = at + f.osz
+    set at = at + f.lsz
+    set at = at + f.osz
+    set at = at + 8 * f.lsz
+    let width = h5_ux(head, at, 2)
+    set at = at + 2
+    let start_size = h5_ux(head, at, f.lsz)
+    set at = at + f.lsz
+    let max_direct = h5_ux(head, at, f.lsz)
+    set at = at + f.lsz
+    let max_bits = h5_ux(head, at, 2)
+    set at = at + 2
+    let start_rows = h5_ux(head, at, 2)
+    set at = at + 2
+    let root = h5_ux(head, at, f.osz)
+    set at = at + f.osz
+    let root_rows = h5_ux(head, at, 2)
+    set at = at + 2
+    var filtered_size = 0
+    var filter_mask = 0
+    var filters: List[H5Filter] = []
+    if filter_len > 0:
+        set filtered_size = h5_ux(head, at, f.lsz)
+        set at = at + f.lsz
+        set filter_mask = h5_ux(head, at, 4)
+        set at = at + 4
+        if filter_len > f.size:
+            return Err(h5_fail("a fractal heap filter description claims " + int_to_text(filter_len) + " bytes"))
+        let desc = h5_read(f, addr + at, filter_len)?
+        set filters = h5_decode_pipeline(desc)?
+        set at = at + filter_len
+    let checked = h5_check_sum(h5_read(f, addr, at + 4)?, "a fractal heap header")?
+    if width < 1 or start_size < 1 or max_direct < start_size or max_bits < 1 or max_bits > 64 or width > 65536:
+        return Err(h5_fail("a fractal heap header is out of range"))
+    if h5_pow2(h5_log2(start_size)) != start_size or h5_pow2(h5_log2(max_direct)) != max_direct:
+        return Err(h5_fail("a fractal heap block size is not a power of two"))
+    let off_size = (max_bits + 7) // 8
+    let len_size = h5_enc_size(h5_min(max_direct, max_managed))
+    return Ok(H5Heap(id_len, filter_len, flags, max_managed, huge_next, huge_tree, width, start_size, max_direct, max_bits, start_rows, root, root_rows, filtered_size, filter_mask, filters, off_size, len_size))
+
+# One direct block (at `addr`, `size` bytes, `filtered` stored bytes when the heap has filters), unfiltered.
+fn h5_fheap_direct(f: H5File, heap: H5Heap, addr: Int, size: Int, filtered: Int, mask: Int) -> Result[Bytes, StdError]:
+    if size > f.size:
+        return Err(h5_fail("a fractal heap block claims " + int_to_text(size) + " bytes"))
+    if heap.filter_len > 0:
+        let stored = h5_read(f, addr, filtered)?
+        let out = h5_run_filters(heap.filters, mask, stored, size, 1)?
+        return Ok(out)
+    return h5_read(f, addr, size)
+
+# The object a heap id names.
+pub fn h5_fheap_get(f: H5File, heap: H5Heap, id: Bytes) -> Result[Bytes, StdError]:
+    if len(id) < 1:
+        return Err(h5_fail("a fractal heap id is empty"))
+    let first = h5_byte(id, 0)
+    let kind = int_and(first, 48) // 16
+    if int_and(first, 192) != 0:
+        return Err(h5_unsupported("a fractal heap id of version " + int_to_text(first // 64)))
+    if kind == 2:
+        var length = int_and(first, 15) + 1
+        var start = 1
+        if len(id) > 1 and heap.id_len > 18:
+            set length = int_and(first, 15) * 256 + h5_byte(id, 1) + 1
+            set start = 2
+        if start + length > len(id):
+            return Err(h5_fail("a tiny fractal heap object is cut short"))
+        return Ok(bytes_slice(id, start, start + length))
+    if kind == 1:
+        return h5_fheap_huge(f, heap, id)
+    if kind != 0:
+        return Err(h5_fail("a fractal heap id of unknown kind"))
+    if 1 + heap.off_size + heap.len_size > len(id):
+        return Err(h5_fail("a fractal heap id is cut short"))
+    let offset = h5_ux(id, 1, heap.off_size)
+    let length = h5_ux(id, 1 + heap.off_size, heap.len_size)
+    if length > heap.max_direct or length > f.size:
+        return Err(h5_fail("a fractal heap object claims " + int_to_text(length) + " bytes"))
+    let block = h5_fheap_block_for(f, heap, offset)?
+    let inside = offset - block.second
+    if inside < 0 or inside + length > len(block.first):
+        return Err(h5_fail("a fractal heap object lies outside its block"))
+    return Ok(bytes_slice(block.first, inside, inside + length))
+
+# The managed direct block that holds heap offset `offset`: its bytes and the heap offset of its first byte.
+fn h5_fheap_block_for(f: H5File, heap: H5Heap, offset: Int) -> Result[Pair, StdError]:
+    if h5_is_undef(f, heap.root):
+        return Err(h5_fail("a fractal heap has no root block"))
+    if heap.root_rows == 0:
+        let block = h5_fheap_direct(f, heap, heap.root, heap.start_size, heap.root_filtered_size, heap.root_filter_mask)?
+        if offset >= heap.start_size:
+            return Err(h5_fail("a fractal heap offset is outside its block"))
+        return Ok(Pair(block, 0))
+    var addr = heap.root
+    var rows = heap.root_rows
+    var relative = offset
+    var depth = 0
+    while depth < 64:
+        set depth = depth + 1
+        let direct_rows = h5_log2(heap.max_direct) - h5_log2(heap.start_size) + 2
+        let width_size = heap.width * heap.start_size
+        var row = 0
+        var row_start = 0
+        if relative >= width_size:
+            set row = h5_log2(relative // width_size) + 1
+            set row_start = width_size * h5_pow2(row - 1)
+        var block_size = heap.start_size
+        if row >= 1:
+            set block_size = heap.start_size * h5_pow2(row - 1)
+        if row >= rows:
+            return Err(h5_fail("a fractal heap offset is outside its indirect block"))
+        let column = (relative - row_start) // block_size
+        let inner = (relative - row_start) % block_size
+        # read the indirect block
+        var entry_size = f.osz
+        if heap.filter_len > 0:
+            set entry_size = f.osz + f.lsz + 4
+        let head = 5 + f.osz + heap.off_size
+        let size = head + h5_fheap_entries_size(f, heap, rows, direct_rows) + 4
+        let b = h5_read(f, addr, size)?
+        if h5_sig(b) != "FHIB":
+            return Err(h5_fail("a fractal heap indirect block has no FHIB signature"))
+        let ok = h5_check_sum(b, "a fractal heap indirect block")?
+        # entries before (row, column)
+        var skip = 0
+        var rr = 0
+        while rr < row:
+            if rr < direct_rows:
+                set skip = skip + heap.width * entry_size
+            else:
+                set skip = skip + heap.width * f.osz
+            set rr = rr + 1
+        if row < direct_rows:
+            let p = head + skip + column * entry_size
+            let child = h5_ux(b, p, f.osz)
+            var filtered = 0
+            var mask = 0
+            if heap.filter_len > 0:
+                set filtered = h5_ux(b, p + f.osz, f.lsz)
+                set mask = h5_ux(b, p + f.osz + f.lsz, 4)
+            if h5_is_undef(f, child):
+                return Err(h5_fail("a fractal heap block is missing"))
+            let block = h5_fheap_direct(f, heap, child, block_size, filtered, mask)?
+            return Ok(Pair(block, offset - inner))
+        let p = head + skip + column * f.osz
+        let child = h5_ux(b, p, f.osz)
+        if h5_is_undef(f, child):
+            return Err(h5_fail("a fractal heap block is missing"))
+        set addr = child
+        set rows = h5_log2(block_size) - (h5_log2(heap.start_size) + h5_log2(heap.width)) + 1
+        set relative = inner
+    return Err(h5_fail("a fractal heap is nested too deep"))
+
+# Bytes the entries of an indirect block of `rows` rows take.
+fn h5_fheap_entries_size(f: H5File, heap: H5Heap, rows: Int, direct_rows: Int) -> Int:
+    var entry = f.osz
+    if heap.filter_len > 0:
+        set entry = f.osz + f.lsz + 4
+    var total = 0
+    var r = 0
+    while r < rows:
+        if r < direct_rows:
+            set total = total + heap.width * entry
+        else:
+            set total = total + heap.width * f.osz
+        set r = r + 1
+    return total
+
+pub record Pair:
+    first: Bytes
+    second: Int
+
+# A huge object. Its id holds the address and length of the object (and, when the heap filters its objects, the filter mask and the
+# size once unfiltered) when they fit; otherwise it holds a key of the heap's B-tree of huge objects, whose records hold the same.
+fn h5_fheap_huge(f: H5File, heap: H5Heap, id: Bytes) -> Result[Bytes, StdError]:
+    var filtered = 0
+    if heap.filter_len > 0:
+        set filtered = 1
+    let direct = 1 + f.osz + f.lsz + filtered * (4 + f.lsz)
+    var at = 1
+    var source = id
+    if heap.id_len < direct:
+        # indirect: the key picks a record of the B-tree
+        if h5_is_undef(f, heap.huge_tree):
+            return Err(h5_fail("a huge fractal heap object has no index"))
+        let records = h5_bt2_records(f, heap.huge_tree)?
+        let key_size = h5_min(8, heap.id_len - 1)
+        if key_size < 1 or len(id) < 1 + key_size:
+            return Err(h5_fail("a huge fractal heap id is cut short"))
+        let want = h5_ux(id, 1, key_size)
+        var found = false
+        let width = f.osz + f.lsz + filtered * (4 + f.lsz)
+        for record in records:
+            if not found and len(record) >= width + f.lsz and h5_ux(record, width, f.lsz) == want:
+                set source = record
+                set at = 0
+                set found = true
+        if not found:
+            return Err(h5_fail("a huge fractal heap object is not in the index"))
+    let need = at + f.osz + f.lsz + filtered * (4 + f.lsz)
+    if len(source) < need:
+        return Err(h5_fail("a huge fractal heap id is cut short"))
+    let addr = h5_ux(source, at, f.osz)
+    let length = h5_ux(source, at + f.osz, f.lsz)
+    if length > f.size:
+        return Err(h5_fail("a huge heap object claims " + int_to_text(length) + " bytes"))
+    if filtered == 1:
+        let mask = h5_ux(source, at + f.osz + f.lsz, 4)
+        let size = h5_ux(source, at + f.osz + f.lsz + 4, f.lsz)
+        return h5_fheap_direct(f, heap, addr, size, length, mask)
+    return h5_read(f, addr, length)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Datatypes
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Member:
+    name: Text
+    offset: Int
+    type: H5Type
+
+# A datatype. `cls` is the class of the format: 0 fixed point, 1 floating point, 2 time, 3 string, 4 bitfield, 5 opaque,
+# 6 compound, 7 reference, 8 enumeration, 9 variable length, 10 array. `flags` is the class bit field as a number. `base` holds
+# the one base type of an enumeration, array or variable-length type; `dims` the dimensions of an array type.
+pub record H5Type:
+    cls: Int
+    version: Int
+    size: Int
+    flags: Int
+    big: Bool
+    signed: Bool
+    cset: Int
+    pad: Int
+    prec: Int
+    bit_offset: Int
+    fl: List[Int]
+    members: List[H5Member]
+    base: List[H5Type]
+    dims: List[Int]
+    names: List[Text]
+    values: List[Int]
+    tag: Text
+    raw: Bytes
+
+pub record H5TypeAt:
+    type: H5Type
+    next: Int
+
+fn h5_blank_type(cls: Int, version: Int, size: Int, flags: Int, raw: Bytes) -> H5Type:
+    return H5Type(cls, version, size, flags, false, false, 0, 0, size * 8, 0, h5_no_ints(), h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", raw)
+
+pub fn h5_no_members() -> List[H5Member]:
+    let none: List[H5Member] = []
+    return none
+
+pub fn h5_no_types() -> List[H5Type]:
+    let none: List[H5Type] = []
+    return none
+
+fn h5_cstring(b: Bytes, at: Int) -> Result[Text, StdError]:
+    if at < 0 or at > len(b):
+        return Err(h5_fail("a name lies outside its message"))
+    let end = bytes_find(b, bytes_from_ints([0]), at)
+    if end < 0:
+        return Err(h5_fail("a name has no end"))
+    match text_from_bytes(bytes_slice(b, at, end)):
+        Some(text):
+            return Ok(text)
+        None:
+            return Ok(text_from_bytes_lossy(bytes_slice(b, at, end)))
+
+# A datatype message starting at `at` of `b`: the type and where the next byte after it is.
+pub fn h5_decode_type(b: Bytes, at: Int, depth: Int) -> Result[H5TypeAt, StdError]:
+    if depth > 32:
+        return Err(h5_fail("datatypes nest deeper than 32 levels"))
+    let need = h5_need(b, at, 8, "a datatype")?
+    let head = h5_byte(b, at)
+    let cls = int_and(head, 15)
+    let version = head // 16
+    let flags = h5_ux(b, at + 1, 3)
+    let size = h5_ux(b, at + 4, 4)
+    var end = at + 8
+    var t = h5_blank_type(cls, version, size, flags, h5_no_bytes())
+    if cls == 0 or cls == 4 or cls == 2:
+        let ok = h5_need(b, at, 12, "a datatype")?
+        set t = H5Type(cls, version, size, flags, int_and(flags, 1) != 0, int_and(flags, 8) != 0, 0, 0, h5_ux(b, at + 10, 2), h5_ux(b, at + 8, 2), h5_no_ints(), h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+        set end = at + 12
+    else if cls == 1:
+        let ok = h5_need(b, at, 20, "a datatype")?
+        let order = int_and(flags, 1) + int_and(flags, 64) // 32
+        let sign_at = h5_ux(b, at + 2, 1)
+        set t = H5Type(cls, version, size, flags, order == 1, true, 0, 0, h5_ux(b, at + 10, 2), h5_ux(b, at + 8, 2), [sign_at, h5_byte(b, at + 12), h5_byte(b, at + 13), h5_byte(b, at + 14), h5_byte(b, at + 15), h5_ux(b, at + 16, 4), int_and(flags, 48) // 16, order], h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+        set end = at + 20
+    else if cls == 3:
+        set t = H5Type(cls, version, size, flags, false, false, int_and(flags, 240) // 16, int_and(flags, 15), size * 8, 0, h5_no_ints(), h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+    else if cls == 5:
+        let tag_len = int_and(flags, 255)
+        let ok = h5_need(b, at + 8, tag_len, "an opaque tag")?
+        var tag = ""
+        if tag_len > 0:
+            set tag = h5_cstring(bytes_join([bytes_slice(b, at + 8, at + 8 + tag_len), bytes_from_ints([0])]), 0)?
+        set t = H5Type(cls, version, size, flags, false, false, 0, 0, size * 8, 0, h5_no_ints(), h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), tag, h5_no_bytes())
+        set end = at + 8 + tag_len
+    else if cls == 7:
+        set t = H5Type(cls, version, size, flags, false, false, 0, int_and(flags, 15), size * 8, 0, h5_no_ints(), h5_no_members(), h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+    else if cls == 6:
+        let count = int_and(flags, 65535)
+        var members: List[H5Member] = []
+        var pos = at + 8
+        var index = 0
+        if count > len(b):
+            return Err(h5_fail("a compound type claims " + int_to_text(count) + " members"))
+        while index < count:
+            let name = h5_cstring(b, pos)?
+            var offset = 0
+            if version >= 3:
+                set pos = pos + len(bytes_from_text(name)) + 1
+                var width = 1
+                while h5_pow2(8 * width) <= size and width < 4:
+                    set width = width + 1
+                let ok = h5_need(b, pos, width, "a compound member")?
+                set offset = h5_ux(b, pos, width)
+                set pos = pos + width
+            else:
+                set pos = pos + (len(bytes_from_text(name)) + 1 + 7) // 8 * 8
+                let ok = h5_need(b, pos, 4, "a compound member")?
+                set offset = h5_ux(b, pos, 4)
+                set pos = pos + 4
+                if version == 1:
+                    set pos = pos + 28
+            let inner = h5_decode_type(b, pos, depth + 1)?
+            set pos = inner.next
+            if offset > size or inner.type.size > size - offset:
+                return Err(h5_fail("a compound member `" + name + "` lies outside its type"))
+            set members = list_push(members, H5Member(name, offset, inner.type))
+            set index = index + 1
+        set t = H5Type(cls, version, size, flags, false, false, 0, 0, size * 8, 0, h5_no_ints(), members, h5_no_types(), h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+        set end = pos
+    else if cls == 8:
+        let count = int_and(flags, 65535)
+        let inner = h5_decode_type(b, at + 8, depth + 1)?
+        var pos = inner.next
+        var names: List[Text] = []
+        var index = 0
+        if count > len(b):
+            return Err(h5_fail("an enumeration claims " + int_to_text(count) + " members"))
+        while index < count:
+            let name = h5_cstring(b, pos)?
+            set names = list_push(names, name)
+            if version >= 3:
+                set pos = pos + len(bytes_from_text(name)) + 1
+            else:
+                set pos = pos + (len(bytes_from_text(name)) + 1 + 7) // 8 * 8
+            set index = index + 1
+        var values: List[Int] = []
+        set index = 0
+        let width = inner.type.size
+        let ok = h5_need(b, pos, count * width, "enumeration values")?
+        while index < count:
+            var value = h5_ux(b, pos + index * width, width)
+            if inner.type.signed and value >= h5_pow2(8 * width - 1):
+                set value = value - h5_pow2(8 * width)
+            set values = list_push(values, value)
+            set index = index + 1
+        set t = H5Type(cls, version, size, flags, inner.type.big, inner.type.signed, 0, 0, size * 8, 0, h5_no_ints(), h5_no_members(), [inner.type], h5_no_ints(), names, values, "", h5_no_bytes())
+        set end = pos + count * width
+    else if cls == 9:
+        let inner = h5_decode_type(b, at + 8, depth + 1)?
+        set t = H5Type(cls, version, size, flags, false, false, int_and(flags, 3840) // 256, int_and(flags, 15), 0, int_and(flags, 15), h5_no_ints(), h5_no_members(), [inner.type], h5_no_ints(), h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+        set end = inner.next
+    else if cls == 10:
+        let ok = h5_need(b, at + 8, 4, "an array type")?
+        let rank = h5_byte(b, at + 8)
+        var pos = at + 12
+        if version >= 3:
+            set pos = at + 9
+        if rank > 32:
+            return Err(h5_fail("an array type of rank " + int_to_text(rank)))
+        let ok2 = h5_need(b, pos, rank * 4, "an array type")?
+        var dims: List[Int] = []
+        var index = 0
+        while index < rank:
+            set dims = list_push(dims, h5_ux(b, pos + 4 * index, 4))
+            set index = index + 1
+        set pos = pos + rank * 4
+        if version == 2:
+            set pos = pos + rank * 4
+        let inner = h5_decode_type(b, pos, depth + 1)?
+        set t = H5Type(cls, version, size, flags, false, false, 0, 0, size * 8, 0, h5_no_ints(), h5_no_members(), [inner.type], dims, h5_no_texts(), h5_no_ints(), "", h5_no_bytes())
+        set end = inner.next
+    else:
+        return Err(h5_unsupported("datatype class " + int_to_text(cls)))
+    if end > len(b):
+        return Err(h5_fail("a datatype is cut short"))
+    let with_raw = H5Type(t.cls, t.version, t.size, t.flags, t.big, t.signed, t.cset, t.pad, t.prec, t.bit_offset, t.fl, t.members, t.base, t.dims, t.names, t.values, t.tag, bytes_slice(b, at, end))
+    return Ok(H5TypeAt(with_raw, end))
+
+pub fn h5_type_of(b: Bytes) -> Result[H5Type, StdError]:
+    let found = h5_decode_type(b, 0, 0)?
+    return Ok(found.type)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Dataspaces, layouts, fill values
+# ---------------------------------------------------------------------------------------------------------------
+
+# `kind` 0 scalar, 1 simple, 2 null.
+pub record H5Space:
+    kind: Int
+    dims: List[Int]
+    maxdims: List[Int]
+
+pub fn h5_decode_space(b: Bytes, f: H5File) -> Result[H5Space, StdError]:
+    let ok = h5_need(b, 0, 4, "a dataspace")?
+    let version = h5_byte(b, 0)
+    let rank = h5_byte(b, 1)
+    let flags = h5_byte(b, 2)
+    var at = 4
+    var kind = 1
+    if version == 1:
+        set at = 8
+        if rank == 0:
+            set kind = 0
+    else if version == 2:
+        set kind = h5_byte(b, 3)
+        if kind > 2:
+            return Err(h5_fail("a dataspace of unknown type"))
+    else:
+        return Err(h5_unsupported("a dataspace of version " + int_to_text(version)))
+    if rank > 32:
+        return Err(h5_fail("a dataspace of rank " + int_to_text(rank)))
+    var dims: List[Int] = []
+    var maxdims: List[Int] = []
+    if kind == 1:
+        let ok2 = h5_need(b, at, rank * f.lsz, "dataspace dimensions")?
+        var index = 0
+        while index < rank:
+            set dims = list_push(dims, h5_ux(b, at + index * f.lsz, f.lsz))
+            set index = index + 1
+        set at = at + rank * f.lsz
+        if int_and(flags, 1) != 0:
+            let ok3 = h5_need(b, at, rank * f.lsz, "dataspace maximum dimensions")?
+            set index = 0
+            while index < rank:
+                set maxdims = list_push(maxdims, h5_ux(b, at + index * f.lsz, f.lsz))
+                set index = index + 1
+        else:
+            set maxdims = dims
+    return Ok(H5Space(kind, dims, maxdims))
+
+pub fn h5_space_count(space: H5Space) -> Int:
+    if space.kind == 2:
+        return 0
+    var total = 1
+    for d in space.dims:
+        set total = total * d
+    return total
+
+# The layout of a dataset's data. `cls`: 0 compact, 1 contiguous, 2 chunked, 3 virtual. `index` is the chunk index of a version 4
+# layout: 1 single chunk, 2 implicit, 3 fixed array, 4 extensible array, 5 version 2 B-tree, and 0 for the B-tree of earlier layouts.
+pub record H5Layout:
+    cls: Int
+    version: Int
+    addr: Int
+    size: Int
+    chunk: List[Int]
+    index: Int
+    flags: Int
+    params: List[Int]
+    compact: Bytes
+
+pub fn h5_decode_layout(b: Bytes, f: H5File) -> Result[H5Layout, StdError]:
+    let ok = h5_need(b, 0, 2, "a data layout")?
+    let version = h5_byte(b, 0)
+    if version == 3 or version == 4 or version == 5:
+        let cls = h5_byte(b, 1)
+        if cls == 0:
+            let ok2 = h5_need(b, 2, 2, "a compact layout")?
+            let size = h5_ux(b, 2, 2)
+            let ok3 = h5_need(b, 4, size, "compact data")?
+            return Ok(H5Layout(0, version, f.undef, size, h5_no_ints(), 0, 0, h5_no_ints(), bytes_slice(b, 4, 4 + size)))
+        if cls == 1:
+            let ok2 = h5_need(b, 2, f.osz + f.lsz, "a contiguous layout")?
+            return Ok(H5Layout(1, version, h5_ux(b, 2, f.osz), h5_ux(b, 2 + f.osz, f.lsz), h5_no_ints(), 0, 0, h5_no_ints(), h5_no_bytes()))
+        if cls == 3:
+            return Err(h5_unsupported("a virtual dataset"))
+        if cls != 2:
+            return Err(h5_fail("a data layout of unknown class " + int_to_text(cls)))
+        if version == 3:
+            let ok2 = h5_need(b, 2, 1 + f.osz, "a chunked layout")?
+            let rank = h5_byte(b, 2)
+            let addr = h5_ux(b, 3, f.osz)
+            if rank < 1 or rank > 33:
+                return Err(h5_fail("a chunked layout of rank " + int_to_text(rank)))
+            let ok3 = h5_need(b, 3 + f.osz, rank * 4, "chunk dimensions")?
+            var chunk: List[Int] = []
+            var index = 0
+            while index < rank:
+                set chunk = list_push(chunk, h5_ux(b, 3 + f.osz + 4 * index, 4))
+                set index = index + 1
+            return Ok(H5Layout(2, 3, addr, 0, chunk, 0, 0, h5_no_ints(), h5_no_bytes()))
+        let ok2 = h5_need(b, 2, 3, "a chunked layout")?
+        let flags = h5_byte(b, 2)
+        let rank = h5_byte(b, 3)
+        let width = h5_byte(b, 4)
+        if rank < 1 or rank > 33 or width < 1 or width > 8:
+            return Err(h5_fail("a chunked layout is out of range"))
+        let ok3 = h5_need(b, 5, rank * width + 1, "chunk dimensions")?
+        var chunk: List[Int] = []
+        var index = 0
+        while index < rank:
+            set chunk = list_push(chunk, h5_ux(b, 5 + width * index, width))
+            set index = index + 1
+        var at = 5 + rank * width
+        let kind = h5_byte(b, at)
+        set at = at + 1
+        var params: List[Int] = []
+        if kind == 1:
+            if int_and(flags, 2) != 0:
+                let ok4 = h5_need(b, at, f.lsz + 4, "a single-chunk layout")?
+                set params = [h5_ux(b, at, f.lsz), h5_ux(b, at + f.lsz, 4)]
+                set at = at + f.lsz + 4
+        else if kind == 3:
+            let ok4 = h5_need(b, at, 1, "a fixed-array layout")?
+            set params = [h5_byte(b, at)]
+            set at = at + 1
+        else if kind == 4:
+            let ok4 = h5_need(b, at, 5, "an extensible-array layout")?
+            set params = [h5_byte(b, at), h5_byte(b, at + 1), h5_byte(b, at + 2), h5_byte(b, at + 3), h5_byte(b, at + 4)]
+            set at = at + 5
+        else if kind == 5:
+            let ok4 = h5_need(b, at, 6, "a B-tree layout")?
+            set params = [h5_ux(b, at, 4), h5_byte(b, at + 4), h5_byte(b, at + 5)]
+            set at = at + 6
+        else if kind != 2:
+            return Err(h5_unsupported("a chunk index of kind " + int_to_text(kind)))
+        let ok5 = h5_need(b, at, f.osz, "a chunk index address")?
+        return Ok(H5Layout(2, 4, h5_ux(b, at, f.osz), 0, chunk, kind, flags, params, h5_no_bytes()))
+    if version == 1 or version == 2:
+        let ok2 = h5_need(b, 0, 8, "a data layout")?
+        let rank = h5_byte(b, 1)
+        let cls = h5_byte(b, 2)
+        var at = 8
+        if cls == 1 or cls == 2:
+            let ok3 = h5_need(b, at, f.osz, "a data address")?
+            let addr = h5_ux(b, at, f.osz)
+            set at = at + f.osz
+            let ok4 = h5_need(b, at, rank * 4, "layout dimensions")?
+            var dims: List[Int] = []
+            var index = 0
+            while index < rank:
+                set dims = list_push(dims, h5_ux(b, at + 4 * index, 4))
+                set index = index + 1
+            set at = at + rank * 4
+            if cls == 2:
+                set at = at + 4
+                return Ok(H5Layout(2, version, addr, 0, dims, 0, 0, h5_no_ints(), h5_no_bytes()))
+            var total = 1
+            for d in dims:
+                set total = total * d
+            return Ok(H5Layout(1, version, addr, total, h5_no_ints(), 0, 0, h5_no_ints(), h5_no_bytes()))
+        if cls == 0:
+            let ok3 = h5_need(b, at, rank * 4 + 4, "a compact layout")?
+            set at = at + rank * 4
+            let size = h5_ux(b, at, 4)
+            set at = at + 4
+            let ok4 = h5_need(b, at, size, "compact data")?
+            return Ok(H5Layout(0, version, f.undef, size, h5_no_ints(), 0, 0, h5_no_ints(), bytes_slice(b, at, at + size)))
+        return Err(h5_fail("a data layout of unknown class " + int_to_text(cls)))
+    return Err(h5_unsupported("a data layout of version " + int_to_text(version)))
+
+# The fill value of a dataset: whether one is defined and its bytes.
+pub record H5Fill:
+    defined: Bool
+    value: Bytes
+
+pub fn h5_decode_fill(msgs: List[H5Msg]) -> Result[H5Fill, StdError]:
+    var out = H5Fill(false, h5_no_bytes())
+    for msg in msgs:
+        let b = msg.data
+        if msg.type == 4:
+            if len(b) >= 4:
+                let size = h5_ux(b, 0, 4)
+                if size > 0 and len(b) >= 4 + size:
+                    set out = H5Fill(true, bytes_slice(b, 4, 4 + size))
+        else if msg.type == 5:
+            let version = h5_byte(b, 0)
+            if version == 3:
+                let flags = h5_byte(b, 1)
+                if int_and(flags, 32) != 0:
+                    let size = h5_ux(b, 2, 4)
+                    if len(b) < 6 + size:
+                        return Err(h5_fail("a fill value is cut short"))
+                    set out = H5Fill(true, bytes_slice(b, 6, 6 + size))
+                else:
+                    set out = H5Fill(false, h5_no_bytes())
+            else if version == 1 or version == 2:
+                let defined = h5_byte(b, 3)
+                if defined == 1 and len(b) >= 8:
+                    let size = h5_ux(b, 4, 4)
+                    if len(b) < 8 + size:
+                        return Err(h5_fail("a fill value is cut short"))
+                    if size > 0:
+                        set out = H5Fill(true, bytes_slice(b, 8, 8 + size))
+    return Ok(out)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Links and groups
+# ---------------------------------------------------------------------------------------------------------------
+
+# A link of a group. `kind`: 0 hard (`addr`), 1 soft (`target` is a path), 2 external (`file` and `target`).
+pub record H5Link:
+    name: Text
+    kind: Int
+    addr: Int
+    target: Text
+    file: Text
+    corder: Int
+
+pub fn h5_decode_link(b: Bytes, f: H5File) -> Result[H5Link, StdError]:
+    let ok = h5_need(b, 0, 2, "a link message")?
+    if h5_byte(b, 0) != 1:
+        return Err(h5_unsupported("a link message of version " + int_to_text(h5_byte(b, 0))))
+    let flags = h5_byte(b, 1)
+    var at = 2
+    var ltype = 0
+    if int_and(flags, 8) != 0:
+        set ltype = h5_byte(b, at)
+        set at = at + 1
+    var corder = -1
+    if int_and(flags, 4) != 0:
+        set corder = h5_ux(b, at, 8)
+        set at = at + 8
+    if int_and(flags, 16) != 0:
+        set at = at + 1
+    let width = h5_pow2(int_and(flags, 3))
+    let ok2 = h5_need(b, at, width, "a link name length")?
+    let name_len = h5_ux(b, at, width)
+    set at = at + width
+    let ok3 = h5_need(b, at, name_len, "a link name")?
+    let name = text_from_bytes_lossy(bytes_slice(b, at, at + name_len))
+    set at = at + name_len
+    if ltype == 0:
+        let ok4 = h5_need(b, at, f.osz, "a hard link")?
+        return Ok(H5Link(name, 0, h5_ux(b, at, f.osz), "", "", corder))
+    let ok4 = h5_need(b, at, 2, "a link value")?
+    let vlen = h5_ux(b, at, 2)
+    set at = at + 2
+    let ok5 = h5_need(b, at, vlen, "a link value")?
+    if ltype == 1:
+        return Ok(H5Link(name, 1, f.undef, text_from_bytes_lossy(bytes_slice(b, at, at + vlen)), "", corder))
+    if ltype >= 64:
+        let info = bytes_slice(b, at + 1, at + vlen)
+        let nul = bytes_find(info, bytes_from_ints([0]), 0)
+        if nul < 0:
+            return Err(h5_fail("an external link is malformed"))
+        let file = text_from_bytes_lossy(bytes_slice(info, 0, nul))
+        let rest = bytes_slice(info, nul + 1, len(info))
+        let nul2 = bytes_find(rest, bytes_from_ints([0]), 0)
+        var path = text_from_bytes_lossy(rest)
+        if nul2 >= 0:
+            set path = text_from_bytes_lossy(bytes_slice(rest, 0, nul2))
+        return Ok(H5Link(name, 2, f.undef, path, file, corder))
+    return Err(h5_unsupported("a link of type " + int_to_text(ltype)))
+
+fn h5_by_name(a: H5Link, b: H5Link) -> Int:
+    if a.name < b.name:
+        return -1
+    if a.name > b.name:
+        return 1
+    return 0
+
+# The version 1 B-tree of a group: the symbol-table nodes it reaches, in order.
+fn h5_btree1_group(f: H5File, addr: Int, heap_data: Bytes, seen: List[Int], depth: Int) -> Result[List[H5Link], StdError]:
+    if depth > 64 or list_contains(seen, addr):
+        return Err(h5_fail("a group's B-tree has a cycle or is nested too deep"))
+    let seen2 = list_push(seen, addr)
+    let head = h5_read(f, addr, 8 + 2 * f.osz)?
+    if h5_sig(head) != "TREE":
+        return Err(h5_fail("a group B-tree node has no TREE signature"))
+    if h5_byte(head, 4) != 0:
+        return Err(h5_fail("a group B-tree node is not of the group kind"))
+    let level = h5_byte(head, 5)
+    let used = h5_ux(head, 6, 2)
+    if used > 2 * f.int_k + 1 and used > 65535:
+        return Err(h5_fail("a group B-tree node claims " + int_to_text(used) + " entries"))
+    let body = h5_read(f, addr + 8 + 2 * f.osz, used * (f.lsz + f.osz) + f.lsz)?
+    var out: List[H5Link] = []
+    var index = 0
+    while index < used:
+        let child = h5_ux(body, f.lsz + index * (f.lsz + f.osz), f.osz)
+        if level > 0:
+            let inner = h5_btree1_group(f, child, heap_data, seen2, depth + 1)?
+            set out = list_concat(out, inner)
+        else:
+            let node = h5_read(f, child, 8)?
+            if h5_sig(node) != "SNOD":
+                return Err(h5_fail("a symbol-table node has no SNOD signature"))
+            let count = h5_ux(node, 6, 2)
+            let entry_size = 2 * f.osz + 24
+            let entries = h5_read(f, child + 8, count * entry_size)?
+            var k = 0
+            while k < count:
+                let at = k * entry_size
+                let name_at = h5_ux(entries, at, f.osz)
+                let target = h5_ux(entries, at + f.osz, f.osz)
+                let cache = h5_ux(entries, at + 2 * f.osz, 4)
+                if name_at >= len(heap_data):
+                    return Err(h5_fail("a symbol-table name lies outside its heap"))
+                let name = h5_cstring(heap_data, name_at)?
+                if cache == 2:
+                    let linkname = h5_cstring(heap_data, h5_ux(entries, at + 2 * f.osz + 8, 4))?
+                    set out = list_push(out, H5Link(name, 1, f.undef, linkname, "", -1))
+                else:
+                    set out = list_push(out, H5Link(name, 0, target, "", "", -1))
+                set k = k + 1
+        set index = index + 1
+    return Ok(out)
+
+fn h5_local_heap(f: H5File, addr: Int) -> Result[Bytes, StdError]:
+    let head = h5_read(f, addr, 8 + 2 * f.lsz + f.osz)?
+    if h5_sig(head) != "HEAP":
+        return Err(h5_fail("a local heap has no HEAP signature"))
+    let size = h5_ux(head, 8, f.lsz)
+    let data_at = h5_ux(head, 8 + 2 * f.lsz, f.osz)
+    if size > f.size:
+        return Err(h5_fail("a local heap claims " + int_to_text(size) + " bytes"))
+    return h5_read(f, data_at, size)
+
+# The links of the group whose header is given, sorted by name.
+pub fn h5_group_links(f: H5File, header: H5Header) -> Result[List[H5Link], StdError]:
+    var links: List[H5Link] = []
+    for msg in header.msgs:
+        if msg.type == 17:
+            let data = h5_msg_data(f, msg)?
+            let ok = h5_need(data, 0, 2 * f.osz, "a symbol-table message")?
+            let tree = h5_ux(data, 0, f.osz)
+            let heap = h5_ux(data, f.osz, f.osz)
+            let names = h5_local_heap(f, heap)?
+            set links = list_concat(links, h5_btree1_group(f, tree, names, [], 0)?)
+        else if msg.type == 6:
+            let data = h5_msg_data(f, msg)?
+            set links = list_push(links, h5_decode_link(data, f)?)
+        else if msg.type == 2:
+            let data = h5_msg_data(f, msg)?
+            let ok = h5_need(data, 0, 2, "a link-info message")?
+            let flags = h5_byte(data, 1)
+            var at = 2
+            if int_and(flags, 1) != 0:
+                set at = at + 8
+            let ok2 = h5_need(data, at, 2 * f.osz, "a link-info message")?
+            let heap = h5_ux(data, at, f.osz)
+            let index = h5_ux(data, at + f.osz, f.osz)
+            if not h5_is_undef(f, heap) and not h5_is_undef(f, index):
+                let opened = h5_fheap_open(f, heap)?
+                let records = h5_bt2_records(f, index)?
+                for record in records:
+                    let id = bytes_slice(record, 4, h5_min(len(record), 4 + opened.id_len))
+                    let object = h5_fheap_get(f, opened, id)?
+                    set links = list_push(links, h5_decode_link(object, f)?)
+    return Ok(sort_by(links, h5_by_name))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Attributes
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Attr:
+    name: Text
+    type: H5Type
+    space: H5Space
+    data: Bytes
+
+fn h5_attr_part(f: H5File, msgtype: Int, b: Bytes, at: Int, size: Int, shared: Bool) -> Result[Bytes, StdError]:
+    let ok = h5_need(b, at, size, "an attribute")?
+    let part = bytes_slice(b, at, at + size)
+    if shared:
+        return h5_msg_data(f, H5Msg(msgtype, 2, part))
+    return Ok(part)
+
+pub fn h5_decode_attr(b: Bytes, f: H5File) -> Result[H5Attr, StdError]:
+    let ok = h5_need(b, 0, 8, "an attribute")?
+    let version = h5_byte(b, 0)
+    if version < 1 or version > 3:
+        return Err(h5_unsupported("an attribute of version " + int_to_text(version)))
+    let flags = h5_byte(b, 1)
+    let name_size = h5_ux(b, 2, 2)
+    let type_size = h5_ux(b, 4, 2)
+    let space_size = h5_ux(b, 6, 2)
+    var at = 8
+    if version == 3:
+        set at = 9
+    var pad = 0
+    if version == 1:
+        set pad = 1
+    let name_part = bytes_slice(b, at, h5_min(len(b), at + name_size))
+    let name = h5_cstring(bytes_join([name_part, bytes_from_ints([0])]), 0)?
+    if pad == 1:
+        set at = at + (name_size + 7) // 8 * 8
+    else:
+        set at = at + name_size
+    let type_bytes = h5_attr_part(f, 3, b, at, type_size, int_and(flags, 1) != 0 and version >= 2)?
+    if pad == 1:
+        set at = at + (type_size + 7) // 8 * 8
+    else:
+        set at = at + type_size
+    let space_bytes = h5_attr_part(f, 1, b, at, space_size, int_and(flags, 2) != 0 and version >= 2)?
+    if pad == 1:
+        set at = at + (space_size + 7) // 8 * 8
+    else:
+        set at = at + space_size
+    let type = h5_type_of(type_bytes)?
+    let space = h5_decode_space(space_bytes, f)?
+    if at > len(b):
+        return Err(h5_fail("an attribute is cut short"))
+    return Ok(H5Attr(name, type, space, bytes_slice(b, at, len(b))))
+
+pub fn h5_attrs(f: H5File, header: H5Header) -> Result[List[H5Attr], StdError]:
+    var out: List[H5Attr] = []
+    for msg in header.msgs:
+        if msg.type == 12:
+            let data = h5_msg_data(f, msg)?
+            set out = list_push(out, h5_decode_attr(data, f)?)
+        else if msg.type == 21:
+            let data = msg.data
+            let ok = h5_need(data, 0, 2, "an attribute-info message")?
+            let flags = h5_byte(data, 1)
+            var at = 2
+            if int_and(flags, 1) != 0:
+                set at = at + 2
+            let ok2 = h5_need(data, at, 2 * f.osz, "an attribute-info message")?
+            let heap = h5_ux(data, at, f.osz)
+            let index = h5_ux(data, at + f.osz, f.osz)
+            if not h5_is_undef(f, heap) and not h5_is_undef(f, index):
+                let opened = h5_fheap_open(f, heap)?
+                let records = h5_bt2_records(f, index)?
+                for record in records:
+                    let id = bytes_slice(record, 0, h5_min(len(record), opened.id_len))
+                    let object = h5_fheap_get(f, opened, id)?
+                    set out = list_push(out, h5_decode_attr(object, f)?)
+    return Ok(out)
+
+pub fn h5_find_attr(attrs: List[H5Attr], name: Text) -> Option[H5Attr]:
+    for attr in attrs:
+        if attr.name == name:
+            return Some(attr)
+    return None
+
+# ---------------------------------------------------------------------------------------------------------------
+# Datasets
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Dataset:
+    addr: Int
+    header: H5Header
+    type: H5Type
+    space: H5Space
+    layout: H5Layout
+    filters: List[H5Filter]
+    fill: H5Fill
+
+# A chunk of a chunked dataset: where it starts (elements, per dimension), where its stored bytes are, how many, and the filter mask.
+pub record H5Chunk:
+    coords: List[Int]
+    addr: Int
+    size: Int
+    mask: Int
+
+pub fn h5_is_dataset(header: H5Header) -> Bool:
+    return is_some(h5_find_msg(header, 8)) and is_some(h5_find_msg(header, 1)) and is_some(h5_find_msg(header, 3))
+
+pub fn h5_is_group(header: H5Header) -> Bool:
+    for msg in header.msgs:
+        if msg.type == 17 or msg.type == 6 or msg.type == 2:
+            return true
+    return false
+
+pub fn h5_open_dataset(f: H5File, header: H5Header) -> Result[H5Dataset, StdError]:
+    var type_msg: Option[H5Msg] = h5_find_msg(header, 3)
+    var space_msg: Option[H5Msg] = h5_find_msg(header, 1)
+    var layout_msg: Option[H5Msg] = h5_find_msg(header, 8)
+    if not is_some(type_msg) or not is_some(space_msg) or not is_some(layout_msg):
+        return Err(h5_fail("the object is not a dataset"))
+    if is_some(h5_find_msg(header, 7)):
+        return Err(h5_unsupported("a dataset stored in external files"))
+    let type = h5_type_of(h5_msg_data(f, unwrap(type_msg))?)?
+    let space = h5_decode_space(h5_msg_data(f, unwrap(space_msg))?, f)?
+    let layout = h5_decode_layout(h5_msg_data(f, unwrap(layout_msg))?, f)?
+    var filters: List[H5Filter] = []
+    match h5_find_msg(header, 11):
+        Some(msg):
+            set filters = h5_decode_pipeline(h5_msg_data(f, msg)?)?
+        None:
+            let nothing = 0
+    var fill_msgs: List[H5Msg] = []
+    for msg in header.msgs:
+        if msg.type == 4 or msg.type == 5:
+            set fill_msgs = list_push(fill_msgs, H5Msg(msg.type, msg.flags, h5_msg_data(f, msg)?))
+    let fill = h5_decode_fill(fill_msgs)?
+    return Ok(H5Dataset(header.addr, header, type, space, layout, filters, fill))
+
+fn h5_prod(values: List[Int]) -> Int:
+    var total = 1
+    for v in values:
+        set total = total * v
+    return total
+
+# The dimensions of the chunk, without the trailing element-size dimension of a layout.
+pub fn h5_chunk_dims(ds: H5Dataset) -> List[Int]:
+    return list_slice(ds.layout.chunk, 0, len(ds.space.dims))
+
+fn h5_chunk_bytes(ds: H5Dataset) -> Int:
+    return h5_prod(h5_chunk_dims(ds)) * ds.type.size
+
+fn h5_ceil_div(a: Int, b: Int) -> Int:
+    if b <= 0:
+        return 0
+    return (a + b - 1) // b
+
+# Chunks by the version 1 B-tree of earlier layouts.
+fn h5_btree1_chunks(f: H5File, ds: H5Dataset, addr: Int, seen: List[Int], depth: Int, out: List[H5Chunk]) -> Result[List[H5Chunk], StdError]:
+    if depth > 64 or list_contains(seen, addr):
+        return Err(h5_fail("a chunk B-tree has a cycle or is nested too deep"))
+    let seen2 = list_push(seen, addr)
+    let rank = len(ds.space.dims)
+    let head = h5_read(f, addr, 8 + 2 * f.osz)?
+    if h5_sig(head) != "TREE":
+        return Err(h5_fail("a chunk B-tree node has no TREE signature"))
+    if h5_byte(head, 4) != 1:
+        return Err(h5_fail("a chunk B-tree node is not of the chunk kind"))
+    let level = h5_byte(head, 5)
+    let used = h5_ux(head, 6, 2)
+    let key_size = 8 + 8 * (rank + 1)
+    let body = h5_read(f, addr + 8 + 2 * f.osz, used * (key_size + f.osz) + key_size)?
+    var result = out
+    var index = 0
+    while index < used:
+        let at = index * (key_size + f.osz)
+        let child = h5_ux(body, at + key_size, f.osz)
+        if level > 0:
+            set result = h5_btree1_chunks(f, ds, child, seen2, depth + 1, result)?
+        else:
+            var coords: List[Int] = []
+            var k = 0
+            while k < rank:
+                set coords = list_push(coords, h5_ux(body, at + 8 + 8 * k, 8))
+                set k = k + 1
+            set result = list_push(result, H5Chunk(coords, child, h5_ux(body, at, 4), h5_ux(body, at + 4, 4)))
+        set index = index + 1
+        if len(result) > f.size:
+            return Err(h5_fail("a chunk B-tree lists more chunks than the file can hold"))
+    return Ok(result)
+
+# The scaled coordinates (chunk numbers per dimension) of the chunk at linear index `index` of a row-major grid of `counts`.
+fn h5_unravel(index: Int, counts: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var rest = index
+    var k = len(counts) - 1
+    var reversed: List[Int] = []
+    while k >= 0:
+        let c = counts[k]
+        if c <= 0:
+            set reversed = list_push(reversed, 0)
+        else:
+            set reversed = list_push(reversed, rest % c)
+            set rest = rest // c
+        set k = k - 1
+    return list_reverse(reversed)
+
+fn h5_scale_up(scaled: List[Int], chunk: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    var k = 0
+    while k < len(scaled):
+        set out = list_push(out, scaled[k] * chunk[k])
+        set k = k + 1
+    return out
+
+fn h5_grid_counts(ds: H5Dataset, dims: List[Int]) -> List[Int]:
+    var out: List[Int] = []
+    let cd = h5_chunk_dims(ds)
+    var k = 0
+    while k < len(dims):
+        set out = list_push(out, h5_ceil_div(dims[k], cd[k]))
+        set k = k + 1
+    return out
+
+# An element of a fixed or extensible array, unfiltered or filtered: address, stored size, filter mask.
+fn h5_array_element(f: H5File, ds: H5Dataset, data: Bytes, at: Int, esize: Int) -> List[Int]:
+    let addr = h5_ux(data, at, f.osz)
+    if esize == f.osz:
+        return [addr, h5_chunk_bytes(ds), 0]
+    let width = esize - f.osz - 4
+    return [addr, h5_ux(data, at + f.osz, width), h5_ux(data, at + f.osz + width, 4)]
+
+fn h5_fixed_array_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
+    let hd = h5_read(f, ds.layout.addr, 8 + f.lsz + f.osz + 4)?
+    if h5_sig(hd) != "FAHD":
+        return Err(h5_fail("a fixed array has no FAHD signature"))
+    let ok = h5_check_sum(hd, "a fixed array header")?
+    let esize = h5_byte(hd, 6)
+    let page_bits = h5_byte(hd, 7)
+    let count = h5_ux(hd, 8, f.lsz)
+    let block = h5_ux(hd, 8 + f.lsz, f.osz)
+    var out: List[H5Chunk] = []
+    if count == 0 or h5_is_undef(f, block):
+        return Ok(out)
+    if count > f.size or esize < f.osz or esize > 64:
+        return Err(h5_fail("a fixed array claims " + int_to_text(count) + " elements"))
+    let counts = h5_grid_counts(ds, ds.space.maxdims)
+    let cd = h5_chunk_dims(ds)
+    let page_size = h5_pow2(page_bits)
+    # the array cannot hold more elements than the dataset has chunks (a claim beyond that is a damaged file, and no list is made for it)
+    var cells = 1
+    for n in counts:
+        if cells > count:
+            set cells = count + 1
+        else:
+            set cells = cells * h5_max(n, 1)
+    if count > cells:
+        return Err(h5_fail("a fixed array claims " + int_to_text(count) + " elements for a dataset of " + int_to_text(cells) + " chunks"))
+    if count <= page_size:
+        let b = h5_read(f, block, 6 + f.osz + count * esize + 4)?
+        if h5_sig(b) != "FADB":
+            return Err(h5_fail("a fixed array data block has no FADB signature"))
+        let ok2 = h5_check_sum(b, "a fixed array data block")?
+        return Ok(h5_fixed_emit(f, ds, b, 6 + f.osz, 0, count, esize, counts, cd))
+    let pages = h5_ceil_div(count, page_size)
+    let bitmap = (pages + 7) // 8
+    let prefix = 6 + f.osz + bitmap + 4
+    let head = h5_read(f, block, prefix)?
+    if h5_sig(head) != "FADB":
+        return Err(h5_fail("a fixed array data block has no FADB signature"))
+    let ok2 = h5_check_sum(head, "a fixed array data block")?
+    var page = 0
+    while page < pages:
+        let first = page * page_size
+        let in_page = h5_min(page_size, count - first)
+        let flag = int_and(h5_byte(head, 6 + f.osz + page // 8), h5_pow2(7 - page % 8))
+        # a page that was never written holds no chunk: nothing is made for its elements
+        if flag != 0:
+            let at = prefix + page * (page_size * esize + 4)
+            let b = h5_read(f, block + at, in_page * esize + 4)?
+            let ok3 = h5_check_sum(b, "a fixed array page")?
+            for made in h5_fixed_emit(f, ds, b, 0, first, in_page, esize, counts, cd):
+                set out = list_push(out, made)
+        set page = page + 1
+    return Ok(out)
+
+# The chunks of `n` consecutive elements (the first is number `first` of the array) that are stored in `b` from byte `at`.
+fn h5_fixed_emit(f: H5File, ds: H5Dataset, b: Bytes, at: Int, first: Int, n: Int, esize: Int, counts: List[Int], cd: List[Int]) -> List[H5Chunk]:
+    var made: List[H5Chunk] = []
+    var i = 0
+    while i < n:
+        let e = h5_array_element(f, ds, b, at + i * esize, esize)
+        if not h5_is_undef(f, e[0]):
+            set made = list_push(made, H5Chunk(h5_scale_up(h5_unravel(first + i, counts), cd), e[0], e[1], e[2]))
+        set i = i + 1
+    return made
+
+fn h5_ea_super_tables(min_elems: Int, nsblks: Int) -> List[List[Int]]:
+    var out: List[List[Int]] = []
+    var start_idx = 0
+    var start_dblk = 0
+    var u = 0
+    while u < nsblks:
+        let ndblks = h5_pow2(u // 2)
+        let nelmts = min_elems * h5_pow2((u + 1) // 2)
+        set out = list_push(out, [ndblks, nelmts, start_idx, start_dblk])
+        set start_idx = start_idx + ndblks * nelmts
+        set start_dblk = start_dblk + ndblks
+        set u = u + 1
+    return out
+
+fn h5_extensible_array_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
+    let hd = h5_read(f, ds.layout.addr, 12 + 6 * f.lsz + f.osz + 4)?
+    if bytes_slice(hd, 0, 4) != bytes_from_text("EAHD"):
+        return Err(h5_fail("an extensible array has no EAHD signature"))
+    let ok = h5_check_sum(hd, "an extensible array header")?
+    let esize = h5_byte(hd, 6)
+    let max_bits = h5_byte(hd, 7)
+    let idx_elems = h5_byte(hd, 8)
+    let min_elems = h5_byte(hd, 9)
+    let sup_ptrs = h5_byte(hd, 10)
+    let page_bits = h5_byte(hd, 11)
+    var at = 12
+    set at = at + 4 * f.lsz
+    let max_index = h5_ux(hd, at, f.lsz)
+    set at = at + 2 * f.lsz
+    let block = h5_ux(hd, at, f.osz)
+    var out: List[H5Chunk] = []
+    if max_index == 0 or h5_is_undef(f, block):
+        return Ok(out)
+    if max_index > f.size or esize < f.osz or esize > 64 or min_elems < 1 or sup_ptrs < 1 or max_bits > 64 or max_bits < 1:
+        return Err(h5_fail("an extensible array claims " + int_to_text(max_index) + " elements"))
+    let nsblks_total = 1 + max_bits - h5_log2(min_elems)
+    let in_iblock = 2 * h5_log2(sup_ptrs)
+    let ndblk_addrs = 2 * (sup_ptrs - 1)
+    let nsblk_addrs = h5_max(0, nsblks_total - in_iblock)
+    let table = h5_ea_super_tables(min_elems, nsblks_total)
+    let arr_off = (max_bits + 7) // 8
+    let isize = 6 + f.osz + idx_elems * esize + ndblk_addrs * f.osz + nsblk_addrs * f.osz + 4
+    let ib = h5_read(f, block, isize)?
+    if bytes_slice(ib, 0, 4) != bytes_from_text("EAIB"):
+        return Err(h5_fail("an extensible array has no EAIB signature"))
+    let ok2 = h5_check_sum(ib, "an extensible array index block")?
+    let counts = ds.space.maxdims
+    var unlim = -1
+    var k = 0
+    while k < len(counts):
+        if counts[k] == f.undef or counts[k] > 1099511627776 * 1024:
+            set unlim = k
+        set k = k + 1
+    let cd = h5_chunk_dims(ds)
+    # the grid used for the linear index: the unlimited dimension first, the others by their maximum
+    var swz: List[Int] = []
+    var order: List[Int] = []
+    if unlim >= 0:
+        set order = [unlim]
+        set swz = [0]
+    set k = 0
+    while k < len(counts):
+        if k != unlim:
+            set order = list_push(order, k)
+            set swz = list_push(swz, h5_ceil_div(counts[k], cd[k]))
+        set k = k + 1
+    var index = 0
+    while index < max_index:
+        var entry: List[Int] = [f.undef, 0, 0]
+        if index < idx_elems:
+            set entry = h5_array_element(f, ds, ib, 6 + f.osz + index * esize, esize)
+        else:
+            let rest = index - idx_elems
+            let sb = h5_log2(rest // min_elems + 1)
+            if sb >= nsblks_total:
+                return Err(h5_fail("an extensible array index is out of range"))
+            let info = table[sb]
+            let within = rest - info[2]
+            let dblk_i = within // info[1]
+            let elem_i = within % info[1]
+            var dblk_addr = f.undef
+            var page_flags = h5_no_bytes()
+            if sb < in_iblock:
+                let slot = info[3] + dblk_i
+                if slot >= ndblk_addrs:
+                    return Err(h5_fail("an extensible array index is out of range"))
+                set dblk_addr = h5_ux(ib, 6 + f.osz + idx_elems * esize + slot * f.osz, f.osz)
+            else:
+                let sbi = sb - in_iblock
+                let sblk_addr = h5_ux(ib, 6 + f.osz + idx_elems * esize + ndblk_addrs * f.osz + sbi * f.osz, f.osz)
+                if h5_is_undef(f, sblk_addr):
+                    set index = index + info[1] - elem_i
+                    continue
+                let pages_per = h5_max(1, info[1] // h5_pow2(page_bits))
+                var bitmap_bytes = 0
+                if info[1] > h5_pow2(page_bits):
+                    set bitmap_bytes = info[0] * ((pages_per + 7) // 8)
+                let sb_bytes = h5_read(f, sblk_addr, 6 + f.osz + arr_off + bitmap_bytes + info[0] * f.osz + 4)?
+                if bytes_slice(sb_bytes, 0, 4) != bytes_from_text("EASB"):
+                    return Err(h5_fail("an extensible array has no EASB signature"))
+                let ok3 = h5_check_sum(sb_bytes, "an extensible array secondary block")?
+                set dblk_addr = h5_ux(sb_bytes, 6 + f.osz + arr_off + bitmap_bytes + dblk_i * f.osz, f.osz)
+                if bitmap_bytes > 0:
+                    let per = (pages_per + 7) // 8
+                    set page_flags = bytes_slice(sb_bytes, 6 + f.osz + arr_off + dblk_i * per, 6 + f.osz + arr_off + (dblk_i + 1) * per)
+            if h5_is_undef(f, dblk_addr):
+                set index = index + info[1] - elem_i
+                continue
+            let page_elems = h5_pow2(page_bits)
+            if info[1] <= page_elems:
+                let b = h5_read(f, dblk_addr, 6 + f.osz + arr_off + info[1] * esize + 4)?
+                if bytes_slice(b, 0, 4) != bytes_from_text("EADB"):
+                    return Err(h5_fail("an extensible array has no EADB signature"))
+                let ok4 = h5_check_sum(b, "an extensible array data block")?
+                set entry = h5_array_element(f, ds, b, 6 + f.osz + arr_off + elem_i * esize, esize)
+            else:
+                let prefix = 6 + f.osz + arr_off + 4
+                let page = elem_i // page_elems
+                let flag = int_and(h5_byte(page_flags, page // 8), h5_pow2(7 - page % 8))
+                if flag != 0:
+                    let b = h5_read(f, dblk_addr + prefix + page * (page_elems * esize + 4), page_elems * esize + 4)?
+                    let ok4 = h5_check_sum(b, "an extensible array page")?
+                    set entry = h5_array_element(f, ds, b, (elem_i % page_elems) * esize, esize)
+        if not h5_is_undef(f, entry[0]):
+            # undo the linearization
+            var scaled: List[Int] = []
+            var tmp: List[Int] = h5_unravel(index, swz)
+            if unlim >= 0:
+                # the first swizzled coordinate is the unlimited one: its count is open, so take it by division
+                var below = 1
+                var j = 1
+                while j < len(swz):
+                    set below = below * swz[j]
+                    set j = j + 1
+                let first = index // below
+                var restc = h5_unravel(index % below, list_slice(swz, 1, len(swz)))
+                var coords: List[Int] = []
+                var pos = 0
+                var d = 0
+                while d < len(counts):
+                    if d == unlim:
+                        set coords = list_push(coords, first)
+                    else:
+                        set coords = list_push(coords, restc[pos])
+                        set pos = pos + 1
+                    set d = d + 1
+                set scaled = coords
+            else:
+                set scaled = h5_unravel(index, swz)
+            set out = list_push(out, H5Chunk(h5_scale_up(scaled, cd), entry[0], entry[1], entry[2]))
+        set index = index + 1
+    return Ok(out)
+
+fn h5_bt2_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
+    let records = h5_bt2_records(f, ds.layout.addr)?
+    let rank = len(ds.space.dims)
+    let cd = h5_chunk_dims(ds)
+    var out: List[H5Chunk] = []
+    for record in records:
+        let addr = h5_ux(record, 0, f.osz)
+        var size = h5_chunk_bytes(ds)
+        var mask = 0
+        var at = f.osz
+        if len(record) > f.osz + 8 * rank:
+            let width = len(record) - f.osz - 4 - 8 * rank
+            if width < 1 or width > 8:
+                return Err(h5_fail("a chunk B-tree record has an odd size"))
+            set size = h5_ux(record, at, width)
+            set mask = h5_ux(record, at + width, 4)
+            set at = at + width + 4
+        var scaled: List[Int] = []
+        var k = 0
+        while k < rank:
+            set scaled = list_push(scaled, h5_ux(record, at + 8 * k, 8))
+            set k = k + 1
+        set out = list_push(out, H5Chunk(h5_scale_up(scaled, cd), addr, size, mask))
+    return Ok(out)
+
+# Every chunk of a chunked dataset that has been written.
+pub fn h5_chunks(f: H5File, ds: H5Dataset) -> Result[List[H5Chunk], StdError]:
+    let layout = ds.layout
+    var out: List[H5Chunk] = []
+    if h5_is_undef(f, layout.addr):
+        return Ok(out)
+    let rank = len(ds.space.dims)
+    if layout.version < 4 or layout.index == 0:
+        return h5_btree1_chunks(f, ds, layout.addr, [], 0, out)
+    if layout.index == 1:
+        var size = h5_chunk_bytes(ds)
+        var mask = 0
+        if len(layout.params) == 2:
+            set size = layout.params[0]
+            set mask = layout.params[1]
+        var zeros: List[Int] = []
+        var k = 0
+        while k < rank:
+            set zeros = list_push(zeros, 0)
+            set k = k + 1
+        return Ok([H5Chunk(zeros, layout.addr, size, mask)])
+    if layout.index == 2:
+        let counts = h5_grid_counts(ds, ds.space.dims)
+        let total = h5_prod(counts)
+        if total > f.size:
+            return Err(h5_fail("an implicit chunk index claims " + int_to_text(total) + " chunks"))
+        let cd = h5_chunk_dims(ds)
+        var i = 0
+        while i < total:
+            set out = list_push(out, H5Chunk(h5_scale_up(h5_unravel(i, counts), cd), layout.addr + i * h5_chunk_bytes(ds), h5_chunk_bytes(ds), 0))
+            set i = i + 1
+        return Ok(out)
+    if layout.index == 3:
+        return h5_fixed_array_chunks(f, ds)
+    if layout.index == 4:
+        return h5_extensible_array_chunks(f, ds)
+    return h5_bt2_chunks(f, ds)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading the data of a dataset
+# ---------------------------------------------------------------------------------------------------------------
+
+# The most bytes one block of data may hold: what a run may hold in one `Bytes` value, and at most 16 MiB.
+pub fn h5_block_limit() -> Int:
+    return h5_min(docio_limit("file_bytes"), 16777216)
+
+# The most bytes of one dataset a frame is built from: three eighths of what the run may allocate (raise `allocation_limit_bytes` for more).
+pub fn h5_total_limit() -> Int:
+    let budget = docio_limit("allocation_bytes")
+    if budget < 0:
+        return 268435456 * 3 // 8
+    return budget * 3 // 8
+
+# The most bytes the columns of one frame may hold, as the blocks of a fixed frame are read into it: nine sixteenths of what the run may
+# allocate (the rest is what joining a column's blocks takes).
+pub fn h5_frame_limit() -> Int:
+    let budget = docio_limit("allocation_bytes")
+    if budget < 0:
+        return 268435456 * 9 // 16
+    return budget * 9 // 16
+
+pub fn h5_check_total(rows: Int, start: Int, stop: Int, row_bytes: Int) -> Result[Int, StdError]:
+    let count = stop - start
+    if count > 0 and row_bytes > 0 and count > h5_total_limit() // row_bytes:
+        return Err(h5_limit("" + int_to_text(count) + " rows of " + int_to_text(row_bytes) + " bytes are more than a frame is built from (" + int_to_text(h5_total_limit()) + " bytes; `allocation_limit_bytes` raises it)"))
+    let done = 0
+    return Ok(done)
+
+pub fn h5_rows(ds: H5Dataset) -> Int:
+    if ds.space.kind == 2:
+        return 0
+    if len(ds.space.dims) == 0:
+        return 1
+    return ds.space.dims[0]
+
+pub fn h5_row_elems(ds: H5Dataset) -> Int:
+    if len(ds.space.dims) <= 1:
+        return 1
+    return h5_prod(list_slice(ds.space.dims, 1, len(ds.space.dims)))
+
+pub fn h5_row_bytes(ds: H5Dataset) -> Int:
+    return h5_row_elems(ds) * ds.type.size
+
+# `count` bytes of the fill value, repeated (zeros when the dataset has none).
+fn h5_fill_run(ds: H5Dataset, count: Int) -> Bytes:
+    if count <= 0:
+        return h5_no_bytes()
+    let size = ds.type.size
+    if not ds.fill.defined or len(ds.fill.value) != size or size == 0 or array_all(array_eq_scalar(array_u8_from_bytes(ds.fill.value), 0)):
+        return array_to_bytes(array_u8_zeros([count]))
+    let whole = count // size
+    let repeated = native_bytes_expand(ds.fill.value, array_i64([0, size]), array_i64_zeros([whole]))
+    match repeated:
+        Ok(data):
+            return data
+        Err(problem):
+            return array_to_bytes(array_u8_zeros([count]))
+
+pub record H5Piece:
+    at: Int
+    data: Bytes
+
+# The decoded bytes of one chunk (the filters run backwards, the size checked).
+fn h5_chunk_data(f: H5File, ds: H5Dataset, chunk: H5Chunk) -> Result[Bytes, StdError]:
+    let whole = h5_chunk_bytes(ds)
+    if chunk.size > f.size:
+        return Err(h5_fail("a chunk claims " + int_to_text(chunk.size) + " stored bytes"))
+    if whole > f.size * 1024 + 67108864 and len(ds.filters) == 0:
+        return Err(h5_fail("a chunk claims " + int_to_text(whole) + " bytes"))
+    let stored = h5_read(f, chunk.addr, chunk.size)?
+    if len(ds.filters) == 0:
+        if len(stored) != whole:
+            return Err(h5_fail("a chunk holds " + int_to_text(len(stored)) + " bytes where " + int_to_text(whole) + " belong"))
+        return Ok(stored)
+    var skip = chunk.mask
+    if int_and(ds.layout.flags, 1) != 0:
+        var partial = false
+        let cd = h5_chunk_dims(ds)
+        var k = 0
+        while k < len(cd):
+            if chunk.coords[k] + cd[k] > ds.space.dims[k]:
+                set partial = true
+            set k = k + 1
+        if partial:
+            set skip = h5_pow2(len(ds.filters)) - 1
+    let out = h5_run_filters(ds.filters, skip, stored, whole, ds.type.size)?
+    if len(out) != whole:
+        return Err(h5_fail("a chunk holds " + int_to_text(len(out)) + " bytes after its filters where " + int_to_text(whole) + " belong"))
+    return Ok(out)
+
+# The bytes of rows `start` to `stop` (dimension 0) of a dataset, every other dimension whole, in the file's byte order.
+pub fn h5_read_rows(f: H5File, ds: H5Dataset, start: Int, stop: Int) -> Result[Bytes, StdError]:
+    let rows = h5_rows(ds)
+    if start < 0 or stop < start or stop > rows:
+        return Err(h5_fail("rows " + int_to_text(start) + " to " + int_to_text(stop) + " are outside a dataset of " + int_to_text(rows)))
+    let row_bytes = h5_row_bytes(ds)
+    let total = (stop - start) * row_bytes
+    if total == 0:
+        return Ok(h5_no_bytes())
+    if total > h5_block_limit():
+        return Err(h5_limit("a block of " + int_to_text(total) + " bytes is more than a run may hold (" + int_to_text(h5_block_limit()) + ")"))
+    let layout = ds.layout
+    if layout.cls == 0:
+        if len(layout.compact) < (stop * row_bytes):
+            return Err(h5_fail("a compact dataset holds fewer bytes than its shape needs"))
+        return Ok(bytes_slice(layout.compact, start * row_bytes, stop * row_bytes))
+    if layout.cls == 1:
+        if h5_is_undef(f, layout.addr):
+            return Ok(h5_fill_run(ds, total))
+        return h5_read(f, layout.addr + start * row_bytes, total)
+    return h5_read_chunked(f, ds, start, stop, total)
+
+fn h5_read_chunked(f: H5File, ds: H5Dataset, start: Int, stop: Int, total: Int) -> Result[Bytes, StdError]:
+    let dims = ds.space.dims
+    let rank = len(dims)
+    let elem = ds.type.size
+    let cd = h5_chunk_dims(ds)
+    if rank == 0:
+        return Err(h5_unsupported("a chunked dataset with no dimensions"))
+    var k = 0
+    while k < rank:
+        if cd[k] < 1:
+            return Err(h5_fail("a chunk dimension of zero"))
+        set k = k + 1
+    let all = h5_chunks(f, ds)?
+    # the extent of the wanted region
+    var org: List[Int] = [start]
+    var ext: List[Int] = [stop - start]
+    set k = 1
+    while k < rank:
+        set org = list_push(org, 0)
+        set ext = list_push(ext, dims[k])
+        set k = k + 1
+    var ostride: List[Int] = []
+    set k = 0
+    while k < rank:
+        set ostride = list_push(ostride, h5_prod(list_slice(ext, k + 1, rank)))
+        set k = k + 1
+    var cstride: List[Int] = []
+    set k = 0
+    while k < rank:
+        set cstride = list_push(cstride, h5_prod(list_slice(cd, k + 1, rank)))
+        set k = k + 1
+    var rows_full = true
+    set k = 1
+    while k < rank:
+        if cd[k] != dims[k]:
+            set rows_full = false
+        set k = k + 1
+    var pieces: List[H5Piece] = []
+    for chunk in all:
+        # does it touch the rows wanted
+        let lo0 = h5_max(chunk.coords[0], start)
+        let hi0 = h5_min(h5_min(chunk.coords[0] + cd[0], stop), dims[0])
+        if lo0 < hi0:
+            var skip = false
+            set k = 1
+            while k < rank:
+                if chunk.coords[k] >= dims[k]:
+                    set skip = true
+                set k = k + 1
+            if not skip:
+                let data = h5_chunk_data(f, ds, chunk)?
+                if rows_full:
+                    let row_bytes = elem * h5_prod(list_slice(cd, 1, rank))
+                    set pieces = list_push(pieces, H5Piece((lo0 - start) * row_bytes, bytes_slice(data, (lo0 - chunk.coords[0]) * row_bytes, (hi0 - chunk.coords[0]) * row_bytes)))
+                else:
+                    set pieces = list_concat(pieces, h5_chunk_pieces(chunk, data, cd, dims, org, ext, ostride, cstride, elem))
+    return h5_join_pieces(ds, pieces, total)
+
+# The runs of the last dimension a chunk puts into the wanted region.
+fn h5_chunk_pieces(chunk: H5Chunk, data: Bytes, cd: List[Int], dims: List[Int], org: List[Int], ext: List[Int], ostride: List[Int], cstride: List[Int], elem: Int) -> List[H5Piece]:
+    let rank = len(cd)
+    var lo: List[Int] = []
+    var hi: List[Int] = []
+    var k = 0
+    while k < rank:
+        let l = h5_max(chunk.coords[k], org[k])
+        let h = h5_min(h5_min(chunk.coords[k] + cd[k], org[k] + ext[k]), dims[k])
+        if l >= h:
+            let none: List[H5Piece] = []
+            return none
+        set lo = list_push(lo, l)
+        set hi = list_push(hi, h)
+        set k = k + 1
+    var out: List[H5Piece] = []
+    let last = rank - 1
+    let run = hi[last] - lo[last]
+    var index = h5_copy_list(lo)
+    var more = true
+    while more:
+        var dest = 0
+        var src = 0
+        var j = 0
+        while j < rank:
+            set dest = dest + (index[j] - org[j]) * ostride[j]
+            set src = src + (index[j] - chunk.coords[j]) * cstride[j]
+            set j = j + 1
+        set out = list_push(out, H5Piece(dest * elem, bytes_slice(data, src * elem, (src + run) * elem)))
+        # advance the odometer over the dimensions before the last
+        var d = last - 1
+        var carried = true
+        while carried and d >= 0:
+            set index = list_set(index, d, index[d] + 1)
+            if index[d] < hi[d]:
+                set carried = false
+            else:
+                set index = list_set(index, d, lo[d])
+                set d = d - 1
+        if d < 0:
+            set more = false
+    return out
+
+fn h5_copy_list(values: List[Int]) -> List[Int]:
+    return list_slice(values, 0, len(values))
+
+fn h5_piece_at(a: H5Piece, b: H5Piece) -> Int:
+    if a.at < b.at:
+        return -1
+    if a.at > b.at:
+        return 1
+    return 0
+
+# The pieces in order, the places no chunk covered filled.
+fn h5_join_pieces(ds: H5Dataset, pieces: List[H5Piece], total: Int) -> Result[Bytes, StdError]:
+    if len(pieces) == 0:
+        return Ok(h5_fill_run(ds, total))
+    let ordered = sort_by(pieces, h5_piece_at)
+    var out: List[Bytes] = []
+    var position = 0
+    for piece in ordered:
+        if piece.at < position:
+            return Err(h5_fail("two chunks cover the same elements"))
+        if piece.at > position:
+            set out = list_push(out, h5_fill_run(ds, piece.at - position))
+        set out = list_push(out, piece.data)
+        set position = piece.at + len(piece.data)
+    if position > total:
+        return Err(h5_fail("chunks reach past the data"))
+    if position < total:
+        set out = list_push(out, h5_fill_run(ds, total - position))
+    return Ok(bytes_join(out))
+
+# ---------------------------------------------------------------------------------------------------------------
+# Navigating the tree
+# ---------------------------------------------------------------------------------------------------------------
+
+pub record H5Node:
+    path: Text
+    kind: Text
+    addr: Int
+    target: Text
+
+# What a path names: `group`, `dataset`, `datatype`; follows soft links.
+pub fn h5_split_path(path: Text) -> List[Text]:
+    var out: List[Text] = []
+    for part in text_split_native(path, "/"):
+        if part != "" and part != ".":
+            set out = list_push(out, part)
+    return out
+
+pub fn h5_resolve(f: H5File, path: Text, depth: Int) -> Result[H5Header, StdError]:
+    if depth > 40:
+        return Err(h5_fail("soft links nest too deep (or form a cycle)"))
+    var addr = f.root
+    var current = h5_header(f, addr)?
+    var walked = ""
+    for part in h5_split_path(path):
+        let links = h5_group_links(f, current)?
+        var found = false
+        for link in links:
+            if link.name == part and not found:
+                set found = true
+                if link.kind == 0:
+                    set addr = link.addr
+                    set current = h5_header(f, addr)?
+                else if link.kind == 1:
+                    var target = link.target
+                    if not text_starts_with(target, "/"):
+                        set target = walked + "/" + target
+                    set current = h5_resolve(f, target, depth + 1)?
+                else:
+                    return Err(h5_unsupported("an external link to " + link.file))
+        if not found:
+            return Err(StdError("E_FRAME_COLUMN", "HDF5: there is no object `" + path + "` in the file", "", 0, 0))
+        set walked = walked + "/" + part
+    return Ok(current)
+
+# Every group, dataset and named datatype under `path`, depth first in name order, each once (a hard link to an object already
+# listed is listed under its other name, but not entered again).
+pub record H5Walk:
+    nodes: List[H5Node]
+    seen: List[Int]
+
+pub fn h5_walk(f: H5File, path: Text) -> Result[List[H5Node], StdError]:
+    let root = h5_resolve(f, path, 0)?
+    var base = path
+    if not text_starts_with(base, "/"):
+        set base = "/" + base
+    if base == "/":
+        set base = ""
+    let none: List[H5Node] = []
+    let walked = h5_walk_group(f, root, base, H5Walk(none, [root.addr]), 0)?
+    return Ok(walked.nodes)
+
+fn h5_walk_group(f: H5File, header: H5Header, path: Text, state: H5Walk, depth: Int) -> Result[H5Walk, StdError]:
+    if depth > 64:
+        return Err(h5_fail("groups nest deeper than 64 levels"))
+    var nodes = state.nodes
+    var seen = state.seen
+    let links = h5_group_links(f, header)?
+    for link in links:
+        let child_path = path + "/" + link.name
+        if link.kind == 1:
+            set nodes = list_push(nodes, H5Node(child_path, "soft", f.undef, link.target))
+        else if link.kind == 2:
+            set nodes = list_push(nodes, H5Node(child_path, "external", f.undef, link.file + ":" + link.target))
+        else:
+            let child = h5_header(f, link.addr)?
+            if h5_is_group(child):
+                set nodes = list_push(nodes, H5Node(child_path, "group", link.addr, ""))
+                if not list_contains(seen, link.addr):
+                    set seen = list_push(seen, link.addr)
+                    let inner = h5_walk_group(f, child, child_path, H5Walk(nodes, seen), depth + 1)?
+                    set nodes = inner.nodes
+                    set seen = inner.seen
+            else if h5_is_dataset(child):
+                set nodes = list_push(nodes, H5Node(child_path, "dataset", link.addr, ""))
+            else:
+                set nodes = list_push(nodes, H5Node(child_path, "datatype", link.addr, ""))
+    return Ok(H5Walk(nodes, seen))

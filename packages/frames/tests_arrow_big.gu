@@ -1,0 +1,36 @@
+# A frame of eight million rows is written to a Feather or Arrow file with the default limits: the file is cut into batches that are
+# written as they are made, so no value is as large as the file (a file built in memory as one value is still an `Err` that says to
+# write it to a path, not a stopped program). fixtures/binary/hdf5/_written/big_*.arrow are opened with pandas by
+# evaluation/development/frames/verify_hdf5_written.py.
+
+import "src/lib.gu"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn eight_million() -> Frame:
+    let rows = 8000000
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    match frame_new([column_from_i64("id", numbers, valid), column_from_f64("x", array_mul_scalar(array_to_f64(numbers), 0.5), valid)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn test_eight_million_rows_to_feather() -> Unit:
+    match frame_write_feather(eight_million(), "fixtures/binary/hdf5/_written/big_8m.feather", "uncompressed"):
+        Ok(rows):
+            assert(rows == 8000000)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+
+fn test_a_big_frame_as_bytes_is_an_err_that_says_to_write_a_path() -> Unit:
+    match frame_write_arrow_file_bytes(eight_million(), arrow_write_options()):
+        Ok(_data):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "write it to a path"))

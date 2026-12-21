@@ -1,0 +1,1639 @@
+# Writing frames to HDF5 files the way pandas' `to_hdf` and `HDFStore.append` lay them out (PyTables conventions), so pandas, PyTables
+# and h5py open the file: the `fixed` format (one array per block, object columns as pickles) and the `table` format (one compound
+# dataset; the index, blocks of columns of one type, and data columns that can be queried), with the attributes, pickled lists and
+# `info` dictionaries pandas reads back. Nothing is run when a pickle is made: the writer only builds its text.
+
+import "std:text"
+import "std:math"
+import "std:json"
+import "factorize.gu"
+import "column.gu"
+import "frame.gu"
+import "kinds_category.gu"
+import "kinds_narrow.gu"
+import "hdf5_base.gu"
+import "hdf5_write.gu"
+import "source.gu"
+import "docio.gu"
+
+pub fn hw_lazy_rows() -> Int:
+    return 131072
+
+# A column of up to `hw_lazy_rows` rows is made at once, unless its bytes are more than this: wide text is made a run of rows at a time
+# however few its rows are (a value of the run is at most `max_file_bytes`).
+pub fn hw_lazy_bytes() -> Int:
+    return 4194304
+
+# Whether the text of a column is more than `hw_lazy_bytes` (the texts as UTF-8, a missing cell as nothing).
+pub fn hw_text_heavy(c: Column) -> Bool:
+    if column_kind(c) != "text" or column_len(c) == 0:
+        return false
+    var lens: List[Int] = []
+    for entry in column_dictionary(c):
+        set lens = list_push(lens, len(entry))
+    if len(lens) == 0:
+        return false
+    let codes = array_clip(column_codes(c), 0, len(lens) - 1)
+    let sizes = array_take(array_i64(lens), codes)
+    let present = column_valid(c)
+    return array_sum(array_where(present, sizes, array_i64_full([column_len(c)], 0))) > hw_lazy_bytes()
+
+pub fn hw_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", "HDF5: " + message, "", 0, 0)
+
+fn hw_unsupported(message: Text) -> StdError:
+    return StdError("E_FRAME_FORMAT", "HDF5: " + message, "", 0, 0)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------------------------------------------
+
+# What a write takes: `format` fixed or table; `mode` `a` (add to the file, replacing the key), `w` (a new file) or `r+` (the file
+# must be there); `append` adds rows to a table at the key; `data_columns` the columns a table keeps apart so that they can be
+# queried (`*` for all); `complevel` 0 to 9 and `complib` zlib or bzip2; `min_itemsize` the width in bytes of a text column
+# (`*` for all); `nan_rep` the text stored for a missing text cell (a table); `dropna` leaves out rows of a table where every value
+# is missing; `index` is accepted for pandas' sake (no PyTables index is built); `series` writes a one-column frame as a series.
+pub record HdfWriteOptions:
+    format: Text
+    mode: Text
+    append: Bool
+    data_columns: List[Text]
+    complevel: Int
+    complib: Text
+    min_itemsize: Map[Text, Int]
+    nan_rep: Text
+    dropna: Bool
+    index: Bool
+    encoding: Text
+    errors: Text
+    series: Bool
+
+pub fn hdf_write_options() -> HdfWriteOptions:
+    let none: List[Text] = []
+    let sizes: Map[Text, Int] = {}
+    return HdfWriteOptions("fixed", "a", false, none, 0, "zlib", sizes, "", false, true, "UTF-8", "strict", false)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Pickle text (protocol 0, no memo): the attributes PyTables stores for a Python list, tuple, dictionary, string or number
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hw_codepoint(raw: Bytes) -> Int:
+    let n = len(raw)
+    let b0 = h5_byte(raw, 0)
+    if n == 1:
+        return b0
+    if n == 2:
+        return (b0 % 32) * 64 + h5_byte(raw, 1) % 64
+    if n == 3:
+        return (b0 % 16) * 4096 + (h5_byte(raw, 1) % 64) * 64 + h5_byte(raw, 2) % 64
+    return (b0 % 8) * 262144 + (h5_byte(raw, 1) % 64) * 4096 + (h5_byte(raw, 2) % 64) * 64 + h5_byte(raw, 3) % 64
+
+fn hw_hex(value: Int, digits: Int) -> Text:
+    let table = text_chars("0123456789abcdef")
+    var out = ""
+    var v = value
+    var k = 0
+    while k < digits:
+        set out = table[v % 16] + out
+        set v = v // 16
+        set k = k + 1
+    return out
+
+# `V...`: a Python text; every character beyond ASCII (and the backslash and the line breaks) as an escape.
+pub fn pk_text(s: Text) -> Text:
+    var out = "V"
+    for ch in text_chars(s):
+        let raw = bytes_from_text(ch)
+        let code = hw_codepoint(raw)
+        if code == 92 or code == 10 or code == 13 or code == 0 or code >= 127:
+            if code >= 65536:
+                set out = out + "\\U" + hw_hex(code, 8)
+            else:
+                set out = out + "\\u" + hw_hex(code, 4)
+        else:
+            set out = out + ch
+    return out + "\n"
+
+pub fn pk_none() -> Text:
+    return "N"
+
+pub fn pk_int(n: Int) -> Text:
+    return "I" + int_to_text(n) + "\n"
+
+pub fn pk_bool(b: Bool) -> Text:
+    if b:
+        return "I01\n"
+    return "I00\n"
+
+pub fn pk_list(items: List[Text]) -> Text:
+    var out = "(l"
+    for item in items:
+        set out = out + item + "a"
+    return out
+
+pub fn pk_tuple(items: List[Text]) -> Text:
+    var out = "("
+    for item in items:
+        set out = out + item
+    return out + "t"
+
+# A dictionary from the (key, value) texts in order.
+pub fn pk_dict(keys: List[Text], values: List[Text]) -> Text:
+    var out = "(d"
+    var k = 0
+    while k < len(keys):
+        set out = out + keys[k] + values[k] + "s"
+        set k = k + 1
+    return out
+
+pub fn pk_texts(values: List[Text]) -> Text:
+    var items: List[Text] = []
+    for v in values:
+        set items = list_push(items, pk_text(v))
+    return pk_list(items)
+
+# The whole pickle, as the bytes of an attribute.
+pub fn pk_attr(name: Text, value: Text) -> Bytes:
+    return w5_attr_ascii(name, value + ".")
+
+fn hw_weekday(name: Text) -> Int:
+    let days = text_split_native("MON TUE WED THU FRI SAT SUN", " ")
+    var k = 0
+    while k < 7:
+        if days[k] == name:
+            return k
+        set k = k + 1
+    return 0 - 1
+
+fn hw_month(name: Text) -> Int:
+    let months = text_split_native("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC", " ")
+    var k = 0
+    while k < 12:
+        if months[k] == name:
+            return k + 1
+        set k = k + 1
+    return 0 - 1
+
+# The pickle of the pandas offset a period frequency names (`M`, `Q-JUN`, `W-WED`, `h`, ...).
+pub fn pk_offset(freq: Text) -> Result[Text, StdError]:
+    var base = freq
+    var anchor = ""
+    let dash = text_find(freq, "-", 0)
+    if dash >= 0:
+        set base = text_slice(freq, 0, dash)
+        set anchor = text_slice(freq, dash + 1, len(freq))
+    let head = "cpandas._libs.tslibs.offsets\n"
+    var name = ""
+    var extra = ""
+    if base == "D":
+        set name = "Day"
+    else if base == "M" or base == "ME":
+        set name = "MonthEnd"
+    else if base == "h" or base == "H":
+        set name = "Hour"
+    else if base == "min" or base == "T":
+        set name = "Minute"
+    else if base == "s" or base == "S":
+        set name = "Second"
+    else if base == "ms" or base == "L":
+        set name = "Milli"
+    else if base == "us" or base == "U":
+        set name = "Micro"
+    else if base == "ns" or base == "N":
+        set name = "Nano"
+    else if base == "B":
+        set name = "BusinessDay"
+        set extra = "cdatetime\ntimedelta\n(I0\nI0\nI0\ntR"
+    else if base == "Y" or base == "A" or base == "YE":
+        set name = "YearEnd"
+        var month = 12
+        if anchor != "":
+            set month = hw_month(anchor)
+        if month < 1:
+            return Err(hw_unsupported("a period frequency `" + freq + "`"))
+        set extra = pk_int(month)
+    else if base == "Q" or base == "QE":
+        set name = "QuarterEnd"
+        var month = 12
+        if anchor != "":
+            set month = hw_month(anchor)
+        if month < 1:
+            return Err(hw_unsupported("a period frequency `" + freq + "`"))
+        set extra = pk_int(month)
+    else if base == "W":
+        set name = "Week"
+        var day = 6
+        if anchor != "":
+            set day = hw_weekday(anchor)
+        if day < 0:
+            return Err(hw_unsupported("a period frequency `" + freq + "`"))
+        set extra = pk_int(day)
+    else:
+        return Err(hw_unsupported("a period frequency `" + freq + "`"))
+    return Ok(head + name + "\n(I1\nI00\n" + extra + "tR")
+
+# The alias pandas writes in a period column's dtype (`period[M]`): the frequency with its `ME` style names as `M`.
+fn hw_period_alias(freq: Text) -> Text:
+    if freq == "ME":
+        return "M"
+    if freq == "YE":
+        return "Y"
+    if freq == "QE":
+        return "Q"
+    return freq
+
+# ---------------------------------------------------------------------------------------------------------------
+# One column, as the bytes PyTables keeps for it
+# ---------------------------------------------------------------------------------------------------------------
+
+# kind: int, uint, float, bool, str, time, delta, period, cat, json. `dtype` is the numpy dtype name pandas records in the table's
+# `_dtype` attribute (`datetime64[us]`, `period[M]`, `bytes24`: eight times the width, and so on); `width` the bytes of one value;
+# `raw` the values as little-endian bytes (a text padded with zero bytes to its width); `base` the PyTables type of one value
+# (`i1`, `u8`, `f4`, `S12`).
+pub record HwCol:
+    name: Text
+    kind: Text
+    dtype: Text
+    base: Text
+    width: Int
+    raw: Bytes
+    tz: Text
+    freq: Text
+    ordered: Bool
+    cats: List[Column]
+    nan_rep: Text
+    missing: Bool
+    dictionary: List[Text]
+    codes: Array[i64]
+    valid: Array[bool]
+    rows: Int
+    json: Bool
+    src: Column
+    lazy: Bool
+    slicer: fn(Int, Int) -> Result[Bytes, StdError]
+
+fn hw_meta_text(meta: Map[Text, Text], key: Text, fallback: Text) -> Text:
+    match map_get(meta, key):
+        Some(v):
+            return v
+        None:
+            return fallback
+
+fn hw_size_of(sizes: Map[Text, Int], key: Text) -> Int:
+    match map_get(sizes, key):
+        Some(v):
+            return v
+        None:
+            return 0
+
+fn hw_no_cats() -> List[Column]:
+    let none: List[Column] = []
+    return none
+
+fn hw_no_texts() -> List[Text]:
+    let none: List[Text] = []
+    return none
+
+fn hw_int_min() -> Int:
+    return 0 - 9223372036854775807 - 1
+
+fn hw_make(c: Column, kind: Text, dtype: Text, base: Text, width: Int, raw: Bytes, rows: Int) -> HwCol:
+    return HwCol(column_name(c), kind, dtype, base, width, raw, "", "", false, hw_no_cats(), "", false, hw_no_texts(), array_i64_zeros([0]), array_bool_zeros([0]), rows, false, c, false, hw_raw_slicer(raw, width))
+
+# The rows `a` to `b` of values of `width` bytes in `raw`.
+fn hw_raw_slicer(raw: Bytes, width: Int) -> fn(Int, Int) -> Result[Bytes, StdError]:
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        return Ok(bytes_slice(raw, a * width, b * width))
+    return cut
+
+# The rows `a` to `b` of a column's mask (an empty mask, no cell missing, stays empty).
+fn hw_vslice(valid: Array[bool], a: Int, b: Int) -> Array[bool]:
+    if array_size(valid) == 0:
+        return valid
+    return array_slice(valid, a, b)
+
+# The 8 bytes of every missing float set to a NaN (the value under a missing cell is a placeholder).
+fn hw_f64_bytes(floats: Array[f64], valid: Array[bool]) -> Bytes:
+    if array_size(valid) == 0 or array_all(valid):
+        return array_to_bytes(floats)
+    let bits = array_i64_from_bytes(array_to_bytes(floats))
+    let nan = array_i64_full([array_size(valid)], 9221120237041090560)
+    return array_to_bytes(array_where(valid, bits, nan))
+
+fn hw_f32_bytes(data: Bytes, valid: Array[bool]) -> Bytes:
+    if array_size(valid) == 0 or array_all(valid):
+        return data
+    let bits = array_i32_from_bytes(data)
+    let nan = array_i32_full([array_size(valid)], 2143289344)
+    return array_to_bytes(array_where(valid, bits, nan))
+
+# Integers with a missing cell can only be stored as floats (what pandas' own conversion gives); a value that a float cannot
+# hold exactly is refused.
+fn hw_ints_as_floats(name: Text, ints: Array[i64], valid: Array[bool]) -> Result[Bytes, StdError]:
+    let zero = array_i64_zeros([array_size(valid)])
+    let present = array_where(valid, ints, zero)
+    if array_max(present) > 9007199254740992 or array_min(present) < 0 - 9007199254740992:
+        return Err(hw_fail("column `" + name + "` has missing cells and values beyond 2^53, which a float column cannot hold exactly; HDF5 cannot store missing integers"))
+    return Ok(hw_f64_bytes(array_to_f64(present), valid))
+
+fn hw_nat(ints: Array[i64], valid: Array[bool]) -> Array[i64]:
+    if array_size(valid) == 0 or array_all(valid):
+        return ints
+    return array_where(valid, ints, array_i64_full([array_size(valid)], hw_int_min()))
+
+fn hw_unit(c: Column) -> Result[Text, StdError]:
+    let meta = column_meta(c)
+    let unit = hw_meta_text(meta, "unit", "us")
+    if unit != "s" and unit != "ms" and unit != "us" and unit != "ns":
+        return Err(hw_unsupported("column `" + column_name(c) + "` holds times in `" + unit + "`, and HDF5 files written by pandas hold seconds, milliseconds, microseconds or nanoseconds"))
+    return Ok(unit)
+
+fn hw_code_width(count: Int) -> Int:
+    if count < 128:
+        return 1
+    if count < 32768:
+        return 2
+    return 4
+
+fn hw_code_bytes(codes: Array[i64], width: Int) -> Bytes:
+    if width == 1:
+        return array_to_bytes(array_to_i8(codes))
+    if width == 2:
+        return array_to_bytes(array_to_i16(codes))
+    return array_to_bytes(array_to_i32(codes))
+
+fn hw_is_utf8(encoding: Text) -> Bool:
+    let e = text_lower(encoding)
+    return e == "utf-8" or e == "utf8" or e == "utf_8"
+
+# The bytes of a text in the file's encoding.
+fn hw_encode(e: Text, opts: HdfWriteOptions) -> Result[Bytes, StdError]:
+    if hw_is_utf8(opts.encoding):
+        return Ok(bytes_from_text(e))
+    return source_encode(e, opts.encoding, opts.errors, "")
+
+fn hw_encode_all(texts: List[Text], opts: HdfWriteOptions) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    for e in texts:
+        set out = list_push(out, hw_encode(e, opts)?)
+    return Ok(out)
+
+# `raw` padded with zero bytes to `width` (an entry no row uses may be longer, and is cut).
+fn hw_fit(raw: Bytes, width: Int) -> Bytes:
+    if len(raw) > width:
+        return bytes_slice(raw, 0, width)
+    return w5_cat([raw, w5_zeros(width - len(raw))])
+
+# The table of a text column's cells: each dictionary entry (then the sentinel for a missing cell) as `width` bytes, zero-padded (an entry no
+# row uses may be longer, and is cut), made a group of entries at a time.
+fn hw_text_table(dictionary: List[Text], width: Int, sentinel: Bytes, opts: HdfWriteOptions) -> Result[Bytes, StdError]:
+    var groups: List[Bytes] = []
+    var batch: List[Bytes] = []
+    for e in dictionary:
+        set batch = list_push(batch, hw_fit(hw_encode(e, opts)?, width))
+        if len(batch) >= 4096:
+            set groups = list_push(groups, w5_cat(batch))
+            set batch = []
+    set batch = list_push(batch, hw_fit(sentinel, width))
+    set groups = list_push(groups, w5_cat(batch))
+    return Ok(w5_cat(groups))
+
+# The longest of the texts the rows use, in bytes (`lens` the length of each dictionary entry).
+fn hw_longest(lens: Array[i64], codes: Array[i64], valid: Array[bool], rows: Int) -> Int:
+    let count = array_size(lens)
+    if rows == 0 or count == 0:
+        return 0
+    var use = codes
+    if array_size(valid) > 0:
+        set use = array_where(valid, codes, array_i64_zeros([rows]))
+    let each = array_take(lens, array_clip(use, 0, count - 1))
+    if array_size(valid) > 0:
+        return array_max(array_where(valid, each, array_i64_zeros([rows])))
+    return array_max(each)
+
+# The length in bytes of each dictionary entry once encoded, made a group of entries at a time.
+fn hw_encoded_lens(texts: List[Text], opts: HdfWriteOptions) -> Result[Array[i64], StdError]:
+    var groups: List[Array[i64]] = []
+    var batch: List[Int] = []
+    for e in texts:
+        set batch = list_push(batch, len(hw_encode(e, opts)?))
+        if len(batch) >= 4096:
+            set groups = list_push(groups, array_i64(batch))
+            set batch = []
+    set groups = list_push(groups, array_i64(batch))
+    return Ok(array_concat(groups))
+
+# The cells `a` to `b` of a text column as bytes of `width` each; a missing cell is `rep`. `table` is `hw_text_table` (empty: the cells are
+# encoded one by one, for a dictionary too large to keep as a table).
+fn hw_text_raw(c: Column, opts: HdfWriteOptions, width: Int, rep: Text, table: Bytes, a: Int, b: Int) -> Result[Bytes, StdError]:
+    let dictionary = column_dictionary(c)
+    let n = b - a
+    let codes = array_slice(c.codes, a, b)
+    let valid = hw_vslice(c.valid, a, b)
+    let d = len(dictionary)
+    if len(table) > 0:
+        var use = codes
+        if array_size(valid) > 0:
+            set use = array_where(valid, codes, array_i64_full([n], d))
+        let offsets = array_i64_range(0, (d + 2) * width, width)
+        match native_bytes_expand(table, offsets, use):
+            Ok(raw):
+                return Ok(raw)
+            Err(problem):
+                return Err(hw_fail(problem.message))
+    let sentinel = hw_fit(hw_encode(rep, opts)?, width)
+    var parts: List[Bytes] = []
+    var r = 0
+    while r < n:
+        if array_size(valid) > 0 and not array_get(valid, r):
+            set parts = list_push(parts, sentinel)
+        else:
+            set parts = list_push(parts, hw_fit(hw_encode(dictionary[array_get(codes, r)], opts)?, width))
+        set r = r + 1
+    return Ok(w5_cat(parts))
+
+# Whether a row that is present holds the dictionary entry `at`.
+fn hw_entry_used(codes: Array[i64], valid: Array[bool], at: Int) -> Bool:
+    let hit = array_eq_scalar(codes, at)
+    if array_size(valid) > 0:
+        return array_any(array_and(hit, valid))
+    return array_any(hit)
+
+fn hw_sentinel(dictionary: List[Text], codes: Array[i64], valid: Array[bool], rep: Text) -> Text:
+    if rep != "":
+        return rep
+    var s = "nan"
+    var again = true
+    while again:
+        set again = false
+        var k = 0
+        for e in dictionary:
+            if e == s and hw_entry_used(codes, valid, k):
+                set again = true
+            set k = k + 1
+        if again:
+            set s = "_" + s + "_"
+    return s
+
+# The bytes of the cells `a` to `b` of `c`: `width` the bytes of one cell in the file, `rep` (a text column) what a missing cell is
+# written as, `gaps` whether the column has a missing cell anywhere, `table` the text table (see `hw_text_raw`).
+fn hw_raw(c: Column, opts: HdfWriteOptions, width: Int, rep: Text, gaps: Bool, table: Bytes, a: Int, b: Int) -> Result[Bytes, StdError]:
+    let kind = column_kind(c)
+    let n = b - a
+    let valid = hw_vslice(c.valid, a, b)
+    if kind == "i64":
+        let ints = array_slice(c.ints, a, b)
+        if gaps:
+            return hw_ints_as_floats(column_name(c), ints, valid)
+        return Ok(array_to_bytes(ints))
+    if kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32":
+        if gaps:
+            let wide = column_widen(column_take(c, array_i64_range(a, b, 1)))?
+            return hw_ints_as_floats(column_name(c), wide.ints, valid)
+        return Ok(bytes_slice(c.data, a * width, b * width))
+    if kind == "u64":
+        return Ok(bytes_slice(c.data, a * 8, b * 8))
+    if kind == "f64":
+        return Ok(hw_f64_bytes(array_slice(c.floats, a, b), valid))
+    if kind == "f32":
+        return Ok(hw_f32_bytes(bytes_slice(c.data, a * 4, b * 4), valid))
+    if kind == "bool":
+        let ones = array_i64_full([n], 1)
+        let zeros = array_i64_zeros([n])
+        return Ok(array_to_bytes(array_to_u8(array_where(array_slice(c.flags, a, b), ones, zeros))))
+    if kind == "timestamp" or kind == "duration" or kind == "period":
+        return Ok(array_to_bytes(hw_nat(array_slice(c.ints, a, b), valid)))
+    if kind == "date":
+        let micros = array_mul_scalar(array_slice(c.ints, a, b), 86400000000)
+        return Ok(array_to_bytes(hw_nat(micros, valid)))
+    if kind == "category":
+        let codes = column_ints(column_category_codes(c)?)
+        return Ok(hw_code_bytes(array_slice(codes, a, b), width))
+    if kind == "text":
+        return hw_text_raw(c, opts, width, rep, table, a, b)
+    return Err(hw_unsupported("column `" + column_name(c) + "` is of kind `" + kind + "`, which a pandas HDF5 file cannot hold"))
+
+# The column as a `HwCol`: its bytes at once (a column of up to `hw_lazy_rows` rows), or a `slicer` that gives any run of its cells (a
+# larger one is never one value; what a write could refuse is checked here, before the file is begun).
+fn hw_built(c: Column, opts: HdfWriteOptions, kind: Text, dtype: Text, base: Text, width: Int, rep: Text, gaps: Bool, table: Bytes) -> Result[HwCol, StdError]:
+    let rows = column_len(c)
+    if rows <= hw_lazy_rows() and rows * width <= hw_lazy_bytes():
+        return Ok(hw_make(c, kind, dtype, base, width, hw_raw(c, opts, width, rep, gaps, table, 0, rows)?, rows))
+    let sk = column_kind(c)
+    if gaps or (sk == "text" and not hw_is_utf8(opts.encoding)):
+        var at = 0
+        while at < rows:
+            let upto = h5_min(rows, at + 262144)
+            let _checked = hw_raw(c, opts, width, rep, gaps, table, at, upto)?
+            set at = upto
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        return hw_raw(c, opts, width, rep, gaps, table, a, b)
+    let out = hw_make(c, kind, dtype, base, width, w5_empty(), rows)
+    return Ok(HwCol(out.name, out.kind, out.dtype, out.base, out.width, out.raw, "", "", false, hw_no_cats(), "", false, hw_no_texts(), out.codes, out.valid, rows, false, c, true, cut))
+
+# The column prepared for writing. `min_size` is the width in bytes a text column must have at least.
+pub fn hw_column(c: Column, opts: HdfWriteOptions) -> Result[HwCol, StdError]:
+    return hw_column_with(c, opts, true)
+
+# `texts_as_cells` false: a text column's cells are not made as bytes of one width (a fixed frame keeps its texts as a pickle).
+pub fn hw_column_with(c: Column, opts: HdfWriteOptions, texts_as_cells: Bool) -> Result[HwCol, StdError]:
+    let kind = column_kind(c)
+    let rows = column_len(c)
+    let gaps = column_missing(c) > 0
+    var out = hw_make(c, "int", "int64", "i8", 8, w5_empty(), rows)
+    if kind == "i64":
+        if gaps:
+            return hw_built(c, opts, "float", "float64", "f8", 8, "", gaps, w5_empty())
+        return hw_built(c, opts, "int", "int64", "i8", 8, "", gaps, w5_empty())
+    if kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32":
+        if gaps:
+            return hw_built(c, opts, "float", "float64", "f8", 8, "", gaps, w5_empty())
+        let width = kind_narrow_width(kind)
+        var dtype = "int" + int_to_text(width * 8)
+        var base = "i" + int_to_text(width)
+        var k = "int"
+        if text_starts_with(kind, "u"):
+            set dtype = "uint" + int_to_text(width * 8)
+            set base = "u" + int_to_text(width)
+            set k = "uint"
+        return hw_built(c, opts, k, dtype, base, width, "", gaps, w5_empty())
+    if kind == "u64":
+        if gaps:
+            return Err(hw_fail("column `" + column_name(c) + "` is unsigned 64-bit with missing cells, which HDF5 cannot store"))
+        return hw_built(c, opts, "uint", "uint64", "u8", 8, "", gaps, w5_empty())
+    if kind == "f64":
+        return hw_built(c, opts, "float", "float64", "f8", 8, "", gaps, w5_empty())
+    if kind == "f32":
+        return hw_built(c, opts, "float", "float32", "f4", 4, "", gaps, w5_empty())
+    if kind == "bool":
+        if gaps:
+            return Err(hw_fail("column `" + column_name(c) + "` is a boolean column with missing cells, which HDF5 cannot store as booleans"))
+        return hw_built(c, opts, "bool", "bool", "b1", 1, "", gaps, w5_empty())
+    if kind == "timestamp":
+        let unit = hw_unit(c)?
+        set out = hw_built(c, opts, "time", "datetime64[" + unit + "]", "i8", 8, "", gaps, w5_empty())?
+        let zone = hw_meta_text(column_meta(c), "tz", "")
+        if zone != "":
+            set out = HwCol(out.name, out.kind, out.dtype, out.base, out.width, out.raw, zone, "", false, hw_no_cats(), "", false, hw_no_texts(), out.codes, out.valid, rows, false, out.src, out.lazy, out.slicer)
+        return Ok(out)
+    if kind == "date":
+        return hw_built(c, opts, "time", "datetime64[us]", "i8", 8, "", gaps, w5_empty())
+    if kind == "duration":
+        let unit = hw_unit(c)?
+        return hw_built(c, opts, "delta", "timedelta64[" + unit + "]", "i8", 8, "", gaps, w5_empty())
+    if kind == "period":
+        let freq = hw_meta_text(column_meta(c), "freq", "D")
+        let offset = pk_offset(freq)?
+        let alias = hw_period_alias(freq)
+        set out = hw_built(c, opts, "period", "period[" + alias + "]", "i8", 8, "", gaps, w5_empty())?
+        return Ok(HwCol(out.name, out.kind, out.dtype, out.base, out.width, out.raw, "", freq, false, hw_no_cats(), "", false, hw_no_texts(), out.codes, out.valid, rows, false, out.src, out.lazy, out.slicer))
+    if kind == "category":
+        let cats = column_categories(c)?
+        let width = hw_code_width(column_len(cats))
+        var dtype = "int8"
+        var base = "i1"
+        if width == 2:
+            set dtype = "int16"
+            set base = "i2"
+        if width == 4:
+            set dtype = "int32"
+            set base = "i4"
+        set out = hw_built(c, opts, "cat", dtype, base, width, "", gaps, w5_empty())?
+        return Ok(HwCol(out.name, out.kind, out.dtype, out.base, out.width, out.raw, "", "", column_is_ordered(c), [cats], "", false, hw_no_texts(), out.codes, out.valid, rows, false, out.src, out.lazy, out.slicer))
+    if kind == "text":
+        let dictionary = column_dictionary(c)
+        let lens = hw_encoded_lens(dictionary, opts)?
+        var size = hw_longest(lens, c.codes, c.valid, rows)
+        var rep = ""
+        var has_missing = false
+        if gaps:
+            set has_missing = true
+            set rep = hw_sentinel(dictionary, c.codes, c.valid, opts.nan_rep)
+            set size = h5_max(size, len(hw_encode(rep, opts)?))
+        set size = h5_max(size, hw_size_of(opts.min_itemsize, column_name(c)))
+        set size = h5_max(size, hw_size_of(opts.min_itemsize, "*"))
+        set size = h5_max(size, 1)
+        var table = w5_empty()
+        if texts_as_cells and (len(dictionary) + 1) * size <= 8388608:
+            set table = hw_text_table(dictionary, size, hw_encode(rep, opts)?, opts)?
+        set out = hw_built(c, opts, "str", "bytes" + int_to_text(size * 8), "S" + int_to_text(size), size, rep, gaps, table)?
+        return Ok(HwCol(out.name, out.kind, out.dtype, out.base, out.width, out.raw, "", "", false, hw_no_cats(), rep, has_missing, dictionary, c.codes, c.valid, rows, false, out.src, out.lazy, out.slicer))
+    return Err(hw_unsupported("column `" + column_name(c) + "` is of kind `" + kind + "`, which a pandas HDF5 file cannot hold"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The table format
+# ---------------------------------------------------------------------------------------------------------------
+
+# A member of the compound row: the index (`count` 1), a block of columns of one type (`count` columns, each `elem` bytes) or one
+# data column.
+record HwMember:
+    name: Text
+    base: Text
+    count: Int
+    elem: Int
+    raw: Bytes
+    cols: List[HwCol]
+    block: Bool
+    slicer: fn(Int, Int) -> Result[Bytes, StdError]
+
+fn hw_member_type(base: Text) -> Bytes:
+    if base == "b1":
+        return w5_type_bitfield()
+    let kind = text_slice(base, 0, 1)
+    let n = unwrap(text_parse_int(text_slice(base, 1, len(base))))
+    if kind == "i":
+        return w5_type_int(n, true)
+    if kind == "u":
+        return w5_type_int(n, false)
+    if kind == "f":
+        return w5_type_float(n)
+    return w5_type_string(n)
+
+fn hw_member_dtype(m: HwMember) -> Bytes:
+    let base = hw_member_type(m.base)
+    if m.block:
+        return w5_type_array(m.count, base, m.elem)
+    return base
+
+fn hw_fill_attr(name: Text, base: Text) -> Bytes:
+    let kind = text_slice(base, 0, 1)
+    let n = unwrap(text_parse_int(text_slice(base, 1, len(base))))
+    if kind == "S":
+        return w5_attr(name, w5_type_string(1), w5_space_scalar(), bytes_from_ints([0]))
+    if base == "b1":
+        return w5_attr(name, w5_type_bitfield(), w5_space_scalar(), bytes_from_ints([0]))
+    return w5_attr(name, hw_member_type(base), w5_space_scalar(), w5_zeros(n))
+
+# The rows `a` to `b` as the numbers a..b-1 of 8 bytes each (the index of a frame with none).
+fn hw_range_slicer() -> fn(Int, Int) -> Result[Bytes, StdError]:
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        return Ok(array_to_bytes(array_i64_range(a, b, 1)))
+    return cut
+
+# The rows `a` to `b` of columns interleaved into rows of all of them (columns of one type: a block).
+fn hw_interleave_slicer(cols: List[HwCol]) -> fn(Int, Int) -> Result[Bytes, StdError]:
+    var widths: List[Int] = []
+    for c in cols:
+        set widths = list_push(widths, c.width)
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        var parts: List[Bytes] = []
+        for c in cols:
+            let slicer = c.slicer
+            set parts = list_push(parts, slicer(a, b)?)
+        return Ok(hw_interleave(parts, widths, b - a))
+    return cut
+
+# The rows `a` to `b` of members joined into rows of all of them.
+fn hw_members_slicer(members: List[HwMember]) -> fn(Int, Int) -> Result[Bytes, StdError]:
+    var widths: List[Int] = []
+    for m in members:
+        set widths = list_push(widths, m.count * m.elem)
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        var parts: List[Bytes] = []
+        for m in members:
+            let slicer = m.slicer
+            set parts = list_push(parts, slicer(a, b)?)
+        return Ok(hw_interleave(parts, widths, b - a))
+    return cut
+
+# The rows of several byte columns (each `rows` values of `widths[k]` bytes) joined into rows of all of them.
+pub fn hw_interleave(parts: List[Bytes], widths: List[Int], rows: Int) -> Bytes:
+    if rows == 0 or len(parts) == 0:
+        return w5_empty()
+    if len(parts) == 1:
+        return parts[0]
+    var planes: List[Array[u8]] = []
+    var total = 0
+    var k = 0
+    while k < len(parts):
+        let shaped = array_reshape(array_u8_from_bytes(parts[k]), [rows, widths[k]])
+        set planes = list_push(planes, array_flatten(array_transpose(shaped)))
+        set total = total + widths[k]
+        set k = k + 1
+    let stacked = array_reshape(array_concat(planes), [total, rows])
+    return array_to_bytes(array_flatten(array_transpose(stacked)))
+
+fn hw_block_key(c: HwCol, number: Int) -> Text:
+    if c.kind == "str" or c.kind == "period" or c.kind == "cat" or c.tz != "":
+        return "single " + int_to_text(number)
+    return c.dtype
+
+# A column of a name the file can hold (text, not empty, once).
+fn hw_check_names(columns: List[Column]) -> Result[Unit, StdError]:
+    var seen: Map[Text, Int] = {}
+    for c in columns:
+        let name = column_name(c)
+        if name == "":
+            return Err(hw_fail("a column with no name; HDF5 files written by pandas name every column"))
+        if map_has(seen, name):
+            return Err(hw_fail("the column name `" + name + "` is used twice; pandas cannot write a table with repeated column names"))
+        set seen = map_set(seen, name, 1)
+    return Ok(w5_unit())
+
+pub fn w5_unit() -> Unit:
+    let done = 0
+
+# The name a MultiIndex level is stored under: its own, or `level_<position>` for one with no name.
+fn hw_level_name(name: Text, position: Int) -> Text:
+    if text_starts_with(name, "__index_level_"):
+        return "level_" + int_to_text(position)
+    return name
+
+# A time zone as pandas stores it: the name of a named zone, a `datetime.timezone` for UTC and for a fixed offset.
+pub fn hw_tz_value(tz: Text) -> Result[Text, StdError]:
+    let head = "cdatetime\ntimezone\n(cdatetime\ntimedelta\n("
+    if tz == "UTC" or tz == "utc" or tz == "Z":
+        return Ok(head + "I0\nI0\nI0\ntRtR")
+    let sign = text_slice(tz, 0, 1)
+    if (sign == "+" or sign == "-") and len(tz) >= 3:
+        let parts = text_split_native(text_slice(tz, 1, len(tz)), ":")
+        match text_parse_int(parts[0]):
+            Ok(hours):
+                var minutes = 0
+                if len(parts) > 1:
+                    match text_parse_int(parts[1]):
+                        Ok(m):
+                            set minutes = m
+                        Err(_e):
+                            return Err(hw_unsupported("a time zone `" + tz + "`"))
+                var seconds = hours * 3600 + minutes * 60
+                if sign == "-":
+                    set seconds = 0 - seconds
+                var days = 0
+                if seconds < 0:
+                    set days = 0 - 1
+                    set seconds = seconds + 86400
+                return Ok(head + "I" + int_to_text(days) + "\nI" + int_to_text(seconds) + "\nI0\ntRtR")
+            Err(_e):
+                return Err(hw_unsupported("a time zone `" + tz + "`"))
+    return Ok(pk_text(tz))
+
+fn hw_attr_none(name: Text) -> Bytes:
+    return w5_attr_ascii(name, "N.")
+
+# The `info` entry of a column or index: its name (an index), time zone, frequency (a period index) and whether its categories are
+# ordered.
+fn hw_info_entry(c: HwCol, index_name: Text, is_index: Bool) -> Result[Text, StdError]:
+    var keys: List[Text] = []
+    var values: List[Text] = []
+    if index_name != "":
+        set keys = list_push(keys, pk_text("index_name"))
+        set values = list_push(values, pk_text(index_name))
+    if c.tz != "":
+        set keys = list_push(keys, pk_text("tz"))
+        set values = list_push(values, hw_tz_value(c.tz)?)
+    if c.kind == "period" and is_index:
+        set keys = list_push(keys, pk_text("freq"))
+        set values = list_push(values, pk_offset(c.freq)?)
+    if c.kind == "cat":
+        set keys = list_push(keys, pk_text("ordered"))
+        set values = list_push(values, pk_bool(c.ordered))
+    return Ok(pk_dict(keys, values))
+
+fn hw_rename(c: HwCol, name: Text) -> HwCol:
+    return HwCol(name, c.kind, c.dtype, c.base, c.width, c.raw, c.tz, c.freq, c.ordered, c.cats, c.nan_rep, c.missing, c.dictionary, c.codes, c.valid, c.rows, c.json, c.src, c.lazy, c.slicer)
+
+fn hw_all_missing(columns: List[Column], rows: Int) -> Array[bool]:
+    var mask = array_bool_full([rows], true)
+    for c in columns:
+        if array_size(c.valid) == 0:
+            return array_bool_full([rows], false)
+        set mask = array_and(mask, array_not(c.valid))
+    return mask
+
+pub fn hw_path(key: Text) -> Text:
+    var k = key
+    if not text_starts_with(k, "/"):
+        set k = "/" + k
+    while len(k) > 1 and text_ends_with(k, "/"):
+        set k = text_slice(k, 0, len(k) - 1)
+    return k
+
+fn hw_base_width(base: Text) -> Int:
+    return unwrap(text_parse_int(text_slice(base, 1, len(base))))
+
+fn hw_group_attrs(extra: List[Bytes]) -> List[Bytes]:
+    return list_concat([w5_attr("CLASS", w5_type_string(5), w5_space_scalar(), bytes_from_text("GROUP")), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.0")], extra)
+
+# The index member: kind attribute, and the HwCol (named `index`).
+record HwIndex:
+    col: HwCol
+    kind: Text
+    name: Text
+    nan_attr: Bool
+
+fn hw_index_col(c: Column, opts: HdfWriteOptions) -> Result[HwIndex, StdError]:
+    var source = c
+    let kind = column_kind(c)
+    if kind == "i8" or kind == "i16" or kind == "i32" or kind == "u8" or kind == "u16" or kind == "u32":
+        set source = column_widen(c)?
+    let col = hw_column(source, opts)?
+    var attr = ""
+    if col.kind == "int" or col.kind == "uint" or col.kind == "period" or col.kind == "cat":
+        set attr = "integer"
+    else if col.kind == "float":
+        set attr = "float"
+    else if col.kind == "str":
+        set attr = "string"
+    else if col.kind == "time" or col.kind == "delta":
+        set attr = col.dtype
+    else:
+        return Err(hw_unsupported("an index of kind `" + column_kind(c) + "` cannot be written"))
+    var name = column_name(c)
+    if text_starts_with(name, "__index_level_"):
+        set name = ""
+    return Ok(HwIndex(hw_rename(col, "index"), attr, name, col.kind == "str"))
+
+fn hw_chunk_rows(row_size: Int, rows: Int) -> Int:
+    return h5_max(1, h5_min(h5_max(rows, 1), 65536 // h5_max(row_size, 1)))
+
+fn hw_meta_groups(path: Text, member: Text, c: HwCol, opts: HdfWriteOptions) -> Result[List[W5Entry], StdError]:
+    let cats = c.cats[0]
+    let sub = HdfWriteOptions("table", "w", false, hw_no_texts(), opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, false, true, opts.encoding, opts.errors, true)
+    let named = column_rename(cats, "values")
+    let framed = frame_new([named])?
+    return hw_table_entries(framed, path + "/meta/" + member + "/meta", sub, true)
+
+# The entries of a table written at `path`: its group, the table, and the groups of the categories' metadata.
+pub fn hw_table_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series: Bool) -> Result[List[W5Entry], StdError]:
+    var columns = frame_columns(frame)
+    let _named = hw_check_names(columns)?
+    let idx_names = frame_index_names(frame)
+    var work = frame
+    var rows = frame_rows(frame)
+    var data_cols: List[Column] = []
+    for c in columns:
+        if not list_contains(idx_names, column_name(c)):
+            set data_cols = list_push(data_cols, c)
+    if series and len(data_cols) != 1:
+        return Err(hw_fail("a series is written from a frame of exactly one data column, and this one has " + int_to_text(len(data_cols))))
+    if opts.dropna and len(data_cols) > 0 and rows > 0:
+        let gone = hw_all_missing(data_cols, rows)
+        if array_any(gone):
+            set work = frame_filter(frame, array_not(gone))?
+            set rows = frame_rows(work)
+            set columns = frame_columns(work)
+            set data_cols = []
+            for c in columns:
+                if not list_contains(idx_names, column_name(c)):
+                    set data_cols = list_push(data_cols, c)
+    if rows == 0:
+        return Ok(hw_no_entries())
+    if series and column_name(data_cols[0]) == "0":
+        set data_cols = [column_rename(data_cols[0], "values")]
+    let index_columns = frame_index_columns(work)
+    # the index
+    let big = rows > hw_lazy_rows()
+    var index_raw = w5_empty()
+    if not big:
+        set index_raw = array_to_bytes(array_i64_range(0, rows, 1))
+    var index_attr = "integer"
+    var index_name = ""
+    var index_col: List[HwCol] = []
+    var level_cols: List[HwCol] = []
+    var level_names: List[Text] = []
+    var multi = false
+    if len(index_columns) == 1:
+        let ix = hw_index_col(index_columns[0], opts)?
+        set index_raw = ix.col.raw
+        set index_attr = ix.kind
+        set index_name = ix.name
+        set index_col = [ix.col]
+    else if len(index_columns) > 1:
+        set multi = true
+        var position = 0
+        for c in index_columns:
+            let name = hw_level_name(column_name(c), position)
+            let ix = hw_index_col(c, opts)?
+            if ix.col.kind == "cat" or ix.col.kind == "period":
+                return Err(hw_unsupported("a MultiIndex level of kind `" + column_kind(c) + "`"))
+            set level_cols = list_push(level_cols, hw_rename(ix.col, name))
+            set level_names = list_push(level_names, name)
+            set position = position + 1
+    # data columns: the levels (last first), then those asked for
+    var wanted: List[Text] = []
+    var k = len(level_cols) - 1
+    while k >= 0:
+        set wanted = list_push(wanted, level_names[k])
+        set k = k - 1
+    var data_names: List[Text] = []
+    if series:
+        set data_names = [column_name(data_cols[0])]
+    else if list_contains(opts.data_columns, "*"):
+        for c in data_cols:
+            set data_names = list_push(data_names, column_name(c))
+    else:
+        for name in opts.data_columns:
+            var found = false
+            for c in data_cols:
+                if column_name(c) == name:
+                    set found = true
+            # a name that is not a column is left out, as pandas leaves it out
+            if found:
+                set data_names = list_push(data_names, name)
+    for name in data_names:
+        if not list_contains(wanted, name):
+            set wanted = list_push(wanted, name)
+    # every column prepared
+    var prepared: Map[Text, HwCol] = {}
+    var in_blocks: List[HwCol] = []
+    var as_data: List[HwCol] = []
+    for lc in level_cols:
+        set prepared = map_set(prepared, lc.name, lc)
+    for c in data_cols:
+        let col = hw_column(c, opts)?
+        if col.kind == "json":
+            return Err(hw_unsupported("column `" + col.name + "` holds mixed values, which only the fixed format can store"))
+        if list_contains(wanted, col.name):
+            set prepared = map_set(prepared, col.name, col)
+        else:
+            set in_blocks = list_push(in_blocks, col)
+    for name in wanted:
+        match map_get(prepared, name):
+            Some(col):
+                set as_data = list_push(as_data, col)
+            None:
+                return Err(hw_fail("internal: data column `" + name + "` was not prepared"))
+    # blocks of columns of one type
+    var block_keys: List[Text] = []
+    var block_cols: List[List[HwCol]] = []
+    var number = 0
+    for c in in_blocks:
+        let key = hw_block_key(c, number)
+        set number = number + 1
+        var at = 0 - 1
+        var i = 0
+        while i < len(block_keys):
+            if block_keys[i] == key:
+                set at = i
+            set i = i + 1
+        if at < 0:
+            set block_keys = list_push(block_keys, key)
+            set block_cols = list_push(block_cols, [c])
+        else:
+            set block_cols = list_set(block_cols, at, list_push(block_cols[at], c))
+    var index_slicer = hw_range_slicer()
+    if not big:
+        set index_slicer = hw_raw_slicer(index_raw, 8)
+    if len(index_col) == 1:
+        set index_slicer = index_col[0].slicer
+    var members: List[HwMember] = [HwMember("index", index_member_base(index_col, "i8"), 1, hw_base_width(index_member_base(index_col, "i8")), index_raw, index_col, false, index_slicer)]
+    var b = 0
+    while b < len(block_cols):
+        let cols = block_cols[b]
+        var parts: List[Bytes] = []
+        var widths: List[Int] = []
+        for c in cols:
+            set parts = list_push(parts, c.raw)
+            set widths = list_push(widths, c.width)
+        var block_raw = w5_empty()
+        if not big:
+            set block_raw = hw_interleave(parts, widths, rows)
+        set members = list_push(members, HwMember("values_block_" + int_to_text(b), cols[0].base, len(cols), cols[0].width, block_raw, cols, true, hw_interleave_slicer(cols)))
+        set b = b + 1
+    for c in as_data:
+        set members = list_push(members, HwMember(c.name, c.base, 1, c.width, c.raw, [c], false, c.slicer))
+    return hw_table_finish(path, work, rows, members, index_attr, index_name, index_col, level_names, multi, series, data_names, as_data, block_cols, data_cols, opts)
+
+fn hw_no_entries() -> List[W5Entry]:
+    let none: List[W5Entry] = []
+    return none
+
+fn index_member_base(index_col: List[HwCol], fallback: Text) -> Text:
+    if len(index_col) == 0:
+        return fallback
+    return index_col[0].base
+
+fn hw_text_attr(name: Text, value: Text) -> Bytes:
+    return w5_attr_text(name, value)
+
+pub fn hw_root_entry() -> W5Entry:
+    return w5_e_group("/", [w5_attr_text("CLASS", "GROUP"), w5_attr_text("PYTABLES_FORMAT_VERSION", "2.1"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.0")])
+
+pub fn hw_group_entry(path: Text, extra: List[Bytes]) -> W5Entry:
+    return w5_e_group(path, list_concat([w5_attr_text("CLASS", "GROUP"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.0")], extra))
+
+fn hw_meta_text_of(c: HwCol) -> Text:
+    if c.kind == "str":
+        return "str"
+    if c.kind == "cat":
+        return "category"
+    return "N."
+
+fn hw_member_attrs(m: HwMember) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if len(m.cols) == 0 or m.name == "index":
+        return Ok(out)
+    var names: List[Text] = []
+    for c in m.cols:
+        set names = list_push(names, c.name)
+    set out = list_push(out, pk_attr(m.name + "_kind", pk_texts(names)))
+    set out = list_push(out, w5_attr_text(m.name + "_dtype", m.cols[0].dtype))
+    let meta = hw_meta_text_of(m.cols[0])
+    if meta == "N.":
+        set out = list_push(out, w5_attr_ascii(m.name + "_meta", "N."))
+    else:
+        set out = list_push(out, w5_attr_text(m.name + "_meta", meta))
+    for c in m.cols:
+        if c.missing and c.nan_rep != "":
+            set out = list_push(out, w5_attr_text(m.name + "_nan_rep", c.nan_rep))
+    return Ok(out)
+
+fn hw_table_finish(path: Text, work: Frame, rows: Int, members: List[HwMember], index_attr: Text, index_name: Text, index_col: List[HwCol], level_names: List[Text], multi: Bool, series: Bool, data_names: List[Text], as_data: List[HwCol], block_cols: List[List[HwCol]], data_cols: List[Column], opts: HdfWriteOptions) -> Result[List[W5Entry], StdError]:
+    var names: List[Text] = []
+    var offsets: List[Int] = []
+    var types: List[Bytes] = []
+    var parts: List[Bytes] = []
+    var widths: List[Int] = []
+    var off = 0
+    for m in members:
+        let w = m.count * m.elem
+        set names = list_push(names, m.name)
+        set offsets = list_push(offsets, off)
+        set types = list_push(types, hw_member_dtype(m))
+        set parts = list_push(parts, m.raw)
+        set widths = list_push(widths, w)
+        set off = off + w
+    let row_size = off
+    let big = rows > hw_lazy_rows() or rows * row_size > hw_lazy_bytes()
+    var row_bytes = w5_empty()
+    if not big:
+        set row_bytes = hw_interleave(parts, widths, rows)
+    let datatype = w5_type_compound(row_size, names, offsets, types)
+    # the table's attributes
+    var tattrs: List[Bytes] = [w5_attr_text("CLASS", "TABLE")]
+    var field = 0
+    for m in members:
+        set tattrs = list_push(tattrs, w5_attr_text("FIELD_" + int_to_text(field) + "_NAME", m.name))
+        set tattrs = list_push(tattrs, hw_fill_attr("FIELD_" + int_to_text(field) + "_FILL", m.base))
+        set field = field + 1
+    set tattrs = list_concat(tattrs, [w5_attr_int("NROWS", rows), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "2.7"), w5_attr_text("index_kind", index_attr)])
+    if len(index_col) > 0 and index_col[0].kind == "str":
+        if index_col[0].missing:
+            set tattrs = list_push(tattrs, w5_attr_text("index_nan_rep", index_col[0].nan_rep))
+        else:
+            set tattrs = list_push(tattrs, w5_attr_empty("index_nan_rep"))
+    if len(index_col) > 0 and index_col[0].kind == "cat":
+        set tattrs = list_push(tattrs, w5_attr_text("index_meta", "category"))
+    for m in members:
+        set tattrs = list_concat(tattrs, hw_member_attrs(m)?)
+    var table = w5_e_group(path + "/table", [])
+    if big:
+        set table = w5_e_rows_lazy(path + "/table", datatype, [rows], true, row_size, hw_members_slicer(members), hw_chunk_rows(row_size, rows), opts.complib, opts.complevel, row_size, tattrs)?
+    else:
+        set table = w5_e_rows(path + "/table", datatype, rows, row_size, row_bytes, hw_chunk_rows(row_size, rows), opts.complib, opts.complevel, row_size, tattrs)?
+    # the group's attributes
+    var info_keys: List[Text] = [pk_int(1), pk_text("index")]
+    var info_values: List[Text] = [pk_dict([pk_text("names"), pk_text("type")], [pk_list([pk_none()]), pk_text("Index")])]
+    if len(index_col) > 0:
+        set info_values = list_push(info_values, hw_info_entry(index_col[0], index_name, true)?)
+    else:
+        set info_values = list_push(info_values, pk_dict([], []))
+    var values_cols: List[Text] = []
+    var data_list: List[Text] = []
+    for m in members:
+        if m.name != "index":
+            set values_cols = list_push(values_cols, m.name)
+            set info_keys = list_push(info_keys, pk_text(m.name))
+            set info_values = list_push(info_values, hw_info_entry(m.cols[0], "", false)?)
+            if not m.block:
+                set data_list = list_push(data_list, m.name)
+    var axis: List[Text] = []
+    for n in level_names:
+        set axis = list_push(axis, n)
+    for c in data_cols:
+        set axis = list_push(axis, column_name(c))
+    var pandas_type = "frame_table"
+    var table_type = "appendable_frame"
+    if series:
+        set pandas_type = "series_table"
+        set table_type = "appendable_series"
+    else if multi:
+        set table_type = "appendable_multiframe"
+    var nan_rep_attr = w5_attr_ascii("nan_rep", "N.")
+    var user_nan = false
+    if opts.nan_rep != "":
+        set nan_rep_attr = w5_attr_text("nan_rep", opts.nan_rep)
+        set user_nan = true
+    var levels_attr = w5_attr_int("levels", 1)
+    if multi:
+        set levels_attr = pk_attr("levels", pk_texts(level_names))
+    let group_attrs = [w5_attr_text("pandas_type", pandas_type), w5_attr_text("table_type", table_type), pk_attr("index_cols", pk_list([pk_tuple([pk_int(0), pk_text("index")])])), pk_attr("values_cols", pk_texts(values_cols)), pk_attr("non_index_axes", pk_list([pk_tuple([pk_int(1), pk_texts(axis)])])), pk_attr("data_columns", pk_texts(data_list)), levels_attr, pk_attr("info", pk_dict(info_keys, info_values)), nan_rep_attr, w5_attr_flag("data_col_nan_rep", not user_nan), w5_attr_flag("mi_level_nan_rep", multi), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)]
+    var out: List[W5Entry] = [hw_group_entry(path, group_attrs), table]
+    # the categories
+    var metas: List[W5Entry] = []
+    var made = false
+    for m in members:
+        for c in m.cols:
+            if c.kind == "cat":
+                if not made:
+                    set metas = list_push(metas, hw_group_entry(path + "/meta", []))
+                    set made = true
+                set metas = list_push(metas, hw_group_entry(path + "/meta/" + m.name, []))
+                set metas = list_concat(metas, hw_meta_groups(path, m.name, c, opts)?)
+    return Ok(list_concat(out, metas))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The fixed format
+# ---------------------------------------------------------------------------------------------------------------
+
+fn hf_ints(items: List[Int]) -> Bytes:
+    return bytes_from_ints(items)
+
+fn hf_u32(n: Int) -> Bytes:
+    return w5_u(n, 4)
+
+# A numpy object array of `items` (each already a pickle fragment), as one pickle: shape (n,), dtype object.
+fn hf_object_pickle(body: Bytes, n: Int) -> Bytes:
+    var shape = w5_cat([hf_ints([75]), w5_u(n, 1)])
+    if n >= 256:
+        set shape = w5_cat([hf_ints([77]), w5_u(n, 2)])
+    if n >= 65536:
+        set shape = w5_cat([hf_ints([74]), w5_u(n, 4)])
+    let head = w5_cat([hf_ints([128, 3]), bytes_from_text("cnumpy._core.multiarray\n_reconstruct\ncnumpy\nndarray\n"), hf_ints([75, 0, 133, 67, 1, 98, 135, 82, 40, 75, 1]), shape, hf_ints([133])])
+    let dtype = w5_cat([bytes_from_text("cnumpy\ndtype\n"), hf_ints([88, 2, 0, 0, 0, 79, 56, 137, 136, 135, 82, 40, 75, 3, 88, 1, 0, 0, 0, 124, 78, 78, 78, 74, 255, 255, 255, 255, 74, 255, 255, 255, 255, 75, 63, 116, 98])])
+    return w5_cat([head, dtype, hf_ints([137, 93, 40]), body, hf_ints([101, 116, 98, 46])])
+
+fn hf_str_item(s: Text) -> Bytes:
+    let raw = bytes_from_text(s)
+    return w5_cat([hf_ints([88]), hf_u32(len(raw)), raw])
+
+fn hf_nan_item() -> Bytes:
+    return hf_ints([71, 127, 248, 0, 0, 0, 0, 0, 0])
+
+fn hf_none_item() -> Bytes:
+    return hf_ints([78])
+
+fn hf_float_item(f: Float64) -> Bytes:
+    let le = bytes_to_ints(array_to_bytes(array_f64([f])))
+    var out: List[Int] = [71]
+    var k = 7
+    while k >= 0:
+        set out = list_push(out, le[k])
+        set k = k - 1
+    return bytes_from_ints(out)
+
+fn hf_int_item(n: Int) -> Bytes:
+    if n >= 0 and n < 256:
+        return hf_ints([75, n])
+    if n >= 0 - 2147483648 and n < 2147483648:
+        return w5_cat([hf_ints([74]), w5_u(n, 4)])
+    return w5_cat([hf_ints([138, 8]), w5_u(n, 8)])
+
+# The pickle fragments of a text column's cells, joined (a missing cell is NaN, as pandas keeps it).
+fn hf_text_body(c: Column) -> Result[Bytes, StdError]:
+    let dictionary = column_dictionary(c)
+    let rows = column_len(c)
+    let valid = column_valid(c)
+    var entries: List[Bytes] = []
+    var lens: List[Int] = [0]
+    var total = 0
+    for d in dictionary:
+        let item = hf_str_item(d)
+        set entries = list_push(entries, item)
+        set total = total + len(item)
+        set lens = list_push(lens, total)
+    set entries = list_push(entries, hf_nan_item())
+    set lens = list_push(lens, total + len(hf_nan_item()))
+    var use = c.codes
+    if array_size(valid) > 0:
+        set use = array_where(valid, c.codes, array_i64_full([rows], len(dictionary)))
+    if rows == 0:
+        return Ok(w5_empty())
+    match native_bytes_expand(w5_cat(entries), array_i64(lens), use):
+        Ok(raw):
+            return Ok(raw)
+        Err(problem):
+            return Err(hw_fail(problem.message))
+
+# The pickle fragments of the dictionary of a text column, joined (`table`, empty when more than 12 MiB) with where each starts
+# (`offsets`: one more than the entries, the last the fragment of NaN) and how long each is (`lens`).
+record HfItems:
+    table: Bytes
+    offsets: Array[i64]
+    lens: Array[i64]
+
+fn hf_items(dictionary: List[Text]) -> HfItems:
+    var groups: List[Bytes] = []
+    var lens: List[Array[i64]] = []
+    var batch: List[Bytes] = []
+    var sizes: List[Int] = []
+    var total = 0
+    for d in dictionary:
+        let item = hf_str_item(d)
+        set total = total + len(item)
+        set sizes = list_push(sizes, len(item))
+        if total <= 8388608:
+            set batch = list_push(batch, item)
+        if len(sizes) >= 4096:
+            if total <= 8388608:
+                set groups = list_push(groups, w5_cat(batch))
+            else:
+                set groups = []
+            set lens = list_push(lens, array_i64(sizes))
+            set batch = []
+            set sizes = []
+    set batch = list_push(batch, hf_nan_item())
+    set sizes = list_push(sizes, 9)
+    set groups = list_push(groups, w5_cat(batch))
+    set lens = list_push(lens, array_i64(sizes))
+    let all = array_concat(lens)
+    set lens = []
+    let offsets = array_concat([array_i64_zeros([1]), array_cumsum(all)])
+    var table = w5_empty()
+    if total + 9 <= 8388608:
+        set table = w5_cat(groups)
+    return HfItems(table, offsets, all)
+
+# The pickle fragments of the cells `a` to `b` of a text column.
+fn hf_text_run(c: Column, items: HfItems, a: Int, b: Int) -> Result[Bytes, StdError]:
+    let dictionary = column_dictionary(c)
+    let d = len(dictionary)
+    let codes = array_slice(c.codes, a, b)
+    let valid = hw_vslice(c.valid, a, b)
+    var use = codes
+    if array_size(valid) > 0:
+        set use = array_where(valid, codes, array_i64_full([b - a], d))
+    if len(items.table) > 0:
+        match native_bytes_expand(items.table, items.offsets, use):
+            Ok(raw):
+                return Ok(raw)
+            Err(problem):
+                return Err(hw_fail(problem.message))
+    var parts: List[Bytes] = []
+    var r = 0
+    while r < b - a:
+        let code = array_get(use, r)
+        if code >= d:
+            set parts = list_push(parts, hf_nan_item())
+        else:
+            set parts = list_push(parts, hf_str_item(dictionary[code]))
+        set r = r + 1
+    return Ok(w5_cat(parts))
+
+fn hf_const_run(data: Bytes) -> W5Lazy:
+    fn made() -> Result[Bytes, StdError]:
+        return Ok(data)
+    return W5Lazy(len(data), made, w5_no_offsets(), w5_no_counts())
+
+fn w5_no_offsets() -> List[List[Int]]:
+    let none: List[List[Int]] = []
+    return none
+
+fn w5_no_counts() -> List[Int]:
+    let none: List[Int] = []
+    return none
+
+fn hf_text_make(c: Column, items: HfItems, a: Int, b: Int) -> fn() -> Result[Bytes, StdError]:
+    fn made() -> Result[Bytes, StdError]:
+        return hf_text_run(c, items, a, b)
+    return made
+
+# The pickle of a text column as runs of bytes (the pieces `hf_object_pickle` joins), each made when the file is written.
+fn hf_text_runs(c: Column) -> Result[List[W5Lazy], StdError]:
+    let rows = column_len(c)
+    let items = hf_items(column_dictionary(c))
+    let d = len(column_dictionary(c))
+    let whole = hf_object_pickle(w5_empty(), rows)
+    let cut = len(whole) - 4
+    var runs: List[W5Lazy] = [hf_const_run(bytes_slice(whole, 0, cut))]
+    var at = 0
+    var start = 0
+    var run_size = 0
+    while at < rows:
+        let upto = h5_min(rows, at + 8192)
+        var use = array_slice(c.codes, at, upto)
+        let valid = hw_vslice(column_valid(c), at, upto)
+        if array_size(valid) > 0:
+            set use = array_where(valid, use, array_i64_full([upto - at], d))
+        let size = array_sum(array_take(items.lens, use))
+        if size > 12582912:
+            return Err(hw_unsupported("the texts of column `" + column_name(c) + "` of 8192 rows are more than 12 MiB; the fixed format keeps a column as one pickle"))
+        if run_size + size > 6291456 and run_size > 0:
+            set runs = list_push(runs, W5Lazy(run_size, hf_text_make(c, items, start, at), w5_no_offsets(), w5_no_counts()))
+            set start = at
+            set run_size = 0
+        set run_size = run_size + size
+        set at = upto
+    if run_size > 0:
+        set runs = list_push(runs, W5Lazy(run_size, hf_text_make(c, items, start, rows), w5_no_offsets(), w5_no_counts()))
+    set runs = list_push(runs, hf_const_run(bytes_slice(whole, cut, len(whole))))
+    return Ok(runs)
+
+# The pickle fragments of a mixed (json) column's cells: None, booleans, numbers and texts.
+fn hf_json_body(c: Column) -> Result[Bytes, StdError]:
+    var items: List[Bytes] = []
+    var done: List[Bytes] = []
+    let rows = column_len(c)
+    var r = 0
+    while r < rows:
+        if len(items) >= 50000:
+            set done = list_push(done, w5_cat(items))
+            set items = []
+        let cell = column_json_cell(c, r)
+        if cell == "null":
+            set items = list_push(items, hf_none_item())
+        else if cell == "true":
+            set items = list_push(items, hf_ints([136]))
+        else if cell == "false":
+            set items = list_push(items, hf_ints([137]))
+        else if text_starts_with(cell, "\""):
+            match json_parse(cell):
+                Ok(v):
+                    match json_text_safe(v):
+                        Ok(t):
+                            set items = list_push(items, hf_str_item(t))
+                        Err(_e):
+                            return Err(hw_fail("column `" + column_name(c) + "` holds a text this writer cannot read back"))
+                Err(_e):
+                    return Err(hw_fail("column `" + column_name(c) + "` holds JSON that does not parse"))
+        else if text_starts_with(cell, "[") or text_starts_with(cell, "{"):
+            return Err(hw_unsupported("column `" + column_name(c) + "` holds lists or objects, which this writer does not pickle (a pandas file keeps them as Python objects)"))
+        else if text_find(cell, ".", 0) >= 0 or text_find(cell, "e", 0) >= 0 or text_find(cell, "E", 0) >= 0:
+            match text_parse_float(cell):
+                Ok(f):
+                    set items = list_push(items, hf_float_item(f))
+                Err(_e):
+                    return Err(hw_fail("column `" + column_name(c) + "` holds a number that does not parse"))
+        else:
+            match text_parse_int(cell):
+                Ok(n):
+                    set items = list_push(items, hf_int_item(n))
+                Err(_e):
+                    return Err(hw_fail("column `" + column_name(c) + "` holds a number that does not parse"))
+        set r = r + 1
+    set done = list_push(done, w5_cat(items))
+    return Ok(w5_cat(done))
+
+fn hf_array_attrs(extra: List[Bytes]) -> List[Bytes]:
+    return list_concat([w5_attr_text("CLASS", "ARRAY"), w5_attr_text("FLAVOR", "numpy"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "2.4")], extra)
+
+fn hf_shape_pickle(dims: List[Int]) -> Text:
+    var items: List[Text] = []
+    for d in dims:
+        set items = list_push(items, pk_int(d))
+    if len(dims) == 1:
+        return "(" + items[0] + "t"
+    return pk_tuple(items)
+
+# A numeric array at `path` (empty ones are PyTables' one-element stand-in with the shape in an attribute).
+fn hf_array(opts: HdfWriteOptions, path: Text, datatype: Bytes, dims: List[Int], data: Bytes, value_type: Text, elem: Int, extra: List[Bytes]) -> Result[W5Entry, StdError]:
+    var count = 1
+    for d in dims:
+        set count = count * d
+    if count == 0:
+        var shape: List[Int] = []
+        var stand_in: List[Int] = []
+        for d in dims:
+            set shape = list_concat([d], shape)
+            set stand_in = list_push(stand_in, 1)
+        let attrs = list_concat(extra, [w5_attr_flag("transposed", false), w5_attr_text("value_type", value_type), pk_attr("shape", hf_shape_pickle(shape))])
+        return Ok(w5_e_contig(path, datatype, stand_in, w5_zeros(elem), hf_array_attrs(attrs)))
+    let kept = hf_array_attrs(list_concat(extra, [w5_attr_flag("transposed", true)]))
+    if opts.complevel > 0:
+        return w5_e_array(path, datatype, dims, data, elem, opts.complib, opts.complevel, kept)
+    return Ok(w5_e_contig(path, datatype, dims, data, kept))
+
+# The same array made when the file is written: its rows (of `elem` times the other dimensions bytes) are `source(from, to)`.
+fn hf_array_lazy(opts: HdfWriteOptions, path: Text, datatype: Bytes, dims: List[Int], source: fn(Int, Int) -> Result[Bytes, StdError], elem: Int, extra: List[Bytes]) -> Result[W5Entry, StdError]:
+    var row_size = elem
+    var k = 1
+    while k < len(dims):
+        set row_size = row_size * dims[k]
+        set k = k + 1
+    let kept = hf_array_attrs(list_concat(extra, [w5_attr_flag("transposed", true)]))
+    if opts.complevel > 0:
+        return w5_e_rows_lazy(path, datatype, dims, false, row_size, source, hw_chunk_rows(row_size, dims[0]), opts.complib, opts.complevel, elem, kept)
+    return w5_e_contig_rows_lazy(path, datatype, dims, row_size, source, kept)
+
+# The codes `a` to `b` of `codes` as numbers of `width` bytes.
+fn hw_code_slicer(codes: Array[i64], width: Int) -> fn(Int, Int) -> Result[Bytes, StdError]:
+    fn cut(a: Int, b: Int) -> Result[Bytes, StdError]:
+        return Ok(hw_code_bytes(array_slice(codes, a, b), width))
+    return cut
+
+# A one-dimensional array of texts (a column or item list) as `S<n>`.
+fn hf_strings(path: Text, names: List[Text], opts: HdfWriteOptions, extra: List[Bytes]) -> Result[W5Entry, StdError]:
+    let col = hw_column(column_text("x", names), opts)?
+    let attrs = list_concat([w5_attr_text("kind", "string"), w5_attr_ascii("name", "N."), w5_attr_empty("nan_rep")], extra)
+    return hf_array(opts, path, w5_type_string(col.width), [len(names)], col.raw, "str", col.width, attrs)
+
+# The array holding one index (or level): its kind, name and, for times and periods, its frequency and zone.
+fn hf_index_array(path: Text, c: Column, opts: HdfWriteOptions, name_attr: Text) -> Result[W5Entry, StdError]:
+    let ix = hw_index_col(c, opts)?
+    let col = ix.col
+    var name = w5_attr_ascii("name", "N.")
+    if ix.name != "":
+        set name = w5_attr_text("name", ix.name)
+    var attrs: List[Bytes] = [w5_attr_text("kind", ix.kind), name]
+    var datatype = hw_member_type(col.base)
+    if col.kind == "str":
+        set attrs = list_push(attrs, w5_attr_empty("nan_rep"))
+        if col.missing:
+            return Err(hw_unsupported("an index of texts with a missing cell cannot be written in the fixed format"))
+    if col.kind == "time":
+        set attrs = list_concat(attrs, [w5_attr_text("index_class", "datetime"), w5_attr_ascii("freq", "N.")])
+        if col.tz != "":
+            set attrs = list_push(attrs, hw_tz_attr(col.tz))
+    if col.kind == "delta":
+        set attrs = list_push(attrs, w5_attr_ascii("freq", "N."))
+    if col.kind == "period":
+        set attrs = list_concat(attrs, [w5_attr_text("index_class", "period"), pk_attr("freq", pk_offset(col.freq)?)])
+    if col.kind == "cat":
+        return Err(hw_unsupported("a categorical index cannot be written in the fixed format"))
+    if col.lazy:
+        return hf_array_lazy(opts, path, datatype, [col.rows], col.slicer, col.width, attrs)
+    return hf_array(opts, path, datatype, [col.rows], col.raw, col.dtype, col.width, attrs)
+
+# The `tz` attribute: a text for a named zone, a pickle for UTC and fixed offsets.
+fn hw_tz_attr(tz: Text) -> Bytes:
+    match hw_tz_value(tz):
+        Ok(v):
+            if text_starts_with(v, "V"):
+                return w5_attr_text("tz", tz)
+            return pk_attr("tz", v)
+        Err(_e):
+            return w5_attr_text("tz", tz)
+
+fn hf_block_attrs(c: HwCol) -> List[Bytes]:
+    var attrs: List[Bytes] = []
+    if c.kind == "time" or c.kind == "delta" or c.kind == "period":
+        set attrs = list_push(attrs, w5_attr_text("value_type", c.dtype))
+    if c.tz != "":
+        set attrs = list_push(attrs, hw_tz_attr(c.tz))
+    return attrs
+
+# The same array of texts as runs (a column of many rows).
+fn hf_vlarray_lazy(path: Text, runs: List[W5Lazy], value_type: Text) -> W5Entry:
+    var total = 0
+    for run in runs:
+        set total = total + run.size
+    let datatype = w5_type_vlen(w5_type_int(1, false), false)
+    var attrs = [w5_attr_text("CLASS", "VLARRAY"), w5_attr_text("PSEUDOATOM", "object"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.4"), w5_attr_flag("transposed", true)]
+    if value_type != "":
+        set attrs = list_push(attrs, w5_attr_text("value_type", value_type))
+    return w5_e_vlen_lazy(path, datatype, runs, total, attrs)
+
+fn hf_vlarray(path: Text, body: Bytes, n: Int, value_type: Text) -> W5Entry:
+    let pickled = hf_object_pickle(body, n)
+    let datatype = w5_type_vlen(w5_type_int(1, false), false)
+    var attrs = [w5_attr_text("CLASS", "VLARRAY"), w5_attr_text("PSEUDOATOM", "object"), w5_attr_empty("TITLE"), w5_attr_text("VERSION", "1.4"), w5_attr_flag("transposed", true)]
+    if value_type != "":
+        set attrs = list_push(attrs, w5_attr_text("value_type", value_type))
+    return w5_e_vlen(path, datatype, [pickled], [len(pickled)], attrs)
+
+# The entries of a frame or series at `path` in the fixed format.
+pub fn hw_fixed_entries(frame: Frame, path: Text, opts: HdfWriteOptions, series: Bool) -> Result[List[W5Entry], StdError]:
+    let columns = frame_columns(frame)
+    let _named = hw_check_names(columns)?
+    let idx_names = frame_index_names(frame)
+    let rows = frame_rows(frame)
+    var data_cols: List[Column] = []
+    for c in columns:
+        if not list_contains(idx_names, column_name(c)):
+            set data_cols = list_push(data_cols, c)
+    if series and len(data_cols) != 1:
+        return Err(hw_fail("a series is written from a frame of exactly one data column, and this one has " + int_to_text(len(data_cols))))
+    var entries: List[W5Entry] = []
+    var group_extra: List[Bytes] = []
+    # the index
+    let index_columns = frame_index_columns(frame)
+    let index_key = hw_index_key(series)
+    if len(index_columns) <= 1:
+        let default_index_attrs = [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")]
+        var index_entry = w5_e_group(path + "/" + index_key, [])
+        if rows > hw_lazy_rows():
+            set index_entry = hf_array_lazy(opts, path + "/" + index_key, w5_type_int(8, true), [rows], hw_range_slicer(), 8, default_index_attrs)?
+        else:
+            set index_entry = hf_array(opts, path + "/" + index_key, w5_type_int(8, true), [rows], array_to_bytes(array_i64_range(0, rows, 1)), "int64", 8, default_index_attrs)?
+        if len(index_columns) == 1:
+            set index_entry = hf_index_array(path + "/" + index_key, index_columns[0], opts, index_key)?
+        set entries = list_push(entries, index_entry)
+        set group_extra = list_push(group_extra, w5_attr_text(index_key + "_variety", "regular"))
+    else:
+        set group_extra = list_concat(group_extra, [w5_attr_text(index_key + "_variety", "multi"), w5_attr_int(index_key + "_nlevels", len(index_columns))])
+        var level = 0
+        for c in index_columns:
+            let found = column_factorize(c, true)?
+            let uniques = found.uniques
+            let codes = column_ints(found.codes)
+            var level_name = column_name(c)
+            if text_starts_with(level_name, "__index_level_"):
+                set level_name = ""
+            var level_entry = hf_index_array(path + "/" + index_key + "_level" + int_to_text(level), uniques, opts, index_key)?
+            var name_attrs = [w5_attr_ascii(index_key + "_nameNone", "N.")]
+            if level_name != "":
+                set name_attrs = [w5_attr_text(index_key + "_name" + level_name, level_name)]
+            set level_entry = W5Entry(level_entry.path, level_entry.kind, level_entry.datatype, level_entry.dims, level_entry.maxdims, level_entry.fill, level_entry.data, level_entry.chunk, level_entry.offsets, level_entry.stored, level_entry.masks, level_entry.filters, level_entry.vlens, level_entry.vcounts, list_concat(level_entry.attrs, name_attrs), level_entry.lazy)
+            set entries = list_push(entries, level_entry)
+            let width = hw_code_width(column_len(uniques))
+            var label_type = w5_type_int(1, true)
+            if width == 2:
+                set label_type = w5_type_int(2, true)
+            if width == 4:
+                set label_type = w5_type_int(4, true)
+            if rows > hw_lazy_rows():
+                set entries = list_push(entries, hf_array_lazy(opts, path + "/" + index_key + "_label" + int_to_text(level), label_type, [rows], hw_code_slicer(codes, width), width, [])?)
+            else:
+                set entries = list_push(entries, hf_array(opts, path + "/" + index_key + "_label" + int_to_text(level), label_type, [rows], hw_code_bytes(codes, width), "int8", width, [])?)
+            set level = level + 1
+    # the columns
+    var prepared: List[HwCol] = []
+    for c in data_cols:
+        if column_kind(c) == "category":
+            return Err(hw_unsupported("column `" + column_name(c) + "` is categorical, and the fixed format cannot store categories; use the table format"))
+        if column_kind(c) == "json":
+            var j = hw_make(c, "json", "object", "O", 8, w5_empty(), rows)
+            set prepared = list_push(prepared, HwCol(j.name, "json", j.dtype, j.base, j.width, j.raw, "", "", false, hw_no_cats(), "", false, hw_no_texts(), j.codes, j.valid, rows, true, j.src, j.lazy, j.slicer))
+        else:
+            # A fixed frame keeps its texts as pickled objects: the encoding is only recorded, never applied to them.
+            let plain = HdfWriteOptions(opts.format, opts.mode, opts.append, opts.data_columns, opts.complevel, opts.complib, opts.min_itemsize, opts.nan_rep, opts.dropna, opts.index, "utf-8", "strict", opts.series)
+            set prepared = list_push(prepared, hw_column_with(c, plain, rows <= hw_lazy_rows() and not hw_text_heavy(c))?)
+    if series:
+        let col = prepared[0]
+        var name_attr = w5_attr_ascii("name", "N.")
+        if col.name != "0":
+            set name_attr = w5_attr_text("name", col.name)
+        set group_extra = list_push(group_extra, name_attr)
+        set group_extra = list_concat(group_extra, [w5_attr_text("pandas_type", "series"), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)])
+        if col.kind == "str":
+            if rows > hw_lazy_rows() or hw_text_heavy(data_cols[0]):
+                set entries = list_push(entries, hf_vlarray_lazy(path + "/values", hf_text_runs(data_cols[0])?, "str"))
+            else:
+                set entries = list_push(entries, hf_vlarray(path + "/values", hf_text_body(data_cols[0])?, rows, "str"))
+        else if col.kind == "json":
+            set entries = list_push(entries, hf_vlarray(path + "/values", hf_json_body(data_cols[0])?, rows, ""))
+        else:
+            if col.lazy:
+                set entries = list_push(entries, hf_array_lazy(opts, path + "/values", hw_member_type(col.base), [rows], col.slicer, col.width, hf_block_attrs(col))?)
+            else:
+                set entries = list_push(entries, hf_array(opts, path + "/values", hw_member_type(col.base), [rows], col.raw, col.dtype, col.width, hf_block_attrs(col))?)
+        return Ok(list_concat([hw_group_entry(path, group_extra)], entries))
+    # blocks of one type; texts and mixed columns each their own
+    var block_keys: List[Text] = []
+    var block_cols: List[List[HwCol]] = []
+    var number = 0
+    for c in prepared:
+        var key = c.dtype + "|" + c.tz
+        if c.kind == "str" or c.kind == "json" or c.kind == "period" or c.tz != "":
+            set key = "single " + int_to_text(number)
+        set number = number + 1
+        var at = 0 - 1
+        var i = 0
+        while i < len(block_keys):
+            if block_keys[i] == key:
+                set at = i
+            set i = i + 1
+        if at < 0:
+            set block_keys = list_push(block_keys, key)
+            set block_cols = list_push(block_cols, [c])
+        else:
+            set block_cols = list_set(block_cols, at, list_push(block_cols[at], c))
+    var all_names: List[Text] = []
+    for c in data_cols:
+        set all_names = list_push(all_names, column_name(c))
+    if len(all_names) == 0:
+        set entries = list_push(entries, hf_array(opts, path + "/axis0", w5_type_int(8, true), [0], w5_empty(), "int64", 8, [w5_attr_text("kind", "integer"), w5_attr_ascii("name", "N.")])?)
+    else:
+        set entries = list_push(entries, hf_strings(path + "/axis0", all_names, opts, [])?)
+    set group_extra = list_push(group_extra, w5_attr_text("axis0_variety", "regular"))
+    var b = 0
+    while b < len(block_cols):
+        let cols = block_cols[b]
+        var names: List[Text] = []
+        for c in cols:
+            set names = list_push(names, c.name)
+        let stem = path + "/block" + int_to_text(b)
+        set entries = list_push(entries, hf_strings(stem + "_items", names, opts, [])?)
+        set group_extra = list_push(group_extra, w5_attr_text("block" + int_to_text(b) + "_items_variety", "regular"))
+        if cols[0].kind == "str":
+            if rows > hw_lazy_rows() or hw_text_heavy(frame_column_by_name(data_cols, cols[0].name)):
+                set entries = list_push(entries, hf_vlarray_lazy(stem + "_values", hf_text_runs(frame_column_by_name(data_cols, cols[0].name))?, "str"))
+            else:
+                set entries = list_push(entries, hf_vlarray(stem + "_values", hf_text_body(frame_column_by_name(data_cols, cols[0].name))?, rows, "str"))
+        else if cols[0].kind == "json":
+            set entries = list_push(entries, hf_vlarray(stem + "_values", hf_json_body(frame_column_by_name(data_cols, cols[0].name))?, rows, ""))
+        else:
+            if cols[0].lazy:
+                set entries = list_push(entries, hf_array_lazy(opts, stem + "_values", hw_member_type(cols[0].base), [rows, len(cols)], hw_interleave_slicer(cols), cols[0].width, hf_block_attrs(cols[0]))?)
+            else:
+                var parts: List[Bytes] = []
+                var widths: List[Int] = []
+                for c in cols:
+                    set parts = list_push(parts, c.raw)
+                    set widths = list_push(widths, c.width)
+                set entries = list_push(entries, hf_array(opts, stem + "_values", hw_member_type(cols[0].base), [rows, len(cols)], hw_interleave(parts, widths, rows), cols[0].dtype, cols[0].width, hf_block_attrs(cols[0]))?)
+        set b = b + 1
+    set group_extra = list_concat(group_extra, [w5_attr_text("pandas_type", "frame"), w5_attr_int("nblocks", len(block_cols)), w5_attr_int("ndim", 2), w5_attr_text("encoding", opts.encoding), w5_attr_text("errors", opts.errors)])
+    return Ok(list_concat([hw_group_entry(path, group_extra)], entries))
+
+fn hw_index_key(series: Bool) -> Text:
+    if series:
+        return "index"
+    return "axis1"
+
+fn frame_column_by_name(columns: List[Column], name: Text) -> Column:
+    for c in columns:
+        if column_name(c) == name:
+            return c
+    return columns[0]

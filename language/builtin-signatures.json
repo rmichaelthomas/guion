@@ -6061,6 +6061,191 @@
       ],
       "result": "Result[Bytes, Record[StdError]]",
       "operation": "BytesExpand"
+    },
+    {
+      "name": "native_orc_rle_decode",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Array[i64], Record[StdError]]",
+      "operation": "OrcRleDecode"
+    },
+    {
+      "name": "native_orc_byte_rle_decode",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcByteRleDecode"
+    },
+    {
+      "name": "native_orc_rle_encode",
+      "parameters": [
+        "Array[i64]",
+        "Int"
+      ],
+      "result": "Bytes",
+      "operation": "OrcRleEncode"
+    },
+    {
+      "name": "native_orc_byte_rle_encode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Bytes",
+      "operation": "OrcByteRleEncode"
+    },
+    {
+      "name": "native_orc_bool_encode",
+      "parameters": [
+        "Array[bool]"
+      ],
+      "result": "Bytes",
+      "operation": "OrcBoolEncode"
+    },
+    {
+      "name": "native_orc_decimals_decode",
+      "parameters": [
+        "Bytes",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsDecode"
+    },
+    {
+      "name": "native_orc_decimals_encode",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsEncode"
+    },
+    {
+      "name": "native_orc_bloom_build",
+      "parameters": [
+        "Int",
+        "Array[i64]",
+        "Bytes",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcBloomBuild"
+    },
+    {
+      "name": "native_orc_decimals_range",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "OrcDecimalsRange"
+    },
+    {
+      "name": "native_orc_spread_i64",
+      "parameters": [
+        "Array[i64]",
+        "Array[bool]"
+      ],
+      "result": "Result[Array[i64], Record[StdError]]",
+      "operation": "OrcSpreadI64"
+    },
+    {
+      "name": "native_orc_spread_f64",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]"
+      ],
+      "result": "Result[Array[f64], Record[StdError]]",
+      "operation": "OrcSpreadF64"
+    },
+    {
+      "name": "native_lzo_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzoDecompress"
+    },
+    {
+      "name": "native_blosc_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BloscDecompress"
+    },
+    {
+      "name": "native_lzf_decompress",
+      "parameters": [
+        "Bytes",
+        "Int"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzfDecompress"
+    },
+    {
+      "name": "native_pickle_texts",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "PickleTexts"
+    },
+    {
+      "name": "native_lzo_compress",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "LzoCompress"
+    },
+    {
+      "name": "native_blosc_compress",
+      "parameters": [
+        "Bytes",
+        "Int",
+        "Int",
+        "Int",
+        "Bool"
+      ],
+      "result": "Result[Bytes, Record[StdError]]",
+      "operation": "BloscCompress"
+    },
+    {
+      "name": "native_file_create_piece",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Result[FileWriter, FileError]",
+      "operation": "FileCreatePiece"
+    },
+    {
+      "name": "native_file_finish_piece",
+      "parameters": [
+        "FileWriter",
+        "Bool"
+      ],
+      "result": "Result[Unit, FileError]",
+      "operation": "FileFinishPiece"
+    },
+    {
+      "name": "native_pickle_texts_range",
+      "parameters": [
+        "Text",
+        "Int",
+        "Int"
+      ],
+      "result": "Result[Record[TextMapping], Record[StdError]]",
+      "operation": "PickleTextsRange"
     }
   ]
 }

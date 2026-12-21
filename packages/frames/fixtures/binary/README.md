@@ -33,3 +33,33 @@ were downloaded into an empty scratch directory and read only as data. Every oth
 `sasbdwriter.py`, which SAS has no tool for, and `own_*.xpt` by `expected_sas.py`; `v5_pyreadstat.xpt` and the `v8_*.xpt`
 files are written by pyreadstat 1.3.8. pandas reads each `.sas7bdat` written here before a test is written (pandas reads
 `runs_rle` wrongly, so that file is not kept).
+
+## `orc/`
+
+Written by `expected_orc.py` (pyorc 0.12 and pyarrow 26, both over Apache ORC C++; seeded, UTC as the writer zone): every type
+and compression, the dictionary and direct string encodings, nested columns, integers for each run-length sub-encoding, writer
+zones, one file with several row groups (`stripes.orc`), twelve random tables (`random_*.orc`), the calendar flag of a Java and of
+a C++ writer (`cal_*.orc` are one uncompressed file with the calendar and writer fields of its footer rewritten by the script), and
+the hostile files the script builds from protobuf messages by hand (`crafted_*.orc`: types that hold themselves, claims of 2^62 rows,
+list lengths of 2^40, a dictionary of 2^31 entries, a precision of 2^31, cut and forged streams). `out/` is where the tests write
+(ignored by git; `verify_orc.py` opens those files with pyarrow and pyorc).
+
+Added for the fixes of the ORC reader (all written by `expected_orc.py` from its own seeded data, so they carry no third-party
+licence): `tsold_*.orc` (early timestamps in eight zones, written by pyorc, read back by pyarrow for the expected values),
+`tiny_all.orc` and `tiny_nested.orc` (small uncompressed files of row groups of four rows, with dictionaries and bloom filters, the
+bases of `damaged_counts.deflate`: a raw deflate stream that holds every one of their varints, one at a time, set to 2^63 and to
+2^64 - 1, for `test_counts_everywhere`), `crafted_counts` files among `crafted_*.orc` (a count of 2^63 or 2^64 - 1 in a dictionary
+size, a statistics count, the rows of a stripe, the stride and the lengths of the footer, index and streams), `crafted_seek_zlib.orc`
+(6,000 rows in six row groups of a zlib file with 2 KiB chunks, the chunks the first and last groups start in overwritten with
+0xFF, which pyarrow cannot read and a filtered read of the middle groups does not touch) and `wide_struct.orc` (2,500
+integer columns beside a struct of 150, a list of structs and a map, for the statistics of a wide file), `seek_struct.orc` (pyorc 0.12, 1,000 rows, a struct with null rows holding an 80-entry text dictionary, for filtered reads of a few row groups), `f32_stats.orc` (pyorc, a `float` column whose statistics are those of the doubles before rounding), `seeklie_*.orc` (`falling`, `start` and `start_late` are copies of an intact file with one or two numbers of a row index changed in place to false ones, the data untouched: a read that trusts the index gives wrong rows, one that checks it gives those of the intact file; made by `expected_orc.py`) and `crafted_footer_bomb.orc` (a footer of 100 MiB of zeros in 100 KB of zlib), and `pq_filters.parquet`
+(a Parquet file of every type the filters take, for `tests_parquet_filters.gu`, written by pyarrow 26).
+
+`apache/` holds copies, unchanged, of example files of the Apache ORC project
+(<https://github.com/apache/orc>, `examples/` and `java/core/src/test/resources`, Apache License 2.0, copyright the Apache Software
+Foundation): `TestOrcFile.*` and `TestVectorOrcFile.*` (written by the Java library, some by Hive 0.11 and 0.12 with run-length v1 and the
+old calendar, one with LZO blocks, one with LZ4, one with Zstandard), `decimal*.orc` (the two decimal encodings),
+`orc_split_elim*.orc`, `over1k_bloom.orc`, `bad_bloom_filter_*.orc`, `orc_index_int_string.orc`, `complextypes_iceberg.orc`
+(written by Iceberg), `orc_no_format.orc` (a postscript with no magic or version), `demo-12-zlib.orc` and the damaged files under
+`corrupt/` and the encrypted sample under `encrypted/` (read as an `Err` that names the encryption). They were downloaded into an empty
+scratch directory and read only as data, and chosen for being small. The licence is `apache/LICENSE-apache-2.0.txt`.

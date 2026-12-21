@@ -1,0 +1,17 @@
+import "pkg:frames/src/lib.gu"
+
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/rows.csv"))
+    let warm = unwrap(frame_write_hdf_with(frame, "data/out_guion_table2.h5", "rows", HdfWriteOptions("table", "w", false, [], 0, "zlib", hdf_write_options().min_itemsize, "", false, true, "UTF-8", "strict", false)))
+    var round = 0
+    while round < 7:
+        let start = unix_time_ms()
+        let done = unwrap(frame_write_hdf_with(frame, "data/out_guion_table2.h5", "rows", HdfWriteOptions("table", "w", false, [], 0, "zlib", hdf_write_options().min_itemsize, "", false, true, "UTF-8", "strict", false)))
+        print(unix_time_ms() - start)
+        set round = round + 1
+    let x = unwrap(frame_column(frame, "x"))
+    print(frame_rows(frame))
+    print(column_sum(x))
+    print(column_count(x))
+    let id = unwrap(frame_column(frame, "id"))
+    print(array_sum(column_ints(id)))

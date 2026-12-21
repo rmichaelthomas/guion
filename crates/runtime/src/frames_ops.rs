@@ -156,6 +156,69 @@ impl Instance {
                     }
                 }
             }
+            FramesFunction::FileCreatePiece => {
+                let Value::Text(path) = &operands[0] else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "the path must be Text",
+                        span,
+                    ));
+                };
+                match host_piece_destination(&self.policy, path, span) {
+                    Err(error) => Some(file_error_result(error)),
+                    Ok(destination) => {
+                        charge_allocation(
+                            budget.as_ref(),
+                            stdlib_data::FILE_WRITER_BUFFER_BYTES,
+                            span,
+                        )?;
+                        let effect = self.begin_effect(EffectKind::FileWrite, path.as_ref());
+                        match self.readers.create_piece(&destination) {
+                            Ok(handle) => {
+                                self.finish_effect(effect, EffectOutcome::Returned);
+                                let (owner, id) = handle.parts();
+                                Some(Value::ResultOk(Box::new(Value::NativeResource(Box::new(
+                                    NativeResourceValue::new("FileWriter", owner, id),
+                                )))))
+                            }
+                            Err(error) => {
+                                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                                Some(file_error_result(RuntimeError::new(
+                                    writer_error_code(error.kind),
+                                    format!("cannot create `{path}`: {}", error.message),
+                                    span,
+                                )))
+                            }
+                        }
+                    }
+                }
+            }
+            FramesFunction::FileFinishPiece => {
+                let (writer, Value::Bool(keep)) = (&operands[0], &operands[1]) else {
+                    return Err(RuntimeError::new(
+                        "R_TYPE_INVALID",
+                        "file_finish_piece requires a FileWriter and a Bool",
+                        span,
+                    ));
+                };
+                let handle = runtime_writer_handle(writer, span)?;
+                let effect = self.begin_effect(EffectKind::FileWrite, "piece file");
+                match self.readers.finish_piece(handle, *keep) {
+                    Ok(()) => {
+                        self.finish_effect(effect, EffectOutcome::Returned);
+                        Some(Value::ResultOk(Box::new(Value::Unit)))
+                    }
+                    Err(error) => {
+                        self.finish_effect(effect, EffectOutcome::ReturnedError);
+                        Some(file_error_result(RuntimeError::new(
+                            writer_error_code(error.kind),
+                            error.message,
+                            span,
+                        )))
+                    }
+                }
+            }
+            FramesFunction::PickleTextsRange => self.pickle_range(&operands, budget, span)?,
             _ => {
                 return Err(RuntimeError::new(
                     "R_HOST_UNSUPPORTED",
@@ -168,6 +231,115 @@ impl Instance {
             stack.push(value);
         }
         Ok(())
+    }
+
+    /// `pickle_texts_range`: the texts of the pickled object array that is the `length` bytes at `start` of a file. The path, the
+    /// grant and the file checks are those of a ranged read; the bytes are held here (not as a `Bytes` value, whose limit is 64
+    /// MiB) and charged to the allocation limit, with what the pickle machine and the texts then hold.
+    fn pickle_range(
+        &mut self,
+        operands: &[Value],
+        budget: &Arc<Budget>,
+        span: Span,
+    ) -> Result<Option<Value>, RuntimeError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let (Value::Text(path), Value::Int(start), Value::Int(length)) =
+            (&operands[0], &operands[1], &operands[2])
+        else {
+            return Err(RuntimeError::new(
+                "R_TYPE_INVALID",
+                "pickle_texts_range requires a path, a start and a length",
+                span,
+            ));
+        };
+        let refuse = |code: &str, message: String| {
+            Ok(Some(Value::ResultErr(Box::new(
+                guion_vm_core::entropy_error_value(code, message),
+            ))))
+        };
+        let (Some(start), Some(length)) = (
+            start.to_i64().and_then(|value| u64::try_from(value).ok()),
+            length
+                .to_i64()
+                .and_then(|value| usize::try_from(value).ok()),
+        ) else {
+            return refuse(
+                "E_PICKLE_SHAPE",
+                "the range is not whole non-negative numbers".to_owned(),
+            );
+        };
+        let resolved = match host_file_path(&self.policy, path, false, span) {
+            Ok(path) => path,
+            Err(error) => return Ok(Some(file_error_result(error))),
+        };
+        let effect = self.begin_effect(EffectKind::FileRead, path.as_ref());
+        let read = (|| -> Result<Vec<u8>, RuntimeError> {
+            let mut file = std::fs::File::open(&resolved)
+                .map_err(|error| fs_ops::file_error(&error, "R_FILE_READ", "open", path, span))?;
+            let size = file.metadata().map_err(|error| {
+                fs_ops::file_error(&error, "R_FILE_READ", "inspect", path, span)
+            })?;
+            if !size.is_file() {
+                return Err(RuntimeError::new(
+                    "R_FILE_READ",
+                    format!("cannot read `{path}`: it is not a regular file"),
+                    span,
+                ));
+            }
+            if start > size.len() || (length as u64) > size.len() - start {
+                return Err(RuntimeError::new(
+                    "R_FILE_READ",
+                    format!("the range of {length} bytes at {start} lies outside `{path}`"),
+                    span,
+                ));
+            }
+            // The whole range is held (and charged) before it is read, so a claim past the budget never allocates.
+            if !budget.allocate(length) {
+                return Err(guion_vm_core::allocation_limit_error(budget, length, span));
+            }
+            file.seek(SeekFrom::Start(start)).map_err(|error| {
+                fs_ops::file_error(&error, "R_FILE_READ", "seek in", path, span)
+            })?;
+            let mut data = Vec::with_capacity(length);
+            let got = file.take(length as u64).read_to_end(&mut data);
+            match got {
+                Ok(count) if count == length => Ok(data),
+                Ok(_) => {
+                    budget.refund_allocation(length);
+                    Err(RuntimeError::new(
+                        "R_FILE_READ",
+                        format!("`{path}` ends inside the range"),
+                        span,
+                    ))
+                }
+                Err(error) => {
+                    budget.refund_allocation(length);
+                    Err(fs_ops::file_error(
+                        &error,
+                        "R_FILE_READ",
+                        "read",
+                        path,
+                        span,
+                    ))
+                }
+            }
+        })();
+        match read {
+            Err(error) if error.code == "R_FILE_READ" => {
+                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                Ok(Some(file_error_result(error)))
+            }
+            Err(error) => {
+                self.finish_effect(effect, EffectOutcome::ReturnedError);
+                Err(error)
+            }
+            Ok(data) => {
+                let made = guion_vm_core::pickle_texts_in(&data, budget, span);
+                budget.refund_allocation(data.len());
+                self.finish_effect(effect, EffectOutcome::Returned);
+                made.map(Some)
+            }
+        }
     }
 
     /// `sqlite_query_columns` and `sqlite_insert_columns`: a query as typed arrays, and rows

@@ -97,7 +97,9 @@ Everyday forms: see `docs/reference.md`.
 - Frames JSON reader and row writer (artifact format 115): `native_json_read_columns(data: Bytes, options: Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]` reads a JSON array of objects, or JSON lines (option `lines` `true`, option `nrows`), into typed columns (kind `json` for nested or mixed values) and gives an `Err` for malformed, over-deep (128 levels), duplicate-key or non-UTF-8 input; `native_render_rows(ints: List[Array[i64]], floats: List[Array[f64]], flags: List[Array[bool]], entries: List[List[Text]], texts: List[Text]) -> Text` writes rows of columns as one text for the frames package's CSV and JSON writers. Both are pure and run by the browser VM.
 - Frames binary readers (artifact format 115): `native_bytes_gather(data: Bytes, start: Int, stride: Int, width: Int, rows: Int, reverse: Bool) -> Result[Bytes, StdError]` gathers the `width` bytes at `start + i * stride` of each row (each value's bytes reversed with `reverse`, to read big-endian numbers with `array_*_from_bytes`) and `native_bytes_text_column(data: Bytes, offsets: Array[i64], encoding: Text, trim: Int) -> Result[TextMapping, StdError]` reads the text between successive offsets as a dictionary and codes (`trim` 0 none, 1 trailing NULs, 2 trailing spaces and NULs, 3 from the first NUL). A range outside the bytes, a negative or overflowing number, bytes that are not in the encoding or a result over the allocation limit is an `Err` (`E_BYTES_RANGE`, `E_BYTES_LIMIT`, `E_ENCODING_INVALID`), never a fault. Both are pure and run by the browser VM.
 - Frames SAS readers (artifact format 115): `native_sas_expand(data: Bytes, ats: Array[i64], sls: Array[i64], row_length: Int, how: Int) -> Result[Bytes, StdError]` expands the rows of a SAS data set that are held in data subheaders (subheader `i` is `sls[i]` bytes at `ats[i]`; one as long as a row is the row; `how` 1 SASYZCRL, 2 SASYZCR2) to `row_length` bytes each, and `native_sas_pages(data: Bytes, header_length: Int, page_length: Int, bit_offset: Int, int_len: Int, ptr_len: Int, flags: Int) -> Result[Array[i64], StdError]` walks the pages of a `.sas7bdat` file (`flags` bit 0 little-endian, bit 1 64-bit) and lists each page's metadata and data subheaders. A place outside the bytes, a command cut short, a copy from before a row's start, a row of the wrong length, a subheader outside its page or of no known kind or a result over the allocation limit is an `Err` (`E_SAS_ROW`, `E_SAS_PAGE`, `E_BYTES_LIMIT`), never a fault. Both are pure and run by the browser VM.
-- Frames binary writers and float checks (artifact format 115): `native_f64_nonfinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold a NaN or an infinity, in order; another width or a partial value gives an empty array), `native_bits_unpack` (`(data: Bytes, count: Int) -> Array[bool]`, the first `count` bits, least significant bit of each byte first; a `count` that is negative or beyond the bits gives an empty array), `native_bits_pack` (`(flags: Array[bool]) -> Bytes`, the flags packed least significant bit first and padded with zero bits) `native_f64_finite_flags` (`(data: Bytes, width: Int) -> Array[bool]`, whether each 4-byte or 8-byte little-endian float is finite; another width or a partial value gives an empty array), `native_f64_infinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold an infinity, in order; a NaN is not one; another width or a partial value gives an empty array), `native_f64_blank` (`(data: Bytes, width: Int) -> Bytes`, the bytes with every NaN and infinity of 4-byte or 8-byte little-endian floats set to zero; another width or a partial value gives the bytes as they are) and `native_bytes_expand` (`(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Bytes, StdError]`, the bytes `data[offsets[c]..offsets[c + 1]]` of each code `c`, one after another; a code outside the offsets, offsets that decrease or lie outside `data`, or a result over the allocation limit is an `Err` (`E_BYTES_RANGE`, `E_BYTES_LIMIT`)). All seven are pure and run by the browser VM.
+- Frames binary writers and float checks (artifact format 115): `native_f64_nonfinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold a NaN or an infinity, in order; another width or a partial value gives an empty array), `native_bits_unpack` (`(data: Bytes, count: Int) -> Array[bool]`, the first `count` bits, least significant bit of each byte first; a `count` that is negative or beyond the bits gives an empty array), `native_bits_pack` (`(flags: Array[bool]) -> Bytes`, the flags packed least significant bit first and padded with zero bits) `native_f64_finite_flags` (`(data: Bytes, width: Int) -> Array[bool]`, whether each 4-byte or 8-byte little-endian float is finite; another width or a partial value gives an empty array), `native_f64_infinite_rows` (`(data: Bytes, width: Int) -> Array[i64]`, the 0-based rows of 4-byte or 8-byte little-endian floats that hold an infinity, in order; a NaN is not one; another width or a partial value gives an empty array), `native_f64_blank` (`(data: Bytes, width: Int) -> Bytes`, the bytes with every NaN and infinity of 4-byte or 8-byte little-endian floats set to zero; another width or a partial value gives the bytes as they are) and `native_bytes_expand` (`(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Bytes, StdError]`, the bytes `data[offsets[c]..offsets[c + 1]]` of each code `c`, one after another; a code outside the offsets, offsets that decrease or lie outside `data`, or a result over the allocation limit is an `Err` (`E_BYTES_RANGE`, `E_BYTES_LIMIT`)). All nine are pure and run by the browser VM.
+- Frames ORC kernels (artifact format 116, codes 36 to 46): `native_orc_rle_decode(data: Bytes, count: Int, mode: Int) -> Result[Array[i64], StdError]` reads `count` integers of an ORC integer run-length stream (`mode` bit 0 run-length version 2, bit 1 signed), `native_orc_byte_rle_decode(data: Bytes, count: Int) -> Result[Bytes, StdError]` reads `count` bytes of a byte run-length stream, `native_orc_rle_encode(values: Array[i64], mode: Int) -> Bytes` writes version 2 (`mode` bit 1 signed), `native_orc_byte_rle_encode(data: Bytes) -> Bytes` and `native_orc_bool_encode(flags: Array[bool]) -> Bytes` (flags packed most significant bit first, then byte run-length encoded) write the other streams, and `native_orc_decimals_decode(data: Bytes, scales: Array[i64], scale: Int, precision: Int) -> Result[Bytes, StdError]` and `native_orc_decimals_encode(data: Bytes) -> Result[Bytes, StdError]` convert the zigzag varints of a decimal column to and from 16-byte little-endian two's-complement values (each rescaled from its own scale to `scale`, and checked against `precision`), and `native_orc_bloom_build(mode: Int, ints: Array[i64], data: Bytes, offsets: Array[i64], bits: Int, hashes: Int) -> Result[Bytes, StdError]` builds the bit set of an ORC bloom filter (a multiple of 64 `bits`, `hashes` hash functions) of the integers (`mode` 0) or the byte strings between successive `offsets` (`mode` 1), and `native_orc_decimals_range(data: Bytes, scale: Int) -> Result[Bytes, StdError]` gives the smallest and largest 16-byte decimal as texts joined by a line feed. `native_orc_spread_i64(values: Array[i64], valid: Array[bool]) -> Result[Array[i64], StdError]` and `native_orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Result[Array[f64], StdError]` lay the values of a column with missing entries over every row (the next value where the flag is set, zero where it is not; values and set flags that are not as many are an `Err` of `E_ORC_STREAM`). A stream that cannot hold the count it is asked for (checked before anything is allocated), a run cut short, a patch outside its run, or a decimal that loses digits or has more than `precision` digits is an `Err` (`E_ORC_STREAM`, `E_ORC_DECIMAL`, `E_BYTES_LIMIT`), never a fault. All nine are pure and run by the browser VM.
+- Frames HDF5 filter kernels (artifact format 116, codes 47 to 52): `native_lzo_decompress(data: Bytes, size: Int) -> Result[Bytes, Record[StdError]]` (one LZO1X stream into exactly `size` bytes; the HDF5 filter 305 PyTables writes) and `native_blosc_decompress(data: Bytes, size: Int) -> Result[Bytes, Record[StdError]]` (a Blosc 1 chunk or a Blosc 2 frame, with the BloscLZ, LZ4, zlib and Zstandard codecs and the byte and bit shuffles, into exactly `size` bytes) and `native_lzf_decompress(data: Bytes, size: Int) -> Result[Bytes, Record[StdError]]` (one LZF stream, liblzf's format and the HDF5 filter 32000 that h5py writes, into exactly `size` bytes) and `native_pickle_texts(data: Bytes) -> Result[Record[TextMapping], Record[StdError]]` (the items of a pickled numpy object array whose items are all texts or `None`, as codes with the shape of the array, -1 for `None`, and the distinct texts; nothing in the pickle is run or resolved, and a pickle of any other shape is `E_PICKLE_SHAPE` for the caller to read in full). Data that ends early, an out-of-range match, block or split, an unknown codec or a result of another size is an `Err` (`E_LZO_DATA`, `E_BLOSC_DATA`, `E_LZF_DATA`); a size over the allocation limit is `E_BYTES_LIMIT`. Pure; the browser VM runs both. The HDF5 writer adds two more (codes 51 and 52, same format): `native_lzo_compress(data: Bytes) -> Result[Bytes, Record[StdError]]` (one LZO1X stream that `native_lzo_decompress` and the LZO library read back) and `native_blosc_compress(data: Bytes, typesize: Int, level: Int, codec: Int, shuffle: Bool) -> Result[Bytes, Record[StdError]]` (one Blosc 1 chunk, the HDF5 filter 32001; `codec` is Blosc's compressor code, 0 BloscLZ, 1 LZ4, 2 LZ4HC written as LZ4, 3 Snappy, 4 zlib, 5 Zstandard; `level` 1 to 9; a code or level outside those is `E_BLOSC_ARGUMENT`; the chunk is a valid stream for the Blosc library, not the exact bytes it would write). Pure; the browser VM runs both. File operations, codes 53 and 54 (same format): `native_file_create_piece(path: Text) -> Result[FileWriter, FileError]` makes the piece file of a write: a new, empty file `NAME.part` and 48 random bits beside the file `path` names, opened for writing. A symbolic link at `path` (a chain of links, relative targets, a link whose target is not there yet, which a write then makes) is resolved to the file it leads to, which is where the piece is made and what `native_file_finish_piece` replaces; the link stays a link, and a loop is an `Err`. The resolved file must lie in the granted file root, as every write must (`R_HOST_DENIED` otherwise). The piece is created exclusively (`O_CREAT | O_EXCL`; a taken name is retried) with the mode of the file that is there from its first byte (the descriptor is set to exactly that mode), or `0666` less the umask when there is none, never wider than the file. `native_file_finish_piece(writer: FileWriter, keep: Bool) -> Result[Unit, FileError]` ends it: with `keep` the writer is flushed and closed, the name is checked to still be the file that was made (device and inode; otherwise it is left alone and the call is an `Err`) and the piece is renamed over the file; without `keep` the writer is closed and the piece is removed. Both need the file-write grant; the browser VM does not run them. Code 55 `native_pickle_texts_range(path, start, length)` is the same for a byte range of a file (read grant).
 - Frames speed round (artifact format 114): ten array functions (`array_ffill_index`, `array_bfill_index`, `array_rank`, `array_cummax`, `array_cummin`, `array_cumprod`, `array_group_median`, `array_group_nunique`, `array_hash_mix`, `array_merge_index`) and five Frames functions over text dictionaries and instants (`native_text_entry_ints`, `native_text_entry_map`, `native_text_entry_mask`, `native_text_dictionary`, `native_format_instants`), all pure and run by the browser VM; each gives what the frames package computed before in plain Guion.
 - CSV into columns (artifact format 64): `csv_read_columns(path: Text, kinds: Map[Text, Text]) -> Result[List[Record[CsvColumn]], FileError]` reads a whole CSV file into typed columns and needs the `files` read capability, as `csv_open` does. `std:csv` declares `record CsvColumn` with `name: Text`, `kind: Text` (`"i64"`, `"f64"`, `"bool"` or `"text"`), `ints: Array[i64]`, `floats: Array[f64]`, `flags: Array[bool]`, `codes: Array[i64]`, `dictionary: List[Text]` and `valid: Array[bool]`. Only the storage for the column's kind has the column's length (for text, `codes` and `dictionary`); the other arrays are empty. `valid` is true where a value is present; a missing row holds 0, 0.0, false or code 0. The first record is the header; a leading UTF-8 byte-order mark is dropped and blank lines are skipped, except that in a file whose header has one column a blank line is a missing value; fields are split and quoted exactly as `csv_next` does, and a record with the wrong number of fields fails with `R_CSV_MALFORMED` and its line. A column not named in `kinds` takes the first of `i64`, `f64`, `bool`, `text` that holds every present value: `i64` is an integer within the i64 range (a larger one makes the column `f64`), `f64` is what `text_parse_float` accepts, `bool` is exactly `true` or `false`, and a column with no present value is `text`. An unquoted empty field is missing; a quoted empty field (`""`) is missing in a numeric or `bool` column and is the empty text in a `text` column, and does not force a column to `text`. `kinds` fixes a column's kind by name; a value that does not fit fails with `E_CSV_VALUE`, its line and 1-based column, and the message ``column `NAME`: `VALUE` is not KIND``; a name in `kinds` that is not in the header, or an unknown kind, fails with `E_CSV_VALUE` on line 1. Text codes are dense, in first-seen order. The file is streamed and is not checked against `max_file_bytes`; each record is held to that limit, and every array, list and text produced, including transient buffers, is charged to the allocation budget. `csv_open`, `csv_next` and `file_open_lines` stream the same way and no longer check the whole file against `max_file_bytes`; `read_text`, `read_bytes` and other whole-file reads still do. An `R_ALLOCATION_LIMIT` message ends with the setting that raises it, `allocation_limit_bytes` under `[runtime]` in `guion.toml`.
 - Runtime and compile errors preserve source spans. Format-17 artifacts add Bytes values and byte file operations; format-18 artifacts add source-level Python keyword calls; format-19 artifacts add HTTP GET and `HttpError`; format-38 artifacts add byte HTTP; format-39 artifacts add explicitly granted clock access; format-16 metadata carries source and dependency-lock provenance; format-15 metadata and format-14 artifacts remain readable. Runtime combines recorded ceilings with host policy by taking the stricter value. The bytecode is an implementation detail apart from the versioned artifact boundary.
@@ -419,6 +421,8 @@ native_base64url_decode(Text) -> Option[Bytes]
 native_base64url_encode(Bytes) -> Text
 native_bits_pack(Array[bool]) -> Bytes
 native_bits_unpack(Bytes, Int) -> Array[bool]
+native_blosc_compress(Bytes, Int, Int, Int, Bool) -> Result[Bytes, Record[StdError]]
+native_blosc_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_compress(Bytes) -> Bytes
 native_brotli_compress_level(Bytes, Int, Int) -> Result[Bytes, Record[StdError]]
 native_brotli_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
@@ -483,6 +487,8 @@ native_f64_blank(Bytes, Int) -> Bytes
 native_f64_finite_flags(Bytes, Int) -> Array[bool]
 native_f64_infinite_rows(Bytes, Int) -> Array[i64]
 native_f64_nonfinite_rows(Bytes, Int) -> Array[i64]
+native_file_create_piece(Text) -> Result[FileWriter, FileError]
+native_file_finish_piece(FileWriter, Bool) -> Result[Unit, FileError]
 native_file_write_bytes(FileWriter, Bytes) -> Result[Unit, FileError]
 native_format_instants(Array[i64], Text) -> Option[Record[TextMapping]]
 native_fs_brotli_compress_file(Text, Text, Text) -> Result[Int, FileError]
@@ -544,6 +550,9 @@ native_lz4_compress(Bytes) -> Bytes
 native_lz4_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_lz4_frame_compress(Bytes) -> Bytes
 native_lz4_frame_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_lzf_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_lzo_compress(Bytes) -> Result[Bytes, Record[StdError]]
+native_lzo_decompress(Bytes, Int) -> Result[Bytes, Record[StdError]]
 native_math_abs(Float64) -> Float64
 native_math_acos(Float64) -> Float64
 native_math_asin(Float64) -> Float64
@@ -575,6 +584,17 @@ native_net_tcp_listen(Text, Int) -> Result[Int, List[Text]]
 native_net_udp_bind(Text, Int) -> Result[Int, List[Text]]
 native_net_udp_recv_from(Int, Int, Int) -> Result[List[Bytes], List[Text]]
 native_net_udp_send_to(Int, Text, Int, Bytes) -> Result[Int, List[Text]]
+native_orc_bloom_build(Int, Array[i64], Bytes, Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
+native_orc_bool_encode(Array[bool]) -> Bytes
+native_orc_byte_rle_decode(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_orc_byte_rle_encode(Bytes) -> Bytes
+native_orc_decimals_decode(Bytes, Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
+native_orc_decimals_encode(Bytes) -> Result[Bytes, Record[StdError]]
+native_orc_decimals_range(Bytes, Int) -> Result[Bytes, Record[StdError]]
+native_orc_rle_decode(Bytes, Int, Int) -> Result[Array[i64], Record[StdError]]
+native_orc_rle_encode(Array[i64], Int) -> Bytes
+native_orc_spread_f64(Array[f64], Array[bool]) -> Result[Array[f64], Record[StdError]]
+native_orc_spread_i64(Array[i64], Array[bool]) -> Result[Array[i64], Record[StdError]]
 native_parquet_read_columns(Text, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes(Bytes, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes_keyed(Bytes, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
@@ -589,6 +609,8 @@ native_parquet_write_columns(Text, List[Record[ParquetColumn]], Text) -> Result[
 native_parquet_write_columns_keyed(Text, List[Record[ParquetColumn]], Text, Record[ParquetKeys]) -> Result[Int, FileError]
 native_percent_decode(Text) -> Option[Text]
 native_percent_encode(Text) -> Text
+native_pickle_texts(Bytes) -> Result[Record[TextMapping], Record[StdError]]
+native_pickle_texts_range(Text, Int, Int) -> Result[Record[TextMapping], Record[StdError]]
 native_process_close_input(Int) -> Result[Unit, List[Text]]
 native_process_core_count() -> Int
 native_process_line(Int) -> Option[Text]
@@ -1804,6 +1826,8 @@ E_BASE58
 E_BASE64_INVALID
 E_BLOCK_EMPTY
 E_BLOCK_UNCLOSED
+E_BLOSC_ARGUMENT
+E_BLOSC_DATA
 E_BODY_INVALID
 E_BODY_LIMIT
 E_BODY_LIMITS_INVALID
@@ -1911,6 +1935,7 @@ E_FRAME_EXPR
 E_FRAME_FORMAT
 E_FRAME_INDEX
 E_FRAME_KIND
+E_FRAME_LIMIT
 E_FRAME_MERGE
 E_FRAME_NAME
 E_FRAME_PARSE
@@ -1983,6 +2008,8 @@ E_LABEL_DUPLICATE
 E_LABEL_UNKNOWN
 E_LOG_BUSY
 E_LOG_LEVEL
+E_LZF_DATA
+E_LZO_DATA
 E_M
 E_MAIN_EXIT_CODE
 E_MAIN_RETURN
@@ -2030,6 +2057,8 @@ E_NO_LOOP
 E_NUMBER_LITERAL
 E_OPTION_CONSTRUCTOR_CONTEXT
 E_OPTION_CONSTRUCTOR_TYPE
+E_ORC_DECIMAL
+E_ORC_STREAM
 E_PACKAGE_ARCHIVE
 E_PACKAGE_ARGUMENT
 E_PACKAGE_CHECKSUM
@@ -2060,6 +2089,7 @@ E_PDF_ARGUMENT
 E_PDF_IMAGE
 E_PDF_READ
 E_PDF_SIGNATURE
+E_PICKLE_SHAPE
 E_PLOT_KIND
 E_PLOT_SHAPE
 E_PLOT_VALUE
@@ -2625,4 +2655,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:43ab867e9dbbc9993d6cd31942d0a603ee5d0fc5061bcb2887b3b982046be78c. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:b4123808d4a7e134879e4d8756044d37cec225620fbb400c4fca735eb16b9175. Validated by `cargo xtask agent-reference --check`. -->

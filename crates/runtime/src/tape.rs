@@ -887,6 +887,9 @@ pub(crate) fn is_world_operation(op: &guion_model::Op) -> bool {
                     | guion_model::FramesFunction::ParquetRowGroups
                     | guion_model::FramesFunction::ParquetReadColumnsGroups
                     | guion_model::FramesFunction::FileWriteBytes
+                    | guion_model::FramesFunction::FileCreatePiece
+                    | guion_model::FramesFunction::FileFinishPiece
+                    | guion_model::FramesFunction::PickleTextsRange
                     | guion_model::FramesFunction::SqliteQueryColumns
                     | guion_model::FramesFunction::SqliteInsertColumns,
             )

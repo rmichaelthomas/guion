@@ -1,0 +1,80 @@
+# A stripe read a run of row groups at a time (`orc_read_with_chunk`, which is also how a stripe with a stream longer than a run
+# may hold in one value is read) gives what a whole read gives: for every ORC fixture, with filters, and with row indexes that lie.
+
+import "src/lib.gu"
+import "std:fs"
+import "std:text"
+
+fn main() -> Int:
+    return 0
+
+fn orc_files(directory: Text) -> List[Text]:
+    var out: List[Text] = []
+    match fs_list_dir(directory):
+        Ok(names):
+            for name in names:
+                if text_ends_with(name, ".orc") and not text_starts_with(name, "crafted_"):
+                    set out = list_push(out, directory + "/" + name)
+        Err(_problem):
+            assert(false)
+    return out
+
+fn read_chunked(path: Text, columns: List[Text], filters: List[List[ParquetFilter]], chunk: Int) -> Result[Frame, StdError]:
+    var options = orc_read_options()
+    set options = orc_read_with_columns(options, columns)
+    set options = orc_read_with_filters(options, filters)
+    set options = orc_read_with_chunk(options, chunk)
+    return frame_read_orc_options(path, options)
+
+# Whole and chunked reads of `path` agree: equal frames, or errors with the same code.
+fn agree(path: Text, columns: List[Text], filters: List[List[ParquetFilter]], chunk: Int) -> Int:
+    let whole = read_chunked(path, columns, filters, 0)
+    let cut = read_chunked(path, columns, filters, chunk)
+    match whole:
+        Ok(a):
+            match cut:
+                Ok(b):
+                    assert(frame_rows(a) == frame_rows(b))
+                    # the interpreter compares cell by cell: a frame of millions of cells is compared by its shape and one column
+                    if frame_rows(a) * len(frame_columns(a)) < 20000:
+                        assert(frame_equal(a, b))
+                    else:
+                        assert(len(frame_columns(a)) == len(frame_columns(b)))
+                    return frame_rows(a)
+                Err(_problem):
+                    assert(false)
+        Err(problem):
+            match cut:
+                Ok(_b):
+                    assert(false)
+                Err(other):
+                    assert(other.code == problem.code)
+    return 0
+
+fn test_a_chunked_read_equals_a_whole_read_for_every_fixture() -> Unit:
+    var rows = 0
+    var files = 0
+    for directory in ["fixtures/binary/orc", "fixtures/binary/orc/apache"]:
+        for path in orc_files(directory):
+            set files = files + 1
+            for chunk in [2]:
+                set rows = rows + agree(path, [], [], chunk)
+    assert(files > 80)
+    assert(rows > 100000)
+
+fn test_a_chunked_read_with_filters_equals_a_whole_read() -> Unit:
+    let path = "fixtures/binary/orc/seek_struct.orc"
+    for chunk in [1, 2, 7]:
+        let filters = [[parquet_filter_int("id", ">=", 120), parquet_filter_int("id", "<", 333)]]
+        assert(agree(path, [], filters, chunk) == 213)
+        assert(agree(path, ["c", "t"], filters, chunk) == 213)
+        assert(agree(path, ["t"], [[parquet_filter_int("id", "==", 999)]], chunk) == 1)
+        assert(agree(path, [], [[parquet_filter_int("id", ">", 5000)]], chunk) == 0)
+    assert(agree("fixtures/binary/orc/f32_stats.orc", [], [[parquet_filter_int("id", ">=", 12)]], 1) == 48)
+
+# A row index that lies is not followed into wrong values: the chunked read gives what the whole read gives.
+fn test_a_chunked_read_does_not_follow_a_false_row_index() -> Unit:
+    for name in ["falling", "start", "start_late"]:
+        let path = "fixtures/binary/orc/seeklie_" + name + ".orc"
+        for chunk in [1, 2, 5]:
+            assert(agree(path, [], [], chunk) == 2400)

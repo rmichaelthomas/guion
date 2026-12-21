@@ -57,10 +57,14 @@ pub mod data;
     clippy::type_complexity
 )]
 pub mod deflate;
+mod frames_hdf;
+mod frames_hdf_pack;
 pub mod frames_host;
 mod frames_json;
+mod frames_orc;
 mod frames_sas;
 mod frames_text;
+pub use frames_text::pickle_texts_in;
 mod html_entities;
 mod html_tree;
 pub mod lz4;

@@ -20,6 +20,7 @@ import "std:http"
 import "std:tar"
 import "std:text"
 import "std:zip"
+import "codepages.gu"
 import "column.gu"
 
 # The most bytes a decompression may produce.
@@ -222,6 +223,66 @@ pub fn source_read_bytes(path: Text, compression: Text) -> Result[Bytes, StdErro
         return Err(source_failure(error(read), path))
     return unpack(unwrap(read), kind, path)
 
+# The size of the file at `path` when it is a plain local file (no address, no compression) too big for `source_read_bytes` to read
+# whole (more than the run's `file_bytes` limit): a reader takes such a file by ranges (`source_read_span`). -1 for any other file.
+pub fn source_ranged_size(path: Text, compression: Text) -> Result[Int, StdError]:
+    let kind = source_compression(path, compression)?
+    if kind != "none" or source_is_url(path):
+        return Ok(-1)
+    match fs_size(path):
+        Ok(size):
+            if size > native_runtime_limit("file_bytes"):
+                return Ok(size)
+            return Ok(-1)
+        Err(problem):
+            return Err(source_failure(problem, path))
+
+# The most bytes one `source_read_span` gives: one `Bytes` value is at most the run's `max_file_bytes` (and 64 MiB), and a run may
+# hold `allocation_limit_bytes`.
+pub fn source_span_limit() -> Int:
+    var limit = native_runtime_limit("allocation_bytes")
+    if limit > native_runtime_limit("file_bytes"):
+        set limit = native_runtime_limit("file_bytes")
+    if limit > 67108864:
+        set limit = 67108864
+    return limit
+
+# How many bytes of a file a reader holds at once as a window (rows, pages or messages a run at a time): half of the most one
+# `Bytes` value holds, so that a window and the pieces joined to it still fit.
+pub fn source_window() -> Int:
+    let half = source_span_limit() // 2
+    if half < 4096:
+        return 4096
+    return half
+
+# `count` bytes of the file at `at`, read in ranges of 8 MiB. The range is checked against the file's `size` first, a range too big
+# for a run is an `Err` that names the limit, and a file that gives fewer bytes than it had (it changed under the reader) is an `Err`.
+pub fn source_read_span(path: Text, size: Int, at: Int, count: Int) -> Result[Bytes, StdError]:
+    if at < 0 or count < 0 or at > size - count:
+        return Err(format_failure("a range of " + int_to_text(count) + " bytes at " + int_to_text(at) + " lies outside the file (" + int_to_text(size) + " bytes)", path))
+    if count == 0:
+        return Ok(bytes_from_ints([]))
+    let limit = source_span_limit()
+    if count > limit:
+        return Err(format_failure("a range of " + int_to_text(count) + " bytes is more than a run may hold at once (" + int_to_text(limit) + " bytes: allocation_limit_bytes is " + int_to_text(native_runtime_limit("allocation_bytes")) + " and max_file_bytes is " + int_to_text(native_runtime_limit("file_bytes")) + " in guion.toml [runtime], and a value of bytes is at most 64 MiB)", path))
+    var pieces: List[Bytes] = []
+    var done = 0
+    while done < count:
+        var take = count - done
+        if take > 8388608:
+            set take = 8388608
+        match native_fs_read_range(path, int_to_text(at + done), int_to_text(take)):
+            Ok(piece):
+                if len(piece) != take:
+                    return Err(format_failure("the file is shorter than it was (a range of " + int_to_text(take) + " bytes at " + int_to_text(at + done) + " gave " + int_to_text(len(piece)) + ")", path))
+                set pieces = list_push(pieces, piece)
+            Err(problem):
+                return Err(source_failure(problem, path))
+        set done = done + take
+    if len(pieces) == 1:
+        return Ok(pieces[0])
+    return Ok(bytes_join(pieces))
+
 fn utf8_replacement() -> Text:
     return unwrap(encoding_utf8_decode(bytes_from_ints([239, 191, 189])))
 
@@ -344,6 +405,37 @@ fn encode_single(text: Text, limit: Int, errors: Text, name: Text, path: Text) -
             return Err(StdError("E_FRAME_PARSE", path + ": a character cannot be written in " + name, path, 0, 0))
     return Ok(bytes_from_ints(out))
 
+# The Windows code page a name stands for (`cp1252`, `windows-1252`), or 0.
+fn windows_page(name: Text) -> Int:
+    for page in [874, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258]:
+        if name == "cp" + int_to_text(page) or name == "windows-" + int_to_text(page) or name == "windows" + int_to_text(page):
+            return page
+    return 0
+
+# One byte per character: ASCII as it is, the rest by the page's upper half (a place the page leaves empty cannot be written).
+fn encode_page(text: Text, page: Int, errors: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
+    let upper = text_chars(codepage_upper(page))
+    var seen: Map[Int, Int] = {}
+    var at = 0
+    for piece in upper:
+        let point = code_points(piece)[0]
+        if point != 65533:
+            set seen = map_set(seen, point, 128 + at)
+        set at = at + 1
+    var out: List[Int] = []
+    for point in code_points(text):
+        if point < 128:
+            set out = list_push(out, point)
+        else if map_has(seen, point):
+            set out = list_push(out, unwrap(map_get(seen, point)))
+        else if errors == "replace":
+            set out = list_push(out, 63)
+        else if errors == "ignore":
+            set out = out
+        else:
+            return Err(StdError("E_FRAME_PARSE", path + ": a character cannot be written in " + name, path, 0, 0))
+    return Ok(bytes_from_ints(out))
+
 fn encode_utf16(text: Text, little: Bool, mark: Bool) -> Bytes:
     var out: List[Int] = []
     if mark:
@@ -372,13 +464,15 @@ pub fn source_encode(text: Text, encoding: Text, errors: Text, path: Text) -> Re
         return encode_single(text, 128, errors, name, path)
     if is_latin1(name):
         return encode_single(text, 256, errors, name, path)
+    if windows_page(name) > 0:
+        return encode_page(text, windows_page(name), errors, name, path)
     if name == "utf-16" or name == "utf16":
         return Ok(encode_utf16(text, true, true))
     if name == "utf-16-le" or name == "utf-16le":
         return Ok(encode_utf16(text, true, false))
     if name == "utf-16-be" or name == "utf-16be":
         return Ok(encode_utf16(text, false, false))
-    return Err(frame_error("E_FRAME_VALUE", "cannot write in encoding `" + encoding + "`; use utf-8, utf-8-sig, ascii, latin-1 or utf-16"))
+    return Err(frame_error("E_FRAME_VALUE", "cannot write in encoding `" + encoding + "`; use utf-8, utf-8-sig, ascii, latin-1, a Windows code page (cp1252) or utf-16"))
 
 fn deflate_for(data: Bytes, kind: Text, name: Text, path: Text) -> Result[Bytes, StdError]:
     if kind == "none":

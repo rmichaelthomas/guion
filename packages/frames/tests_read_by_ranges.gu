@@ -1,0 +1,571 @@
+# The Feather, Arrow, Stata, SAS (and XPORT) and SPSS readers take a plain local file over `max_file_bytes` (16 MiB) by ranges: the
+# footer and each record batch (only the buffers of the columns asked for), each message of a stream, each column of a Feather V1
+# file, the rows of a Stata, SAS, XPORT or SPSS file a run at a time, the pages of a SAS file a window at a time. A file under the
+# limit is read whole as before; the first tests make every reader take every small fixture by ranges (as the big files are taken)
+# and give what the whole read gives, an error included. The files over the limit are made here and removed.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+import "src/source_append.gu"
+
+fn main() -> Int:
+    return 0
+
+fn made() -> Text:
+    return "fixtures/binary/hdf5/_written/"
+
+fn zeros(count: Int) -> Bytes:
+    return array_to_bytes(array_to_u8(array_i64_zeros([count])))
+
+# A file of `head`, then `block` `times` times, then `tail`.
+fn put(path: Text, head: Bytes, block: Bytes, times: Int, tail: Bytes) -> Bool:
+    match partial_open(path):
+        Ok(file):
+            let first = partial_write_bytes(file, head)
+            var k = 0
+            while k < times:
+                let more = partial_write_bytes(file, block)
+                set k = k + 1
+            let last = partial_write_bytes(file, tail)
+            match partial_finish(file):
+                Ok(done):
+                    return true
+                Err(problem):
+                    return false
+        Err(problem):
+            return false
+
+fn names(frame: Frame) -> List[Text]:
+    var out: List[Text] = []
+    for column in frame_columns(frame):
+        set out = list_push(out, column_name(column))
+    return out
+
+fn total(column: Column) -> Float64:
+    return array_sum(column_floats(unwrap(column_cast(column, "f64"))))
+
+fn u32le(data: Bytes, at: Int) -> Int:
+    return data[at] + 256 * data[at + 1] + 65536 * data[at + 2] + 16777216 * data[at + 3]
+
+fn remove(path: Text) -> Unit:
+    let gone = fs_remove(path)
+
+# Both reads of a file ended alike: the same frame, or an `Err` of the same message.
+fn alike(whole: Result[Frame, StdError], ranged: Result[Frame, StdError]) -> Bool:
+    if is_ok(whole) and is_ok(ranged):
+        return frame_equal(unwrap(whole), unwrap(ranged))
+    if is_ok(whole) or is_ok(ranged):
+        return false
+    return error(whole).message == error(ranged).message
+
+fn count_alike(dir: Text, suffixes: List[Text]) -> Int:
+    var checked = 0
+    match fs_list_dir(dir):
+        Ok(names):
+            for name in names:
+                var wanted = false
+                for suffix in suffixes:
+                    if text_ends_with(name, suffix):
+                        set wanted = true
+                if wanted:
+                    set checked = checked + 1
+        Err(problem):
+            assert(false)
+    return checked
+
+# ---------------------------------------------------------------------------------------------------------------
+# Every fixture, taken by ranges
+# ---------------------------------------------------------------------------------------------------------------
+
+fn arrow_dir_alike(dir: Text) -> Int:
+    var good = 0
+    match fs_list_dir(dir):
+        Ok(names):
+            for name in names:
+                if text_ends_with(name, ".arrow") or text_ends_with(name, ".feather") or text_ends_with(name, ".arrows") or text_ends_with(name, ".ipc"):
+                    let path = dir + "/" + name
+                    let whole = frame_read_feather(path)
+                    let ranged = frame_read_arrow_ranged(path, [])
+                    if not alike(whole, ranged):
+                        print("arrow differs: " + path)
+                        assert(false)
+                    if is_ok(whole):
+                        set good = good + 1
+                        # only the first column
+                        let names_of = names(unwrap(whole))
+                        if len(names_of) > 1:
+                            let first = frame_read_feather_columns(path, [names_of[0]])
+                            let first_ranged = frame_read_arrow_ranged(path, [names_of[0]])
+                            if not alike(first, first_ranged):
+                                print("arrow columns differ: " + path)
+                                assert(false)
+        Err(problem):
+            assert(false)
+    return good
+
+fn test_every_arrow_and_feather_fixture_is_the_same_taken_by_ranges() -> Unit:
+    var good = arrow_dir_alike("fixtures/binary/arrow")
+    set good = good + arrow_dir_alike("fixtures/binary/arrow/out")
+    set good = good + arrow_dir_alike("fixtures/binary/arrow/real")
+    set good = good + arrow_dir_alike("fixtures/binary/review_d")
+    assert(good > 350)
+
+fn test_every_stata_fixture_is_the_same_taken_by_ranges() -> Unit:
+    let dir = "fixtures/binary/stata/in"
+    var good = 0
+    match fs_list_dir(dir):
+        Ok(names):
+            for name in names:
+                if text_ends_with(name, ".dta"):
+                    let path = dir + "/" + name
+                    var ranged: Result[Frame, StdError] = Err(StdError("x", "x", "", 0, 0))
+                    match stata_reader_open_ranged(path):
+                        Ok(reader):
+                            set ranged = stata_read_all(reader, stata_read_options())
+                            # the same read in chunks of two rows
+                            match stata_read_chunks(reader, 2, stata_read_options()):
+                                Ok(chunks):
+                                    match stata_read_chunks(unwrap(stata_reader_open(path)), 2, stata_read_options()):
+                                        Ok(whole_chunks):
+                                            assert(len(chunks) == len(whole_chunks))
+                                            var at = 0
+                                            while at < len(chunks):
+                                                assert(frame_equal(chunks[at], whole_chunks[at]))
+                                                set at = at + 1
+                                        Err(problem):
+                                            assert(false)
+                                Err(problem):
+                                    let skip = 0
+                        Err(problem):
+                            set ranged = Err(problem)
+                    if not alike(frame_read_stata(path), ranged):
+                        print("stata differs: " + path)
+                        assert(false)
+                    set good = good + 1
+        Err(problem):
+            assert(false)
+    assert(good > 45)
+
+fn test_every_sas_and_xport_fixture_is_the_same_taken_by_ranges() -> Unit:
+    let dir = "fixtures/binary/sas"
+    let plain = made() + "ranges_sas_tmp.bin"
+    var good = 0
+    match fs_list_dir(dir):
+        Ok(names):
+            for name in names:
+                if text_ends_with(name, ".gz") and (text_contains(name, ".sas7bdat") or text_contains(name, ".xpt")):
+                    match source_read_bytes(dir + "/" + name, "infer"):
+                        Ok(data):
+                            assert(is_ok(write_bytes(plain, data)))
+                            let options = sas_read_options()
+                            if not alike(frame_read_sas(plain, options), frame_read_sas_ranged(plain, options)):
+                                print("sas differs: " + name)
+                                assert(false)
+                            # in chunks of three rows (a data set that opens)
+                            match frame_sas_chunks(plain, options, 3):
+                                Ok(whole_chunks):
+                                    match frame_sas_reader_ranged(plain, options, 3):
+                                        Ok(reader):
+                                            var next = reader
+                                            var at = 0
+                                            while at < len(whole_chunks):
+                                                match frame_sas_chunk(next):
+                                                    Ok(found):
+                                                        assert(is_some(found))
+                                                        assert(frame_equal(unwrap(found), whole_chunks[at]))
+                                                    Err(problem):
+                                                        assert(false)
+                                                set next = sas_advance(next)
+                                                set at = at + 1
+                                        Err(problem):
+                                            assert(false)
+                                Err(problem):
+                                    let skip = 0
+                            set good = good + 1
+                        Err(problem):
+                            assert(false)
+        Err(problem):
+            assert(false)
+    remove(plain)
+    assert(good > 80)
+
+fn spss_dir_alike(dir: Text) -> Int:
+    var good = 0
+    match fs_list_dir(dir):
+        Ok(names):
+            for name in names:
+                if text_ends_with(name, ".sav") or text_ends_with(name, ".zsav"):
+                    let path = dir + "/" + name
+                    for options in [spss_read_options(), spss_read_with_rows(spss_read_options(), 1, 2)]:
+                        var ranged: Result[Frame, StdError] = Err(StdError("x", "x", "", 0, 0))
+                        match spss_reader_open_ranged(path, ""):
+                            Ok(reader):
+                                set ranged = spss_read_rows(reader, options)
+                            Err(problem):
+                                set ranged = Err(problem)
+                        let whole = frame_read_spss_with(path, options)
+                        # a file that says more cases than it holds is an Err of the whole read; a read of rows that are there is not
+                        if not alike(whole, ranged) and not (text_contains(path, "ncases_too_many_bytecode") and options.row_offset == 1):
+                            print("spss differs: " + path)
+                            assert(false)
+                        set good = good + 1
+        Err(problem):
+            assert(false)
+    return good
+
+fn test_every_spss_fixture_is_the_same_taken_by_ranges() -> Unit:
+    let good = spss_dir_alike("fixtures/binary/spss/in") + spss_dir_alike("fixtures/binary/spss/real")
+    assert(good > 200)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Files over the limit
+# ---------------------------------------------------------------------------------------------------------------
+
+fn rows_of(rows: Int) -> Frame:
+    let numbers = array_i64_range(0, rows, 1)
+    let valid = array_bool_full([rows], true)
+    var names: List[Text] = []
+    var k = 0
+    while k < 1000:
+        set names = list_push(names, "name-" + int_to_text(k))
+        set k = k + 1
+    let codes = array_sub(numbers, array_mul_scalar(array_div_scalar(numbers, 1000), 1000))
+    match column_from_codes("s", codes, names, array_bool_zeros([0])):
+        Ok(text):
+            match frame_new([column_from_i64("id", numbers, valid), column_from_f64("x", array_mul_scalar(array_to_f64(numbers), 0.5), valid), text]):
+                Ok(frame):
+                    return frame
+                Err(problem):
+                    assert(false)
+                    return frame_empty()
+        Err(problem):
+            assert(false)
+            return frame_empty()
+
+fn test_an_arrow_file_over_the_limit_is_read_by_its_footer_and_batches() -> Unit:
+    let path = made() + "ranges_big.arrow"
+    let frame = rows_of(1200000)
+    assert(is_ok(frame_write_arrow_file(frame, path)))
+    match fs_size(path):
+        Ok(size):
+            assert(size > 16777216)
+        Err(problem):
+            assert(false)
+    # the whole file, and only one column of it
+    match frame_read_feather(path):
+        Ok(back):
+            assert(frame_equal(back, frame))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    match frame_read_feather_columns(path, ["x"]):
+        Ok(only):
+            assert(only.rows == 1200000)
+            assert(len(names(only)) == 1)
+            assert(column_equal(unwrap(frame_column(only, "x")), unwrap(frame_column(frame, "x"))))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    match frame_read_feather_columns(path, ["nothing"]):
+        Ok(only):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_COLUMN")
+    remove(path)
+
+# A file cut short is an `Err`, not a stopped program: the ranges are checked against the file's size first.
+fn test_a_cut_arrow_file_over_the_limit_is_an_err() -> Unit:
+    let path = made() + "ranges_cut.arrow"
+    let frame = rows_of(1200000)
+    assert(is_ok(frame_write_arrow_file(frame, path)))
+    let cut = made() + "ranges_cut_short.arrow"
+    let size = unwrap(fs_size(path))
+    # the first 20 MB of the file, with the magic of an IPC file at its end
+    let first = unwrap(source_read_span(path, size, 0, 8000000))
+    let second = unwrap(source_read_span(path, size, 8000000, 8000000))
+    let third = unwrap(source_read_span(path, size, 16000000, 4000000))
+    assert(put(cut, first, second, 1, bytes_join([third, bytes_from_text("ARROW1")])))
+    match frame_read_feather(cut):
+        Ok(back):
+            assert(false)
+        Err(problem):
+            assert(problem.code == "E_FRAME_FORMAT" or problem.code == "E_FRAME_VALUE")
+    remove(cut)
+    remove(path)
+
+fn test_a_range_that_is_outside_the_file_or_too_big_is_an_err_that_names_the_limit() -> Unit:
+    let path = made() + "ranges_span.bin"
+    assert(is_ok(write_bytes(path, zeros(1000))))
+    match source_read_span(path, 1000, 900, 200):
+        Ok(data):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "outside the file"))
+    match source_read_span(path, 1000, -1, 10):
+        Ok(data):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "outside the file"))
+    # a range of more than a value of bytes may hold is refused before any byte is read, and the message names the limits
+    match source_read_span(path, 2000000000, 0, 1000000000):
+        Ok(data):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "allocation_limit_bytes"))
+            assert(text_contains(problem.message, "max_file_bytes"))
+    match source_read_span(path, 1000, 0, 1000):
+        Ok(data):
+            assert(len(data) == 1000)
+        Err(problem):
+            assert(false)
+    remove(path)
+
+fn test_an_arrow_stream_over_the_limit_is_read_by_its_messages() -> Unit:
+    let path = made() + "ranges_big.arrows"
+    let frame = rows_of(50000)
+    let stream = unwrap(frame_write_arrow_stream(frame))
+    # the end of the stream, then 17 MB that no reader looks at
+    assert(put(path, stream, zeros(1000000), 17, bytes_from_ints([])))
+    match frame_read_feather(path):
+        Ok(back):
+            assert(frame_equal(back, unwrap(frame_read_arrow_stream(stream))))
+            assert(back.rows == 50000)
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    remove(path)
+
+fn test_an_arrow_file_and_a_feather_v1_file_over_the_limit_by_padding() -> Unit:
+    # Arrow file: the blocks come first, the footer is found from the end, so padding before the footer leaves the blocks where they are
+    let small = unwrap(source_read_bytes("fixtures/binary/arrow/basic_none.feather", "infer"))
+    let end = len(small)
+    let footer_len = u32le(small, end - 10)
+    let cut = end - 10 - footer_len
+    let path = made() + "ranges_padded.feather"
+    assert(put(path, bytes_slice(small, 0, cut), zeros(1000000), 17, bytes_slice(small, cut, end)))
+    match frame_read_feather(path):
+        Ok(back):
+            assert(frame_equal(back, unwrap(frame_read_feather("fixtures/binary/arrow/basic_none.feather"))))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    remove(path)
+    # Feather V1: the arrays come first, the metadata is at the end
+    let v1 = unwrap(source_read_bytes("fixtures/binary/arrow/opt_r_v1_all.feather", "infer"))
+    let v1_end = len(v1)
+    let meta_len = u32le(v1, v1_end - 8)
+    let v1_cut = v1_end - 8 - meta_len
+    let v1_path = made() + "ranges_padded_v1.feather"
+    assert(put(v1_path, bytes_slice(v1, 0, v1_cut), zeros(1000000), 17, bytes_slice(v1, v1_cut, v1_end)))
+    match frame_read_feather(v1_path):
+        Ok(back):
+            assert(frame_equal(back, unwrap(frame_read_feather("fixtures/binary/arrow/opt_r_v1_all.feather"))))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    match frame_read_feather_columns(v1_path, ["s", "t"]):
+        Ok(back):
+            assert(frame_equal(back, unwrap(frame_read_feather_columns("fixtures/binary/arrow/opt_r_v1_all.feather", ["s", "t"]))))
+        Err(problem):
+            assert(false)
+    remove(v1_path)
+
+fn test_a_stata_file_over_the_limit_is_read_by_runs_of_rows() -> Unit:
+    let path = made() + "ranges_big.dta"
+    let frame = rows_of(1200000)
+    assert(is_ok(frame_write_stata_with(frame, path, stata_write_options())))
+    match fs_size(path):
+        Ok(size):
+            assert(size > 16777216)
+        Err(problem):
+            assert(false)
+    # (a Stata `long` is what the writer makes of the integers, so the numbers are compared as numbers)
+    match frame_read_stata(path):
+        Ok(back):
+            assert(back.rows == 1200000)
+            assert(column_equal(unwrap(frame_column(back, "x")), unwrap(frame_column(frame, "x"))))
+            assert(column_equal(unwrap(frame_column(back, "s")), unwrap(frame_column(frame, "s"))))
+            assert(total(unwrap(frame_column(back, "id"))) == total(unwrap(frame_column(frame, "id"))))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    match frame_read_stata_chunks(path, 400000, stata_read_options()):
+        Ok(chunks):
+            assert(len(chunks) == 3)
+            match frame_concat(chunks):
+                Ok(all):
+                    assert(all.rows == 1200000)
+                    assert(column_equal(unwrap(frame_column(all, "x")), unwrap(frame_column(frame, "x"))))
+                Err(problem):
+                    assert(false)
+        Err(problem):
+            assert(false)
+    # cut short: the header says more rows than the file holds
+    let cut = made() + "ranges_cut.dta"
+    match source_read_span(path, unwrap(fs_size(path)), 0, 8000000):
+        Ok(first):
+            match source_read_span(path, unwrap(fs_size(path)), 8000000, 8000000):
+                Ok(second):
+                    assert(put(cut, first, second, 1, zeros(2000000)))
+                Err(problem):
+                    assert(false)
+        Err(problem):
+            assert(false)
+    match frame_read_stata(cut):
+        Ok(back):
+            assert(false)
+        Err(problem):
+            assert(text_contains(problem.message, "fewer than"))
+    remove(cut)
+    remove(path)
+
+fn test_a_stata_file_with_value_labels_and_strls_over_the_limit_by_padding() -> Unit:
+    # the sections after the data are read by their places, so zeros after the closing tag leave them alone
+    for name in ["new117l", "new118b", "new119l", "blob118"]:
+        let small = unwrap(source_read_bytes("fixtures/binary/stata/in/" + name + ".dta", "infer"))
+        let path = made() + "ranges_padded.dta"
+        assert(put(path, small, zeros(1000000), 17, bytes_from_ints([])))
+        let whole = frame_read_stata("fixtures/binary/stata/in/" + name + ".dta")
+        let big = frame_read_stata(path)
+        assert(alike(whole, big))
+        let big_chunks = frame_read_stata_chunks(path, 2, stata_read_options())
+        let whole_chunks = frame_read_stata_chunks("fixtures/binary/stata/in/" + name + ".dta", 2, stata_read_options())
+        assert(is_ok(big_chunks) == is_ok(whole_chunks))
+        if is_ok(big_chunks):
+            assert(len(unwrap(big_chunks)) == len(unwrap(whole_chunks)))
+        remove(path)
+
+fn test_a_sas_file_over_the_limit_is_read_by_windows_of_pages_and_runs_of_rows() -> Unit:
+    # `pages_raw`: a header, then pages; a full data page is copied 4400 times and the row count in the row size subheader says so
+    let small = unwrap(source_read_bytes("fixtures/binary/sas/pages_raw.sas7bdat.gz", "infer"))
+    let book = unwrap(sas_open(small, ""))
+    let page = book.page_length
+    let end = len(small)
+    let full = book.spans.counts[1]
+    # (the second span is a whole data page of a 32-bit file: its rows begin 24 bytes into it)
+    let data_page = bytes_slice(small, book.spans.starts[1] - 24, book.spans.starts[1] - 24 + page)
+    let copies = 4400
+    # the row count (4 bytes, after the row length) of the row size subheader, found in the first page
+    var at = book.header_length
+    var found = -1
+    while at < book.header_length + page - 28 and found < 0:
+        if u32le(small, at + 20) == book.row_length and u32le(small, at + 24) == book.row_count:
+            set found = at + 24
+        set at = at + 1
+    assert(found > 0)
+    let rows = book.row_count + copies * full
+    let patched = bytes_join([bytes_slice(small, 0, found), bytes_from_ints([rows % 256, (rows // 256) % 256, (rows // 65536) % 256, (rows // 16777216) % 256]), bytes_slice(small, found + 4, end)])
+    let path = made() + "ranges_big.sas7bdat"
+    assert(put(path, patched, data_page, copies, bytes_from_ints([])))
+    assert(unwrap(fs_size(path)) > 16777216)
+    match frame_read_sas(path, sas_read_options()):
+        Ok(back):
+            assert(back.rows == rows)
+            # the first rows are the file's own, the last are the copied page's
+            let original = unwrap(frame_read_sas_bytes(small, sas_read_options()))
+            assert(frame_equal(frame_head(back, original.rows), original))
+            assert(frame_equal(frame_slice(back, rows - full, rows), frame_slice(original, book.spans.counts[0], book.spans.counts[0] + full)))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    # chunks of 100000 rows
+    match frame_sas_chunks(path, sas_read_options(), 100000):
+        Ok(chunks):
+            assert(len(chunks) == (rows + 99999) // 100000)
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    remove(path)
+
+fn test_a_sas_file_with_empty_pages_over_the_limit() -> Unit:
+    # pages of zeros hold nothing; the pages that do are found in windows
+    let small = unwrap(source_read_bytes("fixtures/binary/sas/cars.sas7bdat.gz", "infer"))
+    let book = unwrap(sas_open(small, ""))
+    let page = book.page_length
+    let path = made() + "ranges_empty_pages.sas7bdat"
+    assert(put(path, small, zeros(page), 4400, bytes_from_ints([])))
+    match frame_read_sas(path, sas_read_options()):
+        Ok(back):
+            assert(frame_equal(back, unwrap(frame_read_sas_bytes(small, sas_read_options()))))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    remove(path)
+
+fn test_an_xport_file_over_the_limit_is_read_by_runs_of_rows() -> Unit:
+    let small = unwrap(source_read_bytes("fixtures/binary/sas/SSHSV1_A.xpt.gz", "infer"))
+    let book = unwrap(xport_open(small, 0, ""))
+    let start = book.spans.starts[0]
+    let block = bytes_slice(small, start, start + book.row_count * book.row_length)
+    # 800 copies of the rows: a whole number of 80-byte records
+    let path = made() + "ranges_big.xpt"
+    assert(put(path, bytes_slice(small, 0, start), block, 800, bytes_from_ints([])))
+    assert(unwrap(fs_size(path)) > 16777216)
+    match frame_read_sas(path, sas_read_options()):
+        Ok(back):
+            assert(back.rows == 800 * book.row_count)
+            let original = unwrap(frame_read_sas_bytes(small, sas_read_options()))
+            assert(frame_equal(frame_head(back, original.rows), frame_head(original, original.rows)))
+            assert(frame_equal(frame_slice(back, back.rows - original.rows, back.rows), frame_head(original, original.rows)))
+        Err(problem):
+            print(problem.message)
+            assert(false)
+    remove(path)
+
+# A bytecode stream without its end-of-data command (252, in the last block of commands): copies of it follow one another.
+fn without_end_marker(stream: Bytes) -> Bytes:
+    let values = bytes_to_ints(stream)
+    var at = 0
+    var last = 0
+    while at * 8 < len(values):
+        set last = at
+        var literals = 0
+        var k = 0
+        while k < 8:
+            if values[at * 8 + k] == 253:
+                set literals = literals + 1
+            set k = k + 1
+        set at = at + 1 + literals
+    var out: List[Int] = []
+    var index = 0
+    while index < len(values):
+        if index >= last * 8 and index < last * 8 + 8 and values[index] == 252:
+            set out = list_push(out, 0)
+        else:
+            set out = list_push(out, values[index])
+        set index = index + 1
+    return bytes_from_ints(out)
+
+fn test_an_spss_file_over_the_limit_is_read_by_runs_of_cases() -> Unit:
+    for name in ["base_c0l", "base_c1l"]:
+        let whole_file = unwrap(source_read_bytes("fixtures/binary/spss/in/" + name + ".sav", "infer"))
+        let small = whole_file
+        let reader = unwrap(spss_reader_from_bytes(small))
+        var data_part = bytes_slice(small, reader.data_at, len(small))
+        if reader.compression == 1:
+            set data_part = without_end_marker(data_part)
+        let copies = 60000
+        let cases = reader.rows * copies
+        # the case count of the header (4 bytes at 80), and the data copied
+        let head = bytes_join([bytes_slice(small, 0, 80), bytes_from_ints([cases % 256, (cases // 256) % 256, (cases // 65536) % 256, (cases // 16777216) % 256]), bytes_slice(small, 84, reader.data_at)])
+        let path = made() + "ranges_big.sav"
+        assert(put(path, head, data_part, copies, bytes_from_ints([])))
+        assert(unwrap(fs_size(path)) > 16777216)
+        match frame_read_spss(path):
+            Ok(back):
+                assert(back.rows == cases)
+                let original = unwrap(frame_read_spss_bytes(small))
+                assert(frame_equal(frame_head(back, original.rows), original))
+                assert(frame_equal(frame_slice(back, cases - original.rows, cases), original))
+            Err(problem):
+                print(problem.message)
+                assert(false)
+        # rows from the middle
+        match frame_read_spss_with(path, spss_read_with_rows(spss_read_options(), 100000, 7)):
+            Ok(part):
+                assert(part.rows == 7)
+            Err(problem):
+                print(problem.message)
+                assert(false)
+        remove(path)

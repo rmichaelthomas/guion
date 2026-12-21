@@ -7160,6 +7160,86 @@ pub enum FramesFunction {
     /// infinity); any other width, or bytes that are not a whole number of values, give an empty
     /// array. Pure.
     FiniteFlags,
+    /// `(data: Bytes, count: Int, mode: Int)` -> `Result[Array[i64], Record[StdError]]` (format 116): `count` integers of an ORC integer run-length stream; `mode` bit 0 is run-length encoding version 2 (version 1 when clear), bit 1 is signed. A stream that cannot hold `count` values, a run cut short or a result over the allocation limit is an `Err`. Pure.
+    OrcRleDecode,
+    /// `(data: Bytes, count: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): `count` bytes of an ORC byte run-length stream. Pure.
+    OrcByteRleDecode,
+    /// `(values: Array[i64], mode: Int)` -> `Bytes` (format 116): the values as an ORC integer run-length version 2 stream (short repeat, delta and direct runs); `mode` bit 1 is signed. Pure.
+    OrcRleEncode,
+    /// `(data: Bytes)` -> `Bytes` (format 116): the bytes as an ORC byte run-length stream. Pure.
+    OrcByteRleEncode,
+    /// `(flags: Array[bool])` -> `Bytes` (format 116): the flags packed most significant bit first and byte run-length encoded, as ORC writes a boolean or present stream. Pure.
+    OrcBoolEncode,
+    /// `(data: Bytes, scales: Array[i64], scale: Int, precision: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the zigzag varints of an ORC decimal column, each rescaled from its own scale to `scale` and checked against `precision`, as 16 little-endian two's-complement bytes each. A value that loses digits, has too many digits or a stream cut short is an `Err`. Pure.
+    OrcDecimalsDecode,
+    /// `(data: Bytes)` -> `Result[Bytes, Record[StdError]]` (format 116): 16-byte little-endian two's-complement decimals as the zigzag varints of an ORC decimal column. Pure.
+    OrcDecimalsEncode,
+    /// `(mode: Int, ints: Array[i64], data: Bytes, offsets: Array[i64], bits: Int, hashes: Int)` -> `Result[Bytes, Record[StdError]]`
+    /// (format 116): the bit set of an ORC bloom filter (a multiple of 64 `bits`, `hashes` hash functions) holding the integers
+    /// (`mode` 0) or the byte strings `data[offsets[i]..offsets[i + 1]]` (`mode` 1), 8 little-endian bytes for each 64 bits. Pure.
+    OrcBloomBuild,
+    /// `(data: Bytes, scale: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): the smallest and largest of the 16-byte
+    /// little-endian two's-complement decimals in `data`, as texts with `scale` digits after the point joined by a line feed. Pure.
+    OrcDecimalsRange,
+    /// `(values: Array[i64], valid: Array[bool])` -> `Result[Array[i64], Record[StdError]]` (format 116): one entry for each flag, the next of `values` where the
+    /// flag is set and 0 where it is not; `values` must be as many as the set flags, or the result is an `Err`. Pure.
+    OrcSpreadI64,
+    /// `(values: Array[f64], valid: Array[bool])` -> `Result[Array[f64], Record[StdError]]` (format 116): as `OrcSpreadI64`, for floats. Pure.
+    OrcSpreadF64,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZO1X data (the
+    /// HDF5 filter that PyTables writes as 305) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an `Err`.
+    /// Pure.
+    LzoDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): a Blosc 1
+    /// chunk, or the Blosc 2 frame that PyTables stores, decompressed into exactly `size` bytes
+    /// (BloscLZ, LZ4, zlib and Zstandard blocks, byte and bit shuffle). Anything that does not fit
+    /// its own header, or a result of another size, is an `Err`. Pure.
+    BloscDecompress,
+    /// `(data: Bytes, size: Int)` -> `Result[Bytes, Record[StdError]]` (format 116): LZF data (the
+    /// HDF5 filter that h5py writes as 32000) decompressed into exactly `size` bytes. Data that
+    /// ends early, a match that points before the output, or a result of another size is an
+    /// `Err`. Pure.
+    LzfDecompress,
+    /// `(data: Bytes)` -> `Result[Record[TextMapping], Record[StdError]]` (format 116): the items of a
+    /// pickled numpy object array whose items are all texts or `None`, as codes with the shape of
+    /// the array (-1 for `None`) and the distinct texts in order of first appearance. Nothing is run
+    /// or resolved. A pickle of any other shape, an item that is not a text, or a text that is not
+    /// UTF-8 is an `Err` and the caller reads the pickle in full. Pure.
+    PickleTexts,
+    /// `(data: Bytes)` -> `Result[Bytes, Record[StdError]]` (format 116): one LZO1X stream (the
+    /// HDF5 filter 305 PyTables writes) that `LzoDecompress` and the LZO library read back. Pure.
+    LzoCompress,
+    /// `(data: Bytes, typesize: Int, level: Int, codec: Int, shuffle: Bool)` ->
+    /// `Result[Bytes, Record[StdError]]` (format 116): one Blosc 1 chunk (the HDF5 filter 32001
+    /// PyTables writes). `codec` is Blosc's compressor code: 0 BloscLZ, 1 LZ4, 2 LZ4HC (written
+    /// as LZ4), 3 Snappy, 4 zlib, 5 Zstandard; `level` 1 to 9; `shuffle` byte-shuffles each block
+    /// by `typesize`. An argument outside those is an `Err`. Pure.
+    BloscCompress,
+    /// `(path: Text)` -> `Result[FileWriter, FileError]` (format 116): a new, empty piece file
+    /// beside the file `path` will be written to, opened for writing. A link at `path` (a chain
+    /// of links, a relative target, a dangling one) is resolved to the file it names, which is
+    /// where the piece is made and what `FileFinishPiece` replaces; a loop is an `Err`. The piece
+    /// is created exclusively (`O_CREAT | O_EXCL`, named after the file and 48 random bits) with
+    /// the mode of the file that is there, or `0666` less the umask, so it is never wider than
+    /// the file it will become. Uses the file-write grant (the resolved file must lie in the
+    /// granted root) and the `filesystem.write` effect; the browser VM refuses it.
+    FileCreatePiece,
+    /// `(writer: FileWriter, keep: Bool)` -> `Result[Unit, FileError]` (format 116): ends a piece
+    /// made by `FileCreatePiece`. With `keep` the writer is flushed and closed, the name is
+    /// checked to still be the file that was made (device and inode of the descriptor), and the
+    /// piece is renamed over the file; without it the writer is closed and the piece removed.
+    /// Uses the file-write grant and the `filesystem.write` effect; the browser VM refuses it.
+    FileFinishPiece,
+    /// `(path: Text, start: Int, length: Int)` -> `Result[TextMapping, StdError]` (format 116):
+    /// `PickleTexts` for the `length` bytes at `start` of the file `path`, read inside the host and
+    /// decoded there, so a pickle may be longer than a `Bytes` value (64 MiB). The path, the grant,
+    /// the limits and the `filesystem.read` effect are those of `FsFunction::ReadRange`; what is
+    /// read is charged to the allocation limit (a pickle that does not fit stops the run as any
+    /// allocation does, so the package checks the length against the file first), and a range that
+    /// is cut short, or is not a pickled array of texts, is an `Err` (`E_PICKLE_SHAPE`). The
+    /// browser VM refuses it.
+    PickleTextsRange,
 }
 
 impl FramesFunction {
@@ -7169,6 +7249,10 @@ impl FramesFunction {
     /// The first format of the JSON reader, the row writer, the SQLite column functions, the text
     /// cell reader and the HTML reader.
     pub const IO_FIRST_FORMAT: u32 = 115;
+    /// The first format of the ORC run-length kernels.
+    pub const ORC_FIRST_FORMAT: u32 = 116;
+    /// The first format of the HDF5 filter kernels (LZO and Blosc).
+    pub const HDF_FIRST_FORMAT: u32 = 116;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7196,11 +7280,31 @@ impl FramesFunction {
             | FramesFunction::F64Blank
             | FramesFunction::InfiniteRows
             | FramesFunction::FiniteFlags => Self::IO_FIRST_FORMAT,
+            FramesFunction::OrcRleDecode
+            | FramesFunction::OrcByteRleDecode
+            | FramesFunction::OrcRleEncode
+            | FramesFunction::OrcByteRleEncode
+            | FramesFunction::OrcBoolEncode
+            | FramesFunction::OrcDecimalsDecode
+            | FramesFunction::OrcDecimalsEncode
+            | FramesFunction::OrcBloomBuild
+            | FramesFunction::OrcDecimalsRange
+            | FramesFunction::OrcSpreadI64
+            | FramesFunction::OrcSpreadF64 => Self::ORC_FIRST_FORMAT,
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress
+            | FramesFunction::PickleTexts
+            | FramesFunction::LzoCompress
+            | FramesFunction::BloscCompress
+            | FramesFunction::FileCreatePiece
+            | FramesFunction::FileFinishPiece
+            | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 36] = [
+    pub const ALL: [FramesFunction; 56] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7237,6 +7341,26 @@ impl FramesFunction {
         FramesFunction::F64Blank,
         FramesFunction::InfiniteRows,
         FramesFunction::FiniteFlags,
+        FramesFunction::OrcRleDecode,
+        FramesFunction::OrcByteRleDecode,
+        FramesFunction::OrcRleEncode,
+        FramesFunction::OrcByteRleEncode,
+        FramesFunction::OrcBoolEncode,
+        FramesFunction::OrcDecimalsDecode,
+        FramesFunction::OrcDecimalsEncode,
+        FramesFunction::OrcBloomBuild,
+        FramesFunction::OrcDecimalsRange,
+        FramesFunction::OrcSpreadI64,
+        FramesFunction::OrcSpreadF64,
+        FramesFunction::LzoDecompress,
+        FramesFunction::BloscDecompress,
+        FramesFunction::LzfDecompress,
+        FramesFunction::PickleTexts,
+        FramesFunction::LzoCompress,
+        FramesFunction::BloscCompress,
+        FramesFunction::FileCreatePiece,
+        FramesFunction::FileFinishPiece,
+        FramesFunction::PickleTextsRange,
     ];
 
     pub fn code(self) -> u8 {
@@ -7285,6 +7409,26 @@ impl FramesFunction {
             FramesFunction::F64Blank => "F64Blank",
             FramesFunction::InfiniteRows => "InfiniteRows",
             FramesFunction::FiniteFlags => "FiniteFlags",
+            FramesFunction::OrcRleDecode => "OrcRleDecode",
+            FramesFunction::OrcByteRleDecode => "OrcByteRleDecode",
+            FramesFunction::OrcRleEncode => "OrcRleEncode",
+            FramesFunction::OrcByteRleEncode => "OrcByteRleEncode",
+            FramesFunction::OrcBoolEncode => "OrcBoolEncode",
+            FramesFunction::OrcDecimalsDecode => "OrcDecimalsDecode",
+            FramesFunction::OrcDecimalsEncode => "OrcDecimalsEncode",
+            FramesFunction::OrcBloomBuild => "OrcBloomBuild",
+            FramesFunction::OrcDecimalsRange => "OrcDecimalsRange",
+            FramesFunction::OrcSpreadI64 => "OrcSpreadI64",
+            FramesFunction::OrcSpreadF64 => "OrcSpreadF64",
+            FramesFunction::LzoDecompress => "LzoDecompress",
+            FramesFunction::BloscDecompress => "BloscDecompress",
+            FramesFunction::LzfDecompress => "LzfDecompress",
+            FramesFunction::PickleTexts => "PickleTexts",
+            FramesFunction::LzoCompress => "LzoCompress",
+            FramesFunction::BloscCompress => "BloscCompress",
+            FramesFunction::FileCreatePiece => "FileCreatePiece",
+            FramesFunction::FileFinishPiece => "FileFinishPiece",
+            FramesFunction::PickleTextsRange => "PickleTextsRange",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7331,6 +7475,23 @@ impl FramesFunction {
                 | FramesFunction::F64Blank
                 | FramesFunction::InfiniteRows
                 | FramesFunction::FiniteFlags
+                | FramesFunction::OrcRleDecode
+                | FramesFunction::OrcByteRleDecode
+                | FramesFunction::OrcRleEncode
+                | FramesFunction::OrcByteRleEncode
+                | FramesFunction::OrcBoolEncode
+                | FramesFunction::OrcDecimalsDecode
+                | FramesFunction::OrcDecimalsEncode
+                | FramesFunction::OrcBloomBuild
+                | FramesFunction::OrcDecimalsRange
+                | FramesFunction::OrcSpreadI64
+                | FramesFunction::OrcSpreadF64
+                | FramesFunction::LzoDecompress
+                | FramesFunction::BloscDecompress
+                | FramesFunction::LzfDecompress
+                | FramesFunction::PickleTexts
+                | FramesFunction::LzoCompress
+                | FramesFunction::BloscCompress
         )
     }
 
@@ -7391,6 +7552,11 @@ impl FramesFunction {
             FramesFunction::FileWriteBytes => {
                 vec![Type::NativeResource("FileWriter".into()), Type::Bytes]
             }
+            FramesFunction::FileCreatePiece => vec![Type::Text],
+            FramesFunction::PickleTextsRange => vec![Type::Text, Type::Int, Type::Int],
+            FramesFunction::FileFinishPiece => {
+                vec![Type::NativeResource("FileWriter".into()), Type::Bool]
+            }
             FramesFunction::TextParseColumn => {
                 vec![Type::Text, Type::List(Box::new(Type::Text)), options]
             }
@@ -7408,6 +7574,44 @@ impl FramesFunction {
             FramesFunction::F64Blank => vec![Type::Bytes, Type::Int],
             FramesFunction::InfiniteRows => vec![Type::Bytes, Type::Int],
             FramesFunction::FiniteFlags => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcRleDecode => vec![Type::Bytes, Type::Int, Type::Int],
+            FramesFunction::OrcByteRleDecode => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcRleEncode => vec![Type::Array(ElementType::I64), Type::Int],
+            FramesFunction::OrcByteRleEncode => vec![Type::Bytes],
+            FramesFunction::OrcBoolEncode => vec![Type::Array(ElementType::Bool)],
+            FramesFunction::OrcDecimalsDecode => vec![
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::OrcDecimalsEncode => vec![Type::Bytes],
+            FramesFunction::OrcDecimalsRange => vec![Type::Bytes, Type::Int],
+            FramesFunction::OrcSpreadI64 => vec![
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::Bool),
+            ],
+            FramesFunction::OrcSpreadF64 => vec![
+                Type::Array(ElementType::F64),
+                Type::Array(ElementType::Bool),
+            ],
+            FramesFunction::OrcBloomBuild => vec![
+                Type::Int,
+                Type::Array(ElementType::I64),
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress => {
+                vec![Type::Bytes, Type::Int]
+            }
+            FramesFunction::PickleTexts | FramesFunction::LzoCompress => vec![Type::Bytes],
+            FramesFunction::BloscCompress => {
+                vec![Type::Bytes, Type::Int, Type::Int, Type::Int, Type::Bool]
+            }
             FramesFunction::BitsUnpack => vec![Type::Bytes, Type::Int],
             FramesFunction::BitsPack => vec![Type::Array(ElementType::Bool)],
             FramesFunction::BytesExpand => vec![
@@ -7501,6 +7705,8 @@ impl FramesFunction {
                 file(Type::List(Box::new(Type::Record("ParquetColumn".into()))))
             }
             FramesFunction::FileWriteBytes => file(Type::Unit),
+            FramesFunction::FileCreatePiece => file(Type::NativeResource("FileWriter".into())),
+            FramesFunction::FileFinishPiece => file(Type::Unit),
             FramesFunction::SqliteQueryColumns => Type::Result(
                 Box::new(Type::List(Box::new(Type::Record("SqlColumn".into())))),
                 Box::new(Type::Record("StdError".into())),
@@ -7524,6 +7730,53 @@ impl FramesFunction {
             FramesFunction::F64Blank => Type::Bytes,
             FramesFunction::InfiniteRows => Type::Array(ElementType::I64),
             FramesFunction::FiniteFlags => Type::Array(ElementType::Bool),
+            FramesFunction::OrcRleDecode => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcByteRleDecode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcRleEncode => Type::Bytes,
+            FramesFunction::OrcByteRleEncode => Type::Bytes,
+            FramesFunction::OrcBoolEncode => Type::Bytes,
+            FramesFunction::OrcDecimalsDecode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcDecimalsEncode => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcSpreadI64 => Type::Result(
+                Box::new(Type::Array(ElementType::I64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcSpreadF64 => Type::Result(
+                Box::new(Type::Array(ElementType::F64)),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcDecimalsRange => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::OrcBloomBuild => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::LzoDecompress
+            | FramesFunction::BloscDecompress
+            | FramesFunction::LzfDecompress
+            | FramesFunction::LzoCompress
+            | FramesFunction::BloscCompress => Type::Result(
+                Box::new(Type::Bytes),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PickleTexts | FramesFunction::PickleTextsRange => Type::Result(
+                Box::new(Type::Record("TextMapping".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
             FramesFunction::BytesExpand => Type::Result(
                 Box::new(Type::Bytes),
                 Box::new(Type::Record("StdError".into())),
@@ -8229,7 +8482,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 115;
+    pub const CURRENT_VERSION: u32 = 116;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8648,6 +8901,20 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 FRAMES_REQUIRES_113,
+            ));
+        }
+        if self.format_version < FramesFunction::ORC_FIRST_FORMAT && artifact_uses_frames_orc(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's ORC run-length functions require artifact format 116",
+            ));
+        }
+        if self.format_version < FramesFunction::HDF_FIRST_FORMAT && artifact_uses_frames_hdf(self)
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's LZO, LZF and Blosc kernels require artifact format 116",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {
@@ -11616,10 +11883,26 @@ fn artifact_uses_frames_text(artifact: &Artifact) -> bool {
     })
 }
 
+fn artifact_uses_frames_orc(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::ORC_FIRST_FORMAT)
+        })
+    })
+}
+
 fn artifact_uses_frames_io(artifact: &Artifact) -> bool {
     artifact.functions.iter().any(|function| {
         function.code.iter().any(|instruction| {
-            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::IO_FIRST_FORMAT)
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() == FramesFunction::IO_FIRST_FORMAT)
+        })
+    })
+}
+
+fn artifact_uses_frames_hdf(artifact: &Artifact) -> bool {
+    artifact.functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Frames(f) if f.min_format() >= FramesFunction::HDF_FIRST_FORMAT)
         })
     })
 }
@@ -12475,6 +12758,9 @@ pub fn validate_sort_comparator_effects(artifact: &Artifact) -> Result<(), Strin
                             | FramesFunction::ParquetRowGroups
                             | FramesFunction::ParquetReadColumnsGroups
                             | FramesFunction::FileWriteBytes
+                            | FramesFunction::FileCreatePiece
+                            | FramesFunction::FileFinishPiece
+                            | FramesFunction::PickleTextsRange
                             | FramesFunction::SqliteQueryColumns
                             | FramesFunction::SqliteInsertColumns,
                         )
@@ -13240,7 +13526,11 @@ pub fn is_outside_effect(op: &Op) -> bool {
         | Op::WriteBytes
         | Op::ParquetWriteColumns
         | Op::Parquet(ParquetFunction::WriteColumns)
-        | Op::Frames(FramesFunction::FileWriteBytes)
+        | Op::Frames(
+            FramesFunction::FileWriteBytes
+            | FramesFunction::FileCreatePiece
+            | FramesFunction::FileFinishPiece,
+        )
         | Op::PythonCall(..)
         | Op::PythonCallKw(..)
         | Op::HostCall(..)

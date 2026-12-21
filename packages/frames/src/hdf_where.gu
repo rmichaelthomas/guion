@@ -1,0 +1,953 @@
+# The `where` of an HDF5 table: the conditions pandas (PyTables) accepts, evaluated the way PyTables evaluates them, on what the
+# table stores. A text that is missing is stored as the table's `nan_rep` ("nan") and compares as that text; a time or a duration is
+# stored as nanoseconds with NaT as the smallest integer, so NaT is less than every time; a float that is NaN is unequal to
+# everything and a member of every `!=`; texts compare byte by byte with the bytes taken as signed, so a text with a non-ASCII
+# character sorts before any ASCII one (PyTables' own order, which pandas users see); a naive time is read as UTC, on a column with a
+# zone as on one without; and a category compares by its label.
+#
+# The grammar: terms joined by `&` `and` `|` `or`, `~` `not` and parentheses; a term is `name OP value`, `name in [values]` or
+# `name not in [values]` (OP is one of == != < <= > >= =), a bare name of a boolean column, or `columns=[names]` (all rows, only
+# those columns). A value is a number (`1`, `-2.5`, `1e3`, `0x1f`), a text in either quote, True, False, None, nan, NaT, a list or a
+# tuple of them, `Timestamp(...)` and `Timedelta(...)` (with or without `pd.`), and a time or duration in a text or, for a time, a
+# whole number of the form 20200110.
+
+import "std:text"
+import "std:time"
+import "column.gu"
+import "kinds_narrow.gu"
+import "hdf5_base.gu"
+import "hdf_pickle.gu"
+import "std:bytes"
+
+pub record WTok:
+    kind: Text
+    text: Text
+
+pub record WLit:
+    kind: Text
+    i: Int
+    f: Float64
+    s: Text
+    items: List[WLit]
+    tz: Text
+
+fn wh_fail(message: Text) -> StdError:
+    return StdError("E_FRAME_VALUE", message, "", 0, 0)
+
+fn wh_lits() -> List[WLit]:
+    let none: List[WLit] = []
+    return none
+
+fn wh_toks() -> List[WTok]:
+    let none: List[WTok] = []
+    return none
+
+fn wh_lit(kind: Text) -> WLit:
+    return WLit(kind, 0, 0.0, "", wh_lits(), "")
+
+# ---------------------------------------------------------------------------------------------------------------
+# Tokens
+# ---------------------------------------------------------------------------------------------------------------
+
+fn wh_is_digit(c: Text) -> Bool:
+    return c >= "0" and c <= "9"
+
+fn wh_is_name_start(c: Text) -> Bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+
+fn wh_is_name_char(c: Text) -> Bool:
+    return wh_is_name_start(c) or wh_is_digit(c) or c == "."
+
+pub fn wh_tokens(expr: Text) -> Result[List[WTok], StdError]:
+    var out = wh_toks()
+    let chars = text_chars(expr)
+    let n = len(chars)
+    var at = 0
+    while at < n:
+        let c = chars[at]
+        if c == " " or c == "\t" or c == "\n":
+            set at = at + 1
+        else if (c == "r" or c == "R") and at + 1 < n and (chars[at + 1] == "'" or chars[at + 1] == "\""):
+            # a raw text: Python's `r'...'` keeps every backslash as it is (a backslash before the quote keeps both)
+            let quote = chars[at + 1]
+            var end = at + 2
+            var body: List[Text] = []
+            var closed = false
+            while end < n:
+                if chars[end] == "\\" and end + 1 < n:
+                    set body = list_push(body, chars[end])
+                    set body = list_push(body, chars[end + 1])
+                    set end = end + 2
+                else if chars[end] == quote:
+                    set closed = true
+                    set end = end + 1
+                    break
+                else:
+                    set body = list_push(body, chars[end])
+                    set end = end + 1
+            if not closed:
+                return Err(wh_fail("the where expression has a text that is not closed"))
+            set out = list_push(out, WTok("str", text_join(body, "")))
+            set at = end
+        else if wh_is_name_start(c):
+            var end = at + 1
+            while end < n and wh_is_name_char(chars[end]):
+                set end = end + 1
+            set out = list_push(out, WTok("name", text_join(list_slice(chars, at, end), "")))
+            set at = end
+        else if wh_is_digit(c) or (c == "." and at + 1 < n and wh_is_digit(chars[at + 1])):
+            var end = at + 1
+            if c == "0" and end < n and (chars[end] == "x" or chars[end] == "X"):
+                set end = end + 1
+                while end < n and (wh_is_digit(chars[end]) or (chars[end] >= "a" and chars[end] <= "f") or (chars[end] >= "A" and chars[end] <= "F")):
+                    set end = end + 1
+            else:
+                while end < n and (wh_is_digit(chars[end]) or chars[end] == "." or chars[end] == "e" or chars[end] == "E" or ((chars[end] == "-" or chars[end] == "+") and (chars[end - 1] == "e" or chars[end - 1] == "E"))):
+                    set end = end + 1
+            set out = list_push(out, WTok("num", text_join(list_slice(chars, at, end), "")))
+            set at = end
+        else if c == "'" or c == "\"":
+            var end = at + 1
+            var body: List[Text] = []
+            var closed = false
+            while end < n:
+                if chars[end] == "\\" and end + 1 < n:
+                    if chars[end + 1] == "N":
+                        return Err(wh_fail("the where expression has a `\\N{name}` escape, which is not read; write the character itself"))
+                    let esc = wh_escape(chars, end + 1)
+                    set body = list_push(body, esc.text)
+                    set end = esc.next
+                else if chars[end] == c:
+                    set closed = true
+                    set end = end + 1
+                    break
+                else:
+                    set body = list_push(body, chars[end])
+                    set end = end + 1
+            if not closed:
+                return Err(wh_fail("the where expression has a text that is not closed"))
+            set out = list_push(out, WTok("str", text_join(body, "")))
+            set at = end
+        else:
+            var two = ""
+            if at + 1 < n:
+                set two = c + chars[at + 1]
+            if two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "<>":
+                set out = list_push(out, WTok("op", two))
+                set at = at + 2
+            else if c == "<" or c == ">" or c == "=" or c == "&" or c == "|" or c == "~" or c == "(" or c == ")" or c == "[" or c == "]" or c == "," or c == "-" or c == "+" or c == "!":
+                set out = list_push(out, WTok("op", c))
+                set at = at + 1
+            else:
+                return Err(wh_fail("the where expression has a character `" + c + "` it cannot use"))
+    return Ok(out)
+
+# One escape of a Python string literal, as pandas' `where` parser (which is Python's) reads it; `at` is the character after the
+# backslash. An escape Python does not know stays as the backslash and the character.
+record WhEscape:
+    text: Text
+    next: Int
+
+fn wh_hex_value(c: Text) -> Int:
+    let digits = text_chars("0123456789abcdef")
+    var k = 0
+    let low = text_lower(c)
+    while k < 16:
+        if digits[k] == low:
+            return k
+        set k = k + 1
+    return -1
+
+# `count` hex digits from `at`, or -1 when they are not all there.
+fn wh_hex_run(chars: List[Text], at: Int, count: Int) -> Int:
+    if at + count > len(chars):
+        return -1
+    var value = 0
+    var k = 0
+    while k < count:
+        let d = wh_hex_value(chars[at + k])
+        if d < 0:
+            return -1
+        set value = value * 16 + d
+        set k = k + 1
+    return value
+
+fn wh_code_text(code: Int) -> Text:
+    return text_from_bytes_lossy(bytes_from_ints(pk_utf8(code)))
+
+fn wh_escape(chars: List[Text], at: Int) -> WhEscape:
+    let c = chars[at]
+    if c == "\\" or c == "'" or c == "\"":
+        return WhEscape(c, at + 1)
+    if c == "n":
+        return WhEscape("\n", at + 1)
+    if c == "t":
+        return WhEscape("\t", at + 1)
+    if c == "r":
+        return WhEscape("\r", at + 1)
+    if c == "a":
+        return WhEscape(wh_code_text(7), at + 1)
+    if c == "b":
+        return WhEscape(wh_code_text(8), at + 1)
+    if c == "f":
+        return WhEscape(wh_code_text(12), at + 1)
+    if c == "v":
+        return WhEscape(wh_code_text(11), at + 1)
+    if c == "\n":
+        return WhEscape("", at + 1)
+    if c >= "0" and c <= "7":
+        var value = 0
+        var end = at
+        while end < len(chars) and end < at + 3 and chars[end] >= "0" and chars[end] <= "7":
+            set value = value * 8 + unwrap(text_parse_int(chars[end]))
+            set end = end + 1
+        return WhEscape(wh_code_text(value), end)
+    var digits = 0
+    if c == "x":
+        set digits = 2
+    if c == "u":
+        set digits = 4
+    if c == "U":
+        set digits = 8
+    if digits > 0:
+        let value = wh_hex_run(chars, at + 1, digits)
+        if value >= 0 and value < 1114112 and not (value >= 55296 and value < 57344):
+            return WhEscape(wh_code_text(value), at + 1 + digits)
+    return WhEscape("\\" + c, at + 1)
+
+fn wh_is_op(t: WTok, text: Text) -> Bool:
+    return t.kind == "op" and t.text == text
+
+fn wh_is_name(t: WTok, text: Text) -> Bool:
+    return t.kind == "name" and t.text == text
+
+# ---------------------------------------------------------------------------------------------------------------
+# Values
+# ---------------------------------------------------------------------------------------------------------------
+
+fn wh_pow10(n: Int) -> Int:
+    var v = 1
+    var k = 0
+    while k < n:
+        set v = v * 10
+        set k = k + 1
+    return v
+
+# Nanoseconds since 1970 of a time text, as if it were UTC: the forms pandas' Timestamp reads for dates and times.
+pub fn wh_parse_time(text: Text) -> Result[Int, StdError]:
+    var t = text_trim(text)
+    var formats = ["%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d", "%Y%m%d", "%Y/%m/%d", "%Y/%m/%d %H:%M:%S", "%Y-%m", "%Y"]
+    var shift = 0
+    if text_ends_with(t, "Z"):
+        set t = text_slice(t, 0, len(t) - 1)
+    else:
+        # a UTC offset after a time (`+00:00`, `-05:00`, `+0530`): the time is read as UTC, so the offset is taken off
+        let chars = text_chars(t)
+        let n = len(chars)
+        var width = 0
+        if n > 6 and (chars[n - 6] == "+" or chars[n - 6] == "-") and chars[n - 3] == ":":
+            set width = 6
+        else if n > 5 and (chars[n - 5] == "+" or chars[n - 5] == "-") and text_contains(text_slice(t, 0, n - 5), ":"):
+            set width = 5
+        if width > 0:
+            let tail = text_join(list_slice(chars, n - width + 1, n), "")
+            let digits = text_replace(tail, ":", "")
+            match text_parse_int(text_slice(digits, 0, 2)):
+                Ok(hours):
+                    match text_parse_int(text_slice(digits, 2, 4)):
+                        Ok(minutes):
+                            if len(digits) == 4 and (text_contains(text_slice(t, 0, n - width), " ") or text_contains(text_slice(t, 0, n - width), "T")):
+                                set shift = (hours * 60 + minutes) * 60000000000
+                                if chars[n - width] == "-":
+                                    set shift = 0 - shift
+                                set t = text_slice(t, 0, n - width)
+                        Err(problem):
+                            let nothing = 0
+                Err(problem):
+                    let nothing = 0
+    for format in formats:
+        match parse_timestamp_with(t, format):
+            Ok(instant):
+                return Ok(instant.unix_microseconds * 1000 - shift)
+            Err(problem):
+                let nothing = 0
+    return Err(wh_fail("`" + text + "` is not a time the where expression can read"))
+
+# The same time in a zone: the wall time of `utc_ns` (read as UTC) as it is in `zone`, as an instant in UTC.
+fn wh_in_zone(utc_ns: Int, zone: Text) -> Result[Int, StdError]:
+    if zone == "" or zone == "UTC":
+        return Ok(utc_ns)
+    var guess = utc_ns
+    var k = 0
+    while k < 3:
+        match time_zone_offset(Instant(guess // 1000), zone):
+            Ok(offset):
+                set guess = utc_ns - offset * 1000000000
+            Err(problem):
+                return Err(wh_fail("the zone `" + zone + "` is not known: " + problem.message))
+        set k = k + 1
+    return Ok(guess)
+
+fn wh_unit_ns(unit: Text) -> Option[Int]:
+    let u = text_lower(unit)
+    if u == "d" or u == "day" or u == "days":
+        return Some(86400000000000)
+    if u == "w" or u == "week" or u == "weeks":
+        return Some(7 * 86400000000000)
+    if u == "h" or u == "hr" or u == "hour" or u == "hours":
+        return Some(3600000000000)
+    if u == "m" or u == "min" or u == "minute" or u == "minutes" or u == "t":
+        return Some(60000000000)
+    if u == "s" or u == "sec" or u == "second" or u == "seconds":
+        return Some(1000000000)
+    if u == "ms" or u == "milliseconds" or u == "millisecond" or u == "l":
+        return Some(1000000)
+    if u == "us" or u == "microseconds" or u == "microsecond" or u == "u":
+        return Some(1000)
+    if u == "ns" or u == "nanoseconds" or u == "nanosecond" or u == "n":
+        return Some(1)
+    return None
+
+# A number as nanoseconds in `scale` (a decimal fraction is kept to the nanosecond).
+fn wh_scaled(text: Text, scale: Int) -> Option[Int]:
+    match text_parse_int(text):
+        Ok(v):
+            return Some(v * scale)
+        Err(problem):
+            match text_parse_float(text):
+                Ok(v):
+                    return Some(float_to_int(v * int_to_float(scale)))
+                Err(problem2):
+                    return None
+
+# A duration text: `2 days`, `1 days 05:00:00`, `05:00:00`, `10h`, `1.5 hours`, `-3 min`.
+pub fn wh_parse_duration(text: Text) -> Result[Int, StdError]:
+    let t = text_trim(text)
+    var total = 0
+    var seen = false
+    var parts = text_split_native(t, " ")
+    var k = 0
+    while k < len(parts):
+        let part = parts[k]
+        if part == "":
+            set k = k + 1
+        else if text_contains(part, ":"):
+            var sign = 1
+            var clock = part
+            if text_starts_with(clock, "-"):
+                set sign = 0 - 1
+                set clock = text_slice(clock, 1, len(clock))
+            let fields = text_split_native(clock, ":")
+            if len(fields) != 3 and len(fields) != 2:
+                return Err(wh_fail("`" + text + "` is not a duration"))
+            var sum = 0
+            let scales = [3600000000000, 60000000000, 1000000000]
+            var j = 0
+            var offset = 0
+            if len(fields) == 2:
+                set offset = 1
+            while j < len(fields):
+                match wh_scaled(fields[j], scales[j + offset]):
+                    Some(v):
+                        set sum = sum + v
+                    None:
+                        return Err(wh_fail("`" + text + "` is not a duration"))
+                set j = j + 1
+            set total = total + sign * sum
+            set seen = true
+            set k = k + 1
+        else:
+            # a number, then its unit (in the next part or glued on)
+            var digits = part
+            var unit = ""
+            var cut = len(part)
+            var at = 0
+            let chars = text_chars(part)
+            while at < len(chars):
+                if wh_is_name_start(chars[at]) and chars[at] != "e":
+                    set cut = at
+                    break
+                set at = at + 1
+            if cut < len(part):
+                set digits = text_join(list_slice(chars, 0, cut), "")
+                set unit = text_join(list_slice(chars, cut, len(chars)), "")
+                set k = k + 1
+            else:
+                if k + 1 >= len(parts):
+                    return Err(wh_fail("`" + text + "` is not a duration"))
+                set unit = parts[k + 1]
+                set k = k + 2
+            match wh_unit_ns(unit):
+                Some(scale):
+                    match wh_scaled(digits, scale):
+                        Some(v):
+                            set total = total + v
+                        None:
+                            return Err(wh_fail("`" + text + "` is not a duration"))
+                None:
+                    return Err(wh_fail("`" + text + "` is not a duration"))
+            set seen = true
+    if not seen:
+        return Err(wh_fail("`" + text + "` is not a duration"))
+    return Ok(total)
+
+fn wh_int_lit(v: Int) -> WLit:
+    return WLit("int", v, 0.0, "", wh_lits(), "")
+
+fn wh_number(text: Text) -> Result[WLit, StdError]:
+    if text_starts_with(text, "0x") or text_starts_with(text, "0X"):
+        match text_parse_int_radix(text_slice(text, 2, len(text)), 16):
+            Ok(v):
+                return Ok(wh_int_lit(v))
+            Err(problem):
+                return Err(wh_fail("`" + text + "` is not a number"))
+    match text_parse_int(text):
+        Ok(v):
+            return Ok(wh_int_lit(v))
+        Err(problem):
+            match text_parse_float(text):
+                Ok(v):
+                    return Ok(WLit("float", 0, v, "", wh_lits(), ""))
+                Err(problem2):
+                    return Err(wh_fail("`" + text + "` is not a number"))
+
+# ---------------------------------------------------------------------------------------------------------------
+# The parser: the names are checked against the queryable columns, and every condition becomes a mask at once
+# ---------------------------------------------------------------------------------------------------------------
+
+record WOperand:
+    is_col: Bool
+    col: Text
+    lit: WLit
+    next: Int
+
+record WMask:
+    mask: Array[bool]
+    next: Int
+
+record WLits:
+    items: List[WLit]
+    next: Int
+
+pub record WhEnv:
+    columns: Map[Text, Column]
+    rows: Int
+    nan_rep: Text
+
+fn wh_op_of(lit: WLit, next: Int) -> WOperand:
+    return WOperand(false, "", lit, next)
+
+# Whether the call is `Timestamp` or `Timedelta` (with a `pd.` or `pandas.` before).
+fn wh_call_name(name: Text) -> Text:
+    var n = name
+    if text_starts_with(n, "pd."):
+        set n = text_slice(n, 3, len(n))
+    else if text_starts_with(n, "pandas."):
+        set n = text_slice(n, 7, len(n))
+    return n
+
+# The literal a `Timestamp(...)` or `Timedelta(...)` call gives; `pos` is at the token after the `(`.
+fn wh_call(toks: List[WTok], pos: Int, name: Text) -> Result[WOperand, StdError]:
+    var at = pos
+    var positional: List[WLit] = wh_lits()
+    var keys: List[Text] = []
+    var values: List[WLit] = wh_lits()
+    while at < len(toks) and not wh_is_op(toks[at], ")"):
+        if toks[at].kind == "name" and at + 1 < len(toks) and wh_is_op(toks[at + 1], "="):
+            let v = wh_value(toks, at + 2)?
+            set keys = list_push(keys, toks[at].text)
+            set values = list_push(values, v.lit)
+            set at = v.next
+        else:
+            let v = wh_value(toks, at)?
+            set positional = list_push(positional, v.lit)
+            set at = v.next
+        if at < len(toks) and wh_is_op(toks[at], ","):
+            set at = at + 1
+    if at >= len(toks):
+        return Err(wh_fail("a call in the where expression is not closed"))
+    set at = at + 1
+    if name == "Timestamp":
+        var ns = 0
+        var zone = ""
+        var k = 0
+        while k < len(keys):
+            if keys[k] == "tz":
+                set zone = values[k].s
+            set k = k + 1
+        if len(positional) == 0:
+            return Err(wh_fail("Timestamp needs a time"))
+        let first = positional[0]
+        if first.kind == "str" and first.s == "NaT":
+            return Ok(wh_op_of(wh_lit("nat"), at))
+        if first.kind == "str":
+            set ns = wh_parse_time(first.s)?
+        else if first.kind == "int" and len(positional) >= 3:
+            var date = first.i * 10000 + positional[1].i * 100 + positional[2].i
+            set ns = wh_parse_time(int_to_text(date))?
+            if len(positional) >= 4:
+                set ns = ns + positional[3].i * 3600000000000
+            if len(positional) >= 5:
+                set ns = ns + positional[4].i * 60000000000
+            if len(positional) >= 6:
+                set ns = ns + positional[5].i * 1000000000
+        else if first.kind == "int":
+            set ns = first.i
+        else if first.kind == "ts":
+            set ns = first.i
+        else:
+            return Err(wh_fail("Timestamp of a value the where expression cannot read"))
+        if zone != "":
+            set ns = wh_in_zone(ns, zone)?
+        return Ok(wh_op_of(WLit("ts", ns, 0.0, "", wh_lits(), zone), at))
+    if name == "Timedelta":
+        var total = 0
+        if len(positional) == 1:
+            if positional[0].kind == "str" and positional[0].s == "NaT":
+                return Ok(wh_op_of(wh_lit("nat"), at))
+            if positional[0].kind == "str":
+                set total = wh_parse_duration(positional[0].s)?
+            else if positional[0].kind == "int":
+                set total = positional[0].i
+        var k = 0
+        while k < len(keys):
+            match wh_unit_ns(keys[k]):
+                Some(scale):
+                    if values[k].kind == "int":
+                        set total = total + values[k].i * scale
+                    else if values[k].kind == "float":
+                        set total = total + float_to_int(values[k].f * int_to_float(scale))
+                None:
+                    if keys[k] == "unit" or keys[k] == "value":
+                        let nothing = 0
+                    else:
+                        return Err(wh_fail("Timedelta has no `" + keys[k] + "`"))
+            set k = k + 1
+        return Ok(wh_op_of(WLit("td", total, 0.0, "", wh_lits(), ""), at))
+    return Err(wh_fail("`" + name + "` is not a function the where expression can call"))
+
+# A value: a literal, a list or tuple of them, or a call.
+fn wh_value(toks: List[WTok], pos: Int) -> Result[WOperand, StdError]:
+    if pos >= len(toks):
+        return Err(wh_fail("the where expression ends where a value was expected"))
+    let t = toks[pos]
+    if t.kind == "num":
+        return Ok(wh_op_of(wh_number(t.text)?, pos + 1))
+    if t.kind == "str":
+        return Ok(wh_op_of(WLit("str", 0, 0.0, t.text, wh_lits(), ""), pos + 1))
+    if wh_is_op(t, "-") or wh_is_op(t, "+"):
+        let inner = wh_value(toks, pos + 1)?
+        var lit = inner.lit
+        if wh_is_op(t, "-"):
+            if lit.kind == "int" or lit.kind == "td":
+                set lit = WLit(lit.kind, 0 - lit.i, 0.0, "", wh_lits(), lit.tz)
+            else if lit.kind == "float":
+                set lit = WLit("float", 0, 0.0 - lit.f, "", wh_lits(), "")
+            else:
+                return Err(wh_fail("a minus sign in front of something that is not a number"))
+        return Ok(wh_op_of(lit, inner.next))
+    if wh_is_op(t, "[") or wh_is_op(t, "("):
+        var close = "]"
+        if wh_is_op(t, "("):
+            set close = ")"
+        var items = wh_lits()
+        var at = pos + 1
+        while at < len(toks) and not wh_is_op(toks[at], close):
+            let v = wh_value(toks, at)?
+            set items = list_push(items, v.lit)
+            set at = v.next
+            if at < len(toks) and wh_is_op(toks[at], ","):
+                set at = at + 1
+        if at >= len(toks):
+            return Err(wh_fail("a list in the where expression is not closed"))
+        return Ok(wh_op_of(WLit("list", 0, 0.0, "", items, ""), at + 1))
+    if t.kind == "name":
+        if t.text == "True":
+            return Ok(wh_op_of(WLit("bool", 1, 0.0, "", wh_lits(), ""), pos + 1))
+        if t.text == "False":
+            return Ok(wh_op_of(WLit("bool", 0, 0.0, "", wh_lits(), ""), pos + 1))
+        if t.text == "None":
+            return Ok(wh_op_of(wh_lit("none"), pos + 1))
+        if t.text == "nan" or t.text == "NaN" or t.text == "np.nan" or t.text == "numpy.nan":
+            return Ok(wh_op_of(wh_lit("nan"), pos + 1))
+        if t.text == "NaT" or t.text == "pd.NaT" or t.text == "pandas.NaT":
+            return Ok(wh_op_of(wh_lit("nat"), pos + 1))
+        if pos + 1 < len(toks) and wh_is_op(toks[pos + 1], "("):
+            return wh_call(toks, pos + 2, wh_call_name(t.text))
+    return Err(wh_fail("the where expression has `" + t.text + "` where a value was expected"))
+
+# An operand of a comparison: a queryable column or a value.
+fn wh_operand(toks: List[WTok], pos: Int, env: WhEnv) -> Result[WOperand, StdError]:
+    if pos >= len(toks):
+        return Err(wh_fail("the where expression ends where a condition was expected"))
+    let t = toks[pos]
+    if t.kind == "name" and map_has(env.columns, t.text) and not (pos + 1 < len(toks) and wh_is_op(toks[pos + 1], "(")):
+        return Ok(WOperand(true, t.text, wh_lit("none"), pos + 1))
+    if t.kind == "name" and t.text != "True" and t.text != "False" and t.text != "None" and t.text != "nan" and t.text != "NaN" and t.text != "NaT" and t.text != "pd.NaT" and t.text != "np.nan" and not (pos + 1 < len(toks) and wh_is_op(toks[pos + 1], "(")):
+        return Err(wh_fail("`" + t.text + "` is not the index or a data column of this table"))
+    return wh_value(toks, pos)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Comparisons
+# ---------------------------------------------------------------------------------------------------------------
+
+fn wh_all(rows: Int, value: Bool) -> Array[bool]:
+    if value:
+        return array_not(array_bool_zeros([rows]))
+    return array_bool_zeros([rows])
+
+# The comparison a mask of `op` between an integer array and a number.
+fn wh_cmp_int(values: Array[i64], op: Text, v: Int) -> Result[Array[bool], StdError]:
+    if op == "==":
+        return Ok(array_eq_scalar(values, v))
+    if op == "!=":
+        return Ok(array_ne_scalar(values, v))
+    if op == "<":
+        return Ok(array_lt_scalar(values, v))
+    if op == "<=":
+        return Ok(array_le_scalar(values, v))
+    if op == ">":
+        return Ok(array_gt_scalar(values, v))
+    if op == ">=":
+        return Ok(array_ge_scalar(values, v))
+    return Err(wh_fail("`" + op + "` is not a comparison"))
+
+fn wh_cmp_float(values: Array[f64], op: Text, v: Float64) -> Result[Array[bool], StdError]:
+    if op == "==":
+        return Ok(array_eq_scalar(values, v))
+    if op == "!=":
+        return Ok(array_ne_scalar(values, v))
+    if op == "<":
+        return Ok(array_lt_scalar(values, v))
+    if op == "<=":
+        return Ok(array_le_scalar(values, v))
+    if op == ">":
+        return Ok(array_gt_scalar(values, v))
+    if op == ">=":
+        return Ok(array_ge_scalar(values, v))
+    return Err(wh_fail("`" + op + "` is not a comparison"))
+
+# The sign of the comparison of two texts byte by byte with the bytes signed (negative: `a` first).
+fn wh_text_order(a: Text, b: Text) -> Int:
+    if a == b:
+        return 0
+    let x = bytes_to_ints(bytes_from_text(a))
+    let y = bytes_to_ints(bytes_from_text(b))
+    var k = 0
+    while k < len(x) and k < len(y):
+        if x[k] != y[k]:
+            var p = x[k]
+            var q = y[k]
+            if p >= 128:
+                set p = p - 256
+            if q >= 128:
+                set q = q - 256
+            if p < q:
+                return 0 - 1
+            return 1
+        set k = k + 1
+    if len(x) < len(y):
+        return 0 - 1
+    if len(x) > len(y):
+        return 1
+    return 0
+
+fn wh_holds(order: Int, op: Text) -> Bool:
+    if op == "==":
+        return order == 0
+    if op == "!=":
+        return order != 0
+    if op == "<":
+        return order < 0
+    if op == "<=":
+        return order <= 0
+    if op == ">":
+        return order > 0
+    return order >= 0
+
+# The integers a column stores for times and durations: nanoseconds, NaT the smallest integer.
+fn wh_stored_ints(column: Column) -> Array[i64]:
+    var values = column_ints(column)
+    let valid = column_valid(column)
+    if array_size(valid) > 0:
+        set values = array_where(valid, values, array_i64_zeros([array_size(values)]))
+    if column_kind(column) == "timestamp" or column_kind(column) == "duration":
+        let unit = column_unit(column)
+        if unit == "s":
+            set values = array_mul_scalar(values, 1000000000)
+        else if unit == "ms":
+            set values = array_mul_scalar(values, 1000000)
+        else if unit == "us":
+            set values = array_mul_scalar(values, 1000)
+    if array_size(valid) > 0:
+        return array_where(valid, values, array_i64_full([array_size(values)], hdf_min_i64()))
+    return values
+
+fn hdf_min_i64() -> Int:
+    return 0 - 9223372036854775807 - 1
+
+# The text a stored cell reads as: its own, or the table's `nan_rep` when missing.
+fn wh_text_mask(column: Column, op: Text, targets: List[Text], env: WhEnv) -> Result[Array[bool], StdError]:
+    let dictionary = column_dictionary(column)
+    let valid = column_valid(column)
+    var per: List[Bool] = []
+    for entry in dictionary:
+        var hit = false
+        for target in targets:
+            if wh_holds(wh_text_order(entry, target), op):
+                set hit = true
+        set per = list_push(per, hit)
+    var missing_hit = false
+    for target in targets:
+        if wh_holds(wh_text_order(env.nan_rep, target), op):
+            set missing_hit = true
+    var table = array_bool_zeros([len(dictionary) + 1])
+    var k = 0
+    while k < len(dictionary):
+        if per[k]:
+            set table = array_set(table, k, true)
+        set k = k + 1
+    if missing_hit:
+        set table = array_set(table, len(dictionary), true)
+    var codes = column_codes(column)
+    if array_size(valid) > 0:
+        set codes = array_where(valid, codes, array_i64_full([array_size(codes)], len(dictionary)))
+    return Ok(array_take(table, codes))
+
+fn wh_numeric_lit(lit: WLit) -> Result[Float64, StdError]:
+    if lit.kind == "int" or lit.kind == "bool":
+        return Ok(int_to_float(lit.i))
+    if lit.kind == "float":
+        return Ok(lit.f)
+    if lit.kind == "nan":
+        return Err(wh_fail("a NaN is compared in the where expression only with a float column"))
+    return Err(wh_fail("a value that is not a number is compared with a number column"))
+
+# `column op lit` as a mask over all rows.
+fn wh_compare(column: Column, op: Text, lit: WLit, env: WhEnv) -> Result[Array[bool], StdError]:
+    let kind = column_kind(column)
+    if lit.kind == "none":
+        return Err(wh_fail("a column cannot be compared with None"))
+    if lit.kind == "list" and (op == "==" or op == "!="):
+        let found = wh_member(column, lit, env)?
+        if op == "!=":
+            return Ok(array_not(found))
+        return Ok(found)
+    if kind == "text":
+        # the name `nan` is read as the text `nan` (what a missing cell is stored as), so `sn==nan` finds the missing cells
+        if lit.kind == "nan":
+            return wh_text_mask(column, op, ["nan"], env)
+        if lit.kind == "list":
+            var texts: List[Text] = []
+            for item in lit.items:
+                if item.kind != "str":
+                    return Err(wh_fail("a text column is compared with a value that is not a text"))
+                set texts = list_push(texts, item.s)
+            return wh_text_mask(column, op, texts, env)
+        if lit.kind != "str":
+            return Err(wh_fail("a text column is compared with a value that is not a text"))
+        return wh_text_mask(column, op, [lit.s], env)
+    if kind == "category":
+        if op != "==" and op != "!=":
+            return Err(wh_fail("an unordered category can only be compared for equality"))
+        let labels = column_dictionary(column)
+        let codes = column_codes(column)
+        var hit = array_bool_zeros([array_size(codes)])
+        var wanted: List[WLit] = [lit]
+        if lit.kind == "list":
+            set wanted = lit.items
+        for item in wanted:
+            var label = item.s
+            if item.kind == "int":
+                set label = int_to_text(item.i)
+            let at = list_index_of(labels, label)
+            match at:
+                Some(code):
+                    set hit = array_or(hit, array_eq_scalar(codes, code))
+                None:
+                    let nothing = 0
+        let valid = column_valid(column)
+        if array_size(valid) > 0:
+            set hit = array_and(hit, valid)
+        if op == "!=":
+            return Ok(array_not(hit))
+        return Ok(hit)
+    if kind == "timestamp" or kind == "duration" or kind == "period":
+        let valid = column_valid(column)
+        var present = wh_all(column_len(column), true)
+        if array_size(valid) > 0:
+            set present = valid
+        # a NaT, like a NaN, equals nothing but a NaT and is unequal to everything else
+        let stored = wh_stored_ints(column)
+        # a NaT is the smallest integer, as the column stores it, and is compared as one (`d>NaT` holds of every time, not of a NaT)
+        # (`d<=NaT` holds of no row, as pandas answers it, although the NaT rows are the smallest integer; the text `'NaT'` is a NaT)
+        if lit.kind == "nat" or (lit.kind == "str" and lit.s == "NaT"):
+            if op == "<=":
+                return Ok(wh_all(column_len(column), false))
+            return wh_cmp_int(stored, op, hdf_min_i64())
+        var ns = 0
+        if lit.kind == "list":
+            return Err(wh_fail("a list of times is only used with `in`"))
+        if lit.kind == "ts" or lit.kind == "td":
+            set ns = lit.i
+        else if lit.kind == "str" and kind == "timestamp":
+            set ns = wh_parse_time(lit.s)?
+        else if lit.kind == "str" and kind == "duration":
+            set ns = wh_parse_duration(lit.s)?
+        else if lit.kind == "int" and kind == "timestamp" and lit.i >= 10000101 and lit.i <= 99991231:
+            set ns = wh_parse_time(int_to_text(lit.i))?
+        else if lit.kind == "int":
+            set ns = lit.i
+        else:
+            return Err(wh_fail("a time column is compared with a value that is not a time"))
+        let mask = wh_cmp_int(stored, op, ns)?
+        return Ok(array_where(present, mask, wh_all(column_len(column), op == "!=")))
+    if kind == "bool":
+        let flags = array_to_i64(column_flags(column))
+        let valid = column_valid(column)
+        var values = flags
+        if array_size(valid) > 0:
+            set values = array_where(valid, flags, array_i64_zeros([array_size(flags)]))
+        let v = wh_numeric_lit(lit)?
+        return wh_cmp_float(array_to_f64(values), op, v)
+    # numbers
+    var wide = column
+    if column_kind(column) != "i64" and column_kind(column) != "f64":
+        set wide = column_widen(column)?
+    if column_kind(wide) == "f64":
+        let valid = column_valid(wide)
+        let values = column_floats(wide)
+        if lit.kind == "nan":
+            # nothing is equal to or ordered against a NaN, and everything is unequal to it
+            return Ok(wh_all(array_size(values), op == "!="))
+        let v = wh_numeric_lit(lit)?
+        let mask = wh_cmp_float(values, op, v)?
+        if array_size(valid) > 0:
+            # a stored NaN is unequal to everything and nothing else holds of it
+            return Ok(array_where(valid, mask, wh_all(array_size(values), op == "!=")))
+        return Ok(mask)
+    if column_kind(wide) == "i64":
+        if lit.kind == "int" or lit.kind == "bool":
+            return wh_cmp_int(column_ints(wide), op, lit.i)
+        let v = wh_numeric_lit(lit)?
+        return wh_cmp_float(array_to_f64(column_ints(wide)), op, v)
+    return Err(wh_fail("a column of kind `" + column_kind(wide) + "` cannot be queried"))
+
+# `column in [values]`.
+fn wh_member(column: Column, lit: WLit, env: WhEnv) -> Result[Array[bool], StdError]:
+    if lit.kind != "list":
+        return wh_compare(column, "==", lit, env)
+    if column_kind(column) == "text":
+        var texts: List[Text] = []
+        for item in lit.items:
+            if item.kind != "str":
+                return Err(wh_fail("a text column is compared with a value that is not a text"))
+            set texts = list_push(texts, item.s)
+        return wh_text_mask(column, "==", texts, env)
+    var out = array_bool_zeros([env.rows])
+    for item in lit.items:
+        set out = array_or(out, wh_compare(column, "==", item, env)?)
+    return Ok(out)
+
+fn wh_flip(op: Text) -> Text:
+    if op == "<":
+        return ">"
+    if op == "<=":
+        return ">="
+    if op == ">":
+        return "<"
+    if op == ">=":
+        return "<="
+    return op
+
+# One condition at `pos`.
+fn wh_condition(toks: List[WTok], pos: Int, env: WhEnv) -> Result[WMask, StdError]:
+    let left = wh_operand(toks, pos, env)?
+    var at = left.next
+    if at >= len(toks) or not (toks[at].kind == "op" and (toks[at].text == "==" or toks[at].text == "!=" or toks[at].text == "<" or toks[at].text == "<=" or toks[at].text == ">" or toks[at].text == ">=" or toks[at].text == "=")) and not wh_is_name(toks[at], "in") and not wh_is_name(toks[at], "not"):
+        # a bare column: a boolean one holds where it is true
+        if left.is_col:
+            let column = env.columns[left.col]
+            if column_kind(column) == "bool":
+                return Ok(WMask(wh_compare(column, "==", WLit("bool", 1, 0.0, "", wh_lits(), ""), env)?, at))
+        return Err(wh_fail("the where expression has a term that is not a comparison"))
+    var negate = false
+    var op = toks[at].text
+    if wh_is_name(toks[at], "not"):
+        if at + 1 >= len(toks) or not wh_is_name(toks[at + 1], "in"):
+            return Err(wh_fail("`not` in the where expression must be followed by `in`"))
+        set negate = true
+        set at = at + 1
+        set op = "in"
+    else if wh_is_name(toks[at], "in"):
+        set op = "in"
+    if op == "=":
+        set op = "=="
+    if op == "<>":
+        return Err(wh_fail("`<>` is not a comparison the where expression reads"))
+    let right = wh_operand(toks, at + 1, env)?
+    var mask = array_bool_zeros([env.rows])
+    if left.is_col and not right.is_col:
+        let column = env.columns[left.col]
+        if op == "in":
+            set mask = wh_member(column, right.lit, env)?
+        else:
+            set mask = wh_compare(column, op, right.lit, env)?
+    else if right.is_col and not left.is_col and op != "in":
+        let column = env.columns[right.col]
+        set mask = wh_compare(column, wh_flip(op), left.lit, env)?
+    else:
+        return Err(wh_fail("a condition in the where expression compares a column with a value"))
+    if negate:
+        set mask = array_not(mask)
+    return Ok(WMask(mask, right.next))
+
+fn wh_or(toks: List[WTok], pos: Int, env: WhEnv) -> Result[WMask, StdError]:
+    var left = wh_and(toks, pos, env)?
+    while left.next < len(toks) and (wh_is_op(toks[left.next], "|") or wh_is_name(toks[left.next], "or")):
+        let right = wh_and(toks, left.next + 1, env)?
+        set left = WMask(array_or(left.mask, right.mask), right.next)
+    return Ok(left)
+
+fn wh_and(toks: List[WTok], pos: Int, env: WhEnv) -> Result[WMask, StdError]:
+    var left = wh_not(toks, pos, env)?
+    while left.next < len(toks) and (wh_is_op(toks[left.next], "&") or wh_is_name(toks[left.next], "and")):
+        let right = wh_not(toks, left.next + 1, env)?
+        set left = WMask(array_and(left.mask, right.mask), right.next)
+    return Ok(left)
+
+fn wh_not(toks: List[WTok], pos: Int, env: WhEnv) -> Result[WMask, StdError]:
+    if pos < len(toks) and (wh_is_op(toks[pos], "~") or wh_is_name(toks[pos], "not")):
+        let inner = wh_not(toks, pos + 1, env)?
+        return Ok(WMask(array_not(inner.mask), inner.next))
+    if pos < len(toks) and wh_is_op(toks[pos], "("):
+        # a group of conditions (a parenthesised value is not a condition)
+        let inner = wh_or(toks, pos + 1, env)?
+        if inner.next >= len(toks) or not wh_is_op(toks[inner.next], ")"):
+            return Err(wh_fail("a parenthesis of the where expression is not closed"))
+        return Ok(WMask(inner.mask, inner.next + 1))
+    return wh_condition(toks, pos, env)
+
+# The mask of the rows for which `expr` holds, and the columns a `columns=[...]` term picked (none when it has none).
+pub record WhResult:
+    mask: Array[bool]
+    columns: List[Text]
+
+pub fn wh_evaluate(expr: Text, env: WhEnv) -> Result[WhResult, StdError]:
+    let toks = wh_tokens(expr)?
+    if len(toks) == 0:
+        return Err(wh_fail("the where expression is empty"))
+    if wh_is_name(toks[0], "columns") and len(toks) > 1 and wh_is_op(toks[1], "="):
+        let list = wh_value(toks, 2)?
+        if list.next != len(toks) or list.lit.kind != "list":
+            return Err(wh_fail("`columns=` must be followed by a list of column names and nothing else"))
+        var names: List[Text] = []
+        for item in list.lit.items:
+            if item.kind != "str":
+                return Err(wh_fail("`columns=` lists names"))
+            set names = list_push(names, item.s)
+        return Ok(WhResult(wh_all(env.rows, true), names))
+    let parsed = wh_or(toks, 0, env)?
+    if parsed.next != len(toks):
+        return Err(wh_fail("the where expression has `" + toks[parsed.next].text + "` where a condition ended"))
+    return Ok(WhResult(parsed.mask, []))

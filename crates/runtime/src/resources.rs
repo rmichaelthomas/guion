@@ -41,6 +41,8 @@ pub enum ReaderErrorKind {
     InvalidUtf8,
     Limit,
     Io,
+    /// A file the caller meant to create is already there.
+    Exists,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +91,43 @@ struct WriterResource {
     writer: BufWriter<File>,
     bytes_written: usize,
     failed: bool,
+    /// Set for a piece file (`create_piece`): where it is, the file it will replace, and the
+    /// device and inode of the descriptor so that the name can be checked before the rename.
+    piece: Option<PieceFile>,
+}
+
+#[derive(Debug)]
+struct PieceFile {
+    path: std::path::PathBuf,
+    destination: std::path::PathBuf,
+    identity: Option<(u64, u64)>,
+}
+
+/// The device and inode of an open file, where the platform has them.
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+/// A 64-bit number no other piece is likely to share: the standard library's per-process random
+/// keys, the clock and the process id, mixed. (A name is only a name: the file is made with
+/// `O_EXCL`, so a clash is retried, never followed.)
+fn piece_number() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    if let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        hasher.write_u128(elapsed.as_nanos());
+    }
+    hasher.finish() & 0x0000_ffff_ffff_ffff
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,6 +502,176 @@ impl FileReaderRegistry {
                 0,
             )
         })?;
+        self.register_writer(file)
+    }
+
+    /// Creates a piece file beside `destination` (the real file a write will replace: links are
+    /// resolved by the caller): `NAME.part` and a random number, made with `O_CREAT | O_EXCL`
+    /// (a taken name is retried, a link at it is never followed) and with the mode of the file
+    /// that is there, or `0666` less the umask when there is none, so that it is never wider than
+    /// the file it will become. The descriptor's device and inode are kept for `finish_piece`.
+    pub fn create_piece(&mut self, destination: &Path) -> Result<FileReaderHandle, ReaderError> {
+        let io_error = |message: String| ReaderError::new(ReaderErrorKind::Io, message, 0, 0);
+        let Some(name) = destination.file_name() else {
+            return Err(io_error("the path names no file".to_owned()));
+        };
+        let folder = destination.parent().unwrap_or_else(|| Path::new("."));
+        let existing = match std::fs::metadata(destination) {
+            Ok(metadata) if metadata.is_dir() => {
+                return Err(io_error("cannot create file: it is a directory".to_owned()));
+            }
+            Ok(metadata) => Some(metadata),
+            Err(_) => None,
+        };
+        // Windows has no Unix mode: the existing file only matters for the check above.
+        #[cfg(not(unix))]
+        let _ = &existing;
+        let mut attempt = 0;
+        let (file, path) = loop {
+            let mut piece_name = name.to_os_string();
+            piece_name.push(format!(".part{}", piece_number()));
+            let path = folder.join(piece_name);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+                // Created no wider than the file it becomes (the umask only narrows it).
+                options.mode(existing.as_ref().map_or(0o666, |old| old.mode() & 0o7777));
+            }
+            match options.open(&path) {
+                Ok(file) => break (file, path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 64 => {
+                    attempt += 1;
+                }
+                Err(error) => {
+                    return Err(ReaderError::new(
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            ReaderErrorKind::Exists
+                        } else {
+                            ReaderErrorKind::Io
+                        },
+                        format!("cannot create file: {error}"),
+                        0,
+                        0,
+                    ));
+                }
+            }
+        };
+        #[cfg(unix)]
+        if let Some(old) = &existing {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // The umask may have narrowed the mode: the file that is there keeps exactly its own.
+            if let Err(error) =
+                file.set_permissions(std::fs::Permissions::from_mode(old.mode() & 0o7777))
+            {
+                let _ = std::fs::remove_file(&path);
+                return Err(io_error(format!(
+                    "cannot set the mode of the piece: {error}"
+                )));
+            }
+        }
+        let identity = file.metadata().ok().and_then(|m| file_identity(&m));
+        match self.register_writer(file) {
+            Ok(handle) => {
+                if let Some(resource) = self.writers.get_mut(&handle.id) {
+                    resource.piece = Some(PieceFile {
+                        path,
+                        destination: destination.to_path_buf(),
+                        identity,
+                    });
+                }
+                Ok(handle)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                Err(error)
+            }
+        }
+    }
+
+    /// Ends a piece file. With `keep` the writer is flushed and closed, the piece's name is
+    /// checked to be the file that was made (the same device and inode, and not a link), and the
+    /// piece is renamed over the destination; a name that is not ours is left alone and is an
+    /// error. Without `keep` the writer is closed and the piece removed (when it is still ours).
+    pub fn finish_piece(
+        &mut self,
+        handle: FileReaderHandle,
+        keep: bool,
+    ) -> Result<(), ReaderError> {
+        if handle.owner != self.owner {
+            return Err(ReaderError::new(
+                ReaderErrorKind::ForeignOwner,
+                "writer belongs to another runtime instance",
+                0,
+                0,
+            ));
+        }
+        let Some(mut resource) = self.writers.remove(&handle.id) else {
+            let kind = if self.closed.contains(&handle.id) {
+                ReaderErrorKind::Closed
+            } else {
+                ReaderErrorKind::Stale
+            };
+            return Err(ReaderError::new(kind, "writer is closed or stale", 0, 0));
+        };
+        self.mark_closed(handle.id);
+        let Some(piece) = resource.piece.take() else {
+            return Err(ReaderError::new(
+                ReaderErrorKind::Mode,
+                "the writer is not a piece file",
+                0,
+                0,
+            ));
+        };
+        let io_error = |message: String| ReaderError::new(ReaderErrorKind::Io, message, 0, 0);
+        let still_ours = || match std::fs::symlink_metadata(&piece.path) {
+            Ok(metadata) => {
+                metadata.file_type().is_file()
+                    && piece
+                        .identity
+                        .is_none_or(|identity| file_identity(&metadata) == Some(identity))
+            }
+            Err(_) => false,
+        };
+        let remove_if_ours = || {
+            if still_ours() {
+                let _ = std::fs::remove_file(&piece.path);
+            }
+        };
+        let flushed = if resource.failed {
+            Err(io_error(
+                "an earlier write failed, so the file may be incomplete".to_owned(),
+            ))
+        } else {
+            resource
+                .writer
+                .flush()
+                .map_err(|error| io_error(format!("cannot write: {error}")))
+        };
+        drop(resource);
+        if !keep {
+            remove_if_ours();
+            return Ok(());
+        }
+        if let Err(error) = flushed {
+            remove_if_ours();
+            return Err(error);
+        }
+        if !still_ours() {
+            return Err(io_error(format!(
+                "the piece file `{}` is no longer the file that was written; it was left alone",
+                piece.path.display()
+            )));
+        }
+        if let Err(error) = std::fs::rename(&piece.path, &piece.destination) {
+            remove_if_ours();
+            return Err(io_error(format!("cannot replace the file: {error}")));
+        }
+        Ok(())
+    }
+
+    fn register_writer(&mut self, file: File) -> Result<FileReaderHandle, ReaderError> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
             ReaderError::new(
@@ -478,6 +687,7 @@ impl FileReaderRegistry {
                 writer: BufWriter::with_capacity(FILE_WRITER_BUFFER_BYTES, file),
                 bytes_written: 0,
                 failed: false,
+                piece: None,
             },
         );
         Ok(FileReaderHandle {

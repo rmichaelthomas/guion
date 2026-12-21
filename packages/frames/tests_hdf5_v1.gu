@@ -1,0 +1,62 @@
+# Files with a version 1 superblock (the library writes it when the B-tree constants are not the defaults): a chunk B-tree of several
+# levels, a group of 300 links in small symbol-table leaves, and a user block. They are read, and a key is written into a copy (the
+# superblock is patched in place). Made by evaluation/development/frames/make_hdf5_v1.py; verify_hdf5_written.py opens the copies.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn sum_of(path: Text, name: Text) -> Int:
+    match hdf_dataset(path, name):
+        Ok(frame):
+            match frame_column(frame, frame_names(frame)[0]):
+                Ok(c):
+                    return array_sum(column_ints(c))
+                Err(_problem):
+                    assert(false)
+        Err(_problem):
+            assert(false)
+    return -1
+
+fn one() -> Frame:
+    match frame_new([column_i64("a", [1, 2, 3])]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn check(name: Text) -> Unit:
+    let path = "fixtures/binary/hdf5/v1/v1_" + name + ".h5"
+    assert(sum_of(path, "chunked") == 4498500)
+    assert(sum_of(path, "zipped") == 250199)
+    assert(sum_of(path, "many/item_137") == 275)
+    match hdf_walk(path):
+        Ok(found):
+            assert(len(found) >= 304)
+        Err(_problem):
+            assert(false)
+    let out = "fixtures/binary/hdf5/_written/v1_" + name + "_out.h5"
+    let _gone = fs_remove(out)
+    assert(is_ok(fs_copy(path, out)))
+    assert(is_ok(frame_write_hdf(one(), out, "added")))
+    assert(is_ok(frame_write_hdf(one(), out, "many/more/deeper")))
+    assert(sum_of(out, "chunked") == 4498500)
+    assert(sum_of(out, "many/item_299") == 599)
+    assert(is_ok(frame_read_hdf(out, "added")))
+    assert(is_ok(frame_read_hdf(out, "many/more/deeper")))
+    assert(is_ok(hdf_remove(out, "added")))
+    assert( not is_ok(frame_read_hdf(out, "added")))
+    assert(sum_of(out, "zipped") == 250199)
+
+fn test_superblock_1_with_a_tall_chunk_tree() -> Unit:
+    check("istore2")
+
+fn test_superblock_1_with_larger_constants() -> Unit:
+    check("istore20")
+
+fn test_superblock_1_after_a_user_block() -> Unit:
+    check("userblock")

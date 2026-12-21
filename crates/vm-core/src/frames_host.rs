@@ -354,6 +354,43 @@ pub fn run_frames(
         FramesFunction::InfiniteRows => crate::frames_text::infinite_rows(&operands, span)?,
         FramesFunction::FiniteFlags => crate::frames_text::finite_flags(&operands, budget, span)?,
         FramesFunction::F64Blank => crate::frames_text::f64_blank(&operands, budget, span)?,
+        FramesFunction::OrcRleDecode => crate::frames_orc::rle_decode(&operands, budget, span)?,
+        FramesFunction::OrcByteRleDecode => {
+            crate::frames_orc::byte_rle_decode(&operands, budget, span)?
+        }
+        FramesFunction::OrcRleEncode => crate::frames_orc::rle_encode(&operands, budget, span)?,
+        FramesFunction::OrcByteRleEncode => {
+            crate::frames_orc::byte_rle_encode(&operands, budget, span)?
+        }
+        FramesFunction::OrcBoolEncode => crate::frames_orc::bool_encode(&operands, budget, span)?,
+        FramesFunction::OrcDecimalsDecode => {
+            crate::frames_orc::decimals_decode(&operands, budget, span)?
+        }
+        FramesFunction::OrcDecimalsRange => {
+            crate::frames_orc::decimals_range(&operands, budget, span)?
+        }
+        FramesFunction::OrcBloomBuild => crate::frames_orc::bloom_build(&operands, budget, span)?,
+        FramesFunction::OrcSpreadI64 => crate::frames_orc::spread_i64(&operands, budget, span)?,
+        FramesFunction::OrcSpreadF64 => crate::frames_orc::spread_f64(&operands, budget, span)?,
+        FramesFunction::OrcDecimalsEncode => {
+            crate::frames_orc::decimals_encode(&operands, budget, span)?
+        }
+        FramesFunction::LzoDecompress => {
+            crate::frames_hdf::lzo_decompress(&operands, budget, span)?
+        }
+        FramesFunction::BloscDecompress => {
+            crate::frames_hdf::blosc_decompress(&operands, budget, span)?
+        }
+        FramesFunction::PickleTexts => crate::frames_text::pickle_texts(&operands, budget, span)?,
+        FramesFunction::LzoCompress => {
+            crate::frames_hdf_pack::lzo_compress(&operands, budget, span)?
+        }
+        FramesFunction::BloscCompress => {
+            crate::frames_hdf_pack::blosc_compress(&operands, budget, span)?
+        }
+        FramesFunction::LzfDecompress => {
+            crate::frames_hdf::lzf_decompress(&operands, budget, span)?
+        }
         FramesFunction::RuntimeLimit => {
             let name = text_of(&operands[0], span)?;
             let found = match name.as_str() {

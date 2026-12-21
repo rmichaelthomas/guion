@@ -1,0 +1,65 @@
+# 1,000,000 texts, each its own, written in both formats.
+# The runtime limits are the defaults. Each of these big writes is a file of its own: the allocator keeps what a test held, so a second one in
+# the same run would be counted with it. fixtures/binary/hdf5/_written/big_*.h5 are opened with pandas by evaluation/development/frames/verify_hdf5_written.py.
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+
+fn main() -> Int:
+    return 0
+
+fn fixed() -> HdfWriteOptions:
+    return hdf_write_options()
+
+fn table() -> HdfWriteOptions:
+    let o = hdf_write_options()
+    return HdfWriteOptions("table", "w", false, [], 0, "zlib", o.min_itemsize, "", false, false, "UTF-8", "strict", false)
+
+# 1,000,000 texts, each its own: the most a list of them may hold under the defaults.
+fn texts() -> Frame:
+    var names: List[Text] = []
+    var k = 0
+    while k < 1000000:
+        set names = list_push(names, "key" + int_to_text(k))
+        set k = k + 1
+    match frame_new([column_text("t", names), column_i64("n", array_to_list(array_i64_range(0, 1000000, 1)))]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+# The frame is built inside the call, so it is gone before the file is read back (the run holds one copy of 1,000,000 texts at a time).
+fn written(path: Text, opts: HdfWriteOptions) -> Int:
+    match frame_write_hdf_with(texts(), path, "k", opts):
+        Ok(size):
+            return size
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+            return 0
+
+fn read_back(path: Text) -> Unit:
+    match frame_read_hdf(path, "k"):
+        Ok(back):
+            assert(frame_rows(back) == 1000000)
+            match frame_column(back, "t"):
+                Ok(c):
+                    assert(column_cell_text(c, 999999) == "key999999")
+                    assert(column_cell_text(c, 0) == "key0")
+                Err(_missing):
+                    assert(false)
+        Err(problem):
+            print(problem.code + ": " + problem.message)
+            assert(false)
+
+fn test_1000000_unique_texts_fixed() -> Unit:
+    let path = "fixtures/binary/hdf5/_written/big_text_fixed.h5"
+    assert(written(path, fixed()) > 10000000)
+    read_back(path)
+
+fn test_1000000_unique_texts_table() -> Unit:
+    let path = "fixtures/binary/hdf5/_written/big_text_table.h5"
+    assert(written(path, table()) > 10000000)
+    read_back(path)

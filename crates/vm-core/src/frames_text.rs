@@ -1101,6 +1101,74 @@ fn text_chunk(
     (dictionary, Ok(()))
 }
 
+/// `native_pickle_texts` (format 116): the texts of a pickled numpy object array, as a `TextMapping` whose codes (-1 for `None`)
+/// have the array's shape. Anything else the pickle holds is an `Err` (`E_PICKLE_SHAPE`), and the package reads it generally.
+pub(crate) fn pickle_texts(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Bytes(data) = &operands[0] else {
+        return Err(invalid("expected Bytes", span));
+    };
+    pickle_texts_in(data.as_slice(), budget, span)
+}
+
+/// The same for a pickle held outside a Guion value (`native_pickle_texts_range` reads one from a file, so the 64 MiB a Bytes
+/// value may hold does not limit it): the allocation limit does.
+pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value, RuntimeError> {
+    let refuse = |message: String| {
+        Ok(Value::ResultErr(Box::new(bytes_error(
+            "E_PICKLE_SHAPE",
+            message,
+        ))))
+    };
+    let (shape, cells) = match crate::frames_hdf::pickle_texts_within(data, Some(budget)) {
+        Ok(found) => found,
+        Err(message) => return refuse(message),
+    };
+    let release = working_space(
+        budget,
+        cells.len().saturating_mul(24).saturating_add(4096),
+        span,
+    )?;
+    let mut dictionary = Dictionary::for_rows(cells.len());
+    let mut codes: Vec<i64> = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        match cell {
+            None => codes.push(-1),
+            Some((start, length)) => {
+                let bytes = &data[*start as usize..(*start + *length) as usize];
+                match std::str::from_utf8(bytes) {
+                    Ok(text) => codes.push(dictionary.code(text)),
+                    Err(_) => {
+                        release();
+                        return refuse("a pickled text is not UTF-8".to_owned());
+                    }
+                }
+            }
+        }
+    }
+    release();
+    let array = ArrayValue::new(shape, ArrayData::I64(codes))
+        .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
+    charge_allocation(
+        budget,
+        text_list_allocation(dictionary.ends.len(), dictionary.bytes.len())
+            .saturating_add(array.data.len().saturating_mul(8)),
+        span,
+    )?;
+    let unique = Value::List(Shared::new(
+        (0..dictionary.ends.len())
+            .map(|code| Value::Text(dictionary.text(code).into()))
+            .collect(),
+    ));
+    Ok(Value::ResultOk(Box::new(Value::Record(
+        "TextMapping".into(),
+        Shared::new(vec![Value::Array(Shared::new(array)), unique]),
+    ))))
+}
+
 /// `native_bytes_text_column`: the text between successive offsets as a dictionary and codes.
 pub(crate) fn bytes_text_column(
     operands: &[Value],

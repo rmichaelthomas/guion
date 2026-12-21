@@ -1,0 +1,543 @@
+# The writers that put a new file in place of the old one (a stopped write leaves the old file whole) keep what the old file has: its
+# permissions, and a link that points at it. A file that may not be written is refused, not replaced. The same piece serves the HDF5,
+# CSV and JSON writers (src/source_append.gu).
+
+import "src/lib.gu"
+import "std:text"
+import "std:fs"
+import "src/source_append.gu"
+
+fn main() -> Int:
+    return 0
+
+fn dir() -> Text:
+    return "fixtures/binary/hdf5/_written/"
+
+fn small() -> Frame:
+    return sized(3)
+
+fn sized(rows: Int) -> Frame:
+    var numbers: List[Int] = []
+    var words: List[Text] = []
+    var at = 0
+    while at < rows:
+        set numbers = list_push(numbers, at)
+        set words = list_push(words, "w" + int_to_text(at))
+        set at = at + 1
+    match frame_new([column_i64("a", numbers), column_text("s", words)]):
+        Ok(frame):
+            return frame
+        Err(_problem):
+            assert(false)
+            return frame_empty()
+
+fn clean(name: Text) -> Text:
+    let path = dir() + name
+    let _made = fs_make_dir(dir())
+    let _gone = fs_remove(path)
+    return path
+
+# writes `path` with the writer `kind`
+fn put(kind: Text, path: Text) -> Result[Int, StdError]:
+    return put_rows(kind, path, 3)
+
+fn put_rows(kind: Text, path: Text, rows: Int) -> Result[Int, StdError]:
+    if kind == "hdf5":
+        return frame_write_hdf_with(sized(rows), path, "k", HdfWriteOptions("fixed", "a", false, [], 0, "zlib", hdf_write_options().min_itemsize, "", false, true, "UTF-8", "strict", false))
+    if kind == "csv":
+        return frame_write_csv(sized(rows), path)
+    if kind == "feather":
+        return frame_write_feather(sized(rows), path, "none")
+    if kind == "arrow":
+        return frame_write_arrow_file(sized(rows), path)
+    if kind == "stata":
+        return frame_write_stata(sized(rows), path)
+    if kind == "orc":
+        return frame_write_orc(sized(rows), path)
+    if kind == "parquet":
+        return frame_write_parquet(sized(rows), path)
+    if kind == "parquet_keys":
+        # a file written, then its footer rewritten (the pages are copied into a new file when the footer is longer)
+        let _first = frame_write_parquet(sized(rows), path)?
+        let _again = parquet_set_key_values(path, ["note"], ["x"])?
+        return Ok(rows)
+    return frame_write_json(sized(rows), path, "records")
+
+fn mode_of(path: Text) -> Int:
+    match fs_mode(path):
+        Ok(bits):
+            return bits
+        Err(_problem):
+            assert(false)
+            return 0
+
+fn size_of(path: Text) -> Int:
+    match fs_size(path):
+        Ok(size):
+            return size
+        Err(_problem):
+            assert(false)
+            return 0
+
+fn set_mode(path: Text, bits: Int) -> Unit:
+    match fs_set_mode(path, bits):
+        Ok(_done):
+            return no_result()
+        Err(_problem):
+            assert(false)
+            return no_result()
+
+fn check_kind_keeps_mode(kind: Text) -> Unit:
+    let path = clean("mode_" + kind)
+    assert(is_ok(put(kind, path)))
+    set_mode(path, 384)
+    assert(is_ok(put(kind, path)))
+    assert(mode_of(path) == 384)
+    set_mode(path, 493)
+    assert(is_ok(put(kind, path)))
+    assert(mode_of(path) == 493)
+
+fn check_kind_writes_through_a_link(kind: Text) -> Unit:
+    let real = clean("real_" + kind)
+    let link = clean("link_" + kind)
+    assert(is_ok(put(kind, real)))
+    match fs_make_link("real_" + kind, link):
+        Ok(_done):
+            let _ok = 0
+        Err(_problem):
+            assert(false)
+    let before = size_of(real)
+    assert(is_ok(put_rows(kind, link, 300)))
+    match fs_is_link(link):
+        Ok(is_link):
+            assert(is_link)
+        Err(_problem):
+            assert(false)
+    assert(size_of(real) > before)
+    # a link left in the fixtures folder would stop `guion update` and `guion publish` from packaging the package
+    let _gone = clean("link_" + kind)
+
+fn check_kind_refuses_a_read_only_file(kind: Text) -> Unit:
+    let path = clean("ro_" + kind)
+    assert(is_ok(put(kind, path)))
+    let before = size_of(path)
+    set_mode(path, 292)
+    match put(kind, path):
+        Ok(_size):
+            assert(false)
+        Err(_problem):
+            assert(true)
+    assert(mode_of(path) == 292)
+    assert(size_of(path) == before)
+    set_mode(path, 420)
+
+fn test_hdf5_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("hdf5")
+
+fn test_csv_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("csv")
+
+fn test_json_keeps_the_mode() -> Unit:
+    check_kind_keeps_mode("json")
+
+fn test_hdf5_writes_through_a_link() -> Unit:
+    check_kind_writes_through_a_link("hdf5")
+
+fn test_csv_writes_through_a_link() -> Unit:
+    check_kind_writes_through_a_link("csv")
+
+fn test_hdf5_refuses_a_read_only_file() -> Unit:
+    check_kind_refuses_a_read_only_file("hdf5")
+
+fn test_csv_refuses_a_read_only_file() -> Unit:
+    check_kind_refuses_a_read_only_file("csv")
+
+# The piece file of a write is made with `native_file_create_piece` (O_CREAT | O_EXCL): a new file or an Err, never a link followed and
+# never somebody else's file opened, used again or removed. These tests plant what the earlier design trusted.
+fn pieces_in(folder: Text) -> List[Text]:
+    var out: List[Text] = []
+    match fs_list_dir(folder):
+        Ok(names):
+            for name in names:
+                if text_contains(name, ".part"):
+                    set out = list_push(out, name)
+        Err(_problem):
+            assert(false)
+    return out
+
+fn fresh_folder(name: Text) -> Text:
+    let folder = dir() + name + "/"
+    let _gone = fs_remove_all(folder)
+    assert(is_ok(fs_make_dir(folder)))
+    return folder
+
+fn text_of(path: Text) -> Text:
+    match read_text(path):
+        Ok(text):
+            return text
+        Err(_problem):
+            return "(unreadable)"
+
+# `native_file_create_piece` makes a new piece beside the file it is given, every time; the piece is not the file, and ending it
+# without keeping it removes it.
+fn test_native_create_makes_a_new_piece_each_time_beside_the_file() -> Unit:
+    let folder = fresh_folder("create_piece")
+    assert(is_ok(write_text(folder + "a.bin", "old")))
+    let first = unwrap(native_file_create_piece(folder + "a.bin"))
+    let second = unwrap(native_file_create_piece(folder + "a.bin"))
+    assert(len(pieces_in(folder)) == 2)
+    assert(text_of(folder + "a.bin") == "old")
+    assert(is_ok(native_file_finish_piece(first, false)))
+    assert(is_ok(native_file_finish_piece(second, false)))
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+# A closed or finished writer is not a piece to finish twice.
+fn test_a_finished_piece_cannot_be_finished_again() -> Unit:
+    let folder = fresh_folder("create_twice")
+    let piece = unwrap(native_file_create_piece(folder + "a.bin"))
+    assert(is_ok(native_file_finish_piece(piece, true)))
+    assert(is_err_of_unit(native_file_finish_piece(piece, true)))
+    assert(text_of(folder + "a.bin") == "")
+    let _gone = fs_remove_all(folder)
+
+fn is_err_of_unit(result: Result[Unit, FileError]) -> Bool:
+    match result:
+        Ok(_done):
+            return false
+        Err(_problem):
+            return true
+
+# A link planted where a piece file is looked for does not change the write (every writer: the name has random digits, so a plant
+# cannot match it; the leftovers are never opened). Whatever is there, the old file is replaced whole and the leftovers are as they were.
+fn check_kind_leaves_leftovers_alone(kind: Text) -> Unit:
+    let folder = fresh_folder("left_" + kind)
+    let path = folder + "o." + kind
+    assert(is_ok(write_text(folder + "victim.txt", "PRECIOUS")))
+    var at = 0
+    while at < 40:
+        assert(is_ok(write_text(path + ".part" + int_to_text(at), "left by a killed write " + int_to_text(at))))
+        assert(is_ok(fs_make_link("victim.txt", path + ".part" + int_to_text(100 + at))))
+        assert(is_ok(fs_make_link("victim.txt", path + ".part" + int_to_text(at) + ".lock")))
+        set at = at + 1
+    let before = len(pieces_in(folder))
+    assert(is_ok(put_rows(kind, path, 50)))
+    assert(is_ok(put_rows(kind, path, 60)))
+    assert(text_of(folder + "victim.txt") == "PRECIOUS")
+    assert(text_of(path + ".part7") == "left by a killed write 7")
+    assert(len(pieces_in(folder)) == before)
+    match fs_is_link(path):
+        Ok(is_link):
+            assert( not is_link)
+        Err(_problem):
+            assert(false)
+    let _gone = fs_remove_all(folder)
+
+fn test_hdf5_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("hdf5")
+
+fn test_csv_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("csv")
+
+fn test_json_leaves_leftover_pieces_and_links_alone() -> Unit:
+    check_kind_leaves_leftovers_alone("json")
+
+# However many pieces a killed write left (a thousand and one here), the next write is not in their way.
+fn test_a_thousand_leftover_pieces_do_not_block_a_write() -> Unit:
+    let folder = fresh_folder("many")
+    let path = folder + "o.csv"
+    var at = 0
+    while at < 1001:
+        assert(is_ok(write_text(path + ".part" + int_to_text(at), "x")))
+        set at = at + 1
+    assert(is_ok(put_rows("csv", path, 5)))
+    assert(len(pieces_in(folder)) == 1001)
+    let _gone = fs_remove_all(folder)
+
+# Two writes at once (two open pieces) each have their own file; the last to finish wins, whole.
+fn test_two_open_pieces_are_two_files_and_the_last_rename_wins() -> Unit:
+    let folder = fresh_folder("two")
+    let path = folder + "o.bin"
+    let first = unwrap(partial_open(path))
+    let second = unwrap(partial_open(path))
+    assert(len(pieces_in(folder)) == 2)
+    assert(is_ok(partial_write(first, "first, ")))
+    assert(is_ok(partial_write(second, "second")))
+    assert(is_ok(partial_write(first, "more of the first")))
+    assert(is_ok(partial_finish(second)))
+    assert(text_of(path) == "second")
+    assert(is_ok(partial_finish(first)))
+    assert(text_of(path) == "first, more of the first")
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_an_abandoned_piece_is_removed_and_the_old_file_stays() -> Unit:
+    let folder = fresh_folder("abandon")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    let open = unwrap(partial_open(path))
+    assert(is_ok(partial_write(open, "new")))
+    partial_abandon(open)
+    assert(text_of(path) == "old")
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+# The true error of each way a piece cannot be made.
+fn message_of(result: Result[Int, StdError]) -> Text:
+    match result:
+        Ok(_size):
+            return ""
+        Err(problem):
+            return problem.code + ": " + problem.message
+
+fn check_kind_missing_folder(kind: Text) -> Unit:
+    let message = message_of(put(kind, dir() + "no_such_folder_" + kind + "/o." + kind))
+    assert(message != "")
+    assert( not text_contains(message, "1000"))
+    assert( not text_contains(message, "left by writes"))
+    assert(text_contains(message, "R_FILE_WRITE"))
+    assert(text_contains(message, "No such file"))
+
+fn test_hdf5_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("hdf5")
+
+fn test_csv_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("csv")
+
+fn test_json_in_a_missing_folder_says_so() -> Unit:
+    check_kind_missing_folder("json")
+
+fn check_kind_read_only_folder(kind: Text) -> Unit:
+    let folder = fresh_folder("ro_folder_" + kind)
+    assert(is_ok(fs_set_mode(folder, 0o555)))
+    let message = message_of(put(kind, folder + "o." + kind))
+    let _unlocked = fs_set_mode(folder, 0o755)
+    assert(message != "")
+    assert(text_contains(message, "ermission denied"))
+    assert( not text_contains(message, "1000"))
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_hdf5_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("hdf5")
+
+fn test_csv_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("csv")
+
+fn test_json_in_a_read_only_folder_says_permission_denied() -> Unit:
+    check_kind_read_only_folder("json")
+
+
+# ---- a destination that is a link ------------------------------------------------------------------------------------------
+# The piece is made beside the file the link leads to and renamed over it; the link stays a link and nothing is copied over the old
+# file, so a write that fails leaves the old file whole. (Every writer.)
+
+fn kinds() -> List[Text]:
+    return ["hdf5", "csv", "json", "feather", "arrow", "stata", "orc", "parquet", "parquet_keys"]
+
+fn is_link(path: Text) -> Bool:
+    match fs_is_link(path):
+        Ok(answer):
+            return answer
+        Err(_problem):
+            return false
+
+# A target in a folder that cannot be written (the file itself can): the piece cannot be made, so the write is an Err and the old
+# file is as it was. (A copy over the target would have replaced it.)
+fn check_kind_failed_write_through_a_link_leaves_the_target(kind: Text) -> Unit:
+    let folder = fresh_folder("linkfail_" + kind)
+    let _target = fresh_folder("linkfail_" + kind + "/real")
+    let real = folder + "real/o." + kind
+    assert(is_ok(put(kind, real)))
+    let before = text_of_bytes(real)
+    assert(is_ok(fs_make_link("real/o." + kind, folder + "link." + kind)))
+    assert(is_ok(fs_set_mode(folder + "real", 0o555)))
+    let result = put_rows(kind, folder + "link." + kind, 400)
+    let _unlocked = fs_set_mode(folder + "real", 0o755)
+    assert(message_of(result) != "")
+    assert(text_of_bytes(real) == before)
+    assert(is_link(folder + "link." + kind))
+    assert(len(pieces_in(folder + "real")) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn text_of_bytes(path: Text) -> Text:
+    match read_bytes(path):
+        Ok(data):
+            return int_to_text(len(data)) + ":" + int_to_text(bytes_sum(data))
+        Err(_problem):
+            return "(unreadable)"
+
+fn bytes_sum(data: Bytes) -> Int:
+    var total = 0
+    for part in bytes_to_ints(data):
+        set total = (total * 31 + part) % 1000000007
+    return total
+
+fn test_every_writer_leaves_the_target_whole_when_a_write_through_a_link_fails() -> Unit:
+    for kind in kinds():
+        check_kind_failed_write_through_a_link_leaves_the_target(kind)
+
+# A chain of links with relative targets, the link in another folder than the file: the new contents are in the file at the end of
+# the chain, and every link is still a link.
+fn check_kind_chain(kind: Text) -> Unit:
+    let folder = fresh_folder("chain_" + kind)
+    let _a = fresh_folder("chain_" + kind + "/a")
+    let _b = fresh_folder("chain_" + kind + "/b")
+    let real = folder + "b/real." + kind
+    assert(is_ok(put(kind, real)))
+    assert(is_ok(fs_make_link("../b/real." + kind, folder + "a/second." + kind)))
+    assert(is_ok(fs_make_link("a/second." + kind, folder + "first." + kind)))
+    let before = size_of(real)
+    assert(is_ok(put_rows(kind, folder + "first." + kind, 500)))
+    assert(is_link(folder + "first." + kind))
+    assert(is_link(folder + "a/second." + kind))
+    assert( not is_link(real))
+    assert(size_of(real) > before)
+    assert(len(pieces_in(folder + "b")) == 0)
+    assert(len(pieces_in(folder + "a")) == 0)
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_every_writer_writes_through_a_chain_of_relative_links() -> Unit:
+    for kind in kinds():
+        check_kind_chain(kind)
+
+# A link whose target is not there yet: the target is made (as `open(path, "w")` makes it), and the link stays.
+fn check_kind_dangling(kind: Text) -> Unit:
+    let folder = fresh_folder("dangling_" + kind)
+    assert(is_ok(fs_make_link("target." + kind, folder + "link." + kind)))
+    if kind == "parquet" or kind == "parquet_keys":
+        # the Parquet file itself is written by the runtime's own `ParquetWriteColumns`, which refuses a link whose target is not there
+        assert(message_of(put(kind, folder + "link." + kind)) != "")
+        assert(is_link(folder + "link." + kind))
+        assert(len(pieces_in(folder)) == 0)
+        let _skipped = fs_remove_all(folder)
+        return no_result()
+    assert(is_ok(put(kind, folder + "link." + kind)))
+    assert(is_link(folder + "link." + kind))
+    assert(size_of(folder + "target." + kind) > 0)
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_every_writer_makes_the_target_of_a_dangling_link() -> Unit:
+    for kind in kinds():
+        check_kind_dangling(kind)
+
+# A loop of links is an Err, and nothing is made.
+fn check_kind_loop(kind: Text) -> Unit:
+    let folder = fresh_folder("loop_" + kind)
+    assert(is_ok(fs_make_link("two." + kind, folder + "one." + kind)))
+    assert(is_ok(fs_make_link("one." + kind, folder + "two." + kind)))
+    assert(message_of(put(kind, folder + "one." + kind)) != "")
+    assert(is_link(folder + "one." + kind))
+    assert(is_link(folder + "two." + kind))
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+fn test_every_writer_refuses_a_loop_of_links() -> Unit:
+    for kind in kinds():
+        check_kind_loop(kind)
+
+# A link that leads out of the granted folder is refused, whether or not its target is there, and nothing is made at the target.
+fn test_a_link_out_of_the_granted_folder_is_refused() -> Unit:
+    let folder = fresh_folder("outside")
+    assert(is_ok(fs_make_link("/tmp/guion_frames_no_such_file_outside.dta", folder + "link.dta")))
+    assert(message_of(put("stata", folder + "link.dta")) != "")
+    match fs_exists("/tmp/guion_frames_no_such_file_outside.dta"):
+        Ok(there):
+            assert( not there)
+        Err(_problem):
+            let _unknown = 0
+    assert(len(pieces_in(folder)) == 0)
+    let _gone = fs_remove_all(folder)
+
+# ---- the piece has its final mode from its first byte ----------------------------------------------------------------------------
+
+fn only_piece(folder: Text) -> Text:
+    let found = pieces_in(folder)
+    assert(len(found) == 1)
+    return folder + found[0]
+
+# A private file is rewritten through a private piece (`0600` from the descriptor, never `0644` for a while).
+fn test_the_piece_of_a_private_file_is_private() -> Unit:
+    let folder = fresh_folder("private_piece")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    set_mode(path, 0o600)
+    let open = unwrap(partial_open(path))
+    assert(mode_of(only_piece(folder)) == 0o600)
+    assert(is_ok(partial_write(open, "new")))
+    assert(mode_of(only_piece(folder)) == 0o600)
+    assert(is_ok(partial_finish(open)))
+    assert(mode_of(path) == 0o600)
+    assert(text_of(path) == "new")
+    let _gone = fs_remove_all(folder)
+
+# A file with a wider mode keeps exactly it, even when the umask would narrow a new file's.
+fn test_the_piece_of_an_executable_file_has_its_mode() -> Unit:
+    let folder = fresh_folder("exec_piece")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    set_mode(path, 0o750)
+    let open = unwrap(partial_open(path))
+    assert(mode_of(only_piece(folder)) == 0o750)
+    partial_abandon(open)
+    let _gone = fs_remove_all(folder)
+
+# A new file: the piece and the file have the same mode (what a plain write gives: 0666 less the umask), the same at each moment.
+fn test_the_piece_of_a_new_file_has_the_mode_the_file_will_have() -> Unit:
+    let folder = fresh_folder("new_piece")
+    let path = folder + "o.bin"
+    let open = unwrap(partial_open(path))
+    let piece_mode = mode_of(only_piece(folder))
+    assert(piece_mode % 64 <= 6 * 8 + 6)
+    assert((piece_mode // 512) == 0)
+    assert(is_ok(partial_write(open, "x")))
+    assert(is_ok(partial_finish(open)))
+    assert(mode_of(path) == piece_mode)
+    let _gone = fs_remove_all(folder)
+
+# ---- the piece is checked before it is put in place ------------------------------------------------------------------------------
+
+# The piece is moved away and another file put at its name: that file is not renamed over the destination, it is left alone, and the
+# write is an Err.
+fn test_a_piece_that_was_swapped_for_another_file_is_not_put_in_place() -> Unit:
+    let folder = fresh_folder("swap_file")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    let open = unwrap(partial_open(path))
+    assert(is_ok(partial_write(open, "new")))
+    let piece = only_piece(folder)
+    assert(is_ok(fs_rename(piece, folder + "moved.bin")))
+    assert(is_ok(write_text(piece, "somebody else's")))
+    assert(is_err_of_unit_std(partial_finish(open)))
+    assert(text_of(path) == "old")
+    assert(text_of(piece) == "somebody else's")
+    let _gone = fs_remove_all(folder)
+
+fn is_err_of_unit_std(result: Result[Unit, StdError]) -> Bool:
+    match result:
+        Ok(_done):
+            return false
+        Err(_problem):
+            return true
+
+# The same with a link at the piece's name that leads to a private file: the file is not renamed, not written to and keeps its mode.
+fn test_a_piece_that_was_swapped_for_a_link_is_not_put_in_place() -> Unit:
+    let folder = fresh_folder("swap_link")
+    let path = folder + "o.bin"
+    assert(is_ok(write_text(path, "old")))
+    assert(is_ok(write_text(folder + "secret.txt", "SECRET")))
+    set_mode(folder + "secret.txt", 0o600)
+    let open = unwrap(partial_open(path))
+    assert(is_ok(partial_write(open, "new")))
+    let piece = only_piece(folder)
+    assert(is_ok(fs_rename(piece, folder + "moved.bin")))
+    assert(is_ok(fs_make_link("secret.txt", piece)))
+    assert(is_err_of_unit_std(partial_finish(open)))
+    assert(text_of(path) == "old")
+    assert(text_of(folder + "secret.txt") == "SECRET")
+    assert(mode_of(folder + "secret.txt") == 0o600)
+    assert(is_link(piece))
+    assert( not is_link(path))
+    let _gone = fs_remove_all(folder)

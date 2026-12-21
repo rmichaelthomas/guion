@@ -5,10 +5,13 @@ import "std:text"
 import "std:fs"
 import "std:encoding"
 import "std:json"
+import "std:decimal"
 import "column.gu"
 import "frame.gu"
 import "source.gu"
+import "source_append.gu"
 import "kinds_category.gu"
+import "kinds_decimal.gu"
 import "kinds_date.gu"
 import "kinds_units.gu"
 import "kinds_duration.gu"
@@ -517,10 +520,47 @@ fn pq_pairs(field: PqField) -> List[List[Text]]:
         set seen = seen + 1
     return pairs
 
+# The file at `path` for a reader of its footer: the whole file, or, for a local file longer than a run may hold in one value, its
+# first four bytes and then everything from the footer on. `shift` is how many bytes between the two are left out.
+record PqTail:
+    data: Bytes
+    shift: Int
+    whole: Bool
+
+fn pq_range(path: Text, at: Int, count: Int) -> Result[Bytes, StdError]:
+    match native_fs_read_range(path, int_to_text(at), int_to_text(count)):
+        Ok(data):
+            if len(data) != count:
+                return Err(pq_corrupt("the file changed while it was read"))
+            return Ok(data)
+        Err(problem):
+            return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
+
+fn pq_open_tail(path: Text) -> Result[PqTail, StdError]:
+    var size = 0
+    let most = native_runtime_limit("file_bytes")
+    if not source_is_url(path):
+        match fs_size(path):
+            Ok(found):
+                set size = found
+            Err(_problem):
+                set size = 0
+    if size <= most:
+        return Ok(PqTail(source_read_bytes(path, "none")?, 0, true))
+    let last = pq_range(path, size - 8, 8)?
+    let length = last[0] + last[1] * 256 + last[2] * 65536 + last[3] * 16777216
+    if length < 2 or length > size - 12:
+        return Err(pq_corrupt("the footer length is outside the file"))
+    if length + 12 > most:
+        return Err(pq_corrupt("the footer is " + int_to_text(length) + " bytes, more than a run may read (the file_bytes limit is " + int_to_text(most) + "; raise max_file_bytes in guion.toml [runtime])"))
+    let head = pq_range(path, 0, 4)?
+    let tail = pq_range(path, size - 8 - length, length + 8)?
+    return Ok(PqTail(bytes_join([head, tail]), size - length - 12, false))
+
 # The key-value metadata of a Parquet file as a map (pandas keeps its description of the frame under `pandas`).
 pub fn parquet_key_values(path: Text) -> Result[Map[Text, Text], StdError]:
-    let data = source_read_bytes(path, "none")?
-    let footer = pq_read_footer(data)?
+    let opened = pq_open_tail(path)?
+    let footer = pq_read_footer(opened.data)?
     var out: Map[Text, Text] = {}
     for field in footer.fields:
         if field.id == 5 and field.kind == 9:
@@ -533,9 +573,8 @@ pub fn parquet_key_values(path: Text) -> Result[Map[Text, Text], StdError]:
 pub fn parquet_set_key_values(path: Text, keys: List[Text], values: List[Text]) -> Result[Int, StdError]:
     if len(keys) != len(values):
         return Err(StdError("E_PARQUET_ARGUMENT", "parquet metadata: keys and values differ in length", path, 0, 0))
-    let data = source_read_bytes(path, "none")?
-    let footer = pq_read_footer(data)?
-    var out: List[Int] = []
+    let opened = pq_open_tail(path)?
+    let footer = pq_read_footer(opened.data)?
     var items: List[Bytes] = []
     var at = 0
     while at < len(keys):
@@ -567,8 +606,30 @@ pub fn parquet_set_key_values(path: Text, keys: List[Text], values: List[Text]) 
     let body = bytes_join(parts)
     let size = len(body)
     let trailer = bytes_from_ints([size % 256, (size // 256) % 256, (size // 65536) % 256, size // 16777216])
-    let whole = bytes_join([bytes_slice(data, 0, footer.body_end), body, trailer, bytes_from_text("PAR1")])
-    return source_write_bytes(path, whole, "none", false)
+    let ending = bytes_join([body, trailer, bytes_from_text("PAR1")])
+    let pages = footer.body_end + opened.shift
+    if opened.whole and pages + len(ending) <= native_runtime_limit("file_bytes"):
+        let whole = bytes_join([bytes_slice(opened.data, 0, pages), ending])
+        return source_write_bytes(path, whole, "none", false)
+    # A longer file: the pages are copied a piece at a time into the new file, which then takes the old one's place.
+    let open = partial_open(path)?
+    match pq_copy_pages(open, path, pages, ending):
+        Ok(_done):
+            let _finished = partial_finish(open)?
+            return Ok(pages + len(ending))
+        Err(problem):
+            partial_abandon(open)
+            return Err(problem)
+
+fn pq_copy_pages(open: PartialFile, path: Text, pages: Int, ending: Bytes) -> Result[Unit, StdError]:
+    var at = 0
+    while at < pages:
+        var step = 4194304
+        if step > pages - at:
+            set step = pages - at
+        let _copied = partial_write_bytes(open, pq_range(path, at, step)?)?
+        set at = at + step
+    return partial_write_bytes(open, ending)
 
 fn pq_field_header(id: Int, kind: Int, previous: Int) -> Bytes:
     let delta = id - previous
@@ -610,6 +671,35 @@ pub fn parquet_filter_bool(column: Text, op: Text, value: Bool) -> ParquetFilter
 pub fn parquet_filter_timestamp(column: Text, op: Text, micros: Int) -> ParquetFilter:
     return ParquetFilter(column, op, "timestamp", [micros], [], [])
 
+# A date column (kept as days since 1970-01-01) against a number of days.
+pub fn parquet_filter_date(column: Text, op: Text, days: Int) -> ParquetFilter:
+    return ParquetFilter(column, op, "date", [days], [], [])
+
+pub fn parquet_filter_dates(column: Text, op: Text, days: List[Int]) -> ParquetFilter:
+    return ParquetFilter(column, op, "date", days, [], [])
+
+# A decimal column against exact decimals: the numbers are kept as pairs (unscaled value, scale) in `ints`.
+pub fn parquet_filter_decimal(column: Text, op: Text, value: Decimal) -> ParquetFilter:
+    return ParquetFilter(column, op, "decimal", [value.coefficient, 0 - value.exponent], [], [])
+
+pub fn parquet_filter_decimals(column: Text, op: Text, values: List[Decimal]) -> ParquetFilter:
+    var pairs: List[Int] = []
+    for value in values:
+        set pairs = list_push(pairs, value.coefficient)
+        set pairs = list_push(pairs, 0 - value.exponent)
+    return ParquetFilter(column, op, "decimal", pairs, [], [])
+
+# A binary column against bytes, compared as unsigned bytes from the first: the values are kept as lowercase hexadecimal
+# text, whose order is the same.
+pub fn parquet_filter_bytes(column: Text, op: Text, value: Bytes) -> ParquetFilter:
+    return ParquetFilter(column, op, "bytes", [], [], [hex_encode(value)])
+
+pub fn parquet_filter_bytes_list(column: Text, op: Text, values: List[Bytes]) -> ParquetFilter:
+    var texts: List[Text] = []
+    for value in values:
+        set texts = list_push(texts, hex_encode(value))
+    return ParquetFilter(column, op, "bytes", [], [], texts)
+
 pub fn parquet_filter_ints(column: Text, op: Text, values: List[Int]) -> ParquetFilter:
     return ParquetFilter(column, op, "int", values, [], [])
 
@@ -622,11 +712,13 @@ pub fn parquet_filter_texts(column: Text, op: Text, values: List[Text]) -> Parqu
 fn pq_filter_count(filter: ParquetFilter) -> Int:
     if filter.kind == "float":
         return len(filter.floats)
-    if filter.kind == "text":
+    if filter.kind == "text" or filter.kind == "bytes":
         return len(filter.texts)
+    if filter.kind == "decimal":
+        return len(filter.ints) // 2
     return len(filter.ints)
 
-fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError]:
+pub fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError]:
     for conjunction in filters:
         if len(conjunction) == 0:
             return Err(frame_error("E_FRAME_VALUE", "a filter group cannot be empty"))
@@ -634,8 +726,14 @@ fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError
             let listed = filter.op == "in" or filter.op == "not in"
             if not list_contains(["==", "!=", "<", "<=", ">", ">=", "in", "not in"], filter.op):
                 return Err(frame_error("E_FRAME_VALUE", "filter operator `" + filter.op + "` is not one of ==, !=, <, <=, >, >=, in, not in"))
-            if not list_contains(["int", "float", "text", "bool", "timestamp"], filter.kind):
-                return Err(frame_error("E_FRAME_VALUE", "filter kind `" + filter.kind + "` is not int, float, text, bool or timestamp"))
+            if not list_contains(["int", "float", "text", "bool", "timestamp", "date", "decimal", "bytes"], filter.kind):
+                return Err(frame_error("E_FRAME_VALUE", "filter kind `" + filter.kind + "` is not int, float, text, bool, timestamp, date, decimal or bytes"))
+            if filter.kind == "decimal":
+                var at = 1
+                while at < len(filter.ints):
+                    if filter.ints[at] > 1000 or filter.ints[at] < -1000:
+                        return Err(frame_error("E_FRAME_VALUE", "a decimal filter value has a scale between -1000 and 1000"))
+                    set at = at + 2
             if not listed and pq_filter_count(filter) != 1:
                 return Err(frame_error("E_FRAME_VALUE", "filter `" + filter.op + "` takes one value"))
             if listed and pq_filter_count(filter) == 0 and filter.op == "in":
@@ -645,21 +743,21 @@ fn pq_filters_valid(filters: List[List[ParquetFilter]]) -> Result[Unit, StdError
 fn pq_unit() -> Unit:
     let nothing = 0
 
-fn pq_cmp_int(a: Int, b: Int) -> Int:
+pub fn pq_cmp_int(a: Int, b: Int) -> Int:
     if a < b:
         return -1
     if a > b:
         return 1
     return 0
 
-fn pq_cmp_float(a: Float64, b: Float64) -> Int:
+pub fn pq_cmp_float(a: Float64, b: Float64) -> Int:
     if a < b:
         return -1
     if a > b:
         return 1
     return 0
 
-fn pq_cmp_text(a: Text, b: Text) -> Int:
+pub fn pq_cmp_text(a: Text, b: Text) -> Int:
     if a < b:
         return -1
     if a > b:
@@ -668,7 +766,7 @@ fn pq_cmp_text(a: Text, b: Text) -> Int:
 
 # Whether a group whose values of one column lie between `lo` and `hi` can hold a row satisfying `op value`:
 # `lo_cmp[i]` and `hi_cmp[i]` compare value `i` with the bounds.
-fn pq_range_may_match(op: Text, lo_cmp: List[Int], hi_cmp: List[Int], exact: Bool, bounds_equal: Bool, has_value_at_bound: List[Bool]) -> Bool:
+pub fn pq_range_may_match(op: Text, lo_cmp: List[Int], hi_cmp: List[Int], exact: Bool, bounds_equal: Bool, has_value_at_bound: List[Bool]) -> Bool:
     if op == "==":
         return not (lo_cmp[0] < 0 or hi_cmp[0] > 0)
     if op == "<":
@@ -758,15 +856,22 @@ fn pq_groups_for(groups: List[ParquetRowGroup], filters: List[List[ParquetFilter
             set keep = list_push(keep, group.index)
     return keep
 
-fn pq_mask_ints(values: Array[i64], op: Text, wanted: List[Int]) -> Array[bool]:
-    if op == "in" or op == "not in":
-        var mask = array_bool_zeros([array_size(values)])
-        for value in wanted:
-            set mask = array_or(mask, array_eq_scalar(values, value))
-        if op == "not in":
-            return array_not(mask)
-        return mask
-    let value = wanted[0]
+# One comparison of an i64 column with a value that may lie outside 64 bits: such a value is above or below every row,
+# so the answer is the same for all rows.
+fn pq_scalar_mask(values: Array[i64], op: Text, value: Int) -> Array[bool]:
+    if value > 9223372036854775807 or value < 0 - 9223372036854775807 - 1:
+        let above = value > 0
+        let none = array_bool_zeros([array_size(values)])
+        var every = false
+        if op == "!=":
+            set every = true
+        else if op == "<" or op == "<=":
+            set every = above
+        else if op == ">" or op == ">=":
+            set every = not above
+        if every:
+            return array_not(none)
+        return none
     if op == "==":
         return array_eq_scalar(values, value)
     if op == "!=":
@@ -778,6 +883,16 @@ fn pq_mask_ints(values: Array[i64], op: Text, wanted: List[Int]) -> Array[bool]:
     if op == ">":
         return array_gt_scalar(values, value)
     return array_ge_scalar(values, value)
+
+fn pq_mask_ints(values: Array[i64], op: Text, wanted: List[Int]) -> Array[bool]:
+    if op == "in" or op == "not in":
+        var mask = array_bool_zeros([array_size(values)])
+        for value in wanted:
+            set mask = array_or(mask, pq_scalar_mask(values, "==", value))
+        if op == "not in":
+            return array_not(mask)
+        return mask
+    return pq_scalar_mask(values, op, wanted[0])
 
 fn pq_mask_floats(values: Array[f64], op: Text, wanted: List[Float64]) -> Array[bool]:
     if op == "in" or op == "not in":
@@ -844,26 +959,88 @@ fn pq_mask_timestamps(column: Column, op: Text, wanted: List[Int]) -> Array[bool
     if op == "in" or op == "not in":
         var mask = array_bool_zeros([array_size(micros)])
         for value in wanted:
-            set mask = array_or(mask, array_and(array_eq_scalar(micros, value), whole))
+            set mask = array_or(mask, array_and(pq_scalar_mask(micros, "==", value), whole))
         if op == "not in":
             return array_not(mask)
         return mask
     let value = wanted[0]
     if op == "==":
-        return array_and(array_eq_scalar(micros, value), whole)
+        return array_and(pq_scalar_mask(micros, "==", value), whole)
     if op == "!=":
-        return array_not(array_and(array_eq_scalar(micros, value), whole))
+        return array_not(array_and(pq_scalar_mask(micros, "==", value), whole))
     if op == "<":
-        return array_lt_scalar(micros, value)
+        return pq_scalar_mask(micros, "<", value)
     if op == "<=":
-        return array_or(array_lt_scalar(micros, value), array_and(array_eq_scalar(micros, value), whole))
+        return array_or(pq_scalar_mask(micros, "<", value), array_and(pq_scalar_mask(micros, "==", value), whole))
     if op == ">":
-        return array_or(array_gt_scalar(micros, value), array_and(array_eq_scalar(micros, value), rest))
-    return array_ge_scalar(micros, value)
+        return array_or(pq_scalar_mask(micros, ">", value), array_and(pq_scalar_mask(micros, "==", value), rest))
+    return pq_scalar_mask(micros, ">=", value)
+
+# The comparison of a decimal of a column (unscaled value and scale) with a filter's (exactly).
+pub fn pq_cmp_decimal(unscaled: Int, scale: Int, wanted: Int, wanted_scale: Int) -> Int:
+    if scale >= wanted_scale:
+        return pq_cmp_int(unscaled, wanted * decimal_pow10(scale - wanted_scale))
+    return pq_cmp_int(unscaled * decimal_pow10(wanted_scale - scale), wanted)
+
+fn pq_cmp_holds(op: Text, order: Int) -> Bool:
+    if op == "==" or op == "in":
+        return order == 0
+    if op == "!=" or op == "not in":
+        return order != 0
+    if op == "<":
+        return order < 0
+    if op == "<=":
+        return order <= 0
+    if op == ">":
+        return order > 0
+    return order >= 0
+
+fn pq_decimal_mask(column: Column, filter: ParquetFilter) -> Array[bool]:
+    let scale = decimal_scale(column)
+    let valid = column_valid(column)
+    let listed = filter.op == "in" or filter.op == "not in"
+    var flags: List[Bool] = []
+    var row = 0
+    while row < column_len(column):
+        var hit = false
+        if array_get(valid, row):
+            let unscaled = decimal_unscaled(column, row)
+            if listed:
+                var at = 0
+                while at < len(filter.ints):
+                    if pq_cmp_decimal(unscaled, scale, filter.ints[at], filter.ints[at + 1]) == 0:
+                        set hit = true
+                    set at = at + 2
+                if filter.op == "not in":
+                    set hit = not hit
+            else:
+                set hit = pq_cmp_holds(filter.op, pq_cmp_decimal(unscaled, scale, filter.ints[0], filter.ints[1]))
+        set flags = list_push(flags, hit)
+        set row = row + 1
+    return array_bool(flags)
+
+fn pq_bytes_mask(column: Column, filter: ParquetFilter) -> Array[bool]:
+    let valid = column_valid(column)
+    var flags: List[Bool] = []
+    var row = 0
+    while row < column_len(column):
+        var hit = false
+        if array_get(valid, row):
+            let here = hex_encode(bytes_slice(column_data(column), array_get(column_offsets(column), row), array_get(column_offsets(column), row + 1)))
+            set hit = pq_text_holds(here, filter.op, filter.texts)
+        set flags = list_push(flags, hit)
+        set row = row + 1
+    return array_bool(flags)
 
 # The rows of `column` that satisfy the filter; a missing row is false.
-fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
+pub fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], StdError]:
     let kind = column_kind(column)
+    if kind == "timestamp" and filter.kind == "date":
+        # a Parquet date column is read as the timestamps of midnight: a day is 86,400,000,000 microseconds
+        var micros: List[Int] = []
+        for day in filter.ints:
+            set micros = list_push(micros, day * 86400000000)
+        return pq_filter_mask(column, ParquetFilter(filter.column, filter.op, "timestamp", micros, [], []))
     var mask = array_bool_zeros([column_len(column)])
     if (kind == "i64" or kind == "timestamp" or kind == "bool") and (filter.kind == "int" or filter.kind == "bool" or filter.kind == "timestamp"):
         if kind == "bool":
@@ -881,6 +1058,12 @@ fn pq_filter_mask(column: Column, filter: ParquetFilter) -> Result[Array[bool], 
             for value in filter.ints:
                 set wanted = list_push(wanted, int_to_float(value))
         set mask = pq_mask_floats(column_floats(column), filter.op, wanted)
+    else if kind == "date" and filter.kind == "date":
+        set mask = pq_mask_ints(column_ints(column), filter.op, filter.ints)
+    else if kind == "decimal" and filter.kind == "decimal":
+        set mask = pq_decimal_mask(column, filter)
+    else if kind == "bytes" and filter.kind == "bytes":
+        set mask = pq_bytes_mask(column, filter)
     else if (kind == "text" or kind == "category") and filter.kind == "text":
         var entries: List[Bool] = []
         for entry in column_dictionary(column):

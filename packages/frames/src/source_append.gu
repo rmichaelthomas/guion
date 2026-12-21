@@ -5,6 +5,7 @@
 import "std:fs"
 import "std:text"
 import "column.gu"
+import "frame.gu"
 import "source.gu"
 
 fn append_failure(problem: FileError, path: Text) -> StdError:
@@ -37,32 +38,66 @@ pub fn source_write_text_in_mode(path: Text, text: Text, compression: Text, enco
     return source_write_text(path, text, compression, how, errors, append)
 
 # A file written in pieces beside the one it will replace: the old file stays whole until every piece is written and the
-# new file is renamed over it, so a full disk or a failing frame leaves the old file as it was.
+# new file is renamed over it, so a full disk, a failing frame or a killed program leaves the old file as it was.
 pub record PartialFile:
     writer: FileWriter
-    temporary: Text
     path: Text
 
 # Opens the file for `path`. A file that is there and cannot be written to (no write bit for its owner) is refused, as
 # Python's `open(path, "w")` refuses it, instead of being replaced by a rename.
+#
+# `native_file_create_piece` makes the piece file `NAME.part` and 48 random bits beside the file `path` names: when `path` is
+# a link (a chain of links, a relative target, a target that is not there yet) the piece is made beside the file it leads to,
+# so the link stays a link and the new file is renamed over its target. The piece is created exclusively (`O_CREAT | O_EXCL`:
+# it is a new file or the call fails, and a link at that name is never followed), with the mode of the file that is there (or
+# `0666` less the umask) from the first byte, so nothing else's file is opened, truncated or removed and the piece is never
+# wider than the file it becomes. Two writes at once have two pieces and the last rename wins with a whole file. A write that is
+# killed may leave its piece (it is never cleaned and never in the way, however many there are).
 pub fn partial_open(path: Text) -> Result[PartialFile, StdError]:
     let _writable = source_check_writable(path)?
-    var number = 0
-    var temporary = path + ".part0"
-    while number < 1000:
-        set temporary = path + ".part" + int_to_text(number)
-        match fs_exists(temporary):
-            Ok(taken):
-                if not taken:
-                    break
-            Err(problem):
-                return Err(append_failure(problem, path))
-        set number = number + 1
-    match fs_open_writer(temporary):
+    match native_file_create_piece(path):
         Ok(writer):
-            return Ok(PartialFile(writer, temporary, path))
+            return Ok(PartialFile(writer, path))
         Err(problem):
             return Err(append_failure(problem, path))
+
+# What a run of rows may weigh when it is written as text: a quarter of the run's text limit (a value is at most 16 MiB by default),
+# of which a row takes twice its estimate (quoting and escapes can double a field).
+fn partial_run_budget() -> Int:
+    return native_runtime_limit("text_bytes") // 8
+
+# An estimate of the bytes each row of `frame` takes as text, one number per row: the length of a text cell, the bytes of a cell of
+# a column that keeps them end to end, and 32 for any other cell (a number or a time), with 3 for the separator and quotes.
+pub fn partial_row_sizes(frame: Frame) -> Array[i64]:
+    let rows = frame_rows(frame)
+    var sizes = array_i64_full([rows], 3)
+    for column in frame_columns(frame):
+        if column_len(column) != rows:
+            continue
+        if column_kind(column) == "text" and len(column_dictionary(column)) > 0:
+            var lengths: List[Int] = []
+            for entry in column_dictionary(column):
+                set lengths = list_push(lengths, len(entry))
+            let missing = array_i64_full([rows], 0)
+            let codes = array_clip(column_codes(column), 0, len(lengths) - 1)
+            set sizes = array_add(sizes, array_where(column_valid(column), array_take(array_i64(lengths), codes), missing))
+        else if array_size(column_offsets(column)) > 0:
+            set sizes = array_add_scalar(sizes, 8 + len(column_data(column)) // (rows + 1) * 2)
+        else:
+            set sizes = array_add_scalar(sizes, 32)
+    return sizes
+
+# The row after `start` a run of rows may end at: at most `most` rows and about `partial_run_budget()` bytes of text by the estimates
+# `sizes` (a run is at least one row). The runs of a write are as many rows as it takes to reach the byte budget, so a frame with
+# wide text is written in more and smaller runs than one with numbers.
+pub fn partial_run_end(sizes: Array[i64], start: Int, most: Int) -> Int:
+    let rows = array_size(sizes)
+    var stop = start + most
+    if stop > rows:
+        set stop = rows
+    while stop > start + 1 and 2 * array_sum(array_slice(sizes, start, stop)) > partial_run_budget():
+        set stop = start + (stop - start) // 2
+    return stop
 
 pub fn partial_write(file: PartialFile, text: Text) -> Result[Unit, StdError]:
     match fs_write(file.writer, text):
@@ -71,22 +106,22 @@ pub fn partial_write(file: PartialFile, text: Text) -> Result[Unit, StdError]:
         Err(problem):
             return Err(append_failure(problem, file.path))
 
-# Closes the piece file and puts it in place of the old file.
-pub fn partial_finish(file: PartialFile) -> Result[Unit, StdError]:
-    match fs_close_writer(file.writer):
-        Ok(_closed):
-            let _closed_ok = 0
-        Err(problem):
-            let _gone = fs_remove(file.temporary)
-            return Err(append_failure(problem, file.path))
-    match fs_rename(file.temporary, file.path):
-        Ok(_moved):
+pub fn partial_write_bytes(file: PartialFile, data: Bytes) -> Result[Unit, StdError]:
+    match fs_write_bytes(file.writer, data):
+        Ok(_done):
             return Ok(no_result())
         Err(problem):
-            let _gone = fs_remove(file.temporary)
+            return Err(append_failure(problem, file.path))
+
+# Closes the piece file and puts it in place of the old file (the file a link names, when `path` is a link), which keeps its
+# permissions: the piece was made with them. The name is checked to still be the file that was written before it is renamed.
+pub fn partial_finish(file: PartialFile) -> Result[Unit, StdError]:
+    match native_file_finish_piece(file.writer, true):
+        Ok(_done):
+            return Ok(no_result())
+        Err(problem):
             return Err(append_failure(problem, file.path))
 
 # Gives the piece file up: closes and removes it; the old file is untouched.
 pub fn partial_abandon(file: PartialFile) -> Unit:
-    let _closed = fs_close_writer(file.writer)
-    let _gone = fs_remove(file.temporary)
+    let _gone = native_file_finish_piece(file.writer, false)
