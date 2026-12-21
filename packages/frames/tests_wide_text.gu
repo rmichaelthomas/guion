@@ -14,12 +14,13 @@ fn main() -> Int:
 fn folder() -> Text:
     return "fixtures/binary/hdf5/_written/"
 
-# What a write that was killed (the runner stops a test that reaches the memory limit and runs it again alone) leaves beside its file.
-fn remove_pieces(prefix: Text) -> Unit:
+# What a write of the file `file` that was killed (the runner stops a test that reaches the memory limit and runs it again alone)
+# leaves beside it. Only that file's pieces: the tests of this file run at the same time, and another test's piece is being written.
+fn remove_pieces(file: Text) -> Unit:
     match fs_list_dir(folder()):
         Ok(names):
             for name in names:
-                if text_starts_with(name, prefix) and text_contains(name, ".part"):
+                if text_starts_with(name, file + ".part"):
                     let _gone = fs_remove(folder() + name)
         Err(_problem):
             let _none = 0
@@ -58,8 +59,9 @@ fn text_at(frame: Frame, name: Text, row: Int) -> Text:
             return ""
 
 fn check_wide_stata(version: Int, rows: Int, width: Int, strl: List[Text]) -> Unit:
-    let path = folder() + "wide_" + int_to_text(version) + "_" + int_to_text(len(strl)) + ".dta"
-    remove_pieces("wide_")
+    let file = "wide_" + int_to_text(version) + "_" + int_to_text(len(strl)) + ".dta"
+    let path = folder() + file
+    remove_pieces(file)
     let _gone = fs_remove(path)
     let options = StataWriteOptions(version, stata_write_options().convert_dates, false, "little", stata_write_options().time_stamp, "", stata_write_options().variable_labels, stata_write_options().value_labels, strl)
     match frame_write_stata_with(wide(rows, width), path, options):
@@ -85,7 +87,7 @@ fn check_wide_stata(version: Int, rows: Int, width: Int, strl: List[Text]) -> Un
             print(problem.code + ": " + problem.message)
             assert(false)
     let _removed = fs_remove(path)
-    remove_pieces("wide_")
+    remove_pieces(file)
 
 fn test_100000_rows_of_300_byte_text_to_stata_118() -> Unit:
     check_wide_stata(118, 100000, 300, [])
@@ -104,7 +106,7 @@ fn test_60000_strl_strings_of_300_bytes_in_stata_117() -> Unit:
 # not asked for (and a missing column is still the same Err).
 fn test_a_read_of_other_columns_does_not_need_the_strl_section() -> Unit:
     let path = folder() + "wide_strl_columns.dta"
-    remove_pieces("wide_")
+    remove_pieces("wide_strl_columns.dta")
     let options = StataWriteOptions(118, stata_write_options().convert_dates, false, "little", stata_write_options().time_stamp, "", stata_write_options().variable_labels, stata_write_options().value_labels, ["t"])
     assert(is_ok(frame_write_stata_with(wide(60000, 300), path, options)))
     match frame_read_stata_with(path, stata_read_with_columns(stata_read_options(), ["nope"])):
@@ -185,8 +187,9 @@ fn read_wide(kind: Text, path: Text) -> Result[Frame, StdError]:
     return frame_read_hdf(path, "k")
 
 fn check_wide_binary(kind: Text, extension: Text) -> Unit:
-    let path = folder() + "wide_" + kind + extension
-    remove_pieces("wide_")
+    let file = "wide_" + kind + extension
+    let path = folder() + file
+    remove_pieces(file)
     match write_wide(kind, path):
         Ok(written):
             # the rows of a Feather or Arrow file, the bytes of an HDF5 file
