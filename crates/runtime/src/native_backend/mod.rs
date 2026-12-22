@@ -1992,6 +1992,9 @@ fn analysis_is_open(function: &Function, query: Query) -> bool {
 
 impl<'a> ListFlow<'a> {
     fn new(function: &'a Function, functions: &'a [Function]) -> Option<Self> {
+        if too_large_for_native(function) {
+            return None;
+        }
         let depths = stack_depths(function)?;
         let mut jump_targets = vec![false; function.code.len()];
         for instruction in &function.code {
@@ -3524,6 +3527,9 @@ fn infer_native_types(
     blocking_ip: &mut Option<usize>,
 ) -> Option<NativeTypeStates> {
     *blocking_ip = None;
+    if too_large_for_native(function) {
+        return None;
+    }
     // A list or map handed through a call, or updated and returned, is only updated in place
     // when its owner is known exactly, and machine code passes collections as shared handles
     // whose other holders it cannot see. Such functions run in the VM, where ownership is exact
@@ -3724,9 +3730,23 @@ fn infer_native_types(
     let mut locals_at_ip = vec![None; function.code.len()];
     states[0] = Some(initial);
     let mut pending = VecDeque::from([0]);
+    // The same bounds as `too_large_for_native`, counted as the rows are made: a function with
+    // an instruction `stack_depths` does not know is measured only here.
+    let targets = jump_targets(function);
+    let (mut cells, mut join_cells) = (0_usize, 0_usize);
     while let Some(ip) = pending.pop_front() {
         *blocking_ip = Some(ip);
         let mut state = states[ip].clone()?;
+        if stack_at_ip[ip].is_none() {
+            let width = state.stack.len().saturating_add(function.local_count);
+            cells = cells.saturating_add(width);
+            if targets[ip] {
+                join_cells = join_cells.saturating_add(width);
+            }
+            if cells > MAX_NATIVE_ANALYSIS_CELLS || join_cells > MAX_NATIVE_JOIN_CELLS {
+                return None;
+            }
+        }
         stack_at_ip[ip] = Some(state.stack.clone());
         locals_at_ip[ip] = Some(state.locals.clone());
         let op = &function.code[ip].op;
@@ -5657,6 +5677,15 @@ fn native_eligibility_report(
                     blocking_callee: None,
                 });
             }
+            if too_large_for_native(function) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "function_too_large".into(),
+                    reason: "the function is too long, with too many locals or too deep a stack, to be analysed for machine code".into(),
+                    blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
             let mut blocking_ip = None;
             let types = infer_native_types(
                 function,
@@ -6485,6 +6514,53 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::Jump(_) => (0, 0),
         _ => return None,
     })
+}
+
+/// The most cells of the tables machine code's analyses keep, a row for every instruction and a
+/// column for every local and stack value. A function that needs more runs in the interpreter:
+/// those analyses, and the code generator after them, take memory and time that grow with the
+/// square of its length, so their size is bounded here.
+const MAX_NATIVE_ANALYSIS_CELLS: usize = 500_000;
+
+/// The most cells at the places jumps meet. Each costs the code generator far more than a cell
+/// elsewhere: it passes every value live there from each way in.
+const MAX_NATIVE_JOIN_CELLS: usize = 30_000;
+
+/// Which instructions some jump goes to.
+fn jump_targets(function: &Function) -> Vec<bool> {
+    let mut targets = vec![false; function.code.len()];
+    for instruction in &function.code {
+        if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+            if let Some(mark) = targets.get_mut(target) {
+                *mark = true;
+            }
+        }
+    }
+    targets
+}
+
+fn too_large_for_native(function: &Function) -> bool {
+    let rows = function.code.len();
+    let locals = function.local_count;
+    if rows.saturating_mul(locals.saturating_add(1)) > MAX_NATIVE_ANALYSIS_CELLS {
+        return true;
+    }
+    let Some(depths) = stack_depths(function) else {
+        return false;
+    };
+    let width = |ip: usize| {
+        depths
+            .get(ip)
+            .copied()
+            .flatten()
+            .map_or(locals, |depth| depth.saturating_add(locals))
+    };
+    let cells = (0..rows).fold(0_usize, |sum, ip| sum.saturating_add(width(ip)));
+    let targets = jump_targets(function);
+    let join_cells = (0..rows)
+        .filter(|ip| targets[*ip])
+        .fold(0_usize, |sum, ip| sum.saturating_add(width(ip)));
+    cells > MAX_NATIVE_ANALYSIS_CELLS || join_cells > MAX_NATIVE_JOIN_CELLS
 }
 
 fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {

@@ -4316,6 +4316,67 @@ fn instance_function(generic: &FunctionAst, types: &[Type]) -> FunctionAst {
     substitute_block(&mut instance.body, &bindings);
     instance
 }
+/// The names in scope. A block notes where it starts with `mark` and undoes what it added with
+/// `restore`, so that leaving a block costs what the block did, not what the function holds.
+#[derive(Default)]
+struct Locals {
+    names: HashMap<String, Local>,
+    /// What each change replaced, oldest first.
+    undo: Vec<(String, Option<Local>)>,
+}
+
+impl Locals {
+    fn get(&self, name: &str) -> Option<&Local> {
+        self.names.get(name)
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    fn insert(&mut self, name: String, local: Local) -> Option<Local> {
+        let previous = self.names.insert(name.clone(), local);
+        self.undo.push((name, previous.clone()));
+        previous
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &Local)> {
+        self.names.iter()
+    }
+
+    fn remove(&mut self, name: &str) {
+        if let Some(previous) = self.names.remove(name) {
+            self.undo.push((name.to_string(), Some(previous)));
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    fn restore(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            match self.undo.pop() {
+                Some((name, Some(local))) => {
+                    self.names.insert(name, local);
+                }
+                Some((name, None)) => {
+                    self.names.remove(&name);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+impl std::ops::Index<&str> for Locals {
+    type Output = Local;
+
+    fn index(&self, name: &str) -> &Local {
+        &self.names[name]
+    }
+}
+
 struct FnCompiler<'a> {
     ast: &'a FunctionAst,
     signatures: &'a HashMap<String, (usize, Vec<Type>, Type)>,
@@ -4343,7 +4404,7 @@ struct FnCompiler<'a> {
     record_generics: &'a HashMap<String, RecordAst>,
     record_apps: &'a HashMap<String, (String, Vec<Type>)>,
     pending_records: &'a std::cell::RefCell<Vec<(String, Vec<Type>)>>,
-    locals: HashMap<String, Local>,
+    locals: Locals,
     next_local: usize,
     code: Vec<Instruction>,
     loops: Vec<LoopFrame>,
@@ -8743,16 +8804,16 @@ impl<'a> FnCompiler<'a> {
                         ));
                     }
                     let branch = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.stmts(yes)?;
                     let jump = self.emit(Op::Jump(0), *span);
                     self.patch(branch, self.code.len());
-                    self.locals = before.clone();
+                    self.locals.restore(before);
                     if !no.is_empty() {
                         self.stmts(no)?;
                     }
                     self.patch(jump, self.code.len());
-                    self.locals = before;
+                    self.locals.restore(before);
                 }
                 Stmt::While(cond, body, span) => {
                     let start = self.code.len();
@@ -8765,14 +8826,14 @@ impl<'a> FnCompiler<'a> {
                         ));
                     }
                     let exit = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.loops.push(LoopFrame {
                         together_depth: self.together_floors.len(),
                         ..LoopFrame::default()
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = before;
+                    self.locals.restore(before);
                     self.emit(Op::Jump(start), *span);
                     let end = self.code.len();
                     self.patch(exit, end);
@@ -8785,11 +8846,11 @@ impl<'a> FnCompiler<'a> {
                 }
                 Stmt::Together(body, span) => {
                     self.emit(Op::TogetherEnter, *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.together_floors.push(self.next_local);
                     self.stmts(body)?;
                     self.together_floors.pop();
-                    self.locals = before;
+                    self.locals.restore(before);
                     self.emit(Op::TogetherExit, *span);
                 }
                 Stmt::For(
@@ -8864,7 +8925,7 @@ impl<'a> FnCompiler<'a> {
                     self.emit(Op::Load(end_slot), *span);
                     self.emit(if step > 0 { Op::Less } else { Op::Greater }, *span);
                     let exit = self.emit(Op::JumpIfFalse(0), *span);
-                    let old_locals = self.locals.clone();
+                    let old_locals = self.locals.mark();
                     let item_slot = self.next_local;
                     self.next_local += 1;
                     self.emit(Op::Load(current_slot), *span);
@@ -8884,7 +8945,7 @@ impl<'a> FnCompiler<'a> {
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = old_locals;
+                    self.locals.restore(old_locals);
                     let advance = self.code.len();
                     self.emit(Op::Load(current_slot), *span);
                     self.emit(Op::Const(Value::Int(BigInt::from_i64(step))), *span);
@@ -8934,7 +8995,7 @@ impl<'a> FnCompiler<'a> {
                     self.emit(Op::Load(list_slot), *span);
                     self.emit(Op::Load(index_slot), *span);
                     self.emit(Op::Index, *span);
-                    let old_locals = self.locals.clone();
+                    let old_locals = self.locals.mark();
                     if self.locals.contains_key(name) {
                         return Err(diagnostic(
                             "E_NAME_DUPLICATE",
@@ -8960,7 +9021,7 @@ impl<'a> FnCompiler<'a> {
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = old_locals;
+                    self.locals.restore(old_locals);
                     let advance = self.code.len();
                     self.emit(Op::Load(index_slot), *span);
                     self.emit(Op::Const(Value::Int(BigInt::one())), *span);
@@ -9084,14 +9145,14 @@ impl<'a> FnCompiler<'a> {
                         self.emit(Op::Not, *span);
                     }
                     let branch = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.match_arm(&arms[0], value_slot, &value_type)?;
-                    self.locals = before.clone();
+                    self.locals.restore(before);
                     let skip_false = self.emit(Op::Jump(0), *span);
                     self.patch(branch, self.code.len());
                     self.match_arm(&arms[1], value_slot, &value_type)?;
                     self.patch(skip_false, self.code.len());
-                    self.locals = before;
+                    self.locals.restore(before);
                 }
             }
         }
@@ -9117,7 +9178,7 @@ impl<'a> FnCompiler<'a> {
             (MatchPattern::None(_), Type::Option(_)) => None,
             _ => unreachable!("match arms are type-checked before lowering"),
         };
-        let before = self.locals.clone();
+        let before = self.locals.mark();
         if let Some((name, binding_span, ty, extract)) = binding {
             if self.locals.contains_key(name) {
                 return Err(diagnostic(
@@ -9142,7 +9203,7 @@ impl<'a> FnCompiler<'a> {
             );
         }
         self.stmts(&arm.body)?;
-        self.locals = before;
+        self.locals.restore(before);
         Ok(())
     }
 }
@@ -10640,7 +10701,7 @@ fn compile_program_pass(
             record_generics: records_state.generics,
             record_apps: records_state.apps,
             pending_records: records_state.pending,
-            locals: HashMap::new(),
+            locals: Locals::default(),
             next_local: 0,
             code: Vec::new(),
             loops: Vec::new(),

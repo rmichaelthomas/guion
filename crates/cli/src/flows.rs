@@ -21,6 +21,7 @@
 
 use crate::{effects, terms};
 use guion_model::{Artifact, FramesFunction, Op, ParquetFunction, ProcessFunction};
+use guion_vm_core::{SharedSlots, SharedStack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -291,23 +292,21 @@ impl Analysis<'_> {
         if code.is_empty() {
             return summary;
         }
-        let mut initial_locals = vec![Abs::default(); function.local_count];
-        for (slot, local) in initial_locals
-            .iter_mut()
-            .enumerate()
-            .take(function.parameters.len())
-        {
+        // One state is kept for every instruction, so they share what they have in common.
+        let mut initial_locals = SharedSlots::new(function.local_count, Abs::default());
+        for slot in 0..function.parameters.len() {
+            let mut local = Abs::default();
             local.taints.insert(Taint::Param(slot));
             local.param = Some(slot);
+            initial_locals.set(slot, local);
         }
-        type State = (Vec<Abs>, Vec<Abs>);
+        type State = (SharedStack<Abs>, SharedSlots<Abs>);
         let mut states: Vec<Option<State>> = vec![None; code.len()];
-        states[0] = Some((Vec::new(), initial_locals));
-        let mut pending = std::collections::VecDeque::from([0usize]);
-        let mut queued = vec![false; code.len()];
-        queued[0] = true;
-        while let Some(pc) = pending.pop_front() {
-            queued[pc] = false;
+        states[0] = Some((SharedStack::new(), initial_locals));
+        // Earliest first: code is looked at once every way into it from above is known, so a
+        // function without loops is walked once.
+        let mut pending = BTreeSet::from([0usize]);
+        while let Some(pc) = pending.pop_first() {
             let Some((mut stack, mut locals)) = states[pc].clone() else {
                 continue;
             };
@@ -318,7 +317,8 @@ impl Analysis<'_> {
             if stack.len() < shape.pops {
                 continue;
             }
-            let operands = stack.split_off(stack.len() - shape.pops);
+            let mut operands: Vec<Abs> = (0..shape.pops).filter_map(|_| stack.pop()).collect();
+            operands.reverse();
             let mut successors = Vec::new();
             let mut pushed: Vec<Abs> = Vec::new();
             let joined = Abs::joined(&operands);
@@ -336,8 +336,8 @@ impl Analysis<'_> {
                 }
                 Op::Load(slot) => pushed.push(locals.get(*slot).cloned().unwrap_or_default()),
                 Op::Store(slot) => {
-                    if let (Some(local), Some(value)) = (locals.get_mut(*slot), operands.first()) {
-                        *local = value.clone();
+                    if let Some(value) = operands.first() {
+                        locals.set(*slot, value.clone());
                     }
                 }
                 Op::ListPushLocal(slot)
@@ -345,10 +345,11 @@ impl Analysis<'_> {
                 | Op::JsonPushLocal(slot)
                 | Op::JsonSetLocal(slot)
                 | Op::ArraySetLocal(slot) => {
-                    if let Some(local) = locals.get_mut(*slot) {
+                    if let Some(mut local) = locals.get(*slot).cloned() {
                         local.join(&joined);
                         local.literal = None;
                         local.param = None;
+                        locals.set(*slot, local);
                     }
                 }
                 Op::GetField(record, field) | Op::MapRecordGet(record, field, _) => {
@@ -444,7 +445,9 @@ impl Analysis<'_> {
             ) {
                 successors.push(pc + 1);
             }
-            stack.extend(pushed);
+            for value in pushed {
+                stack.push(value);
+            }
             for next in successors {
                 if next >= code.len() {
                     continue;
@@ -455,19 +458,20 @@ impl Analysis<'_> {
                         true
                     }
                     Some((old_stack, old_locals)) => {
-                        let before = (old_stack.clone(), old_locals.clone());
-                        for (old, new) in old_stack.iter_mut().zip(&stack) {
-                            old.join(new);
-                        }
-                        for (old, new) in old_locals.iter_mut().zip(&locals) {
-                            old.join(new);
-                        }
-                        before != (old_stack.clone(), old_locals.clone())
+                        let join = |old: &Abs, new: &Abs| {
+                            if old == new {
+                                return None;
+                            }
+                            let mut joined = old.clone();
+                            joined.join(new);
+                            (joined != *old).then_some(joined)
+                        };
+                        let stack_changed = old_stack.join(&stack, &join);
+                        old_locals.join(&locals, &join) || stack_changed
                     }
                 };
-                if changed && !queued[next] {
-                    queued[next] = true;
-                    pending.push_back(next);
+                if changed {
+                    pending.insert(next);
                 }
             }
         }

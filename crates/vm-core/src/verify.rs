@@ -378,10 +378,57 @@ fn type_contains_native_resource(ty: &Type) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FlowState {
-    pub stack: Vec<Type>,
-    pub locals: Vec<Option<Type>>,
+    pub stack: SharedStack<Type>,
+    pub locals: SharedSlots<Option<Type>>,
+}
+
+/// The instructions still to be looked at.
+struct Pending {
+    order: Order,
+    arrived: VecDeque<usize>,
+    earliest: std::collections::BinaryHeap<std::cmp::Reverse<usize>>,
+    /// Which are in `earliest`, so that each is there once.
+    queued: Vec<bool>,
+}
+
+impl Pending {
+    fn new(order: Order, len: usize) -> Self {
+        Self {
+            order,
+            arrived: VecDeque::new(),
+            earliest: std::collections::BinaryHeap::new(),
+            queued: vec![false; len],
+        }
+    }
+
+    fn push(&mut self, pc: usize) {
+        match self.order {
+            Order::Arrival => self.arrived.push_back(pc),
+            Order::Program => {
+                if !std::mem::replace(&mut self.queued[pc], true) {
+                    self.earliest.push(std::cmp::Reverse(pc));
+                }
+            }
+        }
+    }
+
+    fn pop(&mut self) -> Option<usize> {
+        match self.order {
+            Order::Arrival => self.arrived.pop_front(),
+            Order::Program => {
+                let std::cmp::Reverse(pc) = self.earliest.pop()?;
+                self.queued[pc] = false;
+                Some(pc)
+            }
+        }
+    }
+}
+
+/// Where two paths meet, a local they give different types holds none.
+fn forget_on_difference(old: &Option<Type>, new: &Option<Type>) -> Option<Option<Type>> {
+    (old != new && old.is_some()).then_some(None)
 }
 
 thread_local! {
@@ -390,7 +437,7 @@ thread_local! {
     static POPPED: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
 }
 
-fn pop_type(stack: &mut Vec<Type>, pc: usize) -> Result<Type, String> {
+fn pop_type(stack: &mut SharedStack<Type>, pc: usize) -> Result<Type, String> {
     let ty = stack
         .pop()
         .ok_or_else(|| format!("stack underflow at instruction {pc}"))?;
@@ -495,27 +542,54 @@ fn verify_stack(function: &guion_model::Function, artifact: &Artifact) -> Result
     verify_stack_recording(function, artifact, None)
 }
 
+/// Which instruction with a new or changed state is looked at next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// The earliest in the function: code is looked at once every way into it from above is
+    /// known, so a function without loops is walked once.
+    Program,
+    /// The one that has waited longest, which decides which of an invalid function's faults is
+    /// the one reported.
+    Arrival,
+}
+
 fn verify_stack_recording(
     function: &guion_model::Function,
     artifact: &Artifact,
     mut shapes: Option<&mut Vec<Option<StackShape>>>,
 ) -> Result<(), String> {
+    // Both orders accept the same functions. Arrival order can walk the rest of a function again
+    // for every branch in it, so it is only used to name the fault of a function already refused.
+    verify_stack_in_order(function, artifact, shapes.as_deref_mut(), Order::Program)
+        .or_else(|_| verify_stack_in_order(function, artifact, shapes, Order::Arrival))
+}
+
+fn verify_stack_in_order(
+    function: &guion_model::Function,
+    artifact: &Artifact,
+    mut shapes: Option<&mut Vec<Option<StackShape>>>,
+    order: Order,
+) -> Result<(), String> {
     if function.code.is_empty() {
         return Err("function has no instructions".into());
     }
+    // One state is kept for every instruction, so they share what they have in common.
     let mut initial = FlowState {
-        stack: Vec::new(),
-        locals: vec![None; function.local_count],
+        stack: SharedStack::new(),
+        locals: SharedSlots::new(function.local_count, None),
     };
     for (slot, ty) in function.parameters.iter().enumerate() {
-        initial.locals[slot] = Some(ty.clone());
+        initial
+            .locals
+            .set(slot, Some(ty.clone()))
+            .ok_or("function has fewer locals than parameters")?;
     }
     let mut states = vec![None; function.code.len()];
-    let mut pending = VecDeque::new();
+    let mut pending = Pending::new(order, function.code.len());
     states[0] = Some(initial);
-    pending.push_back(0usize);
+    pending.push(0);
     let mut has_return = false;
-    while let Some(pc) = pending.pop_front() {
+    while let Some(pc) = pending.pop() {
         let instruction = &function.code[pc];
         let mut state = states[pc].clone().unwrap();
         let mut successors = Vec::new();
@@ -542,7 +616,10 @@ fn verify_stack_recording(
             ),
             Op::Store(slot) => {
                 let ty = pop_type(&mut state.stack, pc)?;
-                state.locals[*slot] = Some(ty);
+                state
+                    .locals
+                    .set(*slot, Some(ty))
+                    .ok_or_else(|| format!("local out of range at instruction {pc}"))?;
             }
             Op::ListPushLocal(slot) => {
                 let value = pop_type(&mut state.stack, pc)?;
@@ -3515,21 +3592,14 @@ fn verify_stack_recording(
             match &mut states[next] {
                 None => {
                     states[next] = Some(state.clone());
-                    pending.push_back(next);
+                    pending.push(next);
                 }
                 Some(previous) => {
                     if previous.stack != state.stack {
                         return Err(format!("inconsistent stack types at instruction {next}"));
                     }
-                    let mut changed = false;
-                    for (old, new) in previous.locals.iter_mut().zip(&state.locals) {
-                        if old != new && old.is_some() {
-                            *old = None;
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        pending.push_back(next);
+                    if previous.locals.join(&state.locals, &forget_on_difference) {
+                        pending.push(next);
                     }
                 }
             }
@@ -3780,5 +3850,176 @@ mod host_call_tests {
             "{}",
             error.message
         );
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+    use guion_model::{BigInt, Function, Instruction, Span};
+
+    /// `fn main() -> Int` with two locals and these instructions.
+    fn check(ops: Vec<Op>) -> Result<(), String> {
+        let artifact = Artifact {
+            format_version: Artifact::CURRENT_VERSION,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: "x".into(),
+            sources: vec!["x".into()],
+            entry: "main".into(),
+            functions: vec![Function {
+                name: "main".into(),
+                parameters: vec![],
+                result: Type::Int,
+                local_count: 2,
+                code: ops
+                    .into_iter()
+                    .map(|op| Instruction {
+                        op,
+                        span: Span::default(),
+                    })
+                    .collect(),
+            }],
+            externals: vec![],
+            records: vec![],
+        };
+        verify(&artifact).map_err(|error| error.message)
+    }
+
+    fn int() -> Op {
+        Op::Const(Value::Int(BigInt::from_usize(1)))
+    }
+
+    fn yes() -> Op {
+        Op::Const(Value::Bool(true))
+    }
+
+    fn inconsistent(at: usize) -> Result<(), String> {
+        Err(format!(
+            "function `main`: inconsistent stack types at instruction {at}"
+        ))
+    }
+
+    #[test]
+    fn paths_that_join_with_equal_stacks_are_accepted() {
+        // Both ways push an Int above the Int already there.
+        assert_eq!(
+            check(vec![
+                int(),
+                yes(),
+                Op::JumpIfFalse(5),
+                int(),
+                Op::Jump(6),
+                int(),
+                Op::Add,
+                Op::Return,
+            ]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn paths_that_join_with_different_stacks_are_refused() {
+        // One way leaves a value more than the other.
+        assert_eq!(
+            check(vec![
+                yes(),
+                Op::JumpIfFalse(4),
+                int(),
+                int(),
+                int(),
+                Op::Return
+            ]),
+            inconsistent(4)
+        );
+        // The same height, with another type on top.
+        assert_eq!(
+            check(vec![
+                yes(),
+                Op::JumpIfFalse(4),
+                int(),
+                Op::Jump(5),
+                yes(),
+                Op::Pop,
+                int(),
+                Op::Return,
+            ]),
+            inconsistent(5)
+        );
+        // The same height and top, with another type further down.
+        assert_eq!(
+            check(vec![
+                yes(),
+                Op::JumpIfFalse(5),
+                int(),
+                int(),
+                Op::Jump(7),
+                yes(),
+                int(),
+                Op::Pop,
+                Op::Pop,
+                int(),
+                Op::Return,
+            ]),
+            inconsistent(7)
+        );
+    }
+
+    #[test]
+    fn a_local_the_paths_give_different_types_cannot_be_read() {
+        let branches = |last: Op| {
+            vec![
+                yes(),
+                Op::JumpIfFalse(5),
+                int(),
+                Op::Store(0),
+                Op::Jump(7),
+                yes(),
+                Op::Store(0),
+                last,
+                Op::Pop,
+                int(),
+                Op::Return,
+            ]
+        };
+        assert_eq!(check(branches(int())), Ok(()));
+        assert_eq!(
+            check(branches(Op::Load(0))),
+            Err("function `main`: read of uninitialized local at instruction 7".into())
+        );
+        // A local only one path writes holds nothing after them.
+        assert_eq!(
+            check(vec![
+                yes(),
+                Op::JumpIfFalse(4),
+                int(),
+                Op::Store(1),
+                Op::Load(1),
+                Op::Return
+            ]),
+            Err("function `main`: read of uninitialized local at instruction 4".into())
+        );
+    }
+
+    #[test]
+    fn a_loop_that_changes_a_local_is_refused_and_one_that_grows_the_stack_is_refused() {
+        // The loop reads the local, then stores another type in it: the second turn cannot read it.
+        assert_eq!(
+            check(vec![
+                int(),
+                Op::Store(0),
+                Op::Load(0),
+                Op::Pop,
+                yes(),
+                Op::Store(0),
+                yes(),
+                Op::JumpIfFalse(9),
+                Op::Jump(2),
+                int(),
+                Op::Return,
+            ]),
+            Err("function `main`: read of uninitialized local at instruction 2".into())
+        );
+        assert_eq!(check(vec![int(), Op::Jump(0)]), inconsistent(0));
     }
 }

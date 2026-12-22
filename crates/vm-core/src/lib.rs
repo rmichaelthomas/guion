@@ -41,6 +41,7 @@ mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
+mod persist;
 mod show;
 pub use json_host::run_json_instruction;
 pub use list_host::{apply_list_function, run_list_instruction};
@@ -100,6 +101,7 @@ pub mod xml_host;
 pub mod yaml;
 pub mod zip;
 pub mod zstd;
+pub use persist::{SharedSlots, SharedStack};
 pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
 pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
