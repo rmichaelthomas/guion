@@ -7,6 +7,7 @@ Generated from the current Guion language contract, builtin signature catalog, s
 ## Source and declarations
 
 - Source is UTF-8. Newlines separate statements. Four spaces define one indentation level; tabs and mixed indentation are errors. `#` begins a line comment.
+- Inside `(`, `[` and `{` a line break is only space: the lines that follow may be indented any way and may hold comments or nothing, and no block starts there. A comma may follow the last item of a list or map literal, a call, a parameter list or a type list. A bracket that is never closed, or that is still open where a line begins a new statement, is `E_BRACKET_UNCLOSED`, and one closed by the wrong bracket is `E_BRACKET_MISMATCH`; both are reported at the bracket that opens.
 - A source file is a module. It contains one or more `fn name(parameter: Type, ...) -> Type:` declarations and may declare records with `record Name:` followed by indented `field: Type` declarations. `import "relative-path.gu"` loads another source file; `pub import "relative-path.gu"` also re-exports that module's public declarations to downstream importers. The imported module's `pub fn` and `pub record` declarations become available by their declared names. Private declarations remain local to their module. Imports are resolved from the importing file and must stay inside the project root. The graph is limited to 512 files, 128 import levels, 8 MiB per source file, and 64 MiB total source text. Duplicate declaration names and cycles are errors. Types in this executable subset are `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `Json`, `JsonError`, `FileError`, `HttpError`, `TaskError`, `List[T]`, `Map[Text, T]`, `Option[T]`, `Result[T, E]`, `Array[e]` (artifact format 62; see Runtime rules), and declared record names.
 - The entry point is `fn main() -> Int:` or `fn main() -> Unit:` in the project entry module. Calls resolve statically to local declarations, explicitly imported public declarations, or host functions such as `print(value)`. A single source file can be compiled without a project only when it has no imports.
 - `extern host "namespace:function" fn alias(parameter: Type, ...) -> Type` (artifact format 95) declares a function the application embedding Guion provides. The target is a quoted `namespace:function`; each part matches `[a-z][a-z0-9_]*` and the namespace may join such parts with `.`. The signature may use `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result` and `Json`; any other type (a task, `JsonError`, `FileError`, `HttpError`, `TaskError`, a native resource, a function value, an array, a `Map` with `Int` keys) is `E_EXTERN_HOST_TYPE`. A call passes every declared argument positionally; a keyword argument is `E_EXTERN_HOST_KEYWORD`, and arity and argument types are checked as for any call. A malformed target is `E_EXTERN_TARGET`, a language other than `python` or `host` is `E_EXTERN_LANGUAGE`, and `pub extern` is `E_EXTERN_PUBLIC`. The call compiles to `HostCall`, which counts as an outside effect wherever the compiler or runtime asks whether a function is pure (for example a sort key function). A native embedder registers a closure for each name on the runtime instance and grants the names in its `HostPolicy`; a call to a name that is not registered is `R_HOST_CALL_UNAVAILABLE`, and to a registered name that is not granted `R_HOST_CALL_DENIED`. A closure's error is `R_HOST_CALL_FAILED`, and a value of the wrong type is `R_CALL_TYPE`. The browser VM pauses at a call to a name the page listed in `capabilities` (ABI 1.1) and resumes with the page's answer; a pending call from inside a callback is `R_HOST_CALL_NESTED`. `guion run` and `guion test` provide no host functions. [host-functions.md](../docs/host-functions.md) describes how an embedder grants and answers them.
@@ -1834,6 +1835,8 @@ E_BODY_LIMITS_INVALID
 E_BODY_MALFORMED
 E_BODY_NOT_MULTIPART
 E_BODY_STORE_FAILED
+E_BRACKET_MISMATCH
+E_BRACKET_UNCLOSED
 E_BYTES_LIMIT
 E_BYTES_RANGE
 E_CALL_ARITY
@@ -2655,4 +2658,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:b4123808d4a7e134879e4d8756044d37cec225620fbb400c4fca735eb16b9175. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:b63dc4059da9fe12874a345afc469078535621c0bd6ca4597c7e79f62e0fc89c. Validated by `cargo xtask agent-reference --check`. -->

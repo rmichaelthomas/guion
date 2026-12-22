@@ -67,14 +67,15 @@ fn is_name_char(character: char) -> bool {
 }
 
 fn declared_symbols(text: &str) -> Vec<Symbol> {
-    let lines: Vec<&str> = text.lines().collect();
+    let (starts, lines): (Vec<usize>, Vec<_>) = crate::logical_lines(text).into_iter().unzip();
     let mut symbols = Vec::new();
-    for (index, raw) in lines.iter().enumerate() {
+    for (position, raw) in lines.iter().enumerate() {
+        let index = starts[position];
         let trimmed = raw.trim_start();
         let indent = raw.len() - trimmed.len();
         let declaration = trimmed.strip_prefix("pub ").unwrap_or(trimmed);
-        let doc = if index > 0 && lines[index - 1].trim_start().starts_with('#') {
-            lines[index - 1]
+        let doc = if position > 0 && lines[position - 1].trim_start().starts_with('#') {
+            lines[position - 1]
                 .trim_start()
                 .trim_start_matches('#')
                 .trim()
@@ -109,7 +110,7 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                         continue;
                     }
                     let mut signature = format!("{keyword}{name}");
-                    for member in lines.iter().skip(index + 1) {
+                    for (at, member) in lines.iter().enumerate().skip(position + 1) {
                         if !member.starts_with(' ') && !member.trim().is_empty() {
                             break;
                         }
@@ -124,7 +125,7 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                                 symbols.push(Symbol {
                                     name: variant,
                                     kind: "variant",
-                                    line: index + signature.lines().count() - 1,
+                                    line: starts[at],
                                     signature: format!(
                                         "{} variant of {name}: {}",
                                         "enum",

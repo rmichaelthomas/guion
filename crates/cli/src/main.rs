@@ -3782,9 +3782,63 @@ fn enforce_approved_package_effects(
     ))
 }
 
+/// How many more brackets a line opens than it closes, and the line without its comment.
+pub(crate) fn line_brackets(line: &str) -> (isize, &str) {
+    let mut open = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (at, character) in line.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            '#' => return (open, &line[..at]),
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open -= 1,
+            _ => {}
+        }
+    }
+    (open, line)
+}
+
+/// The statements of a source file, each with the index of the line it starts on. A line that
+/// ends inside brackets is joined to the ones after it, without their comments.
+pub(crate) fn logical_lines(source: &str) -> Vec<(usize, std::borrow::Cow<'_, str>)> {
+    use std::borrow::Cow;
+    let mut statements: Vec<(usize, Cow<'_, str>)> = Vec::new();
+    let mut open = 0isize;
+    for (index, line) in source.lines().enumerate() {
+        let (change, code) = line_brackets(line);
+        match statements.last_mut() {
+            Some((_, statement)) if open > 0 => {
+                let more = code.trim();
+                if !more.is_empty() {
+                    let statement = statement.to_mut();
+                    statement.truncate(line_brackets(statement).1.trim_end().len());
+                    if !statement.ends_with(['(', '[', '{']) && !more.starts_with([')', ']', '}']) {
+                        statement.push(' ');
+                    }
+                    statement.push_str(more);
+                }
+            }
+            _ => statements.push((index, Cow::Borrowed(line))),
+        }
+        open = (open + change).max(0);
+    }
+    statements
+}
+
 fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
     let mut declarations = Vec::new();
-    for line in source.lines() {
+    for (_, line) in logical_lines(source) {
         let trimmed = line.trim_start();
         let (signature, public) = if let Some(signature) = trimmed.strip_prefix("pub fn ") {
             (signature, true)
@@ -3847,7 +3901,10 @@ fn parse_deprecation_comment(line: &str) -> Option<(String, String)> {
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
-    let lines = source.lines().collect::<Vec<_>>();
+    let lines = logical_lines(source)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
     let mut deprecations = BTreeMap::new();
     for (index, line) in lines.iter().enumerate() {
         let Some(signature) = line.trim_start().strip_prefix("pub fn ") else {
@@ -4217,9 +4274,10 @@ fn print_api_report_human(report: &guion_json::Value) {
 
 fn format_source(source: &str) -> String {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut state = FormatState::default();
     let mut lines = normalized
         .lines()
-        .map(format_source_line)
+        .map(|line| format_source_line(line, &mut state))
         .collect::<Vec<_>>();
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
@@ -4231,7 +4289,16 @@ fn format_source(source: &str) -> String {
     }
 }
 
-fn format_source_line(line: &str) -> String {
+/// What the formatter carries from a line to the next: inside brackets a statement goes on, so
+/// the spacing at the start of a line depends on the token that ended the line before.
+#[derive(Default)]
+struct FormatState {
+    open: usize,
+    previous: Option<(String, u8)>,
+    previous_sign: bool,
+}
+
+fn format_source_line(line: &str, state: &mut FormatState) -> String {
     let indentation_len = line
         .bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
@@ -4381,10 +4448,14 @@ fn format_source_line(line: &str) -> String {
     }
 
     let mut formatted = String::from(indentation);
-    let mut previous: Option<(String, u8)> = None;
+    if state.open == 0 {
+        state.previous = None;
+        state.previous_sign = false;
+    }
+    let mut previous = state.previous.take();
     // A `-` with no value before it is a sign, and stays against its number or name: `-1`, `x = -y`.
-    let mut previous_sign = false;
-    for (text, kind) in &tokens {
+    let mut previous_sign = state.previous_sign;
+    for (index, (text, kind)) in tokens.iter().enumerate() {
         let sign = text == "-"
             && previous
                 .as_ref()
@@ -4403,7 +4474,8 @@ fn format_source_line(line: &str) -> String {
                                 | "match"
                         )
                 });
-        if let Some((previous_text, previous_kind)) = previous.as_ref() {
+        // The first token of a line keeps the indentation as it was written.
+        if let Some((previous_text, previous_kind)) = previous.as_ref().filter(|_| index > 0) {
             let needs_space = match text.as_str() {
                 _ if previous_sign => false,
                 // A sign directly after an opening bracket stays against it: `(-1.0)`, `[-1`.
@@ -4436,7 +4508,14 @@ fn format_source_line(line: &str) -> String {
         formatted.push_str(text);
         previous = Some((text.clone(), *kind));
         previous_sign = sign;
+        match text.as_str() {
+            "(" | "[" | "{" => state.open += 1,
+            ")" | "]" | "}" => state.open = state.open.saturating_sub(1),
+            _ => {}
+        }
     }
+    state.previous = previous;
+    state.previous_sign = previous_sign;
     if let Some(comment) = comment {
         if !formatted.is_empty() && !formatted.chars().last().is_some_and(char::is_whitespace) {
             formatted.push(' ');
@@ -4521,7 +4600,7 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         }
     }
     let mut terminating_indent: Option<usize> = None;
-    for (line_index, line) in lines.iter().enumerate() {
+    for (line_index, line) in logical_lines(source) {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if trimmed.is_empty() || trimmed.starts_with('#') {

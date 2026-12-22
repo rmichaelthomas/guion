@@ -273,6 +273,9 @@ fn parse_int_literal(text: &str) -> Option<BigInt> {
 fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
     let mut tokens = Vec::new();
     let mut indent = vec![0usize];
+    // Brackets open at this point. Inside them a line break is only space: no `Newline`, no
+    // indentation. `bracket_diagnostic` says what is wrong when they do not pair up.
+    let mut open = 0usize;
     let mut offset = 0;
     for (row, raw) in source.split_inclusive('\n').enumerate() {
         let line = raw
@@ -282,10 +285,10 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             .unwrap_or(raw.strip_suffix('\n').unwrap_or(raw));
         let bytes = line.as_bytes();
         let mut pos = 0;
-        while bytes.get(pos) == Some(&b' ') {
+        while bytes.get(pos) == Some(&b' ') || (open > 0 && bytes.get(pos) == Some(&b'\t')) {
             pos += 1;
         }
-        if bytes.get(pos) == Some(&b'\t') {
+        if open == 0 && bytes.get(pos) == Some(&b'\t') {
             return Err(diagnostic(
                 "E_INDENT_TAB",
                 "tabs are not allowed for indentation",
@@ -302,7 +305,7 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             offset += raw.len();
             continue;
         }
-        if pos % 4 != 0 {
+        if open == 0 && pos % 4 != 0 {
             return Err(diagnostic(
                 "E_INDENT_WIDTH",
                 "indentation must use multiples of four spaces",
@@ -315,7 +318,11 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 },
             ));
         }
-        let current = *indent.last().unwrap();
+        let current = if open == 0 {
+            *indent.last().unwrap()
+        } else {
+            pos
+        };
         if pos > current {
             if pos != current + 4 {
                 return Err(diagnostic(
@@ -544,6 +551,11 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 } else if "+-*/%() :,<>[]=?{}.".contains(c) {
                     text = c.to_string();
                     i += 1;
+                    match c {
+                        '(' | '[' | '{' => open += 1,
+                        ')' | ']' | '}' => open = open.saturating_sub(1),
+                        _ => {}
+                    }
                 } else {
                     return Err(diagnostic(
                         "E_SYNTAX",
@@ -571,17 +583,20 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 },
             });
         }
-        tokens.push(Token {
-            kind: Kind::Newline,
-            text: String::new(),
-            span: Span {
-                source_id,
-                start: offset + line.len(),
-                end: offset + line.len(),
-                line: row + 1,
-                column: line.len() + 1,
-            },
-        });
+        // A bracket still open at the end of the file gets its line end all the same.
+        if open == 0 || offset + raw.len() == source.len() {
+            tokens.push(Token {
+                kind: Kind::Newline,
+                text: String::new(),
+                span: Span {
+                    source_id,
+                    start: offset + line.len(),
+                    end: offset + line.len(),
+                    line: row + 1,
+                    column: line.len() + 1,
+                },
+            });
+        }
         offset += raw.len();
     }
     while indent.len() > 1 {
@@ -647,6 +662,91 @@ fn starts_statement(tokens: &[Token], index: usize) -> bool {
         .rev()
         .find(|token| !matches!(token.kind, Kind::Indent | Kind::Dedent))
         .is_none_or(|token| token.kind == Kind::Newline)
+}
+
+/// The closing bracket that pairs with an opening one.
+fn closer_of(open: &str) -> &'static str {
+    match open {
+        "(" => ")",
+        "[" => "]",
+        _ => "}",
+    }
+}
+
+/// Whether the token at `index` begins a line that can only be a statement: a word such as `let`
+/// followed on the same line by a name or a value, which no expression allows.
+fn begins_statement_line(tokens: &[Token], index: usize) -> bool {
+    let token = &tokens[index];
+    let first_on_line = index == 0 || tokens[index - 1].span.line < token.span.line;
+    first_on_line
+        && token.kind == Kind::Name
+        && matches!(
+            token.text.as_str(),
+            "let"
+                | "var"
+                | "set"
+                | "return"
+                | "while"
+                | "record"
+                | "enum"
+                | "pub"
+                | "fn"
+                | "import"
+        )
+        && tokens.get(index + 1).is_some_and(|next| {
+            next.span.line == token.span.line
+                && matches!(next.kind, Kind::Name | Kind::Number | Kind::Text)
+        })
+}
+
+/// Brackets that do not pair up, reported at the one that opens. A closing bracket with none open
+/// is left to the parser, which reports it where it stands.
+fn bracket_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
+    let mut open: Vec<&Token> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind == Kind::Symbol && matches!(token.text.as_str(), "(" | "[" | "{") {
+            open.push(token);
+        } else if token.kind == Kind::Symbol && matches!(token.text.as_str(), ")" | "]" | "}") {
+            let opener = open.pop()?;
+            if closer_of(&opener.text) != token.text {
+                return Some(diagnostic(
+                    "E_BRACKET_MISMATCH",
+                    format!(
+                        "this `{}` is closed by `{}` on line {}; it needs `{}`",
+                        opener.text,
+                        token.text,
+                        token.span.line,
+                        closer_of(&opener.text)
+                    ),
+                    opener.span,
+                ));
+            }
+        } else if let Some(opener) = open.last() {
+            if begins_statement_line(tokens, index) {
+                return Some(diagnostic(
+                    "E_BRACKET_UNCLOSED",
+                    format!(
+                        "this `{}` is not closed: line {} starts a new statement while it is still open; close it with `{}`",
+                        opener.text,
+                        token.span.line,
+                        closer_of(&opener.text)
+                    ),
+                    opener.span,
+                ));
+            }
+        }
+    }
+    open.last().map(|opener| {
+        diagnostic(
+            "E_BRACKET_UNCLOSED",
+            format!(
+                "this `{}` is never closed; close it with `{}`",
+                opener.text,
+                closer_of(&opener.text)
+            ),
+            opener.span,
+        )
+    })
 }
 
 fn python_recovery_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
@@ -1012,6 +1112,10 @@ impl Parser {
             None
         }
     }
+    /// After an item of a list in brackets: whether another follows. A comma may end the list.
+    fn another(&mut self, close: &str) -> bool {
+        self.eat(",").is_some() && !self.cur().is(close)
+    }
     fn expect(&mut self, s: &str) -> Result<Token, Diagnostic> {
         self.eat(s)
             .ok_or_else(|| diagnostic("E_SYNTAX", format!("expected `{s}`"), self.cur().span))
@@ -1122,7 +1226,7 @@ impl Parser {
                 if !self.cur().is(")") {
                     loop {
                         parts.push(self.match_pattern()?);
-                        if self.eat(",").is_none() {
+                        if !self.another(")") {
                             break;
                         }
                     }
@@ -1214,7 +1318,7 @@ impl Parser {
                 if !self.cur().is(")") {
                     loop {
                         parameters.push(self.ty()?);
-                        if self.eat(",").is_none() {
+                        if !self.another(")") {
                             break;
                         }
                     }
@@ -1229,12 +1333,14 @@ impl Parser {
                 if self.cur().kind == Kind::Name {
                     if let Some(element) = guion_model::ElementType::from_name(&self.cur().text) {
                         self.advance();
+                        self.eat(",");
                         self.expect("]")?;
                         return Ok(Type::Array(element));
                     }
                 }
                 let inner_span = self.cur().span;
                 let inner = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 match inner {
                     // Whether the name is a record is only known once every module is
@@ -1259,6 +1365,7 @@ impl Parser {
             "List" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::List(Box::new(item)))
             }
@@ -1267,6 +1374,7 @@ impl Parser {
                 let key = self.ty()?;
                 self.expect(",")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 match key {
                     Type::Text => Ok(Type::Map(Box::new(item))),
@@ -1281,12 +1389,14 @@ impl Parser {
             "Option" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Option(Box::new(item)))
             }
             "Channel" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Channel(Box::new(item)))
             }
@@ -1295,6 +1405,7 @@ impl Parser {
                 let ok = self.ty()?;
                 self.expect(",")?;
                 let error = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Result(Box::new(ok), Box::new(error)))
             }
@@ -1312,7 +1423,7 @@ impl Parser {
                 if self.cur().is("[") {
                     self.advance();
                     let mut arguments = vec![self.ty()?];
-                    while self.eat(",").is_some() {
+                    while self.another("]") {
                         arguments.push(self.ty()?);
                     }
                     self.expect("]")?;
@@ -1420,7 +1531,7 @@ impl Parser {
                     ));
                 }
                 type_params.push(parameter.text);
-                if self.eat(",").is_none() {
+                if !self.another("]") {
                     break;
                 }
             }
@@ -1708,7 +1819,7 @@ impl Parser {
                         ));
                     }
                     type_params.push(parameter.text);
-                    if self.eat(",").is_none() {
+                    if !self.another("]") {
                         break;
                     }
                 }
@@ -1766,7 +1877,7 @@ impl Parser {
                 self.expect(":")?;
                 let ty = self.ty()?;
                 params.push((parameter.text, ty, parameter.span));
-                if self.eat(",").is_none() {
+                if !self.another(")") {
                     break;
                 }
             }
@@ -2157,7 +2268,7 @@ impl Parser {
                         let mut types = Vec::new();
                         loop {
                             types.push(self.ty()?);
-                            if self.eat(",").is_none() {
+                            if !self.another("]") {
                                 break;
                             }
                         }
@@ -2191,7 +2302,7 @@ impl Parser {
                                 }
                                 args.push(self.expr(0)?);
                             }
-                            if self.eat(",").is_none() {
+                            if !self.another(")") {
                                 break;
                             }
                         }
@@ -2224,7 +2335,7 @@ impl Parser {
                 if !self.cur().is("]") {
                     loop {
                         values.push(self.expr(0)?);
-                        if self.eat(",").is_none() {
+                        if !self.another("]") {
                             break;
                         }
                     }
@@ -2240,7 +2351,7 @@ impl Parser {
                         self.expect(":")?;
                         let value = self.expr(0)?;
                         values.push((key, value));
-                        if self.eat(",").is_none() {
+                        if !self.another("}") {
                             break;
                         }
                     }
@@ -8465,6 +8576,9 @@ fn module_scope(program: &Program) -> ModuleScope {
 
 fn parse_program(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
     let tokens = lex(source, source_id)?;
+    if let Some(error) = bracket_diagnostic(&tokens) {
+        return Err(error);
+    }
     if let Some(error) = python_recovery_diagnostic(&tokens) {
         return Err(error);
     }

@@ -4,6 +4,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- A statement can go on over several lines inside `(`, `[` or `{`, where a line break is only space, and a comma may follow the last item of a list or map literal, a call, a parameter list or a type list. A bracket left open is `E_BRACKET_UNCLOSED` and a wrong closing bracket `E_BRACKET_MISMATCH`, both at the opening bracket; before, such programs stopped with `E_SYNTAX` or an indentation error. `guion fmt`, `guion lint`, `guion doc`, the language server and `guion repl` read a statement over several lines as one.
 - Memory freed by values of one size serves values of any other. The allocator kept each freed block for its own size class, so a program that worked through phases with values of different sizes held the sum of the phases and could stop with `R_ALLOCATION_LIMIT` far below its limit (known issue 66). When at least 8 MB and a third of its memory is free, it now looks for chunks nothing lives in and reuses them for any size. A program of 17 such phases that stopped at a 100 MB limit, with 177 MB resident, finishes under it with 90 MB; a loop that makes and frees 3.6 million small values takes the same time.
 - `guion test`:
   - A file of tests needs no `main`; before, it was `E_ENTRY_MISSING`.

@@ -462,6 +462,7 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 
 ## Everyday forms
 
+- A statement goes on over several lines while a `(`, `[` or `{` is open; inside brackets a line break is only space, whatever the indentation, and comments and blank lines are allowed. A comma may follow the last item of a list or map literal, a call, a parameter list or a type list (`[1, 2,]`, `f(a, b,)`); a parenthesized expression takes none. A bracket left open is `E_BRACKET_UNCLOSED` at that bracket, found as soon as a line begins a new statement inside it (`let x`, `set x`, `return x` and so on), and `(1]` is `E_BRACKET_MISMATCH`. `guion fmt` keeps the indentation you wrote on the following lines.
 - `else if condition:` chains any number of times; the final `else:` is optional. Python's `elif` is `E_PYTHON_ELIF` and says to write `else if`.
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
