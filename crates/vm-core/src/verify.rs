@@ -612,6 +612,49 @@ fn verify_stack_recording(
             Op::Pop | Op::Print | Op::PrintErr => {
                 pop_type(&mut state.stack, pc)?;
             }
+            Op::Show(function) => {
+                use guion_model::ShowFunction as S;
+                let operands: &[Type] = match function {
+                    S::ToText => {
+                        pop_type(&mut state.stack, pc)?;
+                        &[]
+                    }
+                    S::FormatFloat => &[Type::Float64, Type::Int],
+                    S::TextRepeat | S::TextPadLeft | S::TextPadRight => &[Type::Text, Type::Int],
+                };
+                for expected in operands.iter().rev() {
+                    if pop_type(&mut state.stack, pc)? != *expected {
+                        return Err(format!(
+                            "{} has an operand of the wrong type at instruction {pc}",
+                            function.op_name()
+                        ));
+                    }
+                }
+                state.stack.push(Type::Text);
+            }
+            Op::Format(spec) => {
+                use guion_model::FormatOperand;
+                let operand = match pop_type(&mut state.stack, pc)? {
+                    Type::Int => FormatOperand::Int,
+                    Type::Float64 => FormatOperand::Float64,
+                    Type::Text => FormatOperand::Text,
+                    _ => FormatOperand::Other,
+                };
+                guion_model::FormatSpec::parse(spec)
+                    .and_then(|spec| spec.check(operand))
+                    .map_err(|message| format!("bad format at instruction {pc}: {message}"))?;
+                state.stack.push(Type::Text);
+            }
+            Op::AssertFail { operands, message } => {
+                if *message && pop_type(&mut state.stack, pc)? != Type::Text {
+                    return Err(format!("assert message must be Text at instruction {pc}"));
+                }
+                if *operands && pop_type(&mut state.stack, pc)? != pop_type(&mut state.stack, pc)? {
+                    return Err(format!(
+                        "assert operands differ in type at instruction {pc}"
+                    ));
+                }
+            }
             Op::Assert => {
                 if pop_type(&mut state.stack, pc)? != Type::Bool {
                     return Err(format!("assert requires Bool at instruction {pc}"));

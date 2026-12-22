@@ -1943,6 +1943,8 @@ impl Instance {
                     native_direct_frames_6 as *const () as *const u8,
                     native_direct_frames_7 as *const () as *const u8,
                     native_direct_frames_8 as *const () as *const u8,
+                    native_direct_show_1 as *const () as *const u8,
+                    native_direct_show_2 as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -6174,6 +6176,10 @@ impl Instance {
                 input_value_allocation(value),
                 Span::default(),
             )?;
+        }
+        let mut args = args;
+        for value in &mut args {
+            guion_vm_core::adopt_record_names(value, &self.artifact.records);
         }
         let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
         self.steps_used = budget.steps_used();
@@ -14494,6 +14500,8 @@ native_direct_operation_entry!(
     native_backend::NATIVE_BRIDGE_FRAMES,
     8
 );
+native_direct_operation_entry!(native_direct_show_1, native_backend::NATIVE_BRIDGE_SHOW, 1);
+native_direct_operation_entry!(native_direct_show_2, native_backend::NATIVE_BRIDGE_SHOW, 2);
 native_direct_operation_entry!(native_direct_list_1, native_backend::NATIVE_BRIDGE_LIST, 1);
 native_direct_operation_entry!(native_direct_list_2, native_backend::NATIVE_BRIDGE_LIST, 2);
 native_direct_operation_entry!(native_direct_list_3, native_backend::NATIVE_BRIDGE_LIST, 3);

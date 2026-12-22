@@ -2363,6 +2363,28 @@ impl NativeBackend {
                         builder.seal_block(holds);
                         stack.push(builder.ins().iconst(types::I64, 0));
                     }
+                    Op::AssertFail { operands, message } => {
+                        let taken = usize::from(*operands) * 2 + usize::from(*message);
+                        stack.truncate(
+                            stack
+                                .len()
+                                .checked_sub(taken)
+                                .ok_or_else(|| "stack underflow".to_owned())?,
+                        );
+                        // The failure replays in the VM, which raises it with the values. The
+                        // branch that is never taken keeps the code after it reachable.
+                        let never = builder.ins().iconst(types::I8, 0);
+                        let beyond = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip],
+                        );
+                        builder.ins().brif(never, beyond, &[], fallback, &exit_args);
+                        builder.switch_to_block(beyond);
+                        builder.seal_block(beyond);
+                    }
                     Op::Add | Op::Subtract | Op::Multiply => {
                         let right = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let left = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -5331,6 +5353,8 @@ impl NativeBackend {
                     | Op::TextReplace
                     | Op::TextTrim
                     | Op::NumberToText
+                    | Op::Show(_)
+                    | Op::Format(_)
                     | Op::TextLower
                     | Op::TextUpper
                     | Op::TextJoin

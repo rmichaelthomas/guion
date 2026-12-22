@@ -395,6 +395,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "TomlRender" => Op::TomlRender,
         "CalendarParse" => Op::CalendarParse,
         "Assert" => Op::Assert,
+        show if show.starts_with("Show.") => Op::Show(guion_model::ShowFunction::from_op_name(
+            &show["Show.".len()..],
+        )?),
         "Print" => Op::Print,
         "PrintErr" => Op::PrintErr,
         "ParallelMap" => return None,

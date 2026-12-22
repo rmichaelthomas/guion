@@ -134,8 +134,9 @@ pub(crate) const NATIVE_BRIDGE_NUMBER_TO_TEXT: i64 = 43;
 pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
+pub(crate) const NATIVE_BRIDGE_SHOW: i64 = 47;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 54] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 56] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -190,6 +191,8 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 54] = [
     "frames_6",
     "frames_7",
     "frames_8",
+    "show_1",
+    "show_2",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -310,6 +313,7 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::TextJoin => Some(NATIVE_BRIDGE_TEXT_JOIN),
         Op::Length => Some(NATIVE_BRIDGE_TEXT_LENGTH),
         Op::NumberToText => Some(NATIVE_BRIDGE_NUMBER_TO_TEXT),
+        Op::Show(_) | Op::Format(_) => Some(NATIVE_BRIDGE_SHOW),
         Op::TextLower => Some(NATIVE_BRIDGE_TEXT_LOWER),
         Op::TextUpper => Some(NATIVE_BRIDGE_TEXT_UPPER),
         Op::Frames(function) if native_frames_function(*function) => Some(NATIVE_BRIDGE_FRAMES),
@@ -428,6 +432,8 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::TextLower => Some(44),
         Op::TextUpper => Some(45),
         Op::Frames(function) if native_frames_function(*function) => Some(45 + function.arity()),
+        // Slots 54 and 55 hold the show instructions of one and two operands.
+        Op::Show(_) | Op::Format(_) => guion_vm_core::show_arity(op).map(|arity| 53 + arity),
         _ => None,
     }
 }
@@ -522,6 +528,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextSplit | Op::TextJoin => Some(2),
         Op::TextTrim | Op::Length | Op::NumberToText | Op::TextLower | Op::TextUpper => Some(1),
         Op::Array(function, _) => Some(function.arity()),
+        Op::Show(_) | Op::Format(_) => guion_vm_core::show_arity(op),
         Op::ArraySetLocal(_) => Some(3),
         Op::List(function) => Some(function.arity()),
         _ => None,
@@ -3831,6 +3838,25 @@ fn infer_native_types(
                 }
                 state.stack.push(Type::Unit);
             }
+            // Always deoptimizes, so its operands may be of any type machine code holds.
+            Op::AssertFail { operands, message } => {
+                for _ in 0..usize::from(*operands) * 2 + usize::from(*message) {
+                    state.stack.pop()?;
+                }
+            }
+            // Scalars and Text cross the bridge; a record, list or enum shown as text keeps the
+            // function in the interpreter.
+            Op::Show(_) | Op::Format(_) => {
+                for _ in 0..guion_vm_core::show_arity(op)? {
+                    if !matches!(
+                        state.stack.pop()?,
+                        Type::Int | Type::Float64 | Type::Bool | Type::Text
+                    ) {
+                        return None;
+                    }
+                }
+                state.stack.push(Type::Text);
+            }
             Op::Add | Op::Subtract | Op::Multiply | Op::Divide => {
                 let right = state.stack.pop()?;
                 let left = state.stack.pop()?;
@@ -4998,6 +5024,8 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TextReplace
         | Op::TextTrim
         | Op::NumberToText
+        | Op::Show(_)
+        | Op::Format(_)
         | Op::TextLower
         | Op::TextUpper
         | Op::TextJoin
@@ -5529,6 +5557,8 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
             | Op::TextReplace
             | Op::TextTrim
             | Op::NumberToText
+            | Op::Show(_)
+            | Op::Format(_)
             | Op::TextLower
             | Op::TextUpper
             | Op::TextJoin
@@ -5985,6 +6015,7 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                     | Op::MakeRecord(_, _)
                     | Op::GetField(_, _)
                     | Op::Assert
+                    | Op::AssertFail { .. }
                     | Op::MakeNone
                     | Op::MakeSome
                     | Op::IsSome
@@ -6398,6 +6429,10 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::Length | Op::GetField(_, _) => (1, 1),
         Op::Array(function, _) => (function.arity(), 1),
         Op::List(function) => (function.arity(), 1),
+        Op::Show(_) | Op::Format(_) => (guion_vm_core::show_arity(op)?, 1),
+        Op::AssertFail { operands, message } => {
+            (usize::from(*operands) * 2 + usize::from(*message), 0)
+        }
         Op::Index => (2, 1),
         Op::MakeRecord(_, count) => (*count, 1),
         Op::MakeList(count) => (*count, 1),
