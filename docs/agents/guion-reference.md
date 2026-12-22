@@ -9,7 +9,7 @@ Generated from the current Guion language contract, builtin signature catalog, s
 - Source is UTF-8. Newlines separate statements. Four spaces define one indentation level; tabs and mixed indentation are errors. `#` begins a line comment.
 - Inside `(`, `[` and `{` a line break is only space: the lines that follow may be indented any way and may hold comments or nothing, and no block starts there. A comma may follow the last item of a list or map literal, a call, a parameter list or a type list. A bracket that is never closed, or that is still open where a line begins a new statement, is `E_BRACKET_UNCLOSED`, and one closed by the wrong bracket is `E_BRACKET_MISMATCH`; both are reported at the bracket that opens.
 - A source file is a module. It contains one or more `fn name(parameter: Type, ...) -> Type:` declarations and may declare records with `record Name:` followed by indented `field: Type` declarations. `import "relative-path.gu"` loads another source file; `pub import "relative-path.gu"` also re-exports that module's public declarations to downstream importers. The imported module's `pub fn` and `pub record` declarations become available by their declared names. Private declarations remain local to their module. Imports are resolved from the importing file and must stay inside the project root. The graph is limited to 512 files, 128 import levels, 8 MiB per source file, and 64 MiB total source text. Duplicate declaration names and cycles are errors. Types in this executable subset are `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `Json`, `JsonError`, `FileError`, `HttpError`, `TaskError`, `List[T]`, `Map[Text, T]`, `Option[T]`, `Result[T, E]`, `Array[e]` (artifact format 62; see Runtime rules), and declared record names.
-- `let NAME = value` or `let NAME: Type = value` at the top level declares a constant, and `pub let` exports it, as functions are exported and imported. The value is a literal, or an operation, list, map, record or variant made of literals and earlier constants, with no function calls (`E_CONST_VALUE`, `E_CONST_ORDER`). A constant is not assigned, and `var` at the top level is `E_VAR_TOP_LEVEL`. See `docs/reference.md`.
+- `let NAME = value` or `let NAME: Type = value` at the top level declares a constant, and `pub let` exports it, as functions are exported and imported. The value is a literal, or an operation, list, map, record or variant made of literals and earlier constants, with no function calls (`E_CONST_VALUE`, `E_CONST_ORDER`). It is worked out when the program is built: a failure in it is an error of the build, and every use shares the one value. A constant is not assigned, and `var` at the top level is `E_VAR_TOP_LEVEL`. See `docs/reference.md`.
 - A parameter of a top-level `fn` may have a default, `name: Type = value`, with the value rule of constants; parameters with defaults come last (`E_DEFAULT_ARGUMENT`, `E_DEFAULT_ORDER`). A call by name may give arguments positionally and then as `name=value` in any order, evaluated in the order written (`E_CALL_KEYWORD`, `E_CALL_ARITY`). A function value keeps its full type: no names, no defaults.
 - The entry point is `fn main() -> Int:` or `fn main() -> Unit:` in the project entry module. Calls resolve statically to local declarations, explicitly imported public declarations, or host functions such as `print(value)`. A single source file can be compiled without a project only when it has no imports.
 - `extern host "namespace:function" fn alias(parameter: Type, ...) -> Type` (artifact format 95) declares a function the application embedding Guion provides. The target is a quoted `namespace:function`; each part matches `[a-z][a-z0-9_]*` and the namespace may join such parts with `.`. The signature may use `Int`, `Float64`, `Bool`, `Text`, `Bytes`, `Unit`, `List`, `Map`, records, `Option`, `Result` and `Json`; any other type (a task, `JsonError`, `FileError`, `HttpError`, `TaskError`, a native resource, a function value, an array, a `Map` with `Int` keys) is `E_EXTERN_HOST_TYPE`. A call passes every declared argument positionally; a keyword argument is `E_EXTERN_HOST_KEYWORD`, and arity and argument types are checked as for any call. A malformed target is `E_EXTERN_TARGET`, a language other than `python` or `host` is `E_EXTERN_LANGUAGE`, and `pub extern` is `E_EXTERN_PUBLIC`. The call compiles to `HostCall`, which counts as an outside effect wherever the compiler or runtime asks whether a function is pure (for example a sort key function). A native embedder registers a closure for each name on the runtime instance and grants the names in its `HostPolicy`; a call to a name that is not registered is `R_HOST_CALL_UNAVAILABLE`, and to a registered name that is not granted `R_HOST_CALL_DENIED`. A closure's error is `R_HOST_CALL_FAILED`, and a value of the wrong type is `R_CALL_TYPE`. The browser VM pauses at a call to a name the page listed in `capabilities` (ABI 1.1) and resumes with the page's answer; a pending call from inside a callback is `R_HOST_CALL_NESTED`. `guion run` and `guion test` provide no host functions. [host-functions.md](../docs/host-functions.md) describes how an embedder grants and answers them.
@@ -1871,6 +1871,7 @@ E_COMPRESS_TRAILING_DATA
 E_COMPRESS_TRUNCATED
 E_COMPRESS_UNSUPPORTED
 E_CONST_ORDER
+E_CONST_SIZE
 E_CONST_VALUE
 E_COOKIE_
 E_COOKIE_ATTRIBUTE_INVALID
@@ -2259,6 +2260,7 @@ E_TYPE_LIST_ITEM
 E_TYPE_MAP_EMPTY
 E_TYPE_MAP_KEY
 E_TYPE_MAP_VALUE
+E_TYPE_MISMATCH
 E_TYPE_OPERATOR
 E_TYPE_RETURN
 E_TYPE_UNKNOWN
@@ -2672,4 +2674,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:19ee8411a426873481f1f83f3ee52c7b48fba5559033ee390ae149676311938f. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:27e9604dfcd78cf45df8d0132a00ab2b96496cdd97c2df88d430837adc2af13a. Validated by `cargo xtask agent-reference --check`. -->

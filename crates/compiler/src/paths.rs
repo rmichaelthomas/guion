@@ -687,6 +687,9 @@ impl FnCompiler<'_> {
 
     fn no_index(&self, ty: &Type, span: Span) -> Diagnostic {
         let message = match ty {
+            Type::Record(name) if guion_model::is_tuple_name(name) => {
+                "a tuple cannot be changed by index; build a new one".to_owned()
+            }
             Type::Text => {
                 "a Text cannot be changed by index; build a new one with `+` or text_replace"
                     .to_owned()

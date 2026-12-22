@@ -228,6 +228,9 @@ impl FnCompiler<'_> {
         if name == SLICE {
             return self.slice(args, span).map(Some);
         }
+        if let Some(tuple) = self.tuple_builtin(name, args, expected, span)? {
+            return Ok(Some(tuple));
+        }
         if let Some(set) = self.set_builtin(name, args, keywords, None, expected, span)? {
             return Ok(Some(set));
         }

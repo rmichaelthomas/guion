@@ -646,3 +646,253 @@ fn set_add(a: Int, b: Int) -> Int:
         "record Set[T]:\n    item: T\n\nfn show(s: Set[Int]) -> Text:\n    return f\"{s}\"\n";
     assert_eq!(text(definitions, "set out = show(Set(4))"), "Set<Int>(4)");
 }
+
+#[test]
+fn tuples_are_values() {
+    let definitions = r#"record Holder:
+    pair: (Int, Text)
+
+fn divide(a: Int, b: Int) -> (Int, Int):
+    return (a // b, a % b)
+
+fn swap[A, B](p: (A, B)) -> (B, A):
+    let a, b = p
+    return (b, a)
+
+fn sum(p: (Int, Int)) -> Int:
+    let x, y = p
+    return x + y
+"#;
+    let out = text(
+        definitions,
+        r#"let q, r = divide(17, 5)
+let _, only = divide(9, 2)
+set out += f"{q} {r} {only} {divide(7, 2)} {divide(7, 2) == (3, 1)} {(1, \n)}\n""#
+            .replace("{(1, \\n)}", "{sum((2, 3))}")
+            .as_str(),
+    );
+    assert_eq!(out, "3 2 1 (3, 1) true 5\n");
+    let out = text(
+        definitions,
+        r#"let a = "a"
+var x, y = (1, a)
+set x += 10
+set out += f"{x} {y} {swap((x, y))}\n"
+var list: List[(Int, Text)] = []
+set list = list_push(list, (2, "b"))
+set list = list_push(list, (1, "a"))
+var m = {"k": (1, 2)}
+set m["k"] = (3, 4)
+let h = Holder((5, "h"))
+let t: (List[Int], Option[Int]) = ([], None)
+set out += f"{list} {m} {h} {h.pair} {t} {((1, 2), [3])} {set_of([(1)])}""#,
+    );
+    assert_eq!(
+        out,
+        "11 a (a, 11)\n[(2, b), (1, a)] {\"k\": (3, 4)} Holder((5, h)) (5, h) ([], None) ((1, 2), [3]) {1}"
+    );
+}
+
+#[test]
+fn for_takes_apart_maps_enumerations_and_lists_of_tuples() {
+    let out = text(
+        "",
+        r#"var m = {"b": 2, "a": 1}
+for k, v in m:
+    set out += f"{k}={v};"
+    set m[k] = v + 100
+set out += f" {m}\n"
+var n = {10: "ten", 2: "two"}
+for k, v in n:
+    set out += f"{k + 1}:{v};"
+set out += "\n"
+for i, x in enumerate([5, 6, 7, 8]):
+    if i == 1:
+        continue
+    if i == 3:
+        break
+    set out += f"{i}.{x};"
+for i, s in enumerate(set_of([30, 4])):
+    set out += f"{i}.{s};"
+set out += "\n"
+for a, b, c in [(1, 2, 3), (4, 5, 6)]:
+    set out += f"{a}{b}{c};"
+for _, b in [(1, 2)]:
+    set out += f"{b}""#,
+    );
+    assert_eq!(
+        out,
+        "a=1;b=2; {\"a\": 101, \"b\": 102}\n3:two;11:ten;\n0.5;2.7;0.4;1.30;\n123;456;2"
+    );
+}
+
+#[test]
+fn match_takes_tuples_apart() {
+    let definitions = r#"enum Shape:
+    Dot
+    Line(length: Int)
+
+fn describe(a: Int, b: Int) -> Text:
+    match (a, b):
+        (0, 0):
+            return "origin"
+        (0, y):
+            return f"y={y}"
+        (x, 0):
+            return f"x={x}"
+        _:
+            return "elsewhere"
+
+fn flags(a: Bool, b: Bool) -> Text:
+    match (a, b):
+        (true, true):
+            return "both"
+        (true, false):
+            return "first"
+        (false, _):
+            return "not first"
+
+fn options(p: (Option[Int], Option[Int])) -> Int:
+    match p:
+        (Some(a), Some(b)):
+            return a + b
+        (Some(a), None):
+            return a
+        (None, b):
+            match b:
+                Some(n):
+                    return -n
+                None:
+                    return 0
+
+fn shapes(s: Shape, name: Text) -> Text:
+    match (s, name):
+        (Dot, "d"):
+            return "named dot"
+        (Line(n), _):
+            return f"line {n}"
+        (_, other):
+            return f"other {other}"
+
+fn nested(p: Option[(Int, Text)]) -> Text:
+    match p:
+        Some((0, t)):
+            return f"zero {t}"
+        Some(pair):
+            return f"{pair}"
+        None:
+            return "none"
+"#;
+    let out = text(
+        definitions,
+        r#"let d = "d"
+let z = "z"
+set out += f"{describe(0, 0)} {describe(0, 2)} {describe(3, 0)} {describe(1, 1)}\n"
+set out += f"{flags(true, true)} {flags(true, false)} {flags(false, true)}\n"
+set out += f"{options((Some(1), Some(2)))} {options((Some(1), None))} {options((None, Some(4)))} {options((None, None))}\n"
+set out += f"{shapes(Dot, d)} {shapes(Dot, z)} {shapes(Line(3), d)}\n"
+set out += f"{nested(Some((0, z)))} {nested(Some((1, z)))} {nested(None)}""#,
+    );
+    assert_eq!(
+        out,
+        "origin y=2 x=3 elsewhere\nboth first not first\n3 1 -4 0\nnamed dot other z line 3\nzero z (1, z) none"
+    );
+}
+
+#[test]
+fn tuple_errors_read_as_the_source_does() {
+    let code = |body: &str| refused_in_main(body).0;
+    let message = |body: &str| refused_in_main(body).1;
+    assert_eq!(
+        message("let a, b = 3"),
+        "2 names take apart a tuple of 2 values, not Int"
+    );
+    assert_eq!(
+        message("let a, b, c = (1, 2)"),
+        "3 names take apart a tuple of 3 values, not (Int, Int)"
+    );
+    assert_eq!(
+        message("let t = (1, 2)\nprint(t.0)"),
+        "a tuple has no fields; take it apart with `let a, b = ...`"
+    );
+    assert_eq!(code("let t = (1, 2)\nprint(t.first)"), "E_FIELD_UNKNOWN");
+    assert_eq!(code("let t = (1, 2)\nprint(t[0])"), "E_TYPE_INDEX");
+    assert_eq!(code("print(())"), "E_SYNTAX");
+    assert_eq!(code("print((1,))"), "E_SYNTAX");
+    assert_eq!(
+        message("var a = 1\nvar b = 2\na, b = (b, a)"),
+        "to take a tuple apart write `let a, b = ...`"
+    );
+    assert_eq!(code("let p = enumerate([1])"), "E_ENUMERATE_CONTEXT");
+    assert_eq!(
+        code("for p in enumerate([1]):\n    print(p)"),
+        "E_ENUMERATE_CONTEXT"
+    );
+    assert_eq!(
+        message("for a, b in [1, 2]:\n    print(a)"),
+        "2 names take apart a tuple of 2 values, not Int"
+    );
+    assert_eq!(
+        code("for a, b, c in {\"a\": 1}:\n    print(a)"),
+        "E_TYPE_ITERATION"
+    );
+    assert_eq!(code("let a, a = (1, 2)"), "E_NAME_DUPLICATE");
+    assert_eq!(
+        message("match (1, 2):\n    (1, b):\n        print(b)"),
+        "match does not handle every value of this tuple; add a `_` arm for the others"
+    );
+    assert_eq!(
+        code("match (1, 2):\n    _:\n        print(1)\n    (1, b):\n        print(b)"),
+        "E_MATCH_DUPLICATE"
+    );
+    assert_eq!(
+        message("match 3:\n    (1, b):\n        print(b)\n    _:\n        print(0)"),
+        "the arms match a tuple of 2 values, but this value is Int"
+    );
+    let (_, wrong) = refused(
+        "fn f() -> (Int, Text):\n    return (\"a\", 1)\n\nfn main() -> Unit:\n    print(1)\n",
+    );
+    assert!(!wrong.contains("Record("), "{wrong}");
+    assert!(wrong.contains("(Int, Text)"), "{wrong}");
+}
+
+#[test]
+fn an_assert_shows_tuples_with_text_quoted() {
+    let (_, message) = fault("assert((1, \"a\") == (2, \"b\"))");
+    assert!(
+        message.contains("(1, \"a\")") && message.contains("(2, \"b\")"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_function_named_enumerate_wins() {
+    let definitions = "fn enumerate(xs: List[Int]) -> List[(Int, Int)]:\n    return [(xs[0], 9)]\n";
+    let out = text(
+        definitions,
+        "for a, b in enumerate([5]):\n    set out += f\"{a} {b}\"",
+    );
+    assert_eq!(out, "5 9");
+}
+
+#[test]
+fn sets_and_tuples_are_constants_and_defaults() {
+    let definitions = r#"let PRIMES: Set[Int] = set_of([2, 3, 5])
+let NONE_YET = set_new[Text]()
+let PAIR = (1, "one")
+let TABLE = [(1, PRIMES), (2, set_of([7]))]
+
+fn f(p: (Int, Text) = (2, "two"), s: Set[Int] = set_of([9])) -> Text:
+    return f"{p} {s}"
+"#;
+    let out = text(
+        definitions,
+        r#"var mine = PRIMES
+set mine = set_add(mine, 11)
+set out = f"{PRIMES} {mine} {NONE_YET} {PAIR} {TABLE} {f()}""#,
+    );
+    assert_eq!(
+        out,
+        "{2, 3, 5} {2, 3, 5, 11} {} (1, one) [(1, {2, 3, 5}), (2, {7})] (2, two) {9}"
+    );
+}

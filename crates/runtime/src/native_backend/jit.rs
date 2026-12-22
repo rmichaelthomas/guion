@@ -5364,6 +5364,7 @@ impl NativeBackend {
                     | Op::Array(_, _)
                     | Op::List(_)
                     | Op::MakeTypedMap(_)
+                    | Op::Constant(_)
                     | Op::JsonArray
                     | Op::MapKeys
                     | Op::JsonIndex

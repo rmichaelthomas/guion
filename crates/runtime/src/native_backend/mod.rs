@@ -135,8 +135,9 @@ pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 pub(crate) const NATIVE_BRIDGE_SHOW: i64 = 47;
+pub(crate) const NATIVE_BRIDGE_CONSTANT: i64 = 48;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 56] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 57] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -193,6 +194,7 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 56] = [
     "frames_8",
     "show_1",
     "show_2",
+    "constant",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -276,6 +278,31 @@ pub(crate) struct NativeTaggedValue {
     pub(crate) clone_charge_bytes: u64,
 }
 
+/// The most items of a constant machine code reads. Machine code makes its own copy of a
+/// constant's list at each entry from the interpreter, so a longer one is left to the
+/// interpreter, which shares the constant whatever its size.
+const MAX_NATIVE_CONSTANT_ITEMS: usize = 256;
+
+/// The constants machine code reads: text, lists of words and texts, maps of them, and records
+/// of them. Code that loads any other constant runs in the interpreter.
+fn native_constant_type(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
+    let scalar = |ty: &Type| matches!(ty, Type::Int | Type::Float64 | Type::Bool | Type::Text);
+    // A field that holds a collection would be made again at every read of it.
+    let plain_record = |ty: &Type| match ty {
+        Type::Record(name) => records
+            .iter()
+            .find(|record| record.name.as_str() == name.as_str())
+            .is_some_and(|record| record.fields.iter().all(|field| scalar(&field.ty))),
+        _ => false,
+    };
+    match ty {
+        Type::Text => true,
+        Type::List(item) => scalar(item) || plain_record(item),
+        Type::Map(item) => scalar(item),
+        _ => plain_record(ty),
+    }
+}
+
 pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
     match op {
         Op::JsonTryText => Some(NATIVE_BRIDGE_JSON_TRY_TEXT),
@@ -286,6 +313,7 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::Args => Some(NATIVE_BRIDGE_ARGS),
         Op::Equal | Op::NotEqual => Some(NATIVE_BRIDGE_TEXT_EQUAL),
         Op::PrintErr => Some(NATIVE_BRIDGE_PRINT_ERR),
+        Op::Constant(_) => Some(NATIVE_BRIDGE_CONSTANT),
         Op::MakeTypedMap(_) => Some(NATIVE_BRIDGE_MAKE_TYPED_MAP),
         Op::JsonArray => Some(NATIVE_BRIDGE_JSON_ARRAY),
         Op::MapKeys => Some(NATIVE_BRIDGE_MAP_KEYS),
@@ -390,6 +418,7 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::Equal | Op::NotEqual => Some(7),
         Op::PrintErr => Some(8),
         Op::MakeTypedMap(_) => Some(9),
+        Op::Constant(_) => Some(56),
         Op::JsonArray => Some(10),
         Op::MapKeys => Some(11),
         Op::JsonIndex => Some(12),
@@ -503,7 +532,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::Args => Some(0),
         Op::Equal | Op::NotEqual => Some(2),
         Op::PrintErr => Some(1),
-        Op::MakeTypedMap(_) => Some(0),
+        Op::MakeTypedMap(_) | Op::Constant(_) => Some(0),
         Op::JsonArray => Some(0),
         Op::MapKeys => Some(1),
         Op::JsonIndex => Some(2),
@@ -1992,6 +2021,9 @@ fn analysis_is_open(function: &Function, query: Query) -> bool {
 
 impl<'a> ListFlow<'a> {
     fn new(function: &'a Function, functions: &'a [Function]) -> Option<Self> {
+        if too_large_for_native(function) {
+            return None;
+        }
         let depths = stack_depths(function)?;
         let mut jump_targets = vec![false; function.code.len()];
         for instruction in &function.code {
@@ -3524,6 +3556,9 @@ fn infer_native_types(
     blocking_ip: &mut Option<usize>,
 ) -> Option<NativeTypeStates> {
     *blocking_ip = None;
+    if too_large_for_native(function) {
+        return None;
+    }
     // A list or map handed through a call, or updated and returned, is only updated in place
     // when its owner is known exactly, and machine code passes collections as shared handles
     // whose other holders it cannot see. Such functions run in the VM, where ownership is exact
@@ -3724,9 +3759,23 @@ fn infer_native_types(
     let mut locals_at_ip = vec![None; function.code.len()];
     states[0] = Some(initial);
     let mut pending = VecDeque::from([0]);
+    // The same bounds as `too_large_for_native`, counted as the rows are made: a function with
+    // an instruction `stack_depths` does not know is measured only here.
+    let targets = jump_targets(function);
+    let (mut cells, mut join_cells) = (0_usize, 0_usize);
     while let Some(ip) = pending.pop_front() {
         *blocking_ip = Some(ip);
         let mut state = states[ip].clone()?;
+        if stack_at_ip[ip].is_none() {
+            let width = state.stack.len().saturating_add(function.local_count);
+            cells = cells.saturating_add(width);
+            if targets[ip] {
+                join_cells = join_cells.saturating_add(width);
+            }
+            if cells > MAX_NATIVE_ANALYSIS_CELLS || join_cells > MAX_NATIVE_JOIN_CELLS {
+                return None;
+            }
+        }
         stack_at_ip[ip] = Some(state.stack.clone());
         locals_at_ip[ip] = Some(state.locals.clone());
         let op = &function.code[ip].op;
@@ -3741,6 +3790,14 @@ fn infer_native_types(
             Op::Const(Value::Float64(_)) => state.stack.push(Type::Float64),
             Op::Const(Value::Bool(_)) => state.stack.push(Type::Bool),
             Op::Const(Value::Unit) => state.stack.push(Type::Unit),
+            Op::Constant(constant) => {
+                if !native_constant_type(&constant.ty, records)
+                    || constant.extent.collection_items > MAX_NATIVE_CONSTANT_ITEMS
+                {
+                    return None;
+                }
+                state.stack.push(constant.ty.clone());
+            }
             Op::Load(slot) => state.stack.push(state.locals.get(*slot)?.clone()?),
             Op::GetField(record_index, field_index) => {
                 let definition = records.get(*record_index)?;
@@ -3795,6 +3852,13 @@ fn infer_native_types(
                             | Op::Unwrap
                             | Op::GetError
                     )
+                    // A constant's list is shared by every use of it: a local that only reads
+                    // it may hold it here, and one that is updated stays in the interpreter.
+                    && !(matches!(function.code.get(ip.wrapping_sub(1))?.op, Op::Constant(_))
+                        && !function.code.iter().any(|instruction| {
+                            matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
+                                if updated == *slot)
+                        }))
                     && !owner_tracked_local(function, functions, *slot)
                 {
                     return None;
@@ -5044,6 +5108,8 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         Op::JsonSetLocal(_) => false,
         Op::JsonPushLocal(_) => false,
         Op::ArraySetLocal(_) => false,
+        // A constant list, text or record is made without the value bridge; a map needs it.
+        Op::Constant(constant) => matches!(constant.ty, Type::Map(_) | Type::IntMap(_)),
         Op::Args
         | Op::FileNextLine
         | Op::JsonParse
@@ -5525,6 +5591,10 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
 }
 
 fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
+    // A constant list is made once in a call; any other constant value at every use.
+    if let Op::Constant(constant) = op {
+        return !matches!(constant.ty, Type::List(_));
+    }
     matches!(
         op,
         Op::Args
@@ -5654,6 +5724,15 @@ fn native_eligibility_report(
                     reason_code: "mixed_value_bridge_disabled".into(),
                     reason: "function signature or bytecode requires the opt-in mixed-value native bridge".into(),
                     blocking_instruction: blocker,
+                    blocking_callee: None,
+                });
+            }
+            if too_large_for_native(function) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "function_too_large".into(),
+                    reason: "the function is too long, with too many locals or too deep a stack, to be analysed for machine code".into(),
+                    blocking_instruction: None,
                     blocking_callee: None,
                 });
             }
@@ -6402,7 +6481,7 @@ fn native_print_kind(value_type: &Type, records: &[guion_model::RecordDefinition
 /// How many operands an instruction takes from the stack and how many it leaves.
 fn stack_effect(op: &Op) -> Option<(usize, usize)> {
     Some(match op {
-        Op::Const(_) | Op::Load(_) | Op::Args => (0, 1),
+        Op::Const(_) | Op::Constant(_) | Op::Load(_) | Op::Args => (0, 1),
         Op::Store(_) | Op::Pop | Op::JumpIfFalse(_) | Op::Print | Op::PrintErr | Op::Return => {
             (1, 0)
         }
@@ -6485,6 +6564,53 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::Jump(_) => (0, 0),
         _ => return None,
     })
+}
+
+/// The most cells of the tables machine code's analyses keep, a row for every instruction and a
+/// column for every local and stack value. A function that needs more runs in the interpreter:
+/// those analyses, and the code generator after them, take memory and time that grow with the
+/// square of its length, so their size is bounded here.
+const MAX_NATIVE_ANALYSIS_CELLS: usize = 500_000;
+
+/// The most cells at the places jumps meet. Each costs the code generator far more than a cell
+/// elsewhere: it passes every value live there from each way in.
+const MAX_NATIVE_JOIN_CELLS: usize = 30_000;
+
+/// Which instructions some jump goes to.
+fn jump_targets(function: &Function) -> Vec<bool> {
+    let mut targets = vec![false; function.code.len()];
+    for instruction in &function.code {
+        if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+            if let Some(mark) = targets.get_mut(target) {
+                *mark = true;
+            }
+        }
+    }
+    targets
+}
+
+fn too_large_for_native(function: &Function) -> bool {
+    let rows = function.code.len();
+    let locals = function.local_count;
+    if rows.saturating_mul(locals.saturating_add(1)) > MAX_NATIVE_ANALYSIS_CELLS {
+        return true;
+    }
+    let Some(depths) = stack_depths(function) else {
+        return false;
+    };
+    let width = |ip: usize| {
+        depths
+            .get(ip)
+            .copied()
+            .flatten()
+            .map_or(locals, |depth| depth.saturating_add(locals))
+    };
+    let cells = (0..rows).fold(0_usize, |sum, ip| sum.saturating_add(width(ip)));
+    let targets = jump_targets(function);
+    let join_cells = (0..rows)
+        .filter(|ip| targets[*ip])
+        .fold(0_usize, |sum, ip| sum.saturating_add(width(ip)));
+    cells > MAX_NATIVE_ANALYSIS_CELLS || join_cells > MAX_NATIVE_JOIN_CELLS
 }
 
 fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {

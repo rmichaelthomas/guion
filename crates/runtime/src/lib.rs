@@ -1945,6 +1945,7 @@ impl Instance {
                     native_direct_frames_8 as *const () as *const u8,
                     native_direct_show_1 as *const () as *const u8,
                     native_direct_show_2 as *const () as *const u8,
+                    native_direct_constant as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -14502,6 +14503,11 @@ native_direct_operation_entry!(
     native_direct_frames_8,
     native_backend::NATIVE_BRIDGE_FRAMES,
     8
+);
+native_direct_operation_entry!(
+    native_direct_constant,
+    native_backend::NATIVE_BRIDGE_CONSTANT,
+    0
 );
 native_direct_operation_entry!(native_direct_show_1, native_backend::NATIVE_BRIDGE_SHOW, 1);
 native_direct_operation_entry!(native_direct_show_2, native_backend::NATIVE_BRIDGE_SHOW, 2);

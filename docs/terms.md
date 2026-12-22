@@ -214,6 +214,15 @@ in a list) may run any function the program forms as a value, so what those func
 `possible` (shown as "may reach") rather than `proven`. Each flow names the function path from
 the entry point, the effect's position, and where the label was read (`origins`).
 
+The message of an error goes to stderr, so a value shown in one is a flow to `output.stderr`: the
+two sides of a failed `assert` of a comparison, the message of `assert(condition, message)`, and
+the error that `unwrap` of an `Err` reports. A plain `assert(flag)` and `unwrap` of an empty
+`Option` show no value, and neither does an `unwrap` the program has made sure of, as in the
+`Ok` arm of a `match` or under `if is_ok(result):`.
+
+As with `print`, a label is seen where its field is read. Showing a whole record, as in
+`print(participant)` or a failed comparison of two records, is a flow that carries no label.
+
 A labelled program's surface says `"labels_tracked": true`. There, a flow with `data: null`
 carries no labelled data, so a rule about one label does not apply to it; without labels, such a
 flow is `cannot_tell` under a rule about one label, because nothing says what it carries. A program

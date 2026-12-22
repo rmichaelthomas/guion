@@ -42,6 +42,7 @@ mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
+mod persist;
 mod show;
 pub use collection_host::run_collection_instruction;
 pub use json_host::run_json_instruction;
@@ -102,6 +103,7 @@ pub mod xml_host;
 pub mod yaml;
 pub mod zip;
 pub mod zstd;
+pub use persist::{SharedSlots, SharedStack};
 pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
 pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
@@ -1563,6 +1565,22 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     instruction.span,
                 )?;
                 push_stack!(clone_value_fast(v))
+            }
+            Op::Constant(constant) => {
+                // Its sizes are known, so a use within the limits costs the same whatever its size.
+                if !constant_within_limits(constant, limits) {
+                    if let Some(error) =
+                        value_limit_error_at_boundary(&constant.value, limits, instruction.span)
+                    {
+                        return Err(error);
+                    }
+                }
+                charge_allocation(
+                    budget.as_ref(),
+                    cloned_value_allocation_fast(&constant.value),
+                    instruction.span,
+                )?;
+                push_stack!(clone_value_fast(&constant.value))
             }
             Op::Pop => {
                 pop!();
@@ -5735,6 +5753,7 @@ impl Drop for VmFrameProfileTimer {
 pub fn opcode_profile_name(op: &Op) -> &'static str {
     match op {
         Op::Const(_) => "Const",
+        Op::Constant(_) => "Constant",
         Op::Load(_) => "Load",
         Op::Store(_) => "Store",
         Op::Pop => "Pop",
@@ -6719,7 +6738,7 @@ pub fn allocation_limit_error(budget: &Budget, bytes: usize, span: Span) -> Runt
 
 /// The clone charge for the common values, without a call.
 #[inline(always)]
-fn cloned_value_allocation_fast(value: &Value) -> usize {
+pub fn cloned_value_allocation_fast(value: &Value) -> usize {
     match value {
         Value::Int(_) | Value::Bool(_) | Value::Float64(_) | Value::Unit | Value::OptionNone => 0,
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
@@ -6759,6 +6778,14 @@ fn drop_value_fast(value: Value) {
     if owns_nothing {
         std::mem::forget(value);
     }
+}
+
+/// Whether nothing inside a constant is larger than the runtime's limits allow.
+#[inline]
+pub fn constant_within_limits(constant: &guion_model::Constant, limits: &VmLimits) -> bool {
+    constant.extent.collection_items <= limits.max_collection_items
+        && constant.extent.text_bytes <= limits.max_text_bytes
+        && constant.extent.integer_digits <= limits.max_integer_digits
 }
 
 #[inline]
@@ -7260,70 +7287,7 @@ fn find_record<'a>(
         })
 }
 
-/// Gives every enum value inside `value` its definition's name, which carries the variants
-/// `print` shows. A value made by the program already has it; one that came from outside (an
-/// `invoke` argument, a host function's answer) was named by text alone. Call it only on a value
-/// that `value_matches` accepted.
-pub fn adopt_record_names(value: &mut Value, records: &[guion_model::RecordDefinition]) {
-    if records
-        .iter()
-        .any(|record| !record.name.variants().is_empty())
-    {
-        adopt_within(value, records);
-    }
-}
-
-fn adopt_within(value: &mut Value, records: &[guion_model::RecordDefinition]) {
-    match value {
-        Value::Record(name, fields) => {
-            let Some(definition) = find_record(records, name) else {
-                return;
-            };
-            if !guion_model::RecordName::ptr_eq(name, &definition.name) {
-                *name = definition.name.clone();
-            }
-            if fields.iter().any(may_hold_record) {
-                for field in Shared::make_mut(fields) {
-                    adopt_within(field, records);
-                }
-            }
-        }
-        Value::List(items) if items.iter().any(may_hold_record) => {
-            for item in Shared::make_mut(items) {
-                adopt_within(item, records);
-            }
-        }
-        Value::Map(items)
-            if items
-                .iter_unordered()
-                .any(|(_, item)| may_hold_record(item)) =>
-        {
-            let keys: Vec<_> = items.iter_unordered().map(|(key, _)| key.clone()).collect();
-            let items = Shared::make_mut(items);
-            for key in keys {
-                if let Some(item) = items.get_mut(&key) {
-                    adopt_within(item, records);
-                }
-            }
-        }
-        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
-            adopt_within(inner, records);
-        }
-        _ => {}
-    }
-}
-
-fn may_hold_record(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Record(..)
-            | Value::List(_)
-            | Value::Map(_)
-            | Value::OptionSome(_)
-            | Value::ResultOk(_)
-            | Value::ResultErr(_)
-    )
-}
+pub use guion_model::adopt_record_names;
 
 /// A record, or an option or result around one.
 fn holds_record(value: &Value) -> bool {
