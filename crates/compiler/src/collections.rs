@@ -7,7 +7,7 @@ use guion_model::{CollectionFunction, Op};
 impl FnCompiler<'_> {
     /// Whether the program has something of its own called `name`, which wins over a built-in
     /// added after programs could already use the name.
-    fn has_own(&self, name: &str) -> bool {
+    pub(super) fn has_own(&self, name: &str) -> bool {
         self.locals.contains_key(name)
             || self.visible_functions.contains_key(name)
             || self.visible_externals.contains_key(name)
@@ -17,7 +17,7 @@ impl FnCompiler<'_> {
                     || self.record_generics.contains_key(name)))
     }
 
-    fn check_builtin_call(
+    pub(super) fn check_builtin_call(
         &self,
         name: &str,
         arity: usize,
@@ -105,7 +105,7 @@ impl FnCompiler<'_> {
 
     /// Puts on the stack what a function that changes a collection of type `collection` takes
     /// after it: `args[1..]`.
-    fn collection_operands(
+    pub(super) fn collection_operands(
         &mut self,
         name: &str,
         collection: &Type,

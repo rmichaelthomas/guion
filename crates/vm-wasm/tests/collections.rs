@@ -223,3 +223,191 @@ fn the_built_ins_check_their_types() {
         "E_ASSIGN_IMMUTABLE"
     );
 }
+
+#[test]
+fn an_index_is_assigned_in_lists_and_maps() {
+    let out = text(
+        "",
+        r#"var xs = [1, 2, 3]
+let before = xs
+set xs[0] = 10
+set xs[len(xs) - 1] += xs[0]
+set xs[1] *= 7
+var i = 2
+set xs[i] //= 2
+set out += f"{xs} {before}\n"
+var m = {"a": 1}
+set m["b"] = 2
+set m["a"] = 5
+set m["b"] += 10
+let k = "a"
+set m[k] -= 1
+set out += f"{m}\n"
+var n: Map[Int, Text] = {}
+set n[10] = "x"
+set n[2 + 2] = "y"
+set n[10] += "z"
+set out += f"{n}\n"
+var fs = [1.5]
+set fs[0] += 1.0
+var ts = ["a"]
+set ts[0] += "b"
+set out += f"{fs} {ts}""#,
+    );
+    assert_eq!(
+        out,
+        "[10, 14, 6] [1, 2, 3]\n{\"a\": 4, \"b\": 12}\n{\"10\": xz, \"4\": y}\n[2.5] [ab]"
+    );
+}
+
+#[test]
+fn paths_go_through_fields_and_indexes() {
+    let definitions = r#"record Item:
+    name: Text
+    tags: List[Text]
+    count: Int
+
+record Store:
+    items: List[Item]
+    by_name: Map[Text, Item]
+    grid: List[List[Int]]
+"#;
+    let out = text(
+        definitions,
+        r#"var none_list: List[Text] = []
+var s = Store([Item("a", none_list, 0)], {"a": Item("a", none_list, 0)}, [[1, 2], [3, 4]])
+let before = s
+set s.items[0].count += 1
+set s.items[0].tags = list_push(s.items[0].tags, "t")
+set s.by_name["a"].count = 7
+set s.by_name["a"].tags = list_insert(s.by_name["a"].tags, 0, "u")
+set s.grid[1][0] = 30
+set s.grid[0][1] += s.grid[1][1]
+set out += f"{s.items} {s.by_name} {s.grid}\n"
+set out += f"{before.items} {before.grid}\n"
+var grid = [[1], [2]]
+let old = grid
+set grid[0][0] = grid[1][0] + 100
+set grid[1] = list_push(grid[1], 9)
+set out += f"{grid} {old}\n"
+var groups = {"x": [1]}
+set groups["x"] = list_push(groups["x"], 2)
+set groups["x"][0] += 40
+set groups["y"] = []
+set groups["y"] = list_push(groups["y"], 3)
+set out += f"{groups}\n"
+var deep = [{"k": [[0]]}]
+set deep[0]["k"][0][0] = 5
+var people = [Item("b", none_list, 1)]
+set people[0].count += 1
+set people[0].name = "c"
+set out += f"{deep} {people}""#,
+    );
+    assert_eq!(
+        out,
+        "[Item(a, [t], 1)] {\"a\": Item(a, [u], 7)} [[1, 6], [30, 4]]\n\
+         [Item(a, [], 0)] [[1, 2], [3, 4]]\n\
+         [[102], [2, 9]] [[1], [2]]\n\
+         {\"x\": [41, 2], \"y\": [3]}\n\
+         [{\"k\": [[5]]}] [Item(c, [], 2)]"
+    );
+}
+
+#[test]
+fn an_index_is_evaluated_once() {
+    let definitions = r#"fn pick(i: Int) -> Int:
+    print(f"pick {i}")
+    return i
+"#;
+    let source = format!(
+        "{definitions}\nfn main() -> Unit:\n    var xs = [[1, 2]]\n    set xs[pick(0)][pick(1)] += 5\n    set xs[pick(0)] = [pick(7)]\n    print(xs)\n"
+    );
+    let mut instance = Runtime::vm_only()
+        .load(
+            compile("collections.gu", &source).unwrap(),
+            HostPolicy::default(),
+        )
+        .unwrap();
+    instance.invoke("main", vec![]).unwrap();
+    assert_eq!(
+        instance.take_output(),
+        "pick 0\npick 1\npick 0\npick 7\n[[7]]\n"
+    );
+}
+
+#[test]
+fn a_missing_index_or_key_is_an_error() {
+    assert_eq!(fault("var xs = [1]\nset xs[1] = 2").0, "R_LIST_INDEX");
+    assert_eq!(fault("var xs = [1]\nset xs[-1] = 2").0, "R_LIST_INDEX");
+    assert_eq!(fault("var xs = [1]\nset xs[1] += 2").0, "R_INDEX_BOUNDS");
+    assert_eq!(
+        fault("var m = {\"a\": 1}\nset m[\"b\"] += 2"),
+        (
+            "R_MAP_KEY_MISSING".to_owned(),
+            "map has no key `b`".to_owned()
+        )
+    );
+    assert_eq!(
+        fault("var g = [[1]]\nset g[3][0] = 2"),
+        (
+            "R_LIST_INDEX".to_owned(),
+            "index 3 is out of range for length 1".to_owned()
+        )
+    );
+    assert_eq!(
+        fault("var m = {\"a\": [1]}\nset m[\"b\"][0] = 2").0,
+        "R_MAP_KEY_MISSING"
+    );
+}
+
+#[test]
+fn the_target_of_an_index_assignment_is_a_var() {
+    assert_eq!(
+        refused_in_main("let xs = [1]\nset xs[0] = 2"),
+        (
+            "E_ASSIGN_IMMUTABLE".to_owned(),
+            "`xs` is immutable; declare it with `var` to assign it".to_owned()
+        )
+    );
+    assert_eq!(
+        refused(
+            "fn f(xs: List[Int]) -> Unit:\n    set xs[0] = 2\n\nfn main() -> Unit:\n    f([1])\n"
+        )
+        .0,
+        "E_ASSIGN_IMMUTABLE"
+    );
+    assert_eq!(
+        refused_in_main("var xs = [1]\nxs[0] = 5"),
+        (
+            "E_STMT_EXPR".to_owned(),
+            "to change a value write `set` first: `set xs[0] = ...`".to_owned()
+        )
+    );
+    assert_eq!(
+        refused_in_main("var m = {\"a\": 1}\nm[\"a\"] += 5").1,
+        "to change a value write `set` first: `set m[\"a\"] = ...`"
+    );
+    assert_eq!(
+        refused_in_main("var x = 1\nx = 5").1,
+        "to change a value write `set` first: `set x = ...`"
+    );
+    assert_eq!(
+        refused_in_main("var xs = [1]\nset xs[0:1] = [2]").0,
+        "E_ASSIGN_SLICE"
+    );
+    assert_eq!(
+        refused_in_main("var t = \"ab\"\nset t[0] = \"c\"").1,
+        "a Text cannot be changed by index; build a new one with `+` or text_replace"
+    );
+    assert_eq!(
+        refused_in_main("var xs = [1]\nset xs[0] = \"c\""),
+        (
+            "E_TYPE_ASSIGN".to_owned(),
+            "cannot assign Text to `xs[0]`, which holds Int".to_owned()
+        )
+    );
+    assert_eq!(
+        refused_in_main("var xs = [1]\nset xs[\"a\"] = 2").1,
+        "list index must be Int"
+    );
+}

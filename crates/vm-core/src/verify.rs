@@ -492,13 +492,14 @@ fn value_type(value: &Value) -> Option<Type> {
     })
 }
 
-/// Checks what a collection function takes besides the collection itself.
+/// Checks what a collection function takes besides the collection itself. The type it gives
+/// back is that of an item moved out of the collection, which `TakeItem` leaves on the stack.
 fn verify_collection_arguments(
     function: &guion_model::CollectionFunction,
     collection: &Type,
     stack: &mut Vec<Type>,
     pc: usize,
-) -> Result<(), String> {
+) -> Result<Option<Type>, String> {
     use guion_model::CollectionFunction as C;
     let wrong = || {
         format!(
@@ -523,9 +524,21 @@ fn verify_collection_arguments(
             }
         }
         (C::MapValues | C::IntMapKeys | C::IntMapValues, Type::Map(_)) => {}
+        (C::TakeItem, Type::List(item)) => {
+            if pop_type(stack, pc)? != Type::Int {
+                return Err(wrong());
+            }
+            return Ok(Some((**item).clone()));
+        }
+        (C::TakeItem, Type::Map(item)) => {
+            if pop_type(stack, pc)? != Type::Text {
+                return Err(wrong());
+            }
+            return Ok(Some((**item).clone()));
+        }
         _ => return Err(wrong()),
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Pops the operands of `Op::Collection` and gives the collection's type.
@@ -1158,7 +1171,11 @@ fn verify_stack_recording(
                         function.builtin_name()
                     ));
                 }
-                verify_collection_arguments(function, &collection, &mut state.stack, pc)?;
+                if let Some(taken) =
+                    verify_collection_arguments(function, &collection, &mut state.stack, pc)?
+                {
+                    state.stack.push(taken);
+                }
             }
             Op::List(function) => {
                 use guion_model::ListFunction as L;

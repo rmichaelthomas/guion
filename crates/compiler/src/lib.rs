@@ -14,6 +14,8 @@ use std::{
 
 mod builtin_catalog;
 mod collections;
+mod paths;
+use paths::{indexed_container, ON_STACK, SET_PATH};
 
 /// Opt-in timings for source-module loading and function lowering.
 #[derive(Clone, Debug, Default)]
@@ -2150,17 +2152,13 @@ impl Parser {
                     target.push('.');
                     target.push_str(&field.text);
                 }
+                // `set xs[i] = e`, `set m[k].count += 1`: a path with an index in it.
+                if self.cur().is("[") {
+                    return self.indexed_assignment(&target, n.span, t.span);
+                }
                 // `set x += e` (also `-=`, `*=`, `/=`, `//=`, `%=`) is `set x = x + e`. The two
                 // characters must touch, so `set x + = e` stays an error.
-                let compound = ["+", "-", "*", "//", "/", "%"]
-                    .into_iter()
-                    .find(|operator| {
-                        self.cur().is(operator)
-                            && self.tokens.get(self.at + 1).is_some_and(|next| {
-                                next.is("=") && next.span.start == self.cur().span.end
-                            })
-                    });
-                if let Some(operator) = compound {
+                if let Some(operator) = self.compound_operator() {
                     let operator_span = self.advance().span;
                     self.expect("=")?;
                     let operand = self.expr(0)?;
@@ -2333,6 +2331,7 @@ impl Parser {
                 Ok(Stmt::Match(value, arms, t.span))
             }
             _ => {
+                self.refuse_assignment_without_set()?;
                 let e = self.expr(0)?;
                 if !matches!(e, Expr::Call(_, _, _, _) | Expr::GenericCall(..)) {
                     return Err(diagnostic(
@@ -2588,6 +2587,18 @@ impl FunctionArgument {
 
 /// Every dotted prefix, including the root name, of the target of each `set record.field = ...`
 /// statement in `body` (nested blocks included): `set a.b.c = x` yields `a` and `a.b`.
+/// The records along `target`, such as `a` and `a.b` of `a.b.c`, whose fields are assigned.
+fn split_prefixes(target: &str, out: &mut HashSet<String>) {
+    let mut end = 0;
+    for part in target.split('.') {
+        end += part.len();
+        if end < target.len() {
+            out.insert(target[..end].to_owned());
+        }
+        end += 1;
+    }
+}
+
 fn split_targets_of(body: &[Stmt]) -> HashSet<String> {
     fn walk(body: &[Stmt], out: &mut HashSet<String>) {
         for statement in body {
@@ -2605,14 +2616,11 @@ fn split_targets_of(body: &[Stmt]) -> HashSet<String> {
                 {
                     out.insert(target.clone());
                 }
-                Stmt::Set(target, _, _) if target.contains('.') => {
-                    let mut end = 0;
-                    for part in target.split('.') {
-                        end += part.len();
-                        if end < target.len() {
-                            out.insert(target[..end].to_owned());
-                        }
-                        end += 1;
+                Stmt::Set(target, _, _) if target.contains('.') => split_prefixes(target, out),
+                // `set r.items[i] = v` updates the field `r.items` as `set r.items = ...` would.
+                Stmt::Expr(Expr::Call(call, arguments, _, _), _) if call == SET_PATH => {
+                    if let Some(container) = arguments.first().and_then(indexed_container) {
+                        split_prefixes(&container, out);
                     }
                 }
                 Stmt::If(_, yes, no, _) => {
@@ -4357,6 +4365,8 @@ struct FnCompiler<'a> {
     /// Dotted names (`record`, `record.inner`) that some `set` statement assigns a field of; a
     /// record variable with such a name is split into one hidden local per field.
     split_targets: HashSet<String>,
+    /// The type of the value `ON_STACK` stands for.
+    on_stack: Option<Type>,
     /// Nested functions that call each other, by the place each is declared: the group, and which
     /// member the declaration is.
     local_groups: HashMap<(usize, usize), (Rc<LocalFnGroup>, usize)>,
@@ -6041,6 +6051,10 @@ impl<'a> FnCompiler<'a> {
                     chain = Expr::Binary("+".to_owned(), Box::new(chain), Box::new(next), *span);
                 }
                 self.expr_with_expected(&chain, expected)
+            }
+            // The value a path update has just read, already on the stack.
+            Expr::Call(name, _, _, _) if name == ON_STACK => {
+                Ok(self.on_stack.take().expect("set_path set the type"))
             }
             Expr::Call(name, _, _, s) if name == "range" && !self.visible_functions.contains_key(name) => {
                 Err(diagnostic(
@@ -8687,6 +8701,9 @@ impl<'a> FnCompiler<'a> {
                 {
                     self.assert_with_values(args, *span)?;
                 }
+                Stmt::Expr(Expr::Call(name, args, _, _), span) if name == SET_PATH => {
+                    self.set_path(args, *span)?;
+                }
                 Stmt::Expr(Expr::Call(name, args, _, _), _) if name == LITERAL_MATCH_CHECK => {
                     let [value, Expr::Text(kind, _), Expr::Text(example, _)] = args.as_slice()
                     else {
@@ -10656,6 +10673,7 @@ fn compile_program_pass(
             boundary_args: Vec::new(),
             together_floors: Vec::new(),
             split_targets: split_targets_of(&f.body),
+            on_stack: None,
             local_groups: HashMap::new(),
         };
         compiler.check_defaults()?;

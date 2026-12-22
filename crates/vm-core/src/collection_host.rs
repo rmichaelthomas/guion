@@ -220,9 +220,58 @@ fn update(
             }
             Ok(None)
         }
+        CollectionFunction::TakeItem => take_item(target, arguments.pop(), budget, span).map(Some),
         CollectionFunction::MapValues
         | CollectionFunction::IntMapKeys
         | CollectionFunction::IntMapValues => Err(type_error(function, span)),
+    }
+}
+
+/// Moves the item at `at` out of the list or map in `target`, leaving `Unit` until the
+/// instructions that follow put an item back.
+fn take_item(
+    target: &mut Value,
+    at: Option<Value>,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let function = CollectionFunction::TakeItem;
+    match (target, at) {
+        (Value::List(items), at @ Some(Value::Int(_))) => {
+            let index = index_of(function, at, span)?;
+            let length = items.len();
+            if index >= length {
+                return Err(RuntimeError::new(
+                    "R_LIST_INDEX",
+                    format!("index {index} is out of range for length {length}"),
+                    span,
+                ));
+            }
+            if Shared::strong_count(items) > 1 {
+                charge_allocation(budget, list_bytes(false, length), span)?;
+            }
+            Ok(std::mem::replace(
+                &mut Shared::make_mut(items)[index],
+                Value::Unit,
+            ))
+        }
+        (Value::Map(map), Some(Value::Text(key))) => {
+            if !map.contains_key(&key) {
+                return Err(RuntimeError::new(
+                    "R_MAP_KEY_MISSING",
+                    format!("map has no key `{key}`"),
+                    span,
+                ));
+            }
+            if Shared::strong_count(map) > 1 {
+                charge_allocation(budget, map_copy_bytes(map), span)?;
+            }
+            let item = Shared::make_mut(map)
+                .get_mut(&key)
+                .ok_or_else(|| type_error(function, span))?;
+            Ok(std::mem::replace(item, Value::Unit))
+        }
+        _ => Err(type_error(function, span)),
     }
 }
 
@@ -279,7 +328,8 @@ fn read(
         }
         CollectionFunction::ListInsert
         | CollectionFunction::ListRemove
-        | CollectionFunction::MapRemove => Err(type_error(function, span)),
+        | CollectionFunction::MapRemove
+        | CollectionFunction::TakeItem => Err(type_error(function, span)),
     }
 }
 

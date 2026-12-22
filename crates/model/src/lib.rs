@@ -8152,16 +8152,21 @@ pub enum CollectionFunction {
     IntMapKeys,
     /// `map_values(m)` of a `Map[Int, T]`, in ascending key order.
     IntMapValues,
+    /// The item of a list or map at an index or key, moved out of the local that holds it, so
+    /// an update inside it (`set grid[i][j] = v`) copies nothing. The instructions that follow
+    /// put it back; only the local form exists.
+    TakeItem,
 }
 
 impl CollectionFunction {
-    pub const ALL: [CollectionFunction; 6] = [
+    pub const ALL: [CollectionFunction; 7] = [
         CollectionFunction::ListInsert,
         CollectionFunction::ListRemove,
         CollectionFunction::MapRemove,
         CollectionFunction::MapValues,
         CollectionFunction::IntMapKeys,
         CollectionFunction::IntMapValues,
+        CollectionFunction::TakeItem,
     ];
 
     pub fn code(self) -> u8 {
@@ -8185,6 +8190,7 @@ impl CollectionFunction {
             CollectionFunction::MapValues => "MapValues",
             CollectionFunction::IntMapKeys => "IntMapKeys",
             CollectionFunction::IntMapValues => "IntMapValues",
+            CollectionFunction::TakeItem => "TakeItem",
         }
     }
 
@@ -8196,6 +8202,7 @@ impl CollectionFunction {
             CollectionFunction::MapValues => "MapValuesLocal",
             CollectionFunction::IntMapKeys => "IntMapKeysLocal",
             CollectionFunction::IntMapValues => "IntMapValuesLocal",
+            CollectionFunction::TakeItem => "TakeItemLocal",
         }
     }
 
@@ -8221,6 +8228,7 @@ impl CollectionFunction {
             CollectionFunction::MapRemove => "map_remove",
             CollectionFunction::MapValues | CollectionFunction::IntMapValues => "map_values",
             CollectionFunction::IntMapKeys => "map_keys",
+            CollectionFunction::TakeItem => "set",
         }
     }
 
@@ -8229,7 +8237,9 @@ impl CollectionFunction {
     pub fn arity(self) -> usize {
         match self {
             CollectionFunction::ListInsert => 3,
-            CollectionFunction::ListRemove | CollectionFunction::MapRemove => 2,
+            CollectionFunction::ListRemove
+            | CollectionFunction::MapRemove
+            | CollectionFunction::TakeItem => 2,
             CollectionFunction::MapValues
             | CollectionFunction::IntMapKeys
             | CollectionFunction::IntMapValues => 1,
@@ -8243,6 +8253,7 @@ impl CollectionFunction {
             CollectionFunction::ListInsert
                 | CollectionFunction::ListRemove
                 | CollectionFunction::MapRemove
+                | CollectionFunction::TakeItem
         )
     }
 }

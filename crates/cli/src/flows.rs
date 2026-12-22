@@ -346,6 +346,11 @@ impl Analysis<'_> {
                 | Op::JsonSetLocal(slot)
                 | Op::ArraySetLocal(slot)
                 | Op::CollectionLocal(_, slot) => {
+                    // An item moved out of the collection carries what the collection holds.
+                    if shape.pushes > 0 {
+                        let item = locals.get(*slot).cloned().unwrap_or_default();
+                        pushed.push(item);
+                    }
                     if let Some(local) = locals.get_mut(*slot) {
                         local.join(&joined);
                         local.literal = None;

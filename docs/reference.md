@@ -482,6 +482,18 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 
 An index outside the list, a negative one included, is `R_LIST_INDEX`. Writing the result back to the variable it came from, `set xs = list_remove(xs, i)`, changes it in place when nothing else holds the value, as `list_push` does, so no copy of the list or map is made. `list_insert` and `list_remove` still move every item after `i`. A function of your own with one of these names is used instead.
 
+**Assigning by index** (artifact format 117). The target of `set` may have indexes in it, mixed with fields as needed:
+
+```
+set xs[i] = v            # replaces an existing item
+set m[k] = v             # inserts or replaces
+set xs[i] += 1           # also -=, *=, /=, //= and %=
+set r.items[i].count = 0
+set grid[i][j] = v
+```
+
+The variable at the start must be a `var`. Each index is evaluated once, left to right, and then the value. An index outside a list is `R_LIST_INDEX`; reading a missing item for a compound form, or going through a missing map key, is the error `xs[i]` and `m[k]` give. Only lists and maps can be changed this way. A slice is a value of its own and cannot be assigned (`E_ASSIGN_SLICE`). Items are changed where they are when nothing else holds them, so a loop of updates takes time in proportion to its length. Writing `xs[0] = 5` without `set` is an error that says to write `set`.
+
 ## Showing values
 
 `print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.
