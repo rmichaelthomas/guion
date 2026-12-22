@@ -5397,6 +5397,9 @@ fn discover_test_file(args: Vec<String>) -> Result<Vec<Vec<String>>, String> {
 struct TestOutcome {
     stdout: Option<String>,
     stderr: Option<String>,
+    /// What the test printed with `print` and with `eprint`.
+    program_stdout: String,
+    program_stderr: String,
     host_stderr: String,
     failed: bool,
     /// It stopped at the run's memory limit, which other tests share.
@@ -5466,6 +5469,8 @@ fn run_one_test(
         return Ok(TestOutcome {
             stdout: None,
             stderr: Some(format!("FAILED {}: {message}", test.name)),
+            program_stdout: String::new(),
+            program_stderr: String::new(),
             host_stderr: String::new(),
             failed: true,
             over_memory: false,
@@ -5518,6 +5523,8 @@ fn run_one_test(
         Ok(_) => TestOutcome {
             stdout: Some(format!("ok {}", test.name)),
             stderr: None,
+            program_stdout: String::new(),
+            program_stderr: String::new(),
             host_stderr: String::new(),
             failed: false,
             over_memory: false,
@@ -5558,6 +5565,8 @@ fn run_one_test(
                     test.name,
                     render_runtime(path, artifact, &error)
                 )),
+                program_stdout: String::new(),
+                program_stderr: String::new(),
                 host_stderr: String::new(),
                 failed: true,
                 over_memory: error.code == "R_ALLOCATION_LIMIT",
@@ -5569,10 +5578,14 @@ fn run_one_test(
             }
         }
     };
-    let result = TestOutcome {
+    let mut result = TestOutcome {
+        program_stdout: instance.take_output(),
+        program_stderr: instance.take_program_stderr(),
         host_stderr: instance.take_host_stderr(),
         ..result
     };
+    result.json["program_stdout"] = result.program_stdout.as_str().into();
+    result.json["program_stderr"] = result.program_stderr.as_str().into();
     instance.close();
     drop(scratch);
     Ok(result)
@@ -5703,6 +5716,8 @@ fn run_tests(
                 match outcome {
                     Ok(outcome) => {
                         if !json_report {
+                            print!("{}", outcome.program_stdout);
+                            eprint!("{}", outcome.program_stderr);
                             if let Some(line) = &outcome.stdout {
                                 println!("{line}");
                             }

@@ -100,3 +100,31 @@ fn nothing_to_discover_says_where_tests_are_looked_for() {
     assert!(!ran.status.success());
     assert!(text(&ran).contains("tests.gu"), "{}", text(&ran));
 }
+
+const PRINTING: &str = "fn main() -> Int:\n    return 0\n\nfn test_a() -> Unit:\n    print(\"from a\")\n    eprint(\"note a\")\n    assert(true)\n\nfn test_b() -> Unit:\n    print(\"from b\")\n    assert(false)\n";
+
+#[test]
+fn what_a_test_prints_is_shown_before_its_result() {
+    let directory = package("prints", PRINTING);
+    let ran = guion(&directory, &["test"]);
+    assert!(!ran.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "from a\nok test_a\nfrom b\n"
+    );
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.starts_with("note a\nFAILED test_b: "), "{stderr}");
+}
+
+#[test]
+fn a_json_test_report_holds_what_each_test_printed() {
+    let directory = package("prints-json", PRINTING);
+    let ran = guion(&directory, &["test", "--json"]);
+    let report: guion_json::Value = guion_json::from_slice(&ran.stdout).unwrap();
+    assert_eq!(report["tests"][0]["program_stdout"], "from a\n");
+    assert_eq!(report["tests"][0]["program_stderr"], "note a\n");
+    assert_eq!(report["tests"][1]["program_stdout"], "from b\n");
+    assert_eq!(report["tests"][1]["program_stderr"], "");
+    assert_eq!(report["tests"][1]["status"], "failed");
+    assert!(ran.stderr.is_empty(), "{}", text(&ran));
+}

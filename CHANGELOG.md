@@ -4,6 +4,8 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- `guion test` shows what each test prints, just before its result line, whether it passes or fails; before, the text was thrown away. `print` goes to stdout and `eprint` to stderr. The JSON report holds both for each test, as `program_stdout` and `program_stderr`.
+
 ## 0.15.0 — 2026-12-20
 
 Artifact format 116; older artifacts still load, and programs written for 0.14.0 run unchanged. In short: the `frames` package (version 0.6.0) reads and writes HDF5 and ORC files and reads large files of most kinds with the default limits, loops over long lists held in records run much faster, and `guion test` no longer fails a test for memory its neighbours hold.
