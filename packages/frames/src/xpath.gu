@@ -1464,7 +1464,7 @@ fn xp_eval_call(env: XEnv, expr: XExpr, node: Int, pos: Int, size: Int, spent0: 
         return xp_out(xv_bool(xv_to_bool(args[0])), spent)
     if name == "not":
         let checked = xp_arity(expr, 1, 1)?
-        return xp_out(xv_bool( not xv_to_bool(args[0])), spent)
+        return xp_out(xv_bool(not xv_to_bool(args[0])), spent)
     if name == "true":
         let checked = xp_arity(expr, 0, 0)?
         return xp_out(xv_bool(true), spent)

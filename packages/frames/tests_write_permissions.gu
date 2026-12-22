@@ -228,7 +228,7 @@ fn check_kind_leaves_leftovers_alone(kind: Text) -> Unit:
     assert(len(pieces_in(folder)) == before)
     match fs_is_link(path):
         Ok(is_link):
-            assert( not is_link)
+            assert(not is_link)
         Err(_problem):
             assert(false)
     let _gone = fs_remove_all(folder)
@@ -293,8 +293,8 @@ fn message_of(result: Result[Int, StdError]) -> Text:
 fn check_kind_missing_folder(kind: Text) -> Unit:
     let message = message_of(put(kind, dir() + "no_such_folder_" + kind + "/o." + kind))
     assert(message != "")
-    assert( not text_contains(message, "1000"))
-    assert( not text_contains(message, "left by writes"))
+    assert(not text_contains(message, "1000"))
+    assert(not text_contains(message, "left by writes"))
     assert(text_contains(message, "R_FILE_WRITE"))
     assert(text_contains(message, "No such file"))
 
@@ -314,7 +314,7 @@ fn check_kind_read_only_folder(kind: Text) -> Unit:
     let _unlocked = fs_set_mode(folder, 0o755)
     assert(message != "")
     assert(text_contains(message, "ermission denied"))
-    assert( not text_contains(message, "1000"))
+    assert(not text_contains(message, "1000"))
     assert(len(pieces_in(folder)) == 0)
     let _gone = fs_remove_all(folder)
 
@@ -391,7 +391,7 @@ fn check_kind_chain(kind: Text) -> Unit:
     assert(is_ok(put_rows(kind, folder + "first." + kind, 500)))
     assert(is_link(folder + "first." + kind))
     assert(is_link(folder + "a/second." + kind))
-    assert( not is_link(real))
+    assert(not is_link(real))
     assert(size_of(real) > before)
     assert(len(pieces_in(folder + "b")) == 0)
     assert(len(pieces_in(folder + "a")) == 0)
@@ -445,7 +445,7 @@ fn test_a_link_out_of_the_granted_folder_is_refused() -> Unit:
     assert(message_of(put("stata", folder + "link.dta")) != "")
     match fs_exists("/tmp/guion_frames_no_such_file_outside.dta"):
         Ok(there):
-            assert( not there)
+            assert(not there)
         Err(_problem):
             let _unknown = 0
     assert(len(pieces_in(folder)) == 0)
@@ -539,5 +539,5 @@ fn test_a_piece_that_was_swapped_for_a_link_is_not_put_in_place() -> Unit:
     assert(text_of(folder + "secret.txt") == "SECRET")
     assert(mode_of(folder + "secret.txt") == 0o600)
     assert(is_link(piece))
-    assert( not is_link(path))
+    assert(not is_link(path))
     let _gone = fs_remove_all(folder)

@@ -111,9 +111,7 @@ fn a_file_is_not_charged_for_what_earlier_files_left_in_the_allocator() {
     assert!(shown.contains("test_b_churns_blocks"), "{shown}");
 }
 
-/// Holds about 20 MB of texts of one size at a time, frees them, and goes on to the next size. The
-/// allocator keeps a chunk for the size class that filled it, so freed blocks of one size do not
-/// serve another: the bytes in use never pass 20 MB while the process holds about 10 times that.
+/// Holds about 20 MB of texts of one size at a time, frees them, and goes on to the next size.
 const CLASSES: &str = r#"import "std:text"
 
 fn fill(width: Int, count: Int) -> Int:
@@ -137,9 +135,44 @@ fn main() -> Int:
     return 0
 "#;
 
+/// The limit is on what the process holds, so passing under it shows that memory freed by one size
+/// served the next: kept apart by size, it came to about 10 times what is in use at any moment.
 #[test]
-fn a_program_cannot_hold_the_limit_once_in_every_size_class() {
+fn memory_freed_by_one_size_of_value_serves_the_next() {
     let directory = setup("run-limit-classes", &[("main.gu", CLASSES)]);
+    let run = guion(&directory, &["run", "main.gu"]);
+    let _ = std::fs::remove_dir_all(&directory);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success(), "{shown}");
+}
+
+/// The same program keeping one text in 500, so that something lives in every chunk and none can be
+/// reused: little is in use, but the process holds the sum of the sizes, and the limit stops it.
+#[test]
+fn a_program_that_keeps_every_chunk_alive_is_held_to_the_limit() {
+    let source = CLASSES
+        .replace(
+            "fn fill(width: Int, count: Int) -> Int:",
+            "fn fill(width: Int, count: Int) -> List[Text]:",
+        )
+        .replace(
+            "    return len(items)\n",
+            "    var kept: List[Text] = []\n    set at = 0\n    while at < count:\n        set kept = list_push(kept, items[at])\n        set at = at + 500\n    return kept\n",
+        )
+        .replace(
+            "    var total = 0\n    var width",
+            "    var total: List[List[Text]] = []\n    var width",
+        )
+        .replace(
+            "set total = total + fill(width, 20000000 / (width + 48))",
+            "set total = list_push(total, fill(width, 20000000 / (width + 48)))",
+        )
+        .replace("print(total)", "print(len(total))");
+    let directory = setup("run-limit-pinned", &[("main.gu", source.as_str())]);
     let run = guion(&directory, &["run", "main.gu"]);
     let _ = std::fs::remove_dir_all(&directory);
     let shown = format!(

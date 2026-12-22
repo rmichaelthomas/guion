@@ -13,7 +13,7 @@ fn sample_doc() -> XmlDocument:
     return unwrap(xml_parse(bytes_from_text(text)))
 
 fn nsmap() -> Map[Text, Text]:
-    return { "p": "urn:p"}
+    return {"p": "urn:p"}
 
 fn picks(expr: Text) -> Text:
     match xpath_elements(sample_doc(), expr, nsmap()):
@@ -182,7 +182,7 @@ fn test_xml_iterparse_reads_the_same_rows() -> Unit:
     let path = "temp:big.xml"
     unwrap(write_text(path, many_rows(50)))
     let plain = unwrap(frame_read_xml(path))
-    let streamed = unwrap(frame_read_xml_with(path, xml_read_with_iterparse(xml_read_options(), { "r": ["x"]})))
+    let streamed = unwrap(frame_read_xml_with(path, xml_read_with_iterparse(xml_read_options(), {"r": ["x"]})))
     assert(frame_rows(streamed) == 50)
     assert(dump(plain) == dump(streamed))
 
@@ -382,7 +382,7 @@ fn test_sql_if_exists_and_rollback() -> Unit:
     assert(unwrap(frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "replace"))) == 3)
     assert(frame_rows(unwrap(frame_read_sql_table(db, "t", []))) == 3)
     assert(err_code(sql_as_frame(frame_write_sql(frame, db, "t", sql_write_with_if_exists(sql_write_options(), "bogus")))) == "E_FRAME_VALUE")
-    let bad_type = sql_write_with_dtype(sql_write_options(), { "a": "INTEGER); DROP TABLE t; --"})
+    let bad_type = sql_write_with_dtype(sql_write_options(), {"a": "INTEGER); DROP TABLE t; --"})
     assert(is_ok(frame_write_sql(frame, db, "other", bad_type)) == false)
     let single = sql_write_with_chunks(sql_write_with_if_exists(sql_write_options(), "replace"), 1, "single")
     assert(unwrap(frame_write_sql(frame, db, "t", single)) == 3)

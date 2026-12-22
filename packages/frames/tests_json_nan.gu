@@ -186,5 +186,5 @@ fn test_review_12_file_orients_name_the_path() -> Unit:
                 assert(false)
             Err(problem):
                 assert(text_contains(problem.message, "fixtures/json_nan/infinity_" + orient + ".json"))
-                assert( not text_contains(problem.message, "<text>"))
+                assert(not text_contains(problem.message, "<text>"))
                 assert(text_contains(problem.message, "holds an infinity"))

@@ -8831,7 +8831,26 @@ pub fn compile_project_with_roots(
     stdlib_root: Option<&Path>,
     package_roots: &HashMap<String, PathBuf>,
 ) -> Result<Artifact, Diagnostic> {
-    compile_project_with_roots_inner(entry, project_root, stdlib_root, package_roots, false)
+    compile_project_with_roots_inner(
+        entry,
+        project_root,
+        stdlib_root,
+        package_roots,
+        false,
+        false,
+    )
+    .map(|(artifact, _)| artifact)
+}
+
+/// [`compile_project_with_roots`] for a file whose tests are to run. Such a file needs no `main`:
+/// one without gets a `main` that does nothing.
+pub fn compile_tests_with_roots(
+    entry: &Path,
+    project_root: &Path,
+    stdlib_root: Option<&Path>,
+    package_roots: &HashMap<String, PathBuf>,
+) -> Result<Artifact, Diagnostic> {
+    compile_project_with_roots_inner(entry, project_root, stdlib_root, package_roots, false, true)
         .map(|(artifact, _)| artifact)
 }
 
@@ -8844,7 +8863,7 @@ pub fn compile_project_with_roots_profiled(
     stdlib_root: Option<&Path>,
     package_roots: &HashMap<String, PathBuf>,
 ) -> Result<(Artifact, CompileProfile), Diagnostic> {
-    compile_project_with_roots_inner(entry, project_root, stdlib_root, package_roots, true)
+    compile_project_with_roots_inner(entry, project_root, stdlib_root, package_roots, true, false)
 }
 
 fn compile_project_with_roots_inner(
@@ -8853,6 +8872,7 @@ fn compile_project_with_roots_inner(
     stdlib_root: Option<&Path>,
     package_roots: &HashMap<String, PathBuf>,
     profile_enabled: bool,
+    for_tests: bool,
 ) -> Result<(Artifact, CompileProfile), Diagnostic> {
     let root = project_root.canonicalize().map_err(|error| {
         diagnostic(
@@ -8966,6 +8986,15 @@ fn compile_project_with_roots_inner(
         program
             .array_elements
             .extend(node.program.array_elements.clone());
+    }
+    let has_main = nodes[0]
+        .program
+        .functions
+        .iter()
+        .any(|function| function.name == "main");
+    if for_tests && !has_main {
+        let idle = parse_program("fn main() -> Unit:\n    pass\n", 0)?;
+        program.functions.extend(idle.functions);
     }
     desugar_enums(&mut program)?;
     let mut public_exports = HashMap::new();

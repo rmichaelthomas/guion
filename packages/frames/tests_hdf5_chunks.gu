@@ -72,7 +72,7 @@ fn test_chunks_out_of_order() -> Unit:
 
 fn test_a_chunk_that_is_not_there_and_a_bad_size() -> Unit:
     let r = reader(hdf_read_options(), 1000)
-    assert( not is_ok(hdf_chunk_read(r, 3)))
-    assert( not is_ok(hdf_chunk_read(r, -1)))
-    assert( not is_ok(hdf_chunk_reader(file(), "many_rows", hdf_read_options(), 0)))
-    assert( not is_ok(hdf_chunk_reader(file(), "no_such_key", hdf_read_options(), 10)))
+    assert(not is_ok(hdf_chunk_read(r, 3)))
+    assert(not is_ok(hdf_chunk_read(r, -1)))
+    assert(not is_ok(hdf_chunk_reader(file(), "many_rows", hdf_read_options(), 0)))
+    assert(not is_ok(hdf_chunk_reader(file(), "no_such_key", hdf_read_options(), 10)))

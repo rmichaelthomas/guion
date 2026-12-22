@@ -244,7 +244,7 @@ fn inferred_kind(present: List[Text], rules: CellRules) -> Text:
         let text = numeric_text(cell, rules)
         if ints and not is_some(as_int(int_text(cell, rules))):
             set ints = false
-        if floats and ( not is_some(as_float(text)) or whole_number_too_long(text)):
+        if floats and (not is_some(as_float(text)) or whole_number_too_long(text)):
             set floats = false
         if bools and not is_some(as_bool(cell, rules)):
             set bools = false

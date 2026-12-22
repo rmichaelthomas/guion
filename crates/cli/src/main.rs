@@ -56,6 +56,7 @@ check      compile a source file or project and report problems without running 
 fmt        format source (--check reports unformatted files)
 lint       report unused imports and locals and unreachable statements
 test       run the test_* functions of a file or project; no path or a directory runs its tests.gu
+           (--filter TEXT runs the tests whose name contains it, --list names them)
            and then every tests_*.gu in name order; tests run in parallel (GUION_TEST_JOBS=N)
            and are reported in declaration order
 run        run a source file, artifact or project; permissions such as --file-root,
@@ -100,50 +101,26 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     {
         return flows::inspect(&args[1..]);
     }
-    // `guion test --record DIR` / `--replay DIR`: one tape per test in DIR.
-    let mut test_tape: Option<(bool, std::path::PathBuf)> = None;
-    let args = if args.first().is_some_and(|command| command == "test") {
-        let mut kept = Vec::with_capacity(args.len());
-        let mut remaining = args.into_iter();
-        while let Some(argument) = remaining.next() {
-            if argument == "--record" || argument == "--replay" {
-                let Some(directory) = remaining.next() else {
-                    return Err(format!("usage: guion test [{argument} DIRECTORY] [path]"));
-                };
-                test_tape = Some((argument == "--replay", std::path::PathBuf::from(directory)));
-            } else {
-                kept.push(argument);
+    if let Some(command) = args.first() {
+        if args[1..]
+            .first()
+            .is_some_and(|argument| argument == "--help" || argument == "-h")
+        {
+            if let Some(help) = command_help(command) {
+                println!("{help}");
+                return Ok(ExitCode::SUCCESS);
             }
         }
-        let mut lists = discover_test_file(kept)?;
-        if lists.len() > 1 {
-            // Several test files: each runs on its own, in order; the run fails if any does.
-            let mut passed = true;
-            for mut list in lists {
-                if let Some((replay, directory)) = &test_tape {
-                    list.push(if *replay { "--replay" } else { "--record" }.into());
-                    list.push(directory.to_string_lossy().into_owned());
-                }
-                match execute(list) {
-                    Ok(result) => {
-                        passed &= format!("{result:?}") == format!("{:?}", ExitCode::SUCCESS);
-                    }
-                    Err(message) => {
-                        eprintln!("{message}");
-                        passed = false;
-                    }
-                }
+        if command == "help" {
+            if let Some(help) = args.get(1).and_then(|name| command_help(name)) {
+                println!("{help}");
+                return Ok(ExitCode::SUCCESS);
             }
-            return Ok(if passed {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            });
         }
-        lists.remove(0)
-    } else {
-        args
-    };
+        if command == "test" {
+            return test_command(&args[1..]);
+        }
+    }
     let phase_timings_enabled = env::var_os("GUION_PHASE_TIMINGS").is_some();
     let cli_started = phase_timings_enabled.then(Instant::now);
     let runtime_profile_setting = env::var_os("GUION_RUNTIME_PROFILE");
@@ -205,7 +182,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     if command == "run"
-        && args
+        && args[1..run_target_index(&args)]
             .iter()
             .any(|argument| argument == "--help" || argument == "-h")
     {
@@ -710,11 +687,7 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    if ![
-        "check", "fmt", "lint", "test", "run", "build", "inspect", "doc",
-    ]
-    .contains(&command)
-    {
+    if !["check", "fmt", "lint", "run", "build", "inspect", "doc"].contains(&command) {
         return Err(format!("unknown command `{command}`\n{USAGE}"));
     }
     if command == "doc"
@@ -739,8 +712,8 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
     let mut tape_replay_changed = false;
     let mut tape_replay_strict = false;
     let json_inspect = command == "inspect" && args.iter().any(|argument| argument == "--json");
-    let json_doc = command == "doc" && args.get(1).is_some_and(|arg| arg == "--json");
-    let json_build = command == "build" && args.get(1).is_some_and(|arg| arg == "--json");
+    let json_doc = command == "doc" && args.iter().any(|argument| argument == "--json");
+    let json_build = command == "build" && args.iter().any(|argument| argument == "--json");
     let json_lint = command == "lint" && args.iter().any(|argument| argument == "--json");
     let json_check = command == "check" && args.iter().any(|argument| argument == "--json");
     let path_index = if command == "run" {
@@ -817,52 +790,48 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
             }
         }
         index
-    } else if command == "inspect" {
-        let mut index = 1;
-        while matches!(
-            args.get(index).map(String::as_str),
-            Some("--json") | Some("--speed") | Some("--grants")
-        ) {
-            index += 1;
-        }
-        index
-    } else if (command == "fmt" && args.get(1).is_some_and(|arg| arg == "--check"))
-        || json_doc
-        || (json_check && args.get(1).is_some_and(|arg| arg == "--json"))
-        || (json_lint && args.get(1).is_some_and(|arg| arg == "--json"))
-        || json_build
-        || (json_inspect && args.get(1).is_some_and(|arg| arg == "--json"))
-    {
-        2
     } else {
-        1
+        named_path_index(command, &args)?
     };
+    // Inside a project, a command given no path works on that project, as `guion test` does.
+    let args = if args.len() <= path_index && project_manifest_path(Path::new(".")).is_file() {
+        let mut args = args;
+        args.insert(path_index, ".".into());
+        args
+    } else {
+        args
+    };
+    let command = args[0].as_str();
     let Some(path) = args.get(path_index) else {
-        return Err(format!("usage: guion {command} <source.gu>"));
+        return Err(format!(
+            "usage: guion {command} <source.gu|project>; no path was given and this directory has no guion.toml"
+        ));
     };
-    // A library package directory has no entry point, so `fmt` and `lint` take each exported module.
+    // `fmt` and `lint` take every module of a directory, not only the ones its entry imports.
     if matches!(command, "fmt" | "lint") && Path::new(path).is_dir() {
-        if let Some(modules) = native_packages::library_export_paths(Path::new(path))? {
-            let mut status = ExitCode::SUCCESS;
-            for module in modules {
-                let mut each = args.clone();
-                each[path_index] = module.to_string_lossy().into_owned();
-                match execute(each) {
-                    Ok(code) if code == ExitCode::SUCCESS => {}
-                    Ok(_) => status = ExitCode::from(1),
-                    Err(message) => {
-                        eprintln!("{message}");
-                        status = ExitCode::from(1);
-                    }
+        let modules = directory_modules(Path::new(path))?;
+        if modules.is_empty() {
+            return Err(format!("{path} has no .gu files"));
+        }
+        let mut status = ExitCode::SUCCESS;
+        for module in modules {
+            let mut each = args.clone();
+            each[path_index] = module.to_string_lossy().into_owned();
+            match execute(each) {
+                Ok(code) if code == ExitCode::SUCCESS => {}
+                Ok(_) => status = ExitCode::from(1),
+                Err(message) => {
+                    eprintln!("{message}");
+                    status = ExitCode::from(1);
                 }
             }
-            return Ok(status);
         }
+        return Ok(status);
     }
     let (source_path, project_root) = resolve_target(path)?;
     // A path dependency edited since it was copied into .guion/packages is refreshed before the
     // project compiles, so a run never uses the old copy; a sealed run or a replay refuses instead.
-    if matches!(command, "check" | "test" | "run" | "build")
+    if matches!(command, "check" | "run" | "build")
         && project_manifest_path(&project_root).is_file()
     {
         let refusal = if sealed {
@@ -967,11 +936,11 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                     path,
                     diagnostic["line"],
                     diagnostic["column"],
-                    diagnostic["code"],
-                    diagnostic["message"]
+                    diagnostic["code"].as_str().unwrap_or_default(),
+                    diagnostic["message"].as_str().unwrap_or_default()
                 );
             }
-            println!("linted {path} ({} warnings)", diagnostics.len());
+            println!("linted {path} ({})", counted(diagnostics.len(), "warning"));
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -1124,18 +1093,6 @@ fn execute(args: Vec<String>) -> Result<ExitCode, String> {
                         return Err(errors.join("\n"));
                     }
                 }
-            }
-        }
-        "test" => {
-            let json_report = args.iter().any(|argument| argument == "--json");
-            if !run_tests(
-                &path,
-                &artifact,
-                &project_root,
-                json_report,
-                test_tape.as_ref(),
-            )? {
-                return Ok(ExitCode::from(1));
             }
         }
         "build" => {
@@ -2042,6 +1999,25 @@ fn compile_project(
     entry: &std::path::Path,
     project_root: &std::path::Path,
 ) -> Result<Artifact, guion_model::Diagnostic> {
+    compile_project_using(
+        entry,
+        project_root,
+        compiler_driver::compile_project_with_roots,
+    )
+}
+
+type CompileWithRoots = fn(
+    &Path,
+    &Path,
+    Option<&Path>,
+    &std::collections::HashMap<String, std::path::PathBuf>,
+) -> Result<Artifact, guion_model::Diagnostic>;
+
+fn compile_project_using(
+    entry: &std::path::Path,
+    project_root: &std::path::Path,
+    compile: CompileWithRoots,
+) -> Result<Artifact, guion_model::Diagnostic> {
     templates::prepass(entry, project_root).map_err(|error| error.to_diagnostic())?;
     let package_roots = if project_manifest_path(project_root).is_file() {
         native_packages::load_locked_roots(project_root).map_err(|message| {
@@ -2067,7 +2043,7 @@ fn compile_project(
         std::collections::BTreeMap::new()
     };
     let package_roots = package_roots.into_iter().collect();
-    compiler_driver::compile_project_with_roots(
+    compile(
         entry,
         project_root,
         compiler_driver::standard_library_root().as_deref(),
@@ -4445,11 +4421,12 @@ fn format_source_line(line: &str) -> String {
                         )
                 }
                 _ if matches!(text.as_str(), "and" | "or") => true,
+                // Nothing stands off from the bracket that opens it: `(not a)`, `{"a": 1}`.
+                _ if matches!(previous_text.as_str(), "(" | "[" | "{") => false,
                 _ if *kind == 3 || *previous_kind == 3 => true,
                 _ if previous_text == "," || previous_text == ":" => true,
-                _ if previous_text == "(" || previous_text == "[" || previous_text == "." => false,
+                _ if previous_text == "." => false,
                 "{" => true,
-                _ if previous_text == "{" => true,
                 _ => matches!((*previous_kind, *kind), (1, 1) | (1, 2) | (2, 1) | (2, 2)),
             };
             if needs_space && !formatted.chars().last().is_some_and(char::is_whitespace) {
@@ -5330,29 +5307,122 @@ fn is_extra_tests_file(name: &str) -> bool {
     name.len() > "tests_.gu".len() && name.starts_with("tests_") && name.ends_with(".gu")
 }
 
-/// `guion test` with no path, or with a directory, runs the directory's `tests.gu` (the file
-/// `guion new --lib` writes and the packages in this repository use) and then every
+/// What `guion test` was asked to do.
+#[derive(Default)]
+struct TestOptions {
+    json: bool,
+    list: bool,
+    /// Only tests whose name contains one of these.
+    filters: Vec<String>,
+    /// `--record DIR` / `--replay DIR` (true for a replay): one tape per test in DIR.
+    tape: Option<(bool, std::path::PathBuf)>,
+}
+
+const TEST_USAGE: &str =
+    "usage: guion test [--filter TEXT]... [--list] [--json] [--record DIR | --replay DIR] [path]";
+
+/// `guion test`: every file that `test_files` finds, each compiled and run on its own, in order.
+/// It fails if any of them does.
+fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
+    let mut options = TestOptions::default();
+    let mut path = None;
+    let mut remaining = arguments.iter();
+    while let Some(argument) = remaining.next() {
+        let mut value = |what: &str| {
+            remaining
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("`{argument}` needs {what}\n{TEST_USAGE}"))
+        };
+        match argument.as_str() {
+            "--json" => options.json = true,
+            "--list" => options.list = true,
+            "--filter" => options.filters.push(value("the text to look for")?),
+            "--record" | "--replay" => {
+                options.tape = Some((argument == "--replay", value("a directory")?.into()));
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown option `{option}`\n{TEST_USAGE}"));
+            }
+            _ if path.is_some() => {
+                return Err(format!(
+                    "`guion test` takes one path, and `{argument}` is a second; to run some of the tests, use `--filter {argument}`"
+                ));
+            }
+            _ => path = Some(argument.clone()),
+        }
+    }
+    if options.list && options.json {
+        return Err(format!("`--list` has no JSON form\n{TEST_USAGE}"));
+    }
+    let files = test_files(path)?;
+    let only = files.len() == 1;
+    let mut passed = true;
+    let mut matched = 0;
+    for file in &files {
+        match test_file(file, &options) {
+            Ok((ran, good)) => {
+                matched += ran;
+                passed &= good;
+            }
+            Err(message) if only => return Err(message),
+            Err(message) => {
+                eprintln!("{message}");
+                passed = false;
+            }
+        }
+    }
+    if passed && matched == 0 && !options.filters.is_empty() {
+        return Err(format!(
+            "no test's name contains `{}`",
+            options.filters.join("` or `")
+        ));
+    }
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+/// Compiles one test file and runs its tests: how many there were, and whether all passed.
+fn test_file(path: &str, options: &TestOptions) -> Result<(usize, bool), String> {
+    let (source_path, project_root) = resolve_target(path)?;
+    if project_manifest_path(&project_root).is_file() {
+        for line in native_packages::refresh_stale_path_dependencies(&project_root, None)? {
+            eprintln!("{line}");
+        }
+    }
+    let path = source_path.to_string_lossy().into_owned();
+    if path.ends_with(".gut") {
+        return Err(format!(
+            "{path} is a template: it is compiled to Guion by the project that imports its `.gut.gu` module, so name that project or a `.gu` test file"
+        ));
+    }
+    fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let artifact = compile_project_using(&source_path, &project_root, |entry, root, std, pkg| {
+        guion_compiler::compile_tests_with_roots(entry, root, std, pkg)
+    })
+    .map_err(|error| render_diagnostic(&path, &error))?;
+    run_tests(&path, &artifact, &project_root, options)
+}
+
+/// The files to test. With no path, or with a directory, that is the directory's `tests.gu` (the
+/// file `guion new --lib` writes and the packages in this repository use) and then every
 /// `tests_*.gu` beside it, in name order. A directory with none of them is still a project,
-/// and is tested as before. A file argument is left alone. The result is one argument list per
-/// file to test.
-fn discover_test_file(args: Vec<String>) -> Result<Vec<Vec<String>>, String> {
-    let at = args
-        .iter()
-        .skip(1)
-        .position(|argument| !argument.starts_with("--"))
-        .map(|offset| offset + 1);
-    let directory = match at {
-        Some(at) => std::path::PathBuf::from(&args[at]),
-        None => std::path::PathBuf::from("."),
-    };
+/// and is tested as one. A file is taken as it is.
+fn test_files(path: Option<String>) -> Result<Vec<String>, String> {
+    let named = path.is_some();
+    let path = path.unwrap_or_else(|| ".".into());
+    let directory = Path::new(&path);
     if !directory.is_dir() {
-        return Ok(vec![args]);
+        return Ok(vec![path]);
     }
     let mut files = Vec::new();
     if directory.join(PACKAGE_TESTS_FILE).is_file() {
         files.push(directory.join(PACKAGE_TESTS_FILE));
     }
-    let mut extra = fs::read_dir(&directory)
+    let mut extra = fs::read_dir(directory)
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -5367,36 +5437,156 @@ fn discover_test_file(args: Vec<String>) -> Result<Vec<Vec<String>>, String> {
     extra.sort();
     files.extend(extra);
     if files.is_empty() {
-        if at.is_none() && !directory.join("guion.toml").is_file() {
+        if !named && !directory.join("guion.toml").is_file() {
             return Err(format!(
                 "usage: guion test [path]; no path was given and this directory has no {PACKAGE_TESTS_FILE}, which is where a package keeps its tests"
             ));
         }
-        if at.is_none() {
-            let mut args = args;
-            args.insert(1, directory.to_string_lossy().into_owned());
-            return Ok(vec![args]);
-        }
-        return Ok(vec![args]);
+        return Ok(vec![path]);
     }
     Ok(files
         .into_iter()
-        .map(|file| {
-            let mut args = args.clone();
-            let file = file.to_string_lossy().into_owned();
-            match at {
-                Some(at) => args[at] = file,
-                None => args.insert(1, file),
-            }
-            args
-        })
+        .map(|file| file.to_string_lossy().into_owned())
         .collect())
+}
+
+/// `1 test`, `2 tests`.
+fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The lines of the help text about one command.
+fn command_help(command: &str) -> Option<String> {
+    let mut lines = HELP.lines();
+    let first = lines.find(|line| line.split_whitespace().next() == Some(command))?;
+    if first.starts_with(' ') || matches!(command, "run" | "new") {
+        return None;
+    }
+    let rest = lines.take_while(|line| line.starts_with(' '));
+    let usage = match command {
+        "test" => TEST_USAGE.to_owned(),
+        _ => match command_options(command) {
+            Some(options) => {
+                let options = options
+                    .iter()
+                    .map(|option| format!("[{option}] "))
+                    .collect::<String>();
+                format!("usage: guion {command} {options}[path]")
+            }
+            None => String::new(),
+        },
+    };
+    let text = std::iter::once(first).chain(rest).collect::<Vec<_>>();
+    Some(
+        format!("{}\n{usage}", text.join("\n"))
+            .trim_end()
+            .to_owned(),
+    )
+}
+
+/// The options of a command that takes one path. `build`'s `-o` and `--output` take a value.
+fn command_options(command: &str) -> Option<&'static [&'static str]> {
+    Some(match command {
+        "check" | "lint" => &["--json"],
+        "fmt" => &["--check"],
+        "build" => &["--json", "-o", "--output"],
+        "inspect" => &["--json", "--speed", "--grants"],
+        "doc" => &["--json", "--all"],
+        _ => return None,
+    })
+}
+
+/// Where the path stands among the arguments of a command that takes one, or the end of them when
+/// there is none. An option the command does not have is an error, not something to pass over.
+fn named_path_index(command: &str, args: &[String]) -> Result<usize, String> {
+    let known = command_options(command).unwrap_or_default();
+    let mut path = None;
+    let mut at = 1;
+    while let Some(argument) = args.get(at) {
+        if argument.starts_with('-') {
+            if !known.contains(&argument.as_str()) {
+                return Err(format!(
+                    "unknown option `{argument}` for `guion {command}`{}",
+                    match known {
+                        [] => String::new(),
+                        known => format!(" (it takes {})", known.join(", ")),
+                    }
+                ));
+            }
+            if matches!(argument.as_str(), "-o" | "--output") {
+                at += 1;
+            }
+        } else if path.is_some() {
+            return Err(format!(
+                "`guion {command}` takes one path, and `{argument}` is a second"
+            ));
+        } else {
+            path = Some(at);
+        }
+        at += 1;
+    }
+    Ok(path.unwrap_or(args.len()))
+}
+
+/// Where the program stands among the arguments of `guion run`, or the end of them. What follows it
+/// belongs to the program.
+fn run_target_index(args: &[String]) -> usize {
+    let mut at = 1;
+    while let Some(argument) = args.get(at) {
+        if !argument.starts_with('-') {
+            return at;
+        }
+        at += match argument.as_str() {
+            "--file-root" | "--allow-http-host" | "--allow-command" | "--allow-connect"
+            | "--allow-bind" | "--record" | "--replay" | "--replay-strict" | "--replay-changed" => {
+                2
+            }
+            _ => 1,
+        };
+    }
+    args.len()
+}
+
+/// Every `.gu` file under `root`, in path order: hidden folders, build output, links and folders
+/// that are projects of their own (with a `guion.toml`) are left out.
+fn directory_modules(root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut waiting = vec![root.to_path_buf()];
+    while let Some(directory) = waiting.pop() {
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("cannot read {}: {error}", entry.path().display()))?;
+            let path = entry.path();
+            if kind.is_dir() {
+                let name = entry.file_name();
+                let skipped = name.to_string_lossy().starts_with('.')
+                    || name == "target"
+                    || name == "node_modules"
+                    || project_manifest_path(&path).is_file();
+                if !skipped {
+                    waiting.push(path);
+                }
+            } else if kind.is_file() && path.extension().is_some_and(|ending| ending == "gu") {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// What one test left behind, to be reported in declaration order.
 struct TestOutcome {
     stdout: Option<String>,
     stderr: Option<String>,
+    /// What the test printed with `print` and with `eprint`.
+    program_stdout: String,
+    program_stderr: String,
     host_stderr: String,
     failed: bool,
     /// It stopped at the run's memory limit, which other tests share.
@@ -5466,6 +5656,8 @@ fn run_one_test(
         return Ok(TestOutcome {
             stdout: None,
             stderr: Some(format!("FAILED {}: {message}", test.name)),
+            program_stdout: String::new(),
+            program_stderr: String::new(),
             host_stderr: String::new(),
             failed: true,
             over_memory: false,
@@ -5518,6 +5710,8 @@ fn run_one_test(
         Ok(_) => TestOutcome {
             stdout: Some(format!("ok {}", test.name)),
             stderr: None,
+            program_stdout: String::new(),
+            program_stderr: String::new(),
             host_stderr: String::new(),
             failed: false,
             over_memory: false,
@@ -5554,10 +5748,13 @@ fn run_one_test(
             TestOutcome {
                 stdout: None,
                 stderr: Some(format!(
-                    "FAILED {}: {}",
+                    "FAILED {}: {}{}",
                     test.name,
-                    render_runtime(path, artifact, &error)
+                    render_runtime(path, artifact, &error),
+                    failed_assertion(artifact, project_root, &error)
                 )),
+                program_stdout: String::new(),
+                program_stderr: String::new(),
                 host_stderr: String::new(),
                 failed: true,
                 over_memory: error.code == "R_ALLOCATION_LIMIT",
@@ -5569,10 +5766,14 @@ fn run_one_test(
             }
         }
     };
-    let result = TestOutcome {
+    let mut result = TestOutcome {
+        program_stdout: instance.take_output(),
+        program_stderr: instance.take_program_stderr(),
         host_stderr: instance.take_host_stderr(),
         ..result
     };
+    result.json["program_stdout"] = result.program_stdout.as_str().into();
+    result.json["program_stderr"] = result.program_stderr.as_str().into();
     instance.close();
     drop(scratch);
     Ok(result)
@@ -5582,9 +5783,10 @@ fn run_tests(
     path: &str,
     artifact: &Artifact,
     project_root: &std::path::Path,
-    json_report: bool,
-    tape: Option<&(bool, std::path::PathBuf)>,
-) -> Result<bool, String> {
+    options: &TestOptions,
+) -> Result<(usize, bool), String> {
+    let json_report = options.json;
+    let tape = options.tape.as_ref();
     if let Some((false, directory)) = tape {
         fs::create_dir_all(directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
@@ -5593,7 +5795,20 @@ fn run_tests(
         .functions
         .iter()
         .filter(|function| function.name.starts_with("test_"))
+        .filter(|function| {
+            options.filters.is_empty()
+                || options
+                    .filters
+                    .iter()
+                    .any(|wanted| function.name.contains(wanted.as_str()))
+        })
         .collect::<Vec<_>>();
+    if options.list {
+        for test in &tests {
+            println!("{}", test.name);
+        }
+        return Ok((tests.len(), true));
+    }
     let base_policy = if tape.is_some_and(|(replay, _)| *replay) {
         // A replayed test is fed from its tape and gets no access to anything.
         runtime_policy(project_root)?
@@ -5703,6 +5918,8 @@ fn run_tests(
                 match outcome {
                     Ok(outcome) => {
                         if !json_report {
+                            print!("{}", outcome.program_stdout);
+                            eprint!("{}", outcome.program_stderr);
                             if let Some(line) = &outcome.stdout {
                                 println!("{line}");
                             }
@@ -5744,14 +5961,17 @@ fn run_tests(
     }
     if failures > 0 {
         if json_report {
-            return Ok(false);
+            return Ok((tests.len(), false));
         }
-        return Err(format!("{failures} of {} tests failed", tests.len()));
+        return Err(format!(
+            "{failures} of {} failed",
+            counted(tests.len(), "test")
+        ));
     }
     if !json_report {
-        println!("{} tests passed", tests.len());
+        println!("{} passed", counted(tests.len(), "test"));
     }
-    Ok(true)
+    Ok((tests.len(), true))
 }
 
 fn print_cli_diagnostic(code: &str, message: &str) {
@@ -5911,6 +6131,25 @@ fn grant_json(grant: &guion_model::GrantHint) -> guion_json::Value {
     })
 }
 
+/// The source line of an assertion that failed, on a line of its own, or nothing.
+fn failed_assertion(
+    artifact: &Artifact,
+    project_root: &Path,
+    error: &guion_model::RuntimeError,
+) -> String {
+    let line = || {
+        let span = error.trace.first()?;
+        let name = artifact.sources.get(span.source_id as usize)?;
+        if error.code != "R_ASSERTION" || name.starts_with("std:") || name.starts_with("pkg:") {
+            return None;
+        }
+        let source = fs::read_to_string(project_root.join(name)).ok()?;
+        let line = source.lines().nth(span.line.checked_sub(1)?)?;
+        Some(format!("\n    {}", line.trim()))
+    };
+    line().unwrap_or_default()
+}
+
 fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeError) -> String {
     let source_for = |span: &guion_model::Span| {
         artifact
@@ -5924,12 +6163,23 @@ fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeE
         .first()
         .map(|s| format!("{}:{}:{}: ", source_for(s), s.line, s.column))
         .unwrap_or_default();
-    let frames = error
-        .trace
-        .iter()
-        .skip(1)
-        .map(|s| format!("\n  at {}:{}:{}", source_for(s), s.line, s.column))
-        .collect::<String>();
+    // Recursion repeats one place many times: it is shown once, with how many more there were.
+    let mut frames = String::new();
+    let mut rest = error.trace.iter().skip(1).peekable();
+    while let Some(span) = rest.next() {
+        let place = format!("{}:{}:{}", source_for(span), span.line, span.column);
+        let mut more = 0;
+        while rest.peek().is_some_and(|next| {
+            next.source_id == span.source_id && next.line == span.line && next.column == span.column
+        }) {
+            rest.next();
+            more += 1;
+        }
+        frames.push_str(&format!("\n  at {place}"));
+        if more > 0 {
+            frames.push_str(&format!(" (and {more} more like it)"));
+        }
+    }
     let fix = error
         .grant
         .as_ref()
@@ -5937,6 +6187,13 @@ fn render_runtime(path: &str, artifact: &Artifact, error: &guion_model::RuntimeE
         .filter(|text| !text.is_empty())
         .map(|text| format!("\n{text}"))
         .unwrap_or_default();
+    let fix = if error.code == "R_CALL_DEPTH" {
+        format!(
+            "{fix}\nto allow deeper calls, set `call_depth_limit` under `[runtime]` in guion.toml"
+        )
+    } else {
+        fix
+    };
     format!(
         "{where_}runtime error[{}]: {}{}{}",
         error.code, error.message, fix, frames

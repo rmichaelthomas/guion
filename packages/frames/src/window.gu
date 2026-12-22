@@ -638,7 +638,7 @@ fn window_ordered(input: WindowInput, func: Text, args: List[Text]) -> Result[Wi
                         let other = array_get(seen, at)
                         if other == mine:
                             set same = same + 1
-                        else if (ascending and other < mine) or ( not ascending and other > mine):
+                        else if (ascending and other < mine) or (not ascending and other > mine):
                             set less = less + 1
                         set at = at + 1
                     if method == "min":

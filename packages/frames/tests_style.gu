@@ -51,7 +51,7 @@ fn escapes_what_it_writes() -> Unit:
     let frame = unwrap(frame_new([column_text("t<b>", ["<script>alert(1)</script>", "a & b"]), column_i64("n", [1, 2])]))
     let style = style_set_caption(style_with_uuid(frame_style(frame), "u"), "cap <i>x</i>")
     let html = unwrap(style_to_html(style))
-    assert( not text_contains(html, "<script>"))
+    assert(not text_contains(html, "<script>"))
     assert(text_contains(html, "&lt;script&gt;alert(1)&lt;/script&gt;"))
     assert(text_contains(html, "a &amp; b"))
     assert(text_contains(html, "<caption>cap &lt;i&gt;x&lt;/i&gt;</caption>"))
@@ -64,7 +64,7 @@ fn test_style_css_values_cannot_close_the_style_element() -> Unit:
     let frame = unwrap(frame_new([column_i64("n", [1])]))
     let style = unwrap(style_set_properties(style_with_uuid(frame_style(frame), "u"), [], "color: red</style><script>x</script>; background: url(a);"))
     let html = unwrap(style_to_html(style))
-    assert( not text_contains(html, "</style><script>"))
+    assert(not text_contains(html, "</style><script>"))
     assert(text_contains(html, "\\3c /style\\3e \\3c script\\3e x\\3c /script\\3e "))
     assert(text_contains(html, "background: url(a);"))
 
@@ -73,7 +73,7 @@ fn test_style_attribute_values_are_quoted() -> Unit:
     let style = unwrap(style_set_table_attribute(style_with_uuid(frame_style(frame), "u"), "class", "x\" onload=\"y"))
     let html = unwrap(style_to_html(style))
     assert(text_contains(html, "<table id=\"T_u\" class=\"x&quot; onload=&quot;y\">"))
-    assert( not is_ok(style_set_table_attribute(frame_style(frame), "on load", "x")))
+    assert(not is_ok(style_set_table_attribute(frame_style(frame), "on load", "x")))
 
 fn test_style_links_are_escaped_in_the_href() -> Unit:
     let frame = unwrap(frame_new([column_text("u", ["see http://x.com/a?b=1&c=\"2 now"])]))
@@ -81,7 +81,7 @@ fn test_style_links_are_escaped_in_the_href() -> Unit:
     set f = StyleFormat([], [], "", "", false, -1, ".", "", "html", "html", [])
     let style = unwrap(style_format_with(style_with_uuid(frame_style(frame), "u"), f))
     let html = unwrap(style_to_html(style))
-    assert( not text_contains(html, "href=\"http://x.com/a?b=1&c=\"2"))
+    assert(not text_contains(html, "href=\"http://x.com/a?b=1&c=\"2"))
 
 fn test_style_cells_are_public() -> Unit:
     let frame = unwrap(frame_new([column_f64("a", [1.0, 5.0]), column_f64("b", [3.0, 2.0])]))
@@ -93,12 +93,12 @@ fn test_style_cells_are_public() -> Unit:
 
 fn test_style_unknown_things_are_errors() -> Unit:
     let frame = unwrap(frame_new([column_f64("a", [1.0])]))
-    assert( not is_ok(style_highlight_max(frame_style(frame), ["zz"], 0, "red")))
-    assert( not is_ok(style_format(frame_style(frame), [], "{:q}")))
-    assert( not is_ok(style_format(frame_style(frame), [], "{")))
-    assert( not is_ok(style_background_gradient(frame_style(frame), [], gradient_with_cmap(gradient_options(), "nope"))))
-    assert( not is_ok(style_highlight_between(frame_style(frame), [], 0.0, 1.0, "sometimes", "red")))
-    assert( not is_ok(style_bar(frame_style(frame), [], bar_with_align(bar_options(), "wobble"))))
+    assert(not is_ok(style_highlight_max(frame_style(frame), ["zz"], 0, "red")))
+    assert(not is_ok(style_format(frame_style(frame), [], "{:q}")))
+    assert(not is_ok(style_format(frame_style(frame), [], "{")))
+    assert(not is_ok(style_background_gradient(frame_style(frame), [], gradient_with_cmap(gradient_options(), "nope"))))
+    assert(not is_ok(style_highlight_between(frame_style(frame), [], 0.0, 1.0, "sometimes", "red")))
+    assert(not is_ok(style_bar(frame_style(frame), [], bar_with_align(bar_options(), "wobble"))))
 
 
 fn test_style_plain() -> Unit:

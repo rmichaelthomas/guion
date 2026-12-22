@@ -1521,7 +1521,7 @@ fn test_column_equal_compares_meta() -> Unit:
     let a = column_i64("a", [1, 2])
     let b = column_with_meta(a, "unit", "s")
     assert(column_equal(a, a))
-    assert( not column_equal(a, b))
+    assert(not column_equal(a, b))
     assert(column_equal(b, column_with_meta(column_i64("a", [1, 2]), "unit", "s")))
 
 fn test_meta_survives_rename_take_filter_and_take_or_missing() -> Unit:
@@ -1531,7 +1531,7 @@ fn test_meta_survives_rename_take_filter_and_take_or_missing() -> Unit:
     assert(map_get(column_meta(column_filter(a, array_bool([true, false, true]))), "unit") == st("s"))
     let padded = column_take_or_missing(a, array_i64([0, -1]))
     assert(map_get(column_meta(padded), "unit") == st("s"))
-    assert( not is_some(column_get_i64(padded, 1)))
+    assert(not is_some(column_get_i64(padded, 1)))
     let text = column_with_meta(column_text("t", ["x", "y"]), "k", "v")
     assert(map_get(column_meta(column_take(text, array_i64([1]))), "k") == st("v"))
     assert(column_get_text(column_take(text, array_i64([1])), 0) == st("y"))
@@ -1553,13 +1553,13 @@ fn test_meta_survives_frame_take_slice_and_concat() -> Unit:
     let both = unwrap(frame_new([column_with_meta(column_with_meta(column_i64("a", [7]), "unit", "s"), "tz", "UTC"), column_i64("b", [8])]))
     let shared = unwrap(frame_concat([frame, both]))
     assert(map_get(column_meta(unwrap(frame_column(shared, "a"))), "unit") == st("s"))
-    assert( not map_has(column_meta(unwrap(frame_column(shared, "a"))), "tz"))
+    assert(not map_has(column_meta(unwrap(frame_column(shared, "a"))), "tz"))
 
 # F-02 row index
 
 fn test_index_starts_empty_and_is_set_by_names() -> Unit:
     let frame = sample()
-    assert( not frame_has_index(frame))
+    assert(not frame_has_index(frame))
     assert(len(frame_index_names(frame)) == 0)
     let keyed = unwrap(frame_with_index(frame, ["name", "id"]))
     assert(frame_has_index(keyed))
@@ -1569,8 +1569,8 @@ fn test_index_starts_empty_and_is_set_by_names() -> Unit:
     assert(column_name(frame_index_columns(keyed)[0]) == "name")
     assert(error_code(frame_with_index(frame, ["nope"])) == "E_FRAME_COLUMN")
     assert(error_code(frame_with_index(frame, ["id", "id"])) == "E_FRAME_COLUMN")
-    assert( not frame_has_index(unwrap(frame_with_index(keyed, []))))
-    assert( not frame_equal(frame, keyed))
+    assert(not frame_has_index(unwrap(frame_with_index(keyed, []))))
+    assert(not frame_equal(frame, keyed))
 
 fn test_select_and_drop_keep_index_columns() -> Unit:
     let keyed = unwrap(frame_with_index(sample(), ["id"]))
@@ -1585,7 +1585,7 @@ fn test_select_and_drop_keep_index_columns() -> Unit:
     assert(frame_index_names(dropped) == ["id"])
     let gone = unwrap(frame_drop(keyed, ["id"]))
     assert(frame_names(gone) == ["x", "name", "flag"])
-    assert( not frame_has_index(gone))
+    assert(not frame_has_index(gone))
 
 fn test_rename_filter_take_and_concat_keep_the_index() -> Unit:
     let keyed = unwrap(frame_with_index(sample(), ["id", "name"]))
@@ -1598,7 +1598,7 @@ fn test_rename_filter_take_and_concat_keep_the_index() -> Unit:
     assert(frame_index_names(frame_head(keyed, 1)) == ["id", "name"])
     assert(frame_index_names(frame_tail(keyed, 1)) == ["id", "name"])
     assert(frame_index_names(unwrap(frame_concat([keyed, keyed]))) == ["id", "name"])
-    assert( not frame_has_index(unwrap(frame_concat([keyed, sample()]))))
+    assert(not frame_has_index(unwrap(frame_concat([keyed, sample()]))))
     let added = unwrap(frame_with_column(keyed, column_i64("z", [1, 1, 1, 1])))
     assert(frame_index_names(added) == ["id", "name"])
     let dropped = unwrap(frame_drop_missing(keyed, ["x"]))
@@ -1627,7 +1627,7 @@ fn test_column_get_reads_each_kind() -> Unit:
     assert(column_get(unwrap(frame_column(frame, "i")), 0).int == 4)
     assert(column_get(unwrap(frame_column(frame, "i")), 1).missing)
     assert(column_get(unwrap(frame_column(frame, "f")), 1).float == 2.5)
-    assert( not column_get(unwrap(frame_column(frame, "b")), 1).flag)
+    assert(not column_get(unwrap(frame_column(frame, "b")), 1).flag)
     assert(column_get(unwrap(frame_column(frame, "t")), 0).text == "x")
     assert(column_get(unwrap(frame_column(frame, "t")), 1).missing)
     assert(column_get(unwrap(frame_column(frame, "ts")), 0).int == 1500000)
@@ -1710,7 +1710,7 @@ fn test_column_set_upcasts_as_pandas() -> Unit:
     let gap = unwrap(column_set(column_f64("a", [1.5, 2.5]), 0, scalar_missing()))
     assert(column_get_f64(gap, 0) == nf() and column_get_f64(gap, 1) == sf(2.5))
     let gap_text = unwrap(column_set(column_text("a", ["x", "y"]), 1, scalar_missing()))
-    assert( not is_some(column_get_text(gap_text, 1)) and column_get_text(gap_text, 0) == st("x"))
+    assert(not is_some(column_get_text(gap_text, 1)) and column_get_text(gap_text, 0) == st("x"))
 
 # F-05 json kind
 
@@ -1724,12 +1724,12 @@ fn test_json_column_holds_mixed_values() -> Unit:
     assert(json_len(unwrap(column_get_json(column, 4))) == 2)
     assert(column_cell_text(column, 1) == "\"a\"")
     assert(column_json_cell(column, 4) == "[1,2]")
-    assert( not is_some(column_get_i64(column, 0)))
+    assert(not is_some(column_get_i64(column, 0)))
 
 fn test_json_column_nulls_are_missing_and_values_share_the_dictionary() -> Unit:
     let column = column_json_opt("j", [Some(json_int(1)), None, Some(json_null()), Some(json_int(1)), Some(json_set(json_object(), "k", json_int(1)))])
     assert(column_missing(column) == 2)
-    assert( not is_some(column_get_json(column, 1)) and not is_some(column_get_json(column, 2)))
+    assert(not is_some(column_get_json(column, 1)) and not is_some(column_get_json(column, 2)))
     assert(len(column_dictionary(column)) == 2)
     assert(column_cell_text(column, 1) == "NA" and column_json_cell(column, 2) == "null")
     assert(column_json_cell(column, 4) == "{\"k\":1}")
@@ -1743,7 +1743,7 @@ fn test_json_column_keeps_its_kind_through_selection() -> Unit:
     let padded = column_take_or_missing(column, array_i64([0, -1]))
     assert(column_kind(padded) == "json" and not is_some(column_get_json(padded, 1)))
     assert(column_equal(column, column_take(column, array_i64([0, 1, 2, 3]))))
-    assert( not column_equal(column, column_text("j", ["1", "a", "1", "false"])))
+    assert(not column_equal(column, column_text("j", ["1", "a", "1", "false"])))
     let both = unwrap(frame_concat([unwrap(frame_new([column])), unwrap(frame_new([column_take(column, array_i64([1]))]))]))
     assert(column_kind(unwrap(frame_column(both, "j"))) == "json" and frame_rows(both) == 5)
     assert(column_json_cell(unwrap(frame_column(both, "j")), 4) == "\"a\"")
@@ -1828,7 +1828,7 @@ fn test_frame_kinds_names_every_column_with_its_kind() -> Unit:
 fn test_kind_predicates_match_pandas_dtype_checks() -> Unit:
     # pd.api.types.is_numeric_dtype: i64 f64 bool u8 f32 true; timestamp duration text json false.
     assert(kind_is_numeric("i64") and kind_is_numeric("f64") and kind_is_numeric("bool") and kind_is_numeric("u8") and kind_is_numeric("f32"))
-    assert( not kind_is_numeric("timestamp") and not kind_is_numeric("duration") and not kind_is_numeric("text") and not kind_is_numeric("json"))
+    assert(not kind_is_numeric("timestamp") and not kind_is_numeric("duration") and not kind_is_numeric("text") and not kind_is_numeric("json"))
     assert(kind_is_number("i64") and kind_is_number("f32") and not kind_is_number("bool"))
     assert(kind_is_integer("i32") and kind_is_integer("u64") and not kind_is_integer("f64") and not kind_is_integer("bool"))
     assert(kind_is_float("f32") and kind_is_float("f64") and not kind_is_float("i64"))
@@ -1860,9 +1860,9 @@ fn float_frame(values: List[Float64]) -> Frame:
 
 fn test_frame_equal_compares_everything() -> Unit:
     assert(frame_equal(sample(), sample()))
-    assert( not frame_equal(sample(), frame_head(sample(), 3)))
-    assert( not frame_equal(sample(), unwrap(frame_rename(sample(), "id", "key"))))
-    assert( not frame_equal(sample(), unwrap(frame_with_column(sample(), column_i64("id", [1, 2, 3, 5])))))
+    assert(not frame_equal(sample(), frame_head(sample(), 3)))
+    assert(not frame_equal(sample(), unwrap(frame_rename(sample(), "id", "key"))))
+    assert(not frame_equal(sample(), unwrap(frame_with_column(sample(), column_i64("id", [1, 2, 3, 5])))))
     assert(frame_equal(frame_empty(), frame_empty()))
     let gap = unwrap(frame_new([column_f64_opt("x", [sf(1.0), nf()])]))
     assert(frame_equal(gap, gap))
@@ -1919,7 +1919,7 @@ fn test_option_records_start_at_pandas_defaults_and_set_one_field() -> Unit:
     assert(join_with_validate(join, "one_to_one").validate == "one_to_one")
     let group = group_options()
     assert(group.sort and group.dropna and group.as_index and group.observed and group.group_keys)
-    assert( not group_with_dropna(group, false).dropna)
+    assert(not group_with_dropna(group, false).dropna)
     let window = window_spec(5)
     assert(window.window == 5 and window.min_periods == -1 and not window.center and window.closed == "right" and window.step == 1)
     assert(window_with_center(window_with_closed(window, "both"), true).closed == "both")
@@ -2533,10 +2533,10 @@ fn test_reduce_quantile_matches_pandas_for_every_interpolation() -> Unit:
             set at = at + 1
 
 fn test_reduce_quantile_refuses_bad_arguments() -> Unit:
-    assert( not is_ok(reduce_quantile(array_f64([1.0]), 1.5, "linear")))
-    assert( not is_ok(reduce_quantile(array_f64([1.0]), -0.1, "linear")))
-    assert( not is_ok(reduce_quantile(array_f64([1.0]), 0.5, "sideways")))
-    assert( not is_ok(reduce_quantile(array_f64_zeros([0]), 0.5, "linear")))
+    assert(not is_ok(reduce_quantile(array_f64([1.0]), 1.5, "linear")))
+    assert(not is_ok(reduce_quantile(array_f64([1.0]), -0.1, "linear")))
+    assert(not is_ok(reduce_quantile(array_f64([1.0]), 0.5, "sideways")))
+    assert(not is_ok(reduce_quantile(array_f64_zeros([0]), 0.5, "linear")))
 
 # mode
 
@@ -2604,8 +2604,8 @@ fn test_rank_values_without_missing_values() -> Unit:
         assert(rank_matches(ranked, text_split_native(after_equals(line), " ")))
 
 fn test_rank_values_refuses_unknown_options() -> Unit:
-    assert( not is_ok(rank_values(rank_data(), rank_valid(), rank_with_method(rank_options(), "median"))))
-    assert( not is_ok(rank_values(rank_data(), rank_valid(), rank_with_na_option(rank_options(), "middle"))))
+    assert(not is_ok(rank_values(rank_data(), rank_valid(), rank_with_method(rank_options(), "median"))))
+    assert(not is_ok(rank_values(rank_data(), rank_valid(), rank_with_na_option(rank_options(), "middle"))))
     let empty = unwrap(rank_values(array_f64_zeros([0]), array_bool_zeros([0]), rank_options()))
     assert(array_size(empty.ranks) == 0)
 
@@ -3179,7 +3179,7 @@ fn test_text_pandas_normalize_nfd() -> Unit:
     assert(cells(unwrap(column_normalize(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), "NFD"))) == ["Hello World", "foo-bar baz", "  padded  ", "straße", "ǆ x", "ABC", "", "NA", "a1b2c3", "éa", "x,y,z", "123", "²", "٣", " \t", "Ab Cd-eF", "ΑΣ", "a,b,,c"])
 
 fn test_text_pandas_translate() -> Unit:
-    assert(cells(unwrap(column_translate(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), { "o": "0", "-": "", "a": "AA"}))) == ["Hell0 W0rld", "f00bAAr bAAz", "  pAAdded  ", "strAAße", "ǆ x", "ABC", "", "NA", "AA1b2c3", "éAA", "x,y,z", "123", "²", "٣", " \t", "Ab CdeF", "ΑΣ", "AA,b,,c"])
+    assert(cells(unwrap(column_translate(column_text_opt("s", [Some("Hello World"), Some("foo-bar baz"), Some("  padded  "), Some("straße"), Some("ǆ x"), Some("ABC"), Some(""), None, Some("a1b2c3"), Some("éa"), Some("x,y,z"), Some("123"), Some("²"), Some("٣"), Some(" \t"), Some("Ab Cd-eF"), Some("ΑΣ"), Some("a,b,,c")]), {"o": "0", "-": "", "a": "AA"}))) == ["Hell0 W0rld", "f00bAAr bAAz", "  pAAdded  ", "strAAße", "ǆ x", "ABC", "", "NA", "AA1b2c3", "éAA", "x,y,z", "123", "²", "٣", " \t", "Ab CdeF", "ΑΣ", "AA,b,,c"])
 
 fn test_text_pandas_wrap_10() -> Unit:
     assert(cells(unwrap(column_wrap(column_text_opt("w", [Some("The quick brown fox jumps over the lazy dog"), Some("a-well-known state-of-the-art thing"), Some("supercalifragilisticexpialidocious word"), Some("tab\there  two  spaces"), Some("  leading and trailing  "), Some("em--dash and-- more"), None, Some("")]), 10))) == ["The quick\nbrown fox\njumps over\nthe lazy\ndog", "a-well-\nknown\nstate-of-\nthe-art\nthing", "supercalif\nragilistic\nexpialidoc\nious word", "tab\nhere  two\nspaces", "  leading\nand\ntrailing", "em--dash\nand-- more", "NA", ""])
@@ -3601,7 +3601,7 @@ fn test_missing_functions_check_their_arguments() -> Unit:
     assert(missing_code(column_replace_regex(column_text("t", ["a"]), "(", "b")) == "E_FRAME_VALUE")
     assert(missing_code(column_fill_column(c, column_f64("o", [1.0]))) == "E_FRAME_SHAPE")
     assert(column_has_missing(c))
-    assert( not column_has_missing(column_f64("g", [1.0])))
+    assert(not column_has_missing(column_f64("g", [1.0])))
 
 fn test_fill_category_takes_only_existing_categories() -> Unit:
     let cat = unwrap(column_as_category(column_text_opt("c", [Some("a"), None, Some("b")])))
@@ -3733,7 +3733,7 @@ fn test_missing_pandas_bfill_frame() -> Unit:
     assert(cells(gcol(frame, "c")) == ["1.0", "NA", "3.0", "4.0"])
 
 fn test_missing_pandas_fill_frame_map() -> Unit:
-    let frame = unwrap(frame_fill(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), { "a": scalar_i64(7), "b": scalar_text("q")}))
+    let frame = unwrap(frame_fill(unwrap(frame_new([column_i64_opt("a", [Some(1), None, None, Some(4)]), column_text_opt("b", [None, None, Some("x"), Some("y")]), column_f64_opt("c", [Some(1.0), None, Some(3.0), Some(4.0)])])), {"a": scalar_i64(7), "b": scalar_text("q")}))
     assert(cells(gcol(frame, "a")) == ["1", "7", "7", "4"])
     assert(cells(gcol(frame, "b")) == ["q", "q", "x", "y"])
     assert(cells(gcol(frame, "c")) == ["1.0", "NA", "3.0", "4.0"])

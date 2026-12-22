@@ -266,7 +266,7 @@ fn test_review_c_rank_of_nanosecond_stamps_and_spans() -> Unit:
 fn test_review_c_a_range_on_an_aware_clock_keeps_its_nanoseconds() -> Unit:
     let start = unwrap(parse_timestamp("2020-03-07T00:00:00Z"))
     # pandas: the 2020-03-07 00:00:00.000000123 US/Pacific start, as nanoseconds since the epoch
-    let expected = { "D": [1583568000000000123, 1583654400000000123, 1583737200000000123, 1583823600000000123], "h": [1583568000000000123, 1583571600000000123, 1583575200000000123, 1583578800000000123], "500ns": [1583568000000000123, 1583568000000000623, 1583568000000001123, 1583568000000001623], "ME": [1585638000000000123, 1588230000000000123, 1590908400000000123, 1593500400000000123]}
+    let expected = {"D": [1583568000000000123, 1583654400000000123, 1583737200000000123, 1583823600000000123], "h": [1583568000000000123, 1583571600000000123, 1583575200000000123, 1583578800000000123], "500ns": [1583568000000000123, 1583568000000000623, 1583568000000001123, 1583568000000001623], "ME": [1585638000000000123, 1588230000000000123, 1590908400000000123, 1593500400000000123]}
     for freq in ["D", "h", "500ns", "ME"]:
         let options = date_range_with_nanos(date_range_with_unit(date_range_with_tz(date_range_options(), "US/Pacific"), "ns"), 123, 0)
         let made = unwrap(date_range_with(start, None, Some(4), freq, options))
@@ -275,8 +275,8 @@ fn test_review_c_a_range_on_an_aware_clock_keeps_its_nanoseconds() -> Unit:
         assert(ints_of(made) == unwrap(map_get(expected, freq)))
 
 fn test_review_c_a_timestamp_partition_key_is_named_with_the_digits_of_its_unit() -> Unit:
-    let want = { "s": "t=2020-01-01%2000%3A00%3A00", "ms": "t=2020-01-01%2000%3A00%3A00.123", "us": "t=2020-01-01%2000%3A00%3A00.123456", "ns": "t=2020-01-01%2000%3A00%3A00.123456789"}
-    let counts = { "s": 1577836800, "ms": 1577836800123, "us": 1577836800123456, "ns": 1577836800123456789}
+    let want = {"s": "t=2020-01-01%2000%3A00%3A00", "ms": "t=2020-01-01%2000%3A00%3A00.123", "us": "t=2020-01-01%2000%3A00%3A00.123456", "ns": "t=2020-01-01%2000%3A00%3A00.123456789"}
+    let counts = {"s": 1577836800, "ms": 1577836800123, "us": 1577836800123456, "ns": 1577836800123456789}
     for unit in ["s", "ms", "us", "ns"]:
         let t = column_with_meta(column_from_timestamp("t", array_i64([unwrap(map_get(counts, unit))]), array_bool([true])), "unit", unit)
         let frame = unwrap(frame_new([column_i64("v", [1]), t]))

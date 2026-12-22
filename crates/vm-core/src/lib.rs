@@ -589,6 +589,32 @@ pub fn new_vm_frame(
     }
 }
 
+/// `value` as `print` shows it, cut after 500 bytes, for an error message.
+fn shown_value(value: &Value) -> String {
+    struct Short(String);
+    impl std::fmt::Write for Short {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            const MOST: usize = 500;
+            let room = MOST - self.0.len();
+            if text.len() <= room {
+                self.0.push_str(text);
+                return Ok(());
+            }
+            let cut = (0..=room)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap_or(0);
+            self.0.push_str(&text[..cut]);
+            Err(std::fmt::Error)
+        }
+    }
+    let mut short = Short(String::new());
+    if std::fmt::Write::write_fmt(&mut short, format_args!("{value}")).is_err() {
+        short.0.push_str("...");
+    }
+    short.0
+}
+
 /// Reject a call that would exceed the configured depth.
 #[inline]
 pub fn check_call_depth(
@@ -4474,10 +4500,10 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
             Op::Unwrap => match pop!() {
                 Value::ResultOk(value) => push_stack!(*value),
                 Value::OptionSome(value) => push_stack!(*value),
-                Value::ResultErr(_) => {
+                Value::ResultErr(error) => {
                     return Err(RuntimeError::new(
                         "R_RESULT_UNWRAP",
-                        "cannot unwrap an Err result",
+                        format!("cannot unwrap an Err result: {}", shown_value(&error)),
                         instruction.span,
                     ));
                 }

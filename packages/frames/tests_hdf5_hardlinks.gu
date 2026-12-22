@@ -46,8 +46,8 @@ fn check(name: Text) -> Unit:
     assert(has(path, "hard_again/h1"))
     # removing one shows at every name
     assert(is_ok(hdf_remove(path, "hard_again/h1")))
-    assert( not has(path, "hard/h1"))
-    assert( not has(path, "foreign/sub01/h1"))
+    assert(not has(path, "hard/h1"))
+    assert(not has(path, "foreign/sub01/h1"))
     assert(has(path, "a/b/x"))
 
 fn test_hard_linked_group_earliest() -> Unit:
@@ -73,7 +73,7 @@ fn check_self_link(name: Text) -> Unit:
         Err(problem):
             assert(text_contains(problem.message, "hard link to itself"))
     assert(unwrap(read_bytes(path)) == before)
-    assert( not fs_exists_or_gone(path + ".part"))
+    assert(not fs_exists_or_gone(path + ".part"))
     assert(is_ok(frame_write_hdf(one(), path, "plain/y")))
     assert(has(path, "plain/y"))
 
