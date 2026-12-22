@@ -476,3 +476,20 @@ fn passing_comparisons_of_every_kind_run() {
     let others = "fn check(n: Int) -> Int:\n    let words = [\"a\", \"b\"]\n    let numbers = [1, 2]\n    var i: Int = 0\n    while i < n:\n        assert(words == words)\n        assert(numbers != [3])\n        assert(words[0] <= words[1])\n        set i = i + 1\n    return i\n\nfn main() -> Unit:\n    print(check(1000))\n";
     assert_eq!(run(others), "1000\n");
 }
+
+/// An artifact written before format 117 has no variant names: it loads and prints the record
+/// behind the enum, as it did.
+#[test]
+fn an_older_artifact_prints_the_record_as_before() {
+    let mut artifact = build(&main_of(SHAPES, "print([Circle(3), Dot])"));
+    for record in &mut artifact.records {
+        record.name = guion_model::RecordName::from(record.name.to_string());
+    }
+    artifact.format_version = 116;
+    let bytes = artifact.to_bytes().expect("encodes as format 116");
+    let older = Artifact::from_bytes(&bytes).expect("an older artifact loads");
+    for runtime in [Runtime::vm_only(), Runtime::new()] {
+        let printed = run_with(runtime, older.clone()).expect("runs");
+        assert!(printed.starts_with("[Shape("), "{printed}");
+    }
+}
