@@ -2,7 +2,7 @@
 
 For supported artifact, package, Python and host versions plus upgrade guidance, see [`compatibility-and-migrations.md`](compatibility-and-migrations.md).
 
-The current format is 116. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
+The current format is 117. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
 
 ## Minimal program
 
@@ -465,13 +465,47 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `else if condition:` chains any number of times; the final `else:` is optional. Python's `elif` is `E_PYTHON_ELIF` and says to write `else if`.
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
-- `f"text {expression} text"` builds text. A hole holds one expression of type `Text`, `Int` or `Float64` and no string literal (`E_FSTRING_TYPE`, `E_FSTRING_HOLE`); `Int` and `Float64` convert as `int_to_text` and `float_to_text` do; `{{` and `}}` are literal braces. Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
+- `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
+
+## Showing values
+
+`print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.
+
+`to_text(value)` gives the text `print` shows, for any value `print` takes.
+
+In f-text, a colon starts a format: `[[fill]align][sign][0][width][,][.Nf]`, with the meanings these have in Python's format specification.
+
+| Format | Meaning | `value` | Result |
+|---|---|---|---|
+| `.2f` | two decimals, `Int` or `Float64` | `2.675` | `2.67` |
+| `6`, `<6`, `>6`, `^6` | width: left, right, centred | `"ab"` | `ab    ` |
+| `*>6` | a fill character | `42` | `****42` |
+| `06` | zeros after the sign | `-42` | `-00042` |
+| `,` | thousands | `1234567` | `1,234,567` |
+| `>10,.2f` | together | `1234.5` | `  1,234.50` |
+| `+` | a sign for positive numbers too | `42` | `+42` |
+
+Without an alignment, numbers go to the right and everything else to the left. Width counts characters, and a longer value is not cut. `.Nf` rounds the exact binary value of a `Float64`, half to even, so `0.125` gives `0.12` and `2.675` (which is a little below) gives `2.67`; an `Int` keeps every digit. A width or an alignment works for any value; `.Nf`, `,`, `0`, `=` and a sign only for `Int` and `Float64`. The type letters `d` (an `Int`) and `s` (a `Text`) may be written. A format that cannot apply is a compile error (`E_FSTRING_FORMAT`).
+
+`format_float(value, decimals)` is `.Nf` as a function (0 to 1100 decimals, else `R_FORMAT_ARGUMENT`). `text_repeat(text, count)` repeats a text (nothing for a count below 1), and `text_pad_left(text, width)` and `text_pad_right(text, width)` add spaces on that side up to `width` characters. A result over the text limit is `R_TEXT_LIMIT`. These four and `to_text` are built in; a function of your own with one of these names is used instead.
+
+## Assertions
+
+`assert(condition)` stops with `R_ASSERTION` when the condition is false. When the condition is a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`), the error shows both sides:
+
+```
+runtime error[R_ASSERTION]: assertion failed
+  left: Point(x: 1.0, name: "a")
+  right: Point(x: 2.0, name: "a")
+```
+
+There `Text` is quoted, a `Float64` keeps its point (`3.0`), records show their field names, and each value is cut after 500 bytes. Each side is evaluated once. `assert(condition, "message")` adds the message, `assertion failed: message`; the message is built only when the assertion fails.
 
 ## Closures, enums and generics
 
 **Closures** (artifact format 74). `fn(x: Int) -> Int: x + offset` is a function value written where it is used, and `fn name(x: Int) -> Int:` with an indented body inside a function does the same and binds it to `name`. A nested `fn` can call itself by name, and nested functions declared next to each other can call each other (the call goes through the closure, so every call sees the values the function captured, and the call depth limit applies as for any function); a nested function can also call a sibling declared after it, when the two are adjacent (declared one after the other with no other statement between them; a `let` or any other statement between them ends the run, and the later name is `E_NAME_UNKNOWN`), whether or not that sibling calls back, and the later sibling may use any outside variable bound before the first declaration of the run; any other call goes only to nested functions declared before it (`E_NAME_UNKNOWN` otherwise). It keeps the values of the variables it uses *as they were when it was created*: a later `set` of the outer variable is not seen, and the closure cannot change them (`set` on a captured name is an error). A function can return one (`fn adder(n: Int) -> fn(Int) -> Int:` then `return fn(x: Int) -> Int: x + n`), and a closure can hold another closure or a record. `map_list`, `filter_list`, `fold_list`, `any_list`, `all_list` and calling through a variable accept closures. `try_map_list(items, f)` (format 74) calls `f` on each item as its own fault boundary and returns a `List[Result[U, TaskError]]`: an item whose call faults (an index out of range, say) is `Err(TaskError)` with `task_code`, and the other items still run. `serve` in the `web` package uses it so a handler fault answers that request with 500. `sort_by`, `sort_by_key`, `sort_by_int_key`, `merge_sorted_by_int_key`, `parallel_map` and `try_parallel_map` take a named function or a closure; the captured values go before the item, as in `sort_by_int_key(xs, fn(x: Int) -> Int: x * k)`. A worker of `parallel_map` or `try_parallel_map` runs on another thread, so what it captures must be sendable: a native resource, a task or a channel is `E_FN_CLOSURE` at check time when the function literal is written in the argument (the message names the variable and its type), and `R_FN_CLOSURE` when a closure holding one reaches the call through a variable. Any number of values can be captured; a closure made inside machine code, or called from a sort or a batch there, can hold any number of captured values of any type (text, a list of any kind, a record, an `Array`, an `Option`, a `Result`, a map or another function value included), with the same results, errors and allocation charges as on the VM. `start` takes a closure too, with the same rule: a task cannot capture a native resource, task or channel (`E_FN_CLOSURE` for a literal, `R_FN_CLOSURE` through a variable), and no function value can capture a task. A function that makes or calls function values, including the `map_list` family and the sorts of a list of any kind, has machine code, and so does one that calls `parallel_map`, `try_parallel_map` or `merge_sorted_by_int_key` (the workers run as the interpreter's workers do, with the same worker limit), returns a list it did not make itself, or unwraps a `Result` or `Option` that holds a list. Closures are only in the Rust compiler (the self-hosted compiler in `language/self_host/` still reports `E_FN_NO_CLOSURES`), and the browser VM runs them, `map_list` and the rest of the family included (see [browser.md](browser.md)).
 
-**Enums.** `enum Shape:` lists variants, each a name with optional named values: `Circle(radius: Float64)`, `Rect(width: Float64, height: Float64)`, `Dot`. Make one with its variant name, `Circle(2.0)` or `Dot`. `match shape:` takes one arm per variant, written `Circle(r):`, `Rect(w, h):`, `Dot:`; `_` skips a value. A match that leaves a variant out is `E_MATCH_MISSING_VARIANT` and names it, a repeated variant is `E_MATCH_DUPLICATE`, and a wrong number of values is `E_ENUM_ARITY`. Variant fields may be `Int`, `Float64`, `Bool`, `Text` or a `List` of those (`E_ENUM_FIELD_TYPE` otherwise). Variant names are shared by the whole program, so two enums cannot use the same one, and none may be `Some`, `None`, `Ok` or `Err`. An enum is stored as a record with an Int `tag` field plus one field per variant value, so it costs one field for every value of every variant; `pub enum` exports it like a record.
+**Enums.** `enum Shape:` lists variants, each a name with optional named values: `Circle(radius: Float64)`, `Rect(width: Float64, height: Float64)`, `Dot`. Make one with its variant name, `Circle(2.0)` or `Dot`. `match shape:` takes one arm per variant, written `Circle(r):`, `Rect(w, h):`, `Dot:`; `_` skips a value. A match that leaves a variant out is `E_MATCH_MISSING_VARIANT` and names it, a repeated variant is `E_MATCH_DUPLICATE`, and a wrong number of values is `E_ENUM_ARITY`. Variant fields may be `Int`, `Float64`, `Bool`, `Text` or a `List` of those (`E_ENUM_FIELD_TYPE` otherwise). Variant names are shared by the whole program, so two enums cannot use the same one, and none may be `Some`, `None`, `Ok` or `Err`. An enum is stored as a record with an Int `tag` field plus one field per variant value, so it costs one field for every value of every variant; `pub enum` exports it like a record. A value is printed the way it is written (see [Showing values](#showing-values)).
 
 **Maps keyed by `Int`** (artifact format 75). `Map[Int, T]` is a separate type from `Map[Text, T]`: write `let m: Map[Int, Text] = {}` or a literal with `Int` keys, `{3: "c", 1: "a"}`. `map_get(m, k)`, `map_has(m, k)`, `map_set(m, k, v)`, `m[k]` and `len(m)` take an `Int` key, and `for k in m` yields the keys as `Int` in ascending numeric order (`-3, 9, 10`, not `-3, 10, 9`). A `Map[Int, T]` is stored as a text-keyed map under the decimal text of each key, so it costs one conversion per access; it cannot be passed where a `Map[Text, T]` is wanted, `map_record_get` and `map_record_set` do not take it, and the host and JSON boundaries do not accept it. Only `Int` and `Text` are map key types (`E_TYPE_MAP_KEY`).
 

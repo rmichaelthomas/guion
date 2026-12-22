@@ -120,10 +120,13 @@ fn f_text_fills_holes_with_text_int_and_float() {
 }
 
 #[test]
-fn f_text_holes_of_other_types_and_malformed_holes_are_errors() {
-    let (ok, _, err) = run("fn main() -> Unit:\n    print(f\"{true}\")\n");
+fn f_text_holes_take_other_types_and_bad_formats_and_holes_are_errors() {
+    let (ok, out, err) = run("fn main() -> Unit:\n    print(f\"{true} {[1]:>5}\")\n");
+    assert!(ok, "{err}");
+    assert_eq!(out, "true   [1]\n");
+    let (ok, _, err) = run("fn main() -> Unit:\n    print(f\"{true:.2f}\")\n");
     assert!(!ok);
-    assert!(err.contains("E_FSTRING_TYPE"), "{err}");
+    assert!(err.contains("E_FSTRING_FORMAT"), "{err}");
     let (ok, _, err) = run("fn main() -> Unit:\n    print(f\"{\")\n");
     assert!(!ok);
     assert!(err.contains("E_FSTRING_HOLE"), "{err}");

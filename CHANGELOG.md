@@ -4,6 +4,12 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- Artifact format 117.
+- `print` and `eprint` show an enum value as it is written, `Circle(3)` or `Dot`, at any depth; before, it showed the record behind it, `Shape(0, 3)`. The same holds in the message of `unwrap`. An artifact built before format 117 prints as it did.
+- `to_text(value)` gives the text `print` shows for any value.
+- f-text holes take any value `print` takes (`E_FSTRING_TYPE` is gone) and a format after a colon: `{price:.2f}`, `{name:<10}`, `{n:>6}`, `{n:^8}`, `{n:06}`, `{n:,}` and combinations such as `{x:>10,.2f}`. A bad format is `E_FSTRING_FORMAT`.
+- New built-ins `format_float`, `text_repeat`, `text_pad_left` and `text_pad_right`. A function of your own with one of these names, or `to_text`, is used instead.
+- A failed `assert` of a comparison shows both sides (`left:` and `right:`), and `assert(condition, "message")` shows the message, which is built only on failure.
 - Memory freed by values of one size serves values of any other. The allocator kept each freed block for its own size class, so a program that worked through phases with values of different sizes held the sum of the phases and could stop with `R_ALLOCATION_LIMIT` far below its limit (known issue 66). When at least 8 MB and a third of its memory is free, it now looks for chunks nothing lives in and reuses them for any size. A program of 17 such phases that stopped at a 100 MB limit, with 177 MB resident, finishes under it with 90 MB; a loop that makes and frees 3.6 million small values takes the same time.
 - `guion test`:
   - A file of tests needs no `main`; before, it was `E_ENTRY_MISSING`.
