@@ -365,3 +365,22 @@ fn report() -> Text:
         Outcome::Error("R_DIV_ZERO".to_owned())
     );
 }
+
+#[test]
+fn parameters_keep_their_places_whatever_the_defaults_are() {
+    let source = program(
+        "record P:
+    by: Map[Int, Text]
+    tag: Text
+
+let TABLE = {1: \"one\"}
+
+fn f(a: Int, names: Map[Int, Text] = {2: \"two\"}, p: P = P(tag=\"t\", by={3: \"three\"})) -> Text:
+    return f\"{a} {names[2]} {p.by[3]} {p.tag} {TABLE[1]}\"
+
+fn report() -> Text:
+    return f(7)
+",
+    );
+    assert_eq!(text("slots", &[("main.gu", &source)]), "7 two three t one");
+}

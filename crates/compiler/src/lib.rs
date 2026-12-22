@@ -7550,7 +7550,9 @@ impl<'a> FnCompiler<'a> {
                 ));
             }
             self.constant_value(value)?;
-            let mark = self.code.len();
+            // The check's code is dropped, and so are any hidden locals it took: the
+            // parameters come first.
+            let (mark, locals) = (self.code.len(), self.next_local);
             let actual = self.expr_with_expected(value, Some(expected))?;
             if actual != *expected {
                 return Err(diagnostic(
@@ -7564,6 +7566,7 @@ impl<'a> FnCompiler<'a> {
                 ));
             }
             self.code.truncate(mark);
+            self.next_local = locals;
         }
         Ok(())
     }
