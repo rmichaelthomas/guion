@@ -3850,6 +3850,14 @@ pub(crate) fn logical_lines(source: &str) -> Vec<(usize, std::borrow::Cow<'_, st
     let mut open = 0isize;
     for (index, line) in source.lines().enumerate() {
         let (change, code) = line_brackets(line);
+        // A declaration at the margin ends a statement whose bracket was never closed, as while
+        // one is being typed, so what follows is still read.
+        if ["fn ", "pub ", "record ", "enum ", "let ", "import "]
+            .iter()
+            .any(|keyword| line.starts_with(keyword))
+        {
+            open = 0;
+        }
         match statements.last_mut() {
             Some((_, statement)) if open > 0 => {
                 let more = code.trim();

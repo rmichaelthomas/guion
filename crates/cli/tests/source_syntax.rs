@@ -499,3 +499,31 @@ fn doc_shows_defaults() {
         "{stdout}"
     );
 }
+
+#[test]
+fn the_language_server_still_reads_what_follows_a_bracket_being_typed() {
+    let text =
+        "fn main() -> Unit:\n    print(area(\n\nfn area() -> Int:\n    return 1\n\nlet LATER = 2\n";
+    let folder = Folder::new("lsp-open", &[]);
+    let uri = format!("file://{}/main.gu", folder.0.display());
+    let input = [
+        guion_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": uri, "text": text}}}),
+        guion_json::json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/completion",
+            "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}}),
+        guion_json::json!({"jsonrpc": "2.0", "method": "exit"}),
+    ]
+    .map(|value| {
+        let body = value.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    })
+    .concat();
+    let (_, stdout, stderr) = folder.feed(&["lsp"], &input);
+    assert!(stdout.contains("E_BRACKET_UNCLOSED"), "{stdout}{stderr}");
+    for label in ["area", "LATER"] {
+        assert!(
+            stdout.contains(&format!("\"label\":\"{label}\"")),
+            "{stdout}"
+        );
+    }
+}
