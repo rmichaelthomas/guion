@@ -3652,7 +3652,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
                 .and_then(|name| name.split_once('/').map(|(package, _)| package.to_owned()))
         })
         .collect::<BTreeSet<_>>();
-    guion_json::json!({
+    let mut report = guion_json::json!({
         "schema_version": 2,
         "kind": "guion_api_report",
         "source": source,
@@ -3686,7 +3686,28 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         "package_effects": package_effects_report(&functions, &packages, project_root),
         "optional_profiles": if !artifact.has_python_externals() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
         "capabilities": inspected["network_grant"],
-    })
+    });
+    // Constants leave nothing in the artifact of their own, so they are read from the sources.
+    let constants = source_texts
+        .iter()
+        .flat_map(|(identity, text)| {
+            constant_declarations(text)
+                .into_iter()
+                .map(move |constant| {
+                    guion_json::json!({
+                        "name": constant.name,
+                        "source": identity,
+                        "type": constant.ty,
+                        "value": constant.value,
+                        "public": constant.public,
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    if !constants.is_empty() {
+        report["constants"] = guion_json::Value::Array(constants);
+    }
+    report
 }
 
 /// Per linked package, the union of the effects of the functions it defines (a function's effects
@@ -3879,6 +3900,43 @@ fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
             })
             .collect();
         declarations.push((name.to_owned(), parameters, public));
+    }
+    declarations
+}
+
+/// A top-level `let` as written: its name, the type after the name if one is written, the value,
+/// and whether it is `pub`.
+struct ConstantDeclaration {
+    name: String,
+    ty: Option<String>,
+    value: String,
+    public: bool,
+}
+
+fn constant_declarations(source: &str) -> Vec<ConstantDeclaration> {
+    let mut declarations = Vec::new();
+    for (_, line) in logical_lines(source) {
+        let (declaration, public) = match line.strip_prefix("pub ") {
+            Some(rest) => (rest, true),
+            None => (&*line, false),
+        };
+        let Some(declaration) = declaration.strip_prefix("let ") else {
+            continue;
+        };
+        let code = line_brackets(declaration).1;
+        let Some((target, value)) = code.split_once('=') else {
+            continue;
+        };
+        let (name, ty) = match target.split_once(':') {
+            Some((name, ty)) => (name, Some(ty.trim().to_owned())),
+            None => (target, None),
+        };
+        declarations.push(ConstantDeclaration {
+            name: name.trim().to_owned(),
+            ty,
+            value: value.trim().to_owned(),
+            public,
+        });
     }
     declarations
 }
@@ -4223,8 +4281,27 @@ fn api_function_line(function: &guion_json::Value) -> String {
     }
 }
 
+fn api_constant_line(constant: &guion_json::Value) -> String {
+    let ty = constant["type"]
+        .as_str()
+        .map(|ty| format!(": {ty}"))
+        .unwrap_or_default();
+    format!(
+        "constant {}{ty} = {}",
+        constant["name"].as_str().unwrap_or("?"),
+        constant["value"].as_str().unwrap_or("?")
+    )
+}
+
 fn print_api_report_human(report: &guion_json::Value) {
     println!("API for {}", report["source"].as_str().unwrap_or("source"));
+    for constant in report["constants"].as_array().into_iter().flatten() {
+        println!(
+            "{}  ({})",
+            api_constant_line(constant),
+            constant["source"].as_str().unwrap_or("?")
+        );
+    }
     if let Some(functions) = report["functions"].as_array() {
         for function in functions {
             println!("{}", api_function_line(function));
@@ -4544,9 +4621,10 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
                         .count()
                         == 1
                 {
+                    let kind = if leading == 0 { "constant" } else { "local" };
                     diagnostics.push(lint_diagnostic(
                         "W_UNUSED_LOCAL",
-                        format!("local `{name}` is never used"),
+                        format!("{kind} `{name}` is never used"),
                         line_index + 1,
                         leading + 5,
                     ));
@@ -4729,6 +4807,7 @@ fn lint_module_exports(
         let Some(declaration) = line
             .strip_prefix("pub fn ")
             .or_else(|| line.strip_prefix("pub record "))
+            .or_else(|| line.strip_prefix("pub let "))
         else {
             continue;
         };

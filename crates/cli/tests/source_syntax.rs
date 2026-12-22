@@ -124,7 +124,7 @@ fn lint_reads_a_statement_over_several_lines_as_one() {
     );
     let (passed, stdout, stderr) = folder.run(&["lint", "main.gu"]);
     assert!(passed, "{stdout}{stderr}");
-    assert!(!stdout.contains("W_"), "{stdout}");
+    assert!(!stderr.contains("W_"), "{stdout}{stderr}");
 }
 
 #[test]
@@ -192,4 +192,192 @@ fn the_language_server_formats_and_lists_declarations_written_over_several_lines
     assert!(stdout.contains("\"label\":\"Box\""), "{stdout}");
     // A parameter on its own line is not a variant.
     assert!(!stdout.contains("\"label\":\"side\""), "{stdout}");
+}
+
+#[test]
+fn a_constant_is_not_assigned_declared_twice_or_computed_by_a_call() {
+    for (name, source, code, part) in [
+        (
+            "var",
+            "var COUNT = 1\n\nfn main() -> Unit:\n    print(COUNT)\n",
+            "E_VAR_TOP_LEVEL",
+            "main.gu:1:1",
+        ),
+        (
+            "call",
+            "let SIZE = len([1])\n\nfn main() -> Unit:\n    print(SIZE)\n",
+            "E_CONST_VALUE",
+            "`len`",
+        ),
+        (
+            "function-value",
+            "fn f() -> Int:\n    return 1\n\nlet F = f\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_CONST_VALUE",
+            "`f`",
+        ),
+        (
+            "lambda",
+            "let F = fn(x: Int) -> Int: x\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_CONST_VALUE",
+            "function",
+        ),
+        (
+            "order",
+            "let A = B + 1\nlet B = 2\n\nfn main() -> Unit:\n    print(A)\n",
+            "E_CONST_ORDER",
+            "`B`",
+        ),
+        (
+            "itself",
+            "let A = A + 1\n\nfn main() -> Unit:\n    print(A)\n",
+            "E_CONST_ORDER",
+            "`A`",
+        ),
+        (
+            "assign",
+            "let A = 1\n\nfn main() -> Unit:\n    set A = 2\n",
+            "E_ASSIGN_IMMUTABLE",
+            "`A` is a constant",
+        ),
+        (
+            "assign-field",
+            "record P:\n    x: Int\n\nlet A = P(1)\n\nfn main() -> Unit:\n    set A.x = 2\n",
+            "E_ASSIGN_IMMUTABLE",
+            "`A` is a constant",
+        ),
+        (
+            "call-it",
+            "let A = 1\n\nfn main() -> Unit:\n    print(A())\n",
+            "E_NAME_UNKNOWN",
+            "`A` is a constant",
+        ),
+        (
+            "twice",
+            "let A = 1\nlet A = 2\n\nfn main() -> Unit:\n    print(A)\n",
+            "E_NAME_DUPLICATE",
+            "main.gu:2",
+        ),
+        (
+            "function",
+            "fn A() -> Int:\n    return 1\n\nlet A = 2\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_NAME_DUPLICATE",
+            "`A`",
+        ),
+        (
+            "record",
+            "record A:\n    x: Int\n\nlet A = 2\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_NAME_DUPLICATE",
+            "`A`",
+        ),
+        (
+            "variant",
+            "enum E:\n    A\n\nlet A = 2\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_ENUM_VARIANT_NAME",
+            "`A`",
+        ),
+        (
+            "type",
+            "let A: Text = 2\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_TYPE",
+            "main.gu:1",
+        ),
+        (
+            "empty",
+            "let A = []\n\nfn main() -> Unit:\n    print(1)\n",
+            "E_",
+            "main.gu:1",
+        ),
+    ] {
+        let error = refused(&format!("const-{name}"), source);
+        assert!(
+            error.contains(code) && error.contains(part),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn constants_are_exported_as_functions_are() {
+    let files = [
+        ("a.gu", "pub let SIZE = 1\nlet SECRET = 2\n"),
+        ("b.gu", "pub let SIZE = 3\n"),
+        (
+            "private.gu",
+            "import \"a.gu\"\n\nfn main() -> Unit:\n    print(SECRET)\n",
+        ),
+        (
+            "both.gu",
+            "import \"a.gu\"\nimport \"b.gu\"\n\nfn main() -> Unit:\n    print(SIZE)\n",
+        ),
+        (
+            "own.gu",
+            "import \"a.gu\"\nimport \"b.gu\"\n\nlet SIZE = 9\n\nfn main() -> Unit:\n    print(SIZE)\n",
+        ),
+        (
+            "f.gu",
+            "pub fn SIZE() -> Int:\n    return 4\n",
+        ),
+        (
+            "mixed.gu",
+            "import \"a.gu\"\nimport \"f.gu\"\n\nfn main() -> Unit:\n    print(SIZE)\n",
+        ),
+        (
+            "shadowed.gu",
+            "import \"f.gu\"\n\nlet SIZE = 8\n\nfn main() -> Unit:\n    print(SIZE)\n",
+        ),
+    ];
+    let folder = Folder::new("const-modules", &files);
+    for (file, code) in [
+        ("private.gu", "E_NAME_UNKNOWN"),
+        ("both.gu", "E_NAME_AMBIGUOUS"),
+        ("mixed.gu", "E_NAME_AMBIGUOUS"),
+    ] {
+        let (passed, _, stderr) = folder.run(&["check", file]);
+        assert!(!passed && stderr.contains(code), "{file}: {stderr}");
+    }
+    for (file, printed) in [("own.gu", "9\n"), ("shadowed.gu", "8\n")] {
+        let (passed, stdout, stderr) = folder.run(&["run", file]);
+        assert!(passed, "{file}: {stderr}");
+        assert_eq!(stdout, printed, "{file}");
+    }
+}
+
+#[test]
+fn lint_and_doc_know_constants() {
+    let folder = Folder::new(
+        "const-tools",
+        &[
+            (
+                "lib.gu",
+                "pub let LIMIT: Int = 10\npub let NAMES = [\n    \"a\",\n]\n",
+            ),
+            (
+                "main.gu",
+                "import \"lib.gu\"\n\nlet UNUSED = 1\n\npub let WIDTH = LIMIT * 2\n\nfn main() -> Unit:\n    print(WIDTH)\n",
+            ),
+            (
+                "unused.gu",
+                "import \"lib.gu\"\n\nfn main() -> Unit:\n    print(1)\n",
+            ),
+        ],
+    );
+    let (_, _, warnings) = folder.run(&["lint", "main.gu"]);
+    assert!(
+        warnings.contains("constant `UNUSED` is never used")
+            && !warnings.contains("W_UNUSED_IMPORT"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("`WIDTH`"), "{warnings}");
+    let (_, _, warnings) = folder.run(&["lint", "unused.gu"]);
+    assert!(warnings.contains("W_UNUSED_IMPORT"), "{warnings}");
+    let (passed, stdout, stderr) = folder.run(&["doc", "main.gu"]);
+    assert!(passed, "{stderr}");
+    for line in [
+        "constant LIMIT: Int = 10  (lib.gu)",
+        "constant NAMES = [\"a\",]  (lib.gu)",
+        "constant WIDTH = LIMIT * 2  (main.gu)",
+        "constant UNUSED = 1  (main.gu)",
+    ] {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
 }

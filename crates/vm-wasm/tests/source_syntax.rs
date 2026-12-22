@@ -145,3 +145,109 @@ fn report() -> Text:
     );
     assert_eq!(text("brackets", &[("main.gu", &source)]), "12 3");
 }
+
+#[test]
+fn constants_are_values_built_once_from_literals_and_earlier_constants() {
+    let shapes = "label secret
+
+pub record Point:
+    x: Int
+    y: Int
+
+pub enum Shape:
+    Circle(radius: Int)
+    Dot
+
+pub let ORIGIN = Point(0, 0)
+pub let CORNERS: List[Point] = [ORIGIN, Point(x = 2, y = ORIGIN.y + 3)]
+pub let ROUND = Circle(4)
+let HIDDEN = 10
+pub let SHOWN = HIDDEN * 2
+";
+    let middle = "pub import \"shapes.gu\"
+
+pub let TWICE = SHOWN * 2
+";
+    let main = program(
+        "import \"middle.gu\"
+
+pub let SECONDS = 60 * 60 * 24
+let NEGATIVE: Int = -7
+let BIG = 123456789012345678901234567890 + 1
+let HALF = 1.0 / 2.0
+let YES = not (1 > 2) and SECONDS > 0
+let NAME = \"guion\"
+let GREETING = \"hello \" + NAME
+let BANNER = f\"{GREETING}: {SECONDS}\"
+let PRIMES = [2, 3, 5]
+let TABLE = {\"a\": PRIMES, \"b\": [1]}
+let BY_NUMBER = {2: \"two\", 1: \"one\"}
+let NOTHING: Option[Int] = None
+let SOMETHING = Some(PRIMES[1])
+let FINE: Result[Int, Text] = Ok(1)
+let EMPTY: List[Text] = []
+let FAR = CORNERS[1].y
+
+fn size(shape: Shape) -> Int:
+    match shape:
+        Circle(radius):
+            return radius
+        Dot:
+            return 0
+
+fn first[T](items: List[T]) -> T:
+    return items[0]
+
+fn shadow(SECONDS: Int) -> Int:
+    return SECONDS
+
+fn report() -> Text:
+    var out = f\"{SECONDS} {NEGATIVE} {BIG} {HALF} {BANNER}\"
+    if not YES:
+        return \"no\"
+    var primes = PRIMES
+    set primes = list_push(primes, 7)
+    set out = out + f\" {len(primes)} {len(PRIMES)} {len(TABLE)} {len(EMPTY)}\"
+    for key in BY_NUMBER:
+        set out = out + f\" {key}={BY_NUMBER[key]}\"
+    if is_some(NOTHING):
+        return \"some\"
+    set out = out + f\" {unwrap(SOMETHING)} {unwrap(FINE)} {first(PRIMES)} {first(CORNERS).x}\"
+    set out = out + f\" {FAR} {size(ROUND)} {SHOWN} {TWICE} {len(CORNERS)}\"
+    let add = fn(n: Int) -> Int: n + SECONDS
+    var total = 0
+    for i in range(1000):
+        set total = total + first(PRIMES) + FAR + HIDDEN
+    let HIDDEN = 1
+    let SHOWN = 5
+    set out = out + f\" {add(1)} {total} {shadow(3)} {HIDDEN} {SHOWN}\"
+    return out
+",
+    )
+    .replace(
+        "set total = total + first(PRIMES) + FAR + HIDDEN",
+        "set total = total + first(PRIMES) + FAR + SHOWN",
+    );
+    assert_eq!(
+        text(
+            "constants",
+            &[("main.gu", &main), ("shapes.gu", shapes), ("middle.gu", middle)]
+        ),
+        "86400 -7 123456789012345678901234567891 0.5 hello guion: 86400 4 3 2 0 1=one 2=two 3 1 2 0 3 4 20 40 2 86401 25000 3 1 5"
+    );
+}
+
+#[test]
+fn a_constant_that_fails_fails_the_same_way_where_it_is_used() {
+    let source = program(
+        "let BROKEN = [1][4]
+
+fn report() -> Text:
+    return f\"{BROKEN}\"
+",
+    );
+    assert_eq!(
+        run("broken-constant", &[("main.gu", &source)]),
+        Outcome::Error("R_INDEX_BOUNDS".to_owned())
+    );
+}

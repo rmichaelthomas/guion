@@ -480,6 +480,26 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 
 **Generic records.** `record Pair[A, B]:` with fields `first: A` and `second: B` declares a record with type parameters. Write the type as `Pair[Int, Text]`. A constructor call binds the parameters from its arguments, `Pair(1, "one")`, or you write them, `Box[Int]([])`, when the fields do not say (`E_GENERIC_INFER`); a record given the wrong number of type arguments, or used without any, is `E_GENERIC_ARITY`. Each set of type arguments becomes an ordinary record named `Pair<Int, Text>` in the artifact, so there is no cost at run time and no new artifact format. Generic functions may take and return generic records (`fn swap[A, B](p: Pair[A, B]) -> Pair[B, A]:`). Two instances are different types, and a generic record can be declared in one module and used from another. Limits: inference does not look through a generic-record field of another generic record (write the arguments), an empty list or map literal needs its type written, and the names `Pair<...>` appear in `guion inspect` and error messages.
 
+## Constants
+
+`let NAME = value` or `let NAME: Type = value` at the top level of a module declares a constant, and `pub let` exports it. A constant is imported, re-exported with `pub import`, and clashes or is shadowed by a local as a function is.
+
+```guion
+pub let SECONDS_PER_DAY = 60 * 60 * 24
+let HOSTS: List[Text] = [
+    "a.example",
+    "b.example",
+]
+
+fn main() -> Unit:
+    print(SECONDS_PER_DAY)
+    print(len(HOSTS))
+```
+
+The value is a literal, another constant, or an operation, list, map, record or enum variant (`Some`, `Ok`, `Err` and `None` included) made of those. A function call, a function or `fn` literal and `?` are `E_CONST_VALUE`. A constant may use the constants declared above it in its module and the public ones of the modules it imports; a later one, or itself, is `E_CONST_ORDER`. A constant cannot be assigned (`E_ASSIGN_IMMUTABLE`); `var x = NAME` gives a copy to change. There are no top-level variables: `var` there is `E_VAR_TOP_LEVEL`.
+
+A literal constant is written into the code where it is used. Any other is built each time it is used, as a call to a function that returns it would be: it counts as one level of call depth there, a failure in it (`1 // 0`, an index out of range) happens at the use, and a loop that reads one large list many times does better with `let items = NAME` before it.
+
 ## Records
 
 Records declare an ordered set of typed fields. Construction supplies values in declaration order; access uses the field name. Values are immutable and equality is structural for values of the same declared record type.

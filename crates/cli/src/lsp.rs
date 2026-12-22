@@ -90,6 +90,19 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                 .collect()
         };
         if indent == 0 {
+            if let Some(rest) = declaration.strip_prefix("let ") {
+                let name = take_name(rest);
+                if !name.is_empty() {
+                    symbols.push(Symbol {
+                        name,
+                        kind: "constant",
+                        line: index,
+                        signature: declaration.trim_end().to_owned(),
+                        doc,
+                    });
+                }
+                continue;
+            }
             if let Some(rest) = declaration.strip_prefix("fn ") {
                 let name = take_name(rest);
                 if !name.is_empty() {
@@ -320,6 +333,7 @@ fn completion_items(text: &str) -> Vec<Value> {
                 "function" => 3,
                 "record" | "enum" => 22,
                 "variant" => 20,
+                "constant" => 21,
                 _ => 6,
             };
             items.push(json!({"label": symbol.name, "kind": kind, "detail": symbol.signature.lines().next().unwrap_or("")}));

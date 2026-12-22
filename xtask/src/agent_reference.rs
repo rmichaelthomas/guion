@@ -55,6 +55,10 @@ fn pub_signatures(source: &str) -> Vec<String> {
     let mut lines = source.lines();
     while let Some(line) = lines.next() {
         let mut declaration = line.trim().to_string();
+        if declaration.starts_with("pub let ") {
+            signatures.push(declaration);
+            continue;
+        }
         if !declaration.starts_with("pub fn ") {
             continue;
         }

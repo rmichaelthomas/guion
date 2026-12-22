@@ -813,6 +813,9 @@ fn python_recovery_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
 #[derive(Clone, Debug)]
 struct Program {
     functions: Vec<FunctionAst>,
+    /// `let NAME = value` at the top level, each after the constants it may use: those of
+    /// imported modules first, then in source order.
+    constants: Vec<ConstantAst>,
     externals: Vec<ExternalAst>,
     records: Vec<RecordAst>,
     imports: Vec<ImportAst>,
@@ -820,6 +823,26 @@ struct Program {
     enums: Vec<EnumAst>,
     /// `label NAME` declarations (artifact format 106), in source order.
     labels: Vec<(String, Span)>,
+}
+/// `let NAME = value` or `pub let NAME: Type = value` at the top level of a module.
+#[derive(Clone, Debug)]
+struct ConstantAst {
+    name: String,
+    ty: Option<Type>,
+    value: Expr,
+    span: Span,
+    public: bool,
+    module_id: usize,
+}
+/// A checked constant: what a use of its name builds.
+struct Constant {
+    ty: Type,
+    /// The literal a use writes in place; other values are built by a hidden function.
+    literal: Option<Expr>,
+    value: Expr,
+    module_id: usize,
+    span: Span,
+    name: String,
 }
 /// `enum Name:` with variants that may carry fields. It lowers to a record named `Name` with an
 /// Int `tag` field and one `Variant_field` field per variant field, before type checking.
@@ -1636,6 +1659,7 @@ impl Parser {
     }
     fn program(mut self) -> Result<Program, Diagnostic> {
         let mut functions = Vec::new();
+        let mut constants = Vec::new();
         let mut externals = Vec::new();
         let mut records = Vec::new();
         let mut enums = Vec::new();
@@ -1710,6 +1734,34 @@ impl Parser {
                 continue;
             }
             let public = self.eat("pub").is_some();
+            if self.cur().is("let") {
+                let start = self.advance().span;
+                let name = self.name()?;
+                let ty = if self.eat(":").is_some() {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.expect("=")?;
+                let value = self.expr(0)?;
+                self.expect_newline()?;
+                constants.push(ConstantAst {
+                    name: name.text,
+                    ty,
+                    value,
+                    span: start,
+                    public,
+                    module_id: self.module_id,
+                });
+                continue;
+            }
+            if self.cur().is("var") {
+                return Err(diagnostic(
+                    "E_VAR_TOP_LEVEL",
+                    "there are no top-level variables: functions share no changing state; write `let` for a constant, or declare `var` inside a function and pass it on",
+                    self.cur().span,
+                ));
+            }
             if self.cur().is("record") {
                 records.push(self.record(public)?);
                 continue;
@@ -1844,6 +1896,7 @@ impl Parser {
             });
         }
         if functions.is_empty()
+            && constants.is_empty()
             && externals.is_empty()
             && records.is_empty()
             && enums.is_empty()
@@ -1851,12 +1904,13 @@ impl Parser {
         {
             return Err(diagnostic(
                 "E_MODULE_EMPTY",
-                "module must define at least one function, external, or record",
+                "module must define at least one function, constant, external, or record",
                 self.cur().span,
             ));
         }
         Ok(Program {
             functions,
+            constants,
             externals,
             records,
             imports,
@@ -2522,11 +2576,12 @@ fn desugar_enums(program: &mut Program) -> Result<(), Diagnostic> {
             }
             if program.functions.iter().any(|f| f.name == variant.name)
                 || program.records.iter().any(|r| r.name == variant.name)
+                || program.constants.iter().any(|c| c.name == variant.name)
             {
                 return Err(diagnostic(
                     "E_ENUM_VARIANT_NAME",
                     format!(
-                        "variant `{}` has the same name as a function or record",
+                        "variant `{}` has the same name as a function, record or constant",
                         variant.name
                     ),
                     variant.span,
@@ -2545,6 +2600,9 @@ fn desugar_enums(program: &mut Program) -> Result<(), Diagnostic> {
     }
     let enums = program.enums.clone();
     let mut counter = 0usize;
+    for constant in &mut program.constants {
+        desugar_expr(&mut constant.value, &enums, &variants, &mut counter)?;
+    }
     for function in &mut program.functions {
         desugar_block(&mut function.body, &enums, &variants, &mut counter)?;
     }
@@ -4065,6 +4123,9 @@ struct FnCompiler<'a> {
     records: &'a [RecordAst],
     visible_functions: &'a HashMap<String, String>,
     visible_externals: &'a HashMap<String, String>,
+    /// The constants this module sees, by name, and those checked so far.
+    visible_constants: &'a HashMap<String, String>,
+    constants: &'a HashMap<String, Constant>,
     visible_records: &'a HashSet<String>,
     /// Symbols of functions declared in standard-library modules.
     standard_functions: &'a HashSet<String>,
@@ -4638,7 +4699,7 @@ impl<'a> FnCompiler<'a> {
         label: &str,
     ) -> Result<FunctionArgument, Diagnostic> {
         if let Expr::Name(name, span) = arg {
-            if !self.locals.contains_key(name) {
+            if !self.locals.contains_key(name) && !self.visible_constants.contains_key(name) {
                 let Some((index, parameters, result)) = self
                     .visible_functions
                     .get(name)
@@ -5393,6 +5454,9 @@ impl<'a> FnCompiler<'a> {
                     return Ok(option_type);
                 }
                 let Some(l) = self.locals.get(n).cloned() else {
+                    if let Some(symbol) = self.visible_constants.get(n) {
+                        return self.constant(n, symbol, *s);
+                    }
                     // A bare function name denotes the function value; a local of the same
                     // name wins.
                     if let Some((index, parameters, result)) = self
@@ -6867,6 +6931,12 @@ impl<'a> FnCompiler<'a> {
                         true,
                         kind == ExternalKind::Host,
                     )
+                } else if self.visible_constants.contains_key(name) {
+                    return Err(diagnostic(
+                        "E_NAME_UNKNOWN",
+                        format!("`{name}` is a constant, not a function"),
+                        *s,
+                    ));
                 } else {
                     let mut candidates: Vec<&str> = builtin_catalog::names().collect();
                     candidates.extend(["map_record_get", "map_record_set"]);
@@ -7012,6 +7082,150 @@ impl<'a> FnCompiler<'a> {
             }
         }
     }
+    /// Refuses what a constant's value may not hold: anything that is not a literal, an earlier
+    /// constant, or an operation, list, map, record or variant made of those.
+    fn constant_value(&self, expression: &Expr) -> Result<(), Diagnostic> {
+        let refuse = |what: String, span: Span| {
+            Err(diagnostic(
+                "E_CONST_VALUE",
+                format!("{what}; a constant or default value is built from literals and constants, with no function calls"),
+                span,
+            ))
+        };
+        match expression {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) => Ok(()),
+            Expr::Name(name, span) => {
+                if name != "None"
+                    && !self.visible_constants.contains_key(name)
+                    && (self.visible_functions.contains_key(name)
+                        || self.visible_externals.contains_key(name))
+                {
+                    return refuse(format!("`{name}` is a function"), *span);
+                }
+                Ok(())
+            }
+            Expr::Unary(_, inner, _) | Expr::Field(inner, _, _) => self.constant_value(inner),
+            Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
+                self.constant_value(left)?;
+                self.constant_value(right)
+            }
+            Expr::List(items, _) => items.iter().try_for_each(|item| self.constant_value(item)),
+            Expr::Map(pairs, _) => pairs.iter().try_for_each(|(key, value)| {
+                self.constant_value(key)?;
+                self.constant_value(value)
+            }),
+            Expr::Interpolated(parts, _) => parts.iter().try_for_each(|part| match part {
+                FormatPart::Hole(inner) => self.constant_value(inner),
+                FormatPart::Literal(_) => Ok(()),
+            }),
+            Expr::Call(name, args, keywords, span) => {
+                let constructor = matches!(name.as_str(), "Some" | "Ok" | "Err")
+                    || self.record_generics.contains_key(name.as_str())
+                    || self.records.iter().any(|record| record.name == *name);
+                if !constructor {
+                    return refuse(format!("`{name}` is a function call"), *span);
+                }
+                args.iter().try_for_each(|arg| self.constant_value(arg))?;
+                keywords
+                    .iter()
+                    .try_for_each(|(_, value, _)| self.constant_value(value))
+            }
+            Expr::GenericCall(name, _, _, span) => {
+                refuse(format!("`{name}` is a function call"), *span)
+            }
+            Expr::Lambda(_, _, _, span, _) => refuse("this is a function".to_owned(), *span),
+            Expr::Try(_, span) => refuse("`?` returns from a function".to_owned(), *span),
+        }
+    }
+
+    /// The literal a constant is, when it is one: a number, text or `Bool`, a negated number, or
+    /// another constant that is one.
+    fn literal_value(&self, expression: &Expr) -> Option<Expr> {
+        match expression {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) => {
+                Some(expression.clone())
+            }
+            Expr::Unary(op, inner, _)
+                if op == "-" && matches!(**inner, Expr::Int(..) | Expr::Float(..)) =>
+            {
+                Some(expression.clone())
+            }
+            Expr::Name(name, _) => self
+                .constants
+                .get(self.visible_constants.get(name)?)?
+                .literal
+                .clone(),
+            _ => None,
+        }
+    }
+
+    /// Puts the constant `name` on the stack.
+    fn constant(&mut self, name: &str, symbol: &str, span: Span) -> Result<Type, Diagnostic> {
+        let constants = self.constants;
+        let Some(constant) = constants.get(symbol) else {
+            return Err(diagnostic(
+                "E_CONST_ORDER",
+                format!("`{name}` is used before it is declared; a constant may use the constants declared above it"),
+                span,
+            ));
+        };
+        if let Some(literal) = &constant.literal {
+            return self.expr(literal);
+        }
+        self.built_value(
+            format!("const|{symbol}"),
+            &constant.name,
+            &constant.value,
+            &constant.ty,
+            constant.module_id,
+            constant.span,
+            span,
+        )?;
+        Ok(constant.ty.clone())
+    }
+
+    /// Puts `value` on the stack by calling a hidden function of the declaring module that
+    /// builds it, made once for each `key`.
+    #[allow(clippy::too_many_arguments)]
+    fn built_value(
+        &mut self,
+        key: String,
+        name: &str,
+        value: &Expr,
+        ty: &Type,
+        module_id: usize,
+        declared: Span,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let index = match self.instance_index.get(&key) {
+            Some(index) => *index,
+            None => {
+                let mut pending = self.pending_instances.borrow_mut();
+                if !pending.iter().any(|instance| instance.key == key) {
+                    pending.push(PendingInstance {
+                        key,
+                        symbol: String::new(),
+                        types: Vec::new(),
+                        // `lambda@` marks it as hidden, like a lifted closure.
+                        lambda: Some(FunctionAst {
+                            name: format!("lambda@const:{name}"),
+                            type_params: Vec::new(),
+                            params: Vec::new(),
+                            result: ty.clone(),
+                            body: vec![Stmt::Return(value.clone(), declared)],
+                            span: declared,
+                            public: false,
+                            module_id,
+                        }),
+                    });
+                }
+                0
+            }
+        };
+        self.emit(Op::Call(index, 0), span);
+        Ok(())
+    }
+
     /// `Some`, `None`, `Ok` and `Err` build a value of the enclosing function's result type
     /// directly: the bytecode verifier types `MakeSome` and the rest by that result. Anywhere
     /// else, such as `Ok(None)` in a function returning `Result[Option[T], E]` or `Some(1)` as a
@@ -7555,6 +7769,15 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 Stmt::Set(name, value, span) => {
+                    let root = name.split('.').next().unwrap_or(name);
+                    if !self.locals.contains_key(root) && self.visible_constants.contains_key(root)
+                    {
+                        return Err(diagnostic(
+                            "E_ASSIGN_IMMUTABLE",
+                            format!("`{root}` is a constant and cannot be assigned; assign a `var` of your own"),
+                            *span,
+                        ));
+                    }
                     if name.contains('.') && !self.locals.contains_key(name) {
                         let root = name.split('.').next().unwrap_or(name);
                         let root_local = self.locals.get(root).ok_or_else(|| {
@@ -8465,6 +8688,7 @@ fn check_module_labels(program: &Program, visible: &HashSet<String>) -> Result<(
 #[derive(Default)]
 struct ModuleScope {
     functions: HashMap<String, usize>,
+    constants: HashMap<String, usize>,
     externals: HashMap<String, usize>,
     records: HashSet<String>,
 }
@@ -8472,6 +8696,7 @@ struct ModuleScope {
 #[derive(Clone, Default)]
 struct ModuleExports {
     functions: HashMap<String, usize>,
+    constants: HashMap<String, usize>,
     records: HashMap<String, usize>,
 }
 
@@ -8493,7 +8718,21 @@ fn public_module_exports(
         .filter(|function| function.public)
         .map(|function| function.name.clone())
         .collect::<HashSet<_>>();
+    let local_constants = node
+        .program
+        .constants
+        .iter()
+        .filter(|constant| constant.public)
+        .map(|constant| constant.name.clone())
+        .collect::<HashSet<_>>();
     let mut exports = ModuleExports {
+        constants: node
+            .program
+            .constants
+            .iter()
+            .filter(|constant| constant.public)
+            .map(|constant| (constant.name.clone(), constant.module_id))
+            .collect(),
         functions: node
             .program
             .functions
@@ -8515,9 +8754,33 @@ fn public_module_exports(
             continue;
         }
         let imported = public_module_exports(*imported_id, nodes, sources, memo)?;
-        for (name, owner) in imported.functions {
-            if local_functions.contains(&name) {
+        let clash = |name: &str| {
+            diagnostic(
+                "E_NAME_AMBIGUOUS",
+                format!("public name {name} is exported by more than one public import"),
+                *import_span,
+            )
+            .with_source_name(sources[module_id].clone())
+        };
+        for (name, owner) in imported.constants {
+            if local_functions.contains(&name) || local_constants.contains(&name) {
                 continue;
+            }
+            if exports.functions.contains_key(&name)
+                || exports
+                    .constants
+                    .insert(name.clone(), owner)
+                    .is_some_and(|previous| previous != owner)
+            {
+                return Err(clash(&name));
+            }
+        }
+        for (name, owner) in imported.functions {
+            if local_functions.contains(&name) || local_constants.contains(&name) {
+                continue;
+            }
+            if exports.constants.contains_key(&name) {
+                return Err(clash(&name));
             }
             if let Some(previous_owner) = exports.functions.get(&name) {
                 if *previous_owner != owner {
@@ -8569,6 +8832,11 @@ fn module_scope(program: &Program) -> ModuleScope {
             .externals
             .iter()
             .map(|f| (f.name.clone(), f.module_id))
+            .collect(),
+        constants: program
+            .constants
+            .iter()
+            .map(|c| (c.name.clone(), c.module_id))
             .collect(),
         records: program.records.iter().map(|r| r.name.clone()).collect(),
     }
@@ -9084,6 +9352,7 @@ fn compile_project_with_roots_inner(
         .collect::<Vec<_>>();
     let mut program = Program {
         functions: Vec::new(),
+        constants: Vec::new(),
         externals: Vec::new(),
         records: Vec::new(),
         imports: Vec::new(),
@@ -9100,6 +9369,27 @@ fn compile_project_with_roots_inner(
         program
             .array_elements
             .extend(node.program.array_elements.clone());
+    }
+    // Constants may use those of the modules they import, so imported modules come first.
+    fn imports_first(
+        module_id: usize,
+        nodes: &[ModuleNode],
+        seen: &mut HashSet<usize>,
+        order: &mut Vec<usize>,
+    ) {
+        if seen.insert(module_id) {
+            for (imported, _, _) in &nodes[module_id].imports {
+                imports_first(*imported, nodes, seen, order);
+            }
+            order.push(module_id);
+        }
+    }
+    let mut order = Vec::new();
+    imports_first(0, &nodes, &mut HashSet::new(), &mut order);
+    for module_id in order {
+        program
+            .constants
+            .extend(nodes[module_id].program.constants.clone());
     }
     let has_main = nodes[0]
         .program
@@ -9119,14 +9409,43 @@ fn compile_project_with_roots_inner(
     let mut scopes = HashMap::new();
     for (module_id, node) in nodes.iter().enumerate() {
         let mut scope = module_scope(&node.program);
+        let own = module_scope(&node.program);
+        let declared_here =
+            |name: &str| own.functions.contains_key(name) || own.constants.contains_key(name);
         let mut imported_functions = HashMap::<String, usize>::new();
+        let mut imported_constants = HashMap::<String, usize>::new();
         for (imported_id, import_span, _) in &node.imports {
             let imported = &public_exports[imported_id];
+            let clash = |name: &str| {
+                diagnostic(
+                    "E_NAME_AMBIGUOUS",
+                    format!("public name {name} is exported by more than one direct import"),
+                    *import_span,
+                )
+                .with_source_name(sources[module_id].clone())
+            };
+            for (name, owner) in &imported.constants {
+                if declared_here(name) {
+                    continue;
+                }
+                if imported_functions.contains_key(name)
+                    || imported_constants
+                        .insert(name.clone(), *owner)
+                        .is_some_and(|previous| previous != *owner)
+                {
+                    return Err(clash(name));
+                }
+                scope.constants.insert(name.clone(), *owner);
+            }
             for (name, owner) in &imported.functions {
+                if own.constants.contains_key(name) {
+                    continue;
+                }
+                if imported_constants.contains_key(name) {
+                    return Err(clash(name));
+                }
                 if let Some(previous_owner) = imported_functions.get(name) {
-                    if *previous_owner != *owner
-                        && !module_scope(&node.program).functions.contains_key(name)
-                    {
+                    if *previous_owner != *owner && !own.functions.contains_key(name) {
                         return Err(diagnostic(
                             "E_NAME_AMBIGUOUS",
                             format!(
@@ -9290,6 +9609,12 @@ fn compile_program(
         };
         for function in &mut program.functions {
             resolver.function(function);
+        }
+        for constant in &mut program.constants {
+            if let Some(ty) = &mut constant.ty {
+                *ty = resolver.ty(ty, constant.span);
+            }
+            resolver.expr(&mut constant.value);
         }
         for external in &mut program.externals {
             let span = external.span;
@@ -9533,6 +9858,7 @@ fn compile_program_pass(
         if module_scope
             .functions
             .get(name)
+            .or_else(|| module_scope.constants.get(name))
             .is_some_and(|owner| *owner != external.module_id)
         {
             return Err(diagnostic(
@@ -9683,8 +10009,46 @@ fn compile_program_pass(
         })
         .map(|function| function_symbol(function.module_id, &function.name))
         .collect();
+    check_constant_names(program, &record_names, records_state.generics)?;
+    let visible_constants_by_module: HashMap<usize, HashMap<String, String>> = scopes
+        .iter()
+        .map(|(module_id, scope)| {
+            (
+                *module_id,
+                scope
+                    .constants
+                    .iter()
+                    .map(|(name, owner)| (name.clone(), function_symbol(*owner, name)))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut constants: HashMap<String, Constant> = HashMap::new();
+    // Each constant is checked as the one `let` of a function of its own, whose code is thrown
+    // away: a use builds the value where it stands.
+    let checks: Vec<FunctionAst> = program
+        .constants
+        .iter()
+        .map(|constant| FunctionAst {
+            name: constant.name.clone(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            result: Type::Unit,
+            body: vec![Stmt::Let(
+                constant.name.clone(),
+                false,
+                constant.ty.clone(),
+                constant.value.clone(),
+                constant.span,
+            )],
+            span: constant.span,
+            public: constant.public,
+            module_id: constant.module_id,
+        })
+        .collect();
     let mut functions = Vec::new();
-    for f in &program.functions {
+    for (position, f) in checks.iter().chain(&program.functions).enumerate() {
+        let constant = program.constants.get(position);
         let mut compiler = FnCompiler {
             ast: f,
             signatures: &signatures,
@@ -9692,6 +10056,8 @@ fn compile_program_pass(
             records: &program.records,
             visible_functions: &visible_functions_by_module[&f.module_id],
             visible_externals: &visible_externals_by_module[&f.module_id],
+            visible_constants: &visible_constants_by_module[&f.module_id],
+            constants: &constants,
             visible_records: &scopes[&f.module_id].records,
             standard_functions: &standard_functions,
             generics: records_state.functions,
@@ -9738,6 +10104,35 @@ fn compile_program_pass(
                 "a function cannot return a task or a channel: they belong to their `together:` block",
                 f.span,
             ));
+        }
+        if let Some(constant) = constant {
+            if let Some(ty) = &constant.ty {
+                if !type_is_known(ty, &record_names)
+                    || !type_is_visible(ty, &scopes[&constant.module_id].records)
+                {
+                    return Err(diagnostic(
+                        "E_TYPE_UNKNOWN",
+                        format!("unknown type `{ty:?}`"),
+                        constant.span,
+                    ));
+                }
+            }
+            compiler.constant_value(&constant.value)?;
+            compiler.stmts(&f.body)?;
+            let ty = compiler.locals[&constant.name].ty.clone();
+            let literal = compiler.literal_value(&constant.value);
+            constants.insert(
+                function_symbol(constant.module_id, &constant.name),
+                Constant {
+                    ty,
+                    literal,
+                    value: constant.value.clone(),
+                    module_id: constant.module_id,
+                    span: constant.span,
+                    name: constant.name.clone(),
+                },
+            );
+            continue;
         }
         compiler.stmts(&f.body)?;
         if f.result == Type::Unit {
@@ -9823,6 +10218,39 @@ fn compile_program_pass(
     guion_model::validate_sort_comparator_effects(&artifact)
         .map_err(|message| diagnostic("E_SORT_EFFECT", message, Span::default()))?;
     Ok(artifact)
+}
+
+/// A constant's name is its own: no other constant, function or external of the module has it,
+/// and no record or built-in value of the program does.
+fn check_constant_names(
+    program: &Program,
+    records: &HashSet<String>,
+    generics: &HashMap<String, RecordAst>,
+) -> Result<(), Diagnostic> {
+    let mut declared = HashSet::new();
+    for constant in &program.constants {
+        let name = constant.name.as_str();
+        let duplicate =
+            |message: String| Err(diagnostic("E_NAME_DUPLICATE", message, constant.span));
+        if matches!(name, "None" | "Some" | "Ok" | "Err" | "true" | "false") {
+            return duplicate(format!("`{name}` is already a built-in name"));
+        }
+        if records.contains(name) || generics.contains_key(name) {
+            return duplicate(format!("`{name}` is both a constant and a record"));
+        }
+        let here = |module_id: usize, other: &str| module_id == constant.module_id && other == name;
+        if program.functions.iter().any(|f| here(f.module_id, &f.name))
+            || program.externals.iter().any(|f| here(f.module_id, &f.name))
+        {
+            return duplicate(format!("`{name}` is both a constant and a function"));
+        }
+        if !declared.insert((constant.module_id, name)) {
+            return duplicate(format!(
+                "constant {name} is declared more than once in this module"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What a builtin's non-generic argument is, for the `E_FN_NOT_SERIALIZABLE` message.
