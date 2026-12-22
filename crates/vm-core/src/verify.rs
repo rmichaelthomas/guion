@@ -455,7 +455,7 @@ fn pop_type(stack: &mut SharedStack<Type>, pc: usize) -> Result<Type, String> {
 }
 
 /// What one instruction does to the operand stack, as the verifier simulates it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackShape {
     pub pops: usize,
     pub pushes: usize,
@@ -463,6 +463,10 @@ pub struct StackShape {
     pub pops_function: bool,
     /// One of the popped values is a `Result`.
     pub pops_result: bool,
+    /// The types of the popped values, the first pushed first.
+    pub operands: Vec<Type>,
+    /// The types of the pushed values, the first pushed first.
+    pub results: Vec<Type>,
 }
 
 /// The stack effect of every reachable instruction of every function (`None` for an instruction
@@ -3587,11 +3591,22 @@ fn verify_stack_in_order(
         }
         if let Some(shapes) = shapes.as_deref_mut() {
             let (pops, pops_function, pops_result) = POPPED.with(std::cell::Cell::get);
+            let pushes = (state.stack.len() + pops).saturating_sub(height);
+            let top = |stack: &SharedStack<Type>, count: usize| {
+                let mut types: Vec<Type> = stack.from_top().take(count).cloned().collect();
+                types.reverse();
+                types
+            };
             shapes[pc] = Some(StackShape {
                 pops,
-                pushes: (state.stack.len() + pops).saturating_sub(height),
+                pushes,
                 pops_function,
                 pops_result,
+                operands: states[pc]
+                    .as_ref()
+                    .map(|before| top(&before.stack, pops))
+                    .unwrap_or_default(),
+                results: top(&state.stack, pushes),
             });
         }
         if !matches!(
