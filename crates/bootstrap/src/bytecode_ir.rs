@@ -274,6 +274,16 @@ fn parse_instruction(
         "ArraySetLocal" => {
             Op::ArraySetLocal(required_usize(object.get("local"), "ArraySetLocal.local")?)
         }
+        other if guion_model::CollectionFunction::from_op_name(other).is_some() => Op::Collection(
+            guion_model::CollectionFunction::from_op_name(other).expect("checked by the guard"),
+        ),
+        other if guion_model::CollectionFunction::from_local_op_name(other).is_some() => {
+            Op::CollectionLocal(
+                guion_model::CollectionFunction::from_local_op_name(other)
+                    .expect("checked by the guard"),
+                required_usize(object.get("local"), "CollectionLocal.local")?,
+            )
+        }
         other if guion_model::ListFunction::from_op_name(other).is_some() => {
             Op::List(guion_model::ListFunction::from_op_name(other).expect("checked by the guard"))
         }

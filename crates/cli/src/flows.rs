@@ -344,7 +344,8 @@ impl Analysis<'_> {
                 | Op::ListSetLocal(slot)
                 | Op::JsonPushLocal(slot)
                 | Op::JsonSetLocal(slot)
-                | Op::ArraySetLocal(slot) => {
+                | Op::ArraySetLocal(slot)
+                | Op::CollectionLocal(_, slot) => {
                     if let Some(local) = locals.get_mut(*slot) {
                         local.join(&joined);
                         local.literal = None;

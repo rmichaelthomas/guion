@@ -183,6 +183,7 @@ fn verify_erased(artifact: &Artifact) -> Result<(), RuntimeError> {
                 | Op::ListSetLocal(s)
                 | Op::ArraySetLocal(s)
                 | Op::ListPushLocal(s)
+                | Op::CollectionLocal(_, s)
                 | Op::JsonPushLocal(s)
                 | Op::JsonSetLocal(s)
                     if s >= f.local_count =>
@@ -488,6 +489,77 @@ fn value_type(value: &Value) -> Option<Type> {
         // A function value is never a constant; the verifier only learns its type from the
         // function table (`MakeFn`).
         Value::Function(_) | Value::Closure(..) => return None,
+    })
+}
+
+/// Checks what a collection function takes besides the collection itself.
+fn verify_collection_arguments(
+    function: &guion_model::CollectionFunction,
+    collection: &Type,
+    stack: &mut Vec<Type>,
+    pc: usize,
+) -> Result<(), String> {
+    use guion_model::CollectionFunction as C;
+    let wrong = || {
+        format!(
+            "{} operands have the wrong type at instruction {pc}",
+            function.builtin_name()
+        )
+    };
+    match (function, collection) {
+        (C::ListInsert, Type::List(item)) => {
+            if pop_type(stack, pc)? != **item || pop_type(stack, pc)? != Type::Int {
+                return Err(wrong());
+            }
+        }
+        (C::ListRemove, Type::List(_)) => {
+            if pop_type(stack, pc)? != Type::Int {
+                return Err(wrong());
+            }
+        }
+        (C::MapRemove, Type::Map(_)) => {
+            if pop_type(stack, pc)? != Type::Text {
+                return Err(wrong());
+            }
+        }
+        (C::MapValues | C::IntMapKeys | C::IntMapValues, Type::Map(_)) => {}
+        _ => return Err(wrong()),
+    }
+    Ok(())
+}
+
+/// Pops the operands of `Op::Collection` and gives the collection's type.
+fn verify_collection_operands(
+    function: &guion_model::CollectionFunction,
+    stack: &mut Vec<Type>,
+    pc: usize,
+) -> Result<Type, String> {
+    let at = stack
+        .len()
+        .checked_sub(function.arity())
+        .ok_or_else(|| format!("stack underflow at instruction {pc}"))?;
+    let collection = stack[at].clone();
+    verify_collection_arguments(function, &collection, stack, pc)?;
+    pop_type(stack, pc)?;
+    Ok(collection)
+}
+
+fn collection_result(
+    function: &guion_model::CollectionFunction,
+    collection: Type,
+    pc: usize,
+) -> Result<Type, String> {
+    use guion_model::CollectionFunction as C;
+    Ok(match (function, collection) {
+        (C::ListInsert | C::ListRemove | C::MapRemove, collection) => collection,
+        (C::MapValues | C::IntMapValues, Type::Map(item)) => Type::List(item),
+        (C::IntMapKeys, Type::Map(_)) => Type::List(Box::new(Type::Int)),
+        _ => {
+            return Err(format!(
+                "{} requires a Map at instruction {pc}",
+                function.builtin_name()
+            ))
+        }
     })
 }
 
@@ -1061,6 +1133,32 @@ fn verify_stack_recording(
                     }
                 }
                 state.stack.push(result);
+            }
+            Op::Collection(function) => {
+                let collection = verify_collection_operands(function, &mut state.stack, pc)?;
+                state
+                    .stack
+                    .push(collection_result(function, collection, pc)?);
+            }
+            Op::CollectionLocal(function, slot) => {
+                let collection = state
+                    .locals
+                    .get(*slot)
+                    .and_then(Option::as_ref)
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!(
+                            "{} updates an uninitialized local at {pc}",
+                            function.builtin_name()
+                        )
+                    })?;
+                if !function.updates_local() {
+                    return Err(format!(
+                        "{} cannot update a local at {pc}",
+                        function.builtin_name()
+                    ));
+                }
+                verify_collection_arguments(function, &collection, &mut state.stack, pc)?;
             }
             Op::List(function) => {
                 use guion_model::ListFunction as L;

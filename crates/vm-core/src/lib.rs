@@ -36,12 +36,14 @@ pub mod brotli;
     clippy::type_complexity
 )]
 pub mod bzip2;
+mod collection_host;
 mod coop;
 mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
 mod show;
+pub use collection_host::run_collection_instruction;
 pub use json_host::run_json_instruction;
 pub use list_host::{apply_list_function, run_list_instruction};
 pub use show::{apply_show, assertion_error, show_arity};
@@ -5856,6 +5858,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextTrim => "TextTrim",
         Op::Math(function) => function.op_name(),
         Op::List(function) => function.op_name(),
+        Op::Collection(function) => function.op_name(),
+        Op::CollectionLocal(function, _) => function.local_op_name(),
         Op::Array(function, _) => function.op_name(),
         Op::Codec(function) => function.op_name(),
         Op::Crypto(function) => function.op_name(),
@@ -7917,6 +7921,9 @@ impl VmHost for PortableHost {
             return Ok(());
         }
         if run_list_instruction(&mut context, &limits)? {
+            return Ok(());
+        }
+        if run_collection_instruction(&mut context, &limits)? {
             return Ok(());
         }
         if run_radix_instruction(&mut context, &limits)? {

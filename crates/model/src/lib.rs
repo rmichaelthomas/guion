@@ -122,6 +122,7 @@ mod shared_text_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::CollectionFunction;
     use super::Shared;
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
@@ -2197,6 +2198,28 @@ mod tests {
             );
         }
         assert_eq!(ListFunction::from_code(14), None);
+    }
+
+    #[test]
+    fn collection_instructions_are_gated_on_format_117() {
+        for function in CollectionFunction::ALL {
+            assert_gated(Op::Collection(function), 117);
+            assert_eq!(
+                CollectionFunction::from_code(function.code()),
+                Some(function)
+            );
+            assert_eq!(
+                CollectionFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            if function.updates_local() {
+                assert_gated(Op::CollectionLocal(function, 0), 117);
+                assert_eq!(
+                    CollectionFunction::from_local_op_name(function.local_op_name()),
+                    Some(function)
+                );
+            }
+        }
     }
 
     #[test]
@@ -8113,8 +8136,124 @@ impl TlsFunction {
     }
 }
 
+/// The list, map and Set functions behind `Op::Collection` and `Op::CollectionLocal` (artifact
+/// format 117). Codes are part of the format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CollectionFunction {
+    /// `list_insert(xs, i, value) -> List[T]`, `i` from 0 to `len(xs)`.
+    ListInsert,
+    /// `list_remove(xs, i) -> List[T]`: the list without the item at `i`.
+    ListRemove,
+    /// `map_remove(m, key)`: the map without `key`; the same map when it has no such key.
+    MapRemove,
+    /// `map_values(m)` of a `Map[Text, T]`, in the order of its keys.
+    MapValues,
+    /// The keys of a `Map[Int, T]` as a `List[Int]`, ascending.
+    IntMapKeys,
+    /// `map_values(m)` of a `Map[Int, T]`, in ascending key order.
+    IntMapValues,
+}
+
+impl CollectionFunction {
+    pub const ALL: [CollectionFunction; 6] = [
+        CollectionFunction::ListInsert,
+        CollectionFunction::ListRemove,
+        CollectionFunction::MapRemove,
+        CollectionFunction::MapValues,
+        CollectionFunction::IntMapKeys,
+        CollectionFunction::IntMapValues,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every collection function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form. The form
+    /// that updates a local in place is the same name with `Local` after it.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "ListInsert",
+            CollectionFunction::ListRemove => "ListRemove",
+            CollectionFunction::MapRemove => "MapRemove",
+            CollectionFunction::MapValues => "MapValues",
+            CollectionFunction::IntMapKeys => "IntMapKeys",
+            CollectionFunction::IntMapValues => "IntMapValues",
+        }
+    }
+
+    pub fn local_op_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "ListInsertLocal",
+            CollectionFunction::ListRemove => "ListRemoveLocal",
+            CollectionFunction::MapRemove => "MapRemoveLocal",
+            CollectionFunction::MapValues => "MapValuesLocal",
+            CollectionFunction::IntMapKeys => "IntMapKeysLocal",
+            CollectionFunction::IntMapValues => "IntMapValuesLocal",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn from_local_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.updates_local() && candidate.local_op_name() == name)
+    }
+
+    /// The name of the builtin the function implements, used in error messages.
+    pub fn builtin_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "list_insert",
+            CollectionFunction::ListRemove => "list_remove",
+            CollectionFunction::MapRemove => "map_remove",
+            CollectionFunction::MapValues | CollectionFunction::IntMapValues => "map_values",
+            CollectionFunction::IntMapKeys => "map_keys",
+        }
+    }
+
+    /// Number of operands `Op::Collection` pops; `Op::CollectionLocal` takes the first from its
+    /// local and pops the rest.
+    pub fn arity(self) -> usize {
+        match self {
+            CollectionFunction::ListInsert => 3,
+            CollectionFunction::ListRemove | CollectionFunction::MapRemove => 2,
+            CollectionFunction::MapValues
+            | CollectionFunction::IntMapKeys
+            | CollectionFunction::IntMapValues => 1,
+        }
+    }
+
+    /// Whether the function has a form that updates a local in place (`Op::CollectionLocal`).
+    pub fn updates_local(self) -> bool {
+        matches!(
+            self,
+            CollectionFunction::ListInsert
+                | CollectionFunction::ListRemove
+                | CollectionFunction::MapRemove
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// A list, map or Set function (format 117).
+    Collection(CollectionFunction),
+    /// The same on the collection in a local, updated in place when nothing else holds it
+    /// (format 117): the other operands are popped.
+    CollectionLocal(CollectionFunction, usize),
     /// The library's ways of showing values (format 117).
     Show(ShowFunction),
     /// The value on the stack in the format spec of an f-text hole, as Text (format 117).
@@ -9077,6 +9216,21 @@ impl Artifact {
             return Err(ArtifactError::new("E_ARTIFACT_VERSION", SHOW_REQUIRES_117));
         }
         if self.format_version < SHOW_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Collection(_) | Op::CollectionLocal(_, _)
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                COLLECTIONS_REQUIRE_117,
+            ));
+        }
+        if self.format_version < SHOW_FIRST_FORMAT
             && self
                 .records
                 .iter()
@@ -9472,6 +9626,17 @@ impl Artifact {
                     Op::WriteTextAtomic => w.u8(85),
                     Op::Args => w.u8(26),
                     Op::Assert => w.u8(27),
+                    Op::Collection(function) => {
+                        w.u8(254);
+                        w.u8(22);
+                        w.u8(function.code());
+                    }
+                    Op::CollectionLocal(function, slot) => {
+                        w.u8(254);
+                        w.u8(23);
+                        w.u8(function.code());
+                        w.count(*slot)?;
+                    }
                     Op::Show(function) => {
                         w.u8(254);
                         w.u8(18);
@@ -10957,6 +11122,31 @@ impl Artifact {
                                     SHOW_REQUIRES_117,
                                 ));
                             }
+                            22 | 23 if format_version >= SHOW_FIRST_FORMAT => {
+                                let function =
+                                    CollectionFunction::from_code(code).ok_or_else(|| {
+                                        ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            "collection instruction has unknown function code",
+                                        )
+                                    })?;
+                                if group == 22 {
+                                    Op::Collection(function)
+                                } else if function.updates_local() {
+                                    Op::CollectionLocal(function, r.count()?)
+                                } else {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        "collection instruction cannot update a local",
+                                    ));
+                                }
+                            }
+                            22 | 23 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    COLLECTIONS_REQUIRE_117,
+                                ));
+                            }
                             16 if format_version >= ParquetFunction::FIRST_FORMAT => {
                                 match ParquetFunction::from_code(code) {
                                     Some(function) => Op::Parquet(function),
@@ -11968,6 +12158,8 @@ fn artifact_uses_format_90_text_json(artifact: &Artifact) -> bool {
     })
 }
 
+const COLLECTIONS_REQUIRE_117: &str =
+    "the list, map and Set functions of format 117 require artifact format 117";
 const SHOW_REQUIRES_117: &str =
     "to_text, format specs, the text padding functions and assert values require artifact format 117";
 const LIST_FUNCTIONS_REQUIRE_92: &str = "list_slice, list_concat, list_reverse, list_contains, list_index_of, list_count, list_range, list_range_step, list_sum, list_min, list_max, list_argsort, list_take and `+` on lists require artifact format 92";

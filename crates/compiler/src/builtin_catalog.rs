@@ -191,6 +191,9 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
     if let Some(function) = guion_model::ListFunction::from_op_name(name) {
         return Some(Op::List(function));
     }
+    if let Some(function) = guion_model::CollectionFunction::from_op_name(name) {
+        return Some(Op::Collection(function));
+    }
     Some(match name {
         "MakeSome" => Op::MakeSome,
         "MakeOk" => Op::MakeOk,
@@ -200,6 +203,7 @@ pub(crate) fn operation(name: &str) -> Option<Op> {
         "ListSet" => Op::ListSet,
         "MapSet" => Op::MapSet,
         "MapHas" => Op::MapHas,
+        "MapKeys" => Op::MapKeys,
         "FloatSqrt" => Op::FloatSqrt,
         "ReadText" => Op::ReadText,
         "ReadBytes" => Op::ReadBytes,

@@ -1,0 +1,299 @@
+//! The functions behind `Op::Collection` and `Op::CollectionLocal` (artifact format 117):
+//! `list_insert`, `list_remove`, `map_remove`, `map_keys` and `map_values`.
+//!
+//! One implementation serves the native host's interpreter and the browser VM's host. A function
+//! that changes a collection does it in place when nothing else holds the value, so
+//! `set xs = list_remove(xs, i)` copies nothing but the items it moves; a shared value is copied
+//! first and the copy charged to the allocation budget.
+
+use crate::{charge_allocation, stored_limit_error, Budget, HostOpContext, VmLimits};
+use guion_model::{
+    BigInt, CollectionFunction, Float64, Op, RuntimeError, Shared, SharedText, Span, TextMap, Value,
+};
+use std::cmp::Ordering;
+use std::mem::size_of;
+
+/// Runs `Op::Collection` or `Op::CollectionLocal` on the frame in `context`. `Ok(false)` means
+/// the instruction is neither and nothing was touched.
+pub fn run_collection_instruction(
+    context: &mut HostOpContext<'_>,
+    limits: &VmLimits,
+) -> Result<bool, RuntimeError> {
+    let (function, local) = match context.instruction.op {
+        Op::Collection(function) => (function, None),
+        Op::CollectionLocal(function, slot) => (function, Some(slot)),
+        _ => return Ok(false),
+    };
+    let span = context.instruction.span;
+    let taken = function.arity() - usize::from(local.is_some());
+    if context.stack.len() < taken {
+        return Err(RuntimeError::new(
+            "R_STACK_INVALID",
+            "verified bytecode stack underflow",
+            span,
+        ));
+    }
+    let mut arguments = context.stack.split_off(context.stack.len() - taken);
+    let budget = context.budget.as_ref();
+    match local {
+        Some(slot) => {
+            let target = context.locals.get_mut(slot).ok_or_else(|| {
+                RuntimeError::new(
+                    "R_LOCAL_UNINITIALIZED",
+                    "an update targets an uninitialized local",
+                    span,
+                )
+            })?;
+            if let Some(value) = update(function, target, arguments, limits, budget, span)? {
+                context.stack.push(value);
+            }
+        }
+        None => {
+            let value = if function.updates_local() {
+                let mut target = arguments.remove(0);
+                match update(function, &mut target, arguments, limits, budget, span)? {
+                    Some(value) => value,
+                    None => target,
+                }
+            } else {
+                read(function, arguments, budget, span)?
+            };
+            context.stack.push(value);
+        }
+    }
+    Ok(true)
+}
+
+fn type_error(function: CollectionFunction, span: Span) -> RuntimeError {
+    RuntimeError::new(
+        "R_TYPE_INVALID",
+        format!(
+            "{} received an operand of the wrong type",
+            function.builtin_name()
+        ),
+        span,
+    )
+}
+
+fn index_of(
+    function: CollectionFunction,
+    index: Option<Value>,
+    span: Span,
+) -> Result<usize, RuntimeError> {
+    let Some(Value::Int(index)) = index else {
+        return Err(type_error(function, span));
+    };
+    index.to_usize().ok_or_else(|| {
+        RuntimeError::new(
+            "R_LIST_INDEX",
+            format!(
+                "{} index must be a non-negative machine-sized integer",
+                function.builtin_name()
+            ),
+            span,
+        )
+    })
+}
+
+/// The bytes a copy of a list with room for `capacity` items takes.
+fn list_bytes(floats: bool, capacity: usize) -> usize {
+    if floats {
+        size_of::<Vec<Float64>>().saturating_add(capacity.saturating_mul(size_of::<Float64>()))
+    } else {
+        size_of::<Vec<Value>>().saturating_add(capacity.saturating_mul(size_of::<Value>()))
+    }
+}
+
+/// The bytes a copy of a map takes: its entries. Keys and values are shared with the original.
+pub(crate) fn map_copy_bytes(map: &TextMap) -> usize {
+    TextMap::ACCOUNTED_HEADER_BYTES
+        .saturating_add(map.len().saturating_mul(size_of::<(SharedText, Value)>()))
+}
+
+/// Changes the collection in `target`. The result, when there is one, is a value for the stack.
+fn update(
+    function: CollectionFunction,
+    target: &mut Value,
+    mut arguments: Vec<Value>,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Option<Value>, RuntimeError> {
+    match function {
+        CollectionFunction::ListInsert => {
+            let value = arguments.pop().ok_or_else(|| type_error(function, span))?;
+            let index = index_of(function, arguments.pop(), span)?;
+            let Some(length) = target.list_len() else {
+                return Err(type_error(function, span));
+            };
+            if index > length {
+                return Err(RuntimeError::new(
+                    "R_LIST_INDEX",
+                    format!(
+                        "list_insert index {index} is out of range for length {length}; it may be 0 to {length}"
+                    ),
+                    span,
+                ));
+            }
+            if length >= limits.max_collection_items {
+                return Err(RuntimeError::new(
+                    "R_COLLECTION_LIMIT",
+                    "list exceeds the configured item limit",
+                    span,
+                ));
+            }
+            if let Some(error) = stored_limit_error(&value, limits, span) {
+                return Err(error);
+            }
+            let grown = |capacity: usize| {
+                capacity
+                    .saturating_mul(2)
+                    .max(length.saturating_add(1))
+                    .max(4)
+            };
+            match target {
+                Value::List(items) => {
+                    if Shared::strong_count(items) > 1 || items.capacity() == length {
+                        charge_allocation(
+                            budget,
+                            list_bytes(false, grown(items.capacity())),
+                            span,
+                        )?;
+                    }
+                    Shared::make_mut(items).insert(index, value);
+                }
+                Value::Float64List(items) => {
+                    let Value::Float64(value) = value else {
+                        return Err(type_error(function, span));
+                    };
+                    if Shared::strong_count(items) > 1 || items.capacity() == length {
+                        charge_allocation(budget, list_bytes(true, grown(items.capacity())), span)?;
+                    }
+                    Shared::make_mut(items).insert(index, value);
+                }
+                _ => return Err(type_error(function, span)),
+            }
+            Ok(None)
+        }
+        CollectionFunction::ListRemove => {
+            let index = index_of(function, arguments.pop(), span)?;
+            let Some(length) = target.list_len() else {
+                return Err(type_error(function, span));
+            };
+            if index >= length {
+                return Err(RuntimeError::new(
+                    "R_LIST_INDEX",
+                    format!("list_remove index {index} is out of range for length {length}"),
+                    span,
+                ));
+            }
+            match target {
+                Value::List(items) => {
+                    if Shared::strong_count(items) > 1 {
+                        charge_allocation(budget, list_bytes(false, length), span)?;
+                    }
+                    Shared::make_mut(items).remove(index);
+                }
+                Value::Float64List(items) => {
+                    if Shared::strong_count(items) > 1 {
+                        charge_allocation(budget, list_bytes(true, length), span)?;
+                    }
+                    Shared::make_mut(items).remove(index);
+                    // An empty list of any type is the same value.
+                    if items.is_empty() {
+                        *target = Value::List(Shared::new(Vec::new()));
+                    }
+                }
+                _ => return Err(type_error(function, span)),
+            }
+            Ok(None)
+        }
+        CollectionFunction::MapRemove => {
+            let (Some(Value::Text(key)), Value::Map(map)) = (arguments.pop(), target) else {
+                return Err(type_error(function, span));
+            };
+            if map.contains_key(&key) {
+                if Shared::strong_count(map) > 1 {
+                    charge_allocation(budget, map_copy_bytes(map), span)?;
+                }
+                Shared::make_mut(map).remove(&key);
+            }
+            Ok(None)
+        }
+        CollectionFunction::MapValues
+        | CollectionFunction::IntMapKeys
+        | CollectionFunction::IntMapValues => Err(type_error(function, span)),
+    }
+}
+
+/// Orders the decimal text of two `Int`s as the numbers they are. The text is as `int_to_text`
+/// writes it: no `+` and no leading zeros.
+pub(crate) fn int_text_order(left: &str, right: &str) -> Ordering {
+    let size = |a: &str, b: &str| a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+    match (left.strip_prefix('-'), right.strip_prefix('-')) {
+        (Some(left), Some(right)) => size(right, left),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => size(left, right),
+    }
+}
+
+/// The entries of a map with `Int` keys, in ascending order.
+pub(crate) fn int_entries(map: &TextMap) -> Vec<(&SharedText, &Value)> {
+    let mut entries: Vec<_> = map.iter_unordered().collect();
+    entries.sort_unstable_by(|left, right| int_text_order(left.0, right.0));
+    entries
+}
+
+/// A function that reads a map and makes a list.
+fn read(
+    function: CollectionFunction,
+    mut arguments: Vec<Value>,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Some(Value::Map(map)) = arguments.pop() else {
+        return Err(type_error(function, span));
+    };
+    charge_allocation(budget, list_bytes(false, map.len()), span)?;
+    match function {
+        CollectionFunction::MapValues => {
+            Ok(Value::from_list_items(map.values().cloned().collect()))
+        }
+        CollectionFunction::IntMapValues => Ok(Value::from_list_items(
+            int_entries(&map)
+                .into_iter()
+                .map(|(_, value)| value.clone())
+                .collect(),
+        )),
+        CollectionFunction::IntMapKeys => {
+            let keys = int_entries(&map)
+                .into_iter()
+                .map(|(key, _)| {
+                    BigInt::parse(key)
+                        .map(Value::Int)
+                        .map_err(|_| type_error(function, span))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::List(Shared::new(keys)))
+        }
+        CollectionFunction::ListInsert
+        | CollectionFunction::ListRemove
+        | CollectionFunction::MapRemove => Err(type_error(function, span)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::int_text_order;
+
+    #[test]
+    fn int_keys_order_as_numbers() {
+        let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
+        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        assert_eq!(
+            keys,
+            ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
+        );
+    }
+}

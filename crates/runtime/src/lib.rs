@@ -3323,6 +3323,9 @@ impl Instance {
         if guion_vm_core::run_list_instruction(&mut json_context, &self.policy.vm_limits())? {
             return Ok(());
         }
+        if guion_vm_core::run_collection_instruction(&mut json_context, &self.policy.vm_limits())? {
+            return Ok(());
+        }
         if guion_vm_core::run_radix_instruction(&mut json_context, &self.policy.vm_limits())? {
             return Ok(());
         }

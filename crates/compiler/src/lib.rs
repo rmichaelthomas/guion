@@ -13,6 +13,7 @@ use std::{
 };
 
 mod builtin_catalog;
+mod collections;
 
 /// Opt-in timings for source-module loading and function lowering.
 #[derive(Clone, Debug, Default)]
@@ -6916,6 +6917,11 @@ impl<'a> FnCompiler<'a> {
                 if let Some(result) = self.list_toolkit_call(name, args, *s)? {
                     return Ok(result);
                 }
+                if let Some(result) =
+                    self.collection_builtin(name, args, keywords, expected, *s)?
+                {
+                    return Ok(result);
+                }
                 if name == "list_get" || name == "map_get" {
                     if args.len() != 2 {
                         return Err(diagnostic(
@@ -8565,9 +8571,11 @@ impl<'a> FnCompiler<'a> {
                     let optimized_local_list_update = optimized_list_push.is_some()
                         || optimized_list_set.is_some()
                         || optimized_array_set.is_some();
+                    let optimized_collection = self.update_in_place(name, &local, value)?;
                     let optimized_local_update = optimized_local_list_update
                         || optimized_json_push.is_some()
-                        || optimized_json_set.is_some();
+                        || optimized_json_set.is_some()
+                        || optimized_collection.is_some();
                     let ty = if optimized_local_update {
                         local.ty.clone()
                     } else if let Some(regrouped) = (local.ty == Type::Text)
@@ -8599,6 +8607,7 @@ impl<'a> FnCompiler<'a> {
                             .or(optimized_list_push)
                             .or(optimized_list_set)
                             .or(optimized_array_set)
+                            .or(optimized_collection)
                             .unwrap_or(Op::Store(local.slot)),
                         *span,
                     );

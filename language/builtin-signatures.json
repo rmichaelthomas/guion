@@ -2933,6 +2933,50 @@
       "operation": "SortNatural"
     },
     {
+      "name": "list_insert",
+      "parameters": [
+        "List[$T]",
+        "Int",
+        "$T"
+      ],
+      "result": "List[$T]",
+      "operation": "ListInsert"
+    },
+    {
+      "name": "list_remove",
+      "parameters": [
+        "List[$T]",
+        "Int"
+      ],
+      "result": "List[$T]",
+      "operation": "ListRemove"
+    },
+    {
+      "name": "map_remove",
+      "parameters": [
+        "Map[$T]",
+        "Text|Int"
+      ],
+      "result": "Map[$T]",
+      "operation": "MapRemove"
+    },
+    {
+      "name": "map_keys",
+      "parameters": [
+        "Map[$T]"
+      ],
+      "result": "List[$K]",
+      "operation": "MapKeys"
+    },
+    {
+      "name": "map_values",
+      "parameters": [
+        "Map[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "MapValues"
+    },
+    {
       "name": "list_slice",
       "parameters": [
         "List[$T]",

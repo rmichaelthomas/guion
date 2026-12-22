@@ -21,7 +21,7 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Text | `len`, `text_slice`, `text_find`, `text_starts_with`, `text_ends_with`, `text_split`, `text_join`, `text_trim`, `text_replace`, `text_chars`, `text_casefold`, `text_normalize`, `text_repeat`, `text_pad_left`, `text_pad_right` | |
 | Parse and format numbers | `text_parse_integer`, `text_parse_float`, `text_parse_decimal`, `int_to_text`, `float_to_text`, `int_to_float`, `float_to_int` | |
 | Maths | `math_abs`, `math_pow`, `math_floor`, `math_round`, `math_log`, `math_sin`, `sqrt` | |
-| Lists and maps | `list_push`, `list_get`, `list_set`, `map_get`, `map_set`, `map_has` | |
+| Lists and maps | `list_push`, `list_get`, `list_set`, `list_insert`, `list_remove`, `map_get`, `map_set`, `map_has`, `map_remove`, `map_keys`, `map_values` | |
 | Slice, join, search and gather lists | `list_slice`, `list_concat`, `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_take` | Each returns a new list; two lists also join with the `+` operator. |
 | Number lists and their totals | `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max` | `list_range(0, 5)` is `[0, 1, 2, 3, 4]`; `list_min` and `list_max` give an `Option`. |
 | Sorting | `sort`, `sort_by`, `sort_by_int_key`, `list_argsort` | `list_argsort` gives the indices that sort a list; `list_take(xs, list_argsort(keys))` orders `xs` by `keys`. |

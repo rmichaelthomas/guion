@@ -468,6 +468,20 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
 - `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
 
+## Collections
+
+**Changing lists and maps** (artifact format 117). Each of these gives a new value and leaves the one it was given as it was.
+
+| Function | Gives |
+|---|---|
+| `list_insert(xs, i, value)` | the list with `value` at index `i`, from `0` to `len(xs)` |
+| `list_remove(xs, i)` | the list without the item at index `i` |
+| `map_remove(m, key)` | the map without `key`; the same map when it has no such key |
+| `map_keys(m)` | the keys as a list, in the order `for k in m` has |
+| `map_values(m)` | the values as a list, in the same order |
+
+An index outside the list, a negative one included, is `R_LIST_INDEX`. Writing the result back to the variable it came from, `set xs = list_remove(xs, i)`, changes it in place when nothing else holds the value, as `list_push` does, so no copy of the list or map is made. `list_insert` and `list_remove` still move every item after `i`. A function of your own with one of these names is used instead.
+
 ## Showing values
 
 `print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.
