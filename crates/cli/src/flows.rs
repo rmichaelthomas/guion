@@ -41,6 +41,13 @@ struct Abs {
     literal: Option<Arc<str>>,
     /// The value is exactly this parameter, unchanged.
     param: Option<usize>,
+    /// On the stack: the value is what this local holds.
+    local: Option<usize>,
+    /// On the stack: a `Bool` that says whether this local holds an `Ok`. The local does when
+    /// the `Bool` is the one here.
+    tests: Option<(usize, bool)>,
+    /// A `Result` the program has found to be `Ok` on every way here.
+    ok: bool,
 }
 
 impl Abs {
@@ -52,6 +59,13 @@ impl Abs {
         if self.param != other.param {
             self.param = None;
         }
+        if self.local != other.local {
+            self.local = None;
+        }
+        if self.tests != other.tests {
+            self.tests = None;
+        }
+        self.ok &= other.ok;
     }
 
     fn joined(values: &[Abs]) -> Abs {
@@ -61,8 +75,7 @@ impl Abs {
         }
         Abs {
             taints,
-            literal: None,
-            param: None,
+            ..Abs::default()
         }
     }
 }
@@ -175,6 +188,9 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
         },
         Op::Print
         | Op::PrintErr
+        | Op::AssertValues
+        | Op::AssertFail { .. }
+        | Op::Unwrap
         | Op::UnixTimeMs
         | Op::TimeTodayLocal
         | Op::Sleep
@@ -187,6 +203,24 @@ fn sink_target(op: &Op, artifact: &Artifact, operands: &[Abs]) -> Target {
         | Op::ParallelMap(_) => Target::Nothing,
         _ => Target::Computed,
     }
+}
+
+/// What an instruction puts in the message of the error it may raise, which the runtime writes
+/// to stderr: the two sides of a failed comparison, the message of a failed `assert`, and the
+/// value of an `Err` that is unwrapped. A plain `assert` and an empty `Option` show nothing.
+fn shown_in_error(op: &Op, pops_result: bool, operands: &[Abs]) -> Option<BTreeSet<Taint>> {
+    let shown = match op {
+        // Left, right and whether the comparison held, which is not shown.
+        Op::AssertValues => operands.get(..2)?,
+        Op::AssertFail {
+            operands: sides,
+            message,
+        } if *sides || *message => operands,
+        // An `unwrap` the program has made sure of (a `match` arm, a test) cannot fail.
+        Op::Unwrap if pops_result && !operands.iter().all(|result| result.ok) => operands,
+        _ => return None,
+    };
+    Some(Abs::joined(shown).taints)
 }
 
 /// Cut a repeated function out of a call path: `[f, g, f, h]` becomes `[f, h]`, so paths stay
@@ -344,11 +378,33 @@ impl Analysis<'_> {
                         ..Abs::default()
                     });
                 }
-                Op::Load(slot) => pushed.push(locals.get(*slot).cloned().unwrap_or_default()),
+                Op::Load(slot) => {
+                    let mut value = locals.get(*slot).cloned().unwrap_or_default();
+                    value.local = Some(*slot);
+                    pushed.push(value);
+                }
                 Op::Store(slot) => {
                     if let Some(value) = operands.first() {
-                        locals.set(*slot, value.clone());
+                        let mut value = value.clone();
+                        value.local = None;
+                        value.tests = None;
+                        locals.set(*slot, value);
                     }
+                }
+                Op::IsOk => {
+                    let mut value = joined.clone();
+                    value.tests = operands
+                        .first()
+                        .and_then(|result| Some((result.local?, true)));
+                    pushed.push(value);
+                }
+                Op::Not => {
+                    let mut value = joined.clone();
+                    value.tests = operands
+                        .first()
+                        .and_then(|test| test.tests)
+                        .map(|(slot, when)| (slot, !when));
+                    pushed.push(value);
                 }
                 Op::ListPushLocal(slot)
                 | Op::ListSetLocal(slot)
@@ -428,7 +484,14 @@ impl Analysis<'_> {
                             self.import_sinks(&mut summary, index, *callee, &spread, true);
                         }
                     }
-                    for kind in effects::op_effects(op) {
+                    let mut shown: Vec<(&str, BTreeSet<Taint>)> = effects::op_effects(op)
+                        .iter()
+                        .map(|kind| (*kind, joined.taints.clone()))
+                        .collect();
+                    if let Some(taints) = shown_in_error(op, shape.pops_result, &operands) {
+                        shown.push(("output.stderr", taints));
+                    }
+                    for (kind, taints) in shown {
                         Self::add_sink(
                             &mut summary,
                             SinkKey {
@@ -439,7 +502,7 @@ impl Analysis<'_> {
                                 possible: false,
                             },
                             SinkInfo {
-                                taints: joined.taints.clone(),
+                                taints,
                                 target: sink_target(op, self.artifact, &operands),
                             },
                         );
@@ -458,9 +521,27 @@ impl Analysis<'_> {
             for value in pushed {
                 stack.push(value);
             }
+            // A branch on whether a local is `Ok` leaves one way where it is.
+            let tested = match instruction.op {
+                Op::JumpIfFalse(target) => operands
+                    .first()
+                    .and_then(|test| test.tests)
+                    .map(|(slot, when)| (slot, if when { pc + 1 } else { target })),
+                _ => None,
+            };
+            let untested = locals;
             for next in successors {
                 if next >= code.len() {
                     continue;
+                }
+                let mut locals = untested.clone();
+                if let Some((slot, known)) = tested {
+                    if next == known {
+                        if let Some(mut local) = locals.get(slot).cloned() {
+                            local.ok = true;
+                            locals.set(slot, local);
+                        }
+                    }
                 }
                 let changed = match &mut states[next] {
                     None => {
@@ -703,7 +784,7 @@ mod tests {
         let labelled = Abs {
             taints: BTreeSet::from([label.clone()]),
             literal: Some("x".into()),
-            param: None,
+            ..Abs::default()
         };
         let joined = Abs::joined(&[Abs::default(), labelled]);
         assert!(joined.taints.contains(&label));

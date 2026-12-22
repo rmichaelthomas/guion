@@ -416,3 +416,18 @@ fn a_labelled_program_builds_to_format_106_and_its_artifact_has_the_same_flows()
     let surface: guion_json::Value = guion_json::from_str(&text(&from_artifact.stdout)).unwrap();
     assert_eq!(labelled(&surface), labelled(&flows("http_body.gu")));
 }
+
+#[test]
+fn what_an_error_message_shows_reaches_stderr() {
+    // A failed comparison and a failed `assert` with a message show values, and so does `unwrap`
+    // of an `Err`. A plain `assert(flag)` and `unwrap` of an `Option` show none.
+    assert_eq!(
+        labelled(&flows("shown_in_errors.gu")),
+        [
+            "youth_record output.stderr  proven main>compares",
+            "youth_record output.stderr  proven main>opened",
+            "youth_record output.stderr  proven main>says",
+            "youth_record output.stderr  proven main>untested",
+        ]
+    );
+}

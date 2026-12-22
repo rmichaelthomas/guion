@@ -432,9 +432,11 @@ fn forget_on_difference(old: &Option<Type>, new: &Option<Type>) -> Option<Option
 }
 
 thread_local! {
-    /// Values popped by the instruction being verified, and whether one was a function: how
-    /// [`stack_shapes`] learns each instruction's stack effect from the checks below.
-    static POPPED: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+    /// Values popped by the instruction being verified, whether one was a function and whether
+    /// one was a `Result`: how [`stack_shapes`] learns each instruction's stack effect from the
+    /// checks below.
+    static POPPED: std::cell::Cell<(usize, bool, bool)> =
+        const { std::cell::Cell::new((0, false, false)) };
 }
 
 fn pop_type(stack: &mut SharedStack<Type>, pc: usize) -> Result<Type, String> {
@@ -442,8 +444,12 @@ fn pop_type(stack: &mut SharedStack<Type>, pc: usize) -> Result<Type, String> {
         .pop()
         .ok_or_else(|| format!("stack underflow at instruction {pc}"))?;
     POPPED.with(|popped| {
-        let (count, function) = popped.get();
-        popped.set((count + 1, function || matches!(ty, Type::Fn(..))));
+        let (count, function, result) = popped.get();
+        popped.set((
+            count + 1,
+            function || matches!(ty, Type::Fn(..)),
+            result || matches!(ty, Type::Result(..)),
+        ));
     });
     Ok(ty)
 }
@@ -455,6 +461,8 @@ pub struct StackShape {
     pub pushes: usize,
     /// One of the popped values is a function value.
     pub pops_function: bool,
+    /// One of the popped values is a `Result`.
+    pub pops_result: bool,
 }
 
 /// The stack effect of every reachable instruction of every function (`None` for an instruction
@@ -594,7 +602,7 @@ fn verify_stack_in_order(
         let mut state = states[pc].clone().unwrap();
         let mut successors = Vec::new();
         let height = state.stack.len();
-        POPPED.with(|popped| popped.set((0, false)));
+        POPPED.with(|popped| popped.set((0, false, false)));
         match &instruction.op {
             Op::Const(value) => {
                 let ty = value_type(value).ok_or_else(|| {
@@ -3578,11 +3586,12 @@ fn verify_stack_in_order(
             }
         }
         if let Some(shapes) = shapes.as_deref_mut() {
-            let (pops, pops_function) = POPPED.with(std::cell::Cell::get);
+            let (pops, pops_function, pops_result) = POPPED.with(std::cell::Cell::get);
             shapes[pc] = Some(StackShape {
                 pops,
                 pushes: (state.stack.len() + pops).saturating_sub(height),
                 pops_function,
+                pops_result,
             });
         }
         if !matches!(
