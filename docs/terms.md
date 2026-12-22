@@ -220,8 +220,17 @@ the error that `unwrap` of an `Err` reports. A plain `assert(flag)` and `unwrap`
 `Option` show no value, and neither does an `unwrap` the program has made sure of, as in the
 `Ok` arm of a `match` or under `if is_ok(result):`.
 
-As with `print`, a label is seen where its field is read. Showing a whole record, as in
-`print(participant)` or a failed comparison of two records, is a flow that carries no label.
+A record handed on whole carries the labels of its fields, without any field being read:
+`print(participant)`, `to_text(participant)`, `f"{participant}"`, a failed comparison of two
+records, or writing or sending either. This holds at any depth: a record inside a record, and in a
+`List`, `Map`, `Option`, `Result` or enum value. Reading one field carries that field's labels
+only, and asking how long a list is, whether an `Option` has a value or a `Result` is `Ok`, or
+for the keys of a map carries none of its records' labels.
+
+Tests of results are followed through `and`, `or` and `not`: after
+`if not is_ok(a) or not is_ok(b):` returns, `unwrap(a)` and `unwrap(b)` cannot show an error.
+Giving the variable a new value ends this. A test kept in a `Bool` variable and branched on later
+is not followed.
 
 A labelled program's surface says `"labels_tracked": true`. There, a flow with `data: null`
 carries no labelled data, so a rule about one label does not apply to it; without labels, such a
