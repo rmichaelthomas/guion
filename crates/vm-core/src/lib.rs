@@ -4517,6 +4517,19 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     instruction.span,
                 ));
             }
+            Op::AssertValues => {
+                let holds = pop!();
+                let right = pop!();
+                let left = pop!();
+                if !matches!(holds, Value::Bool(true)) {
+                    return Err(assertion_error(
+                        Some((&left, &right)),
+                        None,
+                        &host.artifact().records,
+                        instruction.span,
+                    ));
+                }
+            }
             Op::IsOk => match pop!() {
                 Value::ResultOk(_) => push_stack!(Value::Bool(true)),
                 Value::ResultErr(_) => push_stack!(Value::Bool(false)),
@@ -5776,6 +5789,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Show(function) => function.op_name(),
         Op::Format(_) => "Format",
         Op::AssertFail { .. } => "AssertFail",
+        Op::AssertValues => "AssertValues",
         Op::IsOk => "IsOk",
         Op::Unwrap => "Unwrap",
         Op::GetError => "GetError",

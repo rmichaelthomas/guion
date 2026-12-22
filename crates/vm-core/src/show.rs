@@ -151,7 +151,7 @@ pub fn apply_show(
     Ok(Value::Text(result.into()))
 }
 
-/// The error of a failed `assert` (`Op::AssertFail`).
+/// The error of a failed `assert` (`Op::AssertValues` and `Op::AssertFail`).
 pub fn assertion_error(
     operands: Option<(&Value, &Value)>,
     message: Option<&Value>,

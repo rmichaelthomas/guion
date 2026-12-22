@@ -655,6 +655,16 @@ fn verify_stack_recording(
                     ));
                 }
             }
+            Op::AssertValues => {
+                if pop_type(&mut state.stack, pc)? != Type::Bool {
+                    return Err(format!("assert requires Bool at instruction {pc}"));
+                }
+                if pop_type(&mut state.stack, pc)? != pop_type(&mut state.stack, pc)? {
+                    return Err(format!(
+                        "assert operands differ in type at instruction {pc}"
+                    ));
+                }
+            }
             Op::Assert => {
                 if pop_type(&mut state.stack, pc)? != Type::Bool {
                     return Err(format!("assert requires Bool at instruction {pc}"));

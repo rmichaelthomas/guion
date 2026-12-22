@@ -457,3 +457,22 @@ fn printing_and_formatting_loops_are_machine_code() {
         assert!(instance.native_function_count() > 0, "{body}");
     }
 }
+
+/// Comparisons pass without a branch. Text equality, record equality and number comparisons are
+/// machine code; list comparisons and text ordering run in the interpreter, as in an `if`.
+#[test]
+fn passing_comparisons_of_every_kind_run() {
+    let native = "record P:\n    x: Float64\n    name: Text\n\nfn check(n: Int) -> Int:\n    let p = P(1.5, \"a\")\n    var i: Int = 0\n    while i < n:\n        assert(\"a\" + \"b\" == \"ab\")\n        assert(p == P(1.5, \"a\"))\n        assert(p.x < 2.0)\n        set i = i + 1\n    return i\n\nfn main() -> Unit:\n    print(check(1000))\n";
+    assert_eq!(run(native), "1000\n");
+    #[cfg(feature = "jit")]
+    {
+        let mut instance = Runtime::new().load(build(native), policy()).expect("loads");
+        instance.invoke("main", vec![]).expect("runs");
+        assert!(
+            instance.native_function_count() > 0,
+            "check is machine code"
+        );
+    }
+    let others = "fn check(n: Int) -> Int:\n    let words = [\"a\", \"b\"]\n    let numbers = [1, 2]\n    var i: Int = 0\n    while i < n:\n        assert(words == words)\n        assert(numbers != [3])\n        assert(words[0] <= words[1])\n        set i = i + 1\n    return i\n\nfn main() -> Unit:\n    print(check(1000))\n";
+    assert_eq!(run(others), "1000\n");
+}

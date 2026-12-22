@@ -1573,6 +1573,7 @@ pub(crate) fn text_local_owned(
                         | Op::Greater
                         | Op::GreaterEqual
                         | Op::Print
+                        | Op::AssertValues
                         | Op::PrintErr
                         | Op::TextFind
                         | Op::Add
@@ -2145,6 +2146,7 @@ impl<'a> ListFlow<'a> {
                 | Op::Equal
                 | Op::NotEqual
                 | Op::TextJoin
+                | Op::AssertValues
                 | Op::Array(_, _) => Ok(()),
                 op if native_host_op_code(op).is_some() => Ok(()),
                 Op::Store(_) if aliases.get(at).copied().unwrap_or(false) => Ok(()),
@@ -3837,6 +3839,13 @@ fn infer_native_types(
                     return None;
                 }
                 state.stack.push(Type::Unit);
+            }
+            Op::AssertValues => {
+                if state.stack.pop()? != Type::Bool {
+                    return None;
+                }
+                state.stack.pop()?;
+                state.stack.pop()?;
             }
             // Always deoptimizes, so its operands may be of any type machine code holds.
             Op::AssertFail { operands, message } => {
@@ -6016,6 +6025,7 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                     | Op::GetField(_, _)
                     | Op::Assert
                     | Op::AssertFail { .. }
+                    | Op::AssertValues
                     | Op::MakeNone
                     | Op::MakeSome
                     | Op::IsSome
@@ -6430,6 +6440,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::Array(function, _) => (function.arity(), 1),
         Op::List(function) => (function.arity(), 1),
         Op::Show(_) | Op::Format(_) => (guion_vm_core::show_arity(op)?, 1),
+        Op::AssertValues => (3, 0),
         Op::AssertFail { operands, message } => {
             (usize::from(*operands) * 2 + usize::from(*message), 0)
         }

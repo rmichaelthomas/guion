@@ -13731,6 +13731,34 @@
           "owner_task": 6
         }
       }
+    },
+    {
+      "id": "opcode-assertvalues",
+      "kind": "opcode",
+      "name": "AssertValues",
+      "owner_task": 6,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "not_applicable"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-assertvalues.positive",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "negative": {
+          "case_id": "opcode-assertvalues.negative",
+          "state": "implemented",
+          "owner_task": 6
+        },
+        "interaction": {
+          "case_id": "opcode-assertvalues.interaction",
+          "state": "implemented",
+          "owner_task": 6
+        }
+      }
     }
   ],
   "regression_applications": [

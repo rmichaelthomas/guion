@@ -14,7 +14,11 @@ pub fn replace_newer_ops(artifact: &mut Artifact) {
         for instruction in &mut function.code {
             if matches!(
                 instruction.op,
-                Op::Frames(_) | Op::Show(_) | Op::Format(_) | Op::AssertFail { .. }
+                Op::Frames(_)
+                    | Op::Show(_)
+                    | Op::Format(_)
+                    | Op::AssertFail { .. }
+                    | Op::AssertValues
             ) {
                 instruction.op = Op::Pop;
             }

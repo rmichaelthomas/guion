@@ -8119,6 +8119,9 @@ pub enum Op {
     Show(ShowFunction),
     /// The value on the stack in the format spec of an f-text hole, as Text (format 117).
     Format(String),
+    /// `assert` of a comparison: pops the `Bool` it gave, then the right and left operands, and
+    /// raises `R_ASSERTION` with both when the `Bool` is false. Passing takes no branch.
+    AssertValues,
     /// A failed `assert` that says more than that it failed (format 117): pops the message when
     /// `message` is set, then the right and left operands of the comparison when `operands` is,
     /// and always raises `R_ASSERTION`. It leaves nothing: the code after it is where a passing
@@ -9066,7 +9069,7 @@ impl Artifact {
                 function.code.iter().any(|instruction| {
                     matches!(
                         instruction.op,
-                        Op::Show(_) | Op::Format(_) | Op::AssertFail { .. }
+                        Op::Show(_) | Op::Format(_) | Op::AssertFail { .. } | Op::AssertValues
                     )
                 })
             })
@@ -9484,6 +9487,11 @@ impl Artifact {
                         w.u8(254);
                         w.u8(20);
                         w.u8(u8::from(*operands) | (u8::from(*message) << 1));
+                    }
+                    Op::AssertValues => {
+                        w.u8(254);
+                        w.u8(21);
+                        w.u8(0);
                     }
                     Op::IsOk => w.u8(28),
                     Op::Unwrap => w.u8(29),
@@ -10940,7 +10948,10 @@ impl Artifact {
                                     message: code & 2 != 0,
                                 }
                             }
-                            18..=20 if format_version < SHOW_FIRST_FORMAT => {
+                            21 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                Op::AssertValues
+                            }
+                            18..=21 if format_version < SHOW_FIRST_FORMAT => {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     SHOW_REQUIRES_117,

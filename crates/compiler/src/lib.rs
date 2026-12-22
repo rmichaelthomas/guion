@@ -4375,8 +4375,9 @@ impl<'a> FnCompiler<'a> {
         Ok(Expr::Name(name, span))
     }
 
-    /// `assert(a == b)` (or another comparison) and `assert(condition, message)`: the failure
-    /// path, which alone builds the message and reports the operands, ends in `AssertFail`.
+    /// `assert(a == b)` (or another comparison) ends in `AssertValues`. With a message,
+    /// `assert(condition, message)`, the failure path, which alone builds the message, ends in
+    /// `AssertFail`.
     fn assert_with_values(&mut self, args: &[Expr], span: Span) -> Result<(), Diagnostic> {
         let (condition, message) = match args {
             [condition] => (condition, None),
@@ -4416,12 +4417,23 @@ impl<'a> FnCompiler<'a> {
                 operands = Some((left, right));
             }
         }
+        // A comparison without a message takes no branch: its operands, then its `Bool`, then
+        // one instruction that checks it. Each operand is a name, a constant or a hidden local
+        // here, so loading it twice does its work once.
+        if let (Some((left, right)), None) = (&operands, message) {
+            let ty = self.expr(left)?;
+            self.expr_with_expected(right, Some(&ty))?;
+        }
         if self.expr(&condition)? != Type::Bool {
             return Err(diagnostic(
                 "E_TYPE_ARGUMENT",
                 "`assert` expects a Bool condition",
                 condition.span(),
             ));
+        }
+        if operands.is_some() && message.is_none() {
+            self.emit(Op::AssertValues, span);
+            return Ok(());
         }
         let failed = self.emit(Op::JumpIfFalse(0), span);
         let passed = self.emit(Op::Jump(0), span);

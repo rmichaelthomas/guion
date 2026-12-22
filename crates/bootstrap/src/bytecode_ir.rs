@@ -367,6 +367,7 @@ fn parse_instruction(
         "JsonProjectColumns" => Op::JsonProjectColumns,
         "JsonTextCategoriesValues" => Op::JsonTextCategoriesValues,
         "Assert" => Op::Assert,
+        "AssertValues" => Op::AssertValues,
         "Format" => Op::Format(required_str(object.get("spec"), "Format.spec")?.to_owned()),
         "AssertFail" => Op::AssertFail {
             operands: object.get("operands").and_then(Json::as_bool) == Some(true),

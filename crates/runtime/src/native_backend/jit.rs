@@ -2363,6 +2363,27 @@ impl NativeBackend {
                         builder.seal_block(holds);
                         stack.push(builder.ins().iconst(types::I64, 0));
                     }
+                    Op::AssertValues => {
+                        let condition = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let kept = stack
+                            .len()
+                            .checked_sub(2)
+                            .ok_or_else(|| "stack underflow".to_owned())?;
+                        stack.truncate(kept);
+                        // As `Assert`: a failure replays in the VM, which raises it.
+                        let holds = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip],
+                        );
+                        builder
+                            .ins()
+                            .brif(condition, holds, &[], fallback, &exit_args);
+                        builder.switch_to_block(holds);
+                        builder.seal_block(holds);
+                    }
                     Op::AssertFail { operands, message } => {
                         let taken = usize::from(*operands) * 2 + usize::from(*message);
                         stack.truncate(
