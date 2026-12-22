@@ -334,6 +334,16 @@ impl Analysis<'_> {
                         ..Abs::default()
                     });
                 }
+                Op::Constant(constant) => {
+                    let literal = match &constant.value {
+                        guion_model::Value::Text(text) => Some(Arc::from(text.as_ref())),
+                        _ => None,
+                    };
+                    pushed.push(Abs {
+                        literal,
+                        ..Abs::default()
+                    });
+                }
                 Op::Load(slot) => pushed.push(locals.get(*slot).cloned().unwrap_or_default()),
                 Op::Store(slot) => {
                     if let Some(value) = operands.first() {

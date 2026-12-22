@@ -7,5 +7,6 @@ license.workspace = true
 [dependencies]
 guion-model.workspace = true
 guion-json.workspace = true
+guion-vm-core.workspace = true
 sha2.workspace = true
 

@@ -1,14 +1,17 @@
 pub use guion_model::Diagnostic;
 use guion_model::{
     Artifact, BigInt, CodecFunction, ExternalFunction, ExternalKind, Float64, Function,
-    HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Span, Type, Value,
+    HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Shared, Span, TextMap, Type,
+    Value,
 };
+use guion_vm_core::{new_vm_frame, run_frames, Budget, CancellationToken, PortableHost, VmLimits};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -837,12 +840,7 @@ struct ConstantAst {
 /// A checked constant: what a use of its name builds.
 struct Constant {
     ty: Type,
-    /// The literal a use writes in place; other values are built by a hidden function.
-    literal: Option<Expr>,
-    value: Expr,
-    module_id: usize,
-    span: Span,
-    name: String,
+    value: Value,
 }
 /// `enum Name:` with variants that may carry fields. It lowers to a record named `Name` with an
 /// Int `tag` field and one `Variant_field` field per variant field, before type checking.
@@ -4387,7 +4385,10 @@ struct FnCompiler<'a> {
     /// The constants this module sees, by name, and those checked so far.
     visible_constants: &'a HashMap<String, String>,
     constants: &'a HashMap<String, Constant>,
-    visible_constants_by_module: &'a HashMap<usize, HashMap<String, String>>,
+    /// What each module sees, for values built where they are declared.
+    views: &'a ModuleViews<'a>,
+    /// Set while compiling a constant expression to run at compile time.
+    folding: bool,
     /// Every function that is not generic, by symbol, for the names and defaults of its
     /// parameters.
     declarations: &'a HashMap<String, &'a FunctionAst>,
@@ -4421,6 +4422,114 @@ struct FnCompiler<'a> {
     /// member the declaration is.
     local_groups: HashMap<(usize, usize), (Rc<LocalFnGroup>, usize)>,
 }
+struct ModuleViews<'a> {
+    functions: &'a HashMap<usize, HashMap<String, String>>,
+    externals: &'a HashMap<usize, HashMap<String, String>>,
+    constants: &'a HashMap<usize, HashMap<String, String>>,
+    scopes: &'a HashMap<usize, ModuleScope>,
+    record_definitions: Vec<RecordDefinition>,
+    /// Default values worked out so far, by function, parameter and type.
+    defaults: std::cell::RefCell<HashMap<String, Value>>,
+}
+/// More than any constant needs: an expression runs no loops.
+const CONSTANT_STEPS: u64 = 100_000_000;
+/// The most values, and bytes of text, one constant may hold.
+const CONSTANT_VALUES: usize = 1_000_000;
+const CONSTANT_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+/// A constant keeps within the collection and text limits, nests no deeper than an artifact
+/// holds, and is bounded as a whole: it may hold the same list many times over.
+fn constant_size(value: &Value, limits: &VmLimits, span: Span) -> Result<(), Diagnostic> {
+    fn walk(value: &Value, depth: usize, values: &mut usize, bytes: &mut usize) -> bool {
+        *values = values.saturating_add(1);
+        if depth > 60 || *values > CONSTANT_VALUES || *bytes > CONSTANT_TEXT_BYTES {
+            return false;
+        }
+        match value {
+            Value::Text(text) => {
+                *bytes = bytes.saturating_add(text.len());
+                *bytes <= CONSTANT_TEXT_BYTES
+            }
+            Value::List(items) => items
+                .iter()
+                .all(|item| walk(item, depth + 1, values, bytes)),
+            Value::Float64List(items) => {
+                *values = values.saturating_add(items.len());
+                *values <= CONSTANT_VALUES
+            }
+            Value::Map(items) => items.iter().all(|(key, item)| {
+                *bytes = bytes.saturating_add(key.len());
+                walk(item, depth + 1, values, bytes)
+            }),
+            Value::Record(_, fields) => fields
+                .iter()
+                .all(|field| walk(field, depth + 1, values, bytes)),
+            Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+                walk(inner, depth + 1, values, bytes)
+            }
+            _ => true,
+        }
+    }
+    let (mut values, mut bytes) = (0, 0);
+    if !walk(value, 0, &mut values, &mut bytes) {
+        return Err(diagnostic(
+            "E_CONST_SIZE",
+            format!("this constant is too large: it may hold at most {CONSTANT_VALUES} values and {CONSTANT_TEXT_BYTES} bytes of text, nested at most 60 deep"),
+            span,
+        ));
+    }
+    let extent = guion_model::Constant::new(Type::Unit, value.clone()).extent;
+    if extent.collection_items > limits.max_collection_items {
+        return Err(diagnostic(
+            "R_COLLECTION_LIMIT",
+            format!(
+                "a list or map in a constant has {} items; the limit is {}",
+                extent.collection_items, limits.max_collection_items
+            ),
+            span,
+        ));
+    }
+    Ok(())
+}
+
+/// The form an artifact's reader builds, so that a program runs alike before and after it is
+/// written: lists of Float64 packed, and no spare room in any list.
+fn shared_form(value: &Value) -> Value {
+    match value {
+        Value::List(items) => Value::from_list_items(items.iter().map(shared_form).collect()),
+        Value::Float64List(items) => {
+            Value::Float64List(Shared::new(items.iter().copied().collect()))
+        }
+        Value::Map(items) => {
+            let mut map = TextMap::new();
+            for (key, item) in items.iter() {
+                map.insert(key.clone(), shared_form(item));
+            }
+            Value::Map(Shared::new(map))
+        }
+        Value::Record(name, fields) => Value::Record(
+            name.clone(),
+            Shared::new(fields.iter().map(shared_form).collect()),
+        ),
+        Value::OptionSome(inner) => Value::OptionSome(Box::new(shared_form(inner))),
+        Value::ResultOk(inner) => Value::ResultOk(Box::new(shared_form(inner))),
+        Value::ResultErr(inner) => Value::ResultErr(Box::new(shared_form(inner))),
+        other => other.clone(),
+    }
+}
+
+fn default_type_error(parameter: &str, actual: &Type, expected: &Type, span: Span) -> Diagnostic {
+    diagnostic(
+        "E_TYPE_ARGUMENT",
+        format!(
+            "default value of `{parameter}` has type {}, but the parameter is {}",
+            type_label(actual),
+            type_label(expected)
+        ),
+        span,
+    )
+}
+
 /// Jumps emitted by `break` and `continue` inside one loop, patched when the loop ends.
 #[derive(Default)]
 struct LoopFrame {
@@ -7583,26 +7692,6 @@ impl<'a> FnCompiler<'a> {
 
     /// The literal a constant is, when it is one: a number, text or `Bool`, a negated number, or
     /// another constant that is one.
-    fn literal_value(&self, expression: &Expr) -> Option<Expr> {
-        match expression {
-            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) => {
-                Some(expression.clone())
-            }
-            Expr::Unary(op, inner, _)
-                if op == "-" && matches!(**inner, Expr::Int(..) | Expr::Float(..)) =>
-            {
-                Some(expression.clone())
-            }
-            Expr::Name(name, _) => self
-                .constants
-                .get(self.visible_constants.get(name)?)?
-                .literal
-                .clone(),
-            _ => None,
-        }
-    }
-
-    /// Puts the constant `name` on the stack.
     fn constant(&mut self, name: &str, symbol: &str, span: Span) -> Result<Type, Diagnostic> {
         let constants = self.constants;
         let Some(constant) = constants.get(symbol) else {
@@ -7612,62 +7701,137 @@ impl<'a> FnCompiler<'a> {
                 span,
             ));
         };
-        if let Some(literal) = &constant.literal {
-            return self.expr(literal);
-        }
-        self.built_value(
-            format!("const|{symbol}"),
-            &constant.name,
-            &constant.value,
-            &constant.ty,
-            constant.module_id,
-            constant.span,
-            span,
-        )?;
+        self.emit_value(&constant.ty, &constant.value, span);
         Ok(constant.ty.clone())
     }
 
-    /// Puts `value` on the stack by calling a hidden function of the declaring module that
-    /// builds it, made once for each `key`.
-    #[allow(clippy::too_many_arguments)]
-    fn built_value(
-        &mut self,
-        key: String,
-        name: &str,
-        value: &Expr,
-        ty: &Type,
-        module_id: usize,
-        declared: Span,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        let index = match self.instance_index.get(&key) {
-            Some(index) => *index,
-            None => {
-                let mut pending = self.pending_instances.borrow_mut();
-                if !pending.iter().any(|instance| instance.key == key) {
-                    pending.push(PendingInstance {
-                        key,
-                        symbol: String::new(),
-                        types: Vec::new(),
-                        // `lambda@` marks it as hidden, like a lifted closure.
-                        lambda: Some(FunctionAst {
-                            name: format!("lambda@const:{name}"),
-                            type_params: Vec::new(),
-                            params: Vec::new(),
-                            defaults: Vec::new(),
-                            result: ty.clone(),
-                            body: vec![Stmt::Return(value.clone(), declared)],
-                            span: declared,
-                            public: false,
-                            module_id,
-                        }),
-                    });
-                }
-                0
-            }
+    /// Puts a value built at compile time on the stack. Scalars and short texts are written
+    /// into the instruction; anything larger is one shared constant.
+    fn emit_value(&mut self, ty: &Type, value: &Value, span: Span) {
+        let inline = match value {
+            Value::Int(_) | Value::Float64(_) | Value::Bool(_) | Value::Unit => true,
+            Value::Text(text) => text.len() <= 64,
+            _ => false,
         };
-        self.emit(Op::Call(index, 0), span);
-        Ok(())
+        if inline {
+            self.emit(Op::Const(value.clone()), span);
+        } else {
+            self.emit(
+                Op::Constant(Box::new(guion_model::Constant::new(
+                    ty.clone(),
+                    value.clone(),
+                ))),
+                span,
+            );
+        }
+    }
+
+    /// Works out a constant or default value as the module `module_id` sees it: compiles the
+    /// expression and runs it in the interpreter, so that its results and errors are the
+    /// runtime's own. Answers its type, and its value when the type is `expected`.
+    fn fold(
+        &self,
+        module_id: usize,
+        value: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<(Type, Option<Value>), Diagnostic> {
+        let probe = FunctionAst {
+            name: "constant".into(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            defaults: Vec::new(),
+            result: Type::Unit,
+            body: Vec::new(),
+            span: value.span(),
+            public: false,
+            module_id,
+        };
+        let mut folder = FnCompiler {
+            ast: &probe,
+            visible_functions: &self.views.functions[&module_id],
+            visible_externals: &self.views.externals[&module_id],
+            visible_constants: &self.views.constants[&module_id],
+            visible_records: &self.views.scopes[&module_id].records,
+            folding: true,
+            signatures: self.signatures,
+            external_signatures: self.external_signatures,
+            records: self.records,
+            constants: self.constants,
+            views: self.views,
+            declarations: self.declarations,
+            standard_functions: self.standard_functions,
+            generics: self.generics,
+            instance_index: self.instance_index,
+            pending_instances: self.pending_instances,
+            record_generics: self.record_generics,
+            record_apps: self.record_apps,
+            pending_records: self.pending_records,
+            locals: Locals::default(),
+            next_local: 0,
+            code: Vec::new(),
+            loops: Vec::new(),
+            boundary_args: Vec::new(),
+            together_floors: Vec::new(),
+            split_targets: HashSet::new(),
+            local_groups: HashMap::new(),
+        };
+        folder.constant_value(value)?;
+        let actual = folder.expr_with_expected(value, expected)?;
+        if expected.is_some_and(|expected| *expected != actual) {
+            return Ok((actual, None));
+        }
+        folder.emit(Op::Return, value.span());
+        let result =
+            self.run_constant(actual.clone(), folder.next_local, folder.code, value.span())?;
+        Ok((actual, Some(result)))
+    }
+
+    fn run_constant(
+        &self,
+        ty: Type,
+        local_count: usize,
+        code: Vec<Instruction>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let artifact = Arc::new(Artifact {
+            format_version: Artifact::CURRENT_VERSION,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: String::new(),
+            sources: Vec::new(),
+            entry: "constant".into(),
+            functions: vec![Function {
+                name: "constant".into(),
+                parameters: Vec::new(),
+                result: ty,
+                local_count,
+                code,
+            }],
+            externals: Vec::new(),
+            records: self.views.record_definitions.to_vec(),
+        });
+        let limits = VmLimits::default();
+        let mut host = PortableHost::new(Arc::clone(&artifact), limits);
+        let budget = Arc::new(Budget::new(
+            CONSTANT_STEPS,
+            limits.allocation_limit_bytes,
+            CancellationToken::new(),
+            None,
+        ));
+        let value = run_frames(
+            &mut host,
+            new_vm_frame(&artifact, 0, Vec::new(), 0, None),
+            budget,
+        )
+        .map_err(|error| {
+            diagnostic(
+                &error.code,
+                format!("{} in a constant", error.message),
+                error.trace.first().copied().unwrap_or(span),
+            )
+        })?;
+        constant_size(&value, &limits, span)?;
+        Ok(shared_form(&value))
     }
 
     /// `Some`, `None`, `Ok` and `Err` build a value of the enclosing function's result type
@@ -7683,6 +7847,17 @@ impl<'a> FnCompiler<'a> {
         payload: Option<&Type>,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        // A constant is run by itself, where the value is built directly.
+        if self.folding {
+            let op = match constructor {
+                "None" => Op::MakeNone,
+                "Some" => Op::MakeSome,
+                "Ok" => Op::MakeOk,
+                _ => Op::MakeErr,
+            };
+            self.emit(op, span);
+            return Ok(());
+        }
         if self.type_has_task(ty) {
             return Err(diagnostic(
                 "E_SCOPE_ESCAPE",
@@ -7831,31 +8006,29 @@ impl<'a> FnCompiler<'a> {
         ty: &Type,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let value = function.defaults[position]
-            .as_ref()
-            .expect("the plan requires a default");
-        let mut literal = self.literal_value(value);
-        if let Expr::Name(name, _) = value {
-            // A constant's name means what it means where the function is declared.
-            literal = self.visible_constants_by_module[&function.module_id]
-                .get(name)
-                .and_then(|symbol| self.constants.get(symbol))
-                .and_then(|constant| constant.literal.clone());
-        }
-        if let Some(literal) = literal {
-            self.expr(&literal)?;
-            return Ok(());
-        }
-        let name = format!("{}.{}", function.name, function.params[position].0);
-        self.built_value(
-            format!("default|{symbol}|{position}|{ty:?}"),
-            &name,
-            value,
-            ty,
-            function.module_id,
-            value.span(),
-            span,
-        )
+        let key = format!("{symbol}|{position}|{ty:?}");
+        let cached = self.views.defaults.borrow().get(&key).cloned();
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let written = function.defaults[position]
+                    .as_ref()
+                    .expect("the plan requires a default");
+                let (actual, value) = self.fold(function.module_id, written, Some(ty))?;
+                let Some(value) = value else {
+                    return Err(default_type_error(
+                        &function.params[position].0,
+                        &actual,
+                        ty,
+                        written.span(),
+                    ));
+                };
+                self.views.defaults.borrow_mut().insert(key, value.clone());
+                value
+            }
+        };
+        self.emit_value(ty, &value, span);
+        Ok(())
     }
 
     /// Checks each default value of the function being compiled against its parameter's type.
@@ -7875,24 +8048,15 @@ impl<'a> FnCompiler<'a> {
                     value.span(),
                 ));
             }
-            self.constant_value(value)?;
-            // The check's code is dropped, and so are any hidden locals it took: the
-            // parameters come first.
-            let (mark, locals) = (self.code.len(), self.next_local);
-            let actual = self.expr_with_expected(value, Some(expected))?;
-            if actual != *expected {
-                return Err(diagnostic(
-                    "E_TYPE_ARGUMENT",
-                    format!(
-                        "default value of `{parameter}` has type {}, but the parameter is {}",
-                        type_label(&actual),
-                        type_label(expected)
-                    ),
+            let (actual, folded) = self.fold(function.module_id, value, Some(expected))?;
+            if folded.is_none() {
+                return Err(default_type_error(
+                    parameter,
+                    &actual,
+                    expected,
                     value.span(),
                 ));
             }
-            self.code.truncate(mark);
-            self.next_local = locals;
         }
         Ok(())
     }
@@ -10669,6 +10833,35 @@ fn compile_program_pass(
             module_id: constant.module_id,
         })
         .collect();
+    let record_definitions: Vec<RecordDefinition> = program
+        .records
+        .iter()
+        .map(|record| RecordDefinition {
+            name: record_name(&record.name, &program.enums),
+            fields: record
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, (name, ty, _))| RecordField {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    labels: record
+                        .field_labels
+                        .get(index)
+                        .map(|labels| labels.iter().map(|(label, _)| label.clone()).collect())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        })
+        .collect();
+    let views = ModuleViews {
+        functions: &visible_functions_by_module,
+        externals: &visible_externals_by_module,
+        constants: &visible_constants_by_module,
+        scopes,
+        record_definitions,
+        defaults: Default::default(),
+    };
     let declarations: HashMap<String, &FunctionAst> = program
         .functions
         .iter()
@@ -10691,7 +10884,8 @@ fn compile_program_pass(
             visible_externals: &visible_externals_by_module[&f.module_id],
             visible_constants: &visible_constants_by_module[&f.module_id],
             constants: &constants,
-            visible_constants_by_module: &visible_constants_by_module,
+            views: &views,
+            folding: false,
             declarations: &declarations,
             visible_records: &scopes[&f.module_id].records,
             standard_functions: &standard_functions,
@@ -10754,19 +10948,21 @@ fn compile_program_pass(
                 }
             }
             compiler.constant_value(&constant.value)?;
+            // The statement is the type check; the value comes from running the expression.
+            compiler.folding = true;
             compiler.stmts(&f.body)?;
             let ty = compiler.locals[&constant.name].ty.clone();
-            let literal = compiler.literal_value(&constant.value);
+            let (_, value) = compiler.fold(constant.module_id, &constant.value, Some(&ty))?;
+            let value = value.ok_or_else(|| {
+                diagnostic(
+                    "E_TYPE_MISMATCH",
+                    "constant has another type",
+                    constant.span,
+                )
+            })?;
             constants.insert(
                 function_symbol(constant.module_id, &constant.name),
-                Constant {
-                    ty,
-                    literal,
-                    value: constant.value.clone(),
-                    module_id: constant.module_id,
-                    span: constant.span,
-                    name: constant.name.clone(),
-                },
+                Constant { ty, value },
             );
             continue;
         }
@@ -10829,27 +11025,7 @@ fn compile_program_pass(
                 result: external.result.clone(),
             })
             .collect(),
-        records: program
-            .records
-            .iter()
-            .map(|record| RecordDefinition {
-                name: record_name(&record.name, &program.enums),
-                fields: record
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (name, ty, _))| RecordField {
-                        name: name.clone(),
-                        ty: ty.clone(),
-                        labels: record
-                            .field_labels
-                            .get(index)
-                            .map(|labels| labels.iter().map(|(label, _)| label.clone()).collect())
-                            .unwrap_or_default(),
-                    })
-                    .collect(),
-            })
-            .collect(),
+        records: views.record_definitions,
     };
     guion_model::validate_sort_comparator_effects(&artifact)
         .map_err(|message| diagnostic("E_SORT_EFFECT", message, Span::default()))?;

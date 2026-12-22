@@ -3212,29 +3212,27 @@ fn library_literal_hosts(
     let mut hosts = std::collections::BTreeMap::new();
     for function in library_functions(artifact, project_root, exports) {
         for instruction in &function.code {
-            let Op::Const(Value::Text(text)) = &instruction.op else {
-                continue;
-            };
-            let text: &str = text.as_ref();
-            let host = if ["http://", "https://", "ws://", "wss://"]
-                .iter()
-                .any(|scheme| text.starts_with(scheme))
-            {
-                reqwest::Url::parse(text)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-            } else {
-                bare_declared_host(text, declared)
-            };
-            if let Some(host) = host {
-                let name = function
-                    .name
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&function.name)
-                    .to_owned();
-                hosts.entry(host).or_insert(name);
-            }
+            instruction.op.each_literal_text(&mut |text| {
+                let host = if ["http://", "https://", "ws://", "wss://"]
+                    .iter()
+                    .any(|scheme| text.starts_with(scheme))
+                {
+                    reqwest::Url::parse(text)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                } else {
+                    bare_declared_host(text, declared)
+                };
+                if let Some(host) = host {
+                    let name = function
+                        .name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&function.name)
+                        .to_owned();
+                    hosts.entry(host).or_insert(name);
+                }
+            });
         }
     }
     hosts

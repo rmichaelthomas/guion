@@ -30,7 +30,7 @@ This compatibility is a migration aid, not a guarantee that old names will remai
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.15.0 compile unchanged. Two outputs differ for a program built on this runtime: an enum value prints as it is written (`Circle(3)`, not `Shape(0, 3)`), and the message of a failed `assert` of a comparison goes on with the `left:` and `right:` values. A function of your own named `to_text`, `format_float`, `text_repeat`, `text_pad_left` or `text_pad_right` is still the one your program calls.
 
-- **Artifact format 117.** The runtime reads formats 14 through 117 and writes 117. Each record entry now lists the variants of its `enum`, which is what lets a value print as written. It also adds the instructions behind `to_text`, `format_float`, `text_repeat`, `text_pad_left`, `text_pad_right`, f-text formats and the values of a failed `assert`. An older runtime refuses a format 117 artifact with `E_ARTIFACT_VERSION`; older artifacts load and print as before.
+- **Artifact format 117.** The runtime reads formats 14 through 117 and writes 117. Each record entry now lists the variants of its `enum`, which is what lets a value print as written. It also adds the instructions behind `to_text`, `format_float`, `text_repeat`, `text_pad_left`, `text_pad_right`, f-text formats and the values of a failed `assert`. It adds `Constant`, a value worked out when the program is built and held once. An older runtime refuses a format 117 artifact with `E_ARTIFACT_VERSION`; older artifacts load and print as before.
 
 ## Moving from 0.14.0 to 0.15.0
 

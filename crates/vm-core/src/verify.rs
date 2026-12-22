@@ -607,6 +607,14 @@ fn verify_stack_in_order(
                 }
                 state.stack.push(ty);
             }
+            Op::Constant(constant) => {
+                if !value_matches(&constant.value, &constant.ty, &artifact.records) {
+                    return Err(format!(
+                        "constant does not match its type at instruction {pc}"
+                    ));
+                }
+                state.stack.push(constant.ty.clone());
+            }
             Op::Load(slot) => state.stack.push(
                 state
                     .locals

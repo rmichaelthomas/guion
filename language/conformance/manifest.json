@@ -2294,6 +2294,34 @@
       }
     },
     {
+      "id": "opcode-constant",
+      "kind": "opcode",
+      "name": "Constant",
+      "owner_task": 3,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "current_subset",
+        "self_hosted": "partial"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode.const.positive",
+          "state": "planned",
+          "owner_task": 3
+        },
+        "negative": {
+          "case_id": "opcode.const.negative",
+          "state": "planned",
+          "owner_task": 3
+        },
+        "interaction": {
+          "case_id": "opcode.const.interaction",
+          "state": "planned",
+          "owner_task": 3
+        }
+      }
+    },
+    {
       "id": "opcode-divide",
       "kind": "opcode",
       "name": "Divide",

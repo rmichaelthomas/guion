@@ -355,6 +355,10 @@ pub(crate) struct NativeListArena {
     /// through a function value, by the closure's captured values (held so the address names
     /// them for as long as the entry stays). The entries are the arena's own, and go with them.
     capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
+    /// The native lists made from the artifact's constant lists, by the constant's storage (the
+    /// artifact keeps it alive): made at the first use after entry, read by each later one. They
+    /// are not owned, so an update copies them.
+    constant_lists: Vec<(usize, i64)>,
     /// The lists of records or results read out of a record's field, by the interpreter's list
     /// they were made from (held, so its address names it while the entry stays): reading the
     /// field again reads the same native list, which is not owned, so an update copies it, as
@@ -781,6 +785,7 @@ impl NativeListArena {
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
+            constant_lists: Vec::new(),
             field_lists: Vec::new(),
             adopted_lists: std::collections::HashMap::new(),
             borrowed: std::ptr::null(),
@@ -851,6 +856,7 @@ impl NativeListArena {
             spare_float_lists: _,
             spare_int_lists: _,
             capture_cache,
+            constant_lists,
             field_lists,
             adopted_lists,
             // Kept: a batch sets them once for all of its calls, and its entry clears them when
@@ -859,6 +865,7 @@ impl NativeListArena {
             borrowed_len: _,
         } = self;
         capture_cache.clear();
+        constant_lists.clear();
         field_lists.clear();
         adopted_lists.clear();
         float_lists.clear();
@@ -1414,6 +1421,21 @@ impl NativeListArena {
                 last.truncate(mark.tagged_last);
             }
         }
+        self.forget_dropped_constant_lists();
+    }
+
+    /// Forgets the constant lists whose handles are no longer in the arena.
+    fn forget_dropped_constant_lists(&mut self) {
+        if self.constant_lists.is_empty() {
+            return;
+        }
+        let mut cached = std::mem::take(&mut self.constant_lists);
+        cached.retain(|(_, handle)| {
+            self.handle_list(*handle).is_some()
+                || self.int_list(*handle).is_some()
+                || self.float_list(*handle).is_some()
+        });
+        self.constant_lists = cached;
     }
 
     /// The rows of a handle list of row descriptors machine code made, as words with the room each
@@ -1763,9 +1785,13 @@ impl NativeListArena {
                 }
             }
         }
+        // A constant's list that a root holds is carried like any other and keeps its handle.
+        let constant_lists = self.constant_lists.clone();
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
+        self.constant_lists = constant_lists;
+        self.forget_dropped_constant_lists();
         for ((((((root, value), capacity), block), snapshot), shared), was_owned) in roots
             .iter_mut()
             .zip(live)
@@ -5132,6 +5158,17 @@ impl NativeListArena {
             return None;
         }
         let value = match &instruction.op {
+            Op::Constant(constant) => {
+                // Past a limit, leave machine code: the interpreter raises the error.
+                if !guion_vm_core::constant_within_limits(constant, &runtime.limits) {
+                    return None;
+                }
+                let bytes = guion_vm_core::cloned_value_allocation_fast(&constant.value);
+                if bytes > 0 && !self.charge(bytes) {
+                    return None;
+                }
+                return self.constant_handle(constant, result_tag);
+            }
             Op::Show(_) | Op::Format(_) => {
                 if guion_vm_core::show_arity(&instruction.op) != Some(arguments.len())
                     || result_tag != 4
@@ -6795,6 +6832,27 @@ impl NativeListArena {
         if let Some(profile) = &self.profile {
             profile.record_guest_conditional_branch();
         }
+    }
+
+    /// The native form of a constant: a list is made once and then shared by handle; a map,
+    /// record or text is the interpreter's value, held by one more reference.
+    fn constant_handle(&mut self, constant: &guion_model::Constant, tag: i64) -> Option<i64> {
+        let (storage, item) = match (&constant.value, &constant.ty) {
+            (Value::List(items), Type::List(item)) => (Shared::as_ptr(items) as usize, item),
+            (Value::Float64List(items), Type::List(item)) => (Shared::as_ptr(items) as usize, item),
+            _ => return self.encode_bridge_value(constant.value.clone(), tag),
+        };
+        if let Some((_, handle)) = self
+            .constant_lists
+            .iter()
+            .find(|(held, _)| *held == storage)
+        {
+            return Some(*handle);
+        }
+        self.constant_lists.try_reserve(1).ok()?;
+        let handle = self.store_native_list(&constant.value, item, false)?;
+        self.constant_lists.push((storage, handle));
+        Some(handle)
     }
 
     /// `list_slice` over a list of records: `Some(result)` when the list holds records (the

@@ -173,7 +173,7 @@ fn socket_granted(grants: &std::collections::HashSet<String>, entry: &str) -> bo
 /// The pushes and pops of the few instructions that build the arguments of a call.
 fn stack_effect(op: &Op) -> Option<(usize, usize)> {
     match op {
-        Op::Const(_) | Op::Load(_) => Some((0, 1)),
+        Op::Const(_) | Op::Constant(_) | Op::Load(_) => Some((0, 1)),
         Op::MakeList(count) => Some((*count, 1)),
         _ => None,
     }
@@ -200,6 +200,11 @@ pub(crate) fn literal_arguments(
             match &code[start].op {
                 Op::Const(Value::Text(text)) => result[slot] = Some(text.as_ref().to_owned()),
                 Op::Const(Value::Int(number)) => result[slot] = Some(number.to_string()),
+                Op::Constant(constant) => {
+                    if let Value::Text(text) = &constant.value {
+                        result[slot] = Some(text.as_ref().to_owned());
+                    }
+                }
                 _ => {}
             }
         }
@@ -253,19 +258,20 @@ pub fn needs_by_function(artifact: &Artifact, inspected: &guion_json::Value) -> 
         }
         for (index, instruction) in function.code.iter().enumerate() {
             match &instruction.op {
-                Op::Const(Value::Text(text)) => {
-                    let text: &str = text.as_ref();
-                    if ["http://", "https://"]
-                        .iter()
-                        .any(|scheme| text.starts_with(scheme))
-                    {
-                        if let Some(host) = reqwest::Url::parse(text).ok().and_then(|url| {
-                            url.host_str()
-                                .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
-                        }) {
-                            literal_hosts.insert(host);
+                Op::Const(_) | Op::Constant(_) => {
+                    instruction.op.each_literal_text(&mut |text| {
+                        if ["http://", "https://"]
+                            .iter()
+                            .any(|scheme| text.starts_with(scheme))
+                        {
+                            if let Some(host) = reqwest::Url::parse(text).ok().and_then(|url| {
+                                url.host_str()
+                                    .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+                            }) {
+                                literal_hosts.insert(host);
+                            }
                         }
-                    }
+                    });
                 }
                 Op::HostCall(external, _) => {
                     if let Some(external) = artifact.externals.get(*external) {
