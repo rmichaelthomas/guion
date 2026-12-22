@@ -381,3 +381,121 @@ fn lint_and_doc_know_constants() {
         assert!(stdout.contains(line), "{line}: {stdout}");
     }
 }
+
+#[test]
+fn argument_and_default_mistakes_are_named() {
+    let base = "fn f(a: Int, b: Int = 2) -> Int:\n    return a + b\n\nfn main() -> Unit:\n    let g = f\n    print(BODY)\n";
+    for (body, code, words) in [
+        ("f()", "E_CALL_ARITY", "missing an argument for `a`"),
+        ("f(b=1)", "E_CALL_ARITY", "missing an argument for `a`"),
+        ("f(1, 2, 3)", "E_CALL_ARITY", "at most 2 arguments, got 3"),
+        (
+            "f(1, c=3)",
+            "E_CALL_KEYWORD",
+            "no parameter `c`; its parameters are a, b",
+        ),
+        ("f(1, a=3)", "E_CALL_KEYWORD", "`a` to `f` is given twice"),
+        (
+            "f(1, b=1, b=2)",
+            "E_CALL_KEYWORD",
+            "`b` to `f` is given twice",
+        ),
+        ("f(a=1, 2)", "E_PYTHON_ARGUMENT_ORDER", "before"),
+        ("f(1, b=\"x\")", "E_TYPE_ARGUMENT", "`f`"),
+        (
+            "g(1)",
+            "E_CALL_ARITY",
+            "function value `g` expects 2 arguments, got 1",
+        ),
+        ("g(a=1, b=2)", "E_CALL_KEYWORD", "function value"),
+        ("len(value=[1])", "E_CALL_KEYWORD", "builtin `len`"),
+    ] {
+        let error = refused("args-bad", &base.replace("BODY", body));
+        assert!(
+            error.contains(code) && error.contains(words),
+            "{body}: {error}"
+        );
+    }
+    for (name, declaration, code, words) in [
+        (
+            "order",
+            "fn f(a: Int = 1, b: Int) -> Int:\n    return b\n",
+            "E_DEFAULT_ORDER",
+            "`b`",
+        ),
+        (
+            "call",
+            "fn g() -> Int:\n    return 1\n\nfn f(a: Int = g()) -> Int:\n    return a\n",
+            "E_CONST_VALUE",
+            "`g`",
+        ),
+        (
+            "parameter",
+            "fn f(a: Int, b: Int = a) -> Int:\n    return b\n",
+            "E_CONST_VALUE",
+            "parameter `a`",
+        ),
+        (
+            "unknown",
+            "fn f(a: Int = nothing) -> Int:\n    return a\n",
+            "E_NAME_UNKNOWN",
+            "nothing",
+        ),
+        (
+            "type",
+            "fn f(a: Int = \"x\") -> Int:\n    return a\n",
+            "E_TYPE_ARGUMENT",
+            "default value of `a`",
+        ),
+        (
+            "lambda",
+            "fn f() -> Int:\n    let g = fn(a: Int = 1) -> Int: a\n    return g(1)\n",
+            "E_DEFAULT_ARGUMENT",
+            "top level",
+        ),
+        (
+            "nested",
+            "fn f() -> Int:\n    fn g(a: Int = 1) -> Int:\n        return a\n    return g(1)\n",
+            "E_DEFAULT_ARGUMENT",
+            "top level",
+        ),
+        (
+            "enum",
+            "enum E:\n    V(a: Int = 1)\n",
+            "E_DEFAULT_ARGUMENT",
+            "top level",
+        ),
+        (
+            "extern",
+            "extern host \"a:b\" fn h(a: Int = 1) -> Int\n",
+            "E_DEFAULT_ARGUMENT",
+            "top level",
+        ),
+    ] {
+        let source = format!("{declaration}\nfn main() -> Unit:\n    print(1)\n");
+        let error = refused(&format!("default-{name}"), &source);
+        assert!(
+            error.contains(code) && error.contains(words),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn doc_shows_defaults() {
+    let folder = Folder::new(
+        "doc-defaults",
+        &[(
+            "main.gu",
+            "pub fn pad(\n    text: Text,\n    with: Text = \"a, b) = {\",\n    widths: List[Int] = [\n        1,\n        2,\n    ],\n) -> Text:\n    return text + with\n\nfn main() -> Unit:\n    print(pad(\"x\"))\n",
+        )],
+    );
+    let (passed, stdout, stderr) = folder.run(&["doc", "main.gu"]);
+    assert!(passed, "{stderr}");
+    assert!(
+        stdout.contains(
+            "pad(text: Text, with: Text = \"a, b) = {\", widths: List[Int] = [1, 2,]) -> Text"
+        ),
+        "{stdout}"
+    );
+}

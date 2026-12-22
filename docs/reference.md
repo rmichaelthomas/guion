@@ -500,6 +500,24 @@ The value is a literal, another constant, or an operation, list, map, record or 
 
 A literal constant is written into the code where it is used. Any other is built each time it is used, as a call to a function that returns it would be: it counts as one level of call depth there, a failure in it (`1 // 0`, an index out of range) happens at the use, and a loop that reads one large list many times does better with `let items = NAME` before it.
 
+## Default and named arguments
+
+A parameter of a function declared at the top level may have a default value, and a call may give arguments by name:
+
+```guion
+fn row(name: Text, count: Int = 1, mark: Text = "*") -> Text:
+    return f"{name} {count} {mark}"
+
+fn main() -> Unit:
+    print(row("a"))                  # a 1 *
+    print(row("b", 3))               # b 3 *
+    print(row(mark="-", name="c"))   # c 1 -
+```
+
+Parameters with defaults come last (`E_DEFAULT_ORDER`). A default is built as a constant is, from literals and the constants the function's module sees, never from other parameters (`E_CONST_VALUE`); it is built anew at each call that leaves the argument out, and it must have the parameter's type. In a generic function it is checked for each set of types the function is used with, and it does not say what a type parameter is: `fn f[T](items: List[T] = [])` needs `f[Int]()`. Lambdas, nested functions, enum variants and `extern` declarations take no defaults (`E_DEFAULT_ARGUMENT`).
+
+Positional arguments come first and fill the first parameters; the rest are `name=value` in any order (`E_PYTHON_ARGUMENT_ORDER` for a positional one after a named one). Argument values are evaluated in the order written. An unknown name or an argument given twice is `E_CALL_KEYWORD`, and a missing or surplus argument is `E_CALL_ARITY` that says which. Names and defaults belong to the declaration, not to the function: a function used as a value (`let g = row`) has the type of all its parameters and takes every one, by position. Built-ins and host functions take arguments by position.
+
 ## Records
 
 Records declare an ordered set of typed fields. Construction supplies values in declaration order; access uses the field name. Values are immutable and equality is structural for values of the same declared record type.

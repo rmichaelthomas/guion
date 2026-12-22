@@ -251,3 +251,117 @@ fn report() -> Text:
         Outcome::Error("R_INDEX_BOUNDS".to_owned())
     );
 }
+
+#[test]
+fn arguments_take_defaults_and_names() {
+    let library = "pub record Pair[A, B]:
+    first: A
+    second: B
+
+record Style:
+    mark: Text
+
+let WIDTH = 8
+let PLAIN = Style(\"*\")
+
+pub fn show(
+    text: Text,
+    times: Int = 2,
+    width: Int = WIDTH,
+    marks: List[Text] = [PLAIN.mark, \"!\"],
+    end: Option[Text] = None,
+) -> Text:
+    var out = \"\"
+    for i in range(times):
+        set out = out + text
+    if is_some(end):
+        set out = out + unwrap(end)
+    return f\"{out}/{width}/{marks[0]}{len(marks)}\"
+
+pub fn pick[T](items: List[T], at: Int = 0, extra: List[T] = []) -> T:
+    if len(extra) > 0:
+        return extra[0]
+    return items[at]
+
+pub fn negative(by: Int = -3, on: Bool = false) -> Text:
+    return f\"{by} {on_text(on)}\"
+
+fn on_text(on: Bool) -> Text:
+    if on:
+        return \"on\"
+    return \"off\"
+";
+    let main = program(
+        "import \"library.gu\"
+
+fn join(a: Int, b: Int, c: Int = 3) -> Text:
+    return f\"{a}{b}{c}\"
+
+fn note(log: List[Int], value: Int) -> Int:
+    return len(log) * 10 + value
+
+fn three(a: Int, b: Int, c: Int) -> Text:
+    return f\"{a}{b}{c}\"
+
+fn grow(items: List[Int], n: Int = 1) -> List[Int]:
+    return list_push(items, n)
+
+fn apply(f: fn(Int, Int, Int) -> Text) -> Text:
+    return f(7, 8, 9)
+
+fn report() -> Text:
+    var out = show(\"a\") + \" \" + show(\"b\", 3) + \" \" + show(end = Some(\".\"), text = \"c\")
+    set out = out + \" \" + show(\"d\", marks = [\"?\"], width = 1)
+    set out = out + \" \" + join(1, 2) + join(1, 2, 4) + join(c = 5, b = 6, a = 7) + join(1, c = 9, b = 8)
+    set out = out + \" \" + pick([4, 5]) + \"\"
+    return out
+",
+    );
+    let main = main.replace(
+        "    set out = out + \" \" + pick([4, 5]) + \"\"\n",
+        "    let letters = [\"x\"]
+    set out = out + f\" {pick([4, 5])} {pick(at = 1, items = [4, 5])} {pick(letters)} {pick[Int](extra = [6], items = [4])}\"
+    set out = out + \" \" + negative() + \" \" + negative(on = true) + \" \" + apply(join)
+    var items: List[Int] = []
+    for i in range(2000):
+        set items = grow(n = i, items = items)
+    set items = grow(items)
+    set out = out + f\" {len(items)} {items[1999]} {items[2000]}\"
+    let p = Pair[Int, Text](second = \"s\", first = 1)
+    let q = Pair(first = 2, second = p.second)
+    set out = out + f\" {p.first}{q.first}{q.second}\"
+    var total: List[Int] = []
+    var seen = \"\"
+    for i in range(3):
+        set total = list_push(total, i)
+        set seen = seen + three(c = note(total, 1), a = note(total, 2), b = note(total, 3))
+    set out = out + \" \" + seen
+",
+    );
+    assert_eq!(
+        text("arguments", &[("main.gu", &main), ("library.gu", library)]),
+        "aa/8/*2 bbb/8/*2 cc./8/*2 dd/1/?1 123124765189 4 5 x 6 -3 off -3 on 789 2001 1999 1 12s 121311222321323331"
+    );
+}
+
+#[test]
+fn arguments_are_evaluated_in_the_order_written() {
+    let source = program(
+        "fn fail_index(at: Int) -> Int:
+    return [0][at]
+
+fn fail_divide() -> Int:
+    return 1 // 0
+
+fn two(a: Int, b: Int) -> Int:
+    return a + b
+
+fn report() -> Text:
+    return f\"{two(b = fail_divide(), a = fail_index(3))}\"
+",
+    );
+    assert_eq!(
+        run("order", &[("main.gu", &source)]),
+        Outcome::Error("R_DIV_ZERO".to_owned())
+    );
+}

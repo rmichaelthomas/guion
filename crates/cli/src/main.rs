@@ -3139,7 +3139,7 @@ fn library_functions<'a>(
         .iter()
         .filter_map(|export| fs::read_to_string(project_root.join(export)).ok())
         .flat_map(|text| function_declarations(&text))
-        .map(|(name, _, _)| name)
+        .map(|declaration| declaration.name)
         .collect();
     let mut functions = Vec::new();
     for function in &artifact.functions {
@@ -3589,7 +3589,14 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         .flat_map(|(identity, text)| {
             function_declarations(text)
                 .into_iter()
-                .map(move |(name, parameters, public)| (identity.clone(), name, parameters, public))
+                .map(move |declaration| {
+                    (
+                        identity.clone(),
+                        declaration.name,
+                        declaration.parameters,
+                        declaration.public,
+                    )
+                })
         })
         .collect::<Vec<_>>();
     let deprecations = source_texts
@@ -3608,10 +3615,15 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         }).or_else(|| declarations.iter().find(|(_, name, _, public)| name == base_name && (*public || module_id.is_none())));
         let parameter_names = selected.map(|(_, _, names, _)| names.clone()).unwrap_or_default();
         let parameters = function.parameters.iter().enumerate().map(|(index, ty)| {
-            guion_json::json!({
-                "name": parameter_names.get(index).cloned().unwrap_or_else(|| format!("arg{}", index + 1)),
+            let declared = parameter_names.get(index);
+            let mut parameter = guion_json::json!({
+                "name": declared.map_or_else(|| format!("arg{}", index + 1), |(name, _)| name.clone()),
                 "type": display_type(ty),
-            })
+            });
+            if let Some((_, Some(default))) = declared {
+                parameter["default"] = guion_json::json!(default);
+            }
+            parameter
         }).collect::<Vec<_>>();
         let effects = inspected["functions"].get(&function.name).and_then(|entry| entry["effects"].as_array()).cloned().unwrap_or_default();
         let mut entry = guion_json::json!({
@@ -3857,7 +3869,15 @@ pub(crate) fn logical_lines(source: &str) -> Vec<(usize, std::borrow::Cow<'_, st
     statements
 }
 
-fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
+/// A function as its source line declares it.
+struct FunctionDeclaration {
+    name: String,
+    /// Each parameter's name, and its default value as written if it has one.
+    parameters: Vec<(String, Option<String>)>,
+    public: bool,
+}
+
+fn function_declarations(source: &str) -> Vec<FunctionDeclaration> {
     let mut declarations = Vec::new();
     for (_, line) in logical_lines(source) {
         let trimmed = line.trim_start();
@@ -3872,34 +3892,25 @@ fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
             continue;
         };
         let name = signature[..open].trim();
-        // The closing parenthesis that matches this one: a parameter of function type has
-        // parentheses of its own.
-        let mut depth = 0usize;
-        let mut close = None;
-        for (index, character) in signature[open + 1..].char_indices() {
-            match character {
-                '(' => depth += 1,
-                ')' if depth == 0 => {
-                    close = Some(index);
-                    break;
-                }
-                ')' => depth -= 1,
-                _ => {}
-            }
-        }
-        let Some(close) = close else {
+        let Some(parameters) = split_signature_parameters(&signature[open + 1..]) else {
             continue;
         };
-        let parameter_text = &signature[open + 1..open + 1 + close];
-        let parameters = split_signature_parameters(parameter_text)
+        let parameters = parameters
             .into_iter()
             .filter_map(|parameter| {
-                parameter
-                    .split_once(':')
-                    .map(|(name, _)| name.trim().to_owned())
+                let (name, rest) = parameter.split_once(':')?;
+                // A type holds no `=`, so the first one starts the default value.
+                let default = rest
+                    .split_once('=')
+                    .map(|(_, value)| value.trim().to_owned());
+                Some((name.trim().to_owned(), default))
             })
             .collect();
-        declarations.push((name.to_owned(), parameters, public));
+        declarations.push(FunctionDeclaration {
+            name: name.to_owned(),
+            parameters,
+            public,
+        });
     }
     declarations
 }
@@ -3987,25 +3998,39 @@ fn deprecation_json(since: &str, replacement: &str) -> guion_json::Value {
     guion_json::json!({"since": since, "use": replacement})
 }
 
-fn split_signature_parameters(parameters: &str) -> Vec<&str> {
+/// The parameters in the text that follows a declaration's `(`, up to the `)` that closes it.
+/// A parameter of function type and a default value have brackets and commas of their own, and
+/// a default value may have text that holds them.
+fn split_signature_parameters(text: &str) -> Option<Vec<&str>> {
     let mut result = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
-    for (index, character) in parameters.char_indices() {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if quoted {
+            quoted = escaped || character != '"';
+            escaped = !escaped && character == '\\';
+            continue;
+        }
         match character {
-            '[' | '(' => depth += 1,
-            ']' | ')' => depth = depth.saturating_sub(1),
+            '"' => quoted = true,
+            '[' | '(' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                if !text[start..index].trim().is_empty() {
+                    result.push(text[start..index].trim());
+                }
+                return Some(result);
+            }
+            ']' | ')' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                result.push(parameters[start..index].trim());
+                result.push(text[start..index].trim());
                 start = index + 1;
             }
             _ => {}
         }
     }
-    if !parameters[start..].trim().is_empty() {
-        result.push(parameters[start..].trim());
-    }
-    result
+    None
 }
 
 fn list_stdlib_modules(root: &Path) -> Vec<String> {
@@ -4075,8 +4100,8 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         .map_err(|error| format!("cannot read std:{name}: {error}"))?;
     let public_functions = function_declarations(&module_text)
         .into_iter()
-        .filter(|(_, _, public)| *public)
-        .map(|(function, _, _)| function)
+        .filter(|declaration| declaration.public)
+        .map(|declaration| declaration.name)
         .collect::<BTreeSet<_>>();
     let record_names = module_text
         .lines()
@@ -4247,8 +4272,12 @@ fn api_function_line(function: &guion_json::Value) -> String {
         .into_iter()
         .flatten()
         .map(|parameter| {
+            let default = parameter["default"]
+                .as_str()
+                .map(|value| format!(" = {value}"))
+                .unwrap_or_default();
             format!(
-                "{}: {}",
+                "{}: {}{default}",
                 parameter["name"].as_str().unwrap_or("arg"),
                 parameter["type"].as_str().unwrap_or("?")
             )
@@ -4660,8 +4689,8 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
             ));
         }
     }
-    for (name, _, _) in function_declarations(source) {
-        deprecated.remove(&name);
+    for declaration in function_declarations(source) {
+        deprecated.remove(&declaration.name);
     }
     if !deprecated.is_empty() {
         for (line_index, line) in lines.iter().enumerate() {

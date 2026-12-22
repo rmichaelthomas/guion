@@ -895,6 +895,9 @@ struct FunctionAst {
     /// `fn first[T](...)`: the type parameter names; empty for an ordinary function.
     type_params: Vec<String>,
     params: Vec<(String, Type, Span)>,
+    /// The default value of each parameter, parallel to `params`; empty when none has one.
+    /// Only a function declared at the top level has any.
+    defaults: Vec<Option<Expr>>,
     result: Type,
     body: Vec<Stmt>,
     span: Span,
@@ -994,7 +997,13 @@ enum Expr {
     /// `fn(a: Int) -> Int: expression`: a function value that may capture variables in scope.
     Lambda(Vec<(String, Type, Span)>, Type, Vec<Stmt>, Span, LambdaKind),
     /// `name[Type, ...](args)`: a call to a generic function with its type arguments written.
-    GenericCall(String, Vec<Type>, Vec<Expr>, Span),
+    GenericCall(
+        String,
+        Vec<Type>,
+        Vec<Expr>,
+        Vec<(String, Expr, Span)>,
+        Span,
+    ),
     Try(Box<Expr>, Span),
     List(Vec<Expr>, Span),
     Map(Vec<(Expr, Expr)>, Span),
@@ -1065,7 +1074,7 @@ impl Expr {
             | Expr::Unary(_, _, s)
             | Expr::Binary(_, _, _, s)
             | Expr::Call(_, _, _, s)
-            | Expr::GenericCall(_, _, _, s)
+            | Expr::GenericCall(_, _, _, _, s)
             | Expr::Lambda(_, _, _, s, _) => *s,
             Expr::Try(_, s) => *s,
             Expr::List(_, s) | Expr::Map(_, s) | Expr::Index(_, _, s) | Expr::Field(_, _, s) => *s,
@@ -1878,7 +1887,7 @@ impl Parser {
                 self.expect("]")?;
             }
             self.expect("(")?;
-            let params = self.parameters_after_open()?;
+            let (params, defaults) = self.parameter_list(true)?;
             self.expect("->")?;
             let result = self.ty()?;
             self.expect(":")?;
@@ -1888,6 +1897,7 @@ impl Parser {
                 name: name.text,
                 type_params,
                 params,
+                defaults,
                 result,
                 body,
                 span: start,
@@ -1924,12 +1934,44 @@ impl Parser {
         self.parameters_after_open()
     }
     fn parameters_after_open(&mut self) -> Result<Vec<(String, Type, Span)>, Diagnostic> {
-        let mut params = Vec::new();
+        Ok(self.parameter_list(false)?.0)
+    }
+    /// The parameters up to `)`, and their default values when any has one.
+    #[allow(clippy::type_complexity)]
+    fn parameter_list(
+        &mut self,
+        may_default: bool,
+    ) -> Result<(Vec<(String, Type, Span)>, Vec<Option<Expr>>), Diagnostic> {
+        let mut params: Vec<(String, Type, Span)> = Vec::new();
+        let mut defaults: Vec<Option<Expr>> = Vec::new();
         if !self.cur().is(")") {
             loop {
                 let parameter = self.name()?;
                 self.expect(":")?;
                 let ty = self.ty()?;
+                if self.cur().is("=") {
+                    if !may_default {
+                        return Err(diagnostic(
+                            "E_DEFAULT_ARGUMENT",
+                            "only a function declared at the top level of a module takes default values",
+                            self.cur().span,
+                        ));
+                    }
+                    self.advance();
+                    defaults.push(Some(self.expr(0)?));
+                } else {
+                    if let Some(position) = defaults.iter().position(Option::is_some) {
+                        return Err(diagnostic(
+                            "E_DEFAULT_ORDER",
+                            format!(
+                                "parameter `{}` has no default value but follows `{}`, which has one; parameters with defaults come last",
+                                parameter.text, params[position].0
+                            ),
+                            parameter.span,
+                        ));
+                    }
+                    defaults.push(None);
+                }
                 params.push((parameter.text, ty, parameter.span));
                 if !self.another(")") {
                     break;
@@ -1937,7 +1979,10 @@ impl Parser {
             }
         }
         self.expect(")")?;
-        Ok(params)
+        if defaults.iter().all(Option::is_none) {
+            defaults.clear();
+        }
+        Ok((params, defaults))
     }
     fn expect_newline(&mut self) -> Result<(), Diagnostic> {
         if self.cur().kind == Kind::Newline {
@@ -2363,14 +2408,7 @@ impl Parser {
                     }
                     self.expect(")")?;
                     if let Some(types) = type_arguments {
-                        if let Some((_, _, keyword_span)) = keywords.first() {
-                            return Err(diagnostic(
-                                "E_CALL_KEYWORD",
-                                "a generic call takes positional arguments only",
-                                *keyword_span,
-                            ));
-                        }
-                        Expr::GenericCall(t.text, types, args, t.span)
+                        Expr::GenericCall(t.text, types, args, keywords, t.span)
                     } else {
                         Expr::Call(t.text, args, keywords, t.span)
                     }
@@ -2604,6 +2642,9 @@ fn desugar_enums(program: &mut Program) -> Result<(), Diagnostic> {
         desugar_expr(&mut constant.value, &enums, &variants, &mut counter)?;
     }
     for function in &mut program.functions {
+        for default in function.defaults.iter_mut().flatten() {
+            desugar_expr(default, &enums, &variants, &mut counter)?;
+        }
         desugar_block(&mut function.body, &enums, &variants, &mut counter)?;
     }
     Ok(())
@@ -2687,9 +2728,12 @@ fn desugar_expr(
                 }
             }
         }
-        Expr::GenericCall(_, _, args, _) => {
+        Expr::GenericCall(_, _, args, keywords, _) => {
             for arg in args.iter_mut() {
                 desugar_expr(arg, enums, variants, counter)?;
+            }
+            for (_, value, _) in keywords.iter_mut() {
+                desugar_expr(value, enums, variants, counter)?;
             }
         }
         Expr::Lambda(_, _, body, _, _) => desugar_block(body, enums, variants, counter)?,
@@ -3435,9 +3479,14 @@ fn expression_reads_path(expression: &Expr, path: &str) -> bool {
         Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
             expression_reads_path(left, path) || expression_reads_path(right, path)
         }
-        Expr::GenericCall(_, _, arguments, _) => arguments
-            .iter()
-            .any(|argument| expression_reads_path(argument, path)),
+        Expr::GenericCall(_, _, arguments, keywords, _) => {
+            arguments
+                .iter()
+                .any(|argument| expression_reads_path(argument, path))
+                || keywords
+                    .iter()
+                    .any(|(_, value, _)| expression_reads_path(value, path))
+        }
         Expr::Lambda(..) => true,
         Expr::Call(_, arguments, keywords, _) => {
             arguments
@@ -3571,9 +3620,12 @@ fn mentioned_names(expression: &Expr, out: &mut Vec<String>) {
                 mentioned_names(value, out);
             }
         }
-        Expr::GenericCall(_, _, args, _) => {
+        Expr::GenericCall(_, _, args, keywords, _) => {
             for arg in args {
                 mentioned_names(arg, out);
+            }
+            for (_, value, _) in keywords {
+                mentioned_names(value, out);
             }
         }
         Expr::List(items, _) => {
@@ -3680,6 +3732,101 @@ fn order_record_arguments<'a>(
         ));
     }
     Ok(slots.into_iter().flatten().collect())
+}
+
+/// The arguments given to a call of `function`, in the order written, each with the position of
+/// the parameter it fills: positional ones first, then `name=value` ones. Every parameter left
+/// out must have a default.
+fn plan_arguments<'a>(
+    name: &str,
+    function: &FunctionAst,
+    args: &'a [Expr],
+    keywords: &'a [(String, Expr, Span)],
+    span: Span,
+) -> Result<Vec<(usize, &'a Expr)>, Diagnostic> {
+    let params = &function.params;
+    if args.len() > params.len() {
+        return Err(diagnostic(
+            "E_CALL_ARITY",
+            format!(
+                "function `{name}` expects {}{} arguments, got {}",
+                if function.defaults.is_empty() {
+                    ""
+                } else {
+                    "at most "
+                },
+                params.len(),
+                args.len()
+            ),
+            span,
+        ));
+    }
+    let mut given: Vec<(usize, &Expr)> = args.iter().enumerate().collect();
+    for (keyword, value, keyword_span) in keywords {
+        let Some(position) = params
+            .iter()
+            .position(|(parameter, _, _)| parameter == keyword)
+        else {
+            let names: Vec<&str> = params.iter().map(|(name, _, _)| name.as_str()).collect();
+            return Err(diagnostic(
+                "E_CALL_KEYWORD",
+                if names.is_empty() {
+                    format!("function `{name}` takes no arguments")
+                } else {
+                    format!(
+                        "function `{name}` has no parameter `{keyword}`; its parameters are {}",
+                        names.join(", ")
+                    )
+                },
+                *keyword_span,
+            ));
+        };
+        if given.iter().any(|(filled, _)| *filled == position) {
+            return Err(diagnostic(
+                "E_CALL_KEYWORD",
+                format!("argument `{keyword}` to `{name}` is given twice"),
+                *keyword_span,
+            ));
+        }
+        given.push((position, value));
+    }
+    let missing: Vec<String> = params
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| {
+            !given.iter().any(|(filled, _)| filled == position)
+                && function.defaults.get(*position).is_none_or(Option::is_none)
+        })
+        .map(|(_, (parameter, _, _))| format!("`{parameter}`"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(diagnostic(
+            "E_CALL_ARITY",
+            if keywords.is_empty() && function.defaults.is_empty() {
+                format!(
+                    "function `{name}` expects {} arguments, got {}",
+                    params.len(),
+                    args.len()
+                )
+            } else {
+                format!(
+                    "function `{name}` is missing an argument for {}",
+                    missing.join(", ")
+                )
+            },
+            span,
+        ));
+    }
+    Ok(given)
+}
+
+/// Whether the arguments, as written, fill the first parameters in order, so that each value can
+/// stay on the stack where it is made.
+fn arguments_in_place(given: &[(usize, &Expr)]) -> bool {
+    given
+        .iter()
+        .enumerate()
+        .all(|(written, (position, _))| written == *position)
 }
 
 fn substitute_type(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
@@ -4070,7 +4217,7 @@ impl RecordResolver<'_> {
                 *result = self.ty(result, *span);
                 self.block(body);
             }
-            Expr::GenericCall(name, types, args, span) => {
+            Expr::GenericCall(name, types, args, keywords, span) => {
                 for arg in args.iter_mut() {
                     self.expr(arg);
                 }
@@ -4079,7 +4226,8 @@ impl RecordResolver<'_> {
                     let arguments: Vec<Type> = types.iter().map(|t| self.ty(t, *span)).collect();
                     let instance = self.instantiate(name, &arguments, *span);
                     let args = std::mem::take(args);
-                    *expression = Expr::Call(instance, args, Vec::new(), *span);
+                    let keywords = std::mem::take(keywords);
+                    *expression = Expr::Call(instance, args, keywords, *span);
                 } else {
                     for ty in types.iter_mut() {
                         *ty = self.ty(ty, *span);
@@ -4126,6 +4274,10 @@ struct FnCompiler<'a> {
     /// The constants this module sees, by name, and those checked so far.
     visible_constants: &'a HashMap<String, String>,
     constants: &'a HashMap<String, Constant>,
+    visible_constants_by_module: &'a HashMap<usize, HashMap<String, String>>,
+    /// Every function that is not generic, by symbol, for the names and defaults of its
+    /// parameters.
+    declarations: &'a HashMap<String, &'a FunctionAst>,
     visible_records: &'a HashSet<String>,
     /// Symbols of functions declared in standard-library modules.
     standard_functions: &'a HashSet<String>,
@@ -5704,6 +5856,7 @@ impl<'a> FnCompiler<'a> {
                     name: format!("lambda@{}:{}", s.line, s.column),
                     type_params: Vec::new(),
                     params: lifted_params,
+                    defaults: Vec::new(),
                     result: result.clone(),
                     body: body.clone(),
                     span: *s,
@@ -5742,7 +5895,7 @@ impl<'a> FnCompiler<'a> {
                     Box::new(result.clone()),
                 ))
             }
-            Expr::GenericCall(name, types, args, s) => {
+            Expr::GenericCall(name, types, args, keywords, s) => {
                 let Some(symbol) = self
                     .visible_functions
                     .get(name)
@@ -5755,7 +5908,7 @@ impl<'a> FnCompiler<'a> {
                     ));
                 };
                 let symbol = symbol.clone();
-                self.generic_call(name, &symbol, Some(types), args, *s)
+                self.generic_call(name, &symbol, Some(types), args, keywords, *s)
             }
             Expr::Call(name, args, keywords, s)
                 if !self.locals.contains_key(name)
@@ -5764,21 +5917,21 @@ impl<'a> FnCompiler<'a> {
                         .get(name)
                         .is_some_and(|symbol| self.generics.contains_key(symbol)) =>
             {
-                if let Some((_, _, keyword_span)) = keywords.first() {
-                    return Err(diagnostic(
-                        "E_CALL_KEYWORD",
-                        "a generic call takes positional arguments only",
-                        *keyword_span,
-                    ));
-                }
                 let symbol = self.visible_functions[name].clone();
-                self.generic_call(name, &symbol, None, args, *s)
+                self.generic_call(name, &symbol, None, args, keywords, *s)
             }
             Expr::Call(name, args, keywords, s) => {
                 // A local of function type is called through its value; a local of any other
                 // type leaves the name to the functions and builtins as before.
                 if let Some(local) = self.locals.get(name).cloned() {
                     if let Type::Fn(parameters, result) = &local.ty {
+                        if !keywords.is_empty() {
+                            return Err(diagnostic(
+                                "E_CALL_KEYWORD",
+                                format!("`{name}` is a function value, which takes its arguments by position: it has no parameter names or defaults"),
+                                keywords[0].2,
+                            ));
+                        }
                         if args.len() != parameters.len() {
                             return Err(diagnostic(
                                 "E_CALL_ARITY",
@@ -5788,13 +5941,6 @@ impl<'a> FnCompiler<'a> {
                                     args.len()
                                 ),
                                 *s,
-                            ));
-                        }
-                        if !keywords.is_empty() {
-                            return Err(diagnostic(
-                                "E_CALL_KEYWORD",
-                                "keyword arguments are supported only for declared Python calls",
-                                keywords[0].2,
                             ));
                         }
                         for (arg, expected) in args.iter().zip(parameters.iter()) {
@@ -5827,6 +5973,13 @@ impl<'a> FnCompiler<'a> {
                             }
                         }
                     }
+                    if !keywords.is_empty() {
+                        return Err(diagnostic(
+                            "E_CALL_KEYWORD",
+                            format!("builtin `{name}` takes its arguments by position"),
+                            keywords[0].2,
+                        ));
+                    }
                     if args.len() != signature.parameters.len() {
                         return Err(diagnostic(
                             "E_CALL_ARITY",
@@ -5836,13 +5989,6 @@ impl<'a> FnCompiler<'a> {
                                 args.len()
                             ),
                             *s,
-                        ));
-                    }
-                    if !keywords.is_empty() {
-                        return Err(diagnostic(
-                            "E_CALL_KEYWORD",
-                            "keyword arguments are supported only for declared Python calls",
-                            keywords[0].2,
                         ));
                     }
                     if let Some(result) = self.catalog_fixed_builtin(name, args, *s)? {
@@ -5879,7 +6025,7 @@ impl<'a> FnCompiler<'a> {
                 {
                     return Err(diagnostic(
                         "E_CALL_KEYWORD",
-                        "keyword arguments are supported only for declared Python calls",
+                        format!("builtin `{name}` takes its arguments by position"),
                         keywords[0].2,
                     ));
                 }
@@ -6964,7 +7110,10 @@ impl<'a> FnCompiler<'a> {
                         keywords[0].2,
                     ));
                 }
-                if (!external || host) && args.len() != params.len() {
+                if !external {
+                    return self.user_call(name, index, &params, result, args, keywords, *s);
+                }
+                if host && args.len() != params.len() {
                     return Err(diagnostic(
                         "E_CALL_ARITY",
                         format!(
@@ -6989,42 +7138,12 @@ impl<'a> FnCompiler<'a> {
                     let expected = &params[position];
                     let actual = self.expr_with_expected(arg, Some(expected))?;
                     if actual != *expected {
-                        let standard = !external
-                            && self
-                                .visible_functions
-                                .get(name)
-                                .is_some_and(|symbol| self.standard_functions.contains(symbol));
-                        if standard && self.type_has_task(&actual) {
-                            return Err(diagnostic(
-                                "E_SCOPE_ESCAPE",
-                                format!(
-                                    "a task belongs to its `together:` block and cannot cross the standard-library function `{name}`"
-                                ),
-                                arg.span(),
-                            ));
-                        }
-                        if standard && self.type_has_fn(&actual) && !self.type_has_fn(expected) {
-                            return Err(diagnostic(
-                                "E_FN_NOT_SERIALIZABLE",
-                                format!(
-                                    "a type that holds a function value cannot cross the standard-library function `{name}`"
-                                ),
-                                arg.span(),
-                            ));
-                        }
                         return Err(diagnostic(
                             "E_TYPE_ARGUMENT",
                             format!("argument to `{name}` expects {expected:?}, got {actual:?}"),
                             arg.span(),
                         ));
                     }
-                }
-                if !external && !keywords.is_empty() {
-                    return Err(diagnostic(
-                        "E_CALL_KEYWORD",
-                        "keyword arguments are supported only for declared Python calls",
-                        keywords[0].2,
-                    ));
                 }
                 let mut keyword_names = std::collections::HashSet::new();
                 for (keyword, value, span) in keywords {
@@ -7064,7 +7183,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 let op = if host {
                     Op::HostCall(index, args.len())
-                } else if external {
+                } else {
                     if keywords.is_empty() && args.len() == params.len() {
                         Op::PythonCall(index, args.len())
                     } else {
@@ -7074,8 +7193,6 @@ impl<'a> FnCompiler<'a> {
                             keywords.iter().map(|(name, _, _)| name.clone()).collect(),
                         )
                     }
-                } else {
-                    Op::Call(index, args.len())
                 };
                 self.emit(op, *s);
                 Ok(result)
@@ -7130,7 +7247,7 @@ impl<'a> FnCompiler<'a> {
                     .iter()
                     .try_for_each(|(_, value, _)| self.constant_value(value))
             }
-            Expr::GenericCall(name, _, _, span) => {
+            Expr::GenericCall(name, _, _, _, span) => {
                 refuse(format!("`{name}` is a function call"), *span)
             }
             Expr::Lambda(_, _, _, span, _) => refuse("this is a function".to_owned(), *span),
@@ -7211,6 +7328,7 @@ impl<'a> FnCompiler<'a> {
                             name: format!("lambda@const:{name}"),
                             type_params: Vec::new(),
                             params: Vec::new(),
+                            defaults: Vec::new(),
                             result: ty.clone(),
                             body: vec![Stmt::Return(value.clone(), declared)],
                             span: declared,
@@ -7274,6 +7392,7 @@ impl<'a> FnCompiler<'a> {
                             name: format!("lambda@{constructor}/{}", type_label(ty)),
                             type_params: Vec::new(),
                             params,
+                            defaults: Vec::new(),
                             result: ty.clone(),
                             body: vec![Stmt::Return(value, span)],
                             span,
@@ -7288,6 +7407,167 @@ impl<'a> FnCompiler<'a> {
         self.emit(Op::Call(index, usize::from(payload.is_some())), span);
         Ok(())
     }
+    /// A call by name to a function that is not generic: arguments by position and by name,
+    /// defaults for the rest.
+    #[allow(clippy::too_many_arguments)]
+    fn user_call(
+        &mut self,
+        name: &str,
+        index: usize,
+        params: &[Type],
+        result: Type,
+        args: &[Expr],
+        keywords: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let symbol = self.visible_functions[name].clone();
+        let declarations = self.declarations;
+        let function = declarations[&symbol];
+        let given = plan_arguments(name, function, args, keywords, span)?;
+        let in_place = arguments_in_place(&given);
+        let mut temporaries = vec![None; params.len()];
+        let standard = self.standard_functions.contains(&symbol);
+        for &(position, argument) in &given {
+            let expected = &params[position];
+            let actual = self.expr_with_expected(argument, Some(expected))?;
+            if actual != *expected {
+                if standard && self.type_has_task(&actual) {
+                    return Err(diagnostic(
+                        "E_SCOPE_ESCAPE",
+                        format!(
+                            "a task belongs to its `together:` block and cannot cross the standard-library function `{name}`"
+                        ),
+                        argument.span(),
+                    ));
+                }
+                if standard && self.type_has_fn(&actual) && !self.type_has_fn(expected) {
+                    return Err(diagnostic(
+                        "E_FN_NOT_SERIALIZABLE",
+                        format!(
+                            "a type that holds a function value cannot cross the standard-library function `{name}`"
+                        ),
+                        argument.span(),
+                    ));
+                }
+                return Err(diagnostic(
+                    "E_TYPE_ARGUMENT",
+                    format!("argument to `{name}` expects {expected:?}, got {actual:?}"),
+                    argument.span(),
+                ));
+            }
+            if !in_place {
+                temporaries[position] = Some(self.set_aside(argument.span()));
+            }
+        }
+        self.finish_arguments(&symbol, function, params, &temporaries, &given, span)?;
+        self.emit(Op::Call(index, params.len()), span);
+        Ok(result)
+    }
+
+    /// Moves the value on the stack to a hidden local of its own.
+    fn set_aside(&mut self, span: Span) -> usize {
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.emit(Op::Store(slot), span);
+        slot
+    }
+
+    /// Completes the arguments of a call in parameter order. Given arguments that are not yet on
+    /// the stack come from their hidden locals; a parameter that was not given gets its default.
+    fn finish_arguments(
+        &mut self,
+        symbol: &str,
+        function: &FunctionAst,
+        params: &[Type],
+        temporaries: &[Option<usize>],
+        given: &[(usize, &Expr)],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let in_place = arguments_in_place(given);
+        for position in 0..params.len() {
+            if let Some(slot) = temporaries[position] {
+                self.emit(Op::Load(slot), span);
+                self.clear_local(slot, span);
+            } else if !(in_place && position < given.len()) {
+                self.default_value(symbol, function, position, &params[position], span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the default value of a parameter on the stack, as the module that declares the
+    /// function sees it.
+    fn default_value(
+        &mut self,
+        symbol: &str,
+        function: &FunctionAst,
+        position: usize,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let value = function.defaults[position]
+            .as_ref()
+            .expect("the plan requires a default");
+        let mut literal = self.literal_value(value);
+        if let Expr::Name(name, _) = value {
+            // A constant's name means what it means where the function is declared.
+            literal = self.visible_constants_by_module[&function.module_id]
+                .get(name)
+                .and_then(|symbol| self.constants.get(symbol))
+                .and_then(|constant| constant.literal.clone());
+        }
+        if let Some(literal) = literal {
+            self.expr(&literal)?;
+            return Ok(());
+        }
+        let name = format!("{}.{}", function.name, function.params[position].0);
+        self.built_value(
+            format!("default|{symbol}|{position}|{ty:?}"),
+            &name,
+            value,
+            ty,
+            function.module_id,
+            value.span(),
+            span,
+        )
+    }
+
+    /// Checks each default value of the function being compiled against its parameter's type.
+    fn check_defaults(&mut self) -> Result<(), Diagnostic> {
+        let function = self.ast;
+        for (default, (parameter, expected, _)) in function.defaults.iter().zip(&function.params) {
+            let Some(value) = default else { continue };
+            let mut names = Vec::new();
+            mentioned_names(value, &mut names);
+            if let Some(used) = names.iter().find(|name| {
+                !self.visible_constants.contains_key(name.as_str())
+                    && function.params.iter().any(|(other, _, _)| other == *name)
+            }) {
+                return Err(diagnostic(
+                    "E_CONST_VALUE",
+                    format!("a default value cannot use parameter `{used}`: it is built from literals and constants"),
+                    value.span(),
+                ));
+            }
+            self.constant_value(value)?;
+            let mark = self.code.len();
+            let actual = self.expr_with_expected(value, Some(expected))?;
+            if actual != *expected {
+                return Err(diagnostic(
+                    "E_TYPE_ARGUMENT",
+                    format!(
+                        "default value of `{parameter}` has type {}, but the parameter is {}",
+                        type_label(&actual),
+                        type_label(expected)
+                    ),
+                    value.span(),
+                ));
+            }
+            self.code.truncate(mark);
+        }
+        Ok(())
+    }
+
     /// Compiles a call to a generic function: binds its type parameters from the written type
     /// arguments or from the argument types, and calls the instance for those types.
     fn generic_call(
@@ -7296,21 +7576,14 @@ impl<'a> FnCompiler<'a> {
         symbol: &str,
         explicit: Option<&[Type]>,
         args: &[Expr],
+        keywords: &[(String, Expr, Span)],
         span: Span,
     ) -> Result<Type, Diagnostic> {
         let generics = self.generics;
         let generic = &generics[symbol];
-        if args.len() != generic.params.len() {
-            return Err(diagnostic(
-                "E_CALL_ARITY",
-                format!(
-                    "function `{name}` expects {} arguments, got {}",
-                    generic.params.len(),
-                    args.len()
-                ),
-                span,
-            ));
-        }
+        let given = plan_arguments(name, generic, args, keywords, span)?;
+        let in_place = arguments_in_place(&given);
+        let mut temporaries = vec![None; generic.params.len()];
         let mut bindings: HashMap<String, Type> = HashMap::new();
         if let Some(types) = explicit {
             if types.len() != generic.type_params.len() {
@@ -7328,7 +7601,8 @@ impl<'a> FnCompiler<'a> {
                 bindings.insert(parameter.clone(), ty.clone());
             }
         }
-        for (argument, (parameter_name, parameter_type, _)) in args.iter().zip(&generic.params) {
+        for &(position, argument) in &given {
+            let (parameter_name, parameter_type, _) = &generic.params[position];
             let expected =
                 explicit.map(|_| mangle_applied(&substitute_type(parameter_type, &bindings)));
             let actual = self.expr_with_expected(argument, expected.as_ref())?;
@@ -7357,6 +7631,9 @@ impl<'a> FnCompiler<'a> {
                     argument.span(),
                 ));
             }
+            if !in_place {
+                temporaries[position] = Some(self.set_aside(argument.span()));
+            }
         }
         let mut types = Vec::new();
         for parameter in &generic.type_params {
@@ -7371,6 +7648,12 @@ impl<'a> FnCompiler<'a> {
             };
             types.push(ty.clone());
         }
+        let parameters: Vec<Type> = generic
+            .params
+            .iter()
+            .map(|(_, ty, _)| mangle_applied(&substitute_type(ty, &bindings)))
+            .collect();
+        self.finish_arguments(symbol, generic, &parameters, &temporaries, &given, span)?;
         let key = format!("{symbol}|{types:?}");
         let index = match self.instance_index.get(&key) {
             Some(index) => *index,
@@ -7387,7 +7670,7 @@ impl<'a> FnCompiler<'a> {
                 0
             }
         };
-        self.emit(Op::Call(index, args.len()), span);
+        self.emit(Op::Call(index, generic.params.len()), span);
         Ok(mangle_applied(&substitute_type(&generic.result, &bindings)))
     }
     /// `Pair(1, "a")`: a call to a generic record names no type arguments, so they come from
@@ -7692,6 +7975,7 @@ impl<'a> FnCompiler<'a> {
                             name: format!("lambda@{}:{}", def.span.line, def.span.column),
                             type_params: Vec::new(),
                             params,
+                            defaults: Vec::new(),
                             result: def.result.clone(),
                             body,
                             span: def.span,
@@ -9609,6 +9893,9 @@ fn compile_program(
         };
         for function in &mut program.functions {
             resolver.function(function);
+            for default in function.defaults.iter_mut().flatten() {
+                resolver.expr(default);
+            }
         }
         for constant in &mut program.constants {
             if let Some(ty) = &mut constant.ty {
@@ -10033,6 +10320,7 @@ fn compile_program_pass(
             name: constant.name.clone(),
             type_params: Vec::new(),
             params: Vec::new(),
+            defaults: Vec::new(),
             result: Type::Unit,
             body: vec![Stmt::Let(
                 constant.name.clone(),
@@ -10044,6 +10332,16 @@ fn compile_program_pass(
             span: constant.span,
             public: constant.public,
             module_id: constant.module_id,
+        })
+        .collect();
+    let declarations: HashMap<String, &FunctionAst> = program
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function_symbol(function.module_id, &function.name),
+                function,
+            )
         })
         .collect();
     let mut functions = Vec::new();
@@ -10058,6 +10356,8 @@ fn compile_program_pass(
             visible_externals: &visible_externals_by_module[&f.module_id],
             visible_constants: &visible_constants_by_module[&f.module_id],
             constants: &constants,
+            visible_constants_by_module: &visible_constants_by_module,
+            declarations: &declarations,
             visible_records: &scopes[&f.module_id].records,
             standard_functions: &standard_functions,
             generics: records_state.functions,
@@ -10075,6 +10375,7 @@ fn compile_program_pass(
             split_targets: split_targets_of(&f.body),
             local_groups: HashMap::new(),
         };
+        compiler.check_defaults()?;
         for (name, ty, span) in &f.params {
             let slot = compiler.next_local;
             compiler.next_local += 1;
