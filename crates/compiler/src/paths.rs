@@ -203,7 +203,7 @@ fn same_path(left: &Expr, right: &Expr) -> bool {
 }
 
 impl FnCompiler<'_> {
-    fn hidden_slot(&mut self) -> usize {
+    pub(super) fn hidden_slot(&mut self) -> usize {
         let slot = self.next_local;
         self.next_local += 1;
         slot

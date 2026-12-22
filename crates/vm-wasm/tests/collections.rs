@@ -411,3 +411,100 @@ fn the_target_of_an_index_assignment_is_a_var() {
         "list index must be Int"
     );
 }
+
+#[test]
+fn slices_of_lists_texts_and_bytes() {
+    let out = text(
+        "",
+        r#"let xs = [1, 2, 3, 4, 5]
+set out += f"{xs[1:3]} {xs[2:]} {xs[:2]} {xs[:]} {xs[5:]} {xs[2:2]}\n"
+let t = "héllo"
+set out += f"{t[1:3]}|{t[2:]}|{t[:0]}|{t[:4][1:]}\n"
+let fs = [1.5, 2.5, 3.5]
+set out += f"{fs[1:]} {len(xs[1:])}""#,
+    );
+    assert_eq!(
+        out,
+        "[2, 3] [3, 4, 5] [1, 2] [1, 2, 3, 4, 5] [] []\nél|llo||éll\n[2.5, 3.5] 4"
+    );
+    let out = text(
+        "fn three() -> Bytes:\n    return bytes_from_text(\"abc\")\n",
+        r#"set out += f"{len(three()[1:])} {len(three()[0:1])}""#,
+    );
+    assert_eq!(out, "2 1");
+}
+
+#[test]
+fn slice_bounds_are_those_of_list_slice() {
+    let same = |body: &str| fault(&format!("let xs = [1, 2, 3]\n{body}"));
+    assert_eq!(same("print(xs[2:1])"), same("print(list_slice(xs, 2, 1))"));
+    assert_eq!(same("print(xs[1:4])"), same("print(list_slice(xs, 1, 4))"));
+    assert_eq!(same("print(xs[-1:])"), same("print(list_slice(xs, -1, 3))"));
+    assert_eq!(same("print(xs[4:])").0, "R_INDEX_BOUNDS");
+    assert_eq!(fault("let t = \"ab\"\nprint(t[:3])").0, "R_INDEX_BOUNDS");
+    assert_eq!(
+        refused_in_main("let n = 4\nprint(n[1:])").1,
+        "only a List, a Text or Bytes can be sliced, not Int"
+    );
+}
+
+#[test]
+fn in_looks_in_lists_map_keys_and_text() {
+    let definitions = "fn two() -> Int:\n    print(\"two\")\n    return 2\n\nfn nums() -> List[Int]:\n    print(\"nums\")\n    return [1, 2]\n";
+    let out = text(
+        definitions,
+        r#"let xs = [1, 2, 3]
+let m = {"a": 1}
+let n = {5: "five"}
+let k = 5
+set out += f"{2 in xs} {4 in xs} {4 not in xs} {k in n} {k + 1 in n}\n"
+let a = "a"
+let t = "banana"
+let nan = "nan"
+let z = "z"
+let e = ""
+set out += f"{a in m} {z in m} {nan in t} {z not in t} {e in t}\n"
+set out += f"{1 + 1 in xs and not (9 in xs)} {[1] in [[1], [2]]}\n"
+var seen = 0
+for x in xs:
+    if x in [2, 3]:
+        set seen += x
+set out += f"{seen}""#,
+    );
+    assert_eq!(
+        out,
+        "true false true true false\ntrue false true true true\ntrue true\n5"
+    );
+}
+
+#[test]
+fn in_runs_its_left_side_first() {
+    let source = "fn left() -> Int:\n    print(\"left\")\n    return 2\n\nfn right() -> List[Int]:\n    print(\"right\")\n    return [1, 2]\n\nfn main() -> Unit:\n    print(left() in right())\n";
+    let mut instance = Runtime::vm_only()
+        .load(
+            compile("collections.gu", source).unwrap(),
+            HostPolicy::default(),
+        )
+        .unwrap();
+    instance.invoke("main", vec![]).unwrap();
+    assert_eq!(instance.take_output(), "left\nright\ntrue\n");
+}
+
+#[test]
+fn in_checks_its_types() {
+    assert_eq!(
+        refused_in_main("print(1 in 2)"),
+        (
+            "E_TYPE_OPERATOR".to_owned(),
+            "`in` looks in a List, the keys of a Map or a Text, not Int".to_owned()
+        )
+    );
+    assert_eq!(
+        refused_in_main("let s = \"a\"\nprint(s in [1])").1,
+        "`in` here needs an item of the list's type, not Text"
+    );
+    assert_eq!(
+        refused_in_main("let m = {1: 2}\nlet s = \"a\"\nprint(s in m)").1,
+        "`in` here needs an Int key, not Text"
+    );
+}

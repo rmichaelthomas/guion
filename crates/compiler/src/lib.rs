@@ -15,6 +15,7 @@ use std::{
 mod builtin_catalog;
 mod collections;
 mod paths;
+use collections::SLICE;
 use paths::{indexed_container, ON_STACK, SET_PATH};
 
 /// Opt-in timings for source-module loading and function lowering.
@@ -2507,10 +2508,7 @@ impl Parser {
         };
         loop {
             if min <= 6 && self.eat("[").is_some() {
-                let index = self.expr(0)?;
-                self.expect("]")?;
-                let span = left.span();
-                left = Expr::Index(Box::new(left), Box::new(index), span);
+                left = self.index_or_slice(left)?;
                 continue;
             }
             if min <= 6 && self.eat(".").is_some() {
@@ -2524,11 +2522,21 @@ impl Parser {
                 left = Expr::Try(Box::new(left), span);
                 continue;
             }
-            let op = self.cur().text.as_str();
+            // `x not in xs` is `not (x in xs)` and binds as the comparisons do.
+            let not_in = self.cur().is("not")
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|next| next.is("in"));
+            let op = if not_in {
+                "in"
+            } else {
+                self.cur().text.as_str()
+            };
             let precedence = match op {
                 "or" => 1,
                 "and" => 2,
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" => 3,
                 "+" | "-" => 4,
                 "*" | "/" | "//" | "%" => 5,
                 _ => 0,
@@ -2536,10 +2544,16 @@ impl Parser {
             if precedence == 0 || precedence < min {
                 break;
             }
+            if not_in {
+                self.advance();
+            }
             let tok = self.advance();
             let right = self.expr(precedence + 1)?;
             let span = tok.span;
             left = Expr::Binary(tok.text, Box::new(left), Box::new(right), span);
+            if not_in {
+                left = Expr::Unary("not".to_owned(), Box::new(left), span);
+            }
         }
         Ok(left)
     }
@@ -5953,6 +5967,9 @@ impl<'a> FnCompiler<'a> {
                     }
                     return Ok(Type::Bool);
                 }
+                if op == "in" {
+                    return self.membership(a, b, *s);
+                }
                 let lt = self.expr(a)?;
                 let rt = self.expr(b)?;
                 if (op == "==" || op == "!=") && (self.type_has_fn(&lt) || self.type_has_fn(&rt)) {
@@ -7521,7 +7538,7 @@ impl<'a> FnCompiler<'a> {
                 FormatPart::Literal(_) => Ok(()),
             }),
             Expr::Call(name, args, keywords, span) => {
-                let constructor = matches!(name.as_str(), "Some" | "Ok" | "Err")
+                let constructor = matches!(name.as_str(), "Some" | "Ok" | "Err" | SLICE)
                     || self.record_generics.contains_key(name.as_str())
                     || self.records.iter().any(|record| record.name == *name);
                 if !constructor {

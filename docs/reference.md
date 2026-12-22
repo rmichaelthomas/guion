@@ -494,6 +494,10 @@ set grid[i][j] = v
 
 The variable at the start must be a `var`. Each index is evaluated once, left to right, and then the value. An index outside a list is `R_LIST_INDEX`; reading a missing item for a compound form, or going through a missing map key, is the error `xs[i]` and `m[k]` give. Only lists and maps can be changed this way. A slice is a value of its own and cannot be assigned (`E_ASSIGN_SLICE`). Items are changed where they are when nothing else holds them, so a loop of updates takes time in proportion to its length. Writing `xs[0] = 5` without `set` is an error that says to write `set`.
 
+**Slices.** `value[a:b]` is the part of a `List`, `Text` or `Bytes` from index `a` up to but not including `b`; `value[a:]` goes to the end and `value[:b]` starts at `0`. It is a new value. The bounds are those of `list_slice`: `0 <= a <= b <= len(value)`; anything else, a negative bound included, is an error (`R_INDEX_BOUNDS` or `R_INDEX_INVALID`). `Text` is counted in characters, as `text_slice` counts. A slice is not a target of `set`.
+
+**`in`.** `x in xs` is true when the list `xs` holds an item equal to `x`, when the map `xs` has the key `x`, or when the text `xs` contains the text `x`. `x not in xs` is the opposite. `in` binds as the comparisons do: `a + 1 in xs` is `(a + 1) in xs`, and, as with `==`, `not x in xs` is `(not x) in xs`, so write `x not in xs`. A list is searched from the start, as `list_contains` searches it.
+
 ## Showing values
 
 `print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.

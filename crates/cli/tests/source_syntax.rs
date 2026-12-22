@@ -527,3 +527,15 @@ fn the_language_server_still_reads_what_follows_a_bracket_being_typed() {
         );
     }
 }
+
+#[test]
+fn slices_indexes_and_in_are_formatted() {
+    let source = "fn main() -> Unit:\n    var xs = [1,2,3]\n    let n=1\n    set xs[ n ]+=1\n    let a = xs[n : n+1]\n    let b = xs[ : -n]\n    let fs = [fn(x: Int) -> Int: x]\n    print(a == b or 2 not   in xs[n :])\n";
+    let folder = Folder::new("slices", &[("main.gu", source)]);
+    let (ok, _, errors) = folder.run(&["fmt", "main.gu"]);
+    assert!(ok, "{errors}");
+    assert_eq!(
+        folder.read("main.gu"),
+        "fn main() -> Unit:\n    var xs = [1, 2, 3]\n    let n = 1\n    set xs[n] += 1\n    let a = xs[n:n + 1]\n    let b = xs[:-n]\n    let fs = [fn(x: Int) -> Int: x]\n    print(a == b or 2 not in xs[n:])\n"
+    );
+}

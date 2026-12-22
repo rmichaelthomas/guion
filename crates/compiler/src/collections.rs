@@ -1,8 +1,36 @@
 //! Compiling the built-ins that work on collections: what each takes, what it gives, and the
 //! form of one that updates a variable in place.
 
-use super::{diagnostic, Diagnostic, Expr, FnCompiler, Local, Span, Type};
-use guion_model::{CollectionFunction, Op};
+use super::{
+    builtin_catalog, diagnostic, type_label, Diagnostic, Expr, FnCompiler, Local, Parser, Span,
+    Type,
+};
+use guion_model::{BigInt, CollectionFunction, Op, Value};
+
+/// The hidden call `xs[a:b]` parses to: the value, the start and, when written, the end.
+pub(super) const SLICE: &str = "%slice";
+
+impl Parser {
+    /// What follows `value[`: an index, or the bounds of a slice.
+    pub(super) fn index_or_slice(&mut self, value: Expr) -> Result<Expr, Diagnostic> {
+        let span = value.span();
+        let start = if self.cur().is(":") {
+            Expr::Int(BigInt::from_i64(0), self.cur().span)
+        } else {
+            self.expr(0)?
+        };
+        if self.eat(":").is_none() {
+            self.expect("]")?;
+            return Ok(Expr::Index(Box::new(value), Box::new(start), span));
+        }
+        let mut arguments = vec![value, start];
+        if !self.cur().is("]") {
+            arguments.push(self.expr(0)?);
+        }
+        self.expect("]")?;
+        Ok(Expr::Call(SLICE.to_owned(), arguments, Vec::new(), span))
+    }
+}
 
 impl FnCompiler<'_> {
     /// Whether the program has something of its own called `name`, which wins over a built-in
@@ -47,6 +75,138 @@ impl FnCompiler<'_> {
     }
 
     /// A call to a collection built-in; `Ok(None)` when `name` is not one here.
+    /// `value[start:end]` of a List, Text or Bytes, with the bounds `list_slice` has.
+    fn slice(&mut self, args: &[Expr], span: Span) -> Result<Type, Diagnostic> {
+        let ty = self.expr(&args[0])?;
+        let slice = match &ty {
+            Type::List(_) => Op::List(guion_model::ListFunction::Slice),
+            Type::Text => Op::TextSlice,
+            Type::Bytes => builtin_catalog::operation("CodecBytesSlice")
+                .expect("the catalog names bytes_slice"),
+            other => {
+                return Err(diagnostic(
+                    "E_TYPE_INDEX",
+                    format!(
+                        "only a List, a Text or Bytes can be sliced, not {}",
+                        type_label(other)
+                    ),
+                    args[0].span(),
+                ))
+            }
+        };
+        // Without an end the value is read twice: once to slice and once for its length.
+        let held = if args.len() == 2 {
+            let held = self.hidden_slot();
+            self.emit(Op::Store(held), span);
+            self.emit(Op::Load(held), span);
+            Some(held)
+        } else {
+            None
+        };
+        for bound in &args[1..] {
+            if self.expr_with_expected(bound, Some(&Type::Int))? != Type::Int {
+                return Err(diagnostic(
+                    "E_TYPE_INDEX",
+                    "slice bounds must be Int",
+                    bound.span(),
+                ));
+            }
+        }
+        if let Some(held) = held {
+            self.emit(Op::Load(held), span);
+            self.emit(Op::Length, span);
+        }
+        self.emit(slice, span);
+        if let Some(held) = held {
+            self.clear_local(held, span);
+        }
+        Ok(ty)
+    }
+
+    /// `item in container`: an item of a list, a key of a map or a text within a text.
+    pub(super) fn membership(
+        &mut self,
+        item: &Expr,
+        container: &Expr,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        // A literal or a name reads the same after the container as before it, so it can be
+        // compiled there, with the item type expected. Anything else runs first.
+        let pure = match item {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) => true,
+            Expr::Name(name, _) => name == "None" || self.locals.contains_key(name),
+            _ => false,
+        };
+        let held = if pure {
+            None
+        } else {
+            let ty = self.expr(item)?;
+            let slot = self.hidden_slot();
+            self.emit(Op::Store(slot), span);
+            Some((slot, ty))
+        };
+        let ty = self.expr(container)?;
+        let (wanted, what) = match &ty {
+            Type::List(item) => ((**item).clone(), "an item of the list's type"),
+            Type::Map(_) => (Type::Text, "a Text key"),
+            Type::IntMap(_) => (Type::Int, "an Int key"),
+            Type::Text => (Type::Text, "a Text"),
+            other => {
+                return Err(diagnostic(
+                    "E_TYPE_OPERATOR",
+                    format!(
+                        "`in` looks in a List, the keys of a Map or a Text, not {}",
+                        type_label(other)
+                    ),
+                    container.span(),
+                ))
+            }
+        };
+        if matches!(ty, Type::List(_)) && self.type_has_fn(&wanted) {
+            return Err(diagnostic(
+                "E_FN_COMPARE",
+                "function values cannot be compared",
+                item.span(),
+            ));
+        }
+        let actual = match &held {
+            Some((slot, actual)) => {
+                self.emit(Op::Load(*slot), span);
+                actual.clone()
+            }
+            None => self.expr_with_expected(item, Some(&wanted))?,
+        };
+        if actual != wanted {
+            return Err(diagnostic(
+                "E_TYPE_OPERATOR",
+                format!("`in` here needs {what}, not {}", type_label(&actual)),
+                item.span(),
+            ));
+        }
+        match ty {
+            Type::List(_) => {
+                self.emit(Op::List(guion_model::ListFunction::Contains), span);
+            }
+            Type::Map(_) => {
+                self.emit(Op::MapHas, span);
+            }
+            Type::IntMap(_) => {
+                self.emit(Op::NumberToText, span);
+                self.emit(Op::MapHas, span);
+            }
+            _ => {
+                self.emit(Op::Const(Value::Int(BigInt::from_i64(0))), span);
+                self.emit(Op::TextFind, span);
+                self.emit(Op::Const(Value::Int(BigInt::from_i64(-1))), span);
+                self.emit(Op::NotEqual, span);
+            }
+        }
+        if let Some((slot, _)) = held {
+            self.clear_local(slot, span);
+        }
+        Ok(Type::Bool)
+    }
+
     pub(super) fn collection_builtin(
         &mut self,
         name: &str,
@@ -55,6 +215,9 @@ impl FnCompiler<'_> {
         expected: Option<&Type>,
         span: Span,
     ) -> Result<Option<Type>, Diagnostic> {
+        if name == SLICE {
+            return self.slice(args, span).map(Some);
+        }
         let arity = match name {
             "list_insert" => 3,
             "list_remove" | "map_remove" => 2,

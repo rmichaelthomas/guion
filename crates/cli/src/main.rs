@@ -4408,6 +4408,10 @@ fn format_source(source: &str) -> String {
 #[derive(Default)]
 struct FormatState {
     open: usize,
+    /// The brackets open so far, each with whether `fn` was written inside it: a `:` directly
+    /// inside `[` divides the bounds of a slice unless it belongs to a function written there.
+    brackets: Vec<(bool, bool)>,
+    previous_slice_colon: bool,
     previous: Option<(String, u8)>,
     previous_sign: bool,
 }
@@ -4565,10 +4569,13 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
     if state.open == 0 {
         state.previous = None;
         state.previous_sign = false;
+        state.previous_slice_colon = false;
+        state.brackets.clear();
     }
     let mut previous = state.previous.take();
     // A `-` with no value before it is a sign, and stays against its number or name: `-1`, `x = -y`.
     let mut previous_sign = state.previous_sign;
+    let mut previous_slice_colon = state.previous_slice_colon;
     for (index, (text, kind)) in tokens.iter().enumerate() {
         let sign = text == "-"
             && previous
@@ -4591,7 +4598,7 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
         // The first token of a line keeps the indentation as it was written.
         if let Some((previous_text, previous_kind)) = previous.as_ref().filter(|_| index > 0) {
             let needs_space = match text.as_str() {
-                _ if previous_sign => false,
+                _ if previous_sign || previous_slice_colon => false,
                 // A sign directly after an opening bracket stays against it: `(-1.0)`, `[-1`.
                 "-" if sign && matches!(previous_text.as_str(), "(" | "[") => false,
                 "," | ")" | "]" | "}" | "." | ":" => false,
@@ -4622,14 +4629,27 @@ fn format_source_line(line: &str, state: &mut FormatState) -> String {
         formatted.push_str(text);
         previous = Some((text.clone(), *kind));
         previous_sign = sign;
+        previous_slice_colon = text == ":" && matches!(state.brackets.last(), Some((true, false)));
         match text.as_str() {
-            "(" | "[" | "{" => state.open += 1,
-            ")" | "]" | "}" => state.open = state.open.saturating_sub(1),
+            "(" | "[" | "{" => {
+                state.open += 1;
+                state.brackets.push((text == "[", false));
+            }
+            ")" | "]" | "}" => {
+                state.open = state.open.saturating_sub(1);
+                state.brackets.pop();
+            }
+            "fn" => {
+                if let Some(bracket) = state.brackets.last_mut() {
+                    bracket.1 = true;
+                }
+            }
             _ => {}
         }
     }
     state.previous = previous;
     state.previous_sign = previous_sign;
+    state.previous_slice_colon = previous_slice_colon;
     if let Some(comment) = comment {
         if !formatted.is_empty() && !formatted.chars().last().is_some_and(char::is_whitespace) {
             formatted.push(' ');
