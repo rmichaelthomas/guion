@@ -1837,7 +1837,8 @@ fn decode_wire_value_within(
                     ceilings,
                 )?);
             }
-            Ok(Value::Record(record.name.into(), Shared::new(values)))
+            // The definition's name, which for an enum carries the variants `print` shows.
+            Ok(Value::Record(definition.name.clone(), Shared::new(values)))
         }
         WireValue::OptionNone => Ok(Value::OptionNone),
         WireValue::OptionSome(value) => Ok(Value::OptionSome(Box::new(decode_wire_value_within(

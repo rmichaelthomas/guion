@@ -834,7 +834,10 @@ fn main() -> Int:
     return 0
 "#,
         "transcript",
-        &["ok 15|R_ASSERTION@1 assertion failed|", "ok 12"],
+        &[
+            "ok 15|R_ASSERTION@1 assertion failed\n  left: 0\n  right: 0|",
+            "ok 12",
+        ],
     );
 }
 
@@ -2159,4 +2162,39 @@ fn main() -> Int:
         "transcript",
         &["a:i64 b:text c:f64 d:json 2,1|k:bool 1|E_JSON_DUPLICATE|E_JSON_SHAPE|[7,0.5,q];[8,NA,p];"],
     );
+}
+
+/// Format 117: enum names, `to_text`, f-text formats and the text padding functions give the
+/// same text in the browser VM, and a failed `assert` with values stops both with its code.
+#[test]
+fn browser_shows_values_as_native() {
+    let source = r#"
+enum Shape:
+    Circle(r: Int)
+    Dot
+
+fn transcript() -> Text:
+    let price = 1234.5
+    let shapes = [Circle(1), Dot]
+    return f"{shapes}|{price:>10,.2f}|{7:03}|{true:^6}|" + to_text(Some(Dot)) + format_float(2.675, 2) + text_repeat("-", 3) + text_pad_left("a", 3) + text_pad_right("b", 3)
+
+fn fails() -> Text:
+    assert(Circle(3) == Dot, "shapes")
+    return "passed"
+
+fn main() -> Int:
+    return 0
+"#;
+    agree(
+        "show-values",
+        source,
+        "transcript",
+        &["[Circle(1), Dot]|  1,234.50|007| true |Some(Dot)2.67---  ab  "],
+    );
+    let artifact = gub_project("show-values-assert", source);
+    assert_eq!(
+        browser(&artifact, "fails"),
+        Outcome::Error("R_ASSERTION".to_owned())
+    );
+    assert_eq!(native(&artifact, "fails"), browser(&artifact, "fails"));
 }

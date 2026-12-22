@@ -102,7 +102,7 @@ fn a_failed_assertion_shows_its_line() {
     assert!(!passed);
     assert_eq!(
         stderr,
-        "FAILED test_mul: a.gu:6:5: runtime error[R_ASSERTION]: assertion failed\n    assert(a == 5)\n1 of 2 tests failed\n"
+        "FAILED test_mul: a.gu:6:5: runtime error[R_ASSERTION]: assertion failed\n    assert(a == 5)\n  left: 4\n  right: 5\n1 of 2 tests failed\n"
     );
 }
 

@@ -2672,6 +2672,9 @@ mod tests {
 }
 
 mod array;
+mod show;
+pub use show::{inspect_value, FormatOperand, FormatSpec};
+pub use show::{FORMAT_DECIMALS_LIMIT, FORMAT_WIDTH_LIMIT};
 mod shared;
 mod table;
 
@@ -4378,8 +4381,27 @@ impl fmt::Display for SharedJson {
 }
 
 /// A record value's type name: one pointer wide so `Value` stays small, and cheap to clone.
-#[derive(Clone, Debug, PartialOrd, Ord)]
-pub struct RecordName(Shared<String>);
+/// The record an `enum` lowers to also carries its variants, so a value of it is shown the way
+/// it was written (`Circle(3)`, format 117).
+#[derive(Clone)]
+pub struct RecordName(Shared<NameData>);
+
+struct NameData {
+    text: String,
+    /// The variants of an enum, in declaration order, with the number of fields each has;
+    /// empty for every other record.
+    variants: Box<[(String, usize)]>,
+}
+
+impl ShareAcrossThreads for NameData {
+    fn share_across_threads(&self) {}
+}
+
+impl std::fmt::Debug for RecordName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RecordName").field(&self.as_str()).finish()
+    }
+}
 
 /// Names made from a record definition share its allocation, so equal pointers settle most
 /// comparisons without reading the text.
@@ -4392,6 +4414,18 @@ impl PartialEq for RecordName {
 
 impl Eq for RecordName {}
 
+impl PartialOrd for RecordName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RecordName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
 /// Hashes the text, as equality compares it (equal pointers are equal text).
 impl std::hash::Hash for RecordName {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -4400,6 +4434,32 @@ impl std::hash::Hash for RecordName {
 }
 
 impl RecordName {
+    fn data(text: String, variants: Box<[(String, usize)]>) -> NameData {
+        NameData { text, variants }
+    }
+
+    /// The name of the record an `enum` lowers to: an Int `tag` field, then the fields of each
+    /// variant in turn.
+    pub fn of_enum(name: impl Into<String>, variants: Vec<(String, usize)>) -> Self {
+        Self(Shared::new(Self::data(name.into(), variants.into())))
+    }
+
+    /// The enum's variants and their field counts; empty when the record is not an enum.
+    pub fn variants(&self) -> &[(String, usize)] {
+        &self.0.variants
+    }
+
+    /// The variant `fields` holds and that variant's own values, for a record of an enum.
+    pub fn variant_of<'a>(&'a self, fields: &'a [Value]) -> Option<(&'a str, &'a [Value])> {
+        let (Value::Int(tag), rest) = fields.split_first()? else {
+            return None;
+        };
+        let tag = usize::try_from(tag.to_i64()?).ok()?;
+        let (name, count) = self.variants().get(tag)?;
+        let start: usize = self.variants()[..tag].iter().map(|(_, count)| count).sum();
+        Some((name, rest.get(start..start.checked_add(*count)?)?))
+    }
+
     /// Whether both names are the same allocation (then they are equal).
     #[inline]
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
@@ -4408,18 +4468,21 @@ impl RecordName {
 
     /// A name that is never freed and never counted, for process-wide caches.
     pub fn immortal(name: &str) -> Self {
-        Self(Shared::immortal(name.to_owned()))
+        Self(Shared::immortal(Self::data(
+            name.to_owned(),
+            Box::default(),
+        )))
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.0.text.as_str()
     }
 }
 
 impl std::ops::Deref for RecordName {
     type Target = str;
     fn deref(&self) -> &str {
-        self.0.as_str()
+        self.as_str()
     }
 }
 
@@ -4431,13 +4494,13 @@ impl std::borrow::Borrow<str> for RecordName {
 
 impl From<&str> for RecordName {
     fn from(name: &str) -> Self {
-        Self(Shared::new(name.to_owned()))
+        Self::from(name.to_owned())
     }
 }
 
 impl From<String> for RecordName {
     fn from(name: String) -> Self {
-        Self(Shared::new(name))
+        Self(Shared::new(Self::data(name, Box::default())))
     }
 }
 
@@ -4823,8 +4886,21 @@ impl fmt::Display for Value {
             Value::Bytes(value) => write!(f, "Bytes({})", value.len()),
             Value::Array(array) => write!(f, "{array}"),
             Value::Record(name, fields) => {
-                write!(f, "{name}(")?;
-                for (index, field) in fields.iter().enumerate() {
+                let shown = match name.variant_of(fields) {
+                    Some((variant, values)) => {
+                        f.write_str(variant)?;
+                        if values.is_empty() {
+                            return Ok(());
+                        }
+                        values
+                    }
+                    None => {
+                        write!(f, "{name}")?;
+                        fields.as_slice()
+                    }
+                };
+                f.write_str("(")?;
+                for (index, field) in shown.iter().enumerate() {
                     if index != 0 {
                         f.write_str(", ")?;
                     }
@@ -8039,6 +8115,21 @@ impl TlsFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// The library's ways of showing values (format 117).
+    Show(ShowFunction),
+    /// The value on the stack in the format spec of an f-text hole, as Text (format 117).
+    Format(String),
+    /// `assert` of a comparison: pops the `Bool` it gave, then the right and left operands, and
+    /// raises `R_ASSERTION` with both when the `Bool` is false. Passing takes no branch.
+    AssertValues,
+    /// A failed `assert` that says more than that it failed (format 117): pops the message when
+    /// `message` is set, then the right and left operands of the comparison when `operands` is,
+    /// and always raises `R_ASSERTION`. It leaves nothing: the code after it is where a passing
+    /// `assert` jumps to.
+    AssertFail {
+        operands: bool,
+        message: bool,
+    },
     Const(Value),
     Load(usize),
     Store(usize),
@@ -8380,6 +8471,64 @@ pub struct ExternalFunction {
     pub result: Type,
 }
 
+/// The first artifact format with `Op::Show`, `Op::Format`, `Op::AssertFail` and enum variants.
+pub const SHOW_FIRST_FORMAT: u32 = 117;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowFunction {
+    /// `to_text(value)`: the text `print` shows.
+    ToText,
+    /// `format_float(value, decimals)`.
+    FormatFloat,
+    /// `text_repeat(text, count)`.
+    TextRepeat,
+    /// `text_pad_left(text, width)`.
+    TextPadLeft,
+    /// `text_pad_right(text, width)`.
+    TextPadRight,
+}
+
+impl ShowFunction {
+    pub const ALL: [Self; 5] = [
+        Self::ToText,
+        Self::FormatFloat,
+        Self::TextRepeat,
+        Self::TextPadLeft,
+        Self::TextPadRight,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::ToText => "ToText",
+            Self::FormatFloat => "FormatFloat",
+            Self::TextRepeat => "TextRepeat",
+            Self::TextPadLeft => "TextPadLeft",
+            Self::TextPadRight => "TextPadRight",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Self::ToText => 1,
+            _ => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordField {
     pub name: String,
@@ -8389,11 +8538,23 @@ pub struct RecordField {
     pub labels: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RecordDefinition {
+    /// The name, which for an `enum` also carries the variants (format 117).
     pub name: RecordName,
     pub fields: Vec<RecordField>,
 }
+
+/// Unlike `RecordName`, two definitions are equal only when their variants are too.
+impl PartialEq for RecordDefinition {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.name.variants() == other.name.variants()
+            && self.fields == other.fields
+    }
+}
+
+impl Eq for RecordDefinition {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceLimits {
@@ -8488,7 +8649,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 116;
+    pub const CURRENT_VERSION: u32 = 117;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8903,6 +9064,29 @@ impl Artifact {
                 "data labels on record fields (`labelled`) require artifact format 106",
             ));
         }
+        if self.format_version < SHOW_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Show(_) | Op::Format(_) | Op::AssertFail { .. } | Op::AssertValues
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", SHOW_REQUIRES_117));
+        }
+        if self.format_version < SHOW_FIRST_FORMAT
+            && self
+                .records
+                .iter()
+                .any(|record| !record.name.variants().is_empty())
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "enum variant names require artifact format 117",
+            ));
+        }
         if self.format_version < FramesFunction::FIRST_FORMAT && artifact_uses_frames(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -9191,6 +9375,13 @@ impl Artifact {
                     }
                 }
             }
+            if self.format_version >= SHOW_FIRST_FORMAT {
+                w.count(record.name.variants().len())?;
+                for (variant, count) in record.name.variants() {
+                    w.string(variant)?;
+                    w.count(*count)?;
+                }
+            }
         }
         w.count(self.externals.len())?;
         for external in &self.externals {
@@ -9281,6 +9472,27 @@ impl Artifact {
                     Op::WriteTextAtomic => w.u8(85),
                     Op::Args => w.u8(26),
                     Op::Assert => w.u8(27),
+                    Op::Show(function) => {
+                        w.u8(254);
+                        w.u8(18);
+                        w.u8(function.code());
+                    }
+                    Op::Format(spec) => {
+                        w.u8(254);
+                        w.u8(19);
+                        w.u8(0);
+                        w.string(spec)?;
+                    }
+                    Op::AssertFail { operands, message } => {
+                        w.u8(254);
+                        w.u8(20);
+                        w.u8(u8::from(*operands) | (u8::from(*message) << 1));
+                    }
+                    Op::AssertValues => {
+                        w.u8(254);
+                        w.u8(21);
+                        w.u8(0);
+                    }
                     Op::IsOk => w.u8(28),
                     Op::Unwrap => w.u8(29),
                     Op::GetError => w.u8(30),
@@ -9945,8 +10157,28 @@ impl Artifact {
                 }
                 fields.push(RecordField { name, ty, labels });
             }
+            let mut variants = Vec::new();
+            if format_version >= SHOW_FIRST_FORMAT {
+                let count = r.count()?;
+                variants.reserve(count.min(64));
+                for _ in 0..count {
+                    variants.push((r.string()?, r.count()?));
+                }
+                let described = variants
+                    .iter()
+                    .try_fold(1usize, |total, (_, count)| total.checked_add(*count));
+                if !variants.is_empty()
+                    && (described != Some(fields.len())
+                        || !matches!(fields.first(), Some(field) if field.name == "tag" && field.ty == Type::Int))
+                {
+                    return Err(ArtifactError::new(
+                        "E_ARTIFACT_ENCODING",
+                        format!("the variants of enum `{name}` do not match its fields"),
+                    ));
+                }
+            }
             records.push(RecordDefinition {
-                name: name.into(),
+                name: RecordName::of_enum(name, variants),
                 fields,
             });
         }
@@ -10695,6 +10927,34 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     XML_CHARSET_REQUIRES_105,
+                                ));
+                            }
+                            18 if format_version >= SHOW_FIRST_FORMAT => {
+                                Op::Show(ShowFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "show instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?)
+                            }
+                            19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                Op::Format(r.string()?)
+                            }
+                            20 if format_version >= SHOW_FIRST_FORMAT && code < 4 => {
+                                Op::AssertFail {
+                                    operands: code & 1 != 0,
+                                    message: code & 2 != 0,
+                                }
+                            }
+                            21 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                Op::AssertValues
+                            }
+                            18..=21 if format_version < SHOW_FIRST_FORMAT => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    SHOW_REQUIRES_117,
                                 ));
                             }
                             16 if format_version >= ParquetFunction::FIRST_FORMAT => {
@@ -11708,6 +11968,8 @@ fn artifact_uses_format_90_text_json(artifact: &Artifact) -> bool {
     })
 }
 
+const SHOW_REQUIRES_117: &str =
+    "to_text, format specs, the text padding functions and assert values require artifact format 117";
 const LIST_FUNCTIONS_REQUIRE_92: &str = "list_slice, list_concat, list_reverse, list_contains, list_index_of, list_count, list_range, list_range_step, list_sum, list_min, list_max, list_argsort, list_take and `+` on lists require artifact format 92";
 
 fn artifact_uses_list_functions(artifact: &Artifact) -> bool {

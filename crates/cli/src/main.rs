@@ -5940,14 +5940,16 @@ fn run_one_test(
             if let Some(grant) = &error.grant {
                 diagnostic["grant"] = grant_json(grant);
             }
+            // The source line goes above the values a failed `assert` reports.
+            let mut report = render_runtime(path, artifact, &error);
+            let values = report
+                .find("\n  left: ")
+                .filter(|_| error.code == "R_ASSERTION")
+                .unwrap_or(report.len());
+            report.insert_str(values, &failed_assertion(artifact, project_root, &error));
             TestOutcome {
                 stdout: None,
-                stderr: Some(format!(
-                    "FAILED {}: {}{}",
-                    test.name,
-                    render_runtime(path, artifact, &error),
-                    failed_assertion(artifact, project_root, &error)
-                )),
+                stderr: Some(format!("FAILED {}: {report}", test.name)),
                 program_stdout: String::new(),
                 program_stderr: String::new(),
                 host_stderr: String::new(),

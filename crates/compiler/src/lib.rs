@@ -1083,6 +1083,28 @@ impl Expr {
     }
 }
 
+/// The synthetic calls an f-text hole lowers to; no source can write these names.
+const FORMAT_CALL: &str = "%format";
+const TO_TEXT_CALL: &str = "%to_text";
+
+/// Library names a function of the same name replaces.
+const OWN_FIRST_BUILTINS: [&str; 5] = [
+    "to_text",
+    "format_float",
+    "text_repeat",
+    "text_pad_left",
+    "text_pad_right",
+];
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+/// Whether a failed `assert` with these arguments reports values or a message.
+fn assert_says_more(args: &[Expr]) -> bool {
+    args.len() > 1 || matches!(args, [Expr::Binary(op, ..)] if is_comparison(op))
+}
+
 /// `set s = s + a + b` parses as `(s + a) + b`, whose first addition copies `s`. Text
 /// concatenation is associative, so this regroups it as `s + (a + b)`: the operands still
 /// evaluate in source order, and the final addition is followed by the store into `s`, which
@@ -1192,6 +1214,18 @@ impl Parser {
                             token.span,
                         ));
                     }
+                    // `{expression:format}`: the first `:` outside brackets starts the format.
+                    let mut depth = 0usize;
+                    let colon = hole.char_indices().find_map(|(at, c)| {
+                        match c {
+                            '(' | '[' => depth += 1,
+                            ')' | ']' => depth = depth.saturating_sub(1),
+                            ':' if depth == 0 => return Some(at),
+                            _ => {}
+                        }
+                        None
+                    });
+                    let format = colon.map(|at| hole.split_off(at)[1..].to_owned());
                     let hole = hole.trim();
                     if hole.is_empty()
                         || hole.contains('"')
@@ -1225,6 +1259,24 @@ impl Parser {
                     if !literal.is_empty() {
                         parts.push(FormatPart::Literal(std::mem::take(&mut literal)));
                     }
+                    let expression = match format {
+                        None => expression,
+                        Some(format) => {
+                            guion_model::FormatSpec::parse(&format).map_err(|message| {
+                                diagnostic(
+                                    "E_FSTRING_FORMAT",
+                                    format!("bad format `:{format}` in f-text: {message}"),
+                                    token.span,
+                                )
+                            })?;
+                            Expr::Call(
+                                FORMAT_CALL.to_owned(),
+                                vec![expression, Expr::Text(format, token.span)],
+                                Vec::new(),
+                                token.span,
+                            )
+                        }
+                    };
                     parts.push(FormatPart::Hole(expression));
                 }
                 other => literal.push(other),
@@ -4547,6 +4599,197 @@ impl<'a> FnCompiler<'a> {
         self.expr_with_expected(e, None)
     }
 
+    /// The type of a value about to be shown, left on the stack: any that `print` takes.
+    fn shown_operand(&mut self, value: &Expr) -> Result<Type, Diagnostic> {
+        let ty = self.expr(value)?;
+        if self.type_has_task(&ty) {
+            return Err(diagnostic(
+                "E_SCOPE_ESCAPE",
+                "a task belongs to its `together:` block and cannot be turned into text",
+                value.span(),
+            ));
+        }
+        if self.type_has_fn(&ty) {
+            return Err(diagnostic(
+                "E_FN_NOT_SERIALIZABLE",
+                "a type that holds a function value cannot be turned into text",
+                value.span(),
+            ));
+        }
+        Ok(ty)
+    }
+
+    fn text_of(&mut self, value: &Expr, span: Span) -> Result<Type, Diagnostic> {
+        self.shown_operand(value)?;
+        self.emit(Op::Show(guion_model::ShowFunction::ToText), span);
+        Ok(Type::Text)
+    }
+
+    /// `{value:format}` in f-text.
+    fn format_hole(&mut self, args: &[Expr], span: Span) -> Result<Type, Diagnostic> {
+        use guion_model::FormatOperand;
+        let [value, Expr::Text(format, _)] = args else {
+            unreachable!("format_text emits a value and its format")
+        };
+        let operand = match self.shown_operand(value)? {
+            Type::Int => FormatOperand::Int,
+            Type::Float64 => FormatOperand::Float64,
+            Type::Text => FormatOperand::Text,
+            _ => FormatOperand::Other,
+        };
+        guion_model::FormatSpec::parse(format)
+            .and_then(|spec| spec.check(operand))
+            .map_err(|message| {
+                diagnostic(
+                    "E_FSTRING_FORMAT",
+                    format!("bad format `:{format}` in f-text: {message}"),
+                    span,
+                )
+            })?;
+        self.emit(Op::Format(format.clone()), span);
+        Ok(Type::Text)
+    }
+
+    /// Whether evaluating `expr` can do nothing but give its value: it cannot fail or print, so
+    /// a failed `assert` may evaluate it again to report it.
+    fn is_plain_value(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) | Expr::Name(..) => {
+                true
+            }
+            Expr::Field(inner, _, _) => self.is_plain_value(inner),
+            Expr::Unary(_, inner, _) => {
+                matches!(**inner, Expr::Int(..) | Expr::Float(..) | Expr::Bool(..))
+            }
+            Expr::List(items, _) => items.iter().all(|item| self.is_plain_value(item)),
+            Expr::Map(pairs, _) => pairs
+                .iter()
+                .all(|(key, value)| matches!(key, Expr::Text(..)) && self.is_plain_value(value)),
+            Expr::Call(name, args, keywords, _) => {
+                keywords.is_empty()
+                    && (matches!(name.as_str(), "Some" | "None" | "Ok" | "Err")
+                        || self.records.iter().any(|record| record.name == *name))
+                    && args.iter().all(|arg| self.is_plain_value(arg))
+            }
+            _ => false,
+        }
+    }
+
+    /// Keeps the value of an `assert` operand that must not run twice in a hidden local, and
+    /// returns what to read it by.
+    fn assert_operand(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<Expr, Diagnostic> {
+        if self.is_plain_value(expr) {
+            return Ok(expr.clone());
+        }
+        let span = expr.span();
+        let ty = self.expr_with_expected(expr, expected)?;
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.emit(Op::Store(slot), span);
+        let name = format!("%assert{slot}");
+        self.locals.insert(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+                split: None,
+            },
+        );
+        Ok(Expr::Name(name, span))
+    }
+
+    /// `assert(a == b)` (or another comparison) ends in `AssertValues`. With a message,
+    /// `assert(condition, message)`, the failure path, which alone builds the message, ends in
+    /// `AssertFail`.
+    fn assert_with_values(&mut self, args: &[Expr], span: Span) -> Result<(), Diagnostic> {
+        let (condition, message) = match args {
+            [condition] => (condition, None),
+            [condition, message] => (condition, Some(message)),
+            _ => {
+                return Err(diagnostic(
+                    "E_CALL_ARITY",
+                    format!(
+                        "`assert` expects a condition and perhaps a message, got {}",
+                        args.len()
+                    ),
+                    span,
+                ))
+            }
+        };
+        let mut condition = condition.clone();
+        let mut operands = None;
+        if let Expr::Binary(op, left, right, at) = &condition {
+            if is_comparison(op) {
+                let left = self.assert_operand(left, None)?;
+                // A right operand kept aside is typed against the left, as `==` types it.
+                let expected = if self.is_plain_value(right) {
+                    None
+                } else {
+                    let mark = self.code.len();
+                    let ty = self.expr(&left)?;
+                    self.code.truncate(mark);
+                    Some(ty)
+                };
+                let right = self.assert_operand(right, expected.as_ref())?;
+                condition = Expr::Binary(
+                    op.clone(),
+                    Box::new(left.clone()),
+                    Box::new(right.clone()),
+                    *at,
+                );
+                operands = Some((left, right));
+            }
+        }
+        // A comparison without a message takes no branch: its operands, then its `Bool`, then
+        // one instruction that checks it. Each operand is a name, a constant or a hidden local
+        // here, so loading it twice does its work once.
+        if let (Some((left, right)), None) = (&operands, message) {
+            let ty = self.expr(left)?;
+            self.expr_with_expected(right, Some(&ty))?;
+        }
+        if self.expr(&condition)? != Type::Bool {
+            return Err(diagnostic(
+                "E_TYPE_ARGUMENT",
+                "`assert` expects a Bool condition",
+                condition.span(),
+            ));
+        }
+        if operands.is_some() && message.is_none() {
+            self.emit(Op::AssertValues, span);
+            return Ok(());
+        }
+        let failed = self.emit(Op::JumpIfFalse(0), span);
+        let passed = self.emit(Op::Jump(0), span);
+        let start = self.code.len();
+        self.patch(failed, start);
+        if let Some((left, right)) = &operands {
+            // `None`, `Ok(..)` and `[]` take their type from the left operand.
+            let ty = self.expr(left)?;
+            self.expr_with_expected(right, Some(&ty))?;
+        }
+        if let Some(message) = message {
+            let ty = self.expr_with_expected(message, Some(&Type::Text))?;
+            if ty != Type::Text {
+                return Err(diagnostic(
+                    "E_TYPE_ARGUMENT",
+                    format!("the message of `assert` is Text, not {ty:?}"),
+                    message.span(),
+                ));
+            }
+        }
+        self.emit(
+            Op::AssertFail {
+                operands: operands.is_some(),
+                message: message.is_some(),
+            },
+            span,
+        );
+        let end = self.code.len();
+        self.patch(passed, end);
+        Ok(())
+    }
+
     /// Resolve the function argument of a higher-order builtin. A bare name that is not a local
     /// is a named function and emits nothing (the operation carries its index); anything else
     /// must have a function type, and its value is left on the stack.
@@ -5758,6 +6001,10 @@ impl<'a> FnCompiler<'a> {
                 for part in parts {
                     match part {
                         FormatPart::Literal(text) => converted.push(Expr::Text(text.clone(), *span)),
+                        // A hole with a format is already Text.
+                        FormatPart::Hole(hole @ Expr::Call(name, ..)) if name == FORMAT_CALL => {
+                            converted.push(hole.clone())
+                        }
                         FormatPart::Hole(hole) => {
                             // Type the hole, then drop the code: the converted call below is
                             // what gets compiled.
@@ -5778,13 +6025,12 @@ impl<'a> FnCompiler<'a> {
                                     Vec::new(),
                                     *span,
                                 ),
-                                other => {
-                                    return Err(diagnostic(
-                                        "E_FSTRING_TYPE",
-                                        format!("a hole in f-text holds Int, Float64 or Text, not {other:?}; convert it first"),
-                                        hole.span(),
-                                    ))
-                                }
+                                _ => Expr::Call(
+                                    TO_TEXT_CALL.to_owned(),
+                                    vec![hole.clone()],
+                                    Vec::new(),
+                                    *span,
+                                ),
                             });
                         }
                     }
@@ -5960,7 +6206,23 @@ impl<'a> FnCompiler<'a> {
                         return Ok(result.as_ref().clone());
                     }
                 }
-                if let Some(signature) = builtin_catalog::get(name) {
+                if name == FORMAT_CALL {
+                    return self.format_hole(args, *s);
+                }
+                if name == TO_TEXT_CALL {
+                    return self.text_of(&args[0], *s);
+                }
+                // `assert` with a comparison or a message says more when it fails.
+                if name == "assert" && keywords.is_empty() && assert_says_more(args) {
+                    self.assert_with_values(args, *s)?;
+                    self.emit(Op::Const(Value::Unit), *s);
+                    return Ok(Type::Unit);
+                }
+                // These library names came after programs that declare their own.
+                let yields = OWN_FIRST_BUILTINS.contains(&name.as_str())
+                    && (self.visible_functions.contains_key(name)
+                        || self.visible_externals.contains_key(name));
+                if let Some(signature) = builtin_catalog::get(name).filter(|_| !yields) {
                     for (position, arg) in args.iter().enumerate() {
                         if let Some(parameter) = signature.parameters.get(position) {
                             if !(parameter.contains('$')
@@ -5996,6 +6258,9 @@ impl<'a> FnCompiler<'a> {
                     }
                     if let Some(result) = self.catalog_array_builtin(name, args, *s)? {
                         return Ok(result);
+                    }
+                    if name == "to_text" {
+                        return self.text_of(&args[0], *s);
                     }
                 }
                 if !keywords.is_empty()
@@ -8407,6 +8672,12 @@ impl<'a> FnCompiler<'a> {
                         *span,
                     );
                 }
+                // As a statement nothing wants the Unit, so none is made.
+                Stmt::Expr(Expr::Call(name, args, keywords, span), _)
+                    if name == "assert" && keywords.is_empty() && assert_says_more(args) =>
+                {
+                    self.assert_with_values(args, *span)?;
+                }
                 Stmt::Expr(Expr::Call(name, args, _, _), _) if name == LITERAL_MATCH_CHECK => {
                     let [value, Expr::Text(kind, _), Expr::Text(example, _)] = args.as_slice()
                     else {
@@ -10501,7 +10772,7 @@ fn compile_program_pass(
             .records
             .iter()
             .map(|record| RecordDefinition {
-                name: record.name.clone().into(),
+                name: record_name(&record.name, &program.enums),
                 fields: record
                     .fields
                     .iter()
@@ -10555,6 +10826,22 @@ fn check_constant_names(
         }
     }
     Ok(())
+}
+
+/// The artifact name of a record; the record an `enum` lowered to carries its variants.
+fn record_name(name: &str, enums: &[EnumAst]) -> guion_model::RecordName {
+    let variants = enums
+        .iter()
+        .find(|declared| declared.name == name)
+        .map(|declared| {
+            declared
+                .variants
+                .iter()
+                .map(|variant| (variant.name.clone(), variant.fields.len()))
+                .collect()
+        })
+        .unwrap_or_default();
+    guion_model::RecordName::of_enum(name, variants)
 }
 
 /// What a builtin's non-generic argument is, for the `E_FN_NOT_SERIALIZABLE` message.

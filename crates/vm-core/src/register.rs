@@ -59,6 +59,8 @@ enum Kind {
         backward: bool,
     },
     Not,
+    /// A passing `assert` of a comparison; a failing one is left to the stack interpreter.
+    AssertValues,
     /// The `Bool` operand of a conditional jump.
     Truth,
     IsOk,
@@ -1087,6 +1089,11 @@ impl<'a> Translator<'a> {
             Op::LessEqual => self.emit_bool(Kind::LessEqual, 2, ip),
             Op::Greater => self.emit_bool(Kind::Greater, 2, ip),
             Op::GreaterEqual => self.emit_bool(Kind::GreaterEqual, 2, ip),
+            Op::AssertValues => {
+                // Pushes nothing: the destination is never written.
+                self.emit(Kind::AssertValues, 3, ip, Dest::Local(u32::MAX), 0);
+                0
+            }
             Op::MapSet => {
                 let store = match self.follower(ip + 1) {
                     Some(Op::Store(slot)) => *slot as u32,
@@ -1625,6 +1632,14 @@ pub(super) fn run_registers<H: VmHost>(
                 let equal = values_equal(read!(instruction.a), read!(instruction.b));
                 commit!(0);
                 finish_bool!(equal == (instruction.kind == Kind::Equal))
+            }
+            Kind::AssertValues => {
+                if !matches!(read!(instruction.c), Value::Bool(true)) {
+                    exit!();
+                }
+                commit!(0);
+                drop_operands!();
+                pc += 1;
             }
             Kind::Less => compare!(i64::lt, f64::lt, |left, right| left < right),
             Kind::LessEqual => compare!(i64::le, f64::le, |left, right| left <= right),

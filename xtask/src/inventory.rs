@@ -43,7 +43,8 @@ fn enum_variants(source: &str, enum_name: &str) -> Result<Vec<String>, String> {
     let mut variants = Vec::new();
     let mut nested_depth = 0usize;
     let mut current = String::new();
-    for character in source[body_start..body_end].chars() {
+    // Comments go first: a comma or a bracket in one is not part of the enum.
+    for character in without_comments(&source[body_start..body_end]).chars() {
         match character {
             '{' | '(' | '[' => nested_depth += 1,
             '}' | ')' | ']' => nested_depth = nested_depth.saturating_sub(1),

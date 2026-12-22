@@ -40,6 +40,50 @@
       "operation": "ArgsFrom"
     },
     {
+      "name": "to_text",
+      "parameters": [
+        "Any"
+      ],
+      "result": "Text",
+      "operation": "Show.ToText"
+    },
+    {
+      "name": "format_float",
+      "parameters": [
+        "Float64",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.FormatFloat"
+    },
+    {
+      "name": "text_repeat",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextRepeat"
+    },
+    {
+      "name": "text_pad_left",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextPadLeft"
+    },
+    {
+      "name": "text_pad_right",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextPadRight"
+    },
+    {
       "name": "assert",
       "parameters": [
         "Bool"

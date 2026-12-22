@@ -5132,6 +5132,32 @@ impl NativeListArena {
             return None;
         }
         let value = match &instruction.op {
+            Op::Show(_) | Op::Format(_) => {
+                if guion_vm_core::show_arity(&instruction.op) != Some(arguments.len())
+                    || result_tag != 4
+                {
+                    return None;
+                }
+                let operands = arguments
+                    .iter()
+                    .zip(argument_tags)
+                    .map(|(argument, tag)| self.decode_bridge_value(*argument, *tag))
+                    .collect::<Option<Vec<_>>>()?;
+                let before = runtime.budget.allocation.remaining();
+                let outcome = guion_vm_core::apply_show(
+                    &instruction.op,
+                    &operands,
+                    &runtime.limits,
+                    runtime.budget.as_ref(),
+                    instruction.span,
+                );
+                let after = runtime.budget.allocation.remaining();
+                self.charged_bytes = self
+                    .charged_bytes
+                    .saturating_add(before.saturating_sub(after));
+                // An error leaves machine code, and the interpreter raises it.
+                return self.encode_bridge_value(outcome.ok()?, result_tag);
+            }
             Op::List(function) => {
                 let function = *function;
                 if arguments.len() != function.arity()
