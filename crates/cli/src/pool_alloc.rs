@@ -5,7 +5,9 @@
 //! thread-local size-class free lists carved out of large chunks, and forwards
 //! everything else to the system allocator. Chunks are never returned to the
 //! operating system, so a block may safely be freed by a thread other than the
-//! one that allocated it. A thread whose free list grows past `SPILL_LIMIT`
+//! one that allocated it. When most of the memory in chunks is free, a sweep of the free lists
+//! finds the chunks nothing lives in and makes them room for blocks of any size (`sweep`), so a
+//! program that works through values of one size after another does not hold the sum of them. A thread whose free list grows past `SPILL_LIMIT`
 //! hands the excess to a shared list so producer/consumer threads cannot grow
 //! memory without bound. A thread that exits hands its free lists and the unused rest of its
 //! bump region to the shared state, so the next thread reuses them instead of taking a new chunk.
@@ -259,8 +261,67 @@ fn thread_lists() -> *mut Local {
     local
 }
 
+/// What stands at the start of every chunk. A chunk is aligned to its own size, so the header of
+/// the chunk a block lies in is found from the block's address.
+struct ChunkHeader {
+    /// The next chunk in the list of all chunks (`SharedState::chunks`).
+    next: *mut ChunkHeader,
+    /// Free bytes found in this chunk by the sweep in progress; 0 outside one.
+    free: usize,
+}
+
+/// The room a chunk has for blocks: all of it but the header, which takes one granule.
+const CHUNK_ROOM: usize = CHUNK_BYTES - GRANULE;
+const _: () = assert!(std::mem::size_of::<ChunkHeader>() <= GRANULE);
+
+/// A sweep is worth it only when at least this many bytes in chunks are free.
+const SWEEP_FREE_BYTES: usize = 8 * 1024 * 1024;
+
+/// The bytes threads have taken to cut into blocks, from new chunks and from regions, since the last
+/// sweep. A sweep waits until this is a quarter of the memory in chunks, so its walks cost a bounded
+/// share of the work that fills that memory, and a program that only reuses blocks never sweeps.
+static ROOM_TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+/// A sweep is in progress; a second one does not start.
+static SWEEPING: AtomicBool = AtomicBool::new(false);
+
+/// The chunk that `block` lies in.
+#[inline]
+fn chunk_of(block: *mut u8) -> *mut ChunkHeader {
+    block
+        .map_addr(|address| address & !(CHUNK_BYTES - 1))
+        .cast()
+}
+
+/// A new chunk from the system, counted, put on `shared`'s list of chunks: the start of its room, or
+/// null. When the lock cannot be taken the chunk stays off the list, and is only never swept.
+unsafe fn new_chunk(shared: &Shared, spins: usize) -> *mut u8 {
+    let chunk =
+        unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK_BYTES, CHUNK_BYTES)) };
+    if chunk.is_null() {
+        return chunk;
+    }
+    note_chunk();
+    let header = chunk.cast::<ChunkHeader>();
+    // SAFETY: the chunk is fresh, aligned and larger than its header.
+    unsafe {
+        header.write(ChunkHeader {
+            next: ptr::null_mut(),
+            free: 0,
+        });
+    }
+    let _ = shared.try_with(spins, |state| {
+        // SAFETY: as above; the list is only touched under the lock.
+        unsafe { (*header).next = state.chunks };
+        state.chunks = header;
+    });
+    unsafe { chunk.add(GRANULE) }
+}
+
 struct SharedState {
     heads: [*mut u8; CLASSES],
+    /// Every chunk, through its header, so that a sweep can go through them.
+    chunks: *mut ChunkHeader,
     /// A stack of unused bump regions left by exited threads. Each region starts with a header
     /// of two words: the next region and the address one past its end.
     regions: *mut u8,
@@ -278,6 +339,7 @@ static SHARED: Shared = Shared {
     lock: AtomicBool::new(false),
     state: UnsafeCell::new(SharedState {
         heads: [ptr::null_mut(); CLASSES],
+        chunks: ptr::null_mut(),
         regions: ptr::null_mut(),
     }),
 };
@@ -408,6 +470,22 @@ unsafe fn push_region(shared: &mut SharedState, start: *mut u8, end: *mut u8) {
     shared.regions = start;
 }
 
+/// Hands on the unused memory `[start, end)`, whatever its length (a multiple of `GRANULE`): as a
+/// region, or as one block when it is too short to be one. Nothing is dropped, because a chunk with
+/// bytes missing could never be found wholly free.
+unsafe fn give_region(shared: &mut SharedState, start: *mut u8, end: *mut u8) {
+    match (end as usize) - (start as usize) {
+        0 => {}
+        length if length >= MIN_REGION => unsafe { push_region(shared, start, end) },
+        length => {
+            let class = length / GRANULE - 1;
+            // SAFETY: the memory is unused, aligned to `GRANULE`, and holds one block of the class.
+            unsafe { start.cast::<*mut u8>().write(shared.heads[class]) };
+            shared.heads[class] = start;
+        }
+    }
+}
+
 /// Pops a shared region of at least `size` bytes and returns its start and end. A smaller region
 /// met on the way (each is under `MAX_SMALL` bytes) is not dropped: it is cut into blocks of the
 /// largest class it holds and pushed on that free list, so it is reused and stays counted.
@@ -471,9 +549,7 @@ unsafe fn retire_into(local: &mut Local, shared: &Shared, spins: usize) {
                 state.heads[class] = head;
             }
         }
-        if (end as usize) - (start as usize) >= MIN_REGION {
-            unsafe { push_region(state, start, end) };
-        }
+        unsafe { give_region(state, start, end) };
     });
 }
 
@@ -491,10 +567,7 @@ unsafe fn shared_alloc_from(class: usize, shared: &Shared, spins: usize) -> *mut
             return Some(block);
         }
         if let Some((start, end)) = unsafe { pop_region(state, size) } {
-            let rest = unsafe { start.add(size) };
-            if (end as usize) - (rest as usize) >= MIN_REGION {
-                unsafe { push_region(state, rest, end) };
-            }
+            unsafe { give_region(state, start.add(size), end) };
             return Some(start);
         }
         None
@@ -502,18 +575,17 @@ unsafe fn shared_alloc_from(class: usize, shared: &Shared, spins: usize) -> *mut
     if let Some(Some(block)) = found {
         return block;
     }
-    let chunk = unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK_BYTES, GRANULE)) };
-    if chunk.is_null() {
+    let room = unsafe { new_chunk(shared, spins) };
+    if room.is_null() {
         return ptr::null_mut();
     }
-    note_chunk();
     if found.is_some() {
         // The lock was taken and nothing was there: share the rest of the chunk.
         let _ = shared.try_with(spins, |state| unsafe {
-            push_region(state, chunk.add(size), chunk.add(CHUNK_BYTES));
+            push_region(state, room.add(size), room.add(CHUNK_ROOM));
         });
     }
-    chunk
+    room
 }
 
 #[cold]
@@ -560,28 +632,170 @@ unsafe fn refill_from(local: &mut Local, class: usize, shared: &Shared, spins: u
         return adopted;
     }
     let size = (class + 1) * GRANULE;
-    if (local.bump_end as usize) - (local.bump as usize) < size {
-        // Prefer the unused region a finished thread left over to a new chunk.
-        let region = shared
+    let left = (local.bump_end as usize) - (local.bump as usize);
+    if left < size {
+        if left > 0 {
+            // What is left is one block of a smaller class.
+            let smaller = left / GRANULE - 1;
+            // SAFETY: the memory is unused and this thread's, `left` bytes long and aligned.
+            unsafe { local.bump.cast::<*mut u8>().write(local.heads[smaller]) };
+            local.heads[smaller] = local.bump;
+            local.counts[smaller] += 1;
+            local.bump = local.bump_end;
+        }
+        // Prefer the unused region a finished thread left over, or a chunk nothing lives in any
+        // more, to a new chunk.
+        let mut region = shared
             .try_with(spins, |state| unsafe { pop_region(state, size) })
             .flatten();
+        if region.is_none() && ptr::eq(shared, &SHARED) && sweep_is_due() {
+            unsafe { sweep(local, shared, spins) };
+            region = shared
+                .try_with(spins, |state| unsafe { pop_region(state, size) })
+                .flatten();
+        }
         if let Some((start, end)) = region {
             local.bump = start;
             local.bump_end = end;
         } else {
-            let chunk =
-                unsafe { System.alloc(Layout::from_size_align_unchecked(CHUNK_BYTES, GRANULE)) };
-            if chunk.is_null() {
+            let room = unsafe { new_chunk(shared, spins) };
+            if room.is_null() {
                 return ptr::null_mut();
             }
-            note_chunk();
-            local.bump = chunk;
-            local.bump_end = unsafe { chunk.add(CHUNK_BYTES) };
+            local.bump = room;
+            local.bump_end = unsafe { room.add(CHUNK_ROOM) };
         }
+        ROOM_TAKEN.fetch_add(
+            (local.bump_end as usize) - (local.bump as usize),
+            Ordering::Relaxed,
+        );
     }
     let block = local.bump;
     local.bump = unsafe { block.add(size) };
     block
+}
+
+/// Whether enough of the memory in chunks is free, and enough of it was cut into blocks since the last
+/// sweep, for another to be worth its walk.
+#[cold]
+fn sweep_is_due() -> bool {
+    let total = CHUNK_TOTAL.load(Ordering::Relaxed);
+    if ROOM_TAKEN.load(Ordering::Relaxed) < total / 4 {
+        return false;
+    }
+    let live = LIVE_SMALL.load(Ordering::Relaxed).max(0) as usize;
+    let free = total.saturating_sub(live);
+    free >= SWEEP_FREE_BYTES && free >= total / 3
+}
+
+/// Finds the chunks whose every byte is free and turns each into a region, room for blocks of any
+/// size. It counts the free bytes of each chunk from the free lists and regions of the shared state
+/// and of this thread, then takes the blocks of the wholly free chunks off those lists. What another
+/// thread holds in its own lists is not seen, so a chunk with such a block is left as it is.
+///
+/// The lists are taken out of the shared state while they are walked, so that no other thread waits
+/// for the lock meanwhile; one that finds them empty takes a chunk of its own.
+#[cold]
+unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
+    if SWEEPING.swap(true, Ordering::Acquire) {
+        return;
+    }
+    let taken = shared.try_with(spins, |state| {
+        (
+            std::mem::replace(&mut state.heads, [ptr::null_mut(); CLASSES]),
+            std::mem::replace(&mut state.regions, ptr::null_mut()),
+            state.chunks,
+        )
+    });
+    let Some((mut heads, mut regions, chunks)) = taken else {
+        SWEEPING.store(false, Ordering::Release);
+        return;
+    };
+    // SAFETY (all of the walk): the lists hold valid free blocks and regions of chunks of this
+    // allocator, reached by nobody else now: the shared ones were taken out under the lock and the
+    // others are this thread's. Only a sweep touches `free`, and only one runs at a time. Chunks put
+    // on the list of chunks meanwhile go before `chunks`, so the walk from there does not meet them,
+    // and no block of theirs is in the lists taken.
+    unsafe {
+        let count = |mut block: *mut u8, class: usize| {
+            while !block.is_null() {
+                (*chunk_of(block)).free += (class + 1) * GRANULE;
+                block = block.cast::<*mut u8>().read();
+            }
+        };
+        for class in 0..CLASSES {
+            count(heads[class], class);
+            count(local.heads[class], class);
+        }
+        let mut region = regions;
+        while !region.is_null() {
+            let header = region.cast::<*mut u8>();
+            (*chunk_of(region)).free += (header.add(1).read() as usize) - (region as usize);
+            region = header.read();
+        }
+        // Take the blocks and regions of the wholly free chunks off the lists.
+        let keep = |head: &mut *mut u8| {
+            let mut kept = 0usize;
+            let mut block = std::mem::replace(head, ptr::null_mut());
+            let mut last: *mut u8 = ptr::null_mut();
+            while !block.is_null() {
+                let next = block.cast::<*mut u8>().read();
+                if (*chunk_of(block)).free != CHUNK_ROOM {
+                    if last.is_null() {
+                        *head = block;
+                    } else {
+                        last.cast::<*mut u8>().write(block);
+                    }
+                    last = block;
+                    kept += 1;
+                }
+                block = next;
+            }
+            if !last.is_null() {
+                last.cast::<*mut u8>().write(ptr::null_mut());
+            }
+            (kept, last)
+        };
+        let mut lasts = [ptr::null_mut::<u8>(); CLASSES];
+        for class in 0..CLASSES {
+            lasts[class] = keep(&mut heads[class]).1;
+            local.counts[class] = keep(&mut local.heads[class]).0;
+        }
+        let mut last_region = keep(&mut regions).1;
+        // Every wholly free chunk becomes one region, and the counts go back to 0.
+        let mut chunk = chunks;
+        while !chunk.is_null() {
+            if (*chunk).free == CHUNK_ROOM {
+                let start = chunk.cast::<u8>().add(GRANULE);
+                start.cast::<*mut u8>().write(regions);
+                start
+                    .cast::<*mut u8>()
+                    .add(1)
+                    .write(chunk.cast::<u8>().add(CHUNK_BYTES));
+                regions = start;
+                if last_region.is_null() {
+                    last_region = start;
+                }
+            }
+            (*chunk).free = 0;
+            chunk = (*chunk).next;
+        }
+        // If the lock cannot be taken any more the process is exiting, and the lists are leaked.
+        let _ = shared.try_with(spins, |state| {
+            for class in 0..CLASSES {
+                if !lasts[class].is_null() {
+                    lasts[class].cast::<*mut u8>().write(state.heads[class]);
+                    state.heads[class] = heads[class];
+                }
+            }
+            if !last_region.is_null() {
+                last_region.cast::<*mut u8>().write(state.regions);
+                state.regions = regions;
+            }
+        });
+    }
+    ROOM_TAKEN.store(0, Ordering::Relaxed);
+    SWEEPING.store(false, Ordering::Release);
 }
 
 unsafe impl GlobalAlloc for PoolAllocator {
@@ -671,6 +885,7 @@ mod tests {
             lock: std::sync::atomic::AtomicBool::new(locked),
             state: std::cell::UnsafeCell::new(SharedState {
                 heads: [std::ptr::null_mut(); CLASSES],
+                chunks: std::ptr::null_mut(),
                 regions: std::ptr::null_mut(),
             }),
         }
@@ -800,6 +1015,7 @@ mod tests {
             lock: std::sync::atomic::AtomicBool::new(true),
             state: std::cell::UnsafeCell::new(SharedState {
                 heads: [std::ptr::null_mut(); CLASSES],
+                chunks: std::ptr::null_mut(),
                 regions: std::ptr::null_mut(),
             }),
         };
@@ -928,6 +1144,82 @@ mod tests {
             local.heads[0] = block;
             local.counts[0] += 1;
         }
+    }
+
+    /// Blocks of `size` bytes, `bytes` in all, each filled with a pattern of its own.
+    fn patterned(size: usize, bytes: usize) -> Vec<Vec<u8>> {
+        (0..bytes / size)
+            .map(|at| vec![(at % 251) as u8; size])
+            .collect()
+    }
+
+    fn intact(blocks: &[Vec<u8>]) -> bool {
+        blocks
+            .iter()
+            .enumerate()
+            .all(|(at, block)| block.iter().all(|&byte| byte == (at % 251) as u8))
+    }
+
+    #[test]
+    fn memory_freed_by_one_size_serves_the_next() {
+        if !isolated("pool_alloc::tests::memory_freed_by_one_size_serves_the_next") {
+            return;
+        }
+        const PHASE: usize = 24 * 1024 * 1024;
+        let before = held_bytes();
+        // A value that outlives the phases pins only the chunk it lies in.
+        let mut kept = Vec::new();
+        for size in (16..=512).step_by(16) {
+            let blocks = patterned(size, PHASE);
+            assert!(intact(&blocks), "blocks of {size} bytes overlap");
+            kept.push(blocks[blocks.len() / 2].clone());
+        }
+        let grown = held_bytes().saturating_sub(before);
+        println!("32 phases of {PHASE} bytes grew held bytes by {grown}");
+        assert!(grown < 3 * PHASE, "held bytes grew by {grown}");
+        assert_eq!(kept.len(), 32);
+    }
+
+    #[test]
+    fn threads_that_allocate_and_free_during_sweeps_keep_their_values() {
+        if !isolated(
+            "pool_alloc::tests::threads_that_allocate_and_free_during_sweeps_keep_their_values",
+        ) {
+            return;
+        }
+        let before = held_bytes();
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<Vec<u8>>>();
+        let receiver = std::sync::Mutex::new(receiver);
+        std::thread::scope(|scope| {
+            for worker in 0..4usize {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    for round in 0..24usize {
+                        let size = 16 * (1 + (worker * 7 + round * 5) % 32);
+                        let blocks = patterned(size, 6 * 1024 * 1024);
+                        assert!(intact(&blocks), "blocks of {size} bytes overlap");
+                        // Half are freed by another thread than the one that made them.
+                        if round % 2 == 0 {
+                            sender.send(blocks).unwrap();
+                        }
+                    }
+                });
+            }
+            drop(sender);
+            for _ in 0..2 {
+                let receiver = &receiver;
+                scope.spawn(move || loop {
+                    let next = receiver.lock().unwrap().recv();
+                    let Ok(blocks) = next else { return };
+                    assert!(
+                        intact(&blocks),
+                        "a value changed on its way to another thread"
+                    );
+                });
+            }
+        });
+        let grown = held_bytes().saturating_sub(before);
+        println!("held bytes grew by {grown}");
     }
 
     #[test]
@@ -1120,6 +1412,7 @@ mod tests {
         let small = Box::leak(Box::new([0u128; 3])).as_mut_ptr().cast::<u8>(); // 48 bytes
         let big = Box::leak(Box::new([0u128; 32])).as_mut_ptr().cast::<u8>(); // 512 bytes
         let mut state = SharedState {
+            chunks: std::ptr::null_mut(),
             heads: [std::ptr::null_mut(); CLASSES],
             regions: std::ptr::null_mut(),
         };

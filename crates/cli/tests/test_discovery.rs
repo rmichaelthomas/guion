@@ -47,7 +47,7 @@ fn a_bare_guion_test_in_a_package_runs_its_tests_file() {
     let directory = package("bare", PASSING);
     let ran = guion(&directory, &["test"]);
     assert!(ran.status.success(), "{}", text(&ran));
-    assert!(text(&ran).contains("1 tests passed"), "{}", text(&ran));
+    assert!(text(&ran).contains("1 test passed"), "{}", text(&ran));
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn a_directory_argument_runs_that_directorys_tests_file() {
         &["test", directory.file_name().unwrap().to_str().unwrap()],
     );
     assert!(ran.status.success(), "{}", text(&ran));
-    assert!(text(&ran).contains("1 tests passed"), "{}", text(&ran));
+    assert!(text(&ran).contains("1 test passed"), "{}", text(&ran));
 }
 
 #[test]

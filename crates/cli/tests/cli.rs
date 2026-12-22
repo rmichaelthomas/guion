@@ -3136,7 +3136,7 @@ fn new_creates_a_runnable_project_without_requiring_python_naming() {
         "{}",
         String::from_utf8_lossy(&tests.stderr)
     );
-    assert!(String::from_utf8_lossy(&tests.stdout).contains("1 tests passed"));
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("1 test passed"));
     let _ = fs::remove_dir_all(parent);
 }
 
