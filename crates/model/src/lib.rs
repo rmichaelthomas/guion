@@ -3830,6 +3830,12 @@ impl SharedText {
         text.header().count.get()
     }
 
+    /// Takes over text that another thread made, still held in one place, as this thread's own.
+    #[inline]
+    pub fn take_over(text: &mut Self) {
+        text.header().count.take_over();
+    }
+
     /// Text that is never freed and never counted, for process-wide caches.
     pub fn immortal(text: &str) -> Self {
         let text = Self::with_capacity(text, text.len(), false);

@@ -5,6 +5,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 ## Unreleased
 
 - `guion test` shows what each test prints, just before its result line, whether it passes or fails; before, the text was thrown away. `print` goes to stdout and `eprint` to stderr. The JSON report holds both for each test, as `program_stdout` and `program_stderr`.
+- Frames: `column_replace_text` and `column_slice_text` over many distinct texts number and build their results on every core (they were mapped on every core, but merged and built on one). Replacing in 1,000,000 distinct texts takes about 60 ms where it took about 92, against 30 for pandas 3.1.2, measured in turn on one Apple M1 Pro with other work running. Results and memory charges are the same.
 
 ## 0.15.0 — 2026-12-20
 

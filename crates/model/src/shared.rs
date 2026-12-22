@@ -117,6 +117,23 @@ impl HybridCount {
         }
     }
 
+    /// Makes the calling thread the owner of a count that was plain and is held in one place. A
+    /// value held once can move to another thread as any owned value can, without going over to
+    /// shared counting, since no other reference is left behind to count it; only the debug check
+    /// has to learn of the new owner. The caller must hold that one reference mutably.
+    #[inline]
+    pub(crate) fn take_over(&self) {
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                self.count.load(Ordering::Acquire).unsigned_abs(),
+                1,
+                "only a value held in one place can be taken over"
+            );
+            self.owner.store(current_thread_token(), Ordering::Relaxed);
+        }
+    }
+
     /// References held, or `usize::MAX` for a value that is never freed.
     pub(crate) fn get(&self) -> usize {
         match self.count.load(Ordering::Acquire) {

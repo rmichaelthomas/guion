@@ -5,6 +5,7 @@
 //! distinct texts, and `strftime` of a whole column of instants.
 
 use std::hash::Hasher;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use guion_model::{ArrayData, ArrayValue, FramesFunction, RuntimeError, Shared, Span, Value};
 
@@ -169,28 +170,62 @@ impl Dictionary {
     }
 }
 
-/// The `TextMapping` record of a dictionary and the codes of the texts added to it. The charge
-/// is for what the program keeps; the hash table is gone when the call returns.
+/// The `TextMapping` record of a dictionary and the codes of the texts added to it.
 fn mapping_value(
     dictionary: Dictionary,
     codes: Vec<i64>,
     budget: &Budget,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    let (count, bytes) = (dictionary.ends.len(), dictionary.bytes.len());
+    mapping_of(
+        count,
+        bytes,
+        |code| dictionary.text(code),
+        codes,
+        budget,
+        span,
+    )
+}
+
+/// The `TextMapping` record of `count` distinct texts of `bytes` bytes in all, `text` giving each by
+/// its code. The charge is for what the program keeps, not for working tables. The texts are made
+/// on several threads when there are many.
+fn mapping_of<'a>(
+    count: usize,
+    bytes: usize,
+    text: impl Fn(usize) -> &'a str + Sync,
+    codes: Vec<i64>,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
     charge_allocation(
         budget,
-        text_list_allocation(dictionary.ends.len(), dictionary.bytes.len())
-            .saturating_add(codes.len().saturating_mul(8)),
+        text_list_allocation(count, bytes).saturating_add(codes.len().saturating_mul(8)),
         span,
     )?;
-    let unique = Value::List(Shared::new(
-        (0..dictionary.ends.len())
-            .map(|code| Value::Text(dictionary.text(code).into()))
-            .collect(),
-    ));
+    let mut unique = vec![Value::Unit; count];
+    let threads = crate::parallel::threads_for_elements(count);
+    let made = crate::parallel::for_each_chunk_mut(&mut unique, threads, |first, out| {
+        for (at, slot) in out.iter_mut().enumerate() {
+            *slot = Value::Text(text(first + at).into());
+        }
+        Ok::<(), std::convert::Infallible>(())
+    });
+    match made {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
+    // The texts were made on other threads and are held here alone, so they become this thread's.
+    #[cfg(debug_assertions)]
+    for value in &mut unique {
+        if let Value::Text(text) = value {
+            guion_model::SharedText::take_over(text);
+        }
+    }
     Ok(Value::Record(
         "TextMapping".into(),
-        Shared::new(vec![i64_array(codes), unique]),
+        Shared::new(vec![i64_array(codes), Value::List(Shared::new(unique))]),
     ))
 }
 
@@ -570,22 +605,94 @@ fn format_one(micros: i64, format: &str, out: &mut String) -> bool {
 /// What one text operation does to an entry, writing the result to the buffer.
 type Mapper = Box<dyn Fn(&str, &mut String) + Sync>;
 
-/// The results of `mapper` over each entry, in a dictionary of the distinct ones. Large inputs
-/// are mapped and hashed on several threads in chunks; one thread then puts the chunks into the
-/// dictionary in order, so the codes are those of a single pass.
+/// The results of a mapper over a run of entries, kept end to end, with a hash for each.
+struct MappedChunk {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    hashes: Vec<u64>,
+}
+
+impl MappedChunk {
+    fn text(&self, at: usize) -> &str {
+        let start = if at == 0 { 0 } else { self.ends[at - 1] };
+        // SAFETY: the buffer is only ever extended by whole `str`s, and `ends` holds the
+        // boundaries between them.
+        unsafe { std::str::from_utf8_unchecked(&self.bytes[start..self.ends[at]]) }
+    }
+}
+
+/// The results of a mapper over every entry: all chunks but the last hold `size` of them.
+struct MappedTexts {
+    chunks: Vec<MappedChunk>,
+    size: usize,
+}
+
+impl MappedTexts {
+    fn text(&self, at: usize) -> &str {
+        self.chunks[at / self.size].text(at % self.size)
+    }
+
+    fn hashes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.chunks
+            .iter()
+            .flat_map(|chunk| chunk.hashes.iter().copied())
+    }
+
+    /// For each text, the position of the first one equal to it. Each thread takes the texts whose
+    /// hash falls in its part, so equal texts always meet in one table, and it goes through them in
+    /// order, so the answer does not depend on how many threads there are.
+    fn first_positions(&self, threads: usize) -> Vec<AtomicU32> {
+        let total: usize = self.chunks.iter().map(|chunk| chunk.ends.len()).sum();
+        let first: Vec<AtomicU32> = (0..total).map(|_| AtomicU32::new(0)).collect();
+        let parts = threads.max(1) as u64;
+        // The high half picks the part and the low bits the slot, so a part's table fills evenly.
+        let part_of = |hash: u64| ((hash >> 32) * parts) >> 32;
+        let next = AtomicU64::new(0);
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let part = next.fetch_add(1, Ordering::Relaxed);
+            if part >= parts {
+                return;
+            }
+            let held = self.hashes().filter(|hash| part_of(*hash) == part).count();
+            let size = held.saturating_mul(2).max(16).next_power_of_two();
+            // The position of a text and the high half of its hash; `NO_CODE` marks an empty slot.
+            let mut slots = vec![(NO_CODE, 0u32); size];
+            for (at, hash) in self.hashes().enumerate() {
+                if part_of(hash) != part {
+                    continue;
+                }
+                let tag = (hash >> 32) as u32;
+                let mut slot = hash as usize & (size - 1);
+                let found = loop {
+                    let (held, held_tag) = slots[slot];
+                    if held == NO_CODE {
+                        slots[slot] = (at as u32, tag);
+                        break at as u32;
+                    }
+                    if held_tag == tag && self.text(held as usize) == self.text(at) {
+                        break held;
+                    }
+                    slot = (slot + 1) & (size - 1);
+                };
+                first[at].store(found, Ordering::Relaxed);
+            }
+        });
+        first
+    }
+}
+
+/// `mapper` over every entry, as the distinct results in order of first appearance and the code of
+/// each entry's result.
 fn map_entries(
     entries: &[&str],
     mapper: &(dyn Fn(&str, &mut String) + Sync),
-) -> (Dictionary, Vec<i64>) {
-    struct Chunk {
-        bytes: Vec<u8>,
-        ends: Vec<usize>,
-        hashes: Vec<u64>,
-    }
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
     let threads = crate::parallel::threads_for_elements(entries.len());
     let size = entries.len().div_ceil(threads.max(1)).max(1);
-    let run = |part: &[&str]| -> Chunk {
-        let mut chunk = Chunk {
+    let run = |part: &[&str]| -> MappedChunk {
+        let mut chunk = MappedChunk {
             bytes: Vec::with_capacity(part.iter().map(|entry| entry.len()).sum::<usize>() + 16),
             ends: Vec::with_capacity(part.len()),
             hashes: Vec::with_capacity(part.len()),
@@ -600,7 +707,7 @@ fn map_entries(
         }
         chunk
     };
-    let chunks: Vec<Chunk> = if threads <= 1 {
+    let chunks: Vec<MappedChunk> = if threads <= 1 {
         vec![run(entries)]
     } else {
         std::thread::scope(|scope| {
@@ -614,18 +721,29 @@ fn map_entries(
                 .collect()
         })
     };
-    let mut dictionary = Dictionary::for_rows(entries.len());
-    let mut codes = Vec::with_capacity(entries.len());
-    for chunk in &chunks {
-        let mut start = 0;
-        for (end, hash) in chunk.ends.iter().zip(&chunk.hashes) {
-            // SAFETY: the chunk's buffer holds whole `str`s written end to end.
-            let text = unsafe { std::str::from_utf8_unchecked(&chunk.bytes[start..*end]) };
-            codes.push(dictionary.code_hashed(text, *hash));
-            start = *end;
+    let texts = MappedTexts { chunks, size };
+    let first = texts.first_positions(threads);
+    let mut unique: Vec<u32> = Vec::with_capacity(entries.len());
+    let mut codes: Vec<i64> = Vec::with_capacity(entries.len());
+    let mut bytes = 0;
+    for (at, first) in first.into_iter().enumerate() {
+        let first = first.into_inner() as usize;
+        if first == at {
+            codes.push(unique.len() as i64);
+            unique.push(at as u32);
+            bytes += texts.text(at).len();
+        } else {
+            codes.push(codes[first]);
         }
     }
-    (dictionary, codes)
+    mapping_of(
+        unique.len(),
+        bytes,
+        |code| texts.text(unique[code] as usize),
+        codes,
+        budget,
+        span,
+    )
 }
 
 /// Runs one text function of `Op::Frames`.
@@ -1331,8 +1449,7 @@ pub fn run_text(
                     return Err(invalid("unknown text operation", span));
                 }
             };
-            let (dictionary, codes) = map_entries(&entries, &*mapper);
-            let value = mapping_value(dictionary, codes, budget, span);
+            let value = map_entries(&entries, &*mapper, budget, span);
             release();
             value
         }
@@ -1488,6 +1605,62 @@ mod bench {
 #[cfg(test)]
 mod chunked_reads {
     use super::*;
+
+    /// `map_entries` against the plain way: a map from text to code, filled in order.
+    #[test]
+    fn mapped_entries_are_numbered_by_first_appearance_whatever_the_threads() {
+        for (rows, distinct) in [
+            (0usize, 1u64),
+            (1, 1),
+            (150_001, 7),
+            (150_001, 40_000),
+            (150_001, u64::MAX),
+        ] {
+            let mut random = Random(rows as u64 + 5);
+            let entries: Vec<String> = (0..rows)
+                .map(|_| format!("é-{}-x", random.next() % distinct))
+                .collect();
+            let borrowed: Vec<&str> = entries.iter().map(String::as_str).collect();
+            let mut known = std::collections::HashMap::new();
+            let mut unique = Vec::new();
+            let mut codes = Vec::new();
+            for entry in &entries {
+                let made = entry.replace('-', "/");
+                codes.push(*known.entry(made.clone()).or_insert_with(|| {
+                    unique.push(Value::Text(made.as_str().into()));
+                    unique.len() as i64 - 1
+                }));
+            }
+            let expected = Value::Record(
+                "TextMapping".into(),
+                Shared::new(vec![i64_array(codes), Value::List(Shared::new(unique))]),
+            );
+            let mut charges = Vec::new();
+            for threads in [1, 2, 5, 8] {
+                let budget =
+                    Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+                let before = budget.allocation_headroom();
+                let made = crate::parallel::with_forced_threads(threads, || {
+                    map_entries(
+                        &borrowed,
+                        &|entry, out| replace_literal(entry, "-", "/", -1, out),
+                        &budget,
+                        Span::default(),
+                    )
+                })
+                .expect("no runtime error");
+                assert!(
+                    made == expected,
+                    "{rows} rows, {distinct} distinct, {threads} threads"
+                );
+                charges.push(before - budget.allocation_headroom());
+            }
+            assert!(
+                charges.iter().all(|charge| *charge == charges[0]),
+                "{charges:?}"
+            );
+        }
+    }
 
     /// A xorshift generator, so the inputs are the same on every run.
     struct Random(u64);
