@@ -819,6 +819,9 @@ fn tuple_errors_read_as_the_source_does() {
     assert_eq!(code("let t = (1, 2)\nprint(t[0])"), "E_TYPE_INDEX");
     assert_eq!(code("print(())"), "E_SYNTAX");
     assert_eq!(code("print((1,))"), "E_SYNTAX");
+    assert_eq!(code("(1, 2)"), "E_STMT_EXPR");
+    assert_eq!(code("let xs = [1]\nxs[0:1]"), "E_STMT_EXPR");
+    assert_eq!(code("1 in [1]"), "E_STMT_EXPR");
     assert_eq!(
         message("var a = 1\nvar b = 2\na, b = (b, a)"),
         "to take a tuple apart write `let a, b = ...`"

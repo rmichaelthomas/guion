@@ -513,6 +513,42 @@ The variable at the start must be a `var`. Each index is evaluated once, left to
 
 `len(s)`, `x in s`, `x not in s`, `for x in s:`, `==` and `!=` work on sets. Items come in ascending order, `Int` by value, as map keys do. A set prints as `{1, 2}`, an empty one as `{}`. A set is a value: the functions give a new one, and writing the result back to the variable it came from, `set s = set_add(s, x)`, changes it in place when nothing else holds it. A set can be a field, an item of a list, a map value, a parameter and a result, and cannot cross to a host or to Python. A record, function or constant of your own with one of these names, or a record named `Set`, is used instead.
 
+**Tuples** (artifact format 117). A tuple holds two or more values, each with its own type:
+`(1, "a")` has the type `(Int, Text)`. A tuple can be a parameter, a return value, a field, a list
+item or a map value, `==` compares it item by item, and `print` shows it as `(1, a)`. `(a)` is
+only grouping. There is no `t.0` and no `t[0]`: a tuple is taken apart by naming its values.
+
+```
+fn divide(a: Int, b: Int) -> (Int, Int):
+    return (a // b, a % b)
+
+fn main() -> Unit:
+    let quotient, remainder = divide(17, 5)
+    let _, second = (1, 2)
+    print(f"{quotient} {remainder} {second}")
+```
+
+`var a, b = t` gives names that can be assigned again, and `_` passes over a value. The same
+names go in a `for` header: `for a, b in pairs:` walks a list of tuples, `for key, value in m:`
+walks a map in the order `for key in m` has, and `for index, item in enumerate(xs):` numbers the
+items of a list or set from 0. The map and `enumerate` forms build no list of pairs; a map's keys
+and values are those it had when the loop started. `enumerate` is only for a `for` header
+(`E_ENUMERATE_CONTEXT`), and a function of your own with that name is used instead.
+
+A `match` arm can take a tuple apart, mixed with literals and variants. The arms are tried in
+order, an arm that can never run is `E_MATCH_DUPLICATE`, and values no arm takes are
+`E_MATCH_NONEXHAUSTIVE`:
+
+```
+match (name, size):
+    ("", _):
+        print("unnamed")
+    (label, 0):
+        print(f"{label} is empty")
+    (label, count):
+        print(f"{label}: {count}")
+```
+
 ## Showing values
 
 `print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.

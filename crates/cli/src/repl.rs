@@ -148,6 +148,8 @@ impl Session {
         types.push("Map[Text, Text]".into());
         types.push("List[List[Int]]".into());
         types.push("List[List[Text]]".into());
+        types.push("Set[Int]".into());
+        types.push("Set[Text]".into());
         types
     }
 }

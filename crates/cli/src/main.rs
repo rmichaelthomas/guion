@@ -4665,16 +4665,12 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         let trimmed = line.trim_start();
         let leading = line.len() - trimmed.len();
         if let Some(declaration) = trimmed.strip_prefix("let ") {
-            if let Some(name) = declaration
-                .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-                .next()
-            {
-                if !name.is_empty()
-                    && identifiers
-                        .iter()
-                        .filter(|(identifier, _)| identifier == name)
-                        .count()
-                        == 1
+            for name in declared_names(declaration) {
+                if identifiers
+                    .iter()
+                    .filter(|(identifier, _)| identifier == name)
+                    .count()
+                    == 1
                 {
                     let kind = if leading == 0 { "constant" } else { "local" };
                     diagnostics.push(lint_diagnostic(
@@ -4779,6 +4775,81 @@ fn lint_diagnostic(code: &str, message: String, line: usize, column: usize) -> g
     guion_json::json!({"code": code, "message": message, "line": line, "column": column, "severity": "warning"})
 }
 
+/// The names a `let` or `var` declares: one, or the several that take a tuple apart, where `_`
+/// stands for a value that is not wanted.
+pub(crate) fn declared_names(declaration: &str) -> Vec<&str> {
+    let first = declaration
+        .trim_start()
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .next()
+        .unwrap_or("");
+    let target = declaration.split('=').next().unwrap_or(declaration);
+    let names: Vec<&str> = if !target.contains([':', '(', '[']) && target.contains(',') {
+        target
+            .split(',')
+            .map(str::trim)
+            .filter(|name| *name != "_")
+            .collect()
+    } else {
+        vec![first]
+    };
+    names.into_iter().filter(|name| !name.is_empty()).collect()
+}
+
+/// Adds the names used in the holes of f-text whose opening quote is at `cursor`, and returns
+/// where the text ends.
+fn format_text_identifiers(
+    characters: &[char],
+    mut cursor: usize,
+    line: usize,
+    identifiers: &mut Vec<(String, usize)>,
+) -> usize {
+    cursor += 1;
+    let mut hole = String::new();
+    let mut depth = 0usize;
+    let mut format = false;
+    while cursor < characters.len() {
+        let current = characters[cursor];
+        cursor += 1;
+        if current == '\\' {
+            cursor += 1;
+            continue;
+        }
+        if current == '"' {
+            break;
+        }
+        if depth == 0 {
+            if current == '{' {
+                if characters.get(cursor) == Some(&'{') {
+                    cursor += 1;
+                } else {
+                    depth = 1;
+                    format = false;
+                }
+            }
+            continue;
+        }
+        match current {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            // What follows a `:` directly in a hole says how to show the value.
+            ':' if depth == 1 => format = true,
+            _ => {}
+        }
+        if depth == 0 {
+            identifiers.extend(
+                source_identifiers(&hole)
+                    .into_iter()
+                    .map(|(name, _)| (name, line)),
+            );
+            hole.clear();
+        } else if !format {
+            hole.push(current);
+        }
+    }
+    cursor
+}
+
 fn source_identifiers(source: &str) -> Vec<(String, usize)> {
     let mut identifiers = Vec::new();
     for (line_index, line) in source.lines().enumerate() {
@@ -4810,7 +4881,16 @@ fn source_identifiers(source: &str) -> Vec<(String, usize)> {
                 {
                     cursor += 1;
                 }
-                identifiers.push((characters[start..cursor].iter().collect(), line_index + 1));
+                let word: String = characters[start..cursor].iter().collect();
+                if word == "f" && characters.get(cursor) == Some(&'"') {
+                    cursor = format_text_identifiers(
+                        &characters,
+                        cursor,
+                        line_index + 1,
+                        &mut identifiers,
+                    );
+                }
+                identifiers.push((word, line_index + 1));
             } else if characters[cursor].is_ascii_digit() {
                 // A number literal (`0xFF`, `1_000`, `1e5`) is not an identifier.
                 while cursor < characters.len()

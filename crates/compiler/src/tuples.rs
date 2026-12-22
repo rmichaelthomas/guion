@@ -312,18 +312,19 @@ impl Matrix<'_> {
     ) -> Vec<Row> {
         rows.iter()
             .filter_map(|row| {
-                let mut row = row.clone();
-                let pattern = row.patterns.remove(at);
-                let parts = match &pattern {
+                // Only a row that stays is copied.
+                let (parts, name) = match &row.patterns[at] {
                     Pattern::Name(name, span) => {
-                        if name != "_" {
-                            row.bound.push((name.clone(), columns[at].clone(), *span));
-                        }
-                        vec![Pattern::Name("_".to_owned(), *span); width]
+                        let parts = vec![Pattern::Name("_".to_owned(), *span); width];
+                        (parts, (name != "_").then(|| (name.clone(), *span)))
                     }
-                    other => keep(other)?,
+                    other => (keep(other)?, None),
                 };
-                row.patterns.splice(at..at, parts);
+                let mut row = row.clone();
+                if let Some((name, span)) = name {
+                    row.bound.push((name, columns[at].clone(), span));
+                }
+                row.patterns.splice(at..=at, parts);
                 Some(row)
             })
             .collect()

@@ -2387,7 +2387,13 @@ impl Parser {
                 self.refuse_unpacking_without_let()?;
                 self.refuse_assignment_without_set()?;
                 let e = self.expr(0)?;
-                if !matches!(e, Expr::Call(_, _, _, _) | Expr::GenericCall(..)) {
+                // A tuple, a slice and `in` are calls inside the compiler, not in the source.
+                let call = match &e {
+                    Expr::Call(name, _, _, _) => !name.starts_with('%'),
+                    Expr::GenericCall(..) => true,
+                    _ => false,
+                };
+                if !call {
                     return Err(diagnostic(
                         "E_STMT_EXPR",
                         "only a function call may be used as a statement",

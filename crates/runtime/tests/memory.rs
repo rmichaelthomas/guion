@@ -102,6 +102,54 @@ fn long_functions_stay_under_the_memory_limit() {
             ),
             20_000_i64,
         ),
+        (
+            "tuples",
+            format!(
+                "fn main() -> Int:\n    let t = [{}]\n    return len(t)\n",
+                joined(N, |i| format!("({i}, \"v\")"), ", ")
+            ),
+            20_000_i64,
+        ),
+        (
+            "tuple_names",
+            format!(
+                "fn main() -> Int:\n{}\n    return b1\n",
+                joined(N, |i| format!("    let a{i}, b{i} = ({i}, {i})"), "\n")
+            ),
+            1_i64,
+        ),
+        (
+            "set_literal",
+            format!("fn main() -> Int:\n    let s = set_of([{ints}])\n    return len(s)\n"),
+            20_000_i64,
+        ),
+        (
+            "set_statements",
+            format!(
+                "fn main() -> Int:\n    var s = set_new[Int]()\n{}\n    return len(s)\n",
+                joined(N, |i| format!("    set s = set_add(s, {i})"), "\n")
+            ),
+            20_000_i64,
+        ),
+        (
+            "unpacking_loops",
+            format!(
+                "fn main() -> Int:\n    var n = 0\n    let m = {{\"a\": 1}}\n{}\n    return n\n",
+                joined(
+                    N / 4,
+                    |_| "    for k, v in m:\n        set n += v".into(),
+                    "\n"
+                )
+            ),
+            5_000_i64,
+        ),
+        (
+            "one_wide_tuple",
+            format!(
+                "fn main() -> Int:\n    let t = ({ints})\n    let u = t\n    if u == t:\n        return 1\n    return 0\n"
+            ),
+            1_i64,
+        ),
     ];
     for (name, source, expected) in programs {
         eprintln!("{name}");

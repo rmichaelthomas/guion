@@ -163,10 +163,9 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
             .strip_prefix("let ")
             .or_else(|| trimmed.strip_prefix("var "))
         {
-            let name = take_name(rest);
-            if !name.is_empty() {
+            for name in crate::declared_names(rest) {
                 symbols.push(Symbol {
-                    name,
+                    name: name.to_owned(),
                     kind: "variable",
                     line: index,
                     signature: trimmed.to_owned(),

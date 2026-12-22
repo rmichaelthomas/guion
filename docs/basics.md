@@ -23,6 +23,8 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Maths | `math_abs`, `math_pow`, `math_floor`, `math_round`, `math_log`, `math_sin`, `sqrt` | |
 | Part of a list, text or bytes; test membership | `list_slice`, `text_slice`, `bytes_slice`, `list_contains`, `map_has` | `xs[1:3]`, `x in xs`, `x not in xs`. |
 | Sets | `set_of`, `set_new`, `set_add`, `set_remove`, `set_has`, `set_union`, `set_intersection`, `set_difference`, `set_to_list` | `Set[Int]` and `Set[Text]`, with `len`, `in` and `for`. |
+| Return or hold several values | a tuple, `(a, b)` | Type `(Int, Text)`; `let a, b = f()` takes it apart. |
+| Walk keys with values, or items with their numbers | `for k, v in m`, `for i, x in enumerate(xs)` | |
 | Change an item of a list or map | `list_set`, `map_set` | `set xs[i] = v`, `set m[k] += 1`, also through fields. |
 | Lists and maps | `list_push`, `list_get`, `list_set`, `list_insert`, `list_remove`, `map_get`, `map_set`, `map_has`, `map_remove`, `map_keys`, `map_values` | |
 | Slice, join, search and gather lists | `list_slice`, `list_concat`, `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_take` | Each returns a new list; two lists also join with the `+` operator. |

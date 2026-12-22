@@ -539,3 +539,38 @@ fn slices_indexes_and_in_are_formatted() {
         "fn main() -> Unit:\n    var xs = [1, 2, 3]\n    let n = 1\n    set xs[n] += 1\n    let a = xs[n:n + 1]\n    let b = xs[:-n]\n    let fs = [fn(x: Int) -> Int: x]\n    print(a == b or 2 not in xs[n:])\n"
     );
 }
+
+#[test]
+fn lint_reads_f_text_holes_and_names_taken_apart() {
+    let source = "fn main() -> Unit:\n    let n = 1\n    let width = 3\n    let a, b, _ = (n, 2, 3)\n    let unused, c = (1, 2)\n    print(f\"{a} {b:>4} {c} {[width][0]}\")\n";
+    let folder = Folder::new("lint-holes", &[("main.gu", source)]);
+    let (ok, out, errors) = folder.run(&["lint", "main.gu"]);
+    assert!(ok, "{errors}");
+    let warnings: Vec<&str> = out
+        .lines()
+        .chain(errors.lines())
+        .filter(|line| line.contains("W_UNUSED_LOCAL"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{out}{errors}");
+    assert!(warnings[0].contains("`unused`"), "{warnings:?}");
+}
+
+#[test]
+fn fmt_and_the_repl_take_tuples_and_sets() {
+    let source = "fn pair( ) -> ( Int,Text ):\n    return ( 1,\"a\" )\n\nfn main() -> Unit:\n    let a,b = pair( )\n    for k,v in {\"x\":a}:\n        print(k)\n        print(v)\n    print(b in set_of( [\"a\"] ))\n";
+    let folder = Folder::new("tuple-fmt", &[("main.gu", source)]);
+    let (ok, _, errors) = folder.run(&["fmt", "main.gu"]);
+    assert!(ok, "{errors}");
+    assert_eq!(
+        folder.read("main.gu"),
+        "fn pair() -> (Int, Text):\n    return (1, \"a\")\n\nfn main() -> Unit:\n    let a, b = pair()\n    for k, v in {\"x\": a}:\n        print(k)\n        print(v)\n    print(b in set_of([\"a\"]))\n"
+    );
+    let (ok, out, errors) = folder.feed(
+        &["repl"],
+        "let a, b = (1, \"x\")\n(a, b)\nvar s = set_of([2, 1])\nset s = set_add(s, 3)\ns\n1 in s\n",
+    );
+    assert!(ok, "{errors}");
+    assert!(out.contains("(1, x)"), "{out}{errors}");
+    assert!(out.contains("{1, 2, 3} : Set[Int]"), "{out}{errors}");
+    assert!(out.contains("true : Bool"), "{out}{errors}");
+}
