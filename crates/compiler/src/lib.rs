@@ -15,8 +15,10 @@ use std::{
 mod builtin_catalog;
 mod collections;
 mod paths;
+mod sets;
 use collections::SLICE;
 use paths::{indexed_container, ON_STACK, SET_PATH};
+use sets::{is_instance_name, set_item};
 
 /// Opt-in timings for source-module loading and function lowering.
 #[derive(Clone, Debug, Default)]
@@ -3933,25 +3935,94 @@ fn substitute_type(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
     }
 }
 
+/// Puts the types of one instance in place of the type parameters, wherever a generic body
+/// writes a type: annotations, the types of a function written in place, and type arguments.
 fn substitute_block(body: &mut [Stmt], bindings: &HashMap<String, Type>) {
     for statement in body {
         match statement {
-            Stmt::Let(_, _, Some(annotation), _, _) => {
-                *annotation = substitute_type(annotation, bindings)
+            Stmt::Let(_, _, annotation, value, _) => {
+                if let Some(annotation) = annotation {
+                    *annotation = substitute_type(annotation, bindings);
+                }
+                substitute_expr(value, bindings);
             }
-            Stmt::If(_, yes, no, _) => {
+            Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+                substitute_expr(value, bindings)
+            }
+            Stmt::If(condition, yes, no, _) => {
+                substitute_expr(condition, bindings);
                 substitute_block(yes, bindings);
                 substitute_block(no, bindings);
             }
-            Stmt::While(_, inner, _) | Stmt::For(_, _, inner, _) | Stmt::Together(inner, _) => {
-                substitute_block(inner, bindings)
+            Stmt::While(value, inner, _) | Stmt::For(_, value, inner, _) => {
+                substitute_expr(value, bindings);
+                substitute_block(inner, bindings);
             }
-            Stmt::Match(_, arms, _) => {
+            Stmt::Together(inner, _) => substitute_block(inner, bindings),
+            Stmt::Match(value, arms, _) => {
+                substitute_expr(value, bindings);
                 for arm in arms {
                     substitute_block(&mut arm.body, bindings);
                 }
             }
-            _ => {}
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn substitute_expr(expression: &mut Expr, bindings: &HashMap<String, Type>) {
+    match expression {
+        Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) | Expr::Name(..) => {}
+        Expr::Unary(_, inner, _) | Expr::Try(inner, _) | Expr::Field(inner, _, _) => {
+            substitute_expr(inner, bindings)
+        }
+        Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
+            substitute_expr(left, bindings);
+            substitute_expr(right, bindings);
+        }
+        Expr::Call(_, args, keywords, _) => {
+            for arg in args {
+                substitute_expr(arg, bindings);
+            }
+            for (_, value, _) in keywords {
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::GenericCall(_, types, args, keywords, _) => {
+            for ty in types {
+                *ty = substitute_type(ty, bindings);
+            }
+            for arg in args {
+                substitute_expr(arg, bindings);
+            }
+            for (_, value, _) in keywords {
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::List(items, _) => {
+            for item in items {
+                substitute_expr(item, bindings);
+            }
+        }
+        Expr::Map(pairs, _) => {
+            for (key, value) in pairs {
+                substitute_expr(key, bindings);
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::Interpolated(parts, _) => {
+            for part in parts {
+                if let FormatPart::Hole(inner) = part {
+                    substitute_expr(inner, bindings);
+                }
+            }
+        }
+        Expr::Lambda(params, result, body, _, _) => {
+            for (_, ty, _) in params {
+                *ty = substitute_type(ty, bindings);
+            }
+            *result = substitute_type(result, bindings);
+            substitute_block(body, bindings);
         }
     }
 }
@@ -4052,14 +4123,8 @@ fn type_label(ty: &Type) -> String {
 
 /// The name of the record a generic record becomes for one set of type arguments.
 fn record_instance_name(base: &str, arguments: &[Type]) -> String {
-    format!(
-        "{base}<{}>",
-        arguments
-            .iter()
-            .map(type_label)
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    let labels: Vec<String> = arguments.iter().map(type_label).collect();
+    sets::instance_name(base, &labels)
 }
 
 /// `RecordApp` replaced by the plain record it names, everywhere in `ty`. The record itself is
@@ -4121,13 +4186,23 @@ impl RecordResolver<'_> {
         {
             return name;
         }
-        let Some(template) = self.generics.get(base) else {
-            self.fail(
-                "E_TYPE_UNKNOWN",
-                format!("`{base}` is not a generic record"),
-                span,
-            );
-            return name;
+        let template = match sets::builtin_template(base, arguments) {
+            Some(Ok(template)) => template,
+            Some(Err((code, message))) => {
+                self.fail(code, message, span);
+                return name;
+            }
+            None => match self.generics.get(base) {
+                Some(template) => template.clone(),
+                None => {
+                    self.fail(
+                        "E_TYPE_UNKNOWN",
+                        format!("`{base}` is not a generic record"),
+                        span,
+                    );
+                    return name;
+                }
+            },
         };
         if template.type_params.len() != arguments.len() {
             self.fail(
@@ -4155,7 +4230,7 @@ impl RecordResolver<'_> {
             .cloned()
             .zip(arguments.iter().cloned())
             .collect();
-        let mut record = template.clone();
+        let mut record = template;
         record.type_params = Vec::new();
         record.name = name.clone();
         // Register the name before resolving the fields, so a record that mentions itself ends.
@@ -4407,6 +4482,20 @@ impl<'a> FnCompiler<'a> {
         field_name: &str,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if guion_model::is_set_name(record_name) {
+            return Err(diagnostic(
+                "E_FIELD_UNKNOWN",
+                format!("a {record_name} has no fields"),
+                span,
+            ));
+        }
+        if guion_model::is_tuple_name(record_name) {
+            return Err(diagnostic(
+                "E_FIELD_UNKNOWN",
+                "a tuple has no fields; take it apart with `let a, b = ...`",
+                span,
+            ));
+        }
         if let Some(record) = self
             .records
             .iter()
@@ -5806,7 +5895,7 @@ impl<'a> FnCompiler<'a> {
                         value.span(),
                     ));
                 };
-                if !self.visible_records.contains(&record_name) && !record_name.contains('<') {
+                if !self.visible_records.contains(&record_name) && !is_instance_name(&record_name) {
                     return Err(diagnostic(
                         "E_NAME_UNKNOWN",
                         format!("record type `{record_name}` is not imported into this module"),
@@ -6174,6 +6263,11 @@ impl<'a> FnCompiler<'a> {
                 ))
             }
             Expr::GenericCall(name, types, args, keywords, s) => {
+                if let Some(set) =
+                    self.set_builtin(name, args, keywords, Some(types), expected, *s)?
+                {
+                    return Ok(set);
+                }
                 let Some(symbol) = self
                     .visible_functions
                     .get(name)
@@ -7051,8 +7145,11 @@ impl<'a> FnCompiler<'a> {
                     if args.len() != 1 {
                         return Err(diagnostic("E_CALL_ARITY", "len expects one argument", *s));
                     }
-                    if !matches!(
-                        self.expr(&args[0])?,
+                    let counted = self.expr(&args[0])?;
+                    if set_item(&counted).is_some() {
+                        self.set_keys(&counted, *s);
+                    } else if !matches!(
+                        counted,
                         Type::List(_) | Type::Map(_) | Type::IntMap(_) | Type::Bytes | Type::Text
                     ) {
                         return Err(diagnostic(
@@ -7323,7 +7420,7 @@ impl<'a> FnCompiler<'a> {
                 if let Some((record_index, record)) =
                     self.records.iter().enumerate().find(|(_, record)| {
                         record.name == *name
-                            && (self.visible_records.contains(name) || name.contains('<'))
+                            && (self.visible_records.contains(name) || is_instance_name(name))
                     })
                 {
                     if record.module_id != self.ast.module_id && !record.private_fields.is_empty() {
@@ -8944,7 +9041,13 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 Stmt::For(name, values, body, span) => {
-                    let item_type = match self.expr(values)? {
+                    let iterated = self.expr(values)?;
+                    let item_type = match iterated {
+                        set if set_item(&set).is_some() => {
+                            let item = set_item(&set).expect("checked by the guard");
+                            self.set_list(&set, &item, values.span())?;
+                            item
+                        }
                         Type::List(item) => *item,
                         Type::Map(_) => {
                             self.emit(Op::MapKeys, values.span());
@@ -10160,6 +10263,18 @@ fn digest_sources(mut sources: Vec<(String, &str)>) -> String {
 fn compile_program(
     source_name: &str,
     sources: Vec<String>,
+    program: Program,
+    scopes: HashMap<usize, ModuleScope>,
+) -> Result<Artifact, Diagnostic> {
+    compile_program_instances(source_name, sources, program, scopes).map_err(|mut error| {
+        error.message = sets::spell_instances(&error.message);
+        error
+    })
+}
+
+fn compile_program_instances(
+    source_name: &str,
+    sources: Vec<String>,
     mut program: Program,
     scopes: HashMap<usize, ModuleScope>,
 ) -> Result<Artifact, Diagnostic> {
@@ -10201,6 +10316,10 @@ fn compile_program(
         ));
     }
     program.records = ordinary_records;
+    sets::declare_own_set(
+        record_generics.contains_key("Set")
+            || program.records.iter().any(|record| record.name == "Set"),
+    );
     let mut record_instances: Vec<RecordInstance> = Vec::new();
     {
         let mut resolver = RecordResolver {
@@ -10942,7 +11061,7 @@ fn type_is_known(ty: &Type, records: &std::collections::HashSet<String>) -> bool
 
 fn type_is_visible(ty: &Type, records: &HashSet<String>) -> bool {
     match ty {
-        Type::Record(name) => records.contains(name) || name.contains('<'),
+        Type::Record(name) => records.contains(name) || is_instance_name(name),
         Type::NativeResource(name) => matches!(
             name.as_str(),
             "FileReader"
@@ -10995,6 +11114,8 @@ fn host_wire_type_problem(ty: &Type, records: &[RecordAst]) -> Option<String> {
             | Type::Json => None,
             Type::List(item) | Type::Map(item) | Type::Option(item) => walk(item, records, seen),
             Type::Result(ok, err) => walk(ok, records, seen).or_else(|| walk(err, records, seen)),
+            Type::Record(name) if guion_model::is_set_name(name) => Some("a Set".into()),
+            Type::Record(name) if guion_model::is_tuple_name(name) => Some("a tuple".into()),
             Type::Record(name) => {
                 if seen.contains(name) {
                     return None;

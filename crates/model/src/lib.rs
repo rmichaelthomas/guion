@@ -122,6 +122,7 @@ mod shared_text_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::int_text_order;
     use super::CollectionFunction;
     use super::Shared;
     use super::{
@@ -2198,6 +2199,16 @@ mod tests {
             );
         }
         assert_eq!(ListFunction::from_code(14), None);
+    }
+
+    #[test]
+    fn int_keys_order_as_numbers() {
+        let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
+        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        assert_eq!(
+            keys,
+            ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
+        );
     }
 
     #[test]
@@ -4901,6 +4912,43 @@ impl NativeResourceValue {
     }
 }
 
+/// Whether a record is a `Set[Int]` or `Set[Text]`: its one field holds the items as keys.
+pub fn is_set_name(name: &str) -> bool {
+    name.starts_with("Set[")
+}
+
+/// Whether a record is a tuple: its name is the types of its items in brackets.
+pub fn is_tuple_name(name: &str) -> bool {
+    name.starts_with('(')
+}
+
+/// The items of the set record `fields` belongs to, in the order `for` gives them.
+pub fn set_items<'a>(name: &str, fields: &'a [Value]) -> Vec<&'a str> {
+    let Some(Value::Map(items)) = fields.first() else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&str> = items.iter_unordered().map(|(key, _)| &**key).collect();
+    if name == "Set[Int]" {
+        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+    } else {
+        keys.sort_unstable();
+    }
+    keys
+}
+
+/// Orders the decimal text of two `Int`s as the numbers they are. The text is as `int_to_text`
+/// writes it: no `+` and no leading zeros.
+pub fn int_text_order(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let size = |a: &str, b: &str| a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+    match (left.strip_prefix('-'), right.strip_prefix('-')) {
+        (Some(left), Some(right)) => size(right, left),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => size(left, right),
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -4908,6 +4956,16 @@ impl fmt::Display for Value {
             Value::Float64(value) => write!(f, "{}", value.get()),
             Value::Bytes(value) => write!(f, "Bytes({})", value.len()),
             Value::Array(array) => write!(f, "{array}"),
+            Value::Record(name, fields) if is_set_name(name) => {
+                f.write_str("{")?;
+                for (index, item) in set_items(name, fields).iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(item)?;
+                }
+                f.write_str("}")
+            }
             Value::Record(name, fields) => {
                 let shown = match name.variant_of(fields) {
                     Some((variant, values)) => {
@@ -4918,7 +4976,9 @@ impl fmt::Display for Value {
                         values
                     }
                     None => {
-                        write!(f, "{name}")?;
+                        if !is_tuple_name(name) {
+                            write!(f, "{name}")?;
+                        }
                         fields.as_slice()
                     }
                 };
@@ -8156,10 +8216,19 @@ pub enum CollectionFunction {
     /// an update inside it (`set grid[i][j] = v`) copies nothing. The instructions that follow
     /// put it back; only the local form exists.
     TakeItem,
+    /// `set_of(xs)`: the keys of a set, a map from each item's text to `true`. The record that
+    /// is the set is made by the instruction after it.
+    SetFromList,
+    /// The `set_` functions, on a set record.
+    SetAdd,
+    SetRemove,
+    SetUnion,
+    SetIntersection,
+    SetDifference,
 }
 
 impl CollectionFunction {
-    pub const ALL: [CollectionFunction; 7] = [
+    pub const ALL: [CollectionFunction; 13] = [
         CollectionFunction::ListInsert,
         CollectionFunction::ListRemove,
         CollectionFunction::MapRemove,
@@ -8167,6 +8236,12 @@ impl CollectionFunction {
         CollectionFunction::IntMapKeys,
         CollectionFunction::IntMapValues,
         CollectionFunction::TakeItem,
+        CollectionFunction::SetFromList,
+        CollectionFunction::SetAdd,
+        CollectionFunction::SetRemove,
+        CollectionFunction::SetUnion,
+        CollectionFunction::SetIntersection,
+        CollectionFunction::SetDifference,
     ];
 
     pub fn code(self) -> u8 {
@@ -8191,6 +8266,12 @@ impl CollectionFunction {
             CollectionFunction::IntMapKeys => "IntMapKeys",
             CollectionFunction::IntMapValues => "IntMapValues",
             CollectionFunction::TakeItem => "TakeItem",
+            CollectionFunction::SetFromList => "SetFromList",
+            CollectionFunction::SetAdd => "SetAdd",
+            CollectionFunction::SetRemove => "SetRemove",
+            CollectionFunction::SetUnion => "SetUnion",
+            CollectionFunction::SetIntersection => "SetIntersection",
+            CollectionFunction::SetDifference => "SetDifference",
         }
     }
 
@@ -8203,6 +8284,12 @@ impl CollectionFunction {
             CollectionFunction::IntMapKeys => "IntMapKeysLocal",
             CollectionFunction::IntMapValues => "IntMapValuesLocal",
             CollectionFunction::TakeItem => "TakeItemLocal",
+            CollectionFunction::SetFromList => "SetFromListLocal",
+            CollectionFunction::SetAdd => "SetAddLocal",
+            CollectionFunction::SetRemove => "SetRemoveLocal",
+            CollectionFunction::SetUnion => "SetUnionLocal",
+            CollectionFunction::SetIntersection => "SetIntersectionLocal",
+            CollectionFunction::SetDifference => "SetDifferenceLocal",
         }
     }
 
@@ -8229,6 +8316,12 @@ impl CollectionFunction {
             CollectionFunction::MapValues | CollectionFunction::IntMapValues => "map_values",
             CollectionFunction::IntMapKeys => "map_keys",
             CollectionFunction::TakeItem => "set",
+            CollectionFunction::SetFromList => "set_of",
+            CollectionFunction::SetAdd => "set_add",
+            CollectionFunction::SetRemove => "set_remove",
+            CollectionFunction::SetUnion => "set_union",
+            CollectionFunction::SetIntersection => "set_intersection",
+            CollectionFunction::SetDifference => "set_difference",
         }
     }
 
@@ -8239,10 +8332,16 @@ impl CollectionFunction {
             CollectionFunction::ListInsert => 3,
             CollectionFunction::ListRemove
             | CollectionFunction::MapRemove
-            | CollectionFunction::TakeItem => 2,
+            | CollectionFunction::TakeItem
+            | CollectionFunction::SetAdd
+            | CollectionFunction::SetRemove
+            | CollectionFunction::SetUnion
+            | CollectionFunction::SetIntersection
+            | CollectionFunction::SetDifference => 2,
             CollectionFunction::MapValues
             | CollectionFunction::IntMapKeys
-            | CollectionFunction::IntMapValues => 1,
+            | CollectionFunction::IntMapValues
+            | CollectionFunction::SetFromList => 1,
         }
     }
 
@@ -8254,6 +8353,11 @@ impl CollectionFunction {
                 | CollectionFunction::ListRemove
                 | CollectionFunction::MapRemove
                 | CollectionFunction::TakeItem
+                | CollectionFunction::SetAdd
+                | CollectionFunction::SetRemove
+                | CollectionFunction::SetUnion
+                | CollectionFunction::SetIntersection
+                | CollectionFunction::SetDifference
         )
     }
 }

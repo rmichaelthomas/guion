@@ -8,9 +8,9 @@
 
 use crate::{charge_allocation, stored_limit_error, Budget, HostOpContext, VmLimits};
 use guion_model::{
-    BigInt, CollectionFunction, Float64, Op, RuntimeError, Shared, SharedText, Span, TextMap, Value,
+    int_text_order, BigInt, CollectionFunction, Float64, Op, RuntimeError, Shared, SharedText,
+    Span, TextMap, Value,
 };
-use std::cmp::Ordering;
 use std::mem::size_of;
 
 /// Runs `Op::Collection` or `Op::CollectionLocal` on the frame in `context`. `Ok(false)` means
@@ -56,7 +56,7 @@ pub fn run_collection_instruction(
                     None => target,
                 }
             } else {
-                read(function, arguments, budget, span)?
+                read(function, arguments, limits, budget, span)?
             };
             context.stack.push(value);
         }
@@ -221,9 +221,55 @@ fn update(
             Ok(None)
         }
         CollectionFunction::TakeItem => take_item(target, arguments.pop(), budget, span).map(Some),
+        CollectionFunction::SetAdd | CollectionFunction::SetRemove => {
+            let item = arguments.pop().ok_or_else(|| type_error(function, span))?;
+            let key = set_key(function, item, limits, span)?;
+            // Nothing is copied when the set does not change.
+            let held = set_map(function, target, span)?.contains_key(&key);
+            if held == (function == CollectionFunction::SetRemove) {
+                let items = set_map_mut(function, target, budget, span)?;
+                if held {
+                    items.remove(&key);
+                } else {
+                    set_insert(items, key, limits, budget, span)?;
+                }
+            }
+            Ok(None)
+        }
+        CollectionFunction::SetUnion | CollectionFunction::SetDifference => {
+            let other = arguments.pop().ok_or_else(|| type_error(function, span))?;
+            let other = set_map(function, &other, span)?;
+            let items = set_map_mut(function, target, budget, span)?;
+            for (key, _) in other.iter_unordered() {
+                if function == CollectionFunction::SetUnion {
+                    set_insert(items, key.clone(), limits, budget, span)?;
+                } else {
+                    items.remove(key);
+                }
+            }
+            Ok(None)
+        }
+        CollectionFunction::SetIntersection => {
+            let other = arguments.pop().ok_or_else(|| type_error(function, span))?;
+            let other = set_map(function, &other, span)?;
+            let dropped: Vec<SharedText> = set_map(function, target, span)?
+                .iter_unordered()
+                .filter(|(key, _)| !other.contains_key(key))
+                .map(|(key, _)| key.clone())
+                .collect();
+            if !dropped.is_empty() {
+                charge_allocation(budget, list_bytes(false, dropped.len()), span)?;
+                let items = set_map_mut(function, target, budget, span)?;
+                for key in &dropped {
+                    items.remove(key);
+                }
+            }
+            Ok(None)
+        }
         CollectionFunction::MapValues
         | CollectionFunction::IntMapKeys
-        | CollectionFunction::IntMapValues => Err(type_error(function, span)),
+        | CollectionFunction::IntMapValues
+        | CollectionFunction::SetFromList => Err(type_error(function, span)),
     }
 }
 
@@ -275,18 +321,6 @@ fn take_item(
     }
 }
 
-/// Orders the decimal text of two `Int`s as the numbers they are. The text is as `int_to_text`
-/// writes it: no `+` and no leading zeros.
-pub(crate) fn int_text_order(left: &str, right: &str) -> Ordering {
-    let size = |a: &str, b: &str| a.len().cmp(&b.len()).then_with(|| a.cmp(b));
-    match (left.strip_prefix('-'), right.strip_prefix('-')) {
-        (Some(left), Some(right)) => size(right, left),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => size(left, right),
-    }
-}
-
 /// The entries of a map with `Int` keys, in ascending order.
 pub(crate) fn int_entries(map: &TextMap) -> Vec<(&SharedText, &Value)> {
     let mut entries: Vec<_> = map.iter_unordered().collect();
@@ -298,9 +332,25 @@ pub(crate) fn int_entries(map: &TextMap) -> Vec<(&SharedText, &Value)> {
 fn read(
     function: CollectionFunction,
     mut arguments: Vec<Value>,
+    limits: &VmLimits,
     budget: &Budget,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    if function == CollectionFunction::SetFromList {
+        let Some(list) = arguments.pop() else {
+            return Err(type_error(function, span));
+        };
+        let Value::List(list) = list else {
+            return Err(type_error(function, span));
+        };
+        charge_allocation(budget, TextMap::ACCOUNTED_HEADER_BYTES, span)?;
+        let mut items = TextMap::new();
+        for item in list.iter() {
+            let key = set_key(function, item.clone(), limits, span)?;
+            set_insert(&mut items, key, limits, budget, span)?;
+        }
+        return Ok(Value::Map(Shared::new(items)));
+    }
     let Some(Value::Map(map)) = arguments.pop() else {
         return Err(type_error(function, span));
     };
@@ -329,21 +379,98 @@ fn read(
         CollectionFunction::ListInsert
         | CollectionFunction::ListRemove
         | CollectionFunction::MapRemove
-        | CollectionFunction::TakeItem => Err(type_error(function, span)),
+        | CollectionFunction::TakeItem
+        | CollectionFunction::SetFromList
+        | CollectionFunction::SetAdd
+        | CollectionFunction::SetRemove
+        | CollectionFunction::SetUnion
+        | CollectionFunction::SetIntersection
+        | CollectionFunction::SetDifference => Err(type_error(function, span)),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::int_text_order;
-
-    #[test]
-    fn int_keys_order_as_numbers() {
-        let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
-        keys.sort_unstable_by(|left, right| int_text_order(left, right));
-        assert_eq!(
-            keys,
-            ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
-        );
+/// The key an item of a set is stored under: its text, or the decimal text of an `Int`.
+fn set_key(
+    function: CollectionFunction,
+    item: Value,
+    limits: &VmLimits,
+    span: Span,
+) -> Result<SharedText, RuntimeError> {
+    let key: SharedText = match item {
+        Value::Text(text) => text,
+        Value::Int(number) => number.to_string().into(),
+        _ => return Err(type_error(function, span)),
+    };
+    if key.len() > limits.max_text_bytes {
+        return Err(RuntimeError::new(
+            "R_TEXT_LIMIT",
+            "a set item exceeds the configured text limit",
+            span,
+        ));
     }
+    Ok(key)
+}
+
+/// The items of a set: the map its record holds.
+fn set_map(
+    function: CollectionFunction,
+    set: &Value,
+    span: Span,
+) -> Result<&Shared<TextMap>, RuntimeError> {
+    match set {
+        Value::Record(_, fields) => match fields.first() {
+            Some(Value::Map(items)) => Ok(items),
+            _ => Err(type_error(function, span)),
+        },
+        _ => Err(type_error(function, span)),
+    }
+}
+
+/// The items of the set in `target`, to be changed: what anyone else holds is copied first.
+fn set_map_mut<'a>(
+    function: CollectionFunction,
+    target: &'a mut Value,
+    budget: &Budget,
+    span: Span,
+) -> Result<&'a mut TextMap, RuntimeError> {
+    let Value::Record(_, fields) = target else {
+        return Err(type_error(function, span));
+    };
+    if Shared::strong_count(fields) > 1 {
+        charge_allocation(budget, list_bytes(false, fields.len()), span)?;
+    }
+    let Some(Value::Map(items)) = Shared::make_mut(fields).first_mut() else {
+        return Err(type_error(function, span));
+    };
+    if Shared::strong_count(items) > 1 {
+        charge_allocation(budget, map_copy_bytes(items), span)?;
+    }
+    Ok(Shared::make_mut(items))
+}
+
+/// Adds `key` to the items of a set, charging the entry it takes.
+fn set_insert(
+    items: &mut TextMap,
+    key: SharedText,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    if items.contains_key(&key) {
+        return Ok(());
+    }
+    if items.len() >= limits.max_collection_items {
+        return Err(RuntimeError::new(
+            "R_COLLECTION_LIMIT",
+            "set exceeds the configured item limit",
+            span,
+        ));
+    }
+    charge_allocation(
+        budget,
+        size_of::<(SharedText, Value)>().saturating_add(key.len()),
+        span,
+    )?;
+    items.insert(key, Value::Bool(true));
+    Ok(())
 }

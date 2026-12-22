@@ -9,6 +9,7 @@
 use super::{
     diagnostic, mentioned_names, type_label, Diagnostic, Expr, FnCompiler, Parser, Span, Stmt, Type,
 };
+use crate::sets::set_update;
 use guion_model::{CollectionFunction, Op};
 
 /// The hidden call a path assignment parses to: the target, the value and, for a compound
@@ -19,7 +20,14 @@ pub(super) const ON_STACK: &str = "%on_stack";
 
 /// The functions that change a collection and can change one where it sits in another:
 /// `set m[k] = list_push(m[k], v)` appends in place.
-const UPDATES: [&str; 4] = ["list_push", "list_insert", "list_remove", "map_remove"];
+const UPDATES: [&str; 6] = [
+    "list_push",
+    "list_insert",
+    "list_remove",
+    "map_remove",
+    "set_add",
+    "set_remove",
+];
 
 impl Parser {
     /// The operator of `+=` and the like at this point.
@@ -494,6 +502,10 @@ impl FnCompiler<'_> {
                 ));
             }
             Op::ListPushLocal(0)
+        } else if let Some(function) = set_update(call) {
+            self.check_builtin_call(call, 2, args, &[], args[0].span())?;
+            self.set_operand(call, collection, &args[1])?;
+            Op::CollectionLocal(function, 0)
         } else {
             let arity = if call == "list_insert" { 3 } else { 2 };
             self.check_builtin_call(call, arity, args, &[], args[0].span())?;

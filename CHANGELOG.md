@@ -11,6 +11,8 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - New built-ins `list_insert`, `list_remove`, `map_remove`, `map_keys` and `map_values`. Writing the result of the first three back to the variable changes it in place. A function of your own with one of these names is used instead.
 - `set` takes indexes: `set xs[i] = v`, `set m[k] = v`, `set xs[i] += 1`, `set r.items[i].count = 0`, `set grid[i][j] = v`. Writing `xs[0] = 5` without `set` now says to write `set`.
 - Slices `xs[a:b]`, `xs[a:]` and `xs[:b]` of a `List`, `Text` or `Bytes`, and `x in xs` and `x not in xs` for a list, the keys of a map and a text.
+- Sets: the types `Set[Int]` and `Set[Text]`, with `set_of`, `set_new`, `set_add`, `set_remove`, `set_has`, `set_union`, `set_intersection`, `set_difference` and `set_to_list`; `len`, `in`, `for` and `==` work on them. A record or function of your own with one of these names is used instead.
+- A type argument written inside a generic function, as in `empty[T]()`, takes the function's type; before, it was `E_TYPE_UNKNOWN`.
 - `print` and `eprint` show an enum value as it is written, `Circle(3)` or `Dot`, at any depth; before, it showed the record behind it, `Shape(0, 3)`. The same holds in the message of `unwrap`. An artifact built before format 117 prints as it did.
 - `to_text(value)` gives the text `print` shows for any value.
 - f-text holes take any value `print` takes (`E_FSTRING_TYPE` is gone) and a format after a colon: `{price:.2f}`, `{name:<10}`, `{n:>6}`, `{n:^8}`, `{n:06}`, `{n:,}` and combinations such as `{x:>10,.2f}`. A bad format is `E_FSTRING_FORMAT`.

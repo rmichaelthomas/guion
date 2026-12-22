@@ -5,6 +5,7 @@ use super::{
     builtin_catalog, diagnostic, type_label, Diagnostic, Expr, FnCompiler, Local, Parser, Span,
     Type,
 };
+use crate::sets::{set_item, set_update};
 use guion_model::{BigInt, CollectionFunction, Op, Value};
 
 /// The hidden call `xs[a:b]` parses to: the value, the start and, when written, the end.
@@ -145,7 +146,16 @@ impl FnCompiler<'_> {
             self.emit(Op::Store(slot), span);
             Some((slot, ty))
         };
-        let ty = self.expr(container)?;
+        let mut ty = self.expr(container)?;
+        if let Some(item) = set_item(&ty) {
+            self.set_keys(&ty, span);
+            let keys = Box::new(Type::Bool);
+            ty = if item == Type::Int {
+                Type::IntMap(keys)
+            } else {
+                Type::Map(keys)
+            };
+        }
         let (wanted, what) = match &ty {
             Type::List(item) => ((**item).clone(), "an item of the list's type"),
             Type::Map(_) => (Type::Text, "a Text key"),
@@ -155,7 +165,7 @@ impl FnCompiler<'_> {
                 return Err(diagnostic(
                     "E_TYPE_OPERATOR",
                     format!(
-                        "`in` looks in a List, the keys of a Map or a Text, not {}",
+                        "`in` looks in a List, a Set, the keys of a Map or a Text, not {}",
                         type_label(other)
                     ),
                     container.span(),
@@ -217,6 +227,9 @@ impl FnCompiler<'_> {
     ) -> Result<Option<Type>, Diagnostic> {
         if name == SLICE {
             return self.slice(args, span).map(Some);
+        }
+        if let Some(set) = self.set_builtin(name, args, keywords, None, expected, span)? {
+            return Ok(Some(set));
         }
         let arity = match name {
             "list_insert" => 3,
@@ -350,6 +363,7 @@ impl FnCompiler<'_> {
         let arity = match name.as_str() {
             "list_insert" => 3,
             "list_remove" | "map_remove" => 2,
+            other if set_update(other).is_some() => 2,
             _ => return Ok(None),
         };
         if self.has_own(name)
@@ -358,7 +372,13 @@ impl FnCompiler<'_> {
             return Ok(None);
         }
         self.check_builtin_call(name, arity, args, keywords, *span)?;
-        let function = self.collection_operands(name, &local.ty, args)?;
+        let function = match set_update(name) {
+            Some(function) => {
+                self.set_operand(name, &local.ty, &args[1])?;
+                function
+            }
+            None => self.collection_operands(name, &local.ty, args)?,
+        };
         Ok(Some(Op::CollectionLocal(function, local.slot)))
     }
 }

@@ -2977,6 +2977,82 @@
       "operation": "MapValues"
     },
     {
+      "name": "set_new",
+      "parameters": [],
+      "result": "Set[$T]",
+      "operation": "SetFromList"
+    },
+    {
+      "name": "set_of",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetFromList"
+    },
+    {
+      "name": "set_add",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetAdd"
+    },
+    {
+      "name": "set_remove",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetRemove"
+    },
+    {
+      "name": "set_has",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Bool",
+      "operation": "MapHas"
+    },
+    {
+      "name": "set_union",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetUnion"
+    },
+    {
+      "name": "set_intersection",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetIntersection"
+    },
+    {
+      "name": "set_difference",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetDifference"
+    },
+    {
+      "name": "set_to_list",
+      "parameters": [
+        "Set[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "MapKeys"
+    },
+    {
       "name": "list_slice",
       "parameters": [
         "List[$T]",

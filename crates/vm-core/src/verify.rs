@@ -497,6 +497,7 @@ fn value_type(value: &Value) -> Option<Type> {
 fn verify_collection_arguments(
     function: &guion_model::CollectionFunction,
     collection: &Type,
+    records: &[guion_model::RecordDefinition],
     stack: &mut Vec<Type>,
     pc: usize,
 ) -> Result<Option<Type>, String> {
@@ -536,14 +537,42 @@ fn verify_collection_arguments(
             }
             return Ok(Some((**item).clone()));
         }
+        (C::SetFromList, Type::List(item)) if matches!(**item, Type::Int | Type::Text) => {}
+        (C::SetAdd | C::SetRemove, Type::Record(name)) if is_set(records, name) => {
+            if !matches!(pop_type(stack, pc)?, Type::Int | Type::Text) {
+                return Err(wrong());
+            }
+        }
+        (C::SetUnion | C::SetIntersection | C::SetDifference, Type::Record(name))
+            if is_set(records, name) =>
+        {
+            if pop_type(stack, pc)? != *collection {
+                return Err(wrong());
+            }
+        }
         _ => return Err(wrong()),
     }
     Ok(None)
 }
 
+/// Whether the record `name` is laid out as a set: one field, a map to `Bool`.
+fn is_set(records: &[guion_model::RecordDefinition], name: &str) -> bool {
+    records.iter().any(|record| {
+        &*record.name == name
+            && matches!(
+                record.fields.as_slice(),
+                [field] if matches!(
+                    &field.ty,
+                    Type::Map(value) | Type::IntMap(value) if **value == Type::Bool
+                )
+            )
+    })
+}
+
 /// Pops the operands of `Op::Collection` and gives the collection's type.
 fn verify_collection_operands(
     function: &guion_model::CollectionFunction,
+    records: &[guion_model::RecordDefinition],
     stack: &mut Vec<Type>,
     pc: usize,
 ) -> Result<Type, String> {
@@ -552,7 +581,7 @@ fn verify_collection_operands(
         .checked_sub(function.arity())
         .ok_or_else(|| format!("stack underflow at instruction {pc}"))?;
     let collection = stack[at].clone();
-    verify_collection_arguments(function, &collection, stack, pc)?;
+    verify_collection_arguments(function, &collection, records, stack, pc)?;
     pop_type(stack, pc)?;
     Ok(collection)
 }
@@ -564,7 +593,18 @@ fn collection_result(
 ) -> Result<Type, String> {
     use guion_model::CollectionFunction as C;
     Ok(match (function, collection) {
-        (C::ListInsert | C::ListRemove | C::MapRemove, collection) => collection,
+        (
+            C::ListInsert
+            | C::ListRemove
+            | C::MapRemove
+            | C::SetAdd
+            | C::SetRemove
+            | C::SetUnion
+            | C::SetIntersection
+            | C::SetDifference,
+            collection,
+        ) => collection,
+        (C::SetFromList, _) => Type::Map(Box::new(Type::Bool)),
         (C::MapValues | C::IntMapValues, Type::Map(item)) => Type::List(item),
         (C::IntMapKeys, Type::Map(_)) => Type::List(Box::new(Type::Int)),
         _ => {
@@ -1148,7 +1188,8 @@ fn verify_stack_recording(
                 state.stack.push(result);
             }
             Op::Collection(function) => {
-                let collection = verify_collection_operands(function, &mut state.stack, pc)?;
+                let collection =
+                    verify_collection_operands(function, &artifact.records, &mut state.stack, pc)?;
                 state
                     .stack
                     .push(collection_result(function, collection, pc)?);
@@ -1171,9 +1212,13 @@ fn verify_stack_recording(
                         function.builtin_name()
                     ));
                 }
-                if let Some(taken) =
-                    verify_collection_arguments(function, &collection, &mut state.stack, pc)?
-                {
+                if let Some(taken) = verify_collection_arguments(
+                    function,
+                    &collection,
+                    &artifact.records,
+                    &mut state.stack,
+                    pc,
+                )? {
                     state.stack.push(taken);
                 }
             }

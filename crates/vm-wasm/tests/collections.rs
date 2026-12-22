@@ -496,7 +496,7 @@ fn in_checks_its_types() {
         refused_in_main("print(1 in 2)"),
         (
             "E_TYPE_OPERATOR".to_owned(),
-            "`in` looks in a List, the keys of a Map or a Text, not Int".to_owned()
+            "`in` looks in a List, a Set, the keys of a Map or a Text, not Int".to_owned()
         )
     );
     assert_eq!(
@@ -507,4 +507,142 @@ fn in_checks_its_types() {
         refused_in_main("let m = {1: 2}\nlet s = \"a\"\nprint(s in m)").1,
         "`in` here needs an Int key, not Text"
     );
+}
+
+#[test]
+fn sets_of_ints_and_texts() {
+    let out = text(
+        "",
+        r#"var s = set_of([10, 2, -3, 2])
+let before = s
+set out += f"{s} {len(s)} {2 in s} {5 not in s} {set_has(s, 10)}\n"
+set s = set_add(s, 5)
+set s = set_add(s, 5)
+set s = set_remove(s, -3)
+set s = set_remove(s, 100)
+set out += f"{s} {before} {s == before} {set_add(set_remove(s, 5), -3) == before}\n"
+for x in s:
+    set out += f"{x + 1};"
+let t = set_of([2, 7])
+set out += f"\n{set_union(s, t)} {set_intersection(s, t)} {set_difference(s, t)} {s}\n"
+set out += f"{set_to_list(set_union(s, t))}\n"
+var words: Set[Text] = set_new()
+var more = set_new[Text]()
+let b = "b"
+let a = "a"
+set words = set_add(words, b)
+set words = set_add(words, a)
+set more = set_union(more, words)
+set more = set_union(more, set_of(["c"]))
+set more = set_difference(more, set_of(["a"]))
+set out += f"{words} {more} {set_new[Int]()} {set_intersection(words, more)} {a in words}\n"
+for w in more:
+    set out += w"#,
+    );
+    assert_eq!(
+        out,
+        "{-3, 2, 10} 3 true true true\n\
+         {2, 5, 10} {-3, 2, 10} false true\n\
+         3;6;11;\n\
+         {2, 5, 7, 10} {2} {5, 10} {2, 5, 10}\n\
+         [2, 5, 7, 10]\n\
+         {a, b} {b, c} {} {b} true\n\
+         bc"
+    );
+}
+
+#[test]
+fn sets_are_values_that_are_passed_and_stored() {
+    let definitions = r#"record Tagged:
+    tags: Set[Text]
+    seen: List[Set[Int]]
+
+fn odd(n: Int) -> Set[Int]:
+    var out: Set[Int] = set_new()
+    for i in range(n):
+        if i % 2 == 1:
+            set out = set_add(out, i)
+    return out
+
+fn size[T](s: Set[T]) -> Int:
+    return len(s)
+
+fn fresh[T](x: T) -> Set[T]:
+    return set_add(set_new[T](), x)
+"#;
+    let out = text(
+        definitions,
+        r#"var r = Tagged(set_new[Text](), [odd(6)])
+let x = "x"
+set r.tags = set_add(r.tags, x)
+set r.seen[0] = set_add(r.seen[0], 100)
+var groups = {"g": set_of([1])}
+set groups["g"] = set_add(groups["g"], 2)
+set out += f"{r.tags} {r.seen} {groups} {size(odd(10))} {size(r.tags)} {fresh(3)} {fresh(x)}\n"
+set out += f"{[set_of([2, 1])]} {Some(set_of([x]))}""#,
+    );
+    assert_eq!(
+        out,
+        "{x} [{1, 3, 5, 100}] {\"g\": {1, 2}} 5 1 {3} {x}\n[{1, 2}] Some({x})"
+    );
+}
+
+#[test]
+fn an_assert_shows_sets_with_text_quoted() {
+    let (_, message) = fault("assert(set_of([\"a\"]) == set_of([\"b\"]))");
+    assert!(
+        message.contains("{\"a\"}") && message.contains("{\"b\"}"),
+        "{message}"
+    );
+}
+
+#[test]
+fn set_errors_name_the_set_type() {
+    assert_eq!(
+        refused_in_main("let s = set_of([1.5])"),
+        (
+            "E_TYPE_SET".to_owned(),
+            "a Set holds Int or Text, not Float64".to_owned()
+        )
+    );
+    assert_eq!(
+        refused("fn f(s: Set[Bool]) -> Int:\n    return 1\n\nfn main() -> Unit:\n    print(1)\n").1,
+        "a Set holds Int or Text, not Bool"
+    );
+    assert_eq!(refused_in_main("let s = set_new()").0, "E_GENERIC_INFER");
+    assert_eq!(
+        refused_in_main("let s = set_add(set_of([1]), \"a\")").1,
+        "set_add value must be Int, not Text"
+    );
+    assert_eq!(
+        refused_in_main("let s = set_union(set_of([1]), set_of([\"a\"]))").1,
+        "set_union second argument must be Set[Int], not Set[Text]"
+    );
+    assert_eq!(
+        refused_in_main("let s = set_of([1])\nprint(s.items)").1,
+        "a Set[Int] has no fields"
+    );
+    let (_, message) = refused(
+        "fn f() -> Set[Int]:\n    return set_of([\"a\"])\n\nfn main() -> Unit:\n    print(1)\n",
+    );
+    assert!(!message.contains("Record("), "{message}");
+    assert!(message.contains("Set[Int]"), "{message}");
+}
+
+#[test]
+fn a_set_of_the_programs_own_wins() {
+    let definitions = r#"record Set:
+    size: Int
+
+fn set_add(a: Int, b: Int) -> Int:
+    return a + b
+"#;
+    let out = text(
+        definitions,
+        "let s = Set(3)\nset out = f\"{s} {set_add(1, 2)}\"",
+    );
+    assert_eq!(out, "Set(3) 3");
+    let definitions =
+        "record Set[T]:\n    item: T\n\nfn show(s: Set[Int]) -> Text:\n    return f\"{s}\"\n";
+    assert_eq!(text(definitions, "set out = show(Set(4))"), "Set<Int>(4)");
 }

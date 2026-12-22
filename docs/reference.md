@@ -498,6 +498,21 @@ The variable at the start must be a `var`. Each index is evaluated once, left to
 
 **`in`.** `x in xs` is true when the list `xs` holds an item equal to `x`, when the map `xs` has the key `x`, or when the text `xs` contains the text `x`. `x not in xs` is the opposite. `in` binds as the comparisons do: `a + 1 in xs` is `(a + 1) in xs`, and, as with `==`, `not x in xs` is `(not x) in xs`, so write `x not in xs`. A list is searched from the start, as `list_contains` searches it.
 
+**Sets** (artifact format 117). A `Set[Int]` or `Set[Text]` holds each item once.
+
+| Function | Gives |
+|---|---|
+| `set_of(xs)` | the set of the items of a list |
+| `set_new[Int]()`, `set_new[Text]()` | an empty set; `set_new()` alone where the type is written, as in `var s: Set[Int] = set_new()` |
+| `set_add(s, x)`, `set_remove(s, x)` | the set with or without `x` |
+| `set_has(s, x)` | whether `x` is in the set, as `x in s` does |
+| `set_union(a, b)` | the items of either |
+| `set_intersection(a, b)` | the items of both |
+| `set_difference(a, b)` | the items of `a` that are not in `b` |
+| `set_to_list(s)` | the items as a list, in order |
+
+`len(s)`, `x in s`, `x not in s`, `for x in s:`, `==` and `!=` work on sets. Items come in ascending order, `Int` by value, as map keys do. A set prints as `{1, 2}`, an empty one as `{}`. A set is a value: the functions give a new one, and writing the result back to the variable it came from, `set s = set_add(s, x)`, changes it in place when nothing else holds it. A set can be a field, an item of a list, a map value, a parameter and a result, and cannot cross to a host or to Python. A record, function or constant of your own with one of these names, or a record named `Set`, is used instead.
+
 ## Showing values
 
 `print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.

@@ -322,6 +322,23 @@ fn inspect(out: &mut Short, value: &Value, records: &[RecordDefinition]) -> std:
             inspect(out, inner, records)?;
             out.write_str(")")
         }
+        Value::Record(name, fields) if crate::is_set_name(name) => {
+            out.write_str("{")?;
+            for (index, item) in crate::set_items(name, fields).iter().enumerate() {
+                if index != 0 {
+                    out.write_str(", ")?;
+                }
+                if &**name == "Set[Int]" {
+                    out.write_str(item)?;
+                } else {
+                    write!(out, "{item:?}")?;
+                }
+            }
+            out.write_str("}")
+        }
+        Value::Record(name, fields) if crate::is_tuple_name(name) => {
+            inspect_fields(out, fields, &[], records)
+        }
         Value::Record(name, fields) => {
             let definition = if let Some((variant, values)) = name.variant_of(fields) {
                 out.write_str(variant)?;
