@@ -820,6 +820,8 @@ fn tuple_errors_read_as_the_source_does() {
     assert_eq!(code("print(())"), "E_SYNTAX");
     assert_eq!(code("print((1,))"), "E_SYNTAX");
     assert_eq!(code("(1, 2)"), "E_STMT_EXPR");
+    let (_, top) = refused("let a, b = (1, 2)\n\nfn main() -> Unit:\n    print(a)\n");
+    assert!(top.starts_with("a constant has one name"), "{top}");
     assert_eq!(code("let xs = [1]\nxs[0:1]"), "E_STMT_EXPR");
     assert_eq!(code("1 in [1]"), "E_STMT_EXPR");
     assert_eq!(

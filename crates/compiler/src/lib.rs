@@ -1814,6 +1814,13 @@ impl Parser {
             if self.cur().is("let") {
                 let start = self.advance().span;
                 let name = self.name()?;
+                if self.cur().is(",") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "a constant has one name; name the tuple and take it apart inside a function",
+                        self.cur().span,
+                    ));
+                }
                 let ty = if self.eat(":").is_some() {
                     Some(self.ty()?)
                 } else {

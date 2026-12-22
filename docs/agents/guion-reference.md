@@ -43,6 +43,7 @@ Everyday forms: see `docs/reference.md`.
 - `bytes_find(data: Bytes, needle: Bytes, start: Int) -> Int`, `bytes_find_last(data: Bytes, needle: Bytes, end: Int) -> Int`, `bytes_find_any(data: Bytes, set: Bytes, start: Int) -> Int` and `bytes_count(data: Bytes, needle: Bytes) -> Int` (built-ins, artifact format 109) search a `Bytes` value by byte offset, natively, at one instruction each. A miss is `-1`. `bytes_find` is the first match at or after `start`; `bytes_find_last` is the last match that ends at or before `end`; `bytes_find_any` is the first byte at or after `start` that is any byte of `set` (an empty set never matches); `bytes_count` counts non-overlapping matches from the left. `start` and `end` run from 0 to `len(data)` inclusive, as `text_find`'s `start` does: past the end is `R_INDEX_BOUNDS`, negative is `R_INDEX_INVALID`, checked before the needle. An empty needle matches at `start` (at `end` for `bytes_find_last`) and `bytes_count` returns `len(data) + 1` for it. `std:bytes` adds `bytes_contains`, `bytes_index_of` (`Option[Int]`), `bytes_starts_with`, `bytes_ends_with`, `bytes_split` and `bytes_replace`, which behave as the `std:text` functions of the same names do, counting bytes. They need no grant and run in the browser VM.
 - `text_starts_with(value: Text, prefix: Text) -> Bool` and `text_ends_with(value: Text, suffix: Text) -> Bool` in `std:text` test whether a `Text` begins or ends with another, comparing Unicode scalar values as `len` and `text_slice` count them. An empty prefix or suffix is `true`, and one longer than the value is `false`, never an error: `text_starts_with("/Users/x/target/a", "/Users/x/target/")` is `true`, `text_starts_with("/", "/Users/x/target/")` is `false` and `text_ends_with("a.tar.gz", ".gz")` is `true`. They are written in Guion in `std:text`, need no grant and no artifact format change, and run in the browser VM.
 - The list toolkit (artifact format 92): `list_slice(xs, start, end)` (as `text_slice`), `list_concat(a, b)`, `a + b`, `list_reverse`, `list_contains`, `list_index_of` (`Option[Int]`) and `list_count` (the equality of `==`; `E_FN_COMPARE` for function values), `list_range(start, end)` and `list_range_step(start, end, step)` (the numbers `for i in range(...)` visits; step 0 is `R_RANGE_STEP`), `list_sum` (`Int` exact, `Float64` left to right), `list_min` and `list_max` (`Option`; first of equal `Float64` wins), `list_argsort` (`sort`'s order, as indices) and `list_take` (a gather; `R_LIST_INDEX`). Results are new lists. Details: `docs/reference.md`.
+- Collections (artifact format 117): `list_insert`, `list_remove`, `map_remove`, `map_keys`, `map_values`; `set` on indexes and paths (`set xs[i] = v` needs the index, `set m[k] = v` inserts or replaces, an index is evaluated once); slices `xs[a:b]` of `List`, `Text` and `Bytes` with the bounds of `list_slice`; `in` and `not in` at the precedence of the comparisons; `Set[Int]` and `Set[Text]` in ascending key order; tuples of two or more values, `let a, b = t`, `for a, b in ...`, `for k, v in m`, `for i, x in enumerate(xs)` and tuple patterns in `match`. Details: `docs/reference.md`.
 - `json_keys(value: Json) -> Result[List[Text], JsonError]` in `std:json` (artifact format 90) lists an object's top-level keys in the order `json_stringify` writes them, which is ascending byte order of the key text; a value that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
 - `json_keys_in_order(source: Text) -> Result[List[Text], JsonError]` in `std:json` (artifact format 93) lists the top-level keys of the JSON object a text writes in the order the text writes them (a `Json` value keeps its keys sorted, so the order is read from the text). The text is decoded as `json_parse` decodes it, with the same errors and limits; text that is not an object is `Err` with code `R_JSON_TYPE`. It needs no grant and runs in the browser VM.
 - `json_stringify_ascii(value)` (`std:json`) is `json_stringify` with every character outside ASCII written as `\uXXXX` (a pair above U+FFFF, lowercase hex; DEL too, as Python writes it), as Python's `json.dumps` writes by default. `json_stringify_with(value, indent, ascii_only, sort_keys, item_separator, key_separator)` takes the options of `json.dumps`: `indent` is `None` for one line or `Some(width)` for the layout of `json_stringify_pretty` (0 to 16, otherwise `R_JSON_INDENT`), `ascii_only` is `ensure_ascii`, and the separators are written between members and between a key and its value (Python's one-line defaults are `", "` and `": "`; with an indent they are `","` and `": "`). `sort_keys` true writes every object's keys in ascending order (what `json_stringify` writes); false writes them in the order they were inserted in: a parsed object in the order its text has them, a key added with `json_set` after the keys it already had, a replaced key in the place it had, as Python's `json.dumps` writes a dict. `json_keys_ordered(value)` lists an object's keys in that order (`Err` with code `R_JSON_TYPE` for any other kind of JSON). Iteration, equality, `json_keys`, `json_stringify`, the DAG-CBOR encoding and every other output stay in ascending key order, and two objects with the same members are equal whatever order they were built in. `json_reformat(text, indent, ascii_only, sort_keys, item_separator, key_separator)` reads JSON text as `json_parse` does (same errors, limits and `R_JSON_DUPLICATE_KEY`) and writes it with the same options; with `sort_keys` false every object keeps its members in the order the text has them, as Python's `json.dumps(json.loads(text))` writes a dict. All four are built-ins of artifact format 101, are pure, and run in the browser VM; numbers keep the text they were read with, so `2.50` stays `2.50` where Python writes `2.5`.
@@ -400,11 +401,13 @@ list_contains(List[$T], $T) -> Bool
 list_count(List[$T], $T) -> Int
 list_get(List[$T], Int) -> Option[$T]
 list_index_of(List[$T], $T) -> Option[Int]
+list_insert(List[$T], Int, $T) -> List[$T]
 list_max(List[$T]) -> Option[$T]
 list_min(List[$T]) -> Option[$T]
 list_push(List[$T], $T) -> List[$T]
 list_range(Int, Int) -> List[Int]
 list_range_step(Int, Int, Int) -> List[Int]
+list_remove(List[$T], Int) -> List[$T]
 list_reverse(List[$T]) -> List[$T]
 list_set(List[$T], Int, $T) -> List[$T]
 list_slice(List[$T], Int, Int) -> List[$T]
@@ -412,8 +415,11 @@ list_sum(List[$T]) -> $T
 list_take(List[$T], List[Int]) -> List[$T]
 map_get(Map[Text, $T], Text) -> Option[$T]
 map_has(Map[$T], Text) -> Bool
+map_keys(Map[$T]) -> List[$K]
 map_list(List[$T], fn($T) -> $U) -> List[$U]
+map_remove(Map[$T], Text|Int) -> Map[$T]
 map_set(Map[$T], Text, $T) -> Map[$T]
+map_values(Map[$T]) -> List[$T]
 merge_sorted_by_int_key(List[List[$T]], NamedIntKey[$T]) -> List[$T]
 native_archive_zip_list_bytes(Bytes, Text) -> Result[List[Text], Record[StdError]]
 native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text], Int, Text) -> Result[Bytes, Record[StdError]]
@@ -783,6 +789,15 @@ read_bytes(Text) -> Result[Bytes, FileError]
 read_text(Text) -> Result[Text, FileError]
 semver_compare(Record[SemVer], Record[SemVer]) -> Int
 semver_parse(Text) -> Result[Record[SemVer], FileError]
+set_add(Set[$T], $T) -> Set[$T]
+set_difference(Set[$T], Set[$T]) -> Set[$T]
+set_has(Set[$T], $T) -> Bool
+set_intersection(Set[$T], Set[$T]) -> Set[$T]
+set_new() -> Set[$T]
+set_of(List[$T]) -> Set[$T]
+set_remove(Set[$T], $T) -> Set[$T]
+set_to_list(Set[$T]) -> List[$T]
+set_union(Set[$T], Set[$T]) -> Set[$T]
 sleep_ms(Int) -> Unit
 sort(List[$T]) -> List[$T]
 sort_by(List[$T], fn($T) -> $K | fn($T, $T) -> Int) -> List[$T]
@@ -1827,6 +1842,7 @@ E_ARTIFACT_UTF8
 E_ARTIFACT_VALUE
 E_ARTIFACT_VERSION
 E_ASSIGN_IMMUTABLE
+E_ASSIGN_SLICE
 E_AUTH_INVALID
 E_AUTH_REQUIRED
 E_B
@@ -1905,6 +1921,7 @@ E_ENCODING_UNAVAILABLE
 E_ENTROPY_UNAVAILABLE
 E_ENTRY_MISSING
 E_ENTRY_SIGNATURE
+E_ENUMERATE_CONTEXT
 E_ENUM_ARITY
 E_ENUM_EMPTY
 E_ENUM_FIELD_TYPE
@@ -2263,6 +2280,7 @@ E_TYPE_MAP_VALUE
 E_TYPE_MISMATCH
 E_TYPE_OPERATOR
 E_TYPE_RETURN
+E_TYPE_SET
 E_TYPE_UNKNOWN
 E_UNICODE_CODE_POINT
 E_UNICODE_LOCALE
@@ -2674,4 +2692,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:27e9604dfcd78cf45df8d0132a00ab2b96496cdd97c2df88d430837adc2af13a. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:eca85b3e749fa2c81568823db861df3ea35eab44bf48a424b3a139443cba5921. Validated by `cargo xtask agent-reference --check`. -->
