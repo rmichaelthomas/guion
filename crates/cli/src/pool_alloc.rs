@@ -723,9 +723,9 @@ unsafe fn sweep(local: &mut Local, shared: &Shared, spins: usize) {
                 block = block.cast::<*mut u8>().read();
             }
         };
-        for class in 0..CLASSES {
-            count(heads[class], class);
-            count(local.heads[class], class);
+        for (class, (&taken, &own)) in heads.iter().zip(&local.heads).enumerate() {
+            count(taken, class);
+            count(own, class);
         }
         let mut region = regions;
         while !region.is_null() {

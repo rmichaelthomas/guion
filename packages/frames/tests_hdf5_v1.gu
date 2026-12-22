@@ -49,7 +49,7 @@ fn check(name: Text) -> Unit:
     assert(is_ok(frame_read_hdf(out, "added")))
     assert(is_ok(frame_read_hdf(out, "many/more/deeper")))
     assert(is_ok(hdf_remove(out, "added")))
-    assert( not is_ok(frame_read_hdf(out, "added")))
+    assert(not is_ok(frame_read_hdf(out, "added")))
     assert(sum_of(out, "zipped") == 250199)
 
 fn test_superblock_1_with_a_tall_chunk_tree() -> Unit:

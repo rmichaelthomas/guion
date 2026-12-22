@@ -10,6 +10,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
   - `--filter TEXT` runs the tests whose name contains the text, and `--list` names them. Before, both were passed over in silence and every test ran.
   - A failed `assert` shows its source line.
 - `guion fmt` and `guion lint` given a project or any folder take every `.gu` file under it. Before, a project was only its entry file, so `guion fmt --check` could pass with badly formatted modules. A check that passed may now name files that were never looked at; `guion fmt` fixes them.
+- `guion fmt` puts no space after an opening bracket: `(not a)` and `{"a": 1}`, where it wrote `( not a)` and `{ "a": 1}`. Files formatted by an earlier version may need formatting again.
 - An option a command does not have, and a second path, are errors in `check`, `fmt`, `lint`, `test`, `build`, `inspect` and `doc`; before, `guion check a.gu --bogus` succeeded.
 - `check`, `run`, `build`, `fmt`, `lint`, `inspect` and `doc` with no path take the project in the current folder, as `test` did, and `guion COMMAND --help` describes one command.
 - `guion run PROGRAM -h` and `--help` reach the program instead of printing the usage of `guion run`.

@@ -294,7 +294,7 @@ fn test_explain_writes_one_plain_sentence_per_rule() -> Unit:
     assert(text_contains(text, "Youth records may not go to Python or outside analysis code, because No youth data goes to outside AI or analysis code."))
     assert(text_contains(text, "Any data may not go to error output or logs, because Nothing we hold lands in error logs."))
     for kind in terms_effect_kinds():
-        assert( not text_contains(explain_place(kind, ""), "."))
+        assert(not text_contains(explain_place(kind, ""), "."))
         assert(explain_place(kind, "") != "go to " + kind)
 
 fn test_explain_gives_the_problems_for_invalid_terms() -> Unit:

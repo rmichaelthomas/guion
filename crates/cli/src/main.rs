@@ -4421,11 +4421,12 @@ fn format_source_line(line: &str) -> String {
                         )
                 }
                 _ if matches!(text.as_str(), "and" | "or") => true,
+                // Nothing stands off from the bracket that opens it: `(not a)`, `{"a": 1}`.
+                _ if matches!(previous_text.as_str(), "(" | "[" | "{") => false,
                 _ if *kind == 3 || *previous_kind == 3 => true,
                 _ if previous_text == "," || previous_text == ":" => true,
-                _ if previous_text == "(" || previous_text == "[" || previous_text == "." => false,
+                _ if previous_text == "." => false,
                 "{" => true,
-                _ if previous_text == "{" => true,
                 _ => matches!((*previous_kind, *kind), (1, 1) | (1, 2) | (2, 1) | (2, 2)),
             };
             if needs_space && !formatted.chars().last().is_some_and(char::is_whitespace) {
@@ -6143,7 +6144,7 @@ fn failed_assertion(
             return None;
         }
         let source = fs::read_to_string(project_root.join(name)).ok()?;
-        let line = source.lines().nth((span.line as usize).checked_sub(1)?)?;
+        let line = source.lines().nth(span.line.checked_sub(1)?)?;
         Some(format!("\n    {}", line.trim()))
     };
     line().unwrap_or_default()

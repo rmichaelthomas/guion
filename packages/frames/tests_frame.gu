@@ -771,7 +771,7 @@ fn test_frame_group_agg_text_function() -> Unit:
     assert(tf_frame_is(got, ["k", "k2"], [["a", "b", "c", "d"], ["3", "3", "2", "1"]]))
 
 fn test_frame_group_agg_frame_function() -> Unit:
-    let got = unwrap(grouped_agg_frame(unwrap(frame_groupby(unwrap(frame_new([column_text_opt("k", [Some("b"), Some("a"), None, Some("b"), Some("a"), Some("c"), Some("a"), Some("d")]), column_i64_opt("k2", [Some(1), Some(1), Some(2), Some(2), Some(1), Some(2), Some(1), Some(1)]), column_i64_opt("v", [Some(1), Some(2), Some(3), Some(4), None, Some(6), Some(7), None]), column_f64_opt("w", [Some(1.5), Some(2.5), None, Some(4.5), Some(5.5), Some(6.5), Some(7.5), None]), column_text_opt("s", [Some("x"), Some("y"), Some("z"), Some("x"), None, Some("y"), Some("z"), None]), column_bool_opt("f", [Some(true), Some(false), Some(true), None, Some(true), Some(false), Some(true), None]), column_i64_opt("z", [Some(3), Some(1), Some(2), Some(5), Some(4), Some(9), Some(8), Some(7)])])), ["k"])), fn(part: Frame) -> Map[Text, Scalar]: { "n": scalar_i64(frame_rows(part)), "zsum": scalar_i64(int_total(tf_col(part, "z")))}))
+    let got = unwrap(grouped_agg_frame(unwrap(frame_groupby(unwrap(frame_new([column_text_opt("k", [Some("b"), Some("a"), None, Some("b"), Some("a"), Some("c"), Some("a"), Some("d")]), column_i64_opt("k2", [Some(1), Some(1), Some(2), Some(2), Some(1), Some(2), Some(1), Some(1)]), column_i64_opt("v", [Some(1), Some(2), Some(3), Some(4), None, Some(6), Some(7), None]), column_f64_opt("w", [Some(1.5), Some(2.5), None, Some(4.5), Some(5.5), Some(6.5), Some(7.5), None]), column_text_opt("s", [Some("x"), Some("y"), Some("z"), Some("x"), None, Some("y"), Some("z"), None]), column_bool_opt("f", [Some(true), Some(false), Some(true), None, Some(true), Some(false), Some(true), None]), column_i64_opt("z", [Some(3), Some(1), Some(2), Some(5), Some(4), Some(9), Some(8), Some(7)])])), ["k"])), fn(part: Frame) -> Map[Text, Scalar]: {"n": scalar_i64(frame_rows(part)), "zsum": scalar_i64(int_total(tf_col(part, "z")))}))
     assert(tf_frame_is(got, ["k", "n", "zsum"], [["a", "b", "c", "d"], ["3", "2", "1", "1"], ["13", "8", "9", "7"]]))
 
 fn test_frame_group_size() -> Unit:
@@ -1308,7 +1308,7 @@ fn test_frame_index_add_prefix_index_kept() -> Unit:
     assert(tf_frame_is(got, ["id", "c_n", "c_x", "c_t"], [["a", "b", "c", "d", "b", "e"], ["10", "20", "30", "40", "50", "60"], ["1.5", "NA", "3.5", "4.5", "5.5", "6.5"], ["p", "q", "NA", "p", "q", "r"]]))
 
 fn test_frame_index_rename_map() -> Unit:
-    let got = unwrap(frame_rename_map(unwrap(frame_new([column_i64_opt("alpha", [Some(1), Some(2)]), column_i64_opt("beta", [Some(3), Some(4)]), column_i64_opt("alpine", [Some(5), Some(6)]), column_i64_opt("gamma_1", [Some(7), Some(8)])])), { "alpha": "A", "gamma_1": "G"}))
+    let got = unwrap(frame_rename_map(unwrap(frame_new([column_i64_opt("alpha", [Some(1), Some(2)]), column_i64_opt("beta", [Some(3), Some(4)]), column_i64_opt("alpine", [Some(5), Some(6)]), column_i64_opt("gamma_1", [Some(7), Some(8)])])), {"alpha": "A", "gamma_1": "G"}))
     assert(tf_frame_is(got, ["A", "beta", "alpine", "G"], [["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"]]))
 
 fn test_frame_index_rename_with() -> Unit:
@@ -1412,7 +1412,7 @@ fn test_frame_index_isin_missing_values() -> Unit:
     assert(cells_bool(unwrap(column_isin(tf_col(unwrap(frame_new([column_text_opt("id", [Some("a"), Some("b"), Some("c"), Some("d"), Some("b"), Some("e")]), column_i64_opt("n", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60)]), column_f64_opt("x", [Some(1.5), None, Some(3.5), Some(4.5), Some(5.5), Some(6.5)]), column_text_opt("t", [Some("p"), Some("q"), None, Some("p"), Some("q"), Some("r")])])), "x"), [scalar_missing()]))) == ["false", "true", "false", "false", "false", "false"])
 
 fn test_frame_index_frame_isin() -> Unit:
-    let got = unwrap(frame_isin(unwrap(frame_new([column_text_opt("id", [Some("a"), Some("b"), Some("c"), Some("d"), Some("b"), Some("e")]), column_i64_opt("n", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60)]), column_f64_opt("x", [Some(1.5), None, Some(3.5), Some(4.5), Some(5.5), Some(6.5)]), column_text_opt("t", [Some("p"), Some("q"), None, Some("p"), Some("q"), Some("r")])])), { "n": [scalar_i64(10), scalar_i64(20)], "t": [scalar_text("q")]}))
+    let got = unwrap(frame_isin(unwrap(frame_new([column_text_opt("id", [Some("a"), Some("b"), Some("c"), Some("d"), Some("b"), Some("e")]), column_i64_opt("n", [Some(10), Some(20), Some(30), Some(40), Some(50), Some(60)]), column_f64_opt("x", [Some(1.5), None, Some(3.5), Some(4.5), Some(5.5), Some(6.5)]), column_text_opt("t", [Some("p"), Some("q"), None, Some("p"), Some("q"), Some("r")])])), {"n": [scalar_i64(10), scalar_i64(20)], "t": [scalar_text("q")]}))
     assert(tf_frame_is(got, ["id", "n", "x", "t"], [["false", "false", "false", "false", "false", "false"], ["true", "true", "false", "false", "false", "false"], ["false", "false", "false", "false", "false", "false"], ["false", "true", "false", "false", "true", "false"]]))
 
 fn test_frame_index_attrs_empty() -> Unit:
@@ -2643,7 +2643,7 @@ fn test_frame_reshape_cut_ordered_default() -> Unit:
     assert(column_is_ordered(unwrap(column_cut(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0]))))
 
 fn test_frame_reshape_cut_unordered_with_labels() -> Unit:
-    assert( not column_is_ordered(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], cut_with_ordered(cut_with_labels(cut_options(), ["lo", "hi"]), false)))))
+    assert(not column_is_ordered(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 5.0, 10.0], cut_with_ordered(cut_with_labels(cut_options(), ["lo", "hi"]), false)))))
 
 fn test_frame_reshape_cut_labels() -> Unit:
     assert(tf_column_is(unwrap(column_cut_with(column_f64_opt("x", [Some(1.0), Some(2.5), Some(3.0), Some(7.5), Some(10.0), None, Some(0.5), Some(5.0)]), [0.0, 2.0, 5.0, 10.0], cut_with_labels(cut_options(), ["lo", "mid", "hi"]))), ["lo", "mid", "mid", "hi", "hi", "NA", "lo", "mid"]))

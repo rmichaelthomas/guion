@@ -247,3 +247,20 @@ fn too_deep_a_recursion_names_the_setting_and_shows_the_place_once() {
     assert!(stderr.contains("more like it)"), "{stderr}");
     assert!(stderr.lines().count() < 8, "{stderr}");
 }
+
+#[test]
+fn the_formatter_puts_no_space_after_an_opening_bracket() {
+    let good = "fn main() -> Int:\n    let a = false\n    let d = {\"a\": {\"b\": 1}}\n    assert(not a)\n    assert((not a) and [not a][0])\n    print(-1)\n    print(len(d))\n    return 0\n";
+    let spaced = good
+        .replace("(not", "( not")
+        .replace("[not", "[ not")
+        .replace("{\"", "{ \"");
+    let folder = Folder::new("brackets", &[("good.gu", good), ("spaced.gu", &spaced)]);
+    let (passed, _, stderr) = folder.run(&["fmt", "--check", "good.gu"]);
+    assert!(passed, "{stderr}");
+    assert!(folder.run(&["fmt", "spaced.gu"]).0);
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("spaced.gu")).unwrap(),
+        good
+    );
+}

@@ -1187,8 +1187,8 @@ pub fn frame_crosstab(index: List[Column], columns: List[Column], options: Cross
         set result_columns = list_push(result_columns, unwrap(frame_column(table, name)))
     # pandas keeps only the margin the normalization leaves meaningful: `index` has no total column
     # and `columns` no total row
-    let drop_column = needs_margins and ( not options.margins or options.normalize == "index")
-    let drop_row = needs_margins and ( not options.margins or options.normalize == "columns")
+    let drop_column = needs_margins and (not options.margins or options.normalize == "index")
+    let drop_row = needs_margins and (not options.margins or options.normalize == "columns")
     var keep = len(data)
     if drop_column:
         set keep = len(data) - 1

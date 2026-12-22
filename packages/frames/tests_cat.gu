@@ -59,7 +59,7 @@ fn test_cat_union_categoricals_first_appearance_and_sorted() -> Unit:
     let joined = unwrap(column_union_categoricals([left, other], false))
     assert(cells(joined) == ["b", "a", "NA", "b", "a", "x", "a", "NA"])
     assert(cells(unwrap(column_categories(joined))) == ["c", "b", "a", "z", "x", "q"])
-    assert( not column_is_ordered(joined))
+    assert(not column_is_ordered(joined))
     let sorted = unwrap(column_union_categoricals([left, other], true))
     assert(cells(unwrap(column_categories(sorted))) == ["a", "b", "c", "q", "x", "z"])
     assert(cells(sorted) == cells(joined))

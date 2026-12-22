@@ -155,7 +155,13 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     assert!(tested.status.success(), "{all}");
     let counts: Vec<usize> = all
         .lines()
-        .filter_map(|line| line.trim().strip_suffix(" tests passed")?.parse().ok())
+        .filter_map(|line| {
+            let line = line.trim();
+            let count = line
+                .strip_suffix(" tests passed")
+                .or_else(|| line.strip_suffix(" test passed"))?;
+            count.parse().ok()
+        })
         .collect();
     let wanted: Vec<usize> = expected.iter().map(|(_, count)| *count).collect();
     assert_eq!(counts, wanted, "{listed:?}");

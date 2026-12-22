@@ -795,7 +795,7 @@ fn orc_parse_stats(data: Bytes, start: Int, end: Int) -> Result[OrcStats, StdErr
                 set out = OrcStats(count, has_null, "timestamp", lo <= hi, lo, hi, 0.0, 0.0, "", "", true, -1)
             else:
                 set out = OrcStats(count, has_null, "timestamp", false, 0, 0, 0.0, 0.0, "", "", true, -1)
-    if count == 0 and ( not orc_pb_has(fields, 10) or not has_null):
+    if count == 0 and (not orc_pb_has(fields, 10) or not has_null):
         # a count of 0 with no `hasNull`, or with `hasNull` false, cannot be of a range of nothing but missing values: some
         # Java writers (the test files of the Apache project among them) leave a count of 0 on statistics of columns that
         # hold values, and such a statistic says nothing

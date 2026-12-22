@@ -32,7 +32,7 @@ fn test_tzio_show_gives_wall_clock_and_offset() -> Unit:
     assert(text_contains(shown, "2024-07-01 02:00:00+02:00"))
     let naive = frame_show(unwrap(frame_new([instants()])), 10)
     assert(text_contains(naive, "2024-03-01 10:20:30"))
-    assert( not text_contains(naive, "+"))
+    assert(not text_contains(naive, "+"))
 
 fn test_tzio_midnight_still_shows_the_time_with_an_offset() -> Unit:
     let raw = column_text("t", ["2024-03-01", "2024-07-01"])

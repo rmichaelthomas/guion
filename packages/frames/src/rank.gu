@@ -353,12 +353,12 @@ pub fn column_is_unique(column: Column) -> Result[Bool, StdError]:
         let n = array_size(sorted)
         if n < 2:
             return Ok(true)
-        return Ok( not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
+        return Ok(not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
     let sorted = array_sort(array_filter(key.ints, valid))
     let n = array_size(sorted)
     if n < 2:
         return Ok(true)
-    return Ok( not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
+    return Ok(not array_any(array_eq(array_slice(sorted, 0, n - 1), array_slice(sorted, 1, n))))
 
 # ---- SORT-08: argmin, argmax, idxmin, idxmax ----------------------------------------------------------------------------
 
