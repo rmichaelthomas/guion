@@ -2333,12 +2333,14 @@ fn agent_failure_path_recipe_reports_four_expected_failures() {
                 let lines = stdout.lines().collect::<Vec<_>>();
                 assert_eq!(
                     lines.len(),
-                    3,
+                    5,
                     "worker failure should report index, code, and message"
                 );
                 assert_eq!(lines[0], "1");
                 assert_eq!(lines[1], "R_ASSERTION");
                 assert!(!lines[2].is_empty());
+                // The failed comparison's two sides end the message.
+                assert_eq!(&lines[3..], ["  left: 2", "  right: 2"]);
             }
             _ => unreachable!(),
         }

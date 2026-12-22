@@ -13,7 +13,7 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Basic | Covered by | Notes |
 |---|---|---|
 | Print and write to standard error | `print`, `eprint` | An enum value shows as it is written, `Circle(3)`. |
-| Format values into text | f-text (`f"{price:>10,.2f}"`), `to_text`, `format_float` | |
+| Format values into text | `to_text`, `format_float` | f-text holds any printable value and takes a format, `f"{price:>10,.2f}"`. |
 | Read and write a whole file | `read_text`, `read_bytes`, `write_text`, `write_text_atomic`, `write_bytes` | Needs a file grant; `write_text_atomic` replaces a file in one step. |
 | Read a file line by line | `file_open_lines`, `file_next_line`, `file_close` | Streams, so memory stays bounded. |
 | Files and directories | `fs_exists`, `fs_size`, `fs_list_dir`, `fs_walk`, `fs_disk_usage`, `fs_free_space`, `fs_is_link`, `fs_make_link`, `fs_open_writer`, `fs_write`, `fs_close_writer`, `fs_make_dir`, `fs_copy`, `fs_rename`, `fs_remove`, `fs_remove_all`, `fs_temp_dir` | `fs_walk` is a built-in, not part of `std:fs`; `fs_disk_usage`, `fs_free_space` and `fs_is_link` need `import "std:fs"` and the file-read grant; `fs_make_link` needs the file-write grant. |
