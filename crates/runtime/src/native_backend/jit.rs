@@ -6715,7 +6715,10 @@ impl NativeBackend {
                 // it is marked as not owned, and an update copies it, as the interpreter's update
                 // of a value with a second holder does (`counted_list_push_local`,
                 // `ArrayTracking`).
-                if matches!(instruction.op, Op::GetField(_, _) | Op::Index) {
+                // One number of a list in a map is read without the list (`map_item_from`).
+                if matches!(instruction.op, Op::GetField(_, _) | Op::Index)
+                    && map_item_from.is_none()
+                {
                     let read_type = stack_types
                         .get(ip + 1)
                         .and_then(Option::as_ref)

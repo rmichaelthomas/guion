@@ -141,3 +141,15 @@ fn a_map_literal_past_a_limit_is_the_interpreters_error() {
         assert_eq!(ends[0], ends[1], "{items} items, {bytes} bytes");
     }
 }
+
+/// One number of a list in a map is read without the list, also where a push is decided at run
+/// time and lists that are read out are marked as held.
+#[test]
+fn a_number_is_read_from_a_map_beside_a_push_to_a_shared_list() {
+    gives(
+        "a push, a length and an item",
+        "    let m: Map[Text, List[Int]] = {\"a\": [7, 8]}\n    var a = [1, 2]\n    let b = a\n    set a = list_push(a, n)\n    return len(m[\"a\"]) * 100 + m[\"a\"][1] * 10 + len(a) + len(b)",
+        3,
+        285,
+    );
+}
