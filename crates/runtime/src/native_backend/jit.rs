@@ -131,7 +131,9 @@ pub(crate) struct NativeBackend {
     flush_tick_functions: Vec<bool>,
     reaches_arena_allocation: Vec<bool>,
     arena_allocation_sites: Vec<Vec<bool>>,
+    /// The word each text or byte literal and each constant is read as, by instruction.
     constant_handles: Vec<Vec<Option<i64>>>,
+    constants: Arc<NativeConstants>,
     functions: Vec<Option<*const u8>>,
     result_words: Vec<usize>,
     max_result_words: usize,
@@ -211,15 +213,10 @@ impl NativeBackend {
         symbols: NativeSymbols,
         profile_guest_branches: bool,
         root: Option<usize>,
-        call_depth_limit: usize,
-        max_integer_digits: usize,
+        limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
-        let (mut eligible, mut rejection_profiles) = native_eligibility_report(
-            artifact,
-            cfg!(feature = "native-value-bridge"),
-            call_depth_limit,
-            max_integer_digits,
-        );
+        let (mut eligible, mut rejection_profiles) =
+            native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
         // Compiling costs far more than most library functions a program imports but never
         // calls would ever return. The reachable set is closed under calls, so what remains
         // eligible can still call everything it needs.
@@ -231,6 +228,24 @@ impl NativeBackend {
         }
         if !eligible.iter().any(|eligible| *eligible) {
             return None;
+        }
+        // The constants the compiled functions use are laid out once, here.
+        let mut constants = NativeConstants::literals(artifact);
+        let mut constant_handles = native_constant_handles(artifact);
+        for ((function, handles), eligible) in artifact
+            .functions
+            .iter()
+            .zip(&mut constant_handles)
+            .zip(&eligible)
+        {
+            if !eligible {
+                continue;
+            }
+            for (instruction, handle) in function.code.iter().zip(handles) {
+                if let Op::Constant(constant) = &instruction.op {
+                    *handle = constants.add(&constant.value, &constant.ty, &artifact.records);
+                }
+            }
         }
         let mut builder = JITBuilder::new(default_libcall_names()).ok()?;
         // Set when the memory for machine code is full.
@@ -871,7 +886,8 @@ impl NativeBackend {
                 &native_arena_allocation_sites_with(artifact, true),
             ),
             arena_allocation_sites: native_arena_allocation_sites_with(artifact, true),
-            constant_handles: native_constant_handles(artifact),
+            constant_handles,
+            constants: Arc::new(constants),
             functions: vec![None; artifact.functions.len()],
             result_words: artifact
                 .functions
@@ -1091,15 +1107,10 @@ impl NativeBackend {
 
     pub(crate) fn eligibility_profile_json(
         artifact: &Artifact,
-        call_depth_limit: usize,
-        max_integer_digits: usize,
+        limits: &guion_vm_core::VmLimits,
     ) -> guion_json::Value {
-        let (_, rejected) = native_eligibility_report(
-            artifact,
-            cfg!(feature = "native-value-bridge"),
-            call_depth_limit,
-            max_integer_digits,
-        );
+        let (_, rejected) =
+            native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
         guion_json::json!({
             "functions": [],
             "rejected_functions": rejected.into_iter().flatten().map(|profile| {
@@ -1144,6 +1155,7 @@ impl NativeBackend {
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
             owner_sensitive: self.owner_sensitive.clone(),
+            constants: Arc::clone(&self.constants),
             level_stack_bytes: if self.recursion_compiled {
                 self.max_frame_bytes
             } else {
@@ -1704,8 +1716,15 @@ impl NativeBackend {
                         };
                         stack.push(builder.ins().iconst(types::I64, value));
                     }
-                    Op::Const(constant @ (Value::Text(_) | Value::Bytes(_))) => {
-                        let clone_bytes = guion_vm_core::cloned_value_allocation(constant);
+                    // The word of a constant is known here: a use of one makes nothing.
+                    Op::Const(Value::Text(_) | Value::Bytes(_)) | Op::Constant(_) => {
+                        let clone_bytes = match &instruction.op {
+                            Op::Constant(constant) => {
+                                guion_vm_core::cloned_value_allocation(&constant.value)
+                            }
+                            Op::Const(value) => guion_vm_core::cloned_value_allocation(value),
+                            _ => 0,
+                        };
                         let handle = self
                             .constant_handles
                             .get(index)
@@ -2226,6 +2245,19 @@ impl NativeBackend {
                                 &instruction_stack,
                                 &stack_tags,
                             )?;
+                            let value = emit_adopted_list(
+                                &mut builder,
+                                make_tagged_value,
+                                arena_pointer,
+                                value,
+                                result_type,
+                                continuation_codegen,
+                                ip,
+                                block_instruction_offsets[ip],
+                                &local_tags,
+                                &instruction_stack,
+                                &stack_tags,
+                            );
                             stack.push(value);
                         } else {
                             let indexed_type = stack_types[ip]
@@ -4403,6 +4435,8 @@ impl NativeBackend {
                             .ins()
                             .brif(succeeded, success, &[], fallback, &exit_args);
                         builder.switch_to_block(success);
+                        // A list something else holds too, such as a constant, is copied first.
+                        builder.def_var(local_vars[*slot], pushed);
                         builder.seal_block(success);
                     }
                     Op::ListPush | Op::ListSet => {
@@ -5071,7 +5105,9 @@ impl NativeBackend {
                             let one = builder.ins().iconst(types::I64, 1);
                             let may_side_exit = native_integer_overflow_operation_at(
                                 &instruction.op,
-                                stack_types[ip].as_deref().unwrap_or(&[]),
+                                stack_types[ip]
+                                    .as_ref()
+                                    .map_or(&[], |types| types.as_slice()),
                                 function,
                                 ip,
                                 &leader_indices,
@@ -5234,39 +5270,19 @@ impl NativeBackend {
                             &instruction_stack,
                             &stack_tags,
                         )?;
-                        // A list the value holds is read as a native list: the interpreter's
-                        // own list is adopted as one, and a list machine code made is as it is.
-                        let value = if matches!(output_type, Type::List(_)) {
-                            let adopt = builder.ins().iconst(types::I64, crate::NATIVE_ADOPT_LIST);
-                            let type_id = builder
-                                .ins()
-                                .iconst(types::I64, crate::intern_type(output_type));
-                            let call = builder
-                                .ins()
-                                .call(make_tagged_value, &[arena_pointer, adopt, type_id, value]);
-                            let adopted = builder.inst_results(call)[0];
-                            let zero = builder.ins().iconst(types::I64, 0);
-                            let succeeded = builder.ins().icmp(IntCC::NotEqual, adopted, zero);
-                            let success = builder.create_block();
-                            let failure = builder.create_block();
-                            builder.ins().brif(succeeded, success, &[], failure, &[]);
-                            builder.switch_to_block(failure);
-                            emit_native_capture_exit(
-                                &mut builder,
-                                continuation_codegen,
-                                ip,
-                                block_instruction_offsets[ip],
-                                &local_tags,
-                                &instruction_stack,
-                                &stack_tags,
-                            );
-                            builder.seal_block(failure);
-                            builder.switch_to_block(success);
-                            builder.seal_block(success);
-                            adopted
-                        } else {
-                            value
-                        };
+                        let value = emit_adopted_list(
+                            &mut builder,
+                            make_tagged_value,
+                            arena_pointer,
+                            value,
+                            output_type,
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        );
                         stack.push(value);
                     }
                     Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone => {
@@ -5427,7 +5443,6 @@ impl NativeBackend {
                     | Op::Array(_, _)
                     | Op::List(_)
                     | Op::MakeTypedMap(_)
-                    | Op::Constant(_)
                     | Op::JsonArray
                     | Op::MapKeys
                     | Op::JsonIndex
@@ -6012,6 +6027,53 @@ fn type_holds_list(ty: &Type) -> bool {
         Type::Result(ok, error) => type_holds_list(ok) || type_holds_list(error),
         _ => false,
     }
+}
+
+/// `value`, or where `ty` is a list, the native list for it: the interpreter's own list, which an
+/// `Option`, a `Result` or a map holds, is adopted as one, and a list machine code made is as it
+/// is.
+#[allow(clippy::too_many_arguments)]
+fn emit_adopted_list(
+    builder: &mut FunctionBuilder<'_>,
+    make_tagged_value: FuncRef,
+    arena_pointer: cranelift_codegen::ir::Value,
+    value: cranelift_codegen::ir::Value,
+    ty: &Type,
+    continuation_codegen: NativeContinuationCodegen<'_>,
+    instruction_index: usize,
+    instruction_offset: usize,
+    local_tags: &[i64],
+    instruction_stack: &[cranelift_codegen::ir::Value],
+    stack_tags: &[i64],
+) -> cranelift_codegen::ir::Value {
+    if !matches!(ty, Type::List(_)) {
+        return value;
+    }
+    let adopt = builder.ins().iconst(types::I64, crate::NATIVE_ADOPT_LIST);
+    let type_id = builder.ins().iconst(types::I64, crate::intern_type(ty));
+    let call = builder
+        .ins()
+        .call(make_tagged_value, &[arena_pointer, adopt, type_id, value]);
+    let adopted = builder.inst_results(call)[0];
+    let zero = builder.ins().iconst(types::I64, 0);
+    let succeeded = builder.ins().icmp(IntCC::NotEqual, adopted, zero);
+    let success = builder.create_block();
+    let failure = builder.create_block();
+    builder.ins().brif(succeeded, success, &[], failure, &[]);
+    builder.switch_to_block(failure);
+    emit_native_capture_exit(
+        builder,
+        continuation_codegen,
+        instruction_index,
+        instruction_offset,
+        local_tags,
+        instruction_stack,
+        stack_tags,
+    );
+    builder.seal_block(failure);
+    builder.switch_to_block(success);
+    builder.seal_block(success);
+    adopted
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -151,6 +151,12 @@ impl<T> AddressedBoxes<T> {
     }
 }
 
+impl<T> Default for AddressedBoxes<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> std::ops::Deref for AddressedBoxes<T> {
     type Target = Vec<Box<T>>;
 
@@ -276,7 +282,8 @@ pub(crate) struct NativeListArena {
     /// `push_record_into_block`), by its index in `record_blocks`.
     open_record_block: Option<usize>,
     pub(crate) values: Vec<Value>,
-    pub(crate) constant_values: Arc<Vec<Value>>,
+    /// The program's constants, which every arena reads in place.
+    constants: Option<Arc<NativeConstants>>,
     /// Heap block of `NATIVE_INLINE_TAGGED_VALUES` slots, owned through this raw pointer so that
     /// no reference to the arena (or to a slot) can retag the memory native code writes to.
     /// Freed in `Drop`.
@@ -355,10 +362,6 @@ pub(crate) struct NativeListArena {
     /// through a function value, by the closure's captured values (held so the address names
     /// them for as long as the entry stays). The entries are the arena's own, and go with them.
     capture_cache: Vec<(Shared<Vec<Value>>, Vec<i64>)>,
-    /// The native lists made from the artifact's constant lists, by the constant's storage (the
-    /// artifact keeps it alive): made at the first use after entry, read by each later one. They
-    /// are not owned, so an update copies them.
-    constant_lists: Vec<(usize, i64)>,
     /// The lists of records or results read out of a record's field, by the interpreter's list
     /// they were made from (held, so its address names it while the entry stays): reading the
     /// field again reads the same native list, which is not owned, so an update copies it, as
@@ -370,6 +373,9 @@ pub(crate) struct NativeListArena {
     /// The native lists made from the interpreter's lists inside an `Option` or `Result`, by the
     /// value's handle and the list's type, so reading one out twice reads one list.
     adopted_lists: std::collections::HashMap<(i64, i64), i64>,
+    /// The same by the storage of the interpreter's list, for a list that is read out of a map
+    /// again and again under a new handle each time. `values` keeps the storage alive.
+    adopted_storage: std::collections::HashMap<(usize, i64), i64>,
     /// Records a batch of calls reads in place (see `NATIVE_BORROWED_HANDLE_BASE`): the items of
     /// a list that outlives the batch, owned by the caller's arena or by the interpreter's list.
     /// Kept through `reset`, cleared when the entry goes back to its pool.
@@ -738,7 +744,7 @@ impl NativeListArena {
             record_block_records: 0,
             open_record_block: None,
             values: Vec::new(),
-            constant_values: Arc::new(Vec::new()),
+            constants: None,
             inline_tagged_base: Box::into_raw(Box::new(
                 [NativeTaggedValue {
                     kind: 0,
@@ -785,9 +791,9 @@ impl NativeListArena {
             spare_float_lists: Vec::new(),
             spare_int_lists: Vec::new(),
             capture_cache: Vec::new(),
-            constant_lists: Vec::new(),
             field_lists: Vec::new(),
             adopted_lists: std::collections::HashMap::new(),
+            adopted_storage: std::collections::HashMap::new(),
             borrowed: std::ptr::null(),
             borrowed_len: 0,
         }
@@ -816,7 +822,7 @@ impl NativeListArena {
             record_block_records,
             open_record_block,
             values,
-            constant_values,
+            constants,
             inline_tagged_base: _,
             inline_tagged_value_len,
             tagged_values,
@@ -856,18 +862,18 @@ impl NativeListArena {
             spare_float_lists: _,
             spare_int_lists: _,
             capture_cache,
-            constant_lists,
             field_lists,
             adopted_lists,
+            adopted_storage,
             // Kept: a batch sets them once for all of its calls, and its entry clears them when
             // it goes back to the pool (`clear_borrowed`).
             borrowed: _,
             borrowed_len: _,
         } = self;
         capture_cache.clear();
-        constant_lists.clear();
         field_lists.clear();
         adopted_lists.clear();
+        adopted_storage.clear();
         float_lists.clear();
         boxed_float_lists.clear();
         array_views.clear();
@@ -889,9 +895,7 @@ impl NativeListArena {
             *record_block_records = 0;
         }
         values.clear();
-        if !constant_values.is_empty() {
-            *constant_values = Arc::new(Vec::new());
-        }
+        *constants = None;
         *inline_tagged_value_len = 0;
         tagged_values.clear();
         tagged_chunk_starts.clear();
@@ -1309,6 +1313,15 @@ impl NativeListArena {
     /// over) rather than before it (so it belongs to a caller and stays as it is). `None` when the
     /// root is not something the arena can place, which stops the reclamation.
     fn root_since(&self, tag: i64, handle: i64, mark: &ArenaMark) -> Option<bool> {
+        // A constant belongs to the program.
+        if tag >= 4
+            && self
+                .constants
+                .as_ref()
+                .is_some_and(|constants| constants.holds(handle))
+        {
+            return Some(false);
+        }
         match tag {
             NATIVE_SAFEPOINT_INT_LIST_TAG => usize::try_from(handle)
                 .ok()
@@ -1327,7 +1340,6 @@ impl NativeListArena {
             typed if typed >= NATIVE_SAFEPOINT_TYPED_BASE => self.root_since(4, handle, mark),
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
-                    || self.constant_value(handle).is_some()
                     || Self::borrowed_parts(handle).is_some()
                 {
                     return Some(false);
@@ -1364,6 +1376,7 @@ impl NativeListArena {
         self.field_lists
             .retain(|(_, _, made_by, _)| *made_by <= mark.handle_lists);
         self.adopted_lists.clear();
+        self.adopted_storage.clear();
         if !self.boxed_float_lists.is_empty() {
             if let Some(tail) = self.float_lists.items.get(mark.float_lists..) {
                 for list in tail {
@@ -1421,21 +1434,6 @@ impl NativeListArena {
                 last.truncate(mark.tagged_last);
             }
         }
-        self.forget_dropped_constant_lists();
-    }
-
-    /// Forgets the constant lists whose handles are no longer in the arena.
-    fn forget_dropped_constant_lists(&mut self) {
-        if self.constant_lists.is_empty() {
-            return;
-        }
-        let mut cached = std::mem::take(&mut self.constant_lists);
-        cached.retain(|(_, handle)| {
-            self.handle_list(*handle).is_some()
-                || self.int_list(*handle).is_some()
-                || self.float_list(*handle).is_some()
-        });
-        self.constant_lists = cached;
     }
 
     /// The rows of a handle list of row descriptors machine code made, as words with the room each
@@ -1785,13 +1783,9 @@ impl NativeListArena {
                 }
             }
         }
-        // A constant's list that a root holds is carried like any other and keeps its handle.
-        let constant_lists = self.constant_lists.clone();
         self.truncate_to_mark(mark);
         self.baseline_valid = false;
         self.restore_lists(kept_ints, kept_floats);
-        self.constant_lists = constant_lists;
-        self.forget_dropped_constant_lists();
         for ((((((root, value), capacity), block), snapshot), shared), was_owned) in roots
             .iter_mut()
             .zip(live)
@@ -2234,7 +2228,9 @@ impl NativeListArena {
     #[inline]
     pub(crate) fn value(&self, handle: i64) -> Option<&Value> {
         if handle >= NATIVE_BORROWED_HANDLE_BASE {
-            return self.borrowed_value(handle);
+            return self
+                .borrowed_value(handle)
+                .or_else(|| self.constant_value(handle));
         }
         let index = usize::try_from(handle.checked_sub(1)?).ok()?;
         self.values.get(index).or_else(|| {
@@ -2301,19 +2297,61 @@ impl NativeListArena {
     }
 
     pub(crate) fn constant_value(&self, handle: i64) -> Option<&Value> {
-        let index = usize::try_from(handle.checked_sub(NATIVE_CONSTANT_HANDLE_BASE)?).ok()?;
-        self.constant_values.get(index)
+        self.constants.as_ref()?.value(handle)
+    }
+
+    /// The program's values read by handle (`NATIVE_CONSTANT_HANDLE_BASE` names the first).
+    pub(crate) fn constant_values(&self) -> &[Value] {
+        self.constants
+            .as_ref()
+            .map_or(&[], |constants| constants.values())
+    }
+
+    /// The interpreter's list when `handle` is a constant list: handing it on shares it.
+    #[inline]
+    pub(crate) fn constant_origin(&self, handle: i64) -> Option<&Value> {
+        self.constants.as_ref()?.origin(handle)
+    }
+
+    /// The program's own native list for `list`, when it is a constant or part of one.
+    #[inline]
+    pub(crate) fn constant_list_handle(&self, list: &Value, item: &Type) -> Option<i64> {
+        self.constants.as_ref()?.list_handle(list, item)
+    }
+
+    /// Whether the interpreter holds the Float64 list at `handle` as boxed values.
+    pub(crate) fn float_list_is_boxed(&self, handle: i64) -> bool {
+        self.boxed_float_lists.contains(&(handle as usize))
+            || matches!(self.constant_origin(handle), Some(Value::List(_)))
+    }
+
+    /// How many slots the interpreter's list has for a list whose items are not in the arena's
+    /// storage: as many as its items, except that a constant has the room it was built with.
+    pub(crate) fn unstored_list_capacity(&self, handle: i64, len: usize) -> usize {
+        match self.constant_origin(handle) {
+            Some(Value::List(items)) => items.capacity(),
+            Some(Value::Float64List(items)) => items.capacity(),
+            _ => len,
+        }
     }
 
     pub(crate) fn handle_list(&self, handle: i64) -> Option<&NativeHandleList> {
         let address = usize::try_from(handle).ok()?;
-        self.handle_lists.find_address(address)
+        self.handle_lists
+            .find_address(address)
+            .or_else(|| self.constants.as_ref()?.handle_list(address))
     }
 
     pub(crate) fn native_record(&self, handle: i64) -> Option<(&NativeRecord, usize)> {
         let Some(index) = self.native_record_indices.get(&handle).copied() else {
-            let block = self.record_blocks.get(self.record_block_of(handle)?)?;
-            let offset = usize::try_from(handle).ok()? - block.start();
+            let address = usize::try_from(handle).ok()?;
+            let Some(block) = self
+                .record_block_of(handle)
+                .and_then(|index| self.record_blocks.get(index))
+            else {
+                return self.constants.as_ref()?.native_record(address);
+            };
+            let offset = address - block.start();
             return Some((
                 block.descriptors.get(offset / size_of::<NativeRecord>())?,
                 block.record_index,
@@ -2327,13 +2365,16 @@ impl NativeListArena {
 
     pub(crate) fn float_list(&self, handle: i64) -> Option<&NativeFloatList> {
         let address = usize::try_from(handle).ok()?;
-        self.float_lists.find_address(address)
+        self.float_lists
+            .find_address(address)
+            .or_else(|| self.constants.as_ref()?.float_list(address))
     }
 
     pub(crate) fn int_list(&self, handle: i64) -> Option<&NativeIntList> {
         let address = usize::try_from(handle).ok()?;
         self.int_lists
             .find_address(address)
+            .or_else(|| self.constants.as_ref()?.int_list(address))
             .or_else(|| self.inline_int_list(address))
     }
 
@@ -2759,6 +2800,9 @@ impl NativeListArena {
                 Type::Int => Value::Int(BigInt::from_i64(*encoded)),
                 Type::Float64 => Value::Float64(Float64::new(f64::from_bits(*encoded as u64))?),
                 Type::Bool => Value::Bool(*encoded != 0),
+                Type::List(_) if self.constant_origin(*encoded).is_some() => {
+                    self.constant_origin(*encoded)?.clone()
+                }
                 Type::List(item) if **item == Type::Float64 => {
                     let list = if let Some(list) = self.float_list(*encoded) {
                         list
@@ -2839,6 +2883,7 @@ impl NativeListArena {
                     .get(*chunk_index)?
                     .get(offset / size_of::<NativeTaggedValue>())
             })
+            .or_else(|| self.constants.as_ref()?.tagged_value(address))
     }
 
     pub(crate) fn tagged_clone_charge_bytes(&mut self, handle: i64) -> Option<usize> {
@@ -2897,7 +2942,7 @@ impl NativeListArena {
         let native = match &*item {
             Type::Int | Type::Bool => self.int_list(handle).is_some(),
             Type::Float64 => self.float_list(handle).is_some(),
-            Type::Text | Type::List(_) => {
+            Type::Text | Type::List(_) | Type::Record(_) => {
                 self.handle_list(handle).is_some() && self.value(handle).is_none()
             }
             _ => return None,
@@ -2909,6 +2954,20 @@ impl NativeListArena {
             return Some(*adopted);
         }
         let value = self.value(handle)?.clone();
+        if let Some(constant) = self.constant_list_handle(&value, &item) {
+            return Some(constant);
+        }
+        if let (Type::Record(_), Value::List(items)) = (&*item, &value) {
+            return self.shared_field_list(items, &item);
+        }
+        let storage = match &value {
+            Value::List(items) => Shared::as_ptr(items) as usize,
+            Value::Float64List(items) => Shared::as_ptr(items) as usize,
+            _ => return None,
+        };
+        if let Some(adopted) = self.adopted_storage.get(&(storage, ty)) {
+            return Some(*adopted);
+        }
         let adopted = match &*item {
             Type::List(row) => self.store_native_rows(&value, row),
             Type::Int | Type::Bool | Type::Float64 | Type::Text => {
@@ -2917,7 +2976,9 @@ impl NativeListArena {
             _ => None,
         }?;
         self.adopted_lists.try_reserve(1).ok()?;
+        self.adopted_storage.try_reserve(1).ok()?;
         self.adopted_lists.insert((handle, ty), adopted);
+        self.adopted_storage.insert((storage, ty), adopted);
         Some(adopted)
     }
 
@@ -3262,6 +3323,11 @@ impl NativeListArena {
     }
 
     fn store_native_list(&mut self, list: &Value, item: &Type, owned: bool) -> Option<i64> {
+        if !owned {
+            if let Some(handle) = self.constant_list_handle(list, item) {
+                return Some(handle);
+            }
+        }
         let items: std::borrow::Cow<'_, [Value]> = match list {
             Value::List(items) => std::borrow::Cow::Borrowed(items.as_slice()),
             Value::Float64List(items) => std::borrow::Cow::Owned(
@@ -3579,6 +3645,11 @@ impl NativeListArena {
     }
 
     pub(crate) fn stage_capture(&mut self, value: &Value, ty: &Type) -> Option<i64> {
+        if let Type::List(item) = ty {
+            if let Some(handle) = self.constant_list_handle(value, item) {
+                return Some(handle);
+            }
+        }
         match (ty, value) {
             // A list of records of scalars is a handle list of record pointers.
             (Type::List(item), Value::List(_)) if self.is_scalar_record(item) => {
@@ -3882,6 +3953,13 @@ impl NativeListArena {
     /// list is not owned (the record holds it), so an update copies it, charged from the
     /// interpreter's list's capacity, which the list carries.
     fn shared_field_list(&mut self, items: &Shared<Vec<Value>>, item: &Type) -> Option<i64> {
+        if let Some(handle) = self
+            .constants
+            .as_ref()
+            .and_then(|constants| constants.list_handle_at(Shared::as_ptr(items) as usize, item))
+        {
+            return Some(handle);
+        }
         // Newest last: a list read again moves to the end, and the one at the front is the one
         // that makes room.
         if let Some(at) = self
@@ -4025,11 +4103,17 @@ impl NativeListArena {
     /// machine code made; `row` is the type of a row's items (the rows of Int, Float64, Bool and
     /// Text have different descriptors, and a list of Bool and one of Int look alike).
     pub(crate) fn materialize_native_rows(&self, handle: i64, row: &Type) -> Option<Value> {
+        if let Some(list) = self.constant_origin(handle) {
+            return Some(list.clone());
+        }
         let outer = self.handle_list(handle)?;
         let encoded = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
         let mut rows = Vec::with_capacity(encoded.len());
         for row_handle in encoded {
             rows.push(match row {
+                _ if self.constant_origin(*row_handle).is_some() => {
+                    self.constant_origin(*row_handle)?.clone()
+                }
                 Type::Text => self.materialize_native_value(*row_handle)?,
                 Type::Int | Type::Bool => {
                     let list = self.int_list(*row_handle)?;
@@ -4102,6 +4186,9 @@ impl NativeListArena {
     /// `materialize_native_value` for a list of text: a text the arena stores as a value is
     /// read straight from its slot, without first asking whether the handle names a record.
     fn materialize_text_list(&self, handle: i64) -> Option<Value> {
+        if let Some(list) = self.constant_origin(handle) {
+            return Some(list.clone());
+        }
         let Some(list) = self.handle_list(handle) else {
             return self.materialize_native_value(handle);
         };
@@ -4126,7 +4213,10 @@ impl NativeListArena {
         if let Some(index) = native_backend::native_fn_immediate_index(handle) {
             return Some(Value::Function(index));
         }
-        if let Some(value) = self.constant_value(handle) {
+        if let Some(value) = self
+            .constant_value(handle)
+            .or_else(|| self.constant_origin(handle))
+        {
             return Some(value.clone());
         }
         if self.native_record(handle).is_some() {
@@ -4256,6 +4346,9 @@ impl NativeListArena {
     /// The interpreter's value for a list a native function returned: its items, with room for as
     /// many as the buffer the function built it in has, as the interpreter's own list would.
     pub(crate) fn list_result_value(&self, handle: i64, item: &guion_model::Type) -> Option<Value> {
+        if let Some(list) = self.constant_origin(handle) {
+            return Some(list.clone());
+        }
         match item {
             guion_model::Type::Float64 => {
                 let list = self.float_list(handle)?;
@@ -4373,6 +4466,24 @@ impl NativeListArena {
     /// Reads a list operand of the machine-code tier: the VM value and the item type of the
     /// descriptor the handle points at. `None` when the handle is not a descriptor this knows.
     pub(crate) fn decode_bridge_list(&self, handle: i64) -> Option<(Value, guion_model::Type)> {
+        // A constant is handed on as it is, except a list of Bool, which is read as the words
+        // any other list of Bool is.
+        match self.constant_origin(handle) {
+            Some(list @ Value::Float64List(_)) => {
+                return Some((list.clone(), guion_model::Type::Float64));
+            }
+            Some(list @ Value::List(items)) => {
+                let item = match items.first() {
+                    Some(Value::Int(_)) => Some(guion_model::Type::Int),
+                    Some(Value::Text(_)) => Some(guion_model::Type::Text),
+                    _ => None,
+                };
+                if let Some(item) = item {
+                    return Some((list.clone(), item));
+                }
+            }
+            _ => {}
+        }
         if let Some(list) = self.int_list(handle) {
             let items = unsafe { std::slice::from_raw_parts(list.data, list.len) };
             let values = items
@@ -4417,11 +4528,11 @@ impl NativeListArena {
         &mut self,
         instance: *mut Instance,
         artifact: Arc<Artifact>,
-        constants: Arc<Vec<Value>>,
+        constants: Arc<NativeConstants>,
         budget: Arc<Budget>,
         limits: VmLimits,
     ) {
-        self.constant_values = constants;
+        self.constants = Some(constants);
         if !self
             .record_lookup
             .as_ref()
@@ -5158,17 +5269,6 @@ impl NativeListArena {
             return None;
         }
         let value = match &instruction.op {
-            Op::Constant(constant) => {
-                // Past a limit, leave machine code: the interpreter raises the error.
-                if !guion_vm_core::constant_within_limits(constant, &runtime.limits) {
-                    return None;
-                }
-                let bytes = guion_vm_core::cloned_value_allocation_fast(&constant.value);
-                if bytes > 0 && !self.charge(bytes) {
-                    return None;
-                }
-                return self.constant_handle(constant, result_tag);
-            }
             Op::Show(_) | Op::Format(_) => {
                 if guion_vm_core::show_arity(&instruction.op) != Some(arguments.len())
                     || result_tag != 4
@@ -6832,27 +6932,6 @@ impl NativeListArena {
         if let Some(profile) = &self.profile {
             profile.record_guest_conditional_branch();
         }
-    }
-
-    /// The native form of a constant: a list is made once and then shared by handle; a map,
-    /// record or text is the interpreter's value, held by one more reference.
-    fn constant_handle(&mut self, constant: &guion_model::Constant, tag: i64) -> Option<i64> {
-        let (storage, item) = match (&constant.value, &constant.ty) {
-            (Value::List(items), Type::List(item)) => (Shared::as_ptr(items) as usize, item),
-            (Value::Float64List(items), Type::List(item)) => (Shared::as_ptr(items) as usize, item),
-            _ => return self.encode_bridge_value(constant.value.clone(), tag),
-        };
-        if let Some((_, handle)) = self
-            .constant_lists
-            .iter()
-            .find(|(held, _)| *held == storage)
-        {
-            return Some(*handle);
-        }
-        self.constant_lists.try_reserve(1).ok()?;
-        let handle = self.store_native_list(&constant.value, item, false)?;
-        self.constant_lists.push((storage, handle));
-        Some(handle)
     }
 
     /// `list_slice` over a list of records: `Some(result)` when the list holds records (the

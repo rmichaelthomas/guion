@@ -98,7 +98,7 @@ impl Drop for Together {
 struct TaskParts {
     tape: Option<Arc<tape::Tape>>,
     artifact: Arc<Artifact>,
-    native_constants: Arc<Vec<Value>>,
+    native_constants: Arc<crate::NativeConstants>,
     registers: Arc<RegisterPrograms>,
     native_code: Option<Arc<NativeCode>>,
     native_enabled: bool,
