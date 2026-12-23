@@ -5663,6 +5663,24 @@ fn live_local_slots_at_ip(function: &Function) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Which locals a store may have given a value by the time `ip` runs: a loop around `ip` has run
+/// the stores after it too, on the turns before.
+fn locals_stored_by(function: &Function, ip: usize) -> Vec<bool> {
+    let mut end = ip.min(function.code.len());
+    for (at, instruction) in function.code.iter().enumerate().skip(end) {
+        if matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= ip) {
+            end = at;
+        }
+    }
+    let mut stored = vec![false; function.local_count];
+    for instruction in &function.code[..end] {
+        if let Op::Store(slot) = instruction.op {
+            stored[slot] = true;
+        }
+    }
+    stored
+}
+
 fn continuation_local_tags(
     function: &Function,
     type_states: &NativeTypeStates,
@@ -5672,6 +5690,7 @@ fn continuation_local_tags(
     let Some(locals) = type_states.locals_at_ip.get(ip).and_then(Option::as_ref) else {
         return vec![-1; function.local_count];
     };
+    let stored = locals_stored_by(function, ip);
     locals
         .iter()
         .enumerate()
@@ -5685,13 +5704,7 @@ fn continuation_local_tags(
                 -1
             }
             Some(ty) => continuation_tag(ty, records),
-            None if slot >= function.parameters.len()
-                && !function.code[..ip.min(function.code.len())].iter().any(
-                    |instruction| matches!(instruction.op, Op::Store(stored) if stored == slot),
-                ) =>
-            {
-                0
-            }
+            None if slot >= function.parameters.len() && !stored[slot] => 0,
             None => -1,
         })
         .collect()

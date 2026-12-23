@@ -333,6 +333,43 @@ fn a_list_with_two_names_has_both_when_machine_code_is_left() {
     }
 }
 
+/// The same where the second holder is a local the loop gives its value after the place machine
+/// code is left at.
+#[test]
+fn a_holder_from_the_turn_before_is_there_when_machine_code_is_left() {
+    for (label, before, change, result) in [
+        (
+            "an option",
+            "    var m = {\"a\": 1}\n",
+            "        set m[\"a\"] = k\n        let held = Some(m)\n",
+            "m[\"a\"]",
+        ),
+        (
+            "a list of maps",
+            "    var m = {\"a\": 1}\n",
+            "        set m[\"a\"] = k\n        let held = [m, m]\n",
+            "m[\"a\"]",
+        ),
+        (
+            "a list in a map",
+            "    var m: Map[Text, List[Int]] = {}\n    set m[\"a\"] = [1, 2]\n",
+            "        set m[\"a\"][0] = k\n        let held = Some(m)\n",
+            "m[\"a\"][0]",
+        ),
+        (
+            "a list",
+            "    var m = [\"a\", \"b\"]\n",
+            "        set m[0] = int_to_text(k)\n        let held = m\n",
+            "len(m[0])",
+        ),
+    ] {
+        let body = format!(
+            "{before}    var z = 1\n    for k in range(n):\n        set z = z * 1000003\n{change}    print(z)\n    return {result}"
+        );
+        run(label, &body, 12, true).expect(label);
+    }
+}
+
 /// Records of two types kept in turn each go to a block of their own type that has room, so
 /// memory follows how many are kept: a few thousand took over a hundred megabytes before.
 #[test]
