@@ -1844,8 +1844,9 @@ pub struct Instance {
     channels: Arc<tasks::ChannelTable>,
     /// The commands this instance started in the background.
     processes: background::ProcessTable,
-    /// Instructions the latest invocation consumed.
+    /// Whether a limit of the run refused the latest invocation something.
     limit_refused: bool,
+    /// Instructions the latest invocation consumed.
     steps_used: u64,
 }
 

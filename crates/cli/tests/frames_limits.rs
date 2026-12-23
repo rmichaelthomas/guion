@@ -145,6 +145,7 @@ fn main() -> Unit:
     let wide = StataWriteOptions(117, o.convert_dates, false, "little", o.time_stamp, "", o.variable_labels, o.value_labels, [])
     print(is_ok(frame_write_stata_with(frame, "wide.dta", wide)))
     print(is_ok(frame_write_orc(frame, "wide.orc")))
+    print(is_ok(frame_write_hdf(frame, "wide.h5", "t")))
     var numbers: List[Int] = []
     set k = 0
     while k < 600000:
@@ -158,7 +159,7 @@ fn main() -> Unit:
 fn a_reader_at_the_memory_limit_does_not_call_a_good_file_damaged() {
     let mut app = App::new("readers");
     app.add_frames();
-    assert_eq!(app.run(WRITE, None), "true\ntrue\ntrue\n");
+    assert_eq!(app.run(WRITE, None), "true\ntrue\ntrue\ntrue\n");
     std::fs::write(app.dir.join("wide.sav"), spss_file(100_000)).unwrap();
     for (call, limit, code) in [
         (
@@ -167,6 +168,11 @@ fn a_reader_at_the_memory_limit_does_not_call_a_good_file_damaged() {
             "E_BYTES_LIMIT",
         ),
         ("frame_read_spss(\"wide.sav\")", 32_000_000, "E_BYTES_LIMIT"),
+        (
+            "frame_read_hdf(\"wide.h5\", \"t\")",
+            40_000_000,
+            "E_FRAME_FORMAT HDF5: the pickled array of `/t/block1_values` is",
+        ),
         (
             "frame_read_feather(\"packed.feather\")",
             8_000_000,

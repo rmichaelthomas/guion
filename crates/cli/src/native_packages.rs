@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -2332,27 +2333,54 @@ fn content_sha256(root: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     collect_files(root, root, &mut files)?;
     files.sort();
-    let mut digest = Sha256::new();
+    // `ring` hashes with the processor's own instructions; this runs over every file of every
+    // package each time a program starts.
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0_u8; 256 * 1024];
     digest.update(b"guion-native-package-v1\0");
-    digest.update((canonical_manifest.len() as u64).to_le_bytes());
+    digest.update(&(canonical_manifest.len() as u64).to_le_bytes());
     digest.update(canonical_manifest.as_bytes());
     for relative in files {
         if relative == Path::new("guion.toml") {
             continue;
         }
-        let bytes = fs::read(root.join(&relative)).map_err(|error| {
+        let path = root.join(&relative);
+        let unreadable = |error: std::io::Error| {
             format!(
                 "cannot read native package file {}: {error}",
-                root.join(&relative).display()
+                path.display()
             )
-        })?;
+        };
+        let mut file = fs::File::open(&path).map_err(unreadable)?;
+        let length = file.metadata().map_err(unreadable)?.len();
         let name = relative.to_string_lossy().replace('\\', "/");
-        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(&(name.len() as u64).to_le_bytes());
         digest.update(name.as_bytes());
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes);
+        digest.update(&length.to_le_bytes());
+        let mut hashed = 0;
+        loop {
+            let read = match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(unreadable(error)),
+            };
+            hashed += read as u64;
+            digest.update(&buffer[..read]);
+        }
+        if hashed != length {
+            return Err(format!(
+                "native package file {} changed while it was read",
+                path.display()
+            ));
+        }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn collect_files(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
