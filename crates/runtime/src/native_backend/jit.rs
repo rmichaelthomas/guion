@@ -168,6 +168,8 @@ struct NativeFunctionCompileProfile {
     bytecode_blocks: usize,
     cranelift_ir_blocks: usize,
     cranelift_ir_instructions: usize,
+    /// What `cold_exits` added, which the counts above leave out.
+    cranelift_ir_exit_instructions: usize,
     lowering_nanoseconds: u64,
     verification_nanoseconds: u64,
     define_nanoseconds: u64,
@@ -1185,6 +1187,7 @@ impl NativeBackend {
                     "bytecode_blocks": profile.bytecode_blocks,
                     "cranelift_ir_blocks": profile.cranelift_ir_blocks,
                     "cranelift_ir_instructions": profile.cranelift_ir_instructions,
+                    "cranelift_ir_exit_instructions": profile.cranelift_ir_exit_instructions,
                     "lowering_nanoseconds": profile.lowering_nanoseconds,
                     "verification_nanoseconds": profile.verification_nanoseconds,
                     "define_nanoseconds": profile.define_nanoseconds
@@ -6370,9 +6373,11 @@ impl NativeBackend {
             exits.extend(int2_continuation_state.map(|(block, _)| block));
             exits
         };
-        cold_exits::split(&mut context.func, ptr, &exits);
+        // What the instructions became, and apart from it what leaving machine code adds.
         let ir_blocks = context.func.layout.blocks().count();
         let ir_instructions = context.func.dfg.num_insts();
+        cold_exits::split(&mut context.func, ptr, &exits);
+        let exit_instructions = context.func.dfg.num_insts() - ir_instructions;
         let lowering_nanoseconds = lowering_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let verification_start = Instant::now();
         if let Err(errors) =
@@ -6412,6 +6417,7 @@ impl NativeBackend {
                 .count(),
             cranelift_ir_blocks: ir_blocks,
             cranelift_ir_instructions: ir_instructions,
+            cranelift_ir_exit_instructions: exit_instructions,
             lowering_nanoseconds,
             verification_nanoseconds,
             define_nanoseconds,
