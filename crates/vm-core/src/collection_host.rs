@@ -98,7 +98,7 @@ fn index_of(
 }
 
 /// The bytes a copy of a list with room for `capacity` items takes.
-fn list_bytes(floats: bool, capacity: usize) -> usize {
+pub fn list_bytes(floats: bool, capacity: usize) -> usize {
     if floats {
         size_of::<Vec<Float64>>().saturating_add(capacity.saturating_mul(size_of::<Float64>()))
     } else {
@@ -107,7 +107,7 @@ fn list_bytes(floats: bool, capacity: usize) -> usize {
 }
 
 /// The bytes a copy of a map takes: its entries. Keys and values are shared with the original.
-pub(crate) fn map_copy_bytes(map: &TextMap) -> usize {
+pub fn map_copy_bytes(map: &TextMap) -> usize {
     TextMap::ACCOUNTED_HEADER_BYTES
         .saturating_add(map.len().saturating_mul(size_of::<(SharedText, Value)>()))
 }

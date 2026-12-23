@@ -50,7 +50,7 @@ pub(crate) fn row_hole() -> i64 {
 /// The descriptor of a row, seen through what every kind of list has in common.
 ///
 /// SAFETY: `row` is a list descriptor the arena holds.
-unsafe fn row_header<'a>(row: i64) -> &'a mut NativeIntList {
+pub(crate) unsafe fn row_header<'a>(row: i64) -> &'a mut NativeIntList {
     unsafe { &mut *(row as usize as *mut NativeIntList) }
 }
 
@@ -68,7 +68,7 @@ type Addresses = std::collections::HashSet<usize, std::hash::BuildHasherDefault<
 
 impl NativeListArena {
     /// Counts a copy of a list of `len` items that stays in the arena until a safepoint.
-    fn count_row_copy(&mut self, len: usize) {
+    pub(crate) fn count_row_copy(&mut self, len: usize) {
         let bytes = len.saturating_mul(8).saturating_add(128);
         self.row_copy_bytes = self
             .row_copy_bytes
@@ -763,6 +763,10 @@ pub(crate) unsafe extern "C" fn native_list_set_held(
                 NATIVE_LIST_FLOAT_KIND => native_list_set_float_local(arena, pointer, index, value),
                 NATIVE_LIST_INT_KIND => native_list_set_int_local(arena, pointer, index, value),
                 NATIVE_LIST_BOOL_KIND => native_list_set_bool_local(arena, pointer, index, value),
+                NATIVE_LIST_HANDLE_KIND.. => {
+                    return native_list_set_handle(&mut *arena, list, index, value, kind)
+                        .unwrap_or(0);
+                }
                 _ => std::ptr::null_mut(),
             };
             updated as usize as i64
@@ -986,18 +990,22 @@ pub(crate) unsafe extern "C" fn native_list_remove(
     unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index)) }.unwrap_or(0)
 }
 
-/// Whether two values are one map or set: the same storage.
-fn same_value(left: &Value, right: &Value) -> bool {
+/// Whether two values are one map, set, record or list: the same storage.
+pub(crate) fn same_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Map(left), Value::Map(right)) => Shared::ptr_eq(left, right),
+        (Value::List(left), Value::List(right)) => Shared::ptr_eq(left, right),
+        (Value::Float64List(left), Value::Float64List(right)) => Shared::ptr_eq(left, right),
         (Value::Record(_, left), Value::Record(_, right)) => Shared::ptr_eq(left, right),
         _ => false,
     }
 }
 
-/// How many values hold the storage of a map or set.
-fn holders(value: &Value) -> usize {
+/// How many values hold the storage of a map, set, record or list.
+pub(crate) fn holders(value: &Value) -> usize {
     match value {
+        Value::List(items) => Shared::strong_count(items),
+        Value::Float64List(items) => Shared::strong_count(items),
         Value::Map(map) => Shared::strong_count(map),
         Value::Record(_, fields) => Shared::strong_count(fields),
         _ => 1,
@@ -1005,7 +1013,7 @@ fn holders(value: &Value) -> usize {
 }
 
 /// Whether `value` is the map or set `target` or holds it anywhere.
-fn holds_value(value: &Value, target: &Value, looked_at: &mut usize) -> bool {
+pub(crate) fn holds_value(value: &Value, target: &Value, looked_at: &mut usize) -> bool {
     *looked_at = looked_at.saturating_add(1);
     if same_value(value, target) {
         return true;
@@ -1048,7 +1056,7 @@ fn holds_value(value: &Value, target: &Value, looked_at: &mut usize) -> bool {
 }
 
 /// A map or set with storage of its own.
-fn copied_value(value: &Value) -> Value {
+pub(crate) fn copied_value(value: &Value) -> Value {
     match value {
         Value::Map(map) => Value::Map(Shared::new(map.as_ref().clone())),
         Value::Record(name, fields) => Value::Record(
@@ -1088,17 +1096,32 @@ impl NativeListArena {
         let Some(value) = self.value(target) else {
             return false;
         };
+        let mut looked_at = 0;
+        let found = self.name_holds(held, target, value, &mut looked_at);
+        self.holders_searched = self.holders_searched.saturating_add(looked_at);
+        found
+    }
+
+    /// Whether what a name of the function holds is `value` or holds it anywhere. `target` is the
+    /// handle of the value, 0 when it has none.
+    pub(crate) fn name_holds(
+        &self,
+        held: i64,
+        target: i64,
+        value: &Value,
+        looked_at: &mut usize,
+    ) -> bool {
         // Held by a value, it is held twice: only the lists and options of machine code hold a
         // handle, which the count does not show.
         let counted = holders(value) > 1;
         let mut pending = vec![held];
-        let mut looked_at = 0;
-        let mut found = false;
         while let Some(handle) = pending.pop() {
-            looked_at += 1;
+            *looked_at += 1;
+            if handle == 0 {
+                continue;
+            }
             if handle == target {
-                found = true;
-                break;
+                return true;
             }
             if let Some(list) = self.handle_list(handle) {
                 // SAFETY: a descriptor's data holds `len` words while the arena lives.
@@ -1109,15 +1132,13 @@ impl NativeListArena {
                 }
             } else if counted {
                 if let Some(held) = self.value(handle) {
-                    if holds_value(held, value, &mut looked_at) {
-                        found = true;
-                        break;
+                    if holds_value(held, value, looked_at) {
+                        return true;
                     }
                 }
             }
         }
-        self.holders_searched = self.holders_searched.saturating_add(looked_at);
-        found
+        false
     }
 
     /// Whether the interpreter would find the map or set at `handle` held once, from what machine
@@ -1215,11 +1236,17 @@ impl NativeListArena {
     /// any more: what is left of earlier turns of a loop. `living` holders stay. The newest places
     /// are looked at first, and no more of them than copying the map (and `room` items) would
     /// take.
-    fn forget_dead_holders(&mut self, value: &Value, living: usize, room: usize) {
-        let Value::Map(map) = value else { return };
-        let most = map.len().saturating_add(room).saturating_mul(4).max(16);
+    pub(crate) fn forget_dead_holders(&mut self, value: &Value, living: usize, room: usize) {
+        let len = match value {
+            Value::Map(map) => map.len(),
+            Value::List(items) => items.len(),
+            Value::Float64List(items) => items.len(),
+            Value::Record(_, fields) => fields.len(),
+            _ => return,
+        };
+        let most = len.saturating_add(room).saturating_mul(4).max(16);
         for held in self.values.iter_mut().rev().take(most) {
-            if Shared::strong_count(map) <= living {
+            if holders(value) <= living {
                 break;
             }
             if same_value(held, value) {

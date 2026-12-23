@@ -29,6 +29,7 @@ mod jit;
 mod machine_stack;
 #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod near_memory;
+pub(crate) mod paths;
 #[cfg(feature = "jit")]
 pub use jit::live_native_modules;
 #[cfg(feature = "jit")]
@@ -221,6 +222,20 @@ pub(crate) fn native_record_bridge_index(tag: i64) -> Option<usize> {
         return None;
     }
     usize::try_from(NATIVE_BRIDGE_TAG_NATIVE_RECORD_BASE.checked_sub(tag)?).ok()
+}
+
+/// The tag of a list of machine code's own that an operation takes as the interpreter's value,
+/// from the number of its type (`intern_type`).
+const NATIVE_BRIDGE_TAG_LIST_BASE: i64 = 1024;
+
+#[cfg(feature = "jit")]
+pub(crate) fn native_list_bridge_tag(ty: &Type) -> i64 {
+    NATIVE_BRIDGE_TAG_LIST_BASE.saturating_add(crate::intern_type(ty))
+}
+
+pub(crate) fn native_list_bridge_type(tag: i64) -> Option<i64> {
+    tag.checked_sub(NATIVE_BRIDGE_TAG_LIST_BASE)
+        .filter(|index| *index >= 0)
 }
 
 pub(crate) const NATIVE_TAGGED_RESULT_OK: i64 = 1;
@@ -1072,7 +1087,7 @@ pub(crate) fn releases_operands(operation: i64) -> bool {
 
 /// The runtime functions that change a list in place or a copy of it (see `native_rows`): their
 /// names, and how many words each takes after the arena.
-pub(crate) const COLLECTION_HELPERS: [(&str, usize); 9] = [
+pub(crate) const COLLECTION_HELPERS: [(&str, usize); 11] = [
     ("take_row", 4),
     ("put_row", 4),
     ("rows_enter", 1),
@@ -1082,6 +1097,8 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 9] = [
     ("list_remove", 4),
     ("holds_value", 2),
     ("row_alone", 3),
+    ("update_path", 3),
+    ("map_list", 3),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -1235,6 +1252,9 @@ pub(crate) struct NativeCode {
     updates_rows: Vec<bool>,
     /// The constants the code holds the addresses of, kept for as long as the code is.
     constants: Arc<NativeConstants>,
+    /// The updates inside maps the code holds the addresses of.
+    #[allow(clippy::vec_box)]
+    _path_plans: Vec<Box<crate::PathPlan>>,
     /// The machine stack one level of native calls can take when a compiled function is
     /// recursive, in bytes; 0 when none is.
     level_stack_bytes: usize,
@@ -2887,8 +2907,9 @@ pub(crate) fn counted_list_push_local(
 /// The list locals of a function that updates in place a list another of its locals may hold too
 /// (`for x in xs` gives the list a second name, as `let ys = xs` does): those that hold only
 /// lists the function makes, every name of which it can compare where it makes an update, as the
-/// interpreter counts the holders there. Empty where no update needs that. Only lists of numbers
-/// are compared: a safepoint leaves those where they are, so a name stays what it was.
+/// interpreter counts the holders there. Empty where no update needs that. A safepoint leaves
+/// lists of numbers where they are and stores any other again under one new handle for all of its
+/// names (`is_followed_list`).
 pub(crate) fn followed_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
     local_fact(LocalFact::Followed, function, || {
         find_followed_list_locals(function, functions)
@@ -4165,6 +4186,12 @@ fn find_native_types(
     }
     let is_numeric = |ty: &Type| matches!(ty, Type::Int | Type::Float64);
     let is_native_item = |ty: &Type| is_numeric(ty) || *ty == Type::Bool;
+    // An item a list keeps by its handle, or as a block of words of its own.
+    let is_kept_item = |ty: &Type| {
+        *ty == Type::Text
+            || layout_record_index(ty, records).is_some()
+            || native_value_record(ty, records)
+    };
     let is_native_list_item = |ty: &Type| {
         is_native_item(ty)
             || matches!(
@@ -5340,6 +5367,7 @@ fn find_native_types(
                 let list_type = state.locals.get(*slot)?.as_ref()?;
                 if !matches!(list_type, Type::List(item) if **item == value
                     && (is_native_item(item)
+                        || is_kept_item(item)
                         || (takes_rows && collections::is_number_list(item))))
                 {
                     return None;
@@ -5383,6 +5411,23 @@ fn find_native_types(
                 };
                 let row = (**row).clone();
                 state.stack.push(row);
+            }
+            Op::CollectionLocal(function, slot) if *function == paths::READ_RECORD => {
+                if state.stack.pop()? != Type::Int {
+                    return None;
+                }
+                let Type::List(item) = state.locals.get(*slot)?.as_ref()? else {
+                    return None;
+                };
+                let Type::Record(name) = &**item else {
+                    return None;
+                };
+                let record = records.iter().position(|record| record.name == *name)?;
+                if collections::record_may_hold_a_list(record, records) {
+                    return None;
+                }
+                let record = (**item).clone();
+                state.stack.push(record);
             }
             Op::Collection(changed) | Op::CollectionLocal(changed, _) => {
                 let start = state.stack.len().checked_sub(stack_effect(op)?.0)?;
@@ -5443,6 +5488,21 @@ fn find_native_types(
             }
         }
     }
+    // An update of a list of texts or records looks at who holds the list as a push does.
+    for (ip, instruction) in function.code.iter().enumerate() {
+        let Op::ListSetLocal(slot) = instruction.op else {
+            continue;
+        };
+        let kept = stack_at_ip
+            .get(ip)
+            .and_then(Option::as_ref)
+            .and_then(|stack| stack.last())
+            .is_some_and(is_kept_item);
+        if kept && !is_followed(slot) && !list_local_is_exclusive_in(function, functions, slot) {
+            *blocking_ip = Some(ip);
+            return None;
+        }
+    }
     // A push to a list local whose holders are counted at run time (`counted_list_push_local`)
     // is made in machine code for lists of `Int` and `Bool`, whose copies the arena makes as the
     // interpreter makes them.
@@ -5451,14 +5511,14 @@ fn find_native_types(
             let Some(slot) = collections::list_update_slot(&instruction.op) else {
                 continue;
             };
-            let numbers = locals_at_ip
+            let followed = locals_at_ip
                 .get(ip)
                 .and_then(Option::as_ref)
                 .is_none_or(|locals| {
-                    matches!(locals.get(slot), Some(Some(ty)) if collections::is_number_list(ty))
+                    matches!(locals.get(slot), Some(Some(ty)) if collections::is_followed_list(ty))
                 });
             if is_followed(slot)
-                && !numbers
+                && !followed
                 && !takes_from[slot]
                 && !list_local_is_exclusive_in(function, functions, slot)
             {
@@ -5838,7 +5898,17 @@ fn find_arena_allocation_sites(artifact: &Artifact, lists: bool) -> Vec<Vec<bool
                                 collections::updates_value(*function) || lists
                             }
                             Op::ListSetLocal(slot) | Op::ListPushLocal(slot) => {
-                                lists && copied_updates[*slot]
+                                lists
+                                    && (copied_updates[*slot]
+                                        // The list keeps a copy of the record's words, and the
+                                        // one it replaces stays until a safepoint.
+                                        || (matches!(op, Op::ListSetLocal(_))
+                                            && type_states
+                                                .as_ref()
+                                                .and_then(|states| states.stack_at_ip.get(ip))
+                                                .and_then(Option::as_ref)
+                                                .and_then(|stack| stack.last())
+                                                .is_some_and(|ty| matches!(ty, Type::Record(_)))))
                             }
                             // A closure is an arena handle; a function that captures nothing is
                             // a word.
@@ -6286,6 +6356,7 @@ fn native_eligibility_report(
     artifact: &Artifact,
     native_value_bridge_enabled: bool,
     limits: &guion_vm_core::VmLimits,
+    updates: &[paths::PathUpdates],
 ) -> (Vec<bool>, Vec<Option<NativeFunctionRejectionProfile>>) {
     let call_depth_limit = limits.call_depth_limit;
     let max_integer_digits = limits.max_integer_digits;
@@ -6372,12 +6443,24 @@ fn native_eligibility_report(
                 });
             }
             let mut blocking_ip = None;
-            let types = infer_native_types(
+            let mut types = infer_native_types(
                 function,
                 &artifact.functions,
                 &artifact.records,
                 &mut blocking_ip,
             );
+            if let Some(ip) = types.as_ref().and_then(|types| {
+                paths::unseen_holder(
+                    function,
+                    &artifact.functions,
+                    &artifact.records,
+                    types,
+                    &updates[index],
+                )
+            }) {
+                blocking_ip = Some(ip);
+                types = None;
+            }
             if let Some(append_ip) = types
                 .as_ref()
                 .and_then(|types| text_append_to_local(function, types))
@@ -7176,6 +7259,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::Array(function, _) => (function.arity(), 1),
         Op::List(function) => (function.arity(), 1),
         Op::Collection(function) => (function.arity(), 1),
+        Op::CollectionLocal(function, _) if *function == paths::READ_RECORD => (1, 1),
         Op::CollectionLocal(function, _) => (
             function.arity().checked_sub(1)?,
             usize::from(*function == guion_model::CollectionFunction::TakeItem),

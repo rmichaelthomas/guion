@@ -96,6 +96,11 @@ pub(crate) struct NativeBackend {
     list_push_local_counted: FuncId,
     /// `COLLECTION_HELPERS`, in its order.
     collection_helpers: Vec<FuncId>,
+    /// The updates inside maps, by function (see `paths`), and what the code made for them holds
+    /// the addresses of.
+    path_updates: Vec<paths::PathUpdates>,
+    #[allow(clippy::vec_box)]
+    path_plans: Vec<Box<crate::PathPlan>>,
     list_set_value: FuncId,
     array_f64_target: FuncId,
     array_f64_raise: FuncId,
@@ -273,11 +278,17 @@ impl NativeBackend {
             .as_ref()
             .filter(|reachable| reachable.contains(&false))
             .map(|reachable| without_unreached(artifact, reachable));
-        let artifact = &*erased_maps(reached.as_ref().unwrap_or(artifact));
+        let (stepped, path_updates) =
+            paths::step_updates(erased_maps(reached.as_ref().unwrap_or(artifact)));
+        let artifact = &*stepped;
         // Dropped before the functions are.
         let _kept = KeptAnalyses::new();
-        let (mut eligible, mut rejection_profiles) =
-            native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
+        let (mut eligible, mut rejection_profiles) = native_eligibility_report(
+            artifact,
+            cfg!(feature = "native-value-bridge"),
+            limits,
+            &path_updates,
+        );
         // Compiling costs far more than most library functions a program imports but never
         // calls would ever return. The reachable set is closed under calls, so what remains
         // eligible can still call everything it needs.
@@ -946,6 +957,8 @@ impl NativeBackend {
             list_push_value: list_push_value_id,
             list_push_local_counted: list_push_local_counted_id,
             collection_helpers,
+            path_updates,
+            path_plans: Vec::new(),
             list_set_value: list_set_value_id,
             array_f64_target: array_f64_target_id,
             array_f64_raise: array_f64_raise_id,
@@ -1213,9 +1226,13 @@ impl NativeBackend {
         artifact: &Artifact,
         limits: &guion_vm_core::VmLimits,
     ) -> guion_json::Value {
-        let artifact = &*erased_maps(artifact);
-        let (_, rejected) =
-            native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
+        let (stepped, path_updates) = paths::step_updates(erased_maps(artifact));
+        let (_, rejected) = native_eligibility_report(
+            &stepped,
+            cfg!(feature = "native-value-bridge"),
+            limits,
+            &path_updates,
+        );
         guion_json::json!({
             "functions": [],
             "rejected_functions": rejected.into_iter().flatten().map(|profile| {
@@ -1249,6 +1266,7 @@ impl NativeBackend {
         let module = std::mem::replace(&mut self.module, ModuleMemory(None));
         Arc::new(NativeCode {
             _pages: CodePages(std::sync::Mutex::new(module)),
+            _path_plans: std::mem::take(&mut self.path_plans),
             functions: self
                 .functions
                 .iter()
@@ -2395,6 +2413,36 @@ impl NativeBackend {
                                 instruction_stack.len(),
                                 records,
                             );
+                            // A list read before is read again from the copy of it machine code
+                            // has.
+                            let known = matches!(result_type, Type::List(item)
+                                if !matches!(**item, Type::Record(_)))
+                            .then(|| {
+                                let helper = collection_helper(
+                                    &mut self.module,
+                                    builder.func,
+                                    emit_rows::MAP_LIST,
+                                );
+                                let ty = builder
+                                    .ins()
+                                    .iconst(types::I64, crate::intern_type(result_type));
+                                let call =
+                                    builder.ins().call(helper, &[arena_pointer, map, key, ty]);
+                                let list = builder.inst_results(call)[0];
+                                let done = builder.create_block();
+                                builder.append_block_param(done, types::I64);
+                                let unknown = builder.create_block();
+                                builder.ins().brif(
+                                    list,
+                                    done,
+                                    &[BlockArg::Value(list)],
+                                    unknown,
+                                    &[],
+                                );
+                                builder.switch_to_block(unknown);
+                                builder.seal_block(unknown);
+                                done
+                            });
                             let value = emit_native_direct_operation_call(
                                 &mut builder,
                                 ptr,
@@ -2422,6 +2470,15 @@ impl NativeBackend {
                                 &instruction_stack,
                                 &stack_tags,
                             );
+                            let value = match known {
+                                Some(done) => {
+                                    builder.ins().jump(done, &[BlockArg::Value(value)]);
+                                    builder.switch_to_block(done);
+                                    builder.seal_block(done);
+                                    builder.block_params(done)[0]
+                                }
+                                None => value,
+                            };
                             stack.push(value);
                         } else {
                             last_read = stack.last().map(|at| (ip, *at));
@@ -4543,6 +4600,9 @@ impl NativeBackend {
                         let operation_index = native_direct_operation_index(&instruction.op)
                             .ok_or_else(|| "missing native map set operation".to_owned())?;
                         let mut argument_tag_overrides = vec![None; arguments.len()];
+                        if matches!(value_type, Type::List(_)) {
+                            argument_tag_overrides[2] = Some(native_list_bridge_tag(&value_type));
+                        }
                         if let Type::Record(name) = &value_type {
                             if let Some(record_index) = records.iter().position(|record| {
                                 record.name == *name
@@ -4570,6 +4630,27 @@ impl NativeBackend {
                             &stack_tags,
                         )?;
                         stack.push(result);
+                    }
+                    Op::CollectionLocal(function, slot) if *function == paths::READ_RECORD => {
+                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list = builder.use_var(local_vars[*slot]);
+                        let inside = emit_rows::within(&mut builder, list, list_index);
+                        let read = builder.create_block();
+                        let exit_args = step_exit_args(
+                            &mut builder,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                        );
+                        builder.ins().brif(inside, read, &[], fallback, &exit_args);
+                        builder.switch_to_block(read);
+                        builder.seal_block(read);
+                        let address = emit_rows::item_address(&mut builder, list, list_index);
+                        stack.push(
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), address, 0),
+                        );
                     }
                     Op::CollectionLocal(CollectionFunction::TakeItem, slot) => {
                         let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -4677,7 +4758,7 @@ impl NativeBackend {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let row = builder.use_var(local_vars[*slot]);
                         let kind = match &held_types[*slot] {
-                            Some(Type::List(item)) => native_list_kind(item),
+                            Some(Type::List(item)) => native_kept_list_kind(item, records),
                             _ => None,
                         }
                         .ok_or_else(|| "unsupported native row".to_owned())?;
@@ -4844,6 +4925,107 @@ impl NativeBackend {
                             None => stack.push(updated),
                         }
                     }
+                    // An update inside the map: the key is one of its steps.
+                    Op::CollectionLocal(_, slot)
+                        if self
+                            .path_updates
+                            .get(index)
+                            .is_some_and(|updates| updates.contains_key(&ip)) =>
+                    {
+                        stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let update = self.path_updates[index][&ip].clone();
+                        let locals = type_states.locals_at_ip[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing local types".to_owned())?;
+                        let local_type = |slot: usize| {
+                            locals
+                                .get(slot)
+                                .cloned()
+                                .flatten()
+                                .ok_or_else(|| "missing path operand type".to_owned())
+                        };
+                        let root_type = local_type(*slot)?;
+                        let below = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing stack types".to_owned())?;
+                        let mut holders = Vec::new();
+                        let mut unseen = 0;
+                        for (other, ty) in held_types.iter().enumerate() {
+                            let Some(ty) = ty else { continue };
+                            if matches!(ty, Type::Fn(_, _)) {
+                                unseen |= crate::VALUE_MAY_BE_HELD;
+                            }
+                            if other != *slot {
+                                holders.push((ty.clone(), builder.use_var(local_vars[other])));
+                            }
+                        }
+                        holders.extend(below.iter().cloned().zip(stack.iter().copied()));
+                        let mut inside = Vec::new();
+                        paths::held_types_inside(&root_type, records, &mut inside);
+                        if inside
+                            .iter()
+                            .any(|ty| constants_contain_value(all_functions, ty, records))
+                        {
+                            unseen |= crate::VALUE_MAY_BE_CONSTANT;
+                        }
+                        holders.retain(|(ty, _)| {
+                            paths::holds_interpreter_values(ty, records)
+                                && inside
+                                    .iter()
+                                    .any(|held| held == ty || may_contain_value(ty, held, records))
+                        });
+                        // Those that can hold the map itself come first.
+                        let (mut names, others): (Vec<_>, Vec<_>) =
+                            holders.into_iter().partition(|(ty, _)| {
+                                *ty == root_type || may_contain_value(ty, &root_type, records)
+                            });
+                        let roots = names.len();
+                        names.extend(others);
+                        let operands = update.locals();
+                        let types = operands
+                            .iter()
+                            .map(|slot| local_type(*slot))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let plan = crate::PathPlan::new(
+                            &update,
+                            &root_type,
+                            &types,
+                            roots,
+                            unseen,
+                            instruction.span,
+                            records,
+                        )
+                        .ok_or_else(|| "unsupported update inside a map".to_owned())?;
+                        let mut words: Vec<_> = operands
+                            .iter()
+                            .map(|slot| builder.use_var(local_vars[*slot]))
+                            .collect();
+                        words.extend(names.into_iter().map(|(_, name)| name));
+                        let root = builder.use_var(local_vars[*slot]);
+                        let helper = collection_helper(
+                            &mut self.module,
+                            builder.func,
+                            emit_rows::UPDATE_PATH,
+                        );
+                        let updated = emit_rows::emit_update_path(
+                            &mut builder,
+                            helper,
+                            arena_pointer,
+                            &plan,
+                            root,
+                            &words,
+                        );
+                        self.path_plans.push(plan);
+                        emit_or_fallback(
+                            &mut builder,
+                            updated,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        builder.def_var(local_vars[*slot], updated);
+                    }
                     Op::Collection(changed) | Op::CollectionLocal(changed, _) => {
                         // A map or a set, which the arena holds as the interpreter's value.
                         let local = match instruction.op {
@@ -4953,6 +5135,47 @@ impl NativeBackend {
                             Some(slot) => builder.def_var(local_vars[slot], updated),
                             None => stack.push(updated),
                         }
+                    }
+                    // A list of texts or records nothing else in the function holds.
+                    Op::ListSetLocal(slot)
+                        if stack_types[ip]
+                            .as_ref()
+                            .and_then(|types| types.last())
+                            .is_some_and(|ty| matches!(ty, Type::Text | Type::Record(_))) =>
+                    {
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list = builder.use_var(local_vars[*slot]);
+                        let kind = stack_types[ip]
+                            .as_ref()
+                            .and_then(|types| types.last())
+                            .and_then(|item| native_kept_list_kind(item, records))
+                            .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let helper = collection_helper(
+                            &mut self.module,
+                            builder.func,
+                            emit_rows::LIST_SET_HELD,
+                        );
+                        let updated = emit_rows::emit_set_row_item(
+                            &mut builder,
+                            helper,
+                            arena_pointer,
+                            list,
+                            list_index,
+                            value,
+                            kind,
+                            &[],
+                            self.count_guest_branch.is_some(),
+                        );
+                        emit_or_fallback(
+                            &mut builder,
+                            updated,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        builder.def_var(local_vars[*slot], updated);
                     }
                     Op::ListSetLocal(slot) => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -6877,6 +7100,7 @@ fn emit_native_make_record_call(
         let tag = match native_record {
             Some(record_index) => native_record_bridge_tag(record_index)
                 .ok_or_else(|| "native record tag overflow".to_owned())?,
+            None if matches!(ty, Type::List(_)) => native_list_bridge_tag(ty),
             None => native_bridge_tag(ty),
         };
         let tag = builder.ins().iconst(types::I64, tag);
@@ -7803,6 +8027,16 @@ fn emit_sole_holder(
     let one = builder.ins().iconst(types::I8, 1);
     let not_held = builder.ins().bxor(held, one);
     builder.ins().band(owned, not_held)
+}
+
+/// How a list keeps its items (`native_list_kind`): records of words as copies of its own.
+fn native_kept_list_kind(item: &Type, records: &[guion_model::RecordDefinition]) -> Option<i64> {
+    match layout_record_index(item, records) {
+        Some(index) => i64::try_from(index)
+            .ok()?
+            .checked_add(crate::NATIVE_LIST_RECORD_KIND),
+        None => native_list_kind(item),
+    }
 }
 
 fn native_list_set_function(

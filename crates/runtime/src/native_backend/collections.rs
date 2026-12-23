@@ -57,6 +57,13 @@ pub(crate) fn is_number_list(ty: &Type) -> bool {
     matches!(ty, Type::List(item) if native_scalar(item))
 }
 
+/// A list whose holders are followed through the names a function gives it (see
+/// `followed_list_locals`): one of numbers, or of texts or records.
+pub(crate) fn is_followed_list(ty: &Type) -> bool {
+    is_number_list(ty)
+        || matches!(ty, Type::List(item) if matches!(**item, Type::Text | Type::Record(_)))
+}
+
 /// A list of such lists, whose rows are updated in place.
 pub(crate) fn is_number_rows(ty: &Type) -> bool {
     matches!(ty, Type::List(row) if is_number_list(row))
@@ -319,7 +326,14 @@ pub(crate) fn compared_locals(
     let rows = tracks_rows(function, functions);
     let lists = !followed_list_locals(function, functions).is_empty();
     let mut updated: Vec<Type> = Vec::new();
+    // What a map holds may be changed inside it (see `paths`).
+    let mut inside: Vec<Type> = Vec::new();
     for (ip, instruction) in function.code.iter().enumerate() {
+        if let Op::CollectionLocal(CollectionFunction::MapRemove, slot) = instruction.op {
+            if let Some(Some(ty)) = types.get(slot) {
+                paths::held_types_inside(ty, records, &mut inside);
+            }
+        }
         let changed = match instruction.op {
             Op::CollectionLocal(changed, slot) if updates_value(changed) => {
                 types.get(slot).cloned().flatten()
@@ -341,10 +355,15 @@ pub(crate) fn compared_locals(
         .map(|ty| {
             ty.as_ref().is_some_and(|ty| {
                 (rows && (is_number_list(ty) || is_number_rows(ty)))
-                    || (lists && is_number_list(ty))
+                    || (lists && is_followed_list(ty))
                     || updated
                         .iter()
                         .any(|changed| changed == ty || may_contain_value(ty, changed, records))
+                    || (!inside.is_empty()
+                        && paths::holds_interpreter_values(ty, records)
+                        && inside
+                            .iter()
+                            .any(|held| held == ty || may_contain_value(ty, held, records)))
             })
         })
         .collect()

@@ -43,6 +43,8 @@ pub use grants::{
 };
 mod native_arena;
 mod native_constants;
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+mod native_paths;
 mod native_rows;
 mod replay_skip;
 pub use native_arena::native_safepoint_reclamations;
@@ -51,6 +53,7 @@ use native_arena::*;
 #[doc(hidden)]
 pub use native_backend::live_native_modules;
 use native_constants::NativeConstants;
+use native_paths::*;
 use native_rows::*;
 mod http_client;
 mod json_decode;
@@ -1912,6 +1915,8 @@ impl Instance {
                     native_list_remove as *const () as *const u8,
                     native_holds_value as *const () as *const u8,
                     native_row_alone as *const () as *const u8,
+                    native_update_path as *const () as *const u8,
+                    native_map_list as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
@@ -11591,44 +11596,12 @@ unsafe extern "C" fn native_list_push(
                 None
             };
             let mut pushed_row = false;
-            let value = if record_index.is_some() {
-                value
-            } else {
-                // A Text item: the handle must name a text within the limit; an Array item, an
-                // array the arena holds.
-                // A record the arena holds as a value (one with a Text, Array or other field
-                // that is not a block of words) or a map is checked as the interpreter checks a pushed
-                // value.
-                let record_limits = arena
-                    .runtime_context
-                    .as_ref()
-                    .map(|context| &context.limits);
-                // A row: the descriptor of a list machine code made, whose items were checked
-                // when they were made.
-                let row = arena.int_list(value).is_some()
-                    || arena.float_list(value).is_some()
-                    || arena.handle_list(value).is_some();
-                pushed_row = row;
-                let within = row
-                    || arena
-                        .constant_value(value)
-                        .or_else(|| arena.value(value))
-                        .is_some_and(|item| match item {
-                            Value::Text(text) => text.len() <= limits.1,
-                            Value::Array(_) => true,
-                            Value::Record(_, _) | Value::Map(_) => {
-                                record_limits.is_some_and(|limits| {
-                                    guion_vm_core::stored_limit_error(item, limits, Span::default())
-                                        .is_none()
-                                })
-                            }
-                            _ => false,
-                        });
-                if !within {
-                    return 0;
+            if record_index.is_none() {
+                match handle_item(arena, value) {
+                    Some(list) => pushed_row = list,
+                    None => return 0,
                 }
-                value
-            };
+            }
             let descriptor = unsafe { &mut *(list.cast::<NativeHandleList>()) };
             if !descriptor.owned || descriptor.len >= max_items {
                 return 0;
@@ -11690,6 +11663,87 @@ unsafe extern "C" fn native_list_push(
         }
         _ => 0,
     }
+}
+
+/// Whether `value` is a list machine code made.
+fn is_native_list(arena: &NativeListArena, value: i64) -> bool {
+    arena.int_list(value).is_some()
+        || arena.float_list(value).is_some()
+        || arena.handle_list(value).is_some()
+}
+
+/// Whether what the handle `value` names is a list machine code made, where a list may hold it:
+/// such a list, whose items were checked when they were made, a text within the limit, an array
+/// the arena holds, or a record the arena holds as a value (one with a Text, Array or other field
+/// that is not a block of words) or a map the interpreter would store. `None` for anything else.
+fn handle_item(arena: &NativeListArena, value: i64) -> Option<bool> {
+    let Some(item) = arena.constant_value(value).or_else(|| arena.value(value)) else {
+        return is_native_list(arena, value).then_some(true);
+    };
+    let limits = &arena.runtime_context.as_ref()?.limits;
+    let fits = match item {
+        Value::Text(text) => text.len() <= limits.max_text_bytes,
+        Value::Array(_) => true,
+        Value::Record(_, _) | Value::Map(_) => {
+            guion_vm_core::stored_limit_error(item, limits, Span::default()).is_none()
+        }
+        _ => false,
+    };
+    fits.then_some(false)
+}
+
+/// `set xs[index] = value` on a list of texts or records: in place when the list is marked owned,
+/// and otherwise on a copy, charged as the interpreter charges it. Returns the list the local
+/// holds after it, or 0 when the interpreter must run the function.
+///
+/// SAFETY: `list` is a list of handles the arena or the program holds.
+unsafe fn native_list_set_handle(
+    arena: &mut NativeListArena,
+    list: i64,
+    index: i64,
+    value: i64,
+    kind: i64,
+) -> Option<i64> {
+    // SAFETY: as above.
+    let header = unsafe { native_list_header(arena, list, NATIVE_LIST_HANDLE_KIND) }?;
+    let index = usize::try_from(index)
+        .ok()
+        .filter(|index| *index < header.len)?;
+    let record = (kind >= NATIVE_LIST_RECORD_KIND)
+        .then(|| usize::try_from(kind - NATIVE_LIST_RECORD_KIND).ok())
+        .flatten();
+    if record.is_none() {
+        handle_item(arena, value)?;
+    }
+    let sole = header.owned && !header.copy_on_write;
+    let bytes =
+        size_of::<Vec<Value>>().saturating_add(header.len.saturating_mul(size_of::<Value>()));
+    if !sole && !arena.charge(bytes) {
+        return None;
+    }
+    arena.record_list_set_operation();
+    let value = match record {
+        // The list keeps the arena's copy of the record's words.
+        // The one it replaces stays in the arena until a safepoint, so it counts towards one.
+        Some(record) => {
+            let kept = arena.store_native_record_copy(value, record)?;
+            // SAFETY: the arena's own copy, just made.
+            let words = unsafe { (*(kept as usize as *const NativeRecord)).len };
+            arena.count_row_copy(words.saturating_add(2));
+            kept
+        }
+        None => value,
+    };
+    if sole {
+        // SAFETY: `index` is below the descriptor's length, and the list is the arena's own.
+        unsafe { row_header(list).data.add(index).write(value) };
+        return Some(list);
+    }
+    arena.record_list_set_copy(header.len, bytes);
+    // SAFETY: nothing has changed the list since its header was read.
+    let mut words = unsafe { header.words() };
+    words[index] = value;
+    native_store_updated_list(arena, NATIVE_LIST_HANDLE_KIND, false, words)
 }
 
 /// A list of the arena's own with the items of `list` and the room the interpreter's has, marked

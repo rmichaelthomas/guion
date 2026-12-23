@@ -18,6 +18,8 @@ pub(super) const LIST_INSERT: usize = 5;
 pub(super) const LIST_REMOVE: usize = 6;
 pub(super) const HOLDS_VALUE: usize = 7;
 pub(super) const ROW_ALONE: usize = 8;
+pub(super) const UPDATE_PATH: usize = 9;
+pub(super) const MAP_LIST: usize = 10;
 
 /// Where the marks of a list descriptor start: `owned`, `copy_on_write`, `inline_storage` and
 /// `row`, a byte each, read as one word.
@@ -78,7 +80,11 @@ fn marks_of(builder: &mut FunctionBuilder<'_>, list: IrValue) -> IrValue {
         .load(types::I32, MemFlagsData::new(), list, MARKS)
 }
 
-fn item_address(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue) -> IrValue {
+pub(super) fn item_address(
+    builder: &mut FunctionBuilder<'_>,
+    list: IrValue,
+    index: IrValue,
+) -> IrValue {
     let data = builder
         .ins()
         .load(types::I64, MemFlagsData::new(), list, DATA);
@@ -86,7 +92,7 @@ fn item_address(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue
     builder.ins().iadd(data, offset)
 }
 
-fn within(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue) -> IrValue {
+pub(super) fn within(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue) -> IrValue {
     let len = builder
         .ins()
         .load(types::I64, MemFlagsData::new(), list, LEN);
@@ -270,7 +276,9 @@ pub(super) fn emit_set_row_item(
     let done = builder.create_block();
     builder.append_block_param(done, types::I64);
     let slow = builder.create_block();
-    if !counted {
+    // The runtime looks at a text or a record before it is kept.
+    let number = kind < crate::NATIVE_LIST_HANDLE_KIND;
+    if !counted && number {
         builder.set_cold_block(slow);
         let quick = builder.create_block();
         let marks = marks_of(builder, row);
@@ -359,4 +367,24 @@ pub(super) fn emit_row_alone(
     builder.switch_to_block(done);
     builder.seal_block(done);
     builder.block_params(done)[0]
+}
+
+/// An update inside the map `root` (see `paths`): the map the local holds from then on, 0 when
+/// the interpreter must run the function. `words` are the operands, then the names that may hold
+/// something the update changes.
+pub(super) fn emit_update_path(
+    builder: &mut FunctionBuilder<'_>,
+    helper: FuncRef,
+    arena: IrValue,
+    plan: &crate::PathPlan,
+    root: IrValue,
+    words: &[IrValue],
+) -> IrValue {
+    let words_at = spill(builder, root, &[words]);
+    let plan = builder
+        .ins()
+        .iconst(types::I64, std::ptr::from_ref(plan) as usize as i64);
+    let count = builder.ins().iconst(types::I64, words.len() as i64 + 1);
+    let call = builder.ins().call(helper, &[arena, plan, words_at, count]);
+    builder.inst_results(call)[0]
 }
