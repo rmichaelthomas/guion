@@ -390,6 +390,9 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             }
         }
         let mut i = pos;
+        // The characters before `counted`, kept as tokens are read: counting each token's column
+        // from the start of the line would take the square of its length.
+        let (mut counted, mut characters) = (0, 0);
         while i < bytes.len() {
             let c = bytes[i] as char;
             if c == ' ' {
@@ -582,6 +585,8 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 }
                 kind = Kind::Symbol;
             }
+            characters += line[counted..start].chars().count();
+            counted = start;
             tokens.push(Token {
                 kind,
                 text,
@@ -590,7 +595,7 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                     start: offset + start,
                     end: offset + i,
                     line: row + 1,
-                    column: line[..start].chars().count() + 1,
+                    column: characters + 1,
                 },
             });
         }
