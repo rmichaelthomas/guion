@@ -2860,7 +2860,15 @@ impl NativeListArena {
             return Some(adopted.list);
         }
         let adopted = match &*item {
-            Type::List(row) => self.store_native_rows(&value, row),
+            // What the list was read out of holds it too, as it does a plain list.
+            Type::List(row) => self.store_native_rows(&value, row).inspect(|list| {
+                if self.handle_list(*list).is_some() {
+                    // SAFETY: the list was just stored, and is one of handles.
+                    unsafe {
+                        (*(*list as usize as *mut NativeHandleList)).owned = false;
+                    }
+                }
+            }),
             Type::Int | Type::Bool | Type::Float64 | Type::Text => {
                 self.store_native_list(&value, &item, false)
             }
