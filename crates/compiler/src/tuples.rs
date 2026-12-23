@@ -865,7 +865,7 @@ impl FnCompiler<'_> {
                     Type::Text
                 }
                 Type::IntMap(_) => {
-                    self.int_map_keys(span)?;
+                    self.int_map_keys(span);
                     Type::Int
                 }
                 _ => {

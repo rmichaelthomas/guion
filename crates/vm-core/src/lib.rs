@@ -44,7 +44,7 @@ mod json_host;
 mod list_host;
 mod persist;
 mod show;
-pub use collection_host::run_collection_instruction;
+pub use collection_host::{read_collection, run_collection_instruction, update_collection};
 pub use json_host::run_json_instruction;
 pub use list_host::{apply_list_function, run_list_instruction};
 pub use show::{apply_show, assertion_error, show_arity};

@@ -44,19 +44,21 @@ pub fn run_collection_instruction(
                     span,
                 )
             })?;
-            if let Some(value) = update(function, target, arguments, limits, budget, span)? {
+            if let Some(value) =
+                update_collection(function, target, arguments, limits, budget, span)?
+            {
                 context.stack.push(value);
             }
         }
         None => {
             let value = if function.updates_local() {
                 let mut target = arguments.remove(0);
-                match update(function, &mut target, arguments, limits, budget, span)? {
+                match update_collection(function, &mut target, arguments, limits, budget, span)? {
                     Some(value) => value,
                     None => target,
                 }
             } else {
-                read(function, arguments, limits, budget, span)?
+                read_collection(function, arguments, limits, budget, span)?
             };
             context.stack.push(value);
         }
@@ -111,7 +113,7 @@ pub(crate) fn map_copy_bytes(map: &TextMap) -> usize {
 }
 
 /// Changes the collection in `target`. The result, when there is one, is a value for the stack.
-fn update(
+pub fn update_collection(
     function: CollectionFunction,
     target: &mut Value,
     mut arguments: Vec<Value>,
@@ -329,7 +331,7 @@ pub(crate) fn int_entries(map: &TextMap) -> Vec<(&SharedText, &Value)> {
 }
 
 /// A function that reads a map and makes a list.
-fn read(
+pub fn read_collection(
     function: CollectionFunction,
     mut arguments: Vec<Value>,
     limits: &VmLimits,
