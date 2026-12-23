@@ -23,10 +23,8 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Maths | `math_abs`, `math_pow`, `math_floor`, `math_round`, `math_log`, `math_sin`, `sqrt` | |
 | Part of a list, text or bytes; test membership | `list_slice`, `text_slice`, `bytes_slice`, `list_contains`, `map_has` | `xs[1:3]`, `x in xs`, `x not in xs`. |
 | Sets | `set_of`, `set_new`, `set_add`, `set_remove`, `set_has`, `set_union`, `set_intersection`, `set_difference`, `set_to_list` | `Set[Int]` and `Set[Text]`, with `len`, `in` and `for`. |
-| Return or hold several values | a tuple, `(a, b)` | Type `(Int, Text)`; `let a, b = f()` takes it apart. |
-| Walk keys with values, or items with their numbers | `for k, v in m`, `for i, x in enumerate(xs)` | |
 | Change an item of a list or map | `list_set`, `map_set` | `set xs[i] = v`, `set m[k] += 1`, also through fields. |
-| Lists and maps | `list_push`, `list_get`, `list_set`, `list_insert`, `list_remove`, `map_get`, `map_set`, `map_has`, `map_remove`, `map_keys`, `map_values` | |
+| Lists and maps | `list_push`, `list_get`, `list_set`, `list_insert`, `list_remove`, `map_get`, `map_set`, `map_has`, `map_remove`, `map_keys`, `map_values` |`for k, v in m` walks keys with values and `for i, x in enumerate(xs)` numbers items. A tuple `(a, b)` returns or holds several values; `let a, b = f()` takes it apart. |
 | Slice, join, search and gather lists | `list_slice`, `list_concat`, `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_take` | Each returns a new list; two lists also join with the `+` operator. |
 | Number lists and their totals | `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max` | `list_range(0, 5)` is `[0, 1, 2, 3, 4]`; `list_min` and `list_max` give an `Option`. |
 | Sorting | `sort`, `sort_by`, `sort_by_int_key`, `list_argsort` | `list_argsort` gives the indices that sort a list; `list_take(xs, list_argsort(keys))` orders `xs` by `keys`. |
