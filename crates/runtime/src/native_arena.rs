@@ -5326,7 +5326,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                let key = key.to_string();
+                let key = SharedText::clone(key);
                 let value = if let Some(record_index) =
                     native_backend::native_record_bridge_index(argument_tags[2])
                 {
@@ -5377,6 +5377,21 @@ impl NativeListArena {
                 let place = map_handle
                     .checked_sub(1)
                     .and_then(|index| usize::try_from(index).ok());
+                // Another value under a key the map has: one lookup, and nothing to charge.
+                if sole
+                    && entry.is_none()
+                    && key.len() <= runtime.limits.max_text_bytes
+                    && guion_vm_core::stored_limit_error(&value, &runtime.limits, instruction.span)
+                        .is_none()
+                {
+                    if let Some(existing) = place
+                        .and_then(|place| self.sole_map_mut(place))
+                        .and_then(|map| map.get_mut(&key))
+                    {
+                        *existing = value;
+                        return Some(map_handle);
+                    }
+                }
                 let (contains_key, map_len, clone_allocation) = {
                     let Value::Map(map) =
                         self.bridge_handle_argument(arguments, argument_tags, 0)?
@@ -5399,7 +5414,7 @@ impl NativeListArena {
                     return None;
                 }
                 if key.len() > runtime.limits.max_text_bytes
-                    || guion_vm_core::value_limit_error(&value, &runtime.limits, instruction.span)
+                    || guion_vm_core::stored_limit_error(&value, &runtime.limits, instruction.span)
                         .is_some()
                     || !self.charge(clone_allocation)
                 {
@@ -5409,13 +5424,9 @@ impl NativeListArena {
                     self.set_in_entry(map_handle, parent, &name, &key, value)?;
                     return Some(map_handle);
                 }
-                let sole_map = (sole)
-                    .then(|| self.values.get_mut(place?))
-                    .flatten()
-                    .and_then(|value| match value {
-                        Value::Map(map) => Shared::get_mut(map),
-                        _ => None,
-                    });
+                let sole_map = place
+                    .filter(|_| sole)
+                    .and_then(|place| self.sole_map_mut(place));
                 if let Some(values) = sole_map {
                     if let Some(existing) = values.get_mut(&key) {
                         *existing = value;

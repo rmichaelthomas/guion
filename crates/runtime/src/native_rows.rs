@@ -1083,9 +1083,6 @@ pub(crate) const VALUE_PARENT_HELD: i64 = 4;
 /// A constant of the program may hold it.
 pub(crate) const VALUE_MAY_BE_CONSTANT: i64 = 8;
 
-/// A map this small is copied sooner than the arena is looked through.
-const SMALL_MAP_ITEMS: usize = 32;
-
 impl NativeListArena {
     pub(crate) fn container_holds(&mut self, held: i64, target: i64) -> bool {
         let Some(value) = self.value(target) else {
@@ -1185,19 +1182,62 @@ impl NativeListArena {
 
     /// The map at `handle` as an entry `key` of the map at `parent`, when the interpreter would
     /// change it where it is: the entry is its only holder but for the names being updated.
-    pub(crate) fn sole_entry(&self, handle: i64, parent: i64, key: &str) -> bool {
-        let (Some(child), Some(Value::Map(entries))) = (self.value(handle), self.value(parent))
-        else {
+    pub(crate) fn sole_entry(&mut self, handle: i64, parent: i64, key: &str) -> bool {
+        let place = handle
+            .checked_sub(1)
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index < self.values.len());
+        let Some(place) = place else {
+            return false;
+        };
+        let room = match self.value(parent) {
+            Some(Value::Map(entries)) => entries.len(),
+            _ => return false,
+        };
+        let child = std::mem::replace(&mut self.values[place], Value::Unit);
+        self.forget_dead_holders(&child, 2, room);
+        self.values[place] = child;
+        let (child, Some(Value::Map(entries))) = (&self.values[place], self.value(parent)) else {
             return false;
         };
         entries
             .get(key)
             .is_some_and(|entry| same_value(entry, child))
-            && entries
-                .iter_unordered()
-                .filter(|(_, entry)| same_value(entry, child))
-                .count()
-                == 1
+            && (holders(child) == 2
+                || entries
+                    .iter_unordered()
+                    .filter(|(_, entry)| same_value(entry, child))
+                    .count()
+                    == 1)
+    }
+
+    /// Takes `value`, which the arena no longer has in its place, out of the places nothing names
+    /// any more: what is left of earlier turns of a loop. `living` holders stay. The newest places
+    /// are looked at first, and no more of them than copying the map (and `room` items) would
+    /// take.
+    fn forget_dead_holders(&mut self, value: &Value, living: usize, room: usize) {
+        let Value::Map(map) = value else { return };
+        let most = map.len().saturating_add(room).saturating_mul(4).max(16);
+        for held in self.values.iter_mut().rev().take(most) {
+            if Shared::strong_count(map) <= living {
+                break;
+            }
+            if same_value(held, value) {
+                *held = Value::Unit;
+            }
+        }
+    }
+
+    /// The map at `place`, which nothing names but the function being run, to be changed there:
+    /// `None` when something dead still holds it.
+    pub(crate) fn sole_map_mut(&mut self, place: usize) -> Option<&mut TextMap> {
+        let value = std::mem::replace(self.values.get_mut(place)?, Value::Unit);
+        self.forget_dead_holders(&value, 1, 0);
+        self.values[place] = value;
+        match &mut self.values[place] {
+            Value::Map(map) => Shared::get_mut(map),
+            _ => None,
+        }
     }
 
     /// Sets `key` in the map at `handle`, which is the entry `entry` of the map at `parent` too,
@@ -1207,7 +1247,7 @@ impl NativeListArena {
         handle: i64,
         parent: i64,
         entry: &str,
-        key: &str,
+        key: &SharedText,
         value: Value,
     ) -> Option<()> {
         let place = |handle: i64| usize::try_from(handle.checked_sub(1)?).ok();
@@ -1216,15 +1256,8 @@ impl NativeListArena {
         let Value::Map(child) = child else {
             return None;
         };
-        if Shared::strong_count(&child) > 2 && child.len() > SMALL_MAP_ITEMS {
-            // Nothing names the others: what is left of earlier turns of a loop.
-            let dead = Value::Map(Shared::clone(&child));
-            for value in &mut self.values {
-                if same_value(value, &dead) {
-                    *value = Value::Unit;
-                }
-            }
-        }
+        let child = Value::Map(child);
+        self.forget_dead_holders(&child, 2, 0);
         drop(child);
         let Value::Map(entries) = self.values.get_mut(parent_place)? else {
             return None;
@@ -1236,7 +1269,7 @@ impl NativeListArena {
         if let Some(existing) = values.get_mut(key) {
             *existing = value;
         } else {
-            values.insert(key.to_owned(), value);
+            values.insert(SharedText::clone(key), value);
         }
         let child = Value::Map(Shared::clone(child));
         self.values[child_place] = child;
@@ -1318,6 +1351,7 @@ impl NativeListArena {
         let mut target = match place {
             Some(index) => {
                 let value = std::mem::replace(&mut self.values[index], Value::Unit);
+                self.forget_dead_holders(&value, 1, 0);
                 if holders(&value) == 1 {
                     value
                 } else {
