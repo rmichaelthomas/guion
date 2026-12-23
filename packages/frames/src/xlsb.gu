@@ -19,7 +19,6 @@ import "std:zip"
 import "std:xml"
 import "std:encoding"
 import "std:math"
-import "column.gu"
 import "docio.gu"
 import "xlgrid.gu"
 
@@ -225,8 +224,6 @@ pub fn xlsb_open(data: Bytes, entries: List[Text]) -> Result[XlsbBook, StdError]
         let raw = xlsb_read_part(data, rels_name)?
         match xml_parse(raw):
             Err(problem):
-                if limit_error(problem):
-                    return Err(problem)
                 return Err(xlsb_failure("xl/_rels/workbook.bin.rels: " + problem.code + ": " + problem.message))
             Ok(rels):
                 for rel in xml_children(rels, xml_root(rels)):

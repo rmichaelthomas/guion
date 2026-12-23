@@ -512,7 +512,7 @@ The functions below were added with the new column kinds (`category`, `date`, `t
 
 Not yet provided: time zones other than a fixed offset in the text (and the time-zone lookup from an instant; `column_hour` and the other parts read UTC); rolling functions other than `sum` and `mean`, and `min_periods`, `center` and time-based windows; joins on key columns with different names, `merge_asof` and `resample`; `groupby` with `transform` or `apply`; a pivot that aggregates repeated cells (`pivot_table`); and Arrow files. The column kinds, text methods, date and time parts and formatting, parsing, missing-data fills and interpolation, ordering, statistics, hashing, frame arithmetic and nested accessors that this paragraph used to list are in the next section.
 
-A reader or writer that runs into a memory or size limit returns the limit's own error (a code ending in `_LIMIT`, such as `E_BYTES_LIMIT` or `E_COMPRESS_LIMIT`, or a message that names the setting to raise), not `E_FRAME_PARSE`: the file may be good.
+A binary reader or writer (Stata, SPSS, SAS, Arrow, ORC, HDF5) or a compressed source that runs into a memory or size limit returns the limit's own error (a code ending in `_LIMIT`, such as `E_BYTES_LIMIT` or `E_COMPRESS_LIMIT`, or a message that names the setting to raise) and does not call the file damaged. The document readers (Excel, ODS, HTML, XML) give `E_FRAME_FORMAT` with the limit's code in the message, as before.
 
 ## Speed
 

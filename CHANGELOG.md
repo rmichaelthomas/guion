@@ -4,7 +4,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
-- Fixed: the `frames` readers called a good file damaged when they ran into the memory limit (`E_FRAME_PARSE Stata: the data of \`t\` runs past the end of the file`). A memory or size limit a reader, a writer or a decompression runs into is now passed on with its own code and message (`E_BYTES_LIMIT`, `E_COMPRESS_LIMIT` and the like); damaged files keep their messages.
+- Fixed: the binary readers of `frames` (Stata, SPSS, SAS, Arrow, ORC, HDF5) called a good file damaged when they ran into the memory limit (`E_FRAME_PARSE Stata: the data of \`t\` runs past the end of the file`). A memory or size limit that such a reader or writer, or a compressed source, runs into is now passed on with its own code and message (`E_BYTES_LIMIT`, `E_COMPRESS_LIMIT` and the like); damaged files keep their messages.
 - Fixed: `guion test` did not run a test again by itself when the memory it shares with other tests was refused as an `Err` value and not as a stopped program.
 - Fixed: `lz4_frame_decompress` could name what was left of its ceiling, not the ceiling, in the `E_COMPRESS_LIMIT` message.
 - `guion inspect --flows` and `guion terms check` give a record handed on whole the labels of its fields, at any depth: `print(participant)`, `to_text`, an f-text hole, a failed comparison, a file, a request or any other effect. Before, a label was seen only where its field was read, so these reported nothing. A program that labels data can get findings it did not get before; reading an unlabelled field still carries no label.
