@@ -1344,15 +1344,11 @@ impl NativeBackend {
                     let Some(Some(types)) = type_states.locals_at_ip.get(ip) else {
                         continue;
                     };
-                    let mut stored = None;
                     for (slot, compared) in compared.iter().enumerate() {
                         // One with no single type here may hold what a turn before left in it.
                         let held = match types.get(slot).and_then(Option::as_ref) {
                             Some(ty) => *ty != Type::Unit,
-                            None if *compared => {
-                                stored.get_or_insert_with(|| locals_stored_by(function, ip))[slot]
-                            }
-                            None => false,
+                            None => *compared && type_states.stored.may_hold(slot, ip),
                         };
                         if *compared && held && !slots.contains(&slot) {
                             slots.push(slot);

@@ -1585,6 +1585,7 @@ struct ReachedTypes {
 }
 
 struct NativeTypeStates {
+    stored: StoredLocals,
     stack_at_ip: Vec<Option<Rc<Vec<Type>>>>,
     locals_at_ip: Vec<Option<Rc<Vec<Option<Type>>>>>,
     /// The function's updates find who holds a list by comparing its names (`compared_locals`), so
@@ -5575,6 +5576,7 @@ fn find_native_types(
         }
     }
     let states = NativeTypeStates {
+        stored: StoredLocals::of(function),
         stack_at_ip,
         locals_at_ip,
         compares_lists: takes_rows || !followed_lists.is_empty(),
@@ -5673,22 +5675,47 @@ fn live_local_slots_at_ip(function: &Function) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// Which locals a store may have given a value by the time `ip` runs: a loop around `ip` has run
-/// the stores after it too, on the turns before.
-fn locals_stored_by(function: &Function, ip: usize) -> Vec<bool> {
-    let mut end = ip.min(function.code.len());
-    for (at, instruction) in function.code.iter().enumerate().skip(end) {
-        if matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= ip) {
-            end = at;
+/// Which locals a store may have given a value by the time an instruction runs: a loop around it
+/// has run the stores after it too, on the turns before. Worked out once for the whole function.
+struct StoredLocals {
+    /// Where each local is first stored to.
+    first_store: Vec<usize>,
+    /// For each instruction, the end of what may have run before it.
+    run_before: Vec<usize>,
+}
+
+impl StoredLocals {
+    fn of(function: &Function) -> Self {
+        let mut first_store = vec![usize::MAX; function.local_count];
+        // The last jump back to each instruction.
+        let mut jumped_from = vec![0; function.code.len()];
+        for (at, instruction) in function.code.iter().enumerate() {
+            match instruction.op {
+                Op::Store(slot) => first_store[slot] = first_store[slot].min(at),
+                Op::Jump(target) | Op::JumpIfFalse(target) if target <= at => {
+                    jumped_from[target] = at;
+                }
+                _ => {}
+            }
+        }
+        let mut last = 0;
+        let run_before = jumped_from
+            .iter()
+            .enumerate()
+            .map(|(ip, from)| {
+                last = last.max(*from);
+                last.max(ip)
+            })
+            .collect();
+        Self {
+            first_store,
+            run_before,
         }
     }
-    let mut stored = vec![false; function.local_count];
-    for instruction in &function.code[..end] {
-        if let Op::Store(slot) = instruction.op {
-            stored[slot] = true;
-        }
+
+    fn may_hold(&self, slot: usize, ip: usize) -> bool {
+        self.first_store[slot] < self.run_before.get(ip).copied().unwrap_or(usize::MAX)
     }
-    stored
 }
 
 fn continuation_local_tags(
@@ -5700,7 +5727,6 @@ fn continuation_local_tags(
     let Some(locals) = type_states.locals_at_ip.get(ip).and_then(Option::as_ref) else {
         return vec![-1; function.local_count];
     };
-    let stored = locals_stored_by(function, ip);
     locals
         .iter()
         .enumerate()
@@ -5714,7 +5740,9 @@ fn continuation_local_tags(
                 -1
             }
             Some(ty) => continuation_tag(ty, records),
-            None if slot >= function.parameters.len() && !stored[slot] => 0,
+            None if slot >= function.parameters.len() && !type_states.stored.may_hold(slot, ip) => {
+                0
+            }
             None => -1,
         })
         .collect()
