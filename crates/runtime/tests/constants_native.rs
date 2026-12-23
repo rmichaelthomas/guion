@@ -648,7 +648,7 @@ fn quickest(instance: &mut Instance, call: &str, argument: i64) -> Duration {
 
 #[test]
 fn entering_machine_code_does_not_cost_the_constants_size() {
-    // A row stored in a local keeps `drive` in the interpreter, so every call of `look`,
+    // A list handed back by a function value and then updated keeps `drive` in the interpreter, so every call of `look`,
     // `sum_two` and `table` crosses from it into machine code.
     let program = |count: usize| {
         format!(
@@ -664,8 +664,9 @@ pub fn table() -> List[Int]:
     return T
 
 pub fn drive(n: Int) -> Int:
-    let rows = [[1], [2]]
-    let row = rows[0]
+    let one = fn() -> List[Int]: [1]
+    var row = one()
+    set row = list_push(row, 2)
     var sum = len(row)
     for i in range(n):
         set sum = sum + look(i % 10) + sum_two(T) + len(table())

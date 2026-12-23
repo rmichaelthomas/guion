@@ -18,6 +18,8 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 - Artifact format 117.
 - New built-ins `list_insert`, `list_remove`, `map_remove`, `map_keys` and `map_values`. Writing the result of the first three back to the variable changes it in place. A function of your own with one of these names is used instead.
 - `set` takes indexes: `set xs[i] = v`, `set m[k] = v`, `set xs[i] += 1`, `set r.items[i].count = 0`, `set grid[i][j] = v`. Writing `xs[0] = 5` without `set` now says to write `set`.
+- `set grid[i][j] = v` and `set grid[i] = row` on rows of numbers, `list_insert`, `list_remove`, `map_remove`, `map_values`, `map_keys` of a `Map[Int, T]` and the functions of sets run in machine code, and so do functions with a `Map[Int, T]`, `len` of a map or set, `for row in grid`, and an update of a list of numbers that `for x in xs` or `let ys = xs` gave a second name. A double loop that updates a matrix takes 0.015 s where it took 0.31 s.
+- Fixed: `map_set` in machine code copied the whole map on every call when the function also had a record with a map in it in a local.
 - Slices `xs[a:b]`, `xs[a:]` and `xs[:b]` of a `List`, `Text` or `Bytes`, and `x in xs` and `x not in xs` for a list, the keys of a map and a text.
 - Sets: the types `Set[Int]` and `Set[Text]`, with `set_of`, `set_new`, `set_add`, `set_remove`, `set_has`, `set_union`, `set_intersection`, `set_difference` and `set_to_list`; `len`, `in`, `for` and `==` work on them. A record or function of your own with one of these names is used instead.
 - Tuples: the type `(Int, Text)`, the value `(1, "a")`, `let a, b = f()` and `var`, with `_` to pass over a value, and tuple patterns in `match`.

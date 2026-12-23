@@ -617,8 +617,6 @@ A constant is worked out when the program is built, and the artifact holds each 
 
 Because the value is worked out while building, a failure in it (`1 // 0`, an index out of range) stops the build, whether or not anything uses the constant. A list or map in a constant holds at most 100,000 items (`R_COLLECTION_LIMIT`), and one constant at most 1,000,000 values and 16 MiB of text, nested 60 deep (`E_CONST_SIZE`).
 
-Machine code reads constants that are text, a list or map of `Int`, `Float64`, `Bool` or `Text`, a record of those, or a list of such records, of at most 256 items. A function that loads another kind of constant or a longer one, updates a list it took from a constant, or returns a constant list, runs in the interpreter.
-
 ## Default and named arguments
 
 A parameter of a function declared at the top level may have a default value, and a call may give arguments by name:

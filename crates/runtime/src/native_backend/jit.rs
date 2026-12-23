@@ -15,6 +15,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
+use guion_model::CollectionFunction;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -93,6 +94,8 @@ pub(crate) struct NativeBackend {
     list_push: FuncId,
     list_push_value: FuncId,
     list_push_local_counted: FuncId,
+    /// `COLLECTION_HELPERS`, in its order.
+    collection_helpers: Vec<FuncId>,
     list_set_value: FuncId,
     array_f64_target: FuncId,
     array_f64_raise: FuncId,
@@ -101,8 +104,11 @@ pub(crate) struct NativeBackend {
     /// Functions whose list updates depend on who holds the list (`owner_sensitive_functions`):
     /// a call to one marks the list arguments the caller still holds.
     owner_sensitive: Vec<bool>,
+    /// Functions that take rows out of lists of rows (`collections::tracks_rows`).
+    updates_rows: Vec<bool>,
     list_argsort: FuncId,
     charge_record: FuncId,
+    charge_copy: FuncId,
     charge_value_clone: FuncId,
     make_tagged_value: FuncId,
     math: FuncId,
@@ -207,6 +213,16 @@ fn functions_reachable_from(artifact: &Artifact, root: usize) -> Vec<bool> {
     reachable
 }
 
+/// The artifact with a `Map[Int, T]` written as the `Map[Text, T]` it is at run time, as the
+/// verifier reads it: the two are one type to machine code.
+fn erased_maps(artifact: &Artifact) -> std::borrow::Cow<'_, Artifact> {
+    if artifact.uses_int_map() {
+        std::borrow::Cow::Owned(artifact.without_int_maps())
+    } else {
+        std::borrow::Cow::Borrowed(artifact)
+    }
+}
+
 impl NativeBackend {
     pub(crate) fn compile(
         artifact: &Artifact,
@@ -215,6 +231,7 @@ impl NativeBackend {
         root: Option<usize>,
         limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
+        let artifact = &*erased_maps(artifact);
         let (mut eligible, mut rejection_profiles) =
             native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
         // Compiling costs far more than most library functions a program imports but never
@@ -271,12 +288,16 @@ impl NativeBackend {
             symbols.list_push_local_counted,
         );
         builder.symbol("guion_list_set_value", symbols.list_set_value);
+        for ((name, _), address) in COLLECTION_HELPERS.into_iter().zip(symbols.collections) {
+            builder.symbol(format!("guion_collection_{name}"), address);
+        }
         builder.symbol("guion_array_f64_target", symbols.array_f64_target);
         builder.symbol("guion_array_f64_raise", symbols.array_f64_raise);
         builder.symbol("guion_array_release", symbols.array_release);
         builder.symbol("guion_array_sum_f64", symbols.array_sum_f64);
         builder.symbol("guion_list_argsort", symbols.list_argsort);
         builder.symbol("guion_charge_record", symbols.charge_record);
+        builder.symbol("guion_charge_copy", symbols.charge_copy);
         builder.symbol("guion_charge_value_clone", symbols.charge_value_clone);
         builder.symbol("guion_make_tagged_value", symbols.make_tagged_value);
         builder.symbol("guion_math", symbols.math);
@@ -435,6 +456,24 @@ impl NativeBackend {
                 &list_push_value_signature,
             )
             .ok()?;
+        let collection_helpers = COLLECTION_HELPERS
+            .iter()
+            .map(|(name, words)| {
+                let mut signature = Signature::new(module.target_config().default_call_conv);
+                signature.params.push(AbiParam::new(pointer_type));
+                for _ in 0..*words {
+                    signature.params.push(AbiParam::new(types::I64));
+                }
+                signature.returns.push(AbiParam::new(types::I64));
+                module
+                    .declare_function(
+                        &format!("guion_collection_{name}"),
+                        Linkage::Import,
+                        &signature,
+                    )
+                    .ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut list_set_value_signature = Signature::new(module.target_config().default_call_conv);
         list_set_value_signature
             .params
@@ -539,6 +578,13 @@ impl NativeBackend {
         let charge_record_id = module
             .declare_function(
                 "guion_charge_record",
+                Linkage::Import,
+                &charge_record_signature,
+            )
+            .ok()?;
+        let charge_copy_id = module
+            .declare_function(
+                "guion_charge_copy",
                 Linkage::Import,
                 &charge_record_signature,
             )
@@ -849,14 +895,21 @@ impl NativeBackend {
             list_push: list_push_id,
             list_push_value: list_push_value_id,
             list_push_local_counted: list_push_local_counted_id,
+            collection_helpers,
             list_set_value: list_set_value_id,
             array_f64_target: array_f64_target_id,
             array_f64_raise: array_f64_raise_id,
             array_release: array_release_id,
             array_sum_f64: array_sum_f64_id,
             owner_sensitive: owner_sensitive_functions(&artifact.functions),
+            updates_rows: artifact
+                .functions
+                .iter()
+                .map(|function| collections::tracks_rows(function, &artifact.functions))
+                .collect(),
             list_argsort: list_argsort_id,
             charge_record: charge_record_id,
+            charge_copy: charge_copy_id,
             charge_value_clone: charge_value_clone_id,
             make_tagged_value: make_tagged_value_id,
             math: math_id,
@@ -1109,6 +1162,7 @@ impl NativeBackend {
         artifact: &Artifact,
         limits: &guion_vm_core::VmLimits,
     ) -> guion_json::Value {
+        let artifact = &*erased_maps(artifact);
         let (_, rejected) =
             native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
         guion_json::json!({
@@ -1155,6 +1209,7 @@ impl NativeBackend {
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
             owner_sensitive: self.owner_sensitive.clone(),
+            updates_rows: self.updates_rows.clone(),
             constants: Arc::clone(&self.constants),
             level_stack_bytes: if self.recursion_compiled {
                 self.max_frame_bytes
@@ -1209,6 +1264,34 @@ impl NativeBackend {
             vec![false; function.code.len()]
         };
         let live_locals_at_ip = live_local_slots_at_ip(function);
+        // What the interpreter is handed when it takes over: the locals it will read, and those
+        // whose lists, maps or sets are compared, so it finds the holders it would have had.
+        let captured_locals_at_ip = {
+            let compared =
+                collections::compared_locals(function, all_functions, &type_states, records);
+            let mut captured = live_locals_at_ip.clone();
+            if compared.contains(&true) {
+                for (ip, slots) in captured.iter_mut().enumerate() {
+                    let Some(Some(types)) = type_states.locals_at_ip.get(ip) else {
+                        continue;
+                    };
+                    for (slot, compared) in compared.iter().enumerate() {
+                        let held = types.get(slot).and_then(Option::as_ref);
+                        if *compared
+                            && held.is_some_and(|ty| *ty != Type::Unit)
+                            && !slots.contains(&slot)
+                        {
+                            slots.push(slot);
+                        }
+                    }
+                }
+            }
+            captured
+        };
+        let held_types = collections::local_types(function, &type_states);
+        let takes_rows = collections::tracks_rows(function, all_functions);
+        // The number lists whose holders are told at each update by comparing names.
+        let compared_lists = collections::copied_updates(function, all_functions);
         let depths = stack_depths(function).ok_or_else(|| "invalid stack graph".to_owned())?;
         let (leader_indices, block_for_ip) = bytecode_block_layout(function, &depths)
             .ok_or_else(|| "invalid bytecode block graph".to_owned())?;
@@ -1224,7 +1307,7 @@ impl NativeBackend {
                 ip,
                 &leader_indices,
             ) && stack.len() == 2
-                && live_locals_at_ip.get(ip).is_some_and(Vec::is_empty)
+                && captured_locals_at_ip.get(ip).is_some_and(Vec::is_empty)
         });
         let needs_continuation = function.code.iter().enumerate().any(|(ip, instruction)| {
             let record_requires_direct_call = match &instruction.op {
@@ -1342,6 +1425,15 @@ impl NativeBackend {
         let list_push_local_counted = self
             .module
             .declare_func_in_func(self.list_push_local_counted, &mut context.func);
+        let mut collection_helper = {
+            let mut declared = [None; COLLECTION_HELPERS.len()];
+            let ids = self.collection_helpers.clone();
+            move |module: &mut JITModule,
+                  function: &mut cranelift_codegen::ir::Function,
+                  at: usize| {
+                *declared[at].get_or_insert_with(|| module.declare_func_in_func(ids[at], function))
+            }
+        };
         let list_set_value = self
             .module
             .declare_func_in_func(self.list_set_value, &mut context.func);
@@ -1360,6 +1452,9 @@ impl NativeBackend {
         let list_argsort = self
             .module
             .declare_func_in_func(self.list_argsort, &mut context.func);
+        let charge_copy = self
+            .module
+            .declare_func_in_func(self.charge_copy, &mut context.func);
         let charge_record = self
             .module
             .declare_func_in_func(self.charge_record, &mut context.func);
@@ -1543,7 +1638,7 @@ impl NativeBackend {
                 function_index: index,
                 depth: depth_value,
                 local_vars: &local_vars,
-                live_locals_at_ip: &live_locals_at_ip,
+                live_locals_at_ip: &captured_locals_at_ip,
                 steps_var,
                 fallback,
                 continuation_exit,
@@ -1738,8 +1833,7 @@ impl NativeBackend {
                             let bytes = builder
                                 .ins()
                                 .iconst(types::I64, i64::try_from(clone_bytes).unwrap_or(i64::MAX));
-                            let charged =
-                                builder.ins().call(charge_record, &[arena_pointer, bytes]);
+                            let charged = builder.ins().call(charge_copy, &[arena_pointer, bytes]);
                             let charged = builder.inst_results(charged)[0];
                             let zero = builder.ins().iconst(types::I32, 0);
                             let succeeded = builder.ins().icmp(IntCC::NotEqual, charged, zero);
@@ -1841,6 +1935,15 @@ impl NativeBackend {
                             .ins()
                             .brif(succeeded, success, &[], fallback, &exit_args);
                         builder.switch_to_block(success);
+                        if collections::is_number_list(first) {
+                            // Each row is held by the list from now on.
+                            let enter = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::ROWS_ENTER,
+                            );
+                            builder.ins().call(enter, &[arena_pointer, list]);
+                        }
                         stack.push(list);
                         builder.seal_block(success);
                     }
@@ -1913,8 +2016,7 @@ impl NativeBackend {
                             let bytes = builder
                                 .ins()
                                 .iconst(types::I64, i64::try_from(clone_bytes).unwrap_or(i64::MAX));
-                            let charged =
-                                builder.ins().call(charge_record, &[arena_pointer, bytes]);
+                            let charged = builder.ins().call(charge_copy, &[arena_pointer, bytes]);
                             let charged = builder.inst_results(charged)[0];
                             let zero = builder.ins().iconst(types::I32, 0);
                             let succeeded = builder.ins().icmp(IntCC::NotEqual, charged, zero);
@@ -1981,7 +2083,7 @@ impl NativeBackend {
                                     i64::try_from(clone_bytes).unwrap_or(i64::MAX),
                                 );
                                 let charged =
-                                    builder.ins().call(charge_record, &[arena_pointer, bytes]);
+                                    builder.ins().call(charge_copy, &[arena_pointer, bytes]);
                                 let charged = builder.inst_results(charged)[0];
                                 let zero = builder.ins().iconst(types::I32, 0);
                                 let succeeded = builder.ins().icmp(IntCC::NotEqual, charged, zero);
@@ -2159,7 +2261,7 @@ impl NativeBackend {
                         if stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
-                            .is_some_and(|ty| *ty == Type::Text) =>
+                            .is_some_and(|ty| matches!(ty, Type::Text | Type::Map(_))) =>
                     {
                         let text = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let input_types = stack_types[ip]
@@ -2339,7 +2441,7 @@ impl NativeBackend {
                                         i64::try_from(clone_bytes).unwrap_or(i64::MAX),
                                     );
                                     let charged =
-                                        builder.ins().call(charge_record, &[arena_pointer, bytes]);
+                                        builder.ins().call(charge_copy, &[arena_pointer, bytes]);
                                     let charged = builder.inst_results(charged)[0];
                                     let zero = builder.ins().iconst(types::I32, 0);
                                     let succeeded =
@@ -2826,6 +2928,8 @@ impl NativeBackend {
                             )
                         {
                             let roots = loop_safepoint_roots(
+                                function,
+                                all_functions,
                                 &type_states,
                                 &live_locals_at_ip,
                                 records,
@@ -2839,7 +2943,16 @@ impl NativeBackend {
                                 continuation_local_tags(function, &type_states, *target, records);
                             if let Some(Some(locals)) = type_states.locals_at_ip.get(*target) {
                                 for slot in &roots {
-                                    match &locals[*slot] {
+                                    // A local that holds nothing here has the type it holds
+                                    // elsewhere, and 0 for its handle.
+                                    let ty = match &locals[*slot] {
+                                        None | Some(Type::Unit) => &held_types[*slot],
+                                        ty => ty,
+                                    };
+                                    if let Some(ty) = ty {
+                                        tags[*slot] = continuation_tag(ty, records);
+                                    }
+                                    match ty {
                                         Some(Type::List(item)) if **item == Type::Text => {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_TEXT_LIST_TAG;
                                         }
@@ -2885,6 +2998,29 @@ impl NativeBackend {
                                         _ => {}
                                     }
                                 }
+                            }
+                            let turned = builder.create_block();
+                            if loop_allocates_only_row_copies(
+                                function,
+                                &self.arena_allocation_sites[index],
+                                ip,
+                            ) {
+                                let copied = builder.ins().load(
+                                    types::I64,
+                                    MemFlagsData::new(),
+                                    arena_pointer,
+                                    std::mem::offset_of!(NativeListArena, row_copy_bytes) as i32,
+                                );
+                                let due = builder.ins().icmp_imm_s(
+                                    IntCC::SignedGreaterThanOrEqual,
+                                    copied,
+                                    crate::ROW_COPY_BYTES_DUE,
+                                );
+                                let enter = builder.create_block();
+                                builder.set_cold_block(enter);
+                                builder.ins().brif(due, enter, &[], turned, &[]);
+                                builder.switch_to_block(enter);
+                                builder.seal_block(enter);
                             }
                             let values: Vec<_> = roots
                                 .iter()
@@ -2932,6 +3068,9 @@ impl NativeBackend {
                                 );
                                 builder.def_var(local_vars[*slot], refreshed);
                             }
+                            builder.ins().jump(turned, &[]);
+                            builder.switch_to_block(turned);
+                            builder.seal_block(turned);
                         }
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let block_steps =
@@ -4191,69 +4330,69 @@ impl NativeBackend {
                             .map(|slot| builder.use_var(local_vars[slot]))
                             .unwrap_or(map);
                         let candidate = if store_slot.is_some() {
-                            let locals_at_ip = type_states
-                                .locals_at_ip
-                                .get(ip)
-                                .and_then(Option::as_ref)
-                                .ok_or_else(|| "missing map set local types".to_owned())?;
+                            // Every value the function still holds: a local keeps what it had
+                            // until a store replaces it, used again or not.
+                            let held = held_types
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(local, ty)| {
+                                    ty.as_ref()
+                                        .map(|ty| (ty, builder.use_var(local_vars[local])))
+                                })
+                                .chain(
+                                    input_types[..argument_start]
+                                        .iter()
+                                        .zip(instruction_stack.iter().copied()),
+                                )
+                                .collect::<Vec<_>>();
                             let mut alias_count = builder.ins().iconst(types::I64, 0);
-                            let mut safe_alias_analysis = true;
-                            for (local, ty) in locals_at_ip.iter().enumerate() {
-                                let Some(ty) = ty.as_ref() else {
-                                    continue;
-                                };
-                                if may_contain_map_handle(ty, records)
-                                    && !matches!(ty, Type::Map(_))
-                                {
-                                    safe_alias_analysis = false;
-                                }
-                                if matches!(ty, Type::Map(_)) {
-                                    let local_value = builder.use_var(local_vars[local]);
+                            let mut in_record = builder.ins().iconst(types::I64, 0);
+                            let mut every_holder_seen = true;
+                            let mut in_handles = false;
+                            for (ty, value) in held {
+                                if *ty == map_type {
                                     let aliases_input =
-                                        builder.ins().icmp(IntCC::Equal, local_value, map);
+                                        builder.ins().icmp(IntCC::Equal, value, map);
                                     let alias_bit =
                                         builder.ins().uextend(types::I64, aliases_input);
                                     alias_count = builder.ins().iadd(alias_count, alias_bit);
-                                }
-                            }
-                            for (stack_index, ty) in
-                                input_types[..argument_start].iter().enumerate()
-                            {
-                                if may_contain_map_handle(ty, records)
-                                    && !matches!(ty, Type::Map(_))
-                                {
-                                    safe_alias_analysis = false;
-                                }
-                                if matches!(ty, Type::Map(_)) {
-                                    let stack_value = instruction_stack[stack_index];
-                                    let aliases_input =
-                                        builder.ins().icmp(IntCC::Equal, stack_value, map);
-                                    let alias_bit =
-                                        builder.ins().uextend(types::I64, aliases_input);
-                                    alias_count = builder.ins().iadd(alias_count, alias_bit);
+                                } else if matches!(ty, Type::Fn(_, _)) {
+                                    every_holder_seen = false;
+                                } else if may_contain_map(ty, &map_type, records) {
+                                    if !native_value_record(ty, records) {
+                                        // A list of maps, say: its items are handles, which
+                                        // the count of the map's holders does not show.
+                                        in_handles = true;
+                                        continue;
+                                    }
+                                    let helper = collection_helper(
+                                        &mut self.module,
+                                        builder.func,
+                                        emit_rows::HOLDS_MAP,
+                                    );
+                                    let holds =
+                                        builder.ins().call(helper, &[arena_pointer, value, map]);
+                                    let holds = builder.inst_results(holds)[0];
+                                    in_record = builder.ins().bor(in_record, holds);
                                 }
                             }
                             let target_matches =
                                 builder.ins().icmp(IntCC::Equal, target_handle, map);
-                            let one = builder.ins().iconst(types::I64, 1);
-                            let exactly_one_reference =
-                                builder.ins().icmp(IntCC::Equal, alias_count, one);
-                            let unique_target =
-                                builder.ins().band(target_matches, exactly_one_reference);
-                            if safe_alias_analysis {
-                                let unique = builder.ins().uextend(types::I64, unique_target);
-                                // Bit 1 says the map was made in this function, so no caller
-                                // holds it, whatever the call depth.
-                                if store_slot
-                                    .is_some_and(|slot| map_local_made_here(function, slot))
-                                {
-                                    builder.ins().imul_imm_s(unique, 3)
-                                } else {
-                                    unique
-                                }
-                            } else {
-                                builder.ins().iconst(types::I64, 0)
-                            }
+                            let sole = builder.ins().icmp_imm_s(IntCC::Equal, alias_count, 1);
+                            let unique_target = builder.ins().band(target_matches, sole);
+                            let in_no_record = builder.ins().icmp_imm_s(IntCC::Equal, in_record, 0);
+                            let unique_target = builder.ins().band(unique_target, in_no_record);
+                            let unique = builder.ins().uextend(types::I64, unique_target);
+                            // Bit 0: no other local holds the map. Bit 1: it was made in this
+                            // function, so no caller holds it, whatever the call depth. Bit 2:
+                            // everything the function holds was looked at, so another holder is
+                            // a value nothing names any more.
+                            let made_here =
+                                store_slot.is_some_and(|slot| map_local_made_here(function, slot));
+                            let bits = i64::from(!in_handles)
+                                * (1 | (i64::from(made_here) << 1)
+                                    | (i64::from(every_holder_seen && made_here) << 2));
+                            builder.ins().imul_imm_s(unique, bits)
                         } else {
                             builder.ins().iconst(types::I64, 0)
                         };
@@ -4303,6 +4442,334 @@ impl NativeBackend {
                             &stack_tags,
                         )?;
                         stack.push(result);
+                    }
+                    Op::CollectionLocal(CollectionFunction::TakeItem, slot) => {
+                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let outer = builder.use_var(local_vars[*slot]);
+                        let outer_type = held_types[*slot]
+                            .clone()
+                            .ok_or_else(|| "missing list local type".to_owned())?;
+                        let Type::List(row_type) = &outer_type else {
+                            return Err("a row is taken out of something else".to_owned());
+                        };
+                        let taken = match function.code.get(ip + 1).map(|next| &next.op) {
+                            Some(Op::Store(taken)) => *taken,
+                            _ => return Err("a row is not taken into a local".to_owned()),
+                        };
+                        let mut outers = Vec::new();
+                        let mut rows = Vec::new();
+                        for (other, ty) in held_types.iter().enumerate() {
+                            if other != *slot && ty.as_ref() == Some(&outer_type) {
+                                outers.push(builder.use_var(local_vars[other]));
+                            } else if other != taken && ty.as_ref() == Some(&**row_type) {
+                                rows.push(builder.use_var(local_vars[other]));
+                            }
+                        }
+                        let helper =
+                            collection_helper(&mut self.module, builder.func, emit_rows::TAKE_ROW);
+                        let (row, outer) = emit_rows::emit_take_row(
+                            &mut builder,
+                            helper,
+                            arena_pointer,
+                            outer,
+                            list_index,
+                            &outers,
+                            &rows,
+                        );
+                        emit_or_fallback(
+                            &mut builder,
+                            row,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        builder.def_var(local_vars[*slot], outer);
+                        stack.push(row);
+                    }
+                    Op::ListSetLocal(slot)
+                        if takes_rows
+                            && held_types[*slot]
+                                .as_ref()
+                                .is_some_and(collections::is_number_rows) =>
+                    {
+                        let row = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let outer = builder.use_var(local_vars[*slot]);
+                        let outers: Vec<_> = held_types
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, ty)| other != slot && **ty == held_types[*slot])
+                            .map(|(other, _)| builder.use_var(local_vars[other]))
+                            .collect();
+                        let helper =
+                            collection_helper(&mut self.module, builder.func, emit_rows::PUT_ROW);
+                        let updated = emit_rows::emit_put_row(
+                            &mut builder,
+                            helper,
+                            arena_pointer,
+                            outer,
+                            list_index,
+                            row,
+                            &outers,
+                        );
+                        emit_or_fallback(
+                            &mut builder,
+                            updated,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        builder.def_var(local_vars[*slot], updated);
+                    }
+                    // A row taken out of a list, whose holders were found as it was taken, or a
+                    // list with another name: the names in the function are compared here.
+                    Op::ListSetLocal(slot) | Op::ListPushLocal(slot) if compared_lists[*slot] => {
+                        let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let row = builder.use_var(local_vars[*slot]);
+                        let kind = match &held_types[*slot] {
+                            Some(Type::List(item)) => native_list_kind(item),
+                            _ => None,
+                        }
+                        .ok_or_else(|| "unsupported native row".to_owned())?;
+                        let rows: Vec<_> = held_types
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, ty)| other != slot && **ty == held_types[*slot])
+                            .map(|(other, _)| builder.use_var(local_vars[other]))
+                            .collect();
+                        let updated = if matches!(instruction.op, Op::ListSetLocal(_)) {
+                            let list_index =
+                                stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                            let helper = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::LIST_SET_HELD,
+                            );
+                            emit_rows::emit_set_row_item(
+                                &mut builder,
+                                helper,
+                                arena_pointer,
+                                row,
+                                list_index,
+                                value,
+                                kind,
+                                &rows,
+                                self.count_guest_branch.is_some(),
+                            )
+                        } else {
+                            let helper = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::LIST_PUSH_HELD,
+                            );
+                            let held = emit_rows::emit_held(&mut builder, row, &rows);
+                            let kind = builder.ins().iconst(types::I64, kind);
+                            let call = builder
+                                .ins()
+                                .call(helper, &[arena_pointer, row, value, kind, held]);
+                            builder.inst_results(call)[0]
+                        };
+                        emit_or_fallback(
+                            &mut builder,
+                            updated,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        builder.def_var(local_vars[*slot], updated);
+                    }
+                    Op::Collection(
+                        changed @ (CollectionFunction::ListInsert | CollectionFunction::ListRemove),
+                    )
+                    | Op::CollectionLocal(
+                        changed @ (CollectionFunction::ListInsert | CollectionFunction::ListRemove),
+                        _,
+                    ) => {
+                        let insert = *changed == CollectionFunction::ListInsert;
+                        let local = match instruction.op {
+                            Op::CollectionLocal(_, slot) => Some(slot),
+                            _ => None,
+                        };
+                        let value = if insert {
+                            Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
+                        } else {
+                            None
+                        };
+                        let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let (list, item_type, held) = match local {
+                            Some(slot) => {
+                                let list = builder.use_var(local_vars[slot]);
+                                let list_type = held_types[slot].clone();
+                                let mut others = Vec::new();
+                                if compared_lists[slot]
+                                    || !list_local_is_exclusive_in(function, all_functions, slot)
+                                {
+                                    for (other, ty) in held_types.iter().enumerate() {
+                                        if other != slot && *ty == list_type {
+                                            others.push(builder.use_var(local_vars[other]));
+                                        }
+                                    }
+                                    let below = stack_types[ip]
+                                        .as_ref()
+                                        .ok_or_else(|| "missing stack types".to_owned())?;
+                                    for (value, ty) in stack.iter().zip(below.iter()) {
+                                        if Some(ty) == list_type.as_ref() {
+                                            others.push(*value);
+                                        }
+                                    }
+                                }
+                                let held = emit_rows::emit_held(&mut builder, list, &others);
+                                (list, list_type, held)
+                            }
+                            None => {
+                                let list =
+                                    stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                                let held =
+                                    collections::collection_operand(function, all_functions, ip)
+                                        != Some(collections::Operand::Fresh);
+                                let held = builder.ins().iconst(types::I64, i64::from(held));
+                                let list_type = stack_types[ip]
+                                    .as_ref()
+                                    .and_then(|types| types.get(stack.len()))
+                                    .cloned();
+                                (list, list_type, held)
+                            }
+                        };
+                        let kind = match &item_type {
+                            Some(Type::List(item)) => native_list_kind(item),
+                            _ => None,
+                        }
+                        .ok_or_else(|| "unsupported native list item".to_owned())?;
+                        let kind = builder.ins().iconst(types::I64, kind);
+                        let helper = collection_helper(
+                            &mut self.module,
+                            builder.func,
+                            if insert {
+                                emit_rows::LIST_INSERT
+                            } else {
+                                emit_rows::LIST_REMOVE
+                            },
+                        );
+                        let call = match value {
+                            Some(value) => builder.ins().call(
+                                helper,
+                                &[arena_pointer, list, list_index, value, kind, held],
+                            ),
+                            None => builder
+                                .ins()
+                                .call(helper, &[arena_pointer, list, list_index, kind, held]),
+                        };
+                        let updated = builder.inst_results(call)[0];
+                        emit_or_fallback(
+                            &mut builder,
+                            updated,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        match local {
+                            Some(slot) => builder.def_var(local_vars[slot], updated),
+                            None => stack.push(updated),
+                        }
+                    }
+                    Op::Collection(changed) | Op::CollectionLocal(changed, _) => {
+                        // A map or a set, which the arena holds as the interpreter's value.
+                        let local = match instruction.op {
+                            Op::CollectionLocal(_, slot) => Some(slot),
+                            _ => None,
+                        };
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing collection operand types".to_owned())?;
+                        let popped = changed.arity() - usize::from(local.is_some());
+                        let start = stack
+                            .len()
+                            .checked_sub(popped)
+                            .ok_or_else(|| "stack underflow".to_owned())?;
+                        let mut arguments = stack.split_off(start);
+                        let mut argument_types = input_types[start..].to_vec();
+                        if let Some(slot) = local {
+                            let ty = held_types[slot]
+                                .clone()
+                                .ok_or_else(|| "missing collection local type".to_owned())?;
+                            arguments.insert(0, builder.use_var(local_vars[slot]));
+                            argument_types.insert(0, ty);
+                        }
+                        let result_type =
+                            collections::collection_type(*changed, &argument_types, records)
+                                .ok_or_else(|| "unsupported collection operands".to_owned())?;
+                        if changed.updates_local() {
+                            let target = arguments[0];
+                            let held = match local {
+                                Some(slot) => {
+                                    let mut others = Vec::new();
+                                    for (other, ty) in held_types.iter().enumerate() {
+                                        if other != slot && ty.as_ref() == Some(&argument_types[0])
+                                        {
+                                            others.push(builder.use_var(local_vars[other]));
+                                        }
+                                    }
+                                    for (value, ty) in
+                                        stack.iter().chain(&arguments[1..]).zip(input_types.iter())
+                                    {
+                                        if *ty == argument_types[0] {
+                                            others.push(*value);
+                                        }
+                                    }
+                                    emit_rows::emit_held(&mut builder, target, &others)
+                                }
+                                None => {
+                                    let held = collections::collection_operand(
+                                        function,
+                                        all_functions,
+                                        ip,
+                                    ) != Some(collections::Operand::Fresh);
+                                    builder.ins().iconst(types::I64, i64::from(held))
+                                }
+                            };
+                            arguments.push(held);
+                            argument_types.push(Type::Bool);
+                        } else if *changed != CollectionFunction::SetFromList {
+                            // Which kind of list the runtime makes of the values.
+                            arguments.push(
+                                builder
+                                    .ins()
+                                    .iconst(types::I64, crate::intern_type(&result_type)),
+                            );
+                            argument_types.push(Type::Int);
+                        }
+                        let operation_index = native_direct_operation_index(&instruction.op)
+                            .ok_or_else(|| "missing native collection operation".to_owned())?;
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        let updated = emit_native_direct_operation_call(
+                            &mut builder,
+                            ptr,
+                            direct_operations[operation_index],
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &arguments,
+                            &argument_types,
+                            &result_type,
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        )?;
+                        match local {
+                            Some(slot) => builder.def_var(local_vars[slot], updated),
+                            None => stack.push(updated),
+                        }
                     }
                     Op::ListSetLocal(slot) => {
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -6271,6 +6738,25 @@ fn fuel_count_after(
         remaining_fuel,
         -(completed_instructions.min(i64::MAX as usize) as i64),
     )
+}
+
+/// Carries on when `word` is not 0; 0 has the interpreter run the function.
+fn emit_or_fallback(
+    builder: &mut FunctionBuilder<'_>,
+    word: cranelift_codegen::ir::Value,
+    steps_var: Variable,
+    ip: usize,
+    completed: usize,
+    fallback: cranelift_codegen::ir::Block,
+) {
+    let succeeded = builder.ins().icmp_imm_s(IntCC::NotEqual, word, 0);
+    let success = builder.create_block();
+    let exit_args = step_exit_args(builder, steps_var, ip, completed);
+    builder
+        .ins()
+        .brif(succeeded, success, &[], fallback, &exit_args);
+    builder.switch_to_block(success);
+    builder.seal_block(success);
 }
 
 fn step_exit_args(
