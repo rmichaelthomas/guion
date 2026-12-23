@@ -58,6 +58,8 @@ pub fn h5_read(f: H5File, rel: Int, count: Int) -> Result[Bytes, StdError]:
         Ok(data):
             return Ok(data)
         Err(problem):
+            if text_ends_with(file_error_code(problem), "_LIMIT"):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), f.path, 0, 0))
             return Err(h5_limit(file_error_message(problem)))
 
 fn h5_raw_read(path: Text, size: Int, whole: Bytes, lazy: Bool, at: Int, count: Int) -> Result[Bytes, StdError]:
@@ -69,6 +71,8 @@ fn h5_raw_read(path: Text, size: Int, whole: Bytes, lazy: Bool, at: Int, count: 
         Ok(data):
             return Ok(data)
         Err(problem):
+            if text_ends_with(file_error_code(problem), "_LIMIT"):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), path, 0, 0))
             return Err(h5_limit(file_error_message(problem)))
 
 fn h5_signature() -> Bytes:

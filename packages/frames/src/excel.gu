@@ -59,6 +59,8 @@ fn xl_xml_failure(problem: StdError, part: Text) -> StdError:
     return problem
 
 fn xl_zip_failure(problem: StdError) -> StdError:
+    if limit_error(problem):
+        return problem
     return StdError("E_FRAME_FORMAT", "xlsx: " + problem.code + ": " + problem.message, "", 0, 0)
 
 fn xl_part_limit() -> Int:

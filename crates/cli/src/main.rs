@@ -5885,7 +5885,8 @@ struct TestOutcome {
     program_stderr: String,
     host_stderr: String,
     failed: bool,
-    /// It stopped at the run's memory limit, which other tests share.
+    /// It failed after being refused at a limit, by a stop or by an `Err` value: the run's memory
+    /// limit is shared with other tests.
     over_memory: bool,
     json: guion_json::Value,
 }
@@ -6055,7 +6056,8 @@ fn run_one_test(
                 program_stderr: String::new(),
                 host_stderr: String::new(),
                 failed: true,
-                over_memory: error.code == "R_ALLOCATION_LIMIT",
+                over_memory: error.code == "R_ALLOCATION_LIMIT"
+                    || instance.was_refused_by_a_limit(),
                 json: guion_json::json!({
                     "name": test.name,
                     "status": "failed",

@@ -89,6 +89,8 @@ pub fn column_strip(column: Column) -> Result[Column, StdError]:
 # ---- Machinery shared by the methods below -----------------------------------------------------
 
 fn regex_failure(problem: StdError) -> StdError:
+    if limit_error(problem):
+        return problem
     return value_error("invalid pattern: " + problem.message)
 
 fn require_text_like(column: Column) -> Result[Bool, StdError]:

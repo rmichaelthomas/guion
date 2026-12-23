@@ -400,12 +400,16 @@ fn orc_decompress_chunk(payload: Bytes, codec: Int, block: Int) -> Result[Bytes,
             Ok(out):
                 return Ok(out)
             Err(problem):
+                if stopped_by_limit(problem, block):
+                    return Err(problem)
                 return Err(orc_fail("a zlib chunk is damaged: " + problem.message))
     if codec == 2:
         match snappy_decompress(payload, block):
             Ok(out):
                 return Ok(out)
             Err(problem):
+                if stopped_by_limit(problem, block):
+                    return Err(problem)
                 return Err(orc_fail("a snappy chunk is damaged: " + problem.message))
     if codec == 3:
         return orc_lzo_decompress(payload, block)
@@ -414,12 +418,16 @@ fn orc_decompress_chunk(payload: Bytes, codec: Int, block: Int) -> Result[Bytes,
             Ok(out):
                 return Ok(out)
             Err(problem):
+                if stopped_by_limit(problem, block):
+                    return Err(problem)
                 return Err(orc_fail("an LZ4 chunk is damaged: " + problem.message))
     if codec == 5:
         match zstd_decompress(payload, block):
             Ok(out):
                 return Ok(out)
             Err(problem):
+                if stopped_by_limit(problem, block):
+                    return Err(problem)
                 return Err(orc_fail("a zstd chunk is damaged: " + problem.message))
     return Err(orc_unsupported("compression kind " + int_to_text(codec)))
 
@@ -527,6 +535,8 @@ fn orc_byte_rle(data: Bytes, count: Int) -> Result[Bytes, StdError]:
         Ok(bytes):
             return Ok(bytes)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_fail(problem.message))
 
 # The bits of bytes, most significant bit first, as flags (`count` of them).
@@ -564,6 +574,8 @@ fn orc_rle_ints(data: Bytes, count: Int, v2: Bool, signed: Bool) -> Result[Array
         Ok(values):
             return Ok(values)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_fail(problem.message))
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1200,6 +1212,8 @@ fn orc_spread_i64(values: Array[i64], valid: Array[bool]) -> Result[Array[i64], 
         Ok(found):
             return Ok(found)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_fail(problem.message))
 
 fn orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Result[Array[f64], StdError]:
@@ -1209,6 +1223,8 @@ fn orc_spread_f64(values: Array[f64], valid: Array[bool]) -> Result[Array[f64], 
         Ok(found):
             return Ok(found)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_fail(problem.message))
 
 fn orc_spread_bool(values: Array[bool], valid: Array[bool]) -> Array[bool]:
@@ -1261,6 +1277,8 @@ fn orc_text_mapping(name: Text, data: Bytes, offsets: Array[i64]) -> Result[Text
         Ok(found):
             return Ok(found)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_value_fail("column `" + name + "`: " + problem.message))
 
 fn orc_string_column(ctx: OrcCtx, id: Int, name: Text, valid: Array[bool], present: Int, rows: Int, binary: Bool) -> Result[Column, StdError]:
@@ -1317,6 +1335,8 @@ fn orc_spread_wide(data: Bytes, valid: Array[bool], rows: Int) -> Result[Bytes, 
         Ok(spread):
             return Ok(spread)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(orc_fail(problem.message))
 
 fn orc_decimal_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array[bool], present: Int, rows: Int) -> Result[Column, StdError]:
@@ -1351,6 +1371,8 @@ fn orc_decimal_column(ctx: OrcCtx, id: Int, name: Text, t: OrcType, valid: Array
             Ok(made):
                 set wide = made
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(orc_value_fail("column `" + name + "`: " + problem.message))
     let spread = orc_spread_wide(wide, valid, rows)?
     var made = column_assemble(name, "decimal", valid, orc_no_ints(), spread, [], "")

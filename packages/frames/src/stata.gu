@@ -111,11 +111,15 @@ fn st_decode_block(block: Bytes, offsets: Array[i64], encoding: Text, trim: Int)
         Ok(mapped):
             return Ok(mapped)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             if encoding == "utf-8" and problem.code == "E_ENCODING_INVALID":
                 match native_bytes_text_column(block, offsets, "latin-1", trim):
                     Ok(mapped):
                         return Ok(mapped)
                     Err(second):
+                        if limit_error(second):
+                            return Err(second)
                         return Err(st_fail(second.message))
             return Err(st_fail(problem.message))
 
@@ -519,6 +523,8 @@ fn st_i32_array(data: Bytes, at: Int, count: Int, big: Bool) -> Result[Array[i64
         Ok(raw):
             return Ok(array_to_i64(array_i32_from_bytes(raw)))
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(st_fail("a table of " + int_to_text(count) + " values runs past the end of the file"))
 
 # One label table at `at` (after its length field): name, three bytes of padding, `n`, `txtlen`, offsets, values and text.
@@ -680,6 +686,8 @@ fn st_i16_array(data: Bytes, at: Int, count: Int, big: Bool) -> Result[Array[i64
         Ok(raw):
             return Ok(array_to_i64(array_i16_from_bytes(raw)))
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(st_fail("a table of " + int_to_text(count) + " values runs past the end of the file"))
 
 # The variable labels, by variable name.
@@ -864,6 +872,8 @@ fn st_gather(reader: StataReader, variable: StataVariable, start: Int, count: In
         Ok(raw):
             return Ok(raw)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(st_fail("the data of `" + variable.name + "` runs past the end of the file"))
 
 fn st_numeric(reader: StataReader, variable: StataVariable, start: Int, count: Int, want_codes: Bool) -> Result[StataRaw, StdError]:
@@ -2032,6 +2042,8 @@ fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -
                 Ok(slice):
                     set planes = list_push(planes, array_u8_from_bytes(slice))
                 Err(problem):
+                    if limit_error(problem):
+                        return Err(problem)
                     return Err(st_fail(problem.message))
             set k = k + 1
     else:
@@ -2228,6 +2240,8 @@ fn stw_rows_slice(columns: List[StwColumn], a: Int, b: Int, big: Bool, keys: Lis
                     Ok(plane):
                         set planes = list_push(planes, array_u8_from_bytes(plane))
                     Err(problem):
+                        if limit_error(problem):
+                            return Err(problem)
                         return Err(st_fail(problem.message))
                 set k = k + 1
     let stacked = array_stack(planes)

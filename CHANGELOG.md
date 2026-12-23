@@ -4,6 +4,9 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- Fixed: the `frames` readers called a good file damaged when they ran into the memory limit (`E_FRAME_PARSE Stata: the data of \`t\` runs past the end of the file`). A memory or size limit a reader, a writer or a decompression runs into is now passed on with its own code and message (`E_BYTES_LIMIT`, `E_COMPRESS_LIMIT` and the like); damaged files keep their messages.
+- Fixed: `guion test` did not run a test again by itself when the memory it shares with other tests was refused as an `Err` value and not as a stopped program.
+- Fixed: `lz4_frame_decompress` could name what was left of its ceiling, not the ceiling, in the `E_COMPRESS_LIMIT` message.
 - `guion inspect --flows` and `guion terms check` give a record handed on whole the labels of its fields, at any depth: `print(participant)`, `to_text`, an f-text hole, a failed comparison, a file, a request or any other effect. Before, a label was seen only where its field was read, so these reported nothing. A program that labels data can get findings it did not get before; reading an unlabelled field still carries no label.
 - The same analysis follows `is_ok` tests joined by `and`, `or` and `not`, so `unwrap` after `if is_ok(a) and is_ok(b):` is no longer reported as able to show an error. It also now reports the `concurrency.parallel` flow of `parallel_map` over a named function, and keeps the labels of an error that `?` passes on.
 - `guion inspect --flows` and `guion terms check` count the values an error message shows as flows to `output.stderr`: both sides of a failed comparison, the message of an `assert`, and the error `unwrap` reports. A program that labels data and has such a line can get a finding it did not get before.

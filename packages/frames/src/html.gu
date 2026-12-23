@@ -71,6 +71,8 @@ fn html_parse(data: Bytes) -> Result[HtmlTree, StdError]:
         Ok(nodes):
             return Ok(HtmlTree(nodes.tag, nodes.text, nodes.parent, nodes.first, nodes.last, nodes.next, nodes.attr_start, nodes.attr_count, nodes.attr_name, nodes.attr_value))
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(html_format_failure(problem.message))
 
 fn is_section_tag(tag: Text) -> Bool:

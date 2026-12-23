@@ -84,6 +84,8 @@ fn sp_double(data: Bytes, at: Int, big: Bool) -> Result[Float64, StdError]:
             Ok(swapped):
                 set raw = swapped
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(sp_fail(problem.message))
     let bits = array_get(array_i64_from_bytes(raw), 0)
     if (bits >= 9218868437227405312) or (bits < 0 and bits >= -4503599627370496):
@@ -96,6 +98,8 @@ fn sp_decode_block(block: Bytes, offsets: Array[i64], encoding: Text, trim: Int)
         Ok(mapped):
             return Ok(mapped)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             if encoding == "utf-8":
                 # a string that SPSS cut in the middle of a character (a fixed width in bytes): the part character is left off, as ReadStat does
                 let cut = sp_cut_partial(block, offsets)
@@ -103,6 +107,8 @@ fn sp_decode_block(block: Bytes, offsets: Array[i64], encoding: Text, trim: Int)
                     Ok(mapped):
                         return Ok(mapped)
                     Err(again):
+                        if limit_error(again):
+                            return Err(again)
                         return Err(sp_fail(problem.message))
             return Err(sp_fail(problem.message))
 
@@ -360,6 +366,8 @@ fn sp_double_value(raw: Bytes, big: Bool) -> Result[Float64, StdError]:
             Ok(swapped):
                 set bytes = swapped
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(sp_fail(problem.message))
     let bits = array_get(array_i64_from_bytes(bytes), 0)
     if (bits >= 9218868437227405312) or (bits < 0 and bits >= -4503599627370496):
@@ -831,6 +839,8 @@ fn sp_swap_blocks(raw: Bytes, count: Int, big: Bool) -> Result[Bytes, StdError]:
         Ok(swapped):
             return Ok(swapped)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(sp_fail(problem.message))
 
 # The 8-byte values (as the bits of an `i64` read from the bytes in the file's order) of the codes 0 to 255 of the bytecode: 1 to 251
@@ -929,6 +939,8 @@ fn sp_inflate(reader: SpssReader) -> Result[Bytes, StdError]:
                     return Err(sp_fail("a zlib block inflates to " + int_to_text(len(inflated)) + " bytes, not the " + int_to_text(size) + " the trailer says"))
                 set parts = list_push(parts, inflated)
             Err(problem):
+                if stopped_by_limit(problem, size):
+                    return Err(problem)
                 return Err(sp_fail("a zlib block does not inflate: " + problem.message))
         set index = index + 1
     return Ok(bytes_join(parts))
@@ -1116,6 +1128,8 @@ fn sp_numbers(reader: SpssReader, raw: Bytes, variable: SpssVariable, start: Int
         Ok(found):
             set gathered = found
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(sp_fail(problem.message))
     let bits = array_i64_from_bytes(gathered)
     let bad = array_or(array_ge_scalar(bits, 9218868437227405312), array_and(array_ge_scalar(bits, -4503599627370496), array_lt_scalar(bits, 0)))
@@ -1341,6 +1355,8 @@ fn sp_string_bytes(reader: SpssReader, raw: Bytes, variable: SpssVariable, start
             Ok(found):
                 return Ok(found)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(sp_fail(problem.message))
     var parts: List[Bytes] = []
     var slot = variable.first_slot
@@ -1354,6 +1370,8 @@ fn sp_string_bytes(reader: SpssReader, raw: Bytes, variable: SpssVariable, start
             Ok(found):
                 set parts = list_push(parts, found)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(sp_fail(problem.message))
         set slot = slot + (variable.segments[seen] + 7) // 8
         set seen = seen + 1
@@ -1934,6 +1952,8 @@ fn sp_scan_input(reader: SpssReader, scan: SpScan) -> Result[SpScan, StdError]:
                     return Err(sp_fail("a zlib block inflates to " + int_to_text(len(inflated)) + " bytes, not the " + int_to_text(size) + " the trailer says"))
                 set take = inflated
             Err(problem):
+                if stopped_by_limit(problem, size):
+                    return Err(problem)
                 return Err(sp_fail("a zlib block does not inflate: " + problem.message))
         set pos = pos + 1
     var carry = scan.carry

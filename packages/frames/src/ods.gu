@@ -580,6 +580,8 @@ pub fn frames_ods_bytes(sheets: List[Text], frames: List[Frame], options: ExcelW
         Ok(bytes):
             return Ok(bytes)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(ods_failure(problem.code + ": " + problem.message))
 
 fn ods_limit_failure(bytes: Int) -> StdError:

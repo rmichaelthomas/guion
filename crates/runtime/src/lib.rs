@@ -898,6 +898,7 @@ impl Runtime {
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
             steps_used: 0,
+            limit_refused: false,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1008,6 +1009,7 @@ impl Runtime {
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
             steps_used: 0,
+            limit_refused: false,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1843,6 +1845,7 @@ pub struct Instance {
     /// The commands this instance started in the background.
     processes: background::ProcessTable,
     /// Instructions the latest invocation consumed.
+    limit_refused: bool,
     steps_used: u64,
 }
 
@@ -1962,6 +1965,13 @@ impl Instance {
             self.native_code = Some(code);
             self.native_compilations.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the last invocation was refused something by a limit of the run, even if the
+    /// program carried on: an `Err` value such as `E_BYTES_LIMIT`, or a decompression cut at the
+    /// memory the run had left.
+    pub fn was_refused_by_a_limit(&self) -> bool {
+        self.limit_refused
     }
 
     /// Instructions the latest invocation consumed, including one that failed. The browser
@@ -6174,8 +6184,11 @@ impl Instance {
         for value in &mut args {
             guion_vm_core::adopt_record_names(value, &self.artifact.records);
         }
+        guion_vm_core::compress::take_ceiling_reached();
         let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
         self.steps_used = budget.steps_used();
+        self.limit_refused =
+            budget.allocation.was_refused() | guion_vm_core::compress::take_ceiling_reached();
         if let Ok(value) = &result {
             if matches!(value, Value::Record(..) | Value::List(_) | Value::Map(_)) {
                 if self.recent_results.len() == RECENT_RESULTS_KEPT {
@@ -10433,6 +10446,7 @@ impl ParallelItems {
         };
         let lane_name = lane.clone();
         let mut worker = Instance {
+            limit_refused: false,
             program_hash: Arc::new(String::new()),
             host_functions: Arc::clone(&self.host_functions),
             tape: self.tape.clone(),

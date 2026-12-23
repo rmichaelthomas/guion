@@ -36,6 +36,18 @@ pub record Column:
 pub fn frame_error(code: Text, message: Text) -> StdError:
     return StdError(code, message, "", 0, 0)
 
+# Whether a host function refused because a memory or size limit was reached, not because of what the data holds. A reader passes
+# such an error on as it is: the file may be good.
+pub fn limit_error(problem: StdError) -> Bool:
+    return text_ends_with(problem.code, "_LIMIT") or problem.code == "E_COMPRESS_MEMLIMIT"
+
+# `limit_error` for a decompression that was given `asked` bytes, the size the file states: data that passes that size is damaged,
+# and a ceiling below it is the run's limit.
+pub fn stopped_by_limit(problem: StdError, asked: Int) -> Bool:
+    if problem.code == "E_COMPRESS_LIMIT":
+        return not text_ends_with(problem.message, " " + int_to_text(asked) + " bytes")
+    return limit_error(problem)
+
 fn no_ints() -> Array[i64]:
     return array_i64_zeros([0])
 
