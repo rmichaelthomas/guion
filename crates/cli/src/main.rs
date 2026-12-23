@@ -6126,7 +6126,7 @@ fn run_tests(
     let mut prototype = Runtime::new()
         .load_prototype(artifact.clone(), base_policy.clone())
         .map_err(|error| render_runtime(path, artifact, &error))?;
-    prototype.prepare();
+    prototype.prepare_entries(tests.iter().map(|test| test.name.as_str()));
     // What the compiler and the files tested before this one left in the allocator's chunks (they are
     // never returned) is not what this file's tests hold, so the run limit does not count it.
     pool_alloc::mark_run_start();

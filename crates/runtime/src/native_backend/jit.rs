@@ -136,7 +136,7 @@ pub(crate) struct NativeBackend {
     /// that has been held back too long.
     flush_tick_functions: Vec<bool>,
     reaches_arena_allocation: Vec<bool>,
-    arena_allocation_sites: Vec<Vec<bool>>,
+    arena_allocation_sites: std::rc::Rc<Vec<Vec<bool>>>,
     /// The word each text or byte literal and each constant is read as, by instruction.
     constant_handles: Vec<Vec<Option<i64>>>,
     constants: Arc<NativeConstants>,
@@ -188,9 +188,9 @@ impl fmt::Debug for NativeBackend {
 }
 
 /// Every function a run starting at `root` can enter.
-fn functions_reachable_from(artifact: &Artifact, root: usize) -> Vec<bool> {
+fn functions_reachable_from(artifact: &Artifact, roots: &[usize]) -> Vec<bool> {
     let mut reachable = vec![false; artifact.functions.len()];
-    let mut pending = vec![root];
+    let mut pending = roots.to_vec();
     while let Some(index) = pending.pop() {
         if !reachable.get(index).is_some_and(|seen| !seen) {
             continue;
@@ -213,6 +213,41 @@ fn functions_reachable_from(artifact: &Artifact, root: usize) -> Vec<bool> {
     reachable
 }
 
+/// The program with the code of the functions `reachable` leaves out taken away. What an entry
+/// reaches is closed under calls, so none of them is ever called, and every pass over the
+/// program that decides what is machine code is spared a package's worth of them. A function
+/// keeps its place, its name and its types.
+fn without_unreached(artifact: &Artifact, reachable: &[bool]) -> Artifact {
+    let functions = artifact
+        .functions
+        .iter()
+        .zip(reachable)
+        .map(|(function, reached)| {
+            if *reached {
+                return function.clone();
+            }
+            Function {
+                name: function.name.clone(),
+                parameters: function.parameters.clone(),
+                result: function.result.clone(),
+                local_count: function.parameters.len(),
+                code: Vec::new(),
+            }
+        })
+        .collect();
+    Artifact {
+        format_version: artifact.format_version,
+        build_metadata: None,
+        compiled_source_sha256: None,
+        source_name: String::new(),
+        sources: Vec::new(),
+        entry: artifact.entry.clone(),
+        functions,
+        externals: artifact.externals.clone(),
+        records: artifact.records.clone(),
+    }
+}
+
 /// The artifact with a `Map[Int, T]` written as the `Map[Text, T]` it is at run time, as the
 /// verifier reads it: the two are one type to machine code.
 fn erased_maps(artifact: &Artifact) -> std::borrow::Cow<'_, Artifact> {
@@ -228,10 +263,15 @@ impl NativeBackend {
         artifact: &Artifact,
         symbols: NativeSymbols,
         profile_guest_branches: bool,
-        root: Option<usize>,
+        roots: Option<&[usize]>,
         limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
-        let artifact = &*erased_maps(artifact);
+        let reachable = roots.map(|roots| functions_reachable_from(artifact, roots));
+        let reached = reachable
+            .as_ref()
+            .filter(|reachable| reachable.contains(&false))
+            .map(|reachable| without_unreached(artifact, reachable));
+        let artifact = &*erased_maps(reached.as_ref().unwrap_or(artifact));
         // Dropped before the functions are.
         let _kept = KeptAnalyses::new();
         let (mut eligible, mut rejection_profiles) =
@@ -239,10 +279,16 @@ impl NativeBackend {
         // Compiling costs far more than most library functions a program imports but never
         // calls would ever return. The reachable set is closed under calls, so what remains
         // eligible can still call everything it needs.
-        if let Some(root) = root {
-            let reachable = functions_reachable_from(artifact, root);
-            for (function, reached) in eligible.iter_mut().zip(reachable) {
+        if let Some(reachable) = reachable {
+            for ((function, rejection), reached) in eligible
+                .iter_mut()
+                .zip(&mut rejection_profiles)
+                .zip(reachable)
+            {
                 *function &= reached;
+                if !reached {
+                    *rejection = None;
+                }
             }
         }
         if !eligible.iter().any(|eligible| *eligible) {

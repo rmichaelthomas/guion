@@ -46,7 +46,7 @@ impl NativeBackend {
         _artifact: &Artifact,
         _symbols: NativeSymbols,
         _profile_guest_branches: bool,
-        _root: Option<usize>,
+        _roots: Option<&[usize]>,
         _limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
         None
@@ -2004,10 +2004,19 @@ struct Analysis {
     shapes: std::collections::HashMap<usize, Option<Shape>>,
     /// What was found for each local of a function.
     locals: std::collections::HashMap<(LocalFact, usize), Vec<bool>>,
+    /// The types before each instruction of a function, or where inference stopped.
+    types: std::collections::HashMap<usize, InferredTypes>,
+    /// For a program, by where its functions are: `loop_safepoint_status`, and
+    /// `native_arena_allocation_sites_with` without and with lists.
+    safepoints: std::collections::HashMap<usize, Rc<Vec<LoopSafepoints>>>,
+    sites: std::collections::HashMap<(usize, bool), Rc<Vec<Vec<bool>>>>,
 }
 
-/// The stack depth at each instruction, and whether some jump lands on it.
-type Shape = (Rc<Vec<Option<usize>>>, Rc<Vec<bool>>);
+type InferredTypes = (Option<Rc<NativeTypeStates>>, Option<usize>);
+
+/// The stack depth at each instruction, and whether some jump lands on it: `None` where one goes
+/// past the end, which code nothing reaches may do.
+type Shape = (Rc<Vec<Option<usize>>>, Option<Rc<Vec<bool>>>);
 
 /// The facts about every local of a function that several passes ask for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -2041,6 +2050,15 @@ impl Drop for KeptAnalyses {
     }
 }
 
+/// Whether what is worked out now may be kept: not inside a question, whose answer may lean on
+/// one that is still open.
+fn keeps_analyses() -> bool {
+    ANALYSIS.with(|analysis| {
+        let analysis = analysis.borrow();
+        analysis.kept > 0 && analysis.active.is_empty()
+    })
+}
+
 /// `compute`, once for each function while analyses are kept.
 fn local_fact(
     fact: LocalFact,
@@ -2048,11 +2066,7 @@ fn local_fact(
     compute: impl FnOnce() -> Vec<bool>,
 ) -> Vec<bool> {
     let key = (fact, std::ptr::from_ref(function) as usize);
-    // Inside a question the answer may lean on one that is still open.
-    let keeps = ANALYSIS.with(|analysis| {
-        let analysis = analysis.borrow();
-        analysis.kept > 0 && analysis.active.is_empty()
-    });
+    let keeps = keeps_analyses();
     if let Some(known) = ANALYSIS.with(|analysis| analysis.borrow().locals.get(&key).cloned()) {
         return known;
     }
@@ -2072,12 +2086,16 @@ fn shape(function: &Function) -> Option<Shape> {
     let found = (|| {
         let depths = compute_stack_depths(function)?;
         let mut targets = vec![false; function.code.len()];
-        for instruction in &function.code {
-            if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
-                *targets.get_mut(target)? = true;
-            }
-        }
-        Some((Rc::new(depths), Rc::new(targets)))
+        let inside = function.code.iter().all(|instruction| {
+            let (Op::Jump(target) | Op::JumpIfFalse(target)) = instruction.op else {
+                return true;
+            };
+            targets
+                .get_mut(target)
+                .map(|landed_on| *landed_on = true)
+                .is_some()
+        });
+        Some((Rc::new(depths), inside.then(|| Rc::new(targets))))
     })();
     ANALYSIS.with(|analysis| {
         let mut analysis = analysis.borrow_mut();
@@ -2260,6 +2278,7 @@ impl<'a> ListFlow<'a> {
             return None;
         }
         let (depths, jump_targets) = shape(function)?;
+        let jump_targets = jump_targets?;
         let mut flow = Self {
             function,
             functions,
@@ -3898,7 +3917,30 @@ fn names_a_row(function: &Function, stack_at_ip: &[Option<Rc<Vec<Type>>>], ip: u
             .is_some_and(collections::is_number_rows)
 }
 
+/// The types before each instruction of `function`, worked out once while analyses are kept.
+/// `blocking_ip` is where inference stopped, if it did.
 fn infer_native_types(
+    function: &Function,
+    functions: &[Function],
+    records: &[guion_model::RecordDefinition],
+    blocking_ip: &mut Option<usize>,
+) -> Option<Rc<NativeTypeStates>> {
+    let key = std::ptr::from_ref(function) as usize;
+    let keeps = keeps_analyses();
+    let known = ANALYSIS.with(|analysis| analysis.borrow().types.get(&key).cloned());
+    if let Some((types, stopped)) = known {
+        *blocking_ip = stopped;
+        return types;
+    }
+    let types = find_native_types(function, functions, records, blocking_ip).map(Rc::new);
+    if keeps {
+        let found = (types.clone(), *blocking_ip);
+        ANALYSIS.with(|analysis| analysis.borrow_mut().types.insert(key, found));
+    }
+    types
+}
+
+fn find_native_types(
     function: &Function,
     functions: &[Function],
     records: &[guion_model::RecordDefinition],
@@ -5638,7 +5680,7 @@ fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
 /// For each function, which instructions leave a new arena handle behind: the listed host
 /// operations, plus bridged operations whose result is a handle (a record that is not a block
 /// of scalars, a handle-typed field, a map, concatenated text, a handle-typed index result).
-fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
+fn native_arena_allocation_sites(artifact: &Artifact) -> Rc<Vec<Vec<bool>>> {
     native_arena_allocation_sites_with(artifact, false)
 }
 
@@ -5647,7 +5689,20 @@ fn native_arena_allocation_sites(artifact: &Artifact) -> Vec<Vec<bool>> {
 /// whose descriptor and buffer stay in the arena until a safepoint retires them. Functions that
 /// cannot be given safepoints are not held to these (they have always kept such lists for the
 /// call), so only the sites above decide whether a loop is refused.
-fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<Vec<bool>> {
+fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Rc<Vec<Vec<bool>>> {
+    let key = (artifact.functions.as_ptr() as usize, lists);
+    if let Some(known) = ANALYSIS.with(|analysis| analysis.borrow().sites.get(&key).cloned()) {
+        return known;
+    }
+    let keeps = keeps_analyses();
+    let sites = Rc::new(find_arena_allocation_sites(artifact, lists));
+    if keeps {
+        ANALYSIS.with(|analysis| analysis.borrow_mut().sites.insert(key, sites.clone()));
+    }
+    sites
+}
+
+fn find_arena_allocation_sites(artifact: &Artifact, lists: bool) -> Vec<Vec<bool>> {
     artifact
         .functions
         .iter()
@@ -6001,7 +6056,20 @@ enum LoopSafepoints {
 /// every backedge is an unconditional `Jump` with an empty operand stack, and every live local can
 /// be evacuated. A function something calls retires only what it made itself, past the mark it took
 /// when it started (see `ArenaMark`); the handles its callers hold stay where they are.
-fn loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
+fn loop_safepoint_status(artifact: &Artifact) -> Rc<Vec<LoopSafepoints>> {
+    let key = artifact.functions.as_ptr() as usize;
+    if let Some(known) = ANALYSIS.with(|analysis| analysis.borrow().safepoints.get(&key).cloned()) {
+        return known;
+    }
+    let keeps = keeps_analyses();
+    let status = Rc::new(find_loop_safepoint_status(artifact));
+    if keeps {
+        ANALYSIS.with(|analysis| analysis.borrow_mut().safepoints.insert(key, status.clone()));
+    }
+    status
+}
+
+fn find_loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
     let recursive = recursive_functions(&artifact.functions);
     let sites = native_arena_allocation_sites_with(artifact, true);
     let reaches_allocation = functions_reaching_native_arena_allocations(artifact, &sites);
@@ -6077,7 +6145,7 @@ fn loop_safepoint_status(artifact: &Artifact) -> Vec<LoopSafepoints> {
 
 fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
     loop_safepoint_status(artifact)
-        .into_iter()
+        .iter()
         .map(|status| matches!(status, LoopSafepoints::Ready))
         .collect()
 }

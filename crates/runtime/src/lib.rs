@@ -828,7 +828,7 @@ impl Runtime {
     /// limits and tape, that shares the prototype's verified and register-compiled artifact and
     /// its machine code. Loading verifies and compiles the whole program, which costs far more
     /// than running one small test, so a test runner loads once, calls
-    /// [`Instance::prepare_native`], and forks an instance per test. The policy must have the
+    /// [`Prototype::prepare`], and forks an instance per test. The policy must have the
     /// same limits as the prototype's (machine code is built for them).
     pub fn fork(
         &self,
@@ -1060,7 +1060,33 @@ impl Prototype {
     /// on), and switch the reference counts of its constants to atomic ones, as `parallel_map`
     /// does before it starts workers. Call this before [`Runtime::fork`].
     pub fn prepare(&mut self) {
-        self.0.ensure_native(0, false);
+        self.prepare_roots(None);
+    }
+
+    /// [`Prototype::prepare`] for forks that are only entered at the functions named: what none
+    /// of them reaches is left out of machine code, which a program with a large package is
+    /// quicker to start for. Another function can be entered still, and runs in the interpreter.
+    pub fn prepare_entries<'a>(&mut self, entries: impl IntoIterator<Item = &'a str>) {
+        let roots: Vec<usize> = entries
+            .into_iter()
+            .filter_map(|name| {
+                self.0
+                    .artifact
+                    .functions
+                    .iter()
+                    .position(|function| function.name == name)
+            })
+            .collect();
+        self.prepare_roots(Some(&roots));
+    }
+
+    /// The functions that are machine code, once the prototype is prepared.
+    pub fn native_function_names(&self) -> Vec<String> {
+        self.0.native_function_names()
+    }
+
+    fn prepare_roots(&mut self, roots: Option<&[usize]>) {
+        self.0.ensure_native(roots, false);
         self.0.artifact.share_across_threads();
         self.0.registers.share_across_threads();
     }
@@ -1849,8 +1875,9 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Compile the artifact to machine code once, when machine code is on.
-    fn ensure_native(&mut self, index: usize, profiled: bool) {
+    /// Compile the artifact to machine code once, when machine code is on: what `roots` reach, or
+    /// all of it.
+    fn ensure_native(&mut self, roots: Option<&[usize]>, profiled: bool) {
         if !(self.native_enabled && !self.native_compile_attempted) {
             return;
         }
@@ -1969,7 +1996,7 @@ impl Instance {
                 flush_tick: native_flush_tick as *const () as *const u8,
             },
             profiled,
-            self.native_whole_program_entry.then_some(index),
+            roots,
             &self.policy.vm_limits(),
         );
         if let Some(native) = self.native.as_mut() {
@@ -6155,7 +6182,10 @@ impl Instance {
             cancellation,
             runtime_profile.clone(),
         ));
-        self.ensure_native(index, runtime_profile.is_some());
+        self.ensure_native(
+            self.native_whole_program_entry.then_some(&[index][..]),
+            runtime_profile.is_some(),
+        );
         for (value, ty) in args.iter().zip(&self.artifact.functions[index].parameters) {
             if let Some(at) = self
                 .recent_results
