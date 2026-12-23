@@ -1087,7 +1087,7 @@ pub(crate) fn releases_operands(operation: i64) -> bool {
 
 /// The runtime functions that change a list in place or a copy of it (see `native_rows`): their
 /// names, and how many words each takes after the arena.
-pub(crate) const COLLECTION_HELPERS: [(&str, usize); 11] = [
+pub(crate) const COLLECTION_HELPERS: [(&str, usize); 12] = [
     ("take_row", 4),
     ("put_row", 4),
     ("rows_enter", 1),
@@ -1099,6 +1099,7 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 11] = [
     ("row_alone", 3),
     ("update_path", 3),
     ("map_list", 3),
+    ("map_item", 5),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -4661,6 +4662,19 @@ fn find_native_types(
                 }
                 state.stack.push(Type::Map(Box::new(item_type.clone())));
             }
+            Op::MakeMap(count) => {
+                let start = state.stack.len().checked_sub(count.checked_mul(2)?)?;
+                let entries = state.stack.split_off(start);
+                let item = entries.get(1)?.clone();
+                let fits = is_native_parameter(&item)
+                    && entries
+                        .chunks_exact(2)
+                        .all(|entry| entry[0] == Type::Text && entry[1] == item);
+                if !fits {
+                    return None;
+                }
+                state.stack.push(Type::Map(Box::new(item)));
+            }
             Op::JsonArray => state.stack.push(Type::Json),
             Op::JsonObject => state.stack.push(Type::Json),
             Op::JsonInt => {
@@ -5689,6 +5703,7 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         // MakeRecord and GetField each have operation-specific callbacks that
         // preserve value cloning and guest allocation accounting for mixed records.
         Op::MakeRecord(_, _)
+        | Op::MakeMap(_)
         | Op::GetField(_, _)
         | Op::Equal
         | Op::NotEqual
@@ -5890,7 +5905,7 @@ fn find_arena_allocation_sites(artifact: &Artifact, lists: bool) -> Vec<Vec<bool
                                     !native_record_has_native_layout(record, &artifact.records)
                                 })
                             }
-                            Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
+                            Op::MakeMap(_) | Op::MakeTypedMap(_) | Op::MapKeys | Op::MapSet => true,
                             Op::Collection(_) => result_is_handle(ip),
                             // What the update of a value something else holds copies stays until
                             // a safepoint.
@@ -7271,6 +7286,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         }
         Op::Index => (2, 1),
         Op::MakeRecord(_, count) => (*count, 1),
+        Op::MakeMap(count) => (count.checked_mul(2)?, 1),
         Op::MakeList(count) => (*count, 1),
         Op::MakeTypedList(_) | Op::MakeTypedMap(_) | Op::JsonArray | Op::JsonObject => (0, 1),
         Op::JsonInt => (1, 1),

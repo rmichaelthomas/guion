@@ -27,7 +27,8 @@ impl std::hash::Hasher for AddressHasher {
     }
 
     fn write_usize(&mut self, value: usize) {
-        self.0 = (value as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // The words before count too: a key may be an address and a type.
+        self.0 = (self.0.rotate_left(5) ^ (value as u64 >> 3)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 
     fn write_i64(&mut self, value: i64) {
@@ -4723,6 +4724,9 @@ impl NativeListArena {
             .get(function_index)?
             .code
             .get(instruction_index)?;
+        if let Op::MakeMap(count) = instruction.op {
+            return self.make_map(request, count, instruction.span, runtime);
+        }
         let Op::MakeRecord(record_index, count) = &instruction.op else {
             return None;
         };
@@ -4743,6 +4747,52 @@ impl NativeListArena {
             return None;
         }
         self.store_value(Value::Record(definition.name.clone(), Shared::new(values)))
+    }
+
+    /// A map literal of `count` entries, a key and a value each. `None`, with nothing charged,
+    /// where the interpreter would fail: a key written twice, or a value past the limits.
+    fn make_map(
+        &mut self,
+        request: &NativeOperationRequest<'_>,
+        count: usize,
+        span: Span,
+        runtime: &NativeRuntimeContext,
+    ) -> Option<i64> {
+        if count.checked_mul(2)? != request.arguments.len()
+            || count > runtime.limits.max_collection_items
+        {
+            return None;
+        }
+        let mut entries = TextMap::new();
+        let mut bytes = TextMap::ACCOUNTED_HEADER_BYTES
+            .saturating_add(count.saturating_mul(size_of::<(String, Value)>()));
+        for at in 0..count {
+            let Value::Text(key) =
+                self.bridge_handle_argument(request.arguments, request.argument_tags, at * 2)?
+            else {
+                return None;
+            };
+            let key = SharedText::clone(key);
+            let value = self.decode_bridge_value(
+                request.arguments[at * 2 + 1],
+                request.argument_tags[at * 2 + 1],
+            )?;
+            bytes = bytes
+                .saturating_add(key.len())
+                .saturating_add(size_of::<String>() + size_of::<Value>() * 2);
+            if entries.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        let map = Value::Map(Shared::new(entries));
+        if guion_vm_core::stored_limit_error(&map, &runtime.limits, span).is_some() {
+            return None;
+        }
+        self.values.try_reserve(1).ok()?;
+        if !self.charge(bytes) {
+            return None;
+        }
+        self.store_value(map)
     }
 
     /// The temporary bits of the text concatenation `request` names (see

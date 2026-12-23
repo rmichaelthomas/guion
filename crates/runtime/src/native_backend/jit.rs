@@ -1382,6 +1382,7 @@ impl NativeBackend {
         });
         let needs_continuation = function.code.iter().enumerate().any(|(ip, instruction)| {
             let record_requires_direct_call = match &instruction.op {
+                Op::MakeMap(_) => true,
                 Op::GetField(record_index, _) | Op::MakeRecord(record_index, _) => records
                     .get(*record_index)
                     .is_some_and(|record| !native_record_has_native_layout(record, records)),
@@ -1706,6 +1707,11 @@ impl NativeBackend {
                 .map(|named| named.then(|| builder.declare_var(types::I64)))
                 .collect();
             let mut last_read = None;
+            // The map and key of a list one item is read of (`reads_one_item`).
+            let mut map_item_from: Option<(
+                cranelift_codegen::ir::Value,
+                cranelift_codegen::ir::Value,
+            )> = None;
             let continuation_codegen = NativeContinuationCodegen {
                 pointer_type: ptr,
                 capture: capture_vm_continuation,
@@ -2109,6 +2115,45 @@ impl NativeBackend {
                         }
                         stack.push(value);
                     }
+                    // An item of a list in a map, its length, or a field of a record in one, where
+                    // the map holds it.
+                    Op::Index | Op::Length | Op::GetField(_, _) if map_item_from.is_some() => {
+                        let place = map_item_from
+                            .take()
+                            .ok_or_else(|| "missing map lookup".to_owned())?;
+                        let (read, item) = match instruction.op {
+                            Op::Index => (
+                                crate::MAP_READ_ITEM,
+                                stack.pop().ok_or_else(|| "stack underflow".to_owned())?,
+                            ),
+                            Op::GetField(_, field) => (
+                                crate::MAP_READ_FIELD,
+                                builder.ins().iconst(types::I64, field as i64),
+                            ),
+                            _ => (crate::MAP_READ_LENGTH, builder.ins().iconst(types::I64, 0)),
+                        };
+                        // What stood for the value.
+                        stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let helper =
+                            collection_helper(&mut self.module, builder.func, emit_rows::MAP_ITEM);
+                        let (word, known) = emit_rows::emit_map_item(
+                            &mut builder,
+                            helper,
+                            arena_pointer,
+                            place,
+                            read,
+                            item,
+                        );
+                        emit_or_fallback(
+                            &mut builder,
+                            known,
+                            steps_var,
+                            ip,
+                            block_instruction_offsets[ip] + 1,
+                            fallback,
+                        );
+                        stack.push(word);
+                    }
                     Op::GetField(record_index, field_index) => {
                         let definition = records
                             .get(*record_index)
@@ -2213,6 +2258,45 @@ impl NativeBackend {
                             )?;
                             stack.push(value);
                         }
+                    }
+                    Op::MakeMap(count) => {
+                        let input_types = stack_types[ip]
+                            .as_ref()
+                            .ok_or_else(|| "missing map literal types".to_owned())?;
+                        let argument_start = count
+                            .checked_mul(2)
+                            .and_then(|words| input_types.len().checked_sub(words))
+                            .ok_or_else(|| "native bridge stack underflow".to_owned())?;
+                        let arguments = stack.split_off(argument_start);
+                        let result_type = stack_types
+                            .get(ip + 1)
+                            .and_then(Option::as_ref)
+                            .and_then(|types| types.last())
+                            .ok_or_else(|| "missing map literal type".to_owned())?;
+                        let local_tags =
+                            continuation_local_tags(function, &type_states, ip, records);
+                        let stack_tags = continuation_stack_tags(
+                            &type_states,
+                            ip,
+                            instruction_stack.len(),
+                            records,
+                        );
+                        let value = emit_native_make_record_call(
+                            &mut builder,
+                            ptr,
+                            make_record,
+                            continuation_codegen,
+                            ip,
+                            block_instruction_offsets[ip],
+                            &arguments,
+                            &input_types[argument_start..],
+                            result_type,
+                            records,
+                            &local_tags,
+                            &instruction_stack,
+                            &stack_tags,
+                        )?;
+                        stack.push(value);
                     }
                     Op::MakeRecord(record_index, field_count) => {
                         let definition = records
@@ -2382,6 +2466,24 @@ impl NativeBackend {
                             std::mem::offset_of!(NativeFloatList, len) as i32,
                         );
                         stack.push(length);
+                    }
+                    Op::Index
+                        if stack_types
+                            .get(ip + 1)
+                            .and_then(Option::as_ref)
+                            .and_then(|types| types.last())
+                            .is_some_and(|read| {
+                                reads_one_number(function, &leader_indices, ip, read, records)
+                            })
+                            && stack_types[ip]
+                                .as_ref()
+                                .and_then(|types| types.get(types.len().saturating_sub(2)))
+                                .is_some_and(|ty| matches!(ty, Type::Map(_))) =>
+                    {
+                        let key = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        let map = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        map_item_from = Some((map, key));
+                        stack.push(builder.ins().iconst(types::I64, 0));
                     }
                     Op::Index => {
                         let map_lookup = stack_types[ip]
@@ -7051,6 +7153,38 @@ fn emit_native_tagged_value_extract(
 
 // The operands are separate Cranelift values and a continuation snapshot; keeping them
 // explicit makes the generated call ABI and side-exit state auditable at the call site.
+/// Whether all that happens to the value of type `read` the `Index` at `ip` reads out of a map is
+/// that one number of it is read next: an item of a list, at a name or a constant, a list's
+/// length, or a field of a record.
+fn reads_one_number(
+    function: &Function,
+    leaders: &[Option<usize>],
+    ip: usize,
+    read: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    let follows = |at: usize| {
+        leaders
+            .get(at)
+            .is_some_and(Option::is_none)
+            .then(|| &function.code[at].op)
+    };
+    match follows(ip + 1) {
+        Some(Op::GetField(record, field)) => {
+            matches!(read, Type::Record(_))
+                && records
+                    .get(*record)
+                    .and_then(|record| record.fields.get(*field))
+                    .is_some_and(|field| native_scalar(&field.ty))
+        }
+        Some(Op::Length) => collections::is_number_list(read),
+        Some(Op::Load(_) | Op::Const(Value::Int(_))) => {
+            collections::is_number_list(read) && matches!(follows(ip + 2), Some(Op::Index))
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_native_make_record_call(
     builder: &mut FunctionBuilder<'_>,

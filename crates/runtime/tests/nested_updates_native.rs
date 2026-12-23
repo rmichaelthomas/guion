@@ -116,6 +116,35 @@ fn an_item_of_a_list_in_a_map_is_updated() {
     );
 }
 
+/// One item of a list in a map, and the list's length, are read where the map holds them.
+#[test]
+fn an_item_of_a_list_in_a_map_is_read() {
+    gives(
+        "items, lengths and keys made for the lookup",
+        "    var m: Map[Text, List[Int]] = {}\n    var f: Map[Int, List[Float64]] = {}\n    var b: Map[Text, List[Bool]] = {}\n    var t = 0\n    for k in range(n):\n        set m[int_to_text(k)] = [k, k * 2]\n        set f[k] = [0.5, 2.5]\n        set b[\"a\"] = [k > 2, true]\n        set t += m[int_to_text(k)][1] + len(m[int_to_text(k)]) + len(f[k]) * 10\n        if f[k][1] > 2.0 and b[\"a\"][0]:\n            set t += 100\n    let at = 1\n    return t * 10 + m[\"1\"][at]",
+        5,
+        "3302",
+    );
+    gives(
+        "fields of records",
+        "    var m: Map[Text, Dot] = {}\n    var q: Map[Text, Q] = {}\n    var s: Map[Text, Seg] = {}\n    var t = 0\n    for k in range(n):\n        set m[int_to_text(k)] = Dot(k, k * 2)\n        set q[\"a\"] = Q(k, \"bb\")\n        set s[\"a\"] = Seg(Dot(k, 1), 1.5)\n        set t += m[int_to_text(k)].y + q[\"a\"].a * 10 + len(q[\"a\"].b)\n        if s[\"a\"].f > 1.0:\n            set t += s[\"a\"].d.x * 100\n    return t",
+        5,
+        "1130",
+    );
+    fails(
+        "past the end",
+        "    var m: Map[Text, List[Int]] = {}\n    set m[\"a\"] = [1, 2]\n    var t = 0\n    for k in range(n):\n        set t += m[\"a\"][k]\n    return t",
+        5,
+        "R_INDEX",
+    );
+    fails(
+        "no such key",
+        "    var m: Map[Text, List[Int]] = {}\n    set m[\"a\"] = [1, 2]\n    var t = 0\n    for k in range(n):\n        set t += len(m[int_to_text(k)])\n    return t",
+        5,
+        "R_",
+    );
+}
+
 #[test]
 fn a_map_or_record_in_a_map_is_updated() {
     gives(

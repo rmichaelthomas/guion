@@ -576,7 +576,7 @@ pub(super) fn unseen_holder(
     let stored = function
         .code
         .iter()
-        .any(|instruction| matches!(instruction.op, Op::MapSet));
+        .any(|instruction| matches!(instruction.op, Op::MapSet | Op::MakeMap(_)));
     if changed.lists.is_empty() && !stored {
         return None;
     }
@@ -615,23 +615,36 @@ pub(super) fn unseen_holder(
             continue;
         }
         // A list of a name put in a map that is then changed under its name: the map holds it too.
-        if matches!(op, Op::MapSet)
-            && stack.last().is_some_and(|ty| matches!(ty, Type::List(_)))
-            && !fresh_value(&flow, ip, 0)
-        {
-            if let Some(ty) = stack.last() {
-                let types = states.locals_at_ip[ip].as_ref();
-                let changes = function.code.iter().any(|instruction| {
-                    collections::list_update_slot(&instruction.op).is_some_and(|slot| {
-                        types
-                            .and_then(|types| types.get(slot))
-                            .and_then(Option::as_ref)
-                            .is_none_or(|held| held == ty)
-                    })
-                });
-                if changes {
-                    return Some(ip);
-                }
+        let values = match op {
+            Op::MapSet => 0..1,
+            Op::MakeMap(count) => 0..*count,
+            _ => 0..0,
+        };
+        for entry in values {
+            // The value of an entry is above its key.
+            let from_top = entry * 2;
+            let Some(ty) = stack
+                .len()
+                .checked_sub(from_top + 1)
+                .map(|at| &stack[at])
+                .filter(|ty| matches!(ty, Type::List(_)))
+            else {
+                break;
+            };
+            if fresh_value(&flow, ip, from_top) {
+                continue;
+            }
+            let types = states.locals_at_ip[ip].as_ref();
+            let changes = function.code.iter().any(|instruction| {
+                collections::list_update_slot(&instruction.op).is_some_and(|slot| {
+                    types
+                        .and_then(|types| types.get(slot))
+                        .and_then(Option::as_ref)
+                        .is_none_or(|held| held == ty)
+                })
+            });
+            if changes {
+                return Some(ip);
             }
         }
         if changed.lists.is_empty() || matches!(op, Op::Load(_) | Op::Store(_) | Op::Pop) {
@@ -761,6 +774,7 @@ fn makes_value(flow: &ListFlow<'_>, producer: usize) -> bool {
         Op::MakeList(_)
         | Op::MakeTypedList(_)
         | Op::MakeRecord(_, _)
+        | Op::MakeMap(_)
         | Op::MakeSome
         | Op::MakeNone
         | Op::MakeOk

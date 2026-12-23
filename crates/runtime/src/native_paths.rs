@@ -232,6 +232,73 @@ pub(crate) unsafe extern "C" fn native_map_list(
     known().unwrap_or(0)
 }
 
+/// What `native_map_item` reads of the value under a key: an item of a list, how many items it
+/// has, or a field of a record.
+pub(crate) const MAP_READ_ITEM: i64 = 0;
+pub(crate) const MAP_READ_LENGTH: i64 = 1;
+pub(crate) const MAP_READ_FIELD: i64 = 2;
+
+/// A number read of the value under `key` in `map` (`read`, one of `MAP_READ_*`), written to
+/// `output`. 0 where the key or the item is not there, or it is no number machine code can hold:
+/// the interpreter then runs the function.
+///
+/// SAFETY: machine code passes the arena of the running call and room for one word.
+pub(crate) unsafe extern "C" fn native_map_item(
+    arena: *mut NativeListArena,
+    map: i64,
+    key: i64,
+    index: i64,
+    read: i64,
+    output: *mut i64,
+) -> i64 {
+    if arena.is_null() || output.is_null() {
+        return 0;
+    }
+    // SAFETY: as above.
+    let arena = unsafe { &mut *arena };
+    let number = |value: &Value| match value {
+        Value::Int(number) => number.to_i64(),
+        Value::Bool(truth) => Some(i64::from(*truth)),
+        Value::Float64(number) => Some(number.get().to_bits() as i64),
+        _ => None,
+    };
+    let mut word = || {
+        let (Value::Map(entries), Value::Text(key)) =
+            (arena.value_or_constant(map)?, arena.value_or_constant(key)?)
+        else {
+            return None;
+        };
+        let list = entries.get(key.as_ref())?;
+        if read == MAP_READ_LENGTH {
+            return match list {
+                Value::List(items) => i64::try_from(items.len()).ok(),
+                Value::Float64List(items) => i64::try_from(items.len()).ok(),
+                _ => None,
+            };
+        }
+        let index = usize::try_from(index).ok()?;
+        match list {
+            Value::List(items) => number(items.get(index)?),
+            // The interpreter reads a copy of the record out of the map.
+            Value::Record(_, fields) if read == MAP_READ_FIELD => {
+                let word = number(fields.get(index)?)?;
+                let bytes = guion_vm_core::cloned_value_allocation(list);
+                arena.charge(bytes).then_some(word)
+            }
+            Value::Float64List(items) => Some(items.get(index)?.get().to_bits() as i64),
+            _ => None,
+        }
+    };
+    match word() {
+        Some(word) => {
+            // SAFETY: as above.
+            unsafe { output.write(word) };
+            1
+        }
+        None => 0,
+    }
+}
+
 /// `value` with storage of its own, with the room it has: what else holds it is dead, and the
 /// interpreter would have changed it where it is.
 fn unshare(value: &mut Value) {

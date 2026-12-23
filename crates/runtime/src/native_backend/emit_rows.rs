@@ -20,6 +20,7 @@ pub(super) const HOLDS_VALUE: usize = 7;
 pub(super) const ROW_ALONE: usize = 8;
 pub(super) const UPDATE_PATH: usize = 9;
 pub(super) const MAP_LIST: usize = 10;
+pub(super) const MAP_ITEM: usize = 11;
 
 /// Where the marks of a list descriptor start: `owned`, `copy_on_write`, `inline_storage` and
 /// `row`, a byte each, read as one word.
@@ -367,6 +368,30 @@ pub(super) fn emit_row_alone(
     builder.switch_to_block(done);
     builder.seal_block(done);
     builder.block_params(done)[0]
+}
+
+/// A number read of the value under `key` in `map` where the map holds it (`read` and `index` are
+/// what `native_map_item` takes): the word, and 0 when the interpreter must run the function.
+pub(super) fn emit_map_item(
+    builder: &mut FunctionBuilder<'_>,
+    helper: FuncRef,
+    arena: IrValue,
+    (map, key): (IrValue, IrValue),
+    read: i64,
+    index: IrValue,
+) -> (IrValue, IrValue) {
+    let slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let output = builder.ins().stack_addr(types::I64, slot, 0);
+    let read = builder.ins().iconst(types::I64, read);
+    let call = builder
+        .ins()
+        .call(helper, &[arena, map, key, index, read, output]);
+    let known = builder.inst_results(call)[0];
+    let word = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), output, 0);
+    (word, known)
 }
 
 /// An update inside the map `root` (see `paths`): the map the local holds from then on, 0 when
