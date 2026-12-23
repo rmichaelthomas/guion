@@ -1587,6 +1587,9 @@ struct ReachedTypes {
 struct NativeTypeStates {
     stack_at_ip: Vec<Option<Rc<Vec<Type>>>>,
     locals_at_ip: Vec<Option<Rc<Vec<Option<Type>>>>>,
+    /// The function's updates find who holds a list by comparing its names (`compared_locals`), so
+    /// its lists are not handed to the interpreter one by one when machine code is left.
+    compares_lists: bool,
 }
 
 /// The first text `Add` whose left operand was loaded from the local its result is stored
@@ -5564,6 +5567,7 @@ fn find_native_types(
     let states = NativeTypeStates {
         stack_at_ip,
         locals_at_ip,
+        compares_lists: takes_rows || !followed_lists.is_empty(),
     };
     if takes_rows {
         if let Some(blocker) = collections::rows_blocker(function, functions, records, &states) {
@@ -5672,6 +5676,14 @@ fn continuation_local_tags(
         .iter()
         .enumerate()
         .map(|(slot, ty)| match ty {
+            // Each name would be handed its own copy of the list, and the interpreter would find one
+            // holder where there are two: it runs the whole call instead.
+            Some(ty)
+                if type_states.compares_lists
+                    && (collections::is_followed_list(ty) || collections::is_number_rows(ty)) =>
+            {
+                -1
+            }
             Some(ty) => continuation_tag(ty, records),
             None if slot >= function.parameters.len()
                 && !function.code[..ip.min(function.code.len())].iter().any(

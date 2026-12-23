@@ -290,6 +290,49 @@ fn a_list_of_texts_or_records_with_another_name_is_pushed_to() {
     );
 }
 
+/// A number outgrows a machine word while two names hold one list, so machine code is left with
+/// both: the interpreter still finds the second holder, whether it is used again or not.
+#[test]
+fn a_list_with_two_names_has_both_when_machine_code_is_left() {
+    for (label, before, change, result) in [
+        (
+            "text",
+            "    var a = [\"a\", \"b\", \"c\"]\n    var b = a\n",
+            "set b[0] = \"q\"",
+            "len(a[0]) + len(b[0])",
+        ),
+        (
+            "a name not used again",
+            "    var a = [\"a\", \"b\", \"c\"]\n    let b = a\n    print(len(b))\n",
+            "set a[1] = \"r\"",
+            "len(a[0])",
+        ),
+        (
+            "records of numbers",
+            "    var a = [Dot(1, 2), Dot(3, 4)]\n    var b = a\n",
+            "set b[0] = Dot(5, 6)",
+            "a[0].x + b[0].x",
+        ),
+        (
+            "a field",
+            "    var a = [Q(1, \"p\"), Q(3, \"r\")]\n    var b = a\n",
+            "set b[0].a = 9",
+            "a[0].a + b[0].a",
+        ),
+        (
+            "a push",
+            "    var a = [\"a\", \"b\"]\n    let b = a\n",
+            "set a = list_push(a, \"q\")",
+            "len(a) + len(b)",
+        ),
+    ] {
+        let body = format!(
+            "{before}    var z = 1\n    for k in range(n):\n        print(k)\n        set z = z * 1000003\n        if k == 7:\n            {change}\n    print(z)\n    return {result}"
+        );
+        run(label, &body, 12, true).expect(label);
+    }
+}
+
 /// Records of two types kept in turn each go to a block of their own type that has room, so
 /// memory follows how many are kept: a few thousand took over a hundred megabytes before.
 #[test]
