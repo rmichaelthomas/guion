@@ -23,6 +23,8 @@ mod machine_stack;
 #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod near_memory;
 #[cfg(feature = "jit")]
+pub use jit::live_native_modules;
+#[cfg(feature = "jit")]
 pub(crate) use jit::NativeBackend;
 
 /// Without the `jit` feature there is no code generator: `compile` never produces a backend, so a
@@ -1043,6 +1045,8 @@ struct NativeFunctionRejectionProfile {
 /// `NativeBackend` stays alive on the parent instance until those workers join.
 #[derive(Debug)]
 pub(crate) struct NativeCode {
+    #[cfg(feature = "jit")]
+    _pages: jit::CodePages,
     functions: Vec<Option<usize>>,
     indirect_callable: Vec<bool>,
     effect_free: Vec<bool>,

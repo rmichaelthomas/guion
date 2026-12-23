@@ -104,7 +104,7 @@ pub fn compress_stream<R: std::io::Read, W: std::io::Write>(
     } else {
         1 << 20
     };
-    let mut piece = vec![0u8; piece_len];
+    let mut piece = vec![0u8; piece_len.min(hint.max(1))];
     let mut out = Vec::new();
     let mut remaining = size;
     let mut written = 0u64;

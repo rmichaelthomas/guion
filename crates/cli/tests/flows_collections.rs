@@ -85,3 +85,41 @@ fn a_label_survives_sets_tuples_and_loops() {
         assert!(found.contains("secret"), "{name}: `{found}`");
     }
 }
+
+#[test]
+fn a_whole_record_keeps_its_labels_in_the_collections() {
+    let cases = [
+        ("tuple", "    print((1, p))\n"),
+        ("second", "    let _, b = (1, p)\n    print(b)\n"),
+        (
+            "loop",
+            "    for _, x in enumerate([p]):\n        print(x)\n",
+        ),
+        ("values", "    print(map_values({1: p}))\n"),
+        ("slice", "    print([p][0:1])\n"),
+        ("remove", "    print(list_remove([p], 0))\n"),
+    ];
+    for (name, body) in cases {
+        let found = flows(&format!("whole-{name}"), body);
+        assert!(found.contains("secret"), "{name}: `{found}`");
+    }
+}
+
+#[test]
+fn the_keys_and_places_beside_a_labelled_record_carry_nothing() {
+    let cases = [
+        ("first", "    let a, _ = (1, p)\n    print(a)\n"),
+        (
+            "place",
+            "    for i, _ in enumerate([p]):\n        print(i)\n",
+        ),
+        ("text-keys", "    print(map_keys({\"a\": p}))\n"),
+        ("int-keys", "    print(map_keys({1: p}))\n"),
+        ("int-loop", "    for k, _ in {1: p}:\n        print(k)\n"),
+        ("length", "    print(len([p][0:1]))\n"),
+    ];
+    for (name, body) in cases {
+        let found = flows(&format!("beside-{name}"), body);
+        assert!(!found.contains("secret"), "{name}: `{found}`");
+    }
+}

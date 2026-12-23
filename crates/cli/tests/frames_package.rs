@@ -48,9 +48,44 @@ fn frames_version_is_the_manifest_version() {
     );
 }
 
+/// A copy of the package in a temporary folder, removed when dropped. The package's tests write
+/// files under `fixtures/`, and other tests copy the package while they run.
+struct Copied(PathBuf);
+
+impl Copied {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("guion-frames-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy_tree(&package(), &dir);
+        Copied(dir)
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    // What an earlier `guion test` by hand left behind is not part of the package.
+    let written = from.ends_with("_written");
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if !written || entry.file_name() == "README" {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 #[test]
 fn package_tests_pass() {
-    let tested = guion(&package(), &["test", "tests.gu"]);
+    let copied = Copied::new("tests");
+    let tested = guion(&copied.0, &["test", "tests.gu"]);
     assert!(tested.status.success(), "{}", text(&tested));
     assert!(
         text(&tested).contains("1466 tests passed"),
@@ -150,7 +185,8 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let listed: Vec<&str> = expected.iter().map(|(file, _)| *file).collect();
     assert_eq!(present, listed);
 
-    let tested = guion(&package(), &["test"]);
+    let copied = Copied::new("all-tests");
+    let tested = guion(&copied.0, &["test"]);
     let all = text(&tested);
     assert!(tested.status.success(), "{all}");
     let counts: Vec<usize> = all

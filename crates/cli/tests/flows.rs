@@ -431,3 +431,303 @@ fn what_an_error_message_shows_reaches_stderr() {
         ]
     );
 }
+
+const RECORDS: &str = r#"label youth_record
+label contact
+label secret
+
+record Participant:
+    name: Text labelled youth_record
+    cohort: Text
+
+record Address:
+    city: Text labelled contact
+    zone: Text
+
+record Family:
+    child: Participant
+    address: Address
+    note: Text
+
+record Node:
+    token: Text labelled secret
+    children: List[Node]
+
+fn sample() -> Participant:
+    return Participant("Ada", "2027")
+
+fn family() -> Family:
+    return Family(sample(), Address("Leeds", "n"), "x")
+
+fn found() -> Option[Participant]:
+    return Some(sample())
+
+fn loaded() -> Result[Participant, Text]:
+    return Ok(sample())
+
+fn refused() -> Result[Text, Participant]:
+    return Err(sample())
+
+"#;
+
+/// The labelled flows of `RECORDS` followed by `body`, without targets' confidence.
+fn record_flows(name: &str, body: &str) -> Vec<String> {
+    let source = format!("{RECORDS}{body}");
+    let dir = scratch(name, &[("main.gu", &source)]);
+    let output = guion(&[
+        "inspect",
+        "--flows",
+        "--json",
+        &dir.join("main.gu").to_string_lossy(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{body}\n{}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    labelled(&guion_json::from_str(&text(&output.stdout)).unwrap())
+}
+
+#[test]
+fn a_whole_record_carries_the_labels_of_its_fields_to_every_sink() {
+    for (case, statements, expected) in [
+        ("print", "print(sample())", "youth_record output.write "),
+        ("eprint", "eprint(sample())", "youth_record output.stderr "),
+        (
+            "to_text",
+            "let shown = to_text(sample())\n    print(shown)",
+            "youth_record output.write ",
+        ),
+        (
+            "hole",
+            "let person = sample()\n    print(f\"who: {person}\")",
+            "youth_record output.write ",
+        ),
+        (
+            "assert",
+            "assert(sample() == sample())",
+            "youth_record output.stderr ",
+        ),
+        (
+            "file",
+            "let person = sample()\n    write_text(\"out.txt\", to_text(person))",
+            "youth_record filesystem.write out.txt",
+        ),
+        (
+            "network",
+            "let headers: Map[Text, Text] = {}\n    let body = to_text(sample())\n    let reply = http_request(\"POST\", \"https://api.example.com/x\", headers, body)",
+            "youth_record network.http api.example.com",
+        ),
+        ("list", "print([sample()])", "youth_record output.write "),
+        (
+            "map",
+            "print({\"a\": sample()})",
+            "youth_record output.write ",
+        ),
+        ("option", "print(found())", "youth_record output.write "),
+        ("result", "print(loaded())", "youth_record output.write "),
+        ("error", "print(refused())", "youth_record output.write "),
+        (
+            "unwrap",
+            "let value = unwrap(refused())",
+            "youth_record output.stderr ",
+        ),
+    ] {
+        let body = format!("fn main() -> Int:\n    {statements}\n    return 0\n");
+        assert_eq!(
+            record_flows(case, &body),
+            [format!("{expected} proven main")],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn nested_and_recursive_records_carry_every_label() {
+    assert_eq!(
+        record_flows(
+            "nested",
+            "fn main() -> Int:\n    print(family())\n    return 0\n"
+        ),
+        [
+            "contact output.write  proven main",
+            "youth_record output.write  proven main"
+        ]
+    );
+    assert_eq!(
+        record_flows(
+            "recursive",
+            "fn main() -> Int:\n    let leaves: List[Node] = []\n    print(Node(\"t\", leaves))\n    return 0\n"
+        ),
+        ["secret output.write  proven main"]
+    );
+}
+
+#[test]
+fn a_record_keeps_its_labels_through_calls_and_function_values() {
+    assert_eq!(
+        record_flows(
+            "call",
+            "fn show(person: Participant) -> Unit:\n    print(person)\n\nfn main() -> Int:\n    show(sample())\n    return 0\n"
+        ),
+        ["youth_record output.write  proven main>show"]
+    );
+    let found = record_flows(
+        "value",
+        "fn show(person: Participant) -> Text:\n    eprint(person)\n    return \"\"\n\nfn main() -> Int:\n    let seen = map_list([sample()], show)\n    return 0\n",
+    );
+    assert_eq!(found, ["youth_record output.stderr  possible main>show"]);
+    let found = record_flows(
+        "returned",
+        "fn main() -> Int:\n    let shown = map_list([sample()], fn(p: Participant) -> Text: to_text(p))\n    print(shown)\n    return 0\n",
+    );
+    assert_eq!(found, ["youth_record output.write  proven main"]);
+    let found = record_flows(
+        "workers",
+        "fn cohort(p: Participant) -> Text:\n    return p.cohort\n\nfn main() -> Int:\n    let seen = parallel_map([sample()], cohort, 2)\n    return 0\n",
+    );
+    assert_eq!(found, ["youth_record concurrency.parallel  proven main"]);
+}
+
+#[test]
+fn reading_an_unlabelled_field_of_a_record_is_no_flow() {
+    for (case, statements) in [
+        ("field", "print(sample().cohort)"),
+        ("nested", "print(family().address.zone)\n    print(family().child.cohort)"),
+        (
+            "loop",
+            "for person in [sample()]:\n        print(person.cohort)",
+        ),
+        (
+            "length",
+            "let all = [sample()]\n    print(len(all))",
+        ),
+        (
+            "keys",
+            "let all = {\"a\": sample()}\n    print(map_has(all, \"a\"))",
+        ),
+        (
+            "present",
+            "print(is_some(found()))\n    print(is_ok(loaded()))",
+        ),
+        (
+            "match",
+            "match found():\n        Some(person):\n            print(person.cohort)\n        None:\n            print(\"none\")",
+        ),
+        (
+            "unwrapped",
+            "print(unwrap(loaded()).cohort)",
+        ),
+        (
+            "mapped",
+            "let cohorts = map_list([sample()], fn(p: Participant) -> Text: p.cohort)\n    print(cohorts)",
+        ),
+    ] {
+        let body = format!("fn main() -> Int:\n    {statements}\n    return 0\n");
+        assert_eq!(record_flows(&format!("plain-{case}"), &body), [""; 0], "{case}");
+    }
+}
+
+#[test]
+fn a_test_of_two_results_is_followed() {
+    let source = r#"fn both(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    if is_ok(a) and is_ok(b):
+        return unwrap(a) + unwrap(b)
+    return 0
+
+fn either(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    if not is_ok(a) or not is_ok(b):
+        return 0
+    return unwrap(a) + unwrap(b)
+
+fn neither(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    if not (is_ok(a) and is_ok(b)):
+        return 0
+    return unwrap(a) + unwrap(b)
+
+fn beside(a: Result[Int, Text], flag: Bool) -> Int:
+    if flag and is_ok(a) and not flag:
+        return unwrap(a)
+    if (flag or is_ok(a)) and is_ok(a):
+        return unwrap(a)
+    return 0
+"#;
+    let unsound = r#"fn one_of_and(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    if not (is_ok(a) and is_ok(b)):
+        return unwrap(a)
+    return 0
+
+fn one_of_or(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    if is_ok(a) or is_ok(b):
+        return unwrap(a)
+    return 0
+
+fn reassigned(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    var held = a
+    if is_ok(held) and is_ok(b):
+        set held = b
+        set held = a
+        return unwrap(held)
+    return 0
+
+fn looped(a: Result[Int, Text], b: Result[Int, Text]) -> Int:
+    var held = a
+    if not is_ok(held) or not is_ok(b):
+        return 0
+    var total = 0
+    while total < 2:
+        set total += unwrap(held)
+        set held = a
+    return total
+"#;
+    let calls = |names: &[&str], extra: &str| {
+        let mut main = "label secret\n\nrecord S:\n    text: Text labelled secret\n\nfn refuse() -> Result[Int, Text]:\n    return Err(S(\"x\").text)\n\nfn main() -> Int:\n".to_owned();
+        for name in names {
+            main += &format!("    let {name}_done = {name}(refuse(), {extra})\n");
+        }
+        main + "    return 0\n\n"
+    };
+    let flows_of = |name: &str, source: &str| {
+        let dir = scratch(name, &[("main.gu", source)]);
+        let output = guion(&[
+            "inspect",
+            "--flows",
+            "--json",
+            &dir.join("main.gu").to_string_lossy(),
+        ]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        labelled(&guion_json::from_str(&text(&output.stdout)).unwrap())
+    };
+    let followed = calls(&["both", "either", "neither"], "refuse()").replace(
+        "    return 0\n\n",
+        "    let beside_done = beside(refuse(), true)\n    return 0\n\n",
+    );
+    assert_eq!(flows_of("followed", &(followed + source)), [""; 0]);
+    let refused = calls(
+        &["one_of_and", "one_of_or", "reassigned", "looped"],
+        "refuse()",
+    );
+    let found = flows_of("refused", &(refused + unsound));
+    // `reassigned` puts back a value that was not tested, so its proof ends too.
+    assert_eq!(
+        found,
+        [
+            "secret output.stderr  proven main>looped",
+            "secret output.stderr  proven main>one_of_and",
+            "secret output.stderr  proven main>one_of_or",
+            "secret output.stderr  proven main>reassigned",
+        ]
+    );
+}
+
+#[test]
+fn an_error_passed_on_with_a_question_mark_keeps_its_labels() {
+    assert_eq!(
+        record_flows(
+            "question",
+            "fn bad() -> Result[Int, Text]:\n    return Err(sample().name)\n\nfn pass_on() -> Result[Int, Text]:\n    let count = bad()?\n    return Ok(1)\n\nfn main() -> Int:\n    let count = unwrap(pass_on())\n    return 0\n"
+        ),
+        ["youth_record output.stderr  proven main"]
+    );
+}

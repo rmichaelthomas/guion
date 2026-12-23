@@ -8,6 +8,12 @@
 //! pushes the join of everything it popped, which is the sound default for an instruction the
 //! analysis has no rule for. Branches join, and each function is iterated to a fixed point.
 //!
+//! A record *held whole* carries the labels of its fields, at any depth, without any field being
+//! read. Its type says which, so they are not kept on the value: they are added where a value
+//! is used up, by an effect, by the message of an error, or by an instruction whose result no
+//! longer has that type (`to_text`, an f-text hole, a comparison). The types of the operands and
+//! results of every instruction come from the verifier.
+//!
 //! Calls use summaries: which taints reach a function's return value, and which reach each
 //! effect (a *sink*) inside it or below it, with parameters left symbolic and substituted at
 //! each call. Summaries are recomputed until none changes, so recursion terminates. A call
@@ -20,9 +26,12 @@
 //! the verifier, which simulates every instruction's types; only the targets need a table here.
 
 use crate::{effects, terms};
-use guion_model::{Artifact, FramesFunction, Op, ParquetFunction, ProcessFunction};
+use guion_model::{
+    Artifact, CollectionFunction, FramesFunction, HigherOrderKind, Op, ParquetFunction,
+    ProcessFunction, Type,
+};
 use guion_vm_core::{SharedSlots, SharedStack};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +40,155 @@ enum Taint {
     Label { label: Arc<str>, origin: Arc<str> },
     /// The function's parameter of this index, resolved where the function is called.
     Param(usize),
+}
+
+/// The locals known to hold an `Ok` when a `Bool` has one of its two values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Facts {
+    /// The `Bool` never has this value.
+    Never,
+    Known(BTreeSet<usize>),
+}
+
+impl Default for Facts {
+    fn default() -> Self {
+        Facts::Known(BTreeSet::new())
+    }
+}
+
+impl Facts {
+    /// What is known on either of two ways here: what both say.
+    fn join(&mut self, other: &Facts) {
+        match (&mut *self, other) {
+            (_, Facts::Never) => {}
+            (Facts::Never, known) => *self = known.clone(),
+            (Facts::Known(mine), Facts::Known(theirs)) => {
+                mine.retain(|slot| theirs.contains(slot));
+            }
+        }
+    }
+
+    fn insert(&mut self, slot: usize) {
+        if let Facts::Known(slots) = self {
+            slots.insert(slot);
+        }
+    }
+
+    fn forget(&mut self, slot: usize) {
+        if let Facts::Known(slots) = self {
+            slots.remove(&slot);
+        }
+    }
+
+    fn mentions(&self, slot: usize) -> bool {
+        matches!(self, Facts::Known(slots) if slots.contains(&slot))
+    }
+}
+
+/// Labels a type holds, each with the `Record.field` that carries it.
+type Held = BTreeSet<(Arc<str>, Arc<str>)>;
+
+/// Add the labels of every record a value of this type can hold.
+fn held_by(ty: &Type, records: &HashMap<&str, Held>, held: &mut Held) {
+    match ty {
+        Type::Record(name) => {
+            held.extend(records.get(name.as_str()).into_iter().flatten().cloned())
+        }
+        Type::RecordApp(_, arguments) => {
+            for argument in arguments {
+                held_by(argument, records, held);
+            }
+        }
+        Type::List(item)
+        | Type::Map(item)
+        | Type::IntMap(item)
+        | Type::Option(item)
+        | Type::Task(item)
+        | Type::Channel(item) => held_by(item, records, held),
+        Type::Result(ok, err) => {
+            held_by(ok, records, held);
+            held_by(err, records, held);
+        }
+        // A function value shows only its name, and what it captured is read where it is used.
+        Type::Fn(_, _) => {}
+        Type::Int
+        | Type::Float64
+        | Type::Bool
+        | Type::Text
+        | Type::Bytes
+        | Type::TaskError
+        | Type::Json
+        | Type::JsonError
+        | Type::FileError
+        | Type::HttpError
+        | Type::NativeResource(_)
+        | Type::Array(_)
+        | Type::Unit => {}
+    }
+}
+
+/// The labels each record holds: its own fields' and, through any number of records and
+/// containers, their fields'. Records may refer to each other, so this goes round until
+/// nothing is added.
+fn record_labels(artifact: &Artifact) -> HashMap<&str, Held> {
+    let mut records: HashMap<&str, Held> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for record in &artifact.records {
+            let mut held = Held::new();
+            for field in &record.fields {
+                let origin: Arc<str> = format!("{}.{}", record.name, field.name).into();
+                for label in &field.labels {
+                    held.insert((label.as_str().into(), Arc::clone(&origin)));
+                }
+                held_by(&field.ty, &records, &mut held);
+            }
+            let known = records.entry(&record.name).or_default();
+            if *known != held {
+                *known = held;
+                changed = true;
+            }
+        }
+        if !changed {
+            return records;
+        }
+    }
+}
+
+/// Whether an instruction's result says nothing about what its operands hold: a length, a test
+/// of presence, a map's keys. Also the calls, whose callees are looked at with their own
+/// parameters' types, and the instructions that only make a function value.
+fn leaves_contents(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Length
+            | Op::IsOk
+            | Op::IsSome
+            | Op::GetError
+            | Op::Unwrap
+            | Op::MapHas
+            | Op::MapKeys
+            | Op::Collection(CollectionFunction::IntMapKeys)
+            | Op::CollectionLocal(CollectionFunction::IntMapKeys, _)
+            | Op::MakeFn(_)
+            | Op::MakeClosure(_, _)
+            | Op::CallFn(_)
+            | Op::HigherOrder(
+                HigherOrderKind::SortBy
+                    | HigherOrderKind::SortByKey
+                    | HigherOrderKind::SortByIntKey
+                    | HigherOrderKind::MergeSortedByIntKey
+                    | HigherOrderKind::ParallelMap
+                    | HigherOrderKind::MapList
+                    | HigherOrderKind::FilterList
+                    | HigherOrderKind::FoldList
+                    | HigherOrderKind::AnyList
+                    | HigherOrderKind::AllList
+                    | HigherOrderKind::TryMapList
+                    | HigherOrderKind::TryParallelMap
+                    | HigherOrderKind::StartTask
+            )
+    )
 }
 
 /// What the analysis knows about one value.
@@ -43,9 +201,9 @@ struct Abs {
     param: Option<usize>,
     /// On the stack: the value is what this local holds.
     local: Option<usize>,
-    /// On the stack: a `Bool` that says whether this local holds an `Ok`. The local does when
-    /// the `Bool` is the one here.
-    tests: Option<(usize, bool)>,
+    /// On the stack: what a `Bool` says about which locals hold an `Ok`, when it is false and
+    /// when it is true.
+    tests: [Facts; 2],
     /// A `Result` the program has found to be `Ok` on every way here.
     ok: bool,
 }
@@ -62,8 +220,8 @@ impl Abs {
         if self.local != other.local {
             self.local = None;
         }
-        if self.tests != other.tests {
-            self.tests = None;
+        for (facts, others) in self.tests.iter_mut().zip(&other.tests) {
+            facts.join(others);
         }
         self.ok &= other.ok;
     }
@@ -242,9 +400,29 @@ struct Analysis<'a> {
     summaries: Vec<Summary>,
     /// Functions the program forms as values (`MakeFn`, `MakeClosure`).
     value_functions: BTreeSet<usize>,
+    /// The labels each record holds, at any depth.
+    records: HashMap<&'a str, Held>,
 }
 
 impl Analysis<'_> {
+    /// The taints of the labels these types hold, as read by the instruction at `span`.
+    fn held_taints(&self, types: &[Type], span: guion_model::Span) -> BTreeSet<Taint> {
+        let mut held = Held::new();
+        for ty in types {
+            held_by(ty, &self.records, &mut held);
+        }
+        if held.is_empty() {
+            return BTreeSet::new();
+        }
+        let at = terms::span_text(self.artifact, span);
+        held.into_iter()
+            .map(|(label, field)| Taint::Label {
+                label,
+                origin: format!("{field} at {at}").into(),
+            })
+            .collect()
+    }
+
     fn substitute(taints: &BTreeSet<Taint>, arguments: &[Abs]) -> BTreeSet<Taint> {
         let mut out = BTreeSet::new();
         for taint in taints {
@@ -340,11 +518,26 @@ impl Analysis<'_> {
         // Earliest first: code is looked at once every way into it from above is known, so a
         // function without loops is walked once.
         let mut pending = BTreeSet::from([0usize]);
+        // Where ways meet, and which locals are tested, for what a `Bool` knows there.
+        let meetings: BTreeSet<usize> = code
+            .iter()
+            .filter_map(|instruction| match instruction.op {
+                Op::Jump(target) | Op::JumpIfFalse(target) => Some(target),
+                _ => None,
+            })
+            .collect();
+        let tested_locals: BTreeSet<usize> = code
+            .windows(2)
+            .filter_map(|pair| match (&pair[0].op, &pair[1].op) {
+                (Op::Load(slot), Op::IsOk) => Some(*slot),
+                _ => None,
+            })
+            .collect();
         while let Some(pc) = pending.pop_first() {
             let Some((mut stack, mut locals)) = states[pc].clone() else {
                 continue;
             };
-            let Some(shape) = shapes.get(pc).copied().flatten() else {
+            let Some(shape) = shapes.get(pc).and_then(Option::as_ref) else {
                 continue;
             };
             let instruction = &code[pc];
@@ -358,6 +551,10 @@ impl Analysis<'_> {
             let joined = Abs::joined(&operands);
             match &instruction.op {
                 Op::Const(value) => {
+                    let mut tests = <[Facts; 2]>::default();
+                    if let guion_model::Value::Bool(value) = value {
+                        tests[usize::from(!value)] = Facts::Never;
+                    }
                     let literal: Option<Arc<str>> = match value {
                         guion_model::Value::Text(text) => Some(Arc::from(text.as_ref())),
                         guion_model::Value::Int(number) => Some(Arc::from(number.to_string())),
@@ -365,6 +562,7 @@ impl Analysis<'_> {
                     };
                     pushed.push(Abs {
                         literal,
+                        tests,
                         ..Abs::default()
                     });
                 }
@@ -387,23 +585,35 @@ impl Analysis<'_> {
                     if let Some(value) = operands.first() {
                         let mut value = value.clone();
                         value.local = None;
-                        value.tests = None;
+                        value.tests = Default::default();
                         locals.set(*slot, value);
+                        // What a `Bool` still waiting knew about the old value ends here.
+                        if stack
+                            .from_top()
+                            .any(|waiting| waiting.tests.iter().any(|facts| facts.mentions(*slot)))
+                        {
+                            let mut values: Vec<Abs> = std::iter::from_fn(|| stack.pop()).collect();
+                            while let Some(mut waiting) = values.pop() {
+                                for facts in &mut waiting.tests {
+                                    facts.forget(*slot);
+                                }
+                                stack.push(waiting);
+                            }
+                        }
                     }
                 }
                 Op::IsOk => {
                     let mut value = joined.clone();
-                    value.tests = operands
-                        .first()
-                        .and_then(|result| Some((result.local?, true)));
+                    if let Some(slot) = operands.first().and_then(|result| result.local) {
+                        value.tests[1].insert(slot);
+                    }
                     pushed.push(value);
                 }
                 Op::Not => {
                     let mut value = joined.clone();
-                    value.tests = operands
-                        .first()
-                        .and_then(|test| test.tests)
-                        .map(|(slot, when)| (slot, !when));
+                    if let Some(test) = operands.first() {
+                        value.tests = [test.tests[1].clone(), test.tests[0].clone()];
+                    }
                     pushed.push(value);
                 }
                 Op::ListPushLocal(slot)
@@ -460,12 +670,36 @@ impl Analysis<'_> {
                         .taints
                         .extend(Self::substitute(&self.summaries[*callee].returns, &spread));
                     self.import_sinks(&mut summary, index, *callee, &spread, false);
+                    // The values themselves go to the workers.
+                    let mut taints = joined.taints.clone();
+                    taints.extend(self.held_taints(&shape.operands, instruction.span));
+                    for kind in effects::op_effects(&instruction.op) {
+                        Self::add_sink(
+                            &mut summary,
+                            SinkKey {
+                                kind,
+                                function: index,
+                                pc,
+                                path: vec![index],
+                                possible: false,
+                            },
+                            SinkInfo {
+                                taints: taints.clone(),
+                                target: Target::Nothing,
+                            },
+                        );
+                    }
                     pushed.push(value);
                 }
                 Op::Jump(target) => successors.push(*target),
                 Op::JumpIfFalse(target) => {
                     successors.push(*target);
                     successors.push(pc + 1);
+                }
+                // `?` returns an `Err` from here; only the `Ok` value goes on.
+                Op::TryResult => {
+                    summary.returns.extend(joined.taints.iter().cloned());
+                    pushed.push(joined.clone());
                 }
                 Op::Return => {
                     if let Some(value) = operands.first() {
@@ -489,12 +723,31 @@ impl Analysis<'_> {
                             self.import_sinks(&mut summary, index, *callee, &spread, true);
                         }
                     }
-                    let mut shown: Vec<(&str, BTreeSet<Taint>)> = effects::op_effects(op)
-                        .iter()
-                        .map(|kind| (*kind, joined.taints.clone()))
-                        .collect();
-                    if let Some(taints) = shown_in_error(op, shape.pops_result, &operands) {
+                    let kinds = effects::op_effects(op);
+                    let mut shown: Vec<(&str, BTreeSet<Taint>)> = Vec::new();
+                    if !kinds.is_empty() {
+                        let mut taints = joined.taints.clone();
+                        taints.extend(self.held_taints(&shape.operands, instruction.span));
+                        shown.extend(kinds.iter().map(|kind| (*kind, taints.clone())));
+                    }
+                    if let Some(mut taints) = shown_in_error(op, shape.pops_result, &operands) {
+                        // An `unwrap` shows only the error; the others show their operands.
+                        let types = match (op, shape.operands.as_slice()) {
+                            (Op::Unwrap, [Type::Result(_, error)]) => {
+                                std::slice::from_ref(&**error)
+                            }
+                            // Both sides have one type; the third operand is not shown.
+                            (Op::AssertValues, [left, ..]) => std::slice::from_ref(left),
+                            (_, operands) => operands,
+                        };
+                        taints.extend(self.held_taints(types, instruction.span));
                         shown.push(("output.stderr", taints));
+                    }
+                    if !leaves_contents(op) && !shape.operands.is_empty() {
+                        // What the result's type no longer says it holds goes into the value.
+                        let kept = self.held_taints(&shape.results, instruction.span);
+                        let used = self.held_taints(&shape.operands, instruction.span);
+                        value.taints.extend(used.difference(&kept).cloned());
                     }
                     for (kind, taints) in shown {
                         Self::add_sink(
@@ -526,12 +779,11 @@ impl Analysis<'_> {
             for value in pushed {
                 stack.push(value);
             }
-            // A branch on whether a local is `Ok` leaves one way where it is.
+            // A branch on a `Bool` that says which locals are `Ok` knows it on each way.
             let tested = match instruction.op {
                 Op::JumpIfFalse(target) => operands
                     .first()
-                    .and_then(|test| test.tests)
-                    .map(|(slot, when)| (slot, if when { pc + 1 } else { target })),
+                    .map(|test| [(target, &test.tests[0]), (pc + 1, &test.tests[1])]),
                 _ => None,
             };
             let untested = locals;
@@ -540,12 +792,36 @@ impl Analysis<'_> {
                     continue;
                 }
                 let mut locals = untested.clone();
-                if let Some((slot, known)) = tested {
-                    if next == known {
-                        if let Some(mut local) = locals.get(slot).cloned() {
-                            local.ok = true;
-                            locals.set(slot, local);
+                let mut stack = stack.clone();
+                if let Some(ways) = &tested {
+                    // Both ways may be the same instruction, which then learns nothing.
+                    for (way, facts) in ways {
+                        let Facts::Known(slots) = facts else {
+                            continue;
+                        };
+                        if *way != next || ways[0].0 == ways[1].0 {
+                            continue;
                         }
+                        for slot in slots {
+                            if let Some(mut local) = locals.get(*slot).cloned() {
+                                local.ok = true;
+                                locals.set(*slot, local);
+                            }
+                        }
+                    }
+                }
+                // A `Bool` arriving where ways meet (`and`, `or`) also says what was known on
+                // the way it came.
+                if meetings.contains(&next) && !stack.is_empty() {
+                    if let Some(mut top) = stack.pop() {
+                        for slot in &tested_locals {
+                            if locals.get(*slot).is_some_and(|local| local.ok) {
+                                for facts in &mut top.tests {
+                                    facts.insert(*slot);
+                                }
+                            }
+                        }
+                        stack.push(top);
                     }
                 }
                 let changed = match &mut states[next] {
@@ -633,6 +909,7 @@ pub(crate) fn surface(program: &terms::Program) -> Result<String, String> {
         shapes,
         summaries: vec![Summary::default(); artifact.functions.len()],
         value_functions,
+        records: record_labels(artifact),
     };
     analysis.run();
     let Some(entry) = artifact

@@ -126,6 +126,8 @@ struct RingBuffer {
     total_size: u32,
     cur_size: u32,
     pos: u32,
+    /// The bytes of a short first write, which are not repeated after the window.
+    first: u32,
     /// Two bytes in front, then the data, then the slack the 8-byte hashing reads into.
     data: Vec<u8>,
 }
@@ -141,6 +143,7 @@ impl RingBuffer {
             total_size: size + tail_size,
             cur_size: 0,
             pos: 0,
+            first: 0,
             data: Vec::new(),
         }
     }
@@ -165,16 +168,36 @@ impl RingBuffer {
         let n = bytes.len();
         if self.pos == 0 && (n as u32) < self.tail_size {
             self.pos = n as u32;
+            self.first = self.pos;
             self.init_buffer(self.pos);
             self.data[2..2 + n].copy_from_slice(bytes);
             return;
         }
         if self.cur_size < self.total_size {
+            // Until the data nears the window, a position is its own index and nothing reads
+            // past the block being written, so the buffer follows the data and not the window,
+            // which can be 2 GiB.
+            let at = self.pos as usize;
+            let end = at + n;
+            let wanted = (end + self.tail_size as usize).next_power_of_two();
+            if wanted < self.size as usize {
+                if wanted as u32 > self.cur_size {
+                    self.init_buffer(wanted as u32);
+                }
+                self.data[2 + at..2 + end].copy_from_slice(bytes);
+                self.pos = end as u32;
+                return;
+            }
             self.init_buffer(self.total_size);
             let size = self.size as usize;
             self.data[2 + size - 2] = 0;
             self.data[2 + size - 1] = 0;
             self.data[2 + size] = 241;
+            // What a whole buffer would have repeated after the window by now.
+            let (from, to) = (self.first as usize, at.min(self.tail_size as usize));
+            if from < to {
+                self.data.copy_within(2 + from..2 + to, 2 + size + from);
+            }
         }
         let masked_pos = (self.pos & self.mask) as usize;
         let size = self.size as usize;
