@@ -142,12 +142,21 @@ fn holds_lists(
 /// The locals whose lists rows are taken out of or put in, under any name: who holds one is
 /// compared at each update.
 pub(super) fn row_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
+    local_fact(LocalFact::RowLists, function, || {
+        find_row_list_locals(function, functions)
+    })
+}
+
+fn find_row_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
     let mut lists = vec![false; function.local_count];
+    let mut asked = vec![false; function.local_count];
     for instruction in &function.code {
         let slot = match instruction.op {
             Op::CollectionLocal(CollectionFunction::TakeItem, slot) => slot,
             Op::ListSetLocal(slot)
-                if !lists.get(slot).copied().unwrap_or(true)
+                if !asked
+                    .get_mut(slot)
+                    .is_none_or(|asked| std::mem::replace(asked, true))
                     && holds_lists(function, functions, slot, &mut Vec::new()) =>
             {
                 slot

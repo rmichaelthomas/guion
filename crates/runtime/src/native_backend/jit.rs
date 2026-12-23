@@ -232,6 +232,8 @@ impl NativeBackend {
         limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
         let artifact = &*erased_maps(artifact);
+        // Dropped before the functions are.
+        let _kept = KeptAnalyses::new();
         let (mut eligible, mut rejection_profiles) =
             native_eligibility_report(artifact, cfg!(feature = "native-value-bridge"), limits);
         // Compiling costs far more than most library functions a program imports but never
@@ -1531,7 +1533,7 @@ impl NativeBackend {
             })
             .collect();
         let mut builder_context = FunctionBuilderContext::new();
-        {
+        let exits = {
             let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
             let entry = builder.create_block();
             builder.append_block_params_for_function_params(entry);
@@ -6311,7 +6313,18 @@ impl NativeBackend {
             }
             builder.seal_all_blocks();
             builder.finalize(target_config);
-        }
+            let mut exits = vec![
+                fallback,
+                divide_zero,
+                float_nonfinite,
+                math_domain,
+                cancelled,
+            ];
+            exits.extend(continuation_exit_state.map(|(block, _)| block));
+            exits.extend(int2_continuation_state.map(|(block, _)| block));
+            exits
+        };
+        cold_exits::split(&mut context.func, ptr, &exits);
         let ir_blocks = context.func.layout.blocks().count();
         let ir_instructions = context.func.dfg.num_insts();
         let lowering_nanoseconds = lowering_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;

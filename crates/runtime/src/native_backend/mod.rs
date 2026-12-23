@@ -21,6 +21,8 @@ use guion_model::{Artifact, Function, HigherOrderKind, Op, Type, Value};
 mod collections;
 pub(crate) use collections::released_operands;
 #[cfg(feature = "jit")]
+mod cold_exits;
+#[cfg(feature = "jit")]
 mod emit_rows;
 #[cfg(feature = "jit")]
 mod jit;
@@ -1949,12 +1951,12 @@ fn is_text_appender(function: &Function) -> bool {
 struct ListFlow<'a> {
     function: &'a Function,
     functions: &'a [Function],
-    depths: Vec<Option<usize>>,
+    depths: Rc<Vec<Option<usize>>>,
     /// Whether some jump lands on each instruction.
-    jump_targets: Vec<bool>,
+    jump_targets: Rc<Vec<bool>>,
     /// Stores that copy one list local into another where nothing can update either list after
     /// the copy (see `list_alias_stores`).
-    alias_stores: Vec<bool>,
+    alias_stores: Rc<Vec<bool>>,
 }
 
 /// The questions the call-graph analyses ask of a function (`ListFlow` alias stores, whether a
@@ -1995,7 +1997,100 @@ struct Analysis {
     /// Finished answers that did not lean on an open question, kept until the outermost
     /// question is answered (the functions are the same for as long as it takes).
     memo: std::collections::HashMap<(Query, usize), Answer>,
-    aliases: std::collections::HashMap<usize, Vec<bool>>,
+    aliases: std::collections::HashMap<usize, Rc<Vec<bool>>>,
+    /// How many `KeptAnalyses` there are. While there is one, answers and facts are kept.
+    kept: usize,
+    /// The stack depths and jump targets of a function, `None` where it has none to give.
+    shapes: std::collections::HashMap<usize, Option<Shape>>,
+    /// What was found for each local of a function.
+    locals: std::collections::HashMap<(LocalFact, usize), Vec<bool>>,
+}
+
+/// The stack depth at each instruction, and whether some jump lands on it.
+type Shape = (Rc<Vec<Option<usize>>>, Rc<Vec<bool>>);
+
+/// The facts about every local of a function that several passes ask for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LocalFact {
+    Followed,
+    RowLists,
+}
+
+/// Keeps the answers of these analyses, and the facts about each function they start from, while
+/// one compilation runs: several passes ask the same of each function, some for each of its
+/// instructions. The functions must not change or move while it lives, since they are told
+/// apart by where they are.
+pub(crate) struct KeptAnalyses(());
+
+impl KeptAnalyses {
+    pub(crate) fn new() -> Self {
+        ANALYSIS.with(|analysis| analysis.borrow_mut().kept += 1);
+        Self(())
+    }
+}
+
+impl Drop for KeptAnalyses {
+    fn drop(&mut self) {
+        ANALYSIS.with(|analysis| {
+            let mut analysis = analysis.borrow_mut();
+            analysis.kept -= 1;
+            if analysis.kept == 0 {
+                *analysis = Analysis::default();
+            }
+        });
+    }
+}
+
+/// `compute`, once for each function while analyses are kept.
+fn local_fact(
+    fact: LocalFact,
+    function: &Function,
+    compute: impl FnOnce() -> Vec<bool>,
+) -> Vec<bool> {
+    let key = (fact, std::ptr::from_ref(function) as usize);
+    // Inside a question the answer may lean on one that is still open.
+    let keeps = ANALYSIS.with(|analysis| {
+        let analysis = analysis.borrow();
+        analysis.kept > 0 && analysis.active.is_empty()
+    });
+    if let Some(known) = ANALYSIS.with(|analysis| analysis.borrow().locals.get(&key).cloned()) {
+        return known;
+    }
+    let found = compute();
+    if keeps {
+        ANALYSIS.with(|analysis| analysis.borrow_mut().locals.insert(key, found.clone()));
+    }
+    found
+}
+
+/// The stack depths and jump targets of `function`, worked out once while analyses are kept.
+fn shape(function: &Function) -> Option<Shape> {
+    let key = std::ptr::from_ref(function) as usize;
+    if let Some(known) = ANALYSIS.with(|analysis| analysis.borrow().shapes.get(&key).cloned()) {
+        return known;
+    }
+    let found = (|| {
+        let depths = compute_stack_depths(function)?;
+        let mut targets = vec![false; function.code.len()];
+        for instruction in &function.code {
+            if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
+                *targets.get_mut(target)? = true;
+            }
+        }
+        Some((Rc::new(depths), Rc::new(targets)))
+    })();
+    ANALYSIS.with(|analysis| {
+        let mut analysis = analysis.borrow_mut();
+        if analysis.kept > 0 {
+            analysis.shapes.insert(key, found.clone());
+        }
+    });
+    found
+}
+
+/// The stack depth at each instruction something reaches.
+fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
+    shape(function).map(|(depths, _)| depths.to_vec())
 }
 
 thread_local! {
@@ -2060,8 +2155,10 @@ fn finish_outermost() {
     ANALYSIS.with(|analysis| {
         let mut analysis = analysis.borrow_mut();
         if analysis.active.is_empty() {
-            analysis.memo.clear();
-            analysis.aliases.clear();
+            if analysis.kept == 0 {
+                analysis.memo.clear();
+                analysis.aliases.clear();
+            }
             analysis.lowest_hit = None;
         }
     });
@@ -2162,19 +2259,13 @@ impl<'a> ListFlow<'a> {
         if too_large_for_native(function) {
             return None;
         }
-        let depths = stack_depths(function)?;
-        let mut jump_targets = vec![false; function.code.len()];
-        for instruction in &function.code {
-            if let Op::Jump(target) | Op::JumpIfFalse(target) = instruction.op {
-                *jump_targets.get_mut(target)? = true;
-            }
-        }
+        let (depths, jump_targets) = shape(function)?;
         let mut flow = Self {
             function,
             functions,
             depths,
             jump_targets,
-            alias_stores: vec![false; function.code.len()],
+            alias_stores: Rc::new(vec![false; function.code.len()]),
         };
         // Finding the harmless copies asks whether callees only read a list, which builds the
         // callee's flow, which asks the same of its callees: round a cycle of calls the question
@@ -2193,7 +2284,7 @@ impl<'a> ListFlow<'a> {
                 }
             }
             Entry::Open { depth, saved } => {
-                flow.alias_stores = flow.list_alias_stores();
+                flow.alias_stores = Rc::new(flow.list_alias_stores());
                 if leave(depth, saved) {
                     ANALYSIS.with(|analysis| {
                         analysis
@@ -2686,8 +2777,12 @@ pub(crate) fn list_local_is_exclusive_in(
     functions: &[Function],
     slot: usize,
 ) -> bool {
-    ListFlow::new(function, functions)
-        .is_some_and(|flow| list_local_is_exclusive(&flow, slot, true).is_ok())
+    analysed_exclusive(Query::ListExclusive(slot, true), function, || {
+        ListFlow::new(function, functions).map_or(Err(0), |flow| {
+            list_local_is_exclusive_unchecked(&flow, slot, true)
+        })
+    })
+    .is_ok()
 }
 
 /// Whether a push to the list local `slot` (`set xs = list_push(xs, v)`, `Op::ListPushLocal`)
@@ -2731,6 +2826,12 @@ pub(crate) fn counted_list_push_local(
 /// interpreter counts the holders there. Empty where no update needs that. Only lists of numbers
 /// are compared: a safepoint leaves those where they are, so a name stays what it was.
 pub(crate) fn followed_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
+    local_fact(LocalFact::Followed, function, || {
+        find_followed_list_locals(function, functions)
+    })
+}
+
+fn find_followed_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
     let taken = collections::taken_row_locals(function);
     let row_lists = collections::row_list_locals(function, functions);
     let updated: Vec<usize> = function
@@ -3214,7 +3315,7 @@ pub(crate) fn owner_sensitive_functions(functions: &[Function]) -> Vec<bool> {
 fn list_alias_store_set(function: &Function, functions: &[Function]) -> Vec<bool> {
     ListFlow::new(function, functions).map_or_else(
         || vec![false; function.code.len()],
-        |flow| flow.alias_stores,
+        |flow| flow.alias_stores.to_vec(),
     )
 }
 
@@ -6131,7 +6232,7 @@ fn native_eligibility_report(
                 return Some(NativeFunctionRejectionProfile {
                     name: function.name.clone(),
                     reason_code: "function_too_large".into(),
-                    reason: "the function is too long, with too many locals or too deep a stack, to be analysed for machine code".into(),
+                    reason: "the function is too long, with too many locals or calls or too deep a stack, to be analysed for machine code".into(),
                     blocking_instruction: None,
                     blocking_callee: None,
                 });
@@ -7003,6 +7104,11 @@ const MAX_NATIVE_ANALYSIS_CELLS: usize = 500_000;
 /// elsewhere: it passes every value live there from each way in.
 const MAX_NATIVE_JOIN_CELLS: usize = 30_000;
 
+/// The most calls, to functions and to what the runtime does (`map_set`, `set_add`, text made of
+/// a number). Each saves the values the interpreter would go on with, which takes the code
+/// generator 25 to 70 KB; a function with more of them runs in the interpreter.
+const MAX_NATIVE_CALLS: usize = 6_000;
+
 /// Which instructions some jump goes to.
 fn jump_targets(function: &Function) -> Vec<bool> {
     let mut targets = vec![false; function.code.len()];
@@ -7020,6 +7126,20 @@ fn too_large_for_native(function: &Function) -> bool {
     let rows = function.code.len();
     let locals = function.local_count;
     if rows.saturating_mul(locals.saturating_add(1)) > MAX_NATIVE_ANALYSIS_CELLS {
+        return true;
+    }
+    let calls = function
+        .code
+        .iter()
+        .filter(|instruction| match &instruction.op {
+            Op::Call(_, _) | Op::CallFn(_) => true,
+            // Of numbers and lists of them these are machine code of their own.
+            Op::Add | Op::Equal | Op::NotEqual | Op::Index | Op::Length | Op::GetField(_, _) => {
+                false
+            }
+            op => native_host_op_code(op).is_some() || native_direct_operation_index(op).is_some(),
+        });
+    if calls.count() > MAX_NATIVE_CALLS {
         return true;
     }
     let Some(depths) = stack_depths(function) else {
@@ -7040,7 +7160,7 @@ fn too_large_for_native(function: &Function) -> bool {
     cells > MAX_NATIVE_ANALYSIS_CELLS || join_cells > MAX_NATIVE_JOIN_CELLS
 }
 
-fn stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
+fn compute_stack_depths(function: &Function) -> Option<Vec<Option<usize>>> {
     if function.code.is_empty() {
         return None;
     }
