@@ -1910,7 +1910,7 @@ impl Instance {
                     native_list_set_held as *const () as *const u8,
                     native_list_insert as *const () as *const u8,
                     native_list_remove as *const () as *const u8,
-                    native_holds_map as *const () as *const u8,
+                    native_holds_value as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
@@ -7147,6 +7147,9 @@ impl Instance {
                             .position(|record| record.name == *name)?;
                         native_arena.store_native_record_list(value, record_index)
                     }
+                    (Value::List(_), Type::List(item)) if matches!(**item, Type::Map(_)) => {
+                        native_arena.store_native_value_list(value)
+                    }
                     (_, Type::List(_)) => None,
                     // An array held by nothing but the argument is the function's own, as the
                     // interpreter's frame would hold it once (`ARRAY_PLAN_AT_RUN_TIME`).
@@ -11593,7 +11596,7 @@ unsafe extern "C" fn native_list_push(
                 // A Text item: the handle must name a text within the limit; an Array item, an
                 // array the arena holds.
                 // A record the arena holds as a value (one with a Text, Array or other field
-                // that is not a block of words) is checked as the interpreter checks a pushed
+                // that is not a block of words) or a map is checked as the interpreter checks a pushed
                 // value.
                 let record_limits = arena
                     .runtime_context
@@ -11612,10 +11615,12 @@ unsafe extern "C" fn native_list_push(
                         .is_some_and(|item| match item {
                             Value::Text(text) => text.len() <= limits.1,
                             Value::Array(_) => true,
-                            Value::Record(_, _) => record_limits.is_some_and(|limits| {
-                                guion_vm_core::stored_limit_error(item, limits, Span::default())
-                                    .is_none()
-                            }),
+                            Value::Record(_, _) | Value::Map(_) => {
+                                record_limits.is_some_and(|limits| {
+                                    guion_vm_core::stored_limit_error(item, limits, Span::default())
+                                        .is_none()
+                                })
+                            }
                             _ => false,
                         });
                 if !within {
@@ -14582,7 +14587,7 @@ native_direct_operation_entry!(
 native_direct_operation_entry!(
     native_direct_map_set,
     native_backend::NATIVE_BRIDGE_MAP_SET,
-    5
+    native_backend::MAP_SET_ARGUMENTS
 );
 native_direct_operation_entry!(
     native_direct_json_int,

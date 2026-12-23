@@ -593,6 +593,10 @@ fn native_integer_overflow_operation_at(
     true
 }
 
+/// What the runtime is given to set an entry of a map: the map, the key, the value, who else
+/// holds the map, and the map and key it is about to be put back under (0 for none).
+pub(crate) const MAP_SET_ARGUMENTS: usize = 6;
+
 fn native_direct_argument_count(op: &Op) -> Option<usize> {
     match op {
         Op::JsonTryGet => Some(2),
@@ -610,7 +614,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::Add => Some(2),
         Op::JsonObject => Some(0),
         Op::Index => Some(2),
-        Op::MapSet => Some(5),
+        Op::MapSet => Some(MAP_SET_ARGUMENTS),
         Op::JsonInt => Some(1),
         Op::MapHas => Some(2),
         Op::JsonText => Some(1),
@@ -920,34 +924,101 @@ pub(crate) fn decode_inline_native_record(
     ))
 }
 
-/// Whether a value of type `ty` that is not the map itself can hold a map of the type `map`.
-fn may_contain_map(ty: &Type, map: &Type, records: &[guion_model::RecordDefinition]) -> bool {
-    fn visit(
-        ty: &Type,
-        map: &Type,
-        records: &[guion_model::RecordDefinition],
-        visited: &mut std::collections::HashSet<String>,
+/// Whether a value of type `ty` can hold a value of the type `target`, a map or a set, inside it.
+fn may_contain_value(ty: &Type, target: &Type, records: &[guion_model::RecordDefinition]) -> bool {
+    fn visit<'a>(
+        ty: &'a Type,
+        target: &Type,
+        records: &'a [guion_model::RecordDefinition],
+        visited: &mut Vec<&'a str>,
     ) -> bool {
+        let mut inside =
+            |inner: &'a Type| inner == target || visit(inner, target, records, visited);
         match ty {
-            Type::Map(item) => ty == map || visit(item, map, records, visited),
-            Type::List(item) | Type::Option(item) => visit(item, map, records, visited),
-            Type::Result(ok, err) => {
-                visit(ok, map, records, visited) || visit(err, map, records, visited)
+            Type::Map(item) | Type::List(item) | Type::Option(item) => inside(item),
+            Type::Result(ok, err) => inside(ok) || inside(err),
+            Type::Record(name) if !visited.contains(&name.as_str()) => {
+                visited.push(name.as_str());
+                records
+                    .iter()
+                    .find(|record| record.name == *name)
+                    .is_some_and(|record| {
+                        record.fields.iter().any(|field| {
+                            field.ty == *target || visit(&field.ty, target, records, visited)
+                        })
+                    })
             }
-            Type::Record(name) if visited.insert(name.clone()) => records
-                .iter()
-                .find(|record| record.name == *name)
-                .is_some_and(|record| {
-                    record
-                        .fields
-                        .iter()
-                        .any(|field| visit(&field.ty, map, records, visited))
-                }),
             _ => false,
         }
     }
 
-    visit(ty, map, records, &mut std::collections::HashSet::new())
+    visit(ty, target, records, &mut Vec::new())
+}
+
+/// Whether a constant of the program holds a value of the type `target` inside another value:
+/// one read out of it is held by the program, which no local shows.
+fn constants_contain_value(
+    functions: &[Function],
+    target: &Type,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    functions.iter().any(|function| {
+        function.code.iter().any(|instruction| {
+            matches!(&instruction.op, Op::Constant(constant)
+                if may_contain_value(&constant.ty, target, records))
+        })
+    })
+}
+
+/// The map that the map changed by the `MapSet` at `ip` is an entry of, when what comes next puts
+/// it back there: `set outer = map_set(outer, key, map_set(outer[key], ..))`, or the same with a
+/// name for the entry. The interpreter changes such a map in both at once.
+struct NestedParent {
+    slot: usize,
+    key: ParentKey,
+}
+
+enum ParentKey {
+    /// The map and the key are on the stack, below the operands of the inner update.
+    Stacked,
+    Local(usize),
+    /// The instruction that leaves it.
+    Constant(usize),
+}
+
+fn nested_map_parent(function: &Function, ip: usize) -> Option<NestedParent> {
+    let op = |at: usize| function.code.get(at).map(|instruction| &instruction.op);
+    match op(ip + 1)? {
+        Op::MapSet => match op(ip + 2)? {
+            Op::Store(slot) => Some(NestedParent {
+                slot: *slot,
+                key: ParentKey::Stacked,
+            }),
+            _ => None,
+        },
+        Op::Store(child) => {
+            let mut at = ip + 2;
+            for _ in 0..16 {
+                match op(at)? {
+                    Op::Jump(target) => at = *target,
+                    Op::Load(slot) if slot != child => {
+                        let key = match op(at + 1)? {
+                            Op::Load(key) => ParentKey::Local(*key),
+                            Op::Const(Value::Text(_)) => ParentKey::Constant(at + 1),
+                            _ => return None,
+                        };
+                        let back = matches!(op(at + 2)?, Op::Load(held) if held == child)
+                            && matches!(op(at + 3)?, Op::MapSet)
+                            && matches!(op(at + 4)?, Op::Store(stored) if stored == slot);
+                        return back.then_some(NestedParent { slot: *slot, key });
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn may_hide_json_handle_in_native_value(ty: &Type) -> bool {
@@ -1009,7 +1080,7 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 8] = [
     ("list_set_held", 5),
     ("list_insert", 5),
     ("list_remove", 4),
-    ("holds_map", 2),
+    ("holds_value", 2),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -1497,34 +1568,6 @@ struct NativeTypeStates {
 
 /// The first text `Add` whose left operand was loaded from the local its result is stored
 /// back into, as `set s = s + piece` compiles.
-/// Whether `slot` is a local that only ever holds a map this function made (`{}` or an update of
-/// its own map), never a parameter or a map a call returned. No caller holds such a map.
-pub(crate) fn map_local_made_here(function: &Function, slot: usize) -> bool {
-    if slot < function.parameters.len() {
-        return false;
-    }
-    let mut stored = false;
-    for (ip, instruction) in function.code.iter().enumerate() {
-        if matches!(instruction.op, Op::Store(target) if target == slot) {
-            let from_own_map = ip
-                .checked_sub(1)
-                .and_then(|before| function.code.get(before))
-                .is_some_and(|before| {
-                    // An update of a constant map makes this function's own.
-                    matches!(
-                        before.op,
-                        Op::MakeTypedMap(_) | Op::Constant(_) | Op::MapSet
-                    )
-                });
-            if !from_own_map {
-                return false;
-            }
-            stored = true;
-        }
-    }
-    stored
-}
-
 fn text_append_to_local(function: &Function, types: &NativeTypeStates) -> Option<usize> {
     let depth_at = |ip: usize| types.stack_at_ip.get(ip)?.as_ref().map(|stack| stack.len());
     function
@@ -2517,6 +2560,7 @@ fn list_local_is_exclusive_unchecked(
                                     | Type::Bool
                                     | Type::Text
                                     | Type::Array(_)
+                                    | Type::Map(_)
                                     | Type::Record(_)
                             ) || native_row_type(item)
                         }
@@ -3988,7 +4032,8 @@ fn find_native_types(
                 matches!(next, Some(Op::Store(_) | Op::Return))
                     && functions.get(*target).is_some_and(|callee| {
                         is_text_appender(callee)
-                            || (matches!(callee.result, Type::List(_) | Type::Map(_))
+                            // Who holds a map is looked up where it is changed.
+                            || (matches!(callee.result, Type::List(_))
                                 && callee.parameters.contains(&callee.result)
                                 // A callee whose only updates are decided at run time from who
                                 // holds the list (see `owner_tracked_update`) copies what this
@@ -4017,7 +4062,7 @@ fn find_native_types(
             return None;
         }
     }
-    if let Some(blocker) = collections::collection_blocker(function, functions, records) {
+    if let Some(blocker) = collections::collection_blocker(function, functions) {
         *blocking_ip = Some(blocker);
         return None;
     }
@@ -5293,7 +5338,12 @@ fn find_native_types(
                 if !matches!(list_type, Type::List(item) if **item == value
                     && (matches!(
                         value,
-                        Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Array(_)
+                        Type::Int
+                            | Type::Float64
+                            | Type::Bool
+                            | Type::Text
+                            | Type::Array(_)
+                            | Type::Map(_)
                     ) || native_row_type(&value)
                         || layout_record_index(&value, records).is_some()
                         || native_value_record(&value, records)))
@@ -5973,9 +6023,11 @@ fn loop_safepoint_roots(
             Type::List(item) if **item == Type::Text => roots.push(*slot),
             // A list of records is a handle list of record handles, stored again from them.
             // A list of records that are not blocks of words is held as values and stored again
-            // from them. A list of records of scalars keeps its records as one block, copied in
+            // from them; so is a list of maps. A list of records of scalars keeps its records as one block, copied in
             // one piece and registered once for the whole list.
-            Type::List(item) if matches!(&**item, Type::Record(_)) => roots.push(*slot),
+            Type::List(item) if matches!(&**item, Type::Record(_) | Type::Map(_)) => {
+                roots.push(*slot)
+            }
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }

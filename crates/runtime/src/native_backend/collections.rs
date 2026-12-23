@@ -235,26 +235,20 @@ pub(crate) fn compared_locals(
     let rows = tracks_rows(function, functions);
     let lists = !followed_list_locals(function, functions).is_empty();
     let mut updated: Vec<Type> = Vec::new();
-    let mut set_maps: Vec<Type> = Vec::new();
     for (ip, instruction) in function.code.iter().enumerate() {
-        let slot = match instruction.op {
-            Op::CollectionLocal(changed, slot) if updates_value(changed) => slot,
-            Op::MapSet => match function.code.get(ip + 1).map(|next| &next.op) {
-                Some(Op::Store(slot)) => {
-                    if let Some(Some(ty)) = types.get(*slot) {
-                        if !set_maps.contains(ty) {
-                            set_maps.push(ty.clone());
-                        }
-                    }
-                    *slot
-                }
-                _ => continue,
-            },
+        let changed = match instruction.op {
+            Op::CollectionLocal(changed, slot) if updates_value(changed) => {
+                types.get(slot).cloned().flatten()
+            }
+            Op::MapSet => updated_operand(states, ip, 3),
+            Op::Collection(changed) if updates_value(changed) => {
+                updated_operand(states, ip, changed.arity())
+            }
             _ => continue,
         };
-        if let Some(Some(ty)) = types.get(slot) {
-            if !updated.contains(ty) {
-                updated.push(ty.clone());
+        if let Some(ty) = changed {
+            if !updated.contains(&ty) {
+                updated.push(ty);
             }
         }
     }
@@ -264,13 +258,18 @@ pub(crate) fn compared_locals(
             ty.as_ref().is_some_and(|ty| {
                 (rows && (is_number_list(ty) || is_number_rows(ty)))
                     || (lists && is_number_list(ty))
-                    || updated.contains(ty)
-                    || set_maps.iter().any(|map| {
-                        native_value_record(ty, records) && may_contain_map(ty, map, records)
-                    })
+                    || updated
+                        .iter()
+                        .any(|changed| changed == ty || may_contain_value(ty, changed, records))
             })
         })
         .collect()
+}
+
+/// The type of the map or set an instruction with `pops` operands changes, its first.
+fn updated_operand(states: &NativeTypeStates, ip: usize, pops: usize) -> Option<Type> {
+    let stack = states.stack_at_ip.get(ip)?.as_ref()?;
+    stack.get(stack.len().checked_sub(pops)?).cloned()
 }
 
 /// Whether a type holds a list of rows of numbers, or a row, inside something else.
@@ -441,8 +440,7 @@ pub(super) fn row_joins_a_list(flow: &ListFlow<'_>, ip: usize, slot: usize) -> b
     true
 }
 
-/// How a stack form (`list_insert(xs, i, v)` that hands back a list, `set_add(s, x)` that hands
-/// back a set) finds the collection it is given.
+/// How a stack form (`list_insert(xs, i, v)` that hands back a list) finds the list it is given.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Operand {
     /// Something holds it too: the update copies it.
@@ -468,129 +466,12 @@ fn collection_operand_in(flow: &ListFlow<'_>, ip: usize) -> Option<Operand> {
     let producer = operand_producer(flow, ip, changed.arity().checked_sub(1)?)?;
     match &flow.function.code[producer].op {
         Op::Load(_) | Op::Constant(_) | Op::Index => Some(Operand::Held),
-        Op::MakeList(_) | Op::MakeTypedList(_) | Op::List(_) | Op::MakeTypedMap(_) => {
-            Some(Operand::Fresh)
-        }
+        Op::MakeList(_) | Op::MakeTypedList(_) | Op::List(_) => Some(Operand::Fresh),
         Op::Collection(_) => Some(Operand::Fresh),
         Op::Call(target, _) if function_returns_fresh_lists(flow.functions, *target) => {
             Some(Operand::Fresh)
         }
-        Op::Call(target, _) if returns_fresh_value(flow.functions, *target, 0) => {
-            Some(Operand::Fresh)
-        }
-        // `{1, 2}`: a set made of the map just made for it.
-        Op::MakeRecord(_, 1) => matches!(
-            flow.function.code.get(producer.checked_sub(1)?)?.op,
-            Op::MakeTypedMap(_) | Op::Collection(_) | Op::MapSet
-        )
-        .then_some(Operand::Fresh),
         _ => None,
-    }
-}
-
-/// Follows the maps and sets a function updates in place, as `OwnerTracking` follows lists: the
-/// interpreter finds a second holder exactly when another local of the function (or a value on
-/// its stack) is the same handle.
-struct ValueFlow<'a> {
-    flow: ListFlow<'a>,
-    records: &'a [guion_model::RecordDefinition],
-    depth: usize,
-}
-
-impl ValueFlow<'_> {
-    /// Whether the instruction at `producer` leaves a map or set the function follows.
-    fn source(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
-        let function = self.flow.function;
-        match &function.code[producer].op {
-            Op::MakeTypedMap(_) | Op::Constant(_) => true,
-            Op::MapSet => operand_producer(&self.flow, producer, 2)
-                .is_some_and(|map| self.source(map, assumed)),
-            Op::Collection(changed) if updates_value(*changed) => {
-                collection_operand_in(&self.flow, producer).is_some()
-            }
-            Op::Collection(CollectionFunction::SetFromList) => true,
-            Op::MakeRecord(record, 1) if is_set_record(*record, self.records) => {
-                producer.checked_sub(1).is_some_and(|made| {
-                    matches!(
-                        function.code[made].op,
-                        Op::MakeTypedMap(_) | Op::Collection(CollectionFunction::SetFromList)
-                    )
-                })
-            }
-            Op::Load(slot) => self.local(*slot, assumed),
-            Op::Call(target, _) => {
-                returns_fresh_value(self.flow.functions, *target, self.depth + 1)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether the map or set the `Load` at `ip` leaves goes only where nothing keeps it, or to
-    /// another local the function follows.
-    fn use_keeps_nothing(&self, ip: usize, assumed: &mut Vec<usize>) -> bool {
-        let function = self.flow.function;
-        let Some((consumer, operand)) = result_consumer(&self.flow, ip) else {
-            return false;
-        };
-        match &function.code[consumer].op {
-            Op::MapHas | Op::Index | Op::Length | Op::MapKeys => operand == 0,
-            Op::Equal | Op::NotEqual | Op::Return | Op::Pop | Op::Print => true,
-            Op::Collection(_) => true,
-            Op::CollectionLocal(changed, _) => updates_value(*changed),
-            // The items of a set, read where they stand.
-            Op::GetField(record, 0) if is_set_record(*record, self.records) => {
-                matches!(result_consumer(&self.flow, consumer), Some((reader, 0))
-                    if reads_a_map(&function.code[reader].op))
-            }
-            Op::MapSet => operand == 0,
-            Op::Store(slot) => self.local(*slot, assumed),
-            Op::Call(target, argc) => {
-                self.depth < 4
-                    && self.flow.functions.get(*target).is_some_and(|callee| {
-                        callee.parameters.len() == *argc
-                            && (callee.parameters[operand] != callee.result
-                                || returns_fresh_value(
-                                    self.flow.functions,
-                                    *target,
-                                    self.depth + 1,
-                                ))
-                            && ListFlow::new(callee, self.flow.functions).is_some_and(|flow| {
-                                ValueFlow {
-                                    flow,
-                                    records: self.records,
-                                    depth: self.depth + 1,
-                                }
-                                .local(operand, &mut Vec::new())
-                            })
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether every map or set the local holds is one the function follows and every use of it
-    /// keeps nothing.
-    fn local(&self, slot: usize, assumed: &mut Vec<usize>) -> bool {
-        if assumed.contains(&slot) {
-            return true;
-        }
-        assumed.push(slot);
-        let function = self.flow.function;
-        let parameter = slot < function.parameters.len();
-        function
-            .code
-            .iter()
-            .enumerate()
-            .all(|(ip, instruction)| match &instruction.op {
-                Op::Store(stored) if *stored == slot => {
-                    !parameter
-                        && operand_producer(&self.flow, ip, 0)
-                            .is_some_and(|producer| self.source(producer, assumed))
-                }
-                Op::CollectionLocal(_, updated) if *updated == slot => !parameter,
-                Op::Load(loaded) if *loaded == slot => self.use_keeps_nothing(ip, assumed),
-                _ => true,
-            })
     }
 }
 
@@ -610,108 +491,22 @@ fn reads_a_map(op: &Op) -> bool {
     )
 }
 
-/// Whether every map or set a function hands back is one it made, held by nothing else.
-fn returns_fresh_value(functions: &[Function], target: usize, depth: usize) -> bool {
-    let Some(function) = functions.get(target) else {
-        return false;
-    };
-    if depth > 4 || !(matches!(function.result, Type::Map(_)) || is_set(&function.result)) {
-        return false;
-    }
-    let Some(flow) = ListFlow::new(function, functions) else {
-        return false;
-    };
-    // Only names are looked at below, so the records of the program are not needed.
-    let values = ValueFlow {
-        flow,
-        records: &[],
-        depth,
-    };
-    function.code.iter().enumerate().all(|(ip, instruction)| {
-        !matches!(instruction.op, Op::Return)
-            || operand_producer(&values.flow, ip, 0).is_some_and(|producer| {
-                match &function.code[producer].op {
-                    Op::MakeTypedMap(_) | Op::Constant(_) | Op::Collection(_) => true,
-                    Op::MakeRecord(_, 1) => producer.checked_sub(1).is_some_and(|made| {
-                        matches!(
-                            function.code[made].op,
-                            Op::MakeTypedMap(_) | Op::Collection(_)
-                        )
-                    }),
-                    Op::Load(slot) => {
-                        *slot >= function.parameters.len()
-                            && function.code.iter().enumerate().all(|(at, inner)| {
-                                match &inner.op {
-                                    Op::Store(stored) if stored == slot => at
-                                        .checked_sub(1)
-                                        .is_some_and(|made| match &function.code[made].op {
-                                            Op::MakeTypedMap(_)
-                                            | Op::Constant(_)
-                                            | Op::MapSet
-                                            | Op::Collection(_)
-                                            | Op::MakeRecord(_, 1) => true,
-                                            Op::Call(callee, _) => {
-                                                returns_fresh_value(functions, *callee, depth + 1)
-                                            }
-                                            _ => false,
-                                        }),
-                                    // Another name would hold it, but every name ends with the
-                                    // call.
-                                    _ => true,
-                                }
-                            })
-                    }
-                    _ => false,
-                }
-            })
-    })
-}
-
-/// The first instruction that changes a map, set or list through `Op::Collection` where machine
-/// code cannot tell what the interpreter would copy.
-pub(super) fn collection_blocker(
-    function: &Function,
-    functions: &[Function],
-    records: &[guion_model::RecordDefinition],
-) -> Option<usize> {
-    let mut values: Option<ValueFlow<'_>> = None;
-    let mut followed = vec![None; function.local_count];
-    for (ip, instruction) in function.code.iter().enumerate() {
-        match &instruction.op {
-            Op::CollectionLocal(changed, slot) if updates_value(*changed) => {
-                if values.is_none() {
-                    values = Some(ValueFlow {
-                        flow: match ListFlow::new(function, functions) {
-                            Some(flow) => flow,
-                            None => return Some(ip),
-                        },
-                        records,
-                        depth: 0,
-                    });
-                }
-                let known = followed.get(*slot).copied().flatten().unwrap_or_else(|| {
-                    values
-                        .as_ref()
-                        .is_some_and(|values| values.local(*slot, &mut Vec::new()))
-                });
-                if let Some(entry) = followed.get_mut(*slot) {
-                    *entry = Some(known);
-                }
-                if !known {
-                    return Some(ip);
-                }
-            }
-            Op::Collection(changed)
-                if (changed.updates_local()
-                    && collection_operand(function, functions, ip).is_none())
-                    || *changed == CollectionFunction::TakeItem =>
-            {
-                return Some(ip);
-            }
-            _ => {}
-        }
-    }
-    None
+/// The first instruction that changes a list through `Op::Collection` where machine code cannot
+/// tell what the interpreter would copy. Who holds a map or set is looked up as it is changed.
+pub(super) fn collection_blocker(function: &Function, functions: &[Function]) -> Option<usize> {
+    function
+        .code
+        .iter()
+        .enumerate()
+        .find_map(|(ip, instruction)| {
+            let Op::Collection(changed) = &instruction.op else {
+                return None;
+            };
+            let unknown = changed.updates_local()
+                && !updates_value(*changed)
+                && collection_operand(function, functions, ip).is_none();
+            (unknown || *changed == CollectionFunction::TakeItem).then_some(ip)
+        })
 }
 
 /// The operands of an instruction that end with it: the items of a set read to look one up

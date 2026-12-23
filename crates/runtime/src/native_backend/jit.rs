@@ -3017,7 +3017,10 @@ impl NativeBackend {
                                                 crate::NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG;
                                         }
                                         Some(Type::List(item))
-                                            if matches!(&**item, Type::Record(_)) =>
+                                            if matches!(
+                                                &**item,
+                                                Type::Record(_) | Type::Map(_)
+                                            ) =>
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_RECORD_LIST_TAG;
                                         }
@@ -4373,87 +4376,144 @@ impl NativeBackend {
                             .and_then(|types| types.last())
                             .ok_or_else(|| "missing map set result type".to_owned())?;
 
-                        let store_slot = function.code.get(ip + 1).and_then(|next| match next.op {
-                            Op::Store(slot) => Some(slot),
+                        // The local the result goes to lets go of what it held first, and the
+                        // map this one is put back in is looked at apart.
+                        let stored = match function.code.get(ip + 1).map(|next| &next.op) {
+                            Some(Op::Store(slot)) => Some(*slot),
                             _ => None,
+                        };
+                        let below = &input_types[..argument_start];
+                        let parent = nested_map_parent(function, ip).filter(|parent| {
+                            Some(parent.slot) != stored
+                                && matches!(&held_types[parent.slot],
+                                    Some(Type::Map(item)) if **item == map_type)
                         });
-                        let target_handle = store_slot
-                            .map(|slot| builder.use_var(local_vars[slot]))
-                            .unwrap_or(map);
-                        let candidate = if store_slot.is_some() {
-                            // Every value the function still holds: a local keeps what it had
-                            // until a store replaces it, used again or not.
-                            let held = held_types
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(local, ty)| {
-                                    ty.as_ref()
-                                        .map(|ty| (ty, builder.use_var(local_vars[local])))
-                                })
-                                .chain(
-                                    input_types[..argument_start]
-                                        .iter()
-                                        .zip(instruction_stack.iter().copied()),
-                                )
-                                .collect::<Vec<_>>();
-                            let mut alias_count = builder.ins().iconst(types::I64, 0);
-                            let mut in_record = builder.ins().iconst(types::I64, 0);
-                            let mut every_holder_seen = true;
-                            let mut in_handles = false;
-                            for (ty, value) in held {
-                                if *ty == map_type {
-                                    let aliases_input =
-                                        builder.ins().icmp(IntCC::Equal, value, map);
-                                    let alias_bit =
-                                        builder.ins().uextend(types::I64, aliases_input);
-                                    alias_count = builder.ins().iadd(alias_count, alias_bit);
-                                } else if matches!(ty, Type::Fn(_, _)) {
-                                    every_holder_seen = false;
-                                } else if may_contain_map(ty, &map_type, records) {
-                                    if !native_value_record(ty, records) {
-                                        // A list of maps, say: its items are handles, which
-                                        // the count of the map's holders does not show.
-                                        in_handles = true;
-                                        continue;
+                        let (parent_map, parent_key, names) = match &parent {
+                            None => {
+                                let none = builder.ins().iconst(types::I64, 0);
+                                (none, none, stack.len())
+                            }
+                            Some(parent) => {
+                                let outer = builder.use_var(local_vars[parent.slot]);
+                                match parent.key {
+                                    ParentKey::Local(slot) => {
+                                        (outer, builder.use_var(local_vars[slot]), stack.len())
                                     }
-                                    let helper = collection_helper(
-                                        &mut self.module,
-                                        builder.func,
-                                        emit_rows::HOLDS_MAP,
-                                    );
-                                    let holds =
-                                        builder.ins().call(helper, &[arena_pointer, value, map]);
-                                    let holds = builder.inst_results(holds)[0];
-                                    in_record = builder.ins().bor(in_record, holds);
+                                    ParentKey::Constant(at) => {
+                                        let handle = self
+                                            .constant_handles
+                                            .get(index)
+                                            .and_then(|handles| handles.get(at))
+                                            .copied()
+                                            .flatten()
+                                            .ok_or_else(|| {
+                                                "native constant handle is missing".to_owned()
+                                            })?;
+                                        (
+                                            outer,
+                                            builder.ins().iconst(types::I64, handle),
+                                            stack.len(),
+                                        )
+                                    }
+                                    ParentKey::Stacked => {
+                                        let start = stack
+                                            .len()
+                                            .checked_sub(2)
+                                            .ok_or_else(|| "stack underflow".to_owned())?;
+                                        // The map the result goes to is the one that is held.
+                                        let same =
+                                            builder.ins().icmp(IntCC::Equal, stack[start], outer);
+                                        let none = builder.ins().iconst(types::I64, 0);
+                                        let outer = builder.ins().select(same, outer, none);
+                                        (outer, stack[start + 1], start)
+                                    }
                                 }
                             }
-                            let target_matches =
-                                builder.ins().icmp(IntCC::Equal, target_handle, map);
-                            let sole = builder.ins().icmp_imm_s(IntCC::Equal, alias_count, 1);
-                            let unique_target = builder.ins().band(target_matches, sole);
-                            let in_no_record = builder.ins().icmp_imm_s(IntCC::Equal, in_record, 0);
-                            let unique_target = builder.ins().band(unique_target, in_no_record);
-                            let unique = builder.ins().uextend(types::I64, unique_target);
-                            // Bit 0: no other local holds the map. Bit 1: it was made in this
-                            // function, so no caller holds it, whatever the call depth. Bit 2:
-                            // everything the function holds was looked at, so another holder is
-                            // a value nothing names any more.
-                            let made_here =
-                                store_slot.is_some_and(|slot| map_local_made_here(function, slot));
-                            let bits = i64::from(!in_handles)
-                                * (1 | (i64::from(made_here) << 1)
-                                    | (i64::from(every_holder_seen && made_here) << 2));
-                            builder.ins().imul_imm_s(unique, bits)
-                        } else {
-                            builder.ins().iconst(types::I64, 0)
                         };
-                        let arguments = [map, key, value, target_handle, candidate];
+                        let mut held = Vec::new();
+                        let mut unseen =
+                            if constants_contain_value(all_functions, &map_type, records) {
+                                crate::VALUE_MAY_BE_CONSTANT
+                            } else {
+                                0
+                            };
+                        for (local, ty) in held_types.iter().enumerate() {
+                            let Some(ty) = ty else { continue };
+                            if matches!(ty, Type::Fn(_, _)) {
+                                unseen |= crate::VALUE_MAY_BE_HELD;
+                            }
+                            if Some(local) != stored
+                                && parent.as_ref().is_none_or(|parent| parent.slot != local)
+                            {
+                                held.push((ty, builder.use_var(local_vars[local])));
+                            }
+                        }
+                        held.extend(below.iter().zip(stack.iter().copied()).take(names));
+                        held.push((&value_type, value));
+                        let holds = collection_helper(
+                            &mut self.module,
+                            builder.func,
+                            emit_rows::HOLDS_VALUE,
+                        );
+                        let mut found = emit_rows::emit_value_holders(
+                            &mut builder,
+                            holds,
+                            arena_pointer,
+                            map,
+                            &map_type,
+                            &held,
+                            records,
+                        );
+                        if let (Some(parent), Some(parent_type)) = (
+                            &parent,
+                            parent
+                                .as_ref()
+                                .and_then(|parent| held_types[parent.slot].as_ref()),
+                        ) {
+                            if let ParentKey::Stacked = parent.key {
+                                // Where the two are not one map, the one on the stack holds what
+                                // it holds as anything else does.
+                                let start = names;
+                                let is_other =
+                                    builder.ins().icmp_imm_s(IntCC::Equal, parent_map, 0);
+                                let zero = builder.ins().iconst(types::I64, 0);
+                                let other = builder.ins().select(is_other, stack[start], zero);
+                                let own = builder.use_var(local_vars[parent.slot]);
+                                let own = builder.ins().select(is_other, own, zero);
+                                let more = emit_rows::emit_value_holders(
+                                    &mut builder,
+                                    holds,
+                                    arena_pointer,
+                                    map,
+                                    &map_type,
+                                    &[(parent_type, other), (parent_type, own)],
+                                    records,
+                                );
+                                found = builder.ins().bor(found, more);
+                            }
+                            let outer = emit_rows::emit_value_holders(
+                                &mut builder,
+                                holds,
+                                arena_pointer,
+                                parent_map,
+                                parent_type,
+                                &held,
+                                records,
+                            );
+                            let outer = builder.ins().ishl_imm_s(outer, 2);
+                            found = builder.ins().bor(found, outer);
+                        }
+                        if unseen != 0 {
+                            found = builder.ins().bor_imm_s(found, unseen);
+                        }
+                        let arguments = [map, key, value, found, parent_map, parent_key];
                         let argument_types = [
-                            map_type,
+                            map_type.clone(),
                             key_type,
                             value_type.clone(),
-                            input_types[argument_start].clone(),
-                            Type::Bool,
+                            Type::Int,
+                            map_type,
+                            Type::Text,
                         ];
                         let local_tags =
                             continuation_local_tags(function, &type_states, ip, records);
@@ -4755,35 +4815,50 @@ impl NativeBackend {
                                 .ok_or_else(|| "unsupported collection operands".to_owned())?;
                         if changed.updates_local() {
                             let target = arguments[0];
-                            let held = match local {
-                                Some(slot) => {
-                                    let mut others = Vec::new();
-                                    for (other, ty) in held_types.iter().enumerate() {
-                                        if other != slot && ty.as_ref() == Some(&argument_types[0])
-                                        {
-                                            others.push(builder.use_var(local_vars[other]));
-                                        }
-                                    }
-                                    for (value, ty) in
-                                        stack.iter().chain(&arguments[1..]).zip(input_types.iter())
-                                    {
-                                        if *ty == argument_types[0] {
-                                            others.push(*value);
-                                        }
-                                    }
-                                    emit_rows::emit_held(&mut builder, target, &others)
-                                }
-                                None => {
-                                    let held = collections::collection_operand(
-                                        function,
-                                        all_functions,
-                                        ip,
-                                    ) != Some(collections::Operand::Fresh);
-                                    builder.ins().iconst(types::I64, i64::from(held))
-                                }
+                            let mut held = Vec::new();
+                            let mut unseen = if constants_contain_value(
+                                all_functions,
+                                &argument_types[0],
+                                records,
+                            ) {
+                                crate::VALUE_MAY_BE_CONSTANT
+                            } else {
+                                0
                             };
-                            arguments.push(held);
-                            argument_types.push(Type::Bool);
+                            for (other, ty) in held_types.iter().enumerate() {
+                                let Some(ty) = ty else { continue };
+                                if matches!(ty, Type::Fn(_, _)) {
+                                    unseen |= crate::VALUE_MAY_BE_HELD;
+                                }
+                                if Some(other) != local {
+                                    held.push((ty, builder.use_var(local_vars[other])));
+                                }
+                            }
+                            held.extend(input_types.iter().zip(stack.iter().copied()));
+                            held.extend(
+                                argument_types[1..]
+                                    .iter()
+                                    .zip(arguments[1..].iter().copied()),
+                            );
+                            let holds = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::HOLDS_VALUE,
+                            );
+                            let mut found = emit_rows::emit_value_holders(
+                                &mut builder,
+                                holds,
+                                arena_pointer,
+                                target,
+                                &argument_types[0],
+                                &held,
+                                records,
+                            );
+                            if unseen != 0 {
+                                found = builder.ins().bor_imm_s(found, unseen);
+                            }
+                            arguments.push(found);
+                            argument_types.push(Type::Int);
                         } else if *changed != CollectionFunction::SetFromList {
                             // Which kind of list the runtime makes of the values.
                             arguments.push(

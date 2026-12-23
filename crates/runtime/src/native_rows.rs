@@ -937,34 +937,261 @@ pub(crate) unsafe extern "C" fn native_list_remove(
     unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index)) }.unwrap_or(0)
 }
 
-/// Whether the record `value` holds the map `map` anywhere, for a `map_set` that would change it.
-pub(crate) unsafe extern "C" fn native_holds_map(
-    arena: *mut NativeListArena,
-    value: i64,
-    map: i64,
-) -> i64 {
-    fn holds(value: &Value, map: &Shared<TextMap>) -> bool {
-        match value {
-            Value::Map(held) => {
-                Shared::ptr_eq(held, map)
-                    || held.iter_unordered().any(|(_, value)| holds(value, map))
-            }
-            Value::Record(_, fields) => fields.iter().any(|value| holds(value, map)),
-            Value::List(items) => items.iter().any(|value| holds(value, map)),
-            Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
-                holds(value, map)
-            }
-            _ => false,
-        }
+/// Whether two values are one map or set: the same storage.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Map(left), Value::Map(right)) => Shared::ptr_eq(left, right),
+        (Value::Record(_, left), Value::Record(_, right)) => Shared::ptr_eq(left, right),
+        _ => false,
     }
-    if arena.is_null() || value == 0 {
+}
+
+/// How many values hold the storage of a map or set.
+fn holders(value: &Value) -> usize {
+    match value {
+        Value::Map(map) => Shared::strong_count(map),
+        Value::Record(_, fields) => Shared::strong_count(fields),
+        _ => 1,
+    }
+}
+
+/// Whether `value` is the map or set `target` or holds it anywhere.
+fn holds_value(value: &Value, target: &Value, looked_at: &mut usize) -> bool {
+    *looked_at = looked_at.saturating_add(1);
+    if same_value(value, target) {
+        return true;
+    }
+    // The items of a list and the entries of a map have one type: where the first is a scalar,
+    // none holds anything.
+    let scalar = |first: Option<&Value>| {
+        matches!(
+            first,
+            None | Some(
+                Value::Int(_)
+                    | Value::Text(_)
+                    | Value::Bool(_)
+                    | Value::Float64(_)
+                    | Value::Bytes(_)
+            )
+        )
+    };
+    match value {
+        Value::Map(held) => {
+            !scalar(held.iter_unordered().next().map(|(_, value)| value))
+                && held
+                    .iter_unordered()
+                    .any(|(_, value)| holds_value(value, target, looked_at))
+        }
+        Value::Record(_, fields) => fields
+            .iter()
+            .any(|value| holds_value(value, target, looked_at)),
+        Value::List(items) => {
+            !scalar(items.first())
+                && items
+                    .iter()
+                    .any(|value| holds_value(value, target, looked_at))
+        }
+        Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
+            holds_value(value, target, looked_at)
+        }
+        _ => false,
+    }
+}
+
+/// A map or set with storage of its own.
+fn copied_value(value: &Value) -> Value {
+    match value {
+        Value::Map(map) => Value::Map(Shared::new(map.as_ref().clone())),
+        Value::Record(name, fields) => Value::Record(
+            name.clone(),
+            Shared::new(fields.iter().map(copied_value).collect()),
+        ),
+        value => value.clone(),
+    }
+}
+
+/// Whether the container `held` (0 for a local that holds nothing yet) holds the map or set
+/// `target` anywhere, for an update that would change it.
+pub(crate) unsafe extern "C" fn native_holds_value(
+    arena: *mut NativeListArena,
+    held: i64,
+    target: i64,
+) -> i64 {
+    if arena.is_null() || held == 0 {
         return 0;
     }
     // SAFETY: machine code passes the arena of the running call.
-    let arena = unsafe { &*arena };
-    match (arena.value(value), arena.value(map)) {
-        (Some(value), Some(Value::Map(map))) => i64::from(holds(value, map)),
-        _ => 0,
+    i64::from(unsafe { &mut *arena }.container_holds(held, target))
+}
+
+/// What machine code found of who holds a map or set it is about to update (see
+/// `native_backend::emit_rows::emit_value_holders`).
+pub(crate) const VALUE_HELD: i64 = 1;
+/// A closure may hold it, which machine code cannot see.
+pub(crate) const VALUE_MAY_BE_HELD: i64 = 2;
+/// Something else holds the map it is an entry of.
+pub(crate) const VALUE_PARENT_HELD: i64 = 4;
+/// A constant of the program may hold it.
+pub(crate) const VALUE_MAY_BE_CONSTANT: i64 = 8;
+
+/// A map this small is copied sooner than the arena is looked through.
+const SMALL_MAP_ITEMS: usize = 32;
+
+impl NativeListArena {
+    pub(crate) fn container_holds(&mut self, held: i64, target: i64) -> bool {
+        let Some(value) = self.value(target) else {
+            return false;
+        };
+        // Held by a value, it is held twice: only the lists and options of machine code hold a
+        // handle, which the count does not show.
+        let counted = holders(value) > 1;
+        let mut pending = vec![held];
+        let mut looked_at = 0;
+        let mut found = false;
+        while let Some(handle) = pending.pop() {
+            looked_at += 1;
+            if handle == target {
+                found = true;
+                break;
+            }
+            if let Some(list) = self.handle_list(handle) {
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                pending.extend(unsafe { std::slice::from_raw_parts(list.data, list.len) });
+            } else if let Some(tagged) = self.tagged_value(handle) {
+                if tagged.payload_tag == 4 {
+                    pending.push(tagged.payload);
+                }
+            } else if counted {
+                if let Some(held) = self.value(handle) {
+                    if holds_value(held, value, &mut looked_at) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.holders_searched = self.holders_searched.saturating_add(looked_at);
+        found
+    }
+
+    /// Whether the interpreter would find the map or set at `handle` held once, from what machine
+    /// code saw. `None` when that cannot be told, or telling it costs more than it saves.
+    pub(crate) fn value_is_sole(&mut self, handle: i64, found: i64) -> Option<bool> {
+        if found & VALUE_HELD != 0 {
+            return Some(false);
+        }
+        let place = usize::try_from(handle.checked_sub(1)?).ok()?;
+        let Some(value) = self.values.get(place) else {
+            // A constant.
+            return Some(false);
+        };
+        let count = holders(value);
+        if count == 1 {
+            return Some(true);
+        }
+        // Values nothing names stay in the arena until a loop turns. The interpreter has let go
+        // of them.
+        if found & VALUE_MAY_BE_CONSTANT != 0 {
+            let mut looked_at = 0;
+            let constant = self.constants.as_ref().is_some_and(|constants| {
+                constants
+                    .all_values()
+                    .any(|constant| holds_value(constant, value, &mut looked_at))
+            });
+            self.holders_searched = self.holders_searched.saturating_add(looked_at);
+            if constant {
+                return Some(false);
+            }
+        }
+        if found & VALUE_MAY_BE_HELD == 0 {
+            return Some(true);
+        }
+        let value = self.values.get(place)?;
+        let left_behind = self
+            .values
+            .iter()
+            .filter(|held| same_value(held, value))
+            .count();
+        (count == left_behind).then_some(true)
+    }
+
+    /// Whether looking through containers has cost more than running the interpreter would.
+    fn holders_cost_too_much(&self) -> bool {
+        self.holders_searched
+            > self
+                .values_updated
+                .saturating_mul(64)
+                .saturating_add(1 << 16)
+    }
+
+    /// Counts an update of a map or set, and says whether to go on in machine code.
+    pub(crate) fn count_value_update(&mut self) -> Option<()> {
+        self.values_updated = self.values_updated.saturating_add(1);
+        if self.holders_cost_too_much() {
+            self.decline_persists = true;
+            return None;
+        }
+        Some(())
+    }
+
+    /// The map at `handle` as an entry `key` of the map at `parent`, when the interpreter would
+    /// change it where it is: the entry is its only holder but for the names being updated.
+    pub(crate) fn sole_entry(&self, handle: i64, parent: i64, key: &str) -> bool {
+        let (Some(child), Some(Value::Map(entries))) = (self.value(handle), self.value(parent))
+        else {
+            return false;
+        };
+        entries
+            .get(key)
+            .is_some_and(|entry| same_value(entry, child))
+            && entries
+                .iter_unordered()
+                .filter(|(_, entry)| same_value(entry, child))
+                .count()
+                == 1
+    }
+
+    /// Sets `key` in the map at `handle`, which is the entry `entry` of the map at `parent` too,
+    /// in both.
+    pub(crate) fn set_in_entry(
+        &mut self,
+        handle: i64,
+        parent: i64,
+        entry: &str,
+        key: &str,
+        value: Value,
+    ) -> Option<()> {
+        let place = |handle: i64| usize::try_from(handle.checked_sub(1)?).ok();
+        let (child_place, parent_place) = (place(handle)?, place(parent)?);
+        let child = std::mem::replace(self.values.get_mut(child_place)?, Value::Unit);
+        let Value::Map(child) = child else {
+            return None;
+        };
+        if Shared::strong_count(&child) > 2 && child.len() > SMALL_MAP_ITEMS {
+            // Nothing names the others: what is left of earlier turns of a loop.
+            let dead = Value::Map(Shared::clone(&child));
+            for value in &mut self.values {
+                if same_value(value, &dead) {
+                    *value = Value::Unit;
+                }
+            }
+        }
+        drop(child);
+        let Value::Map(entries) = self.values.get_mut(parent_place)? else {
+            return None;
+        };
+        let Value::Map(child) = Shared::make_mut(entries).get_mut(entry)? else {
+            return None;
+        };
+        let values = Shared::make_mut(child);
+        if let Some(existing) = values.get_mut(key) {
+            *existing = value;
+        } else {
+            values.insert(key.to_owned(), value);
+        }
+        let child = Value::Map(Shared::clone(child));
+        self.values[child_place] = child;
+        Some(())
     }
 }
 
@@ -1031,23 +1258,23 @@ impl NativeListArena {
             self.decode_bridge_value(arguments[1], tags[1])?
         };
         let handle = arguments[0];
+        self.count_value_update()?;
+        let Some(sole) = self.value_is_sole(handle, arguments[2]) else {
+            self.decline_persists = true;
+            return None;
+        };
         let place = usize::try_from(handle.checked_sub(1)?)
             .ok()
-            .filter(|index| *index < self.values.len());
-        let in_place = arguments[2] == 0 && place.is_some();
+            .filter(|index| sole && *index < self.values.len());
         let mut target = match place {
-            Some(index) if in_place => {
-                let count = match &self.values[index] {
-                    Value::Map(map) => Shared::strong_count(map),
-                    Value::Record(_, fields) => Shared::strong_count(fields),
-                    _ => return None,
-                };
-                if count != 1 {
-                    // Something the function does not name holds it, or did.
-                    self.decline_persists = true;
-                    return None;
+            Some(index) => {
+                let value = std::mem::replace(&mut self.values[index], Value::Unit);
+                if holders(&value) == 1 {
+                    value
+                } else {
+                    // What still holds it is dead: the interpreter changes it where it is.
+                    copied_value(&value)
                 }
-                std::mem::replace(&mut self.values[index], Value::Unit)
             }
             _ => self.bridge_handle_argument(arguments, tags, 0)?.clone(),
         };
@@ -1068,7 +1295,7 @@ impl NativeListArena {
             self.host_error_adds_native_trace = true;
             return None;
         }
-        if let (true, Some(index)) = (in_place, place) {
+        if let Some(index) = place {
             self.values[index] = target;
             return Some(handle);
         }

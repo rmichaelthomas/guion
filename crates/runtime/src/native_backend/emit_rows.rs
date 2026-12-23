@@ -16,7 +16,7 @@ pub(super) const LIST_PUSH_HELD: usize = 3;
 pub(super) const LIST_SET_HELD: usize = 4;
 pub(super) const LIST_INSERT: usize = 5;
 pub(super) const LIST_REMOVE: usize = 6;
-pub(super) const HOLDS_MAP: usize = 7;
+pub(super) const HOLDS_VALUE: usize = 7;
 
 /// Where the marks of a list descriptor start: `owned`, `copy_on_write`, `inline_storage` and
 /// `row`, a byte each, read as one word.
@@ -300,4 +300,28 @@ pub(super) fn emit_set_row_item(
     builder.switch_to_block(done);
     builder.seal_block(done);
     builder.block_params(done)[0]
+}
+
+/// 1 (as an `I64`) where one of `held`, what the function holds and the type of each, is the map
+/// or set `value` or holds it inside.
+pub(super) fn emit_value_holders(
+    builder: &mut FunctionBuilder<'_>,
+    holds: FuncRef,
+    arena: IrValue,
+    value: IrValue,
+    ty: &Type,
+    held: &[(&Type, IrValue)],
+    records: &[guion_model::RecordDefinition],
+) -> IrValue {
+    let mut found = builder.ins().iconst(types::I64, 0);
+    for (holder, name) in held {
+        // A map read out of another value has a handle of its own, so the runtime compares what
+        // the handles name.
+        if *holder == ty || may_contain_value(holder, ty, records) {
+            let call = builder.ins().call(holds, &[arena, *name, value]);
+            let inside = builder.inst_results(call)[0];
+            found = builder.ins().bor(found, inside);
+        }
+    }
+    found
 }

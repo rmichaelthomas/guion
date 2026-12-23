@@ -382,6 +382,11 @@ impl NativeConstants {
         }
     }
 
+    /// The values of the program, some of them parts of others.
+    pub(crate) fn all_values(&self) -> impl Iterator<Item = &Value> {
+        self.values.iter().chain(self.origins.values())
+    }
+
     /// The interpreter's list for a list of the table.
     #[inline]
     pub(crate) fn origin(&self, handle: i64) -> Option<&Value> {

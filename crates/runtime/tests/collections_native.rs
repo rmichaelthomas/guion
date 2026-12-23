@@ -896,3 +896,692 @@ fn main() -> Int:
         assert!(result.is_ok(), "{name}: {result:?}");
     }
 }
+
+/// Who holds a map or set is found in every local, in what the function has on its stack, and in
+/// the lists, options, records and maps those hold: an update is in place exactly where the
+/// interpreter makes it in place, at any depth of calls, with its charges.
+#[test]
+fn a_map_or_set_is_updated_beside_containers_that_may_hold_it() {
+    for (name, native, source) in CONTAINERS {
+        let mut instance = Runtime::new()
+            .load(build_artifact(source), HostPolicy::default())
+            .expect("loads");
+        let _ = instance.invoke("main", vec![]);
+        let names = instance.native_function_names();
+        assert!(
+            names.iter().any(|made| made == native),
+            "{name}: {native} is not machine code: {}",
+            instance.native_compile_profile()
+        );
+        assert_eq!(
+            instance.native_deoptimizations(),
+            0,
+            "{name}: machine code is left: {}",
+            instance.native_deoptimization_sites()
+        );
+        let result = same_tiers(name, source, true);
+        assert!(result.is_ok(), "{name}: {result:?}");
+    }
+}
+
+/// A name, the function that must be machine code, and the program.
+const CONTAINERS: &[(&str, &str, &str)] = &[
+    (
+        "list_local_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    let xs = [m]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_local_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    let xs = [m]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_other_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    let e: Map[Text, Int] = {}
+    let xs = [e, e]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_other_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    let e: Map[Text, Int] = {}
+    let xs = [e, e]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(xs: List[Map[Text, Int]], n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work([{"q": 1}], k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(xs: List[Map[Text, Int]], n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work([{"q": 1}], k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "listidx_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(xs: List[Map[Text, Int]], n: Int) -> Int:
+    var m = xs[0]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work([{"q": 1}], k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "listidx_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(xs: List[Map[Text, Int]], n: Int) -> Int:
+    var m = xs[0]
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work([{"q": 1}], k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "opt_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(o: Option[Map[Text, Int]], n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    match o:
+        Some(x):
+            return len(m) + len(x)
+        None:
+            return len(m)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(Some({"q": 1}), k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "opt_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(o: Option[Map[Text, Int]], n: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    match o:
+        Some(x):
+            return len(m) + len(x)
+        None:
+            return len(m)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(Some({"q": 1}), k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "opt_un_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(o: Option[Map[Text, Int]], n: Int) -> Int:
+    match o:
+        Some(x):
+            var m = x
+            set m = map_set(m, "a", n)
+            set m = map_set(m, "b", n)
+            set m = map_set(m, "c", n)
+            set m = map_remove(m, "a")
+            set m = map_remove(m, "b")
+            return len(m) + len(x)
+        None:
+            return 0
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(Some({"q": 1}), k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "opt_un_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(o: Option[Map[Text, Int]], n: Int) -> Int:
+    match o:
+        Some(x):
+            var m = x
+            set m = map_set(m, "a", n)
+            set m = map_set(m, "b", n)
+            set m = map_set(m, "c", n)
+            set m = map_set(m, "d", n)
+            set m = map_set(m, "e", n)
+            set m = map_set(m, "f", n)
+            set m = map_set(m, "g", n)
+            set m = map_set(m, "h", n)
+            return len(m) + len(x)
+        None:
+            return 0
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(Some({"q": 1}), k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "param_only_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(m0: Map[Text, Int], n: Int) -> Int:
+    var m = m0
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work({"q": 1}, k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "param_only_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(m0: Map[Text, Int], n: Int) -> Int:
+    var m = m0
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work({"q": 1}, k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "param_rem",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(m0: Map[Text, Int], n: Int) -> Int:
+    var m = m0
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_remove(m, "a")
+    set m = map_remove(m, "b")
+    return len(m) + len(m0)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work({"q": 1}, k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "param_set",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(m0: Map[Text, Int], n: Int) -> Int:
+    var m = m0
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_set(m, "c", n)
+    set m = map_set(m, "d", n)
+    set m = map_set(m, "e", n)
+    set m = map_set(m, "f", n)
+    set m = map_set(m, "g", n)
+    set m = map_set(m, "h", n)
+    return len(m) + len(m0)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work({"q": 1}, k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "r_chain",
+        "outer",
+        r#"fn outer(k: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(map_set(map_set(m, "a", k), "b", k), "c", k)
+    let p = map_set(map_set(m, "d", k), "e", k)
+    return len(m) + len(p)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(60):
+        set t = t + outer(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "r_nested",
+        "outer",
+        r#"fn outer(k: Int) -> Int:
+    var o: Map[Text, Map[Text, Int]] = {}
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", k)
+    set o = map_set(o, "x", m)
+    set m = map_set(m, "b", k)
+    set o = map_set(o, "y", m)
+    set m = map_set(m, "c", k)
+    return len(m) + len(o)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(60):
+        set t = t + outer(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "r_nested_back",
+        "outer",
+        r#"fn outer(k: Int) -> Int:
+    var o: Map[Text, Map[Text, Int]] = {}
+    let e: Map[Text, Int] = {}
+    set o = map_set(o, "x", e)
+    for i in range(4):
+        var m = o["x"]
+        set m = map_set(m, int_to_text(i), k)
+        set o = map_set(o, "x", m)
+    return len(o["x"]) + len(o)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(60):
+        set t = t + outer(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "r_param_nested",
+        "outer",
+        r#"fn work(m0: Map[Text, Int], n: Int) -> Int:
+    var m = m0
+    set m = map_set(m, "a", n)
+    set m = map_set(m, "b", n)
+    set m = map_remove(m, "b")
+    return len(m) + len(m0)
+
+fn outer(k: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    set m = map_set(m, "a", k)
+    var t = 0
+    for i in range(3):
+        set t = t + work(m, i)
+    return t
+
+fn main() -> Int:
+    var t = 0
+    for k in range(60):
+        set t = t + outer(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "set_inlist",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var s = set_of([1])
+    let xs = [s]
+    set s = set_add(s, n + 5)
+    set s = set_add(s, n + 6)
+    set s = set_remove(s, 1)
+    return len(s) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "set_list",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(n: Int) -> Int:
+    var s = set_of([1])
+    let e = set_of([2])
+    let xs = [e]
+    set s = set_add(s, n + 5)
+    set s = set_add(s, n + 6)
+    set s = set_remove(s, 1)
+    return len(s) + len(xs)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "set_opt",
+        "work",
+        r#"record Held:
+    names: Map[Text, Int]
+
+fn work(o: Option[Set[Int]], n: Int) -> Int:
+    var s = set_of([1])
+    set s = set_add(s, n + 5)
+    set s = set_add(s, n + 6)
+    match o:
+        Some(x):
+            return len(s) + len(x)
+        None:
+            return len(s)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(5):
+        set t = t + work(Some(set_of([1])), k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "const_inner",
+        "work",
+        r#"let TABLE: Map[Text, Map[Text, Int]] = {"a": {"q": 1}, "b": {"r": 2}}
+
+fn work(k: Int) -> Int:
+    var m = TABLE["a"]
+    set m = map_set(m, "x", k)
+    set m = map_set(m, "y", k)
+    return len(m) + len(TABLE["a"])
+
+fn main() -> Int:
+    var t = 0
+    for k in range(4):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "set_in_map",
+        "work",
+        r#"fn work(k: Int) -> Int:
+    var by: Map[Text, Set[Int]] = {}
+    set by = map_set(by, "a", set_of([1]))
+    var s = by["a"]
+    set s = set_add(s, k + 2)
+    set s = set_add(s, k + 3)
+    set by = map_set(by, "a", s)
+    set s = set_add(s, k + 4)
+    return len(s) + len(by["a"])
+
+fn main() -> Int:
+    var t = 0
+    for k in range(4):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "in_loop",
+        "work",
+        r#"fn work(k: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    let o: Option[Map[Text, Int]] = Some(m)
+    var t = 0
+    for i in range(3000):
+        set m = map_set(m, int_to_text(i % 7), k)
+        if i % 1000 == 0:
+            set m = map_remove(m, "3")
+    match o:
+        Some(x):
+            set t = len(x)
+        None:
+            set t = 1
+    return t + len(m)
+
+fn main() -> Int:
+    var t = 0
+    for k in range(4):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+    (
+        "list_in_loop",
+        "work",
+        r#"fn work(k: Int) -> Int:
+    var m: Map[Text, Int] = {}
+    var xs: List[Map[Text, Int]] = []
+    set xs = list_push(xs, {})
+    set xs = list_push(xs, m)
+    for i in range(300):
+        set m = map_set(m, int_to_text(i % 9), k)
+        if i % 100 == 50:
+            set m = xs[i % 2]
+        if i % 100 == 70:
+            set m = map_remove(m, "3")
+    return len(m) + len(xs[0]) + len(xs[1])
+
+fn main() -> Int:
+    var t = 0
+    for k in range(4):
+        set t = t + work(k)
+    print(t)
+    return 0
+"#,
+    ),
+];
