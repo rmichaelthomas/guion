@@ -32,8 +32,8 @@
     },
     {
       "name": "test",
-      "args": "FILE.gu [--json]",
-      "plain": "Run every test, each from a fresh start.",
+      "args": "[FILE.gu] [--filter TEXT] [--list] [--json]",
+      "plain": "Run every test, each from a fresh start, and show what it prints.",
       "dev": "Runs each zero-argument Unit function named test_* in its own fresh runtime instance.",
       "report": "guion_test_report v1"
     },
