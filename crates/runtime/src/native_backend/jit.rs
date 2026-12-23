@@ -2026,7 +2026,7 @@ impl NativeBackend {
                             .ins()
                             .brif(succeeded, success, &[], fallback, &exit_args);
                         builder.switch_to_block(success);
-                        if collections::is_number_list(first) {
+                        if collections::is_row_or_rows(first) {
                             // Each row is held by the list from now on.
                             let enter = collection_helper(
                                 &mut self.module,
@@ -3238,17 +3238,8 @@ impl NativeBackend {
                                         {
                                             tags[*slot] = crate::NATIVE_SAFEPOINT_INT_LIST_TAG;
                                         }
-                                        Some(Type::List(item))
-                                            if matches!(&**item, Type::List(row)
-                                                if matches!(**row, Type::Int | Type::Bool)) =>
-                                        {
-                                            tags[*slot] = crate::NATIVE_SAFEPOINT_INT_ROWS_TAG;
-                                        }
-                                        Some(Type::List(item))
-                                            if matches!(&**item, Type::List(row)
-                                                if **row == Type::Float64) =>
-                                        {
-                                            tags[*slot] = crate::NATIVE_SAFEPOINT_FLOAT_ROWS_TAG;
+                                        Some(ty) if collections::is_rows(ty) => {
+                                            tags[*slot] = rows_safepoint_tag(ty);
                                         }
                                         // An `Option` or `Result` that holds a list is stored
                                         // again from its value, by its type.
@@ -4802,6 +4793,7 @@ impl NativeBackend {
                         };
                         let mut outers = Vec::new();
                         let mut rows = Vec::new();
+                        let planes = planes_of(&mut builder, &held_types, &local_vars, &outer_type);
                         for (other, ty) in held_types.iter().enumerate() {
                             if other != *slot && ty.as_ref() == Some(&outer_type) {
                                 outers.push(builder.use_var(local_vars[other]));
@@ -4817,8 +4809,7 @@ impl NativeBackend {
                             arena_pointer,
                             outer,
                             list_index,
-                            &outers,
-                            &rows,
+                            [&outers, &planes, &rows],
                         );
                         emit_or_fallback(
                             &mut builder,
@@ -4833,9 +4824,7 @@ impl NativeBackend {
                     }
                     Op::ListSetLocal(slot)
                         if takes_rows
-                            && held_types[*slot]
-                                .as_ref()
-                                .is_some_and(collections::is_number_rows) =>
+                            && held_types[*slot].as_ref().is_some_and(collections::is_rows) =>
                     {
                         let row = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let list_index = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
@@ -4846,6 +4835,10 @@ impl NativeBackend {
                             .filter(|(other, ty)| other != slot && **ty == held_types[*slot])
                             .map(|(other, _)| builder.use_var(local_vars[other]))
                             .collect();
+                        let planes = held_types[*slot]
+                            .as_ref()
+                            .map(|ty| planes_of(&mut builder, &held_types, &local_vars, ty))
+                            .unwrap_or_default();
                         let helper =
                             collection_helper(&mut self.module, builder.func, emit_rows::PUT_ROW);
                         let updated = emit_rows::emit_put_row(
@@ -4855,7 +4848,7 @@ impl NativeBackend {
                             outer,
                             list_index,
                             row,
-                            &outers,
+                            [&outers, &planes],
                         );
                         emit_or_fallback(
                             &mut builder,
@@ -7064,8 +7057,50 @@ fn emit_named_row(
             outers.push(builder.use_var(local_vars[other]));
         }
     }
+    let planes = match &held_types[slot] {
+        Some(ty) => planes_of(
+            builder,
+            held_types,
+            local_vars,
+            &Type::List(Box::new(ty.clone())),
+        ),
+        None => Vec::new(),
+    };
     let helper = helper(module, builder.func, emit_rows::ROW_ALONE);
-    emit_rows::emit_row_alone(builder, helper, arena, row, at, &outers)
+    emit_rows::emit_row_alone(builder, helper, arena, row, at, [&outers, &planes])
+}
+
+/// The safepoint kind of a list of rows, or of a list of such lists.
+fn rows_safepoint_tag(ty: &Type) -> i64 {
+    let (mut depth, mut item) = (0, ty);
+    while let Type::List(inner) = item {
+        depth += 1;
+        item = inner;
+    }
+    match (depth, item) {
+        (2, Type::Float64) => crate::NATIVE_SAFEPOINT_FLOAT_ROWS_TAG,
+        (2, Type::Text) => crate::NATIVE_SAFEPOINT_TEXT_ROWS_TAG,
+        (2, _) => crate::NATIVE_SAFEPOINT_INT_ROWS_TAG,
+        (_, Type::Float64) => crate::NATIVE_SAFEPOINT_FLOAT_PLANES_TAG,
+        (_, Type::Text) => crate::NATIVE_SAFEPOINT_TEXT_PLANES_TAG,
+        _ => crate::NATIVE_SAFEPOINT_INT_PLANES_TAG,
+    }
+}
+
+/// The function's lists of lists of type `rows`: a row one of `rows` holds may be in one of those
+/// too.
+fn planes_of(
+    builder: &mut FunctionBuilder<'_>,
+    held_types: &[Option<Type>],
+    local_vars: &[Variable],
+    rows: &Type,
+) -> Vec<cranelift_codegen::ir::Value> {
+    held_types
+        .iter()
+        .enumerate()
+        .filter(|(_, ty)| matches!(ty, Some(Type::List(item)) if **item == *rows))
+        .map(|(other, _)| builder.use_var(local_vars[other]))
+        .collect()
 }
 
 /// Whether a value of this type holds a list.

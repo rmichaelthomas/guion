@@ -7563,7 +7563,7 @@ impl Instance {
                             }
                             Type::List(item)
                                 if matches!(&**item, Type::List(row)
-                                    if matches!(**row, Type::Int | Type::Float64 | Type::Bool))
+                                    if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text))
                                     && native_arena.handle_list(outcome.value).is_some() =>
                             {
                                 let Type::List(row) = &**item else {
@@ -11430,8 +11430,7 @@ unsafe extern "C" fn native_list_push(
     let list = if unsafe { (*list.cast::<NativeIntList>()).owned } {
         list
     } else {
-        let rows = kind == NATIVE_LIST_HANDLE_KIND
-            && (arena.int_list(value).is_some() || arena.float_list(value).is_some());
+        let rows = kind == NATIVE_LIST_HANDLE_KIND && is_native_list(arena, value);
         // SAFETY: the list is one the arena or the program holds.
         match unsafe { native_list_shared_copy(arena, list as i64, kind, rows) } {
             Some(copy) => copy as usize as *mut std::ffi::c_void,

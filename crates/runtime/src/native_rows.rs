@@ -25,6 +25,25 @@ pub(crate) const ROW_COUNTED: u8 = 2;
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 pub(crate) const ROW_COPY_BYTES_DUE: i64 = 1 << 19;
 
+/// Machine code hands over how many names of lists of rows there are, and from this bit up how
+/// many of lists of such lists.
+pub(crate) const PLANE_NAMES_SHIFT: u32 = 16;
+
+fn name_counts(word: i64) -> (usize, usize) {
+    let word = word as usize;
+    (
+        word & ((1 << PLANE_NAMES_SHIFT) - 1),
+        word >> PLANE_NAMES_SHIFT,
+    )
+}
+
+/// The function's names that may hold a row: lists of rows, and lists of lists of rows.
+#[derive(Clone, Copy)]
+struct Holders<'a> {
+    outers: &'a [i64],
+    planes: &'a [i64],
+}
+
 struct Hole(NativeIntList);
 // SAFETY: nothing writes the descriptor, and its data pointer is null and never followed (the
 // list has no items).
@@ -56,6 +75,12 @@ pub(crate) unsafe fn row_header<'a>(row: i64) -> &'a mut NativeIntList {
 
 /// Lists taken out of an arena that is about to be emptied, with their buffers.
 pub(crate) struct KeptLists {
+    /// The texts the lists of text hold, the new handle of each old one from the mark on (counted
+    /// from 1 past the mark, 0 for one that is not kept), and which lists those are.
+    texts: Vec<Value>,
+    renamed: Vec<i64>,
+    text_lists: Addresses,
+    first_text: usize,
     ints: Vec<(Box<NativeIntList>, Option<Vec<i64>>)>,
     floats: Vec<(Box<NativeFloatList>, Option<Vec<Float64>>, bool)>,
     outers: Vec<(Box<NativeHandleList>, Option<Vec<i64>>)>,
@@ -65,6 +90,15 @@ pub(crate) struct KeptLists {
 }
 
 type Addresses = std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHasher>>;
+
+/// The lists a safepoint keeps, by the kind of descriptor each has. `texts` are among `outers`.
+#[derive(Default)]
+struct KeptAddresses {
+    ints: Addresses,
+    floats: Addresses,
+    outers: Addresses,
+    texts: Addresses,
+}
 
 impl NativeListArena {
     /// Counts a copy of a list of `len` items that stays in the arena until a safepoint.
@@ -185,11 +219,32 @@ impl NativeListArena {
 
     /// Whether one of `outers` holds `row`, which was at `index` in the list it was taken from.
     /// `None` when looking has cost more than the copies that made it necessary.
-    fn row_is_held(&mut self, row: i64, index: usize, outers: &[i64]) -> Option<bool> {
-        let mut lists: Vec<i64> = Vec::with_capacity(outers.len());
-        for outer in outers {
+    fn row_is_held(
+        &mut self,
+        row: i64,
+        index: usize,
+        first: Option<i64>,
+        holders: Holders<'_>,
+    ) -> Option<bool> {
+        let mut lists: Vec<i64> = Vec::with_capacity(holders.outers.len() + 1);
+        for outer in first.iter().chain(holders.outers) {
             if *outer != 0 && !lists.contains(outer) {
                 lists.push(*outer);
+            }
+        }
+        if holders.planes.iter().any(|list| *list != 0) {
+            let mut seen: Addresses = lists.iter().map(|list| *list as usize).collect();
+            for list in holders.planes {
+                if *list == 0 || !seen.insert(*list as usize) {
+                    continue;
+                }
+                let list = self.handle_list(*list)?;
+                // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                for rows in unsafe { std::slice::from_raw_parts(list.data, list.len) } {
+                    if *rows != row_hole() && seen.insert(*rows as usize) {
+                        lists.push(*rows);
+                    }
+                }
             }
         }
         let rows_of = |arena: &Self, outer: i64| -> Option<(*const i64, usize)> {
@@ -245,22 +300,26 @@ impl NativeListArena {
 
     /// `TakeItem` on a list of rows: the row at `index`, leaving a hole. `words` starts with the
     /// list, where a copy of it is written, followed by the function's `outers` other names of
-    /// lists of rows and then its names of rows.
-    fn take_row(&mut self, words: &mut [i64], outers: usize, index: i64) -> Option<i64> {
+    /// lists of rows, its `planes` names of lists of those and then its names of rows.
+    fn take_row(
+        &mut self,
+        words: &mut [i64],
+        (outers, planes): (usize, usize),
+        index: i64,
+    ) -> Option<i64> {
         let (outer, others) = words.split_first_mut()?;
-        let (outers, rows) = others.split_at(outers);
+        let (outers, others) = others.split_at(outers);
+        let (planes, rows) = others.split_at(planes);
         let index = usize::try_from(index).ok()?;
         let list = self.handle_list(*outer)?;
         if index >= list.len {
             return None;
         }
-        let (owned, captured) = (list.owned, list.copy_on_write);
-        if outers.contains(outer) || self.is_constant_list(*outer) {
+        if outers.contains(outer)
+            || self.is_constant_list(*outer)
+            || !self.rows_are_ours(*outer, planes)?
+        {
             *outer = self.copy_rows(*outer)?;
-        } else if !owned || captured {
-            // Something the function cannot name holds the list.
-            self.decline_persists = true;
-            return None;
         }
         let data = self.handle_list(*outer)?.data;
         // SAFETY: `index` is below the descriptor's length.
@@ -276,10 +335,8 @@ impl NativeListArena {
         let held = match mark {
             ROW_SOLE => Some(false),
             ROW_COUNTED => {
-                let mut lists = Vec::with_capacity(outers.len() + 1);
-                lists.push(*outer);
-                lists.extend_from_slice(outers);
-                self.row_is_held(row, index, &lists)
+                let holders = Holders { outers, planes };
+                self.row_is_held(row, index, Some(*outer), holders)
             }
             // A name of the function's holds it, whatever else does.
             _ => rows.contains(&row).then_some(true),
@@ -297,10 +354,44 @@ impl NativeListArena {
         Some(row)
     }
 
+    /// Whether nothing but the function's names holds the list of rows `outer`, or, where it is an
+    /// item of a list of such lists, one of `planes` does. `None` when something the function
+    /// cannot name may.
+    fn rows_are_ours(&mut self, outer: i64, planes: &[i64]) -> Option<bool> {
+        // SAFETY: the arena holds every list that is not a constant.
+        let header = unsafe { row_header(outer) };
+        if header.owned && !header.copy_on_write {
+            return Some(true);
+        }
+        let ours = if header.copy_on_write || header.row == ROW_FREE || planes.is_empty() {
+            None
+        } else {
+            let holders = Holders {
+                outers: planes,
+                planes: &[],
+            };
+            self.row_is_held(outer, usize::MAX, None, holders)
+        };
+        match ours {
+            Some(true) => Some(false),
+            Some(false) => {
+                // SAFETY: as above.
+                let header = unsafe { row_header(outer) };
+                header.row = ROW_FREE;
+                header.owned = true;
+                Some(true)
+            }
+            None => {
+                self.decline_persists = true;
+                None
+            }
+        }
+    }
+
     /// Whether a list of rows still holds `row`, which a local names, before an update of it:
     /// where none of `outers` does, it is marked as the function's own again. `None` when looking
     /// has cost more than it saves.
-    fn row_alone(&mut self, row: i64, at: i64, outers: &[i64]) -> Option<()> {
+    fn row_alone(&mut self, row: i64, at: i64, holders: Holders<'_>) -> Option<()> {
         if self.is_constant_list(row) {
             return Some(());
         }
@@ -309,7 +400,7 @@ impl NativeListArena {
             return Some(());
         }
         let index = usize::try_from(at).unwrap_or(usize::MAX);
-        if !self.row_is_held(row, index, outers)? {
+        if !self.row_is_held(row, index, None, holders)? {
             // SAFETY: as above.
             let header = unsafe { row_header(row) };
             header.row = ROW_FREE;
@@ -319,20 +410,20 @@ impl NativeListArena {
     }
 
     /// `ListSetLocal` on a list of rows. `words` is as for `take_row`, without the rows.
-    fn put_row(&mut self, words: &mut [i64], index: i64, row: i64) -> Option<()> {
-        let (outer, outers) = words.split_first_mut()?;
+    fn put_row(&mut self, words: &mut [i64], outers: usize, index: i64, row: i64) -> Option<()> {
+        let (outer, others) = words.split_first_mut()?;
+        let (outers, planes) = others.split_at(outers);
         let index = usize::try_from(index).ok()?;
         let list = self.handle_list(*outer)?;
         if index >= list.len {
             return None;
         }
-        let (owned, captured) = (list.owned, list.copy_on_write);
         self.record_list_set_operation();
-        if outers.contains(outer) || self.is_constant_list(*outer) {
+        if outers.contains(outer)
+            || self.is_constant_list(*outer)
+            || !self.rows_are_ours(*outer, planes)?
+        {
             *outer = self.copy_rows(*outer)?;
-        } else if !owned || captured {
-            self.decline_persists = true;
-            return None;
         } else {
             self.record_list_set_in_place_update();
         }
@@ -344,6 +435,73 @@ impl NativeListArena {
         Some(())
     }
 
+    /// Notes a list a safepoint keeps, `depth` lists deep, with the lists in it.
+    fn keep_list(
+        &self,
+        list: i64,
+        depth: usize,
+        items: KeptItems,
+        lists: &mut KeptAddresses,
+    ) -> Option<()> {
+        let address = usize::try_from(list).ok()?;
+        if depth == 1 {
+            match items {
+                KeptItems::Words => lists.ints.insert(address),
+                KeptItems::Floats => lists.floats.insert(address),
+                KeptItems::Texts => lists.texts.insert(address) && lists.outers.insert(address),
+            };
+            return Some(());
+        }
+        let outer = self.handle_list(list)?;
+        if !lists.outers.insert(address) {
+            return Some(());
+        }
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        for row in unsafe { std::slice::from_raw_parts(outer.data, outer.len) } {
+            if *row != row_hole() && !self.is_constant_list(*row) {
+                self.keep_list(*row, depth - 1, items, lists)?;
+            }
+        }
+        Some(())
+    }
+
+    /// The texts made after `mark` that the lists of text `lists` hold, and what each is called
+    /// once they are stored again.
+    fn kept_texts(&self, lists: &Addresses, mark: &ArenaMark) -> Option<(Vec<i64>, Vec<Value>)> {
+        let mut texts = Vec::new();
+        let mut renamed = Vec::new();
+        if lists.is_empty() {
+            return Some((renamed, texts));
+        }
+        let made = self.values.get(mark.values..)?;
+        renamed.try_reserve_exact(made.len()).ok()?;
+        renamed.resize(made.len(), 0);
+        for address in lists {
+            let list = self.handle_list(i64::try_from(*address).ok()?)?;
+            // SAFETY: as above.
+            for word in unsafe { std::slice::from_raw_parts(list.data, list.len) } {
+                if self.constant_value(*word).is_some() {
+                    continue;
+                }
+                let place = usize::try_from(*word).ok()?.checked_sub(1)?;
+                let text @ Value::Text(_) = self.values.get(place)? else {
+                    return None;
+                };
+                let Some(name) = place
+                    .checked_sub(mark.values)
+                    .and_then(|place| renamed.get_mut(place))
+                    .filter(|name| **name == 0)
+                else {
+                    continue;
+                };
+                texts.try_reserve(1).ok()?;
+                texts.push(text.clone());
+                *name = i64::try_from(texts.len()).ok()?;
+            }
+        }
+        Some((renamed, texts))
+    }
+
     /// Takes the lists the roots hold, and the rows of those that are lists of rows, out of an
     /// arena that is about to let go of what was made after `mark`. `None`, with the arena as it
     /// was, when one of them is not a list this can carry.
@@ -353,54 +511,24 @@ impl NativeListArena {
         carried: &[bool],
         mark: &ArenaMark,
     ) -> Option<KeptLists> {
-        let mut ints = Addresses::default();
-        let mut floats = Addresses::default();
-        let mut outers = Addresses::default();
+        let mut lists = KeptAddresses::default();
         for (root, carry) in roots.iter().zip(carried) {
-            if !carry
-                || !matches!(
-                    root[1],
-                    NATIVE_SAFEPOINT_INT_LIST_TAG
-                        | NATIVE_SAFEPOINT_FLOAT_LIST_TAG
-                        | NATIVE_SAFEPOINT_INT_ROWS_TAG
-                        | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
-                )
-            {
+            let Some((depth, items)) = kept_list_shape(root[1]).filter(|_| *carry) else {
+                continue;
+            };
+            // A list the interpreter handed over as a value is stored again from it.
+            if depth > 1 && self.value(root[2]).is_some() {
                 continue;
             }
-            let address = usize::try_from(root[2]).ok()?;
-            match root[1] {
-                NATIVE_SAFEPOINT_INT_LIST_TAG => {
-                    ints.insert(address);
-                }
-                NATIVE_SAFEPOINT_FLOAT_LIST_TAG => {
-                    floats.insert(address);
-                }
-                NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG => {
-                    // A list the interpreter handed over as a value is stored again from it.
-                    if self.value(root[2]).is_some() {
-                        continue;
-                    }
-                    let list = self.handle_list(root[2])?;
-                    if !outers.insert(address) {
-                        continue;
-                    }
-                    // SAFETY: a descriptor's data holds `len` words while the arena lives.
-                    let rows = unsafe { std::slice::from_raw_parts(list.data, list.len) };
-                    let kept = if root[1] == NATIVE_SAFEPOINT_INT_ROWS_TAG {
-                        &mut ints
-                    } else {
-                        &mut floats
-                    };
-                    for row in rows {
-                        if *row != row_hole() && !self.is_constant_list(*row) {
-                            kept.insert(usize::try_from(*row).ok()?);
-                        }
-                    }
-                }
-                _ => {}
-            }
+            self.keep_list(root[2], depth, items, &mut lists)?;
         }
+        let (renamed, texts) = self.kept_texts(&lists.texts, mark)?;
+        let KeptAddresses {
+            ints,
+            floats,
+            outers,
+            texts: text_lists,
+        } = lists;
         let mut small = Vec::new();
         for address in &ints {
             if self.int_lists.addresses.contains(address) {
@@ -420,6 +548,10 @@ impl NativeListArena {
             return None;
         }
         let mut kept = KeptLists {
+            texts,
+            renamed,
+            text_lists,
+            first_text: mark.values,
             ints: Vec::new(),
             floats: Vec::new(),
             outers: Vec::new(),
@@ -515,6 +647,8 @@ impl NativeListArena {
             self.int_lists.push(list);
             moved.insert(before, address);
         }
+        let first = kept.first_text as i64;
+        self.values.extend(kept.texts);
         for (mut list, storage) in kept.outers {
             if let Some(storage) = storage {
                 list.storage_id = self.handle_storage.len();
@@ -523,7 +657,16 @@ impl NativeListArena {
                     list.data = stored.as_mut_ptr();
                 }
             }
-            if !moved.is_empty() {
+            let address = (&*list as *const NativeHandleList) as usize;
+            if kept.text_lists.contains(&address) {
+                // SAFETY: a descriptor's data holds `len` words.
+                for word in unsafe { std::slice::from_raw_parts_mut(list.data, list.len) } {
+                    let place = usize::try_from(*word - first - 1).ok();
+                    if let Some(name) = place.and_then(|place| kept.renamed.get(place)) {
+                        *word = first + *name;
+                    }
+                }
+            } else if !moved.is_empty() {
                 // SAFETY: a descriptor's data holds `len` words.
                 for row in unsafe { std::slice::from_raw_parts_mut(list.data, list.len) } {
                     if let Some(after) = moved.get(row) {
@@ -616,13 +759,14 @@ pub(crate) unsafe extern "C" fn native_row_take(
         return 0;
     }
     // SAFETY: machine code passes the arena of the running call and that many words.
+    let names = name_counts(outers);
     let (arena, words) = unsafe {
         (
             &mut *arena,
-            std::slice::from_raw_parts_mut(words, 1 + outers as usize + rows as usize),
+            std::slice::from_raw_parts_mut(words, 1 + names.0 + names.1 + rows as usize),
         )
     };
-    arena.take_row(words, outers as usize, index).unwrap_or(0)
+    arena.take_row(words, names, index).unwrap_or(0)
 }
 
 /// `ListSetLocal` on a list of rows for machine code (see `put_row`): the list the local holds
@@ -638,13 +782,14 @@ pub(crate) unsafe extern "C" fn native_row_put(
         return 0;
     }
     // SAFETY: as above.
+    let (outers, planes) = name_counts(outers);
     let (arena, words) = unsafe {
         (
             &mut *arena,
-            std::slice::from_raw_parts_mut(words, 1 + outers as usize),
+            std::slice::from_raw_parts_mut(words, 1 + outers + planes),
         )
     };
-    match arena.put_row(words, index, row) {
+    match arena.put_row(words, outers, index, row) {
         Some(()) => words[0],
         None => 0,
     }
@@ -663,13 +808,15 @@ pub(crate) unsafe extern "C" fn native_row_alone(
         return 0;
     }
     // SAFETY: machine code passes the arena of the running call and that many words.
+    let (outers, planes) = name_counts(outers);
     let (arena, words) = unsafe {
         (
             &mut *arena,
-            std::slice::from_raw_parts(words, 1 + outers as usize),
+            std::slice::from_raw_parts(words, 1 + outers + planes),
         )
     };
-    match arena.row_alone(words[0], at, &words[1..]) {
+    let (outers, planes) = words[1..].split_at(outers);
+    match arena.row_alone(words[0], at, Holders { outers, planes }) {
         Some(()) => 1,
         None => {
             arena.decline_persists = true;
@@ -952,9 +1099,11 @@ impl NativeListArena {
         Some(left)
     }
 
-    /// Whether `handle` is the descriptor of a list of numbers.
+    /// Whether `handle` is the descriptor of a list.
     fn is_row(&self, handle: i64) -> bool {
-        self.int_list(handle).is_some() || self.float_list(handle).is_some()
+        self.int_list(handle).is_some()
+            || self.float_list(handle).is_some()
+            || self.handle_list(handle).is_some()
     }
 }
 

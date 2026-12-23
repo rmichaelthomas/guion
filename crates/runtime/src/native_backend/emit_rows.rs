@@ -119,6 +119,19 @@ fn spill(builder: &mut FunctionBuilder<'_>, first: IrValue, rest: &[&[IrValue]])
     words
 }
 
+/// How many names of lists of rows, and of lists of such lists, the runtime is handed, in one
+/// word (`crate::name_counts`).
+fn name_counts(
+    builder: &mut FunctionBuilder<'_>,
+    outers: &[IrValue],
+    planes: &[IrValue],
+) -> IrValue {
+    builder.ins().iconst(
+        types::I64,
+        (outers.len() | planes.len() << crate::PLANE_NAMES_SHIFT) as i64,
+    )
+}
+
 /// `TakeItem` on the list of rows `outer`: the row (0 when the interpreter must run the function)
 /// and the list the local holds from then on.
 pub(super) fn emit_take_row(
@@ -127,8 +140,7 @@ pub(super) fn emit_take_row(
     arena: IrValue,
     outer: IrValue,
     index: IrValue,
-    outers: &[IrValue],
-    rows: &[IrValue],
+    [outers, planes, rows]: [&[IrValue]; 3],
 ) -> (IrValue, IrValue) {
     let done = builder.create_block();
     builder.append_block_param(done, types::I64);
@@ -175,8 +187,8 @@ pub(super) fn emit_take_row(
 
     builder.switch_to_block(slow);
     builder.seal_block(slow);
-    let words = spill(builder, outer, &[outers, rows]);
-    let outer_count = builder.ins().iconst(types::I64, outers.len() as i64);
+    let words = spill(builder, outer, &[outers, planes, rows]);
+    let outer_count = name_counts(builder, outers, planes);
     let row_count = builder.ins().iconst(types::I64, rows.len() as i64);
     let call = builder
         .ins()
@@ -204,7 +216,7 @@ pub(super) fn emit_put_row(
     outer: IrValue,
     index: IrValue,
     row: IrValue,
-    outers: &[IrValue],
+    [outers, planes]: [&[IrValue]; 2],
 ) -> IrValue {
     let done = builder.create_block();
     builder.append_block_param(done, types::I64);
@@ -248,8 +260,8 @@ pub(super) fn emit_put_row(
 
     builder.switch_to_block(slow);
     builder.seal_block(slow);
-    let words = spill(builder, outer, &[outers]);
-    let count = builder.ins().iconst(types::I64, outers.len() as i64);
+    let words = spill(builder, outer, &[outers, planes]);
+    let count = name_counts(builder, outers, planes);
     let call = builder
         .ins()
         .call(helper, &[arena, words, count, index, row]);
@@ -346,7 +358,7 @@ pub(super) fn emit_row_alone(
     arena: IrValue,
     row: IrValue,
     at: IrValue,
-    outers: &[IrValue],
+    [outers, planes]: [&[IrValue]; 2],
 ) -> IrValue {
     let done = builder.create_block();
     builder.append_block_param(done, types::I64);
@@ -361,8 +373,8 @@ pub(super) fn emit_row_alone(
         .brif(alone, done, &[BlockArg::Value(one)], look, &[]);
     builder.switch_to_block(look);
     builder.seal_block(look);
-    let words = spill(builder, row, &[outers]);
-    let count = builder.ins().iconst(types::I64, outers.len() as i64);
+    let words = spill(builder, row, &[outers, planes]);
+    let count = name_counts(builder, outers, planes);
     let call = builder.ins().call(helper, &[arena, words, count, at]);
     let known = builder.inst_results(call)[0];
     builder.ins().jump(done, &[BlockArg::Value(known)]);

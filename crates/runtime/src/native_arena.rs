@@ -201,7 +201,7 @@ impl<T> std::ops::Deref for AddressedBoxes<T> {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ArenaMark {
-    values: usize,
+    pub(crate) values: usize,
     array_views: usize,
     pub(crate) float_lists: usize,
     pub(crate) int_lists: usize,
@@ -478,10 +478,44 @@ pub(crate) const NATIVE_SAFEPOINT_RECORD_LIST_TAG: i64 = 8;
 /// Safepoint root kind for a list of records of scalars: the list's records are copied into one
 /// block (`NativeRecordBlock`) and the list stored again over the copies, with the room it had.
 pub(crate) const NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG: i64 = 9;
-/// Safepoint root kinds for a list of `Int` or `Bool` rows and a list of `Float64` rows made by
-/// machine code: a handle list of row descriptors, stored again row by row with the room each had.
+/// Safepoint root kinds for a list of rows of `Int` or `Bool`, of `Float64` and of `Text`, and for
+/// lists of such lists: the lists and their buffers stay where they are.
 pub(crate) const NATIVE_SAFEPOINT_INT_ROWS_TAG: i64 = 10;
 pub(crate) const NATIVE_SAFEPOINT_FLOAT_ROWS_TAG: i64 = 11;
+pub(crate) const NATIVE_SAFEPOINT_TEXT_ROWS_TAG: i64 = 12;
+pub(crate) const NATIVE_SAFEPOINT_INT_PLANES_TAG: i64 = 13;
+pub(crate) const NATIVE_SAFEPOINT_FLOAT_PLANES_TAG: i64 = 14;
+pub(crate) const NATIVE_SAFEPOINT_TEXT_PLANES_TAG: i64 = 15;
+
+/// What the innermost lists of a list a safepoint keeps hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptItems {
+    Words,
+    Floats,
+    Texts,
+}
+
+/// How deep a list a safepoint keeps where it is goes (1 for a list of numbers or text), and what
+/// is in it. `None` for a root that is stored again.
+pub(crate) fn kept_list_shape(tag: i64) -> Option<(usize, KeptItems)> {
+    match tag {
+        NATIVE_SAFEPOINT_INT_LIST_TAG => Some((1, KeptItems::Words)),
+        NATIVE_SAFEPOINT_FLOAT_LIST_TAG => Some((1, KeptItems::Floats)),
+        NATIVE_SAFEPOINT_TEXT_LIST_TAG => Some((1, KeptItems::Texts)),
+        NATIVE_SAFEPOINT_INT_ROWS_TAG => Some((2, KeptItems::Words)),
+        NATIVE_SAFEPOINT_FLOAT_ROWS_TAG => Some((2, KeptItems::Floats)),
+        NATIVE_SAFEPOINT_TEXT_ROWS_TAG => Some((2, KeptItems::Texts)),
+        NATIVE_SAFEPOINT_INT_PLANES_TAG => Some((3, KeptItems::Words)),
+        NATIVE_SAFEPOINT_FLOAT_PLANES_TAG => Some((3, KeptItems::Floats)),
+        NATIVE_SAFEPOINT_TEXT_PLANES_TAG => Some((3, KeptItems::Texts)),
+        _ => None,
+    }
+}
+
+/// Whether `tag` is one of the kinds above for a list of lists.
+fn is_kept_rows(tag: i64) -> bool {
+    kept_list_shape(tag).is_some_and(|(depth, _)| depth > 1)
+}
 
 /// Safepoint root kinds from here up name a type the arena keeps in `intern_type`'s table: a
 /// value whose type has a list inside (an `Option` or `Result` of one), materialized by that type
@@ -1351,9 +1385,7 @@ impl NativeListArena {
             | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG => usize::try_from(handle)
                 .ok()
                 .and_then(|address| self.handle_lists.pushed_since(mark.handle_lists, address)),
-            NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG => {
-                self.root_since(4, handle, mark)
-            }
+            rows if is_kept_rows(rows) => self.root_since(4, handle, mark),
             typed if typed >= NATIVE_SAFEPOINT_TYPED_BASE => self.root_since(4, handle, mark),
             4 => {
                 if native_backend::native_fn_immediate_index(handle).is_some()
@@ -1520,7 +1552,7 @@ impl NativeListArena {
                         .is_some_and(|list| list.copy_on_write)
             })
             .collect();
-        // Int, Bool and Float64 lists, and lists of rows of them, are kept as they are: the
+        // Lists of numbers and text, and lists of rows of them, are kept as they are: the
         // descriptors and the buffers move out of the arena and back, so the handle words stay
         // valid, two names of one list still name one, and nothing is copied. A list small
         // enough to share a block of descriptors is the exception: its handle changes.
@@ -1554,9 +1586,7 @@ impl NativeListArena {
                 (*carry
                     && matches!(
                         root[1],
-                        NATIVE_SAFEPOINT_TEXT_LIST_TAG
-                            | NATIVE_SAFEPOINT_RECORD_LIST_TAG
-                            | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG
+                        NATIVE_SAFEPOINT_RECORD_LIST_TAG | NATIVE_SAFEPOINT_SCALAR_RECORD_LIST_TAG
                     ))
                 .then(|| self.handle_list(root[2]))
                 .flatten()
@@ -1587,12 +1617,7 @@ impl NativeListArena {
                 continue;
             }
             blocks.push(None);
-            if *carry
-                && matches!(
-                    root[1],
-                    NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
-                )
-            {
+            if *carry && is_kept_rows(root[1]) {
                 // Rows machine code made are kept as they are; a list of rows the interpreter
                 // handed over is its own value and is stored again as it is.
                 if self.value(root[2]).is_none() {
@@ -1620,27 +1645,15 @@ impl NativeListArena {
                 }
                 continue;
             }
-            if !carry
-                || !matches!(
-                    root[1],
-                    4 | NATIVE_SAFEPOINT_TEXT_LIST_TAG | NATIVE_SAFEPOINT_RECORD_LIST_TAG
-                )
-            {
+            if !carry || !matches!(root[1], 4 | NATIVE_SAFEPOINT_RECORD_LIST_TAG) {
                 live.push(None);
                 continue;
             }
-            let value = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
-                self.materialize_text_list(root[2])
-            } else {
-                self.materialize_native_value(root[2])
-            };
-            match value {
-                // A list of rows is stored again as handle lists (`store_native_rows`), which
-                // only text rows have; any other list at a safepoint is not carried over.
+            match self.materialize_native_value(root[2]) {
+                // Any other list at a safepoint is not carried over.
                 Some(value)
                     if root[1] == 4
                         && matches!(value, Value::List(_))
-                        && !is_text_rows(&value)
                         && !is_array_list(&value) =>
                 {
                     return false;
@@ -1698,29 +1711,13 @@ impl NativeListArena {
             }
             let Some(value) = value else { continue };
             let before = root[2];
-            let named = matches!(
-                root[1],
-                NATIVE_SAFEPOINT_TEXT_LIST_TAG | NATIVE_SAFEPOINT_RECORD_LIST_TAG
-            ) || root[1] == 4 && matches!(value, Value::Map(_) | Value::Record(_, _));
+            let named = root[1] == NATIVE_SAFEPOINT_RECORD_LIST_TAG
+                || root[1] == 4 && matches!(value, Value::Map(_) | Value::Record(_, _));
             if let Some((_, after)) = renamed.iter().find(|(old, _)| named && *old == before) {
                 root[2] = *after;
                 continue;
             }
-            let stored = if root[1] == NATIVE_SAFEPOINT_TEXT_LIST_TAG {
-                match value {
-                    Value::List(items) => items
-                        .iter()
-                        .map(|item| match item {
-                            Value::Text(text) => Some(SharedText::clone(text)),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|items| {
-                            self.store_native_text_list_sized(items, false, capacity)
-                        }),
-                    _ => None,
-                }
-            } else if root[1] == NATIVE_SAFEPOINT_RECORD_LIST_TAG {
+            let stored = if root[1] == NATIVE_SAFEPOINT_RECORD_LIST_TAG {
                 match value {
                     Value::List(items) => {
                         let mut encoded = Vec::new();
@@ -1749,17 +1746,12 @@ impl NativeListArena {
                     }
                     _ => None,
                 }
-            } else if matches!(
-                root[1],
-                NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
-            ) {
+            } else if is_kept_rows(root[1]) {
                 self.store_value(value)
             } else if root[1] >= NATIVE_SAFEPOINT_TYPED_BASE {
                 self.encode_native_value(value)
             } else if root[1] == 4 && is_array_list(&value) {
                 self.store_native_value_list(&value)
-            } else if root[1] == 4 && matches!(value, Value::List(_)) {
-                self.store_native_rows(&value, &Type::Text)
             } else {
                 self.encode_native_value(value)
             };
@@ -3812,9 +3804,7 @@ impl NativeListArena {
         let outer = self
             .store_owned_handle_words(encoded, rows.capacity())
             .ok()?;
-        if *row_item != Type::Text {
-            self.mark_stored_rows(outer, value);
-        }
+        self.mark_stored_rows(outer, value);
         Some(outer)
     }
 
@@ -4103,32 +4093,6 @@ impl NativeListArena {
             }
             _ => self.materialize_native_typed(word, ty),
         }
-    }
-
-    /// `materialize_native_value` for a list of text: a text the arena stores as a value is
-    /// read straight from its slot, without first asking whether the handle names a record.
-    fn materialize_text_list(&self, handle: i64) -> Option<Value> {
-        if let Some(list) = self.constant_origin(handle) {
-            return Some(list.clone());
-        }
-        let Some(list) = self.handle_list(handle) else {
-            return self.materialize_native_value(handle);
-        };
-        // SAFETY: a descriptor's data holds `len` words while the arena lives.
-        let encoded = unsafe { std::slice::from_raw_parts(list.data, list.len) };
-        let mut values = Vec::new();
-        values.try_reserve_exact(encoded.len()).ok()?;
-        for word in encoded {
-            let slot = usize::try_from(*word)
-                .ok()
-                .filter(|slot| *slot > 0)
-                .and_then(|slot| self.values.get(slot - 1));
-            match slot {
-                Some(text @ Value::Text(_)) => values.push(text.clone()),
-                _ => values.push(self.materialize_native_value(*word)?),
-            }
-        }
-        Some(Value::List(Shared::new(values)))
     }
 
     pub(crate) fn materialize_native_value(&self, handle: i64) -> Option<Value> {
@@ -7205,18 +7169,10 @@ impl NativeListArena {
     }
 }
 
-/// Whether `value` is a list of lists of text.
-/// A list whose items are all arrays (an empty list counts as text rows, which stores the same).
+/// A list whose items are all arrays.
 fn is_array_list(value: &Value) -> bool {
     matches!(value, Value::List(items)
         if !items.is_empty() && items.iter().all(|item| matches!(item, Value::Array(_))))
-}
-
-fn is_text_rows(value: &Value) -> bool {
-    matches!(value, Value::List(rows) if rows.iter().all(|row| matches!(
-        row,
-        Value::List(items) if items.iter().all(|item| matches!(item, Value::Text(_)))
-    )))
 }
 
 /// The decimal digits of `value`, as the interpreter writes an Int, in `buffer`.

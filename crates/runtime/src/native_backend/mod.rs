@@ -3997,7 +3997,7 @@ fn names_a_row(function: &Function, stack_at_ip: &[Option<Rc<Vec<Type>>>], ip: u
             .get(read)
             .and_then(Option::as_ref)
             .and_then(|stack| stack.get(stack.len().checked_sub(2)?))
-            .is_some_and(collections::is_number_rows)
+            .is_some_and(collections::is_rows)
 }
 
 /// The types before each instruction of `function`, worked out once while analyses are kept.
@@ -4112,7 +4112,11 @@ fn find_native_types(
     let is_followed = |slot: usize| followed_lists.get(slot).copied().unwrap_or(false);
     // A list of rows whose rows are counted is handed back with what its rows share: nothing in
     // machine code calls such a function.
-    let returns_counted_rows = takes_rows && collections::is_number_rows(&function.result);
+    let returns_counted_rows = takes_rows && collections::is_rows(&function.result);
+    if returns_counted_rows && collections::is_planes(&function.result) {
+        *blocking_ip = Some(0);
+        return None;
+    }
     if let Some(blocker) =
         list_returns_blocker(function, functions, false).filter(|_| !returns_counted_rows)
     {
@@ -5388,7 +5392,7 @@ fn find_native_types(
                 if !matches!(list_type, Type::List(item) if **item == value
                     && (is_native_item(item)
                         || is_kept_item(item)
-                        || (takes_rows && collections::is_number_list(item))))
+                        || (takes_rows && collections::is_row_or_rows(item))))
                 {
                     return None;
                 }
@@ -5405,7 +5409,7 @@ fn find_native_types(
                             | Type::Text
                             | Type::Array(_)
                             | Type::Map(_)
-                    ) || native_row_type(&value)
+                    ) || collections::is_row_or_rows(&value)
                         || layout_record_index(&value, records).is_some()
                         || native_value_record(&value, records)))
                 {
@@ -5417,7 +5421,7 @@ fn find_native_types(
                     return None;
                 }
                 let list_type = state.locals.get(*slot)?.as_ref()?;
-                if !collections::is_number_rows(list_type) || *slot < function.parameters.len() {
+                if !collections::is_rows(list_type) || *slot < function.parameters.len() {
                     return None;
                 }
                 // Straight into the local that holds it while it is updated.
@@ -5518,7 +5522,13 @@ fn find_native_types(
             .and_then(Option::as_ref)
             .and_then(|stack| stack.last())
             .is_some_and(is_kept_item);
-        if kept && !is_followed(slot) && !list_local_is_exclusive_in(function, functions, slot) {
+        // Who holds a row taken out of a list was found when it was taken.
+        let taken = taken_rows.get(slot) == Some(&true);
+        if kept
+            && !taken
+            && !is_followed(slot)
+            && !list_local_is_exclusive_in(function, functions, slot)
+        {
             *blocking_ip = Some(ip);
             return None;
         }
@@ -5699,7 +5709,7 @@ fn continuation_local_tags(
             // holder where there are two: it runs the whole call instead.
             Some(ty)
                 if type_states.compares_lists
-                    && (collections::is_followed_list(ty) || collections::is_number_rows(ty)) =>
+                    && (collections::is_followed_list(ty) || collections::is_rows(ty)) =>
             {
                 -1
             }
@@ -6078,15 +6088,10 @@ fn safepoint_type_ok(ty: &Type) -> bool {
         // A record that is not a block of words and an array are held by the arena as values, and
         // are stored again from the interpreter's value.
         Type::Record(_) | Type::Array(_) => true,
-        // A list of rows of text is a handle list of handle lists in machine code; a safepoint
-        // stores it again as such (`store_native_rows`). Other lists of rows, and a list inside
-        // an Option or Result, are not carried over, so a loop that keeps one live has no
-        // safepoint.
+        // A list inside an Option or Result is not carried over, so a loop that keeps one live has
+        // no safepoint. Lists of rows are (`loop_safepoint_roots`).
         // A list of arrays is a handle list of array handles, stored again from the arrays.
-        Type::List(item) => {
-            matches!(&**item, Type::List(row) if **row == Type::Text)
-                || matches!(**item, Type::Array(_))
-        }
+        Type::List(item) => matches!(**item, Type::Array(_)),
         Type::Option(inner) => {
             if matches!(**inner, Type::List(_)) {
                 native_adoptable_list(inner)
@@ -6158,14 +6163,9 @@ fn loop_safepoint_roots(
             Type::List(item) if matches!(**item, Type::Int | Type::Float64 | Type::Bool) => {
                 roots.push(*slot)
             }
-            // A list of rows of Int, Float64 or Bool: a handle list of row descriptors, stored
-            // again row by row.
-            Type::List(item)
-                if matches!(&**item, Type::List(row)
-                    if matches!(**row, Type::Int | Type::Float64 | Type::Bool)) =>
-            {
-                roots.push(*slot)
-            }
+            // A list of rows, or of lists of rows: a handle list of descriptors, which stay where
+            // they are.
+            ty if collections::is_rows(ty) => roots.push(*slot),
             ty if safepoint_type_ok(ty)
                 && continuation_tag(ty, records) == NATIVE_BRIDGE_TAG_HANDLE =>
             {

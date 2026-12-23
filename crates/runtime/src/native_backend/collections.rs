@@ -64,9 +64,24 @@ pub(crate) fn is_followed_list(ty: &Type) -> bool {
         || matches!(ty, Type::List(item) if matches!(**item, Type::Text | Type::Record(_)))
 }
 
-/// A list of such lists, whose rows are updated in place.
-pub(crate) fn is_number_rows(ty: &Type) -> bool {
-    matches!(ty, Type::List(row) if is_number_list(row))
+/// A list of `Int`, `Float64`, `Bool` or `Text`: what a list of rows holds.
+pub(crate) fn is_row(ty: &Type) -> bool {
+    is_number_list(ty) || matches!(ty, Type::List(item) if **item == Type::Text)
+}
+
+/// A list of rows, whose rows are updated in place, or a list of such lists.
+pub(crate) fn is_rows(ty: &Type) -> bool {
+    matches!(ty, Type::List(row) if is_row(row) || is_planes(ty))
+}
+
+/// A list of lists of rows.
+pub(crate) fn is_planes(ty: &Type) -> bool {
+    matches!(ty, Type::List(plane) if matches!(&**plane, Type::List(row) if is_row(row)))
+}
+
+/// What a list of rows, or a list of lists of rows, holds.
+pub(crate) fn is_row_or_rows(ty: &Type) -> bool {
+    is_row(ty) || matches!(ty, Type::List(row) if is_row(row))
 }
 
 /// A type whose values machine code compares as items of a list (`xs == ys`).
@@ -363,7 +378,7 @@ pub(crate) fn compared_locals(
         .iter()
         .map(|ty| {
             ty.as_ref().is_some_and(|ty| {
-                (rows && (is_number_list(ty) || is_number_rows(ty)))
+                (rows && (is_row(ty) || is_rows(ty)))
                     || (lists && is_followed_list(ty))
                     || updated
                         .iter()
@@ -389,8 +404,7 @@ fn holds_rows(ty: &Type, records: &[guion_model::RecordDefinition], depth: usize
     if depth > 8 {
         return true;
     }
-    let inner =
-        |ty: &Type| is_number_list(ty) || is_number_rows(ty) || holds_rows(ty, records, depth + 1);
+    let inner = |ty: &Type| is_row(ty) || is_rows(ty) || holds_rows(ty, records, depth + 1);
     match ty {
         Type::List(item) if native_scalar(item) => false,
         Type::List(item) | Type::Option(item) | Type::Map(item) => inner(item),
@@ -417,7 +431,7 @@ pub(super) fn rows_blocker(
     records: &[guion_model::RecordDefinition],
     states: &NativeTypeStates,
 ) -> Option<usize> {
-    let row = |ty: &Type| is_number_list(ty) || is_number_rows(ty);
+    let row = |ty: &Type| is_row(ty) || is_rows(ty);
     for (ip, instruction) in function.code.iter().enumerate() {
         let Some(stack) = states.stack_at_ip.get(ip).and_then(Option::as_ref) else {
             continue;
@@ -440,7 +454,7 @@ pub(super) fn rows_blocker(
             | Op::ListSetLocal(_)
             | Op::CollectionLocal(_, _) => continue,
             Op::MakeList(_) => {
-                if result.is_some_and(|ty| !is_number_rows(ty) && holds_rows(ty, records, 0)) {
+                if result.is_some_and(|ty| !is_rows(ty) && holds_rows(ty, records, 0)) {
                     return Some(ip);
                 }
                 continue;
@@ -448,8 +462,7 @@ pub(super) fn rows_blocker(
             Op::Call(target, argc) => {
                 let given = stack.len().checked_sub(*argc).map(|start| &stack[start..]);
                 let takes = given.is_some_and(|given| given.iter().any(row));
-                let hands_back =
-                    result.is_some_and(|ty| is_number_rows(ty) || holds_rows(ty, records, 0));
+                let hands_back = result.is_some_and(|ty| is_rows(ty) || holds_rows(ty, records, 0));
                 if takes && hands_back && !rows_stay_followed(*target, functions, records) {
                     return Some(ip);
                 }
@@ -462,7 +475,7 @@ pub(super) fn rows_blocker(
         };
         let given = stack.len().checked_sub(pops).map(|start| &stack[start..]);
         let takes = given.is_some_and(|given| given.iter().any(row));
-        if takes && result.is_some_and(|ty| is_number_rows(ty) || holds_rows(ty, records, 0)) {
+        if takes && result.is_some_and(|ty| is_rows(ty) || holds_rows(ty, records, 0)) {
             return Some(ip);
         }
     }
@@ -482,7 +495,7 @@ fn rows_stay_followed(
     let Some(callee) = functions.get(target) else {
         return false;
     };
-    if !is_number_rows(&callee.result) {
+    if !is_rows(&callee.result) {
         return false;
     }
     if ROW_CALLEES.with(|open| open.borrow().contains(&target) || open.borrow().len() > 8) {
@@ -830,7 +843,7 @@ pub(super) fn named_row_locals(
         .iter()
         .enumerate()
         .map(|(slot, compared)| {
-            tracks && *compared && !taken[slot] && types[slot].as_ref().is_some_and(is_number_list)
+            tracks && *compared && !taken[slot] && types[slot].as_ref().is_some_and(is_row_or_rows)
         })
         .collect()
 }
