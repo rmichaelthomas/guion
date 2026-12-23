@@ -89,6 +89,25 @@ pub fn held_by_program() -> usize {
     in_use.max(held)
 }
 
+/// Gives the system back the pages of blocks the system allocator holds free. Blocks over
+/// `MAX_SMALL` are its own, and it keeps the pages of what was freed; `guion test` calls this
+/// between files, so that one file's peak is not still resident while the next one runs.
+pub fn return_free_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means every zone, and a goal of 0 as much as can be given.
+        unsafe { malloc_zone_pressure_relief(ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` has no preconditions.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 fn note_chunk() {
     HELD_BYTES.fetch_add(CHUNK_BYTES, Ordering::Relaxed);
     CHUNK_TOTAL.fetch_add(CHUNK_BYTES, Ordering::Relaxed);

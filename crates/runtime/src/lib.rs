@@ -45,6 +45,9 @@ mod native_arena;
 mod replay_skip;
 pub use native_arena::native_safepoint_reclamations;
 use native_arena::*;
+#[cfg(feature = "jit")]
+#[doc(hidden)]
+pub use native_backend::live_native_modules;
 mod http_client;
 mod json_decode;
 use http_client::*;
@@ -1963,7 +1966,7 @@ impl Instance {
             self.policy.call_depth_limit,
             self.policy.max_integer_digits,
         );
-        if let Some(native) = self.native.as_ref() {
+        if let Some(native) = self.native.as_mut() {
             self.native_code = Some(native.shared_code());
             self.native_compilations.fetch_add(1, Ordering::Relaxed);
         }

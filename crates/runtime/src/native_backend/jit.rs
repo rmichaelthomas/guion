@@ -19,8 +19,67 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+/// A JIT module and the pages its machine code lives in. Cranelift leaves those pages mapped
+/// when a module is dropped; this gives them back, so a process that loads one program after
+/// another (`guion test` over many files) does not keep the code of all of them.
+struct ModuleMemory(Option<JITModule>);
+
+impl std::ops::Deref for ModuleMemory {
+    type Target = JITModule;
+    fn deref(&self) -> &JITModule {
+        self.0
+            .as_ref()
+            .expect("the module is used only while compiling")
+    }
+}
+
+impl std::ops::DerefMut for ModuleMemory {
+    fn deref_mut(&mut self) -> &mut JITModule {
+        self.0
+            .as_mut()
+            .expect("the module is used only while compiling")
+    }
+}
+
+/// How many modules hold machine code now, for the test that they are given back.
+static LIVE_MODULES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn live_native_modules() -> usize {
+    LIVE_MODULES.load(Ordering::SeqCst)
+}
+
+impl ModuleMemory {
+    fn new(module: JITModule) -> Self {
+        LIVE_MODULES.fetch_add(1, Ordering::SeqCst);
+        ModuleMemory(Some(module))
+    }
+}
+
+impl Drop for ModuleMemory {
+    fn drop(&mut self) {
+        if let Some(module) = self.0.take() {
+            // SAFETY: the owner is the backend that compiled the module or the last
+            // `NativeCode` holding its addresses. Every call into the code goes through a
+            // `NativeCode` it holds for the length of the call, so none is running and no
+            // address is used again.
+            unsafe { module.free_memory() };
+            LIVE_MODULES.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Keeps a module's pages for as long as a `NativeCode` can call into them.
+pub(super) struct CodePages(#[allow(dead_code)] std::sync::Mutex<ModuleMemory>);
+
+impl fmt::Debug for CodePages {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CodePages")
+    }
+}
+
 pub(crate) struct NativeBackend {
-    module: JITModule,
+    module: ModuleMemory,
     reserve_fuel: FuncId,
     release_fuel: FuncId,
     poll_cancellation: FuncId,
@@ -761,7 +820,7 @@ impl NativeBackend {
             )
             .ok()?;
         let mut backend = Self {
-            module,
+            module: ModuleMemory::new(module),
             reserve_fuel: reserve_fuel_id,
             release_fuel: release_fuel_id,
             poll_cancellation: poll_cancellation_id,
@@ -1068,8 +1127,12 @@ impl NativeBackend {
             .collect()
     }
 
-    pub(crate) fn shared_code(&self) -> Arc<NativeCode> {
+    /// The compiled code, which takes over the module: the backend keeps only what it knows
+    /// about the compilation.
+    pub(crate) fn shared_code(&mut self) -> Arc<NativeCode> {
+        let module = std::mem::replace(&mut self.module, ModuleMemory(None));
         Arc::new(NativeCode {
+            _pages: CodePages(std::sync::Mutex::new(module)),
             functions: self
                 .functions
                 .iter()

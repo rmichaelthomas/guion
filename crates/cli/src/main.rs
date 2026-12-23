@@ -5553,7 +5553,10 @@ fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
     let mut passed = true;
     let mut matched = 0;
     for file in &files {
-        match test_file(file, &options) {
+        let outcome = test_file(file, &options);
+        // The file's program, machine code and instances are gone.
+        pool_alloc::return_free_memory();
+        match outcome {
             Ok((ran, good)) => {
                 matched += ran;
                 passed &= good;
