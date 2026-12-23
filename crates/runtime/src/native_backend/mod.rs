@@ -12,9 +12,10 @@
 #![cfg_attr(not(feature = "jit"), allow(dead_code))]
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{NativeListArena, NativeVmContinuationFrame};
+use super::{NativeConstants, NativeListArena, NativeVmContinuationFrame};
 use guion_model::{Artifact, Function, HigherOrderKind, Op, Type, Value};
 
 #[cfg(feature = "jit")]
@@ -38,8 +39,7 @@ impl NativeBackend {
         _symbols: NativeSymbols,
         _profile_guest_branches: bool,
         _root: Option<usize>,
-        _call_depth_limit: usize,
-        _max_integer_digits: usize,
+        _limits: &guion_vm_core::VmLimits,
     ) -> Option<Self> {
         None
     }
@@ -70,8 +70,7 @@ impl NativeBackend {
 
     pub(crate) fn eligibility_profile_json(
         _artifact: &Artifact,
-        _call_depth_limit: usize,
-        _max_integer_digits: usize,
+        _limits: &guion_vm_core::VmLimits,
     ) -> guion_json::Value {
         guion_json::json!({
             "functions": [],
@@ -135,9 +134,8 @@ pub(crate) const NATIVE_BRIDGE_TEXT_LOWER: i64 = 44;
 pub(crate) const NATIVE_BRIDGE_TEXT_UPPER: i64 = 45;
 pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 pub(crate) const NATIVE_BRIDGE_SHOW: i64 = 47;
-pub(crate) const NATIVE_BRIDGE_CONSTANT: i64 = 48;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 57] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 56] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -194,7 +192,6 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 57] = [
     "frames_8",
     "show_1",
     "show_2",
-    "constant",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -278,28 +275,62 @@ pub(crate) struct NativeTaggedValue {
     pub(crate) clone_charge_bytes: u64,
 }
 
-/// The most items of a constant machine code reads. Machine code makes its own copy of a
-/// constant's list at each entry from the interpreter, so a longer one is left to the
-/// interpreter, which shares the constant whatever its size.
-const MAX_NATIVE_CONSTANT_ITEMS: usize = 256;
-
-/// The constants machine code reads: text, lists of words and texts, maps of them, and records
-/// of them. Code that loads any other constant runs in the interpreter.
+/// The constants machine code reads: every value of a type it holds in a local or a parameter
+/// (`NativeConstants::add` lays each out).
 fn native_constant_type(ty: &Type, records: &[guion_model::RecordDefinition]) -> bool {
-    let scalar = |ty: &Type| matches!(ty, Type::Int | Type::Float64 | Type::Bool | Type::Text);
-    // A field that holds a collection would be made again at every read of it.
-    let plain_record = |ty: &Type| match ty {
-        Type::Record(name) => records
-            .iter()
-            .find(|record| record.name.as_str() == name.as_str())
-            .is_some_and(|record| record.fields.iter().all(|field| scalar(&field.ty))),
-        _ => false,
-    };
     match ty {
-        Type::Text => true,
-        Type::List(item) => scalar(item) || plain_record(item),
-        Type::Map(item) => scalar(item),
-        _ => plain_record(ty),
+        Type::Int | Type::Float64 | Type::Bool | Type::Unit | Type::Text | Type::Bytes => true,
+        Type::List(item) => native_list_kind(item).is_some() && native_constant_type(item, records),
+        Type::Map(_) => true,
+        Type::Option(inner) => native_constant_type(inner, records),
+        Type::Result(ok, error) => {
+            native_constant_type(ok, records) && native_constant_type(error, records)
+        }
+        Type::Record(name) => records.iter().any(|record| record.name == *name),
+        _ => false,
+    }
+}
+
+/// Whether every `Int` machine code holds as a word of `value` fits one.
+fn constant_words_fit(value: &Value) -> bool {
+    match value {
+        Value::Int(value) => value.to_i64().is_some(),
+        Value::List(items) => items.iter().all(constant_words_fit),
+        Value::Record(_, fields) => fields.iter().all(constant_words_fit),
+        Value::OptionSome(held) | Value::ResultOk(held) | Value::ResultErr(held) => {
+            constant_words_fit(held)
+        }
+        _ => true,
+    }
+}
+
+/// Whether machine code can use `constant`. An integer of 18 digits always fits a word, so only
+/// a constant with a longer one is looked through.
+fn native_constant(
+    constant: &guion_model::Constant,
+    records: &[guion_model::RecordDefinition],
+) -> bool {
+    native_constant_type(&constant.ty, records)
+        && (constant.extent.integer_digits < NATIVE_WORD_DIGITS
+            || constant_words_fit(&constant.value))
+}
+
+/// Whether the constant list the instruction at `ip` loads may be copied by an update of the
+/// local it is stored to, here or (where it is returned) in a caller. A loop then makes a list
+/// each time round, as it does for a list literal.
+fn constant_list_may_be_copied(function: &Function, ip: usize) -> bool {
+    match function.code.get(ip + 1).map(|next| &next.op) {
+        Some(Op::Return) => true,
+        Some(Op::Store(slot)) => {
+            function.code.iter().any(|instruction| {
+                matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
+                    if updated == *slot)
+            }) || function.code.windows(2).any(|pair| {
+                matches!(pair[0].op, Op::Load(loaded) if loaded == *slot)
+                    && matches!(pair[1].op, Op::Return)
+            })
+        }
+        _ => false,
     }
 }
 
@@ -313,7 +344,6 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::Args => Some(NATIVE_BRIDGE_ARGS),
         Op::Equal | Op::NotEqual => Some(NATIVE_BRIDGE_TEXT_EQUAL),
         Op::PrintErr => Some(NATIVE_BRIDGE_PRINT_ERR),
-        Op::Constant(_) => Some(NATIVE_BRIDGE_CONSTANT),
         Op::MakeTypedMap(_) => Some(NATIVE_BRIDGE_MAKE_TYPED_MAP),
         Op::JsonArray => Some(NATIVE_BRIDGE_JSON_ARRAY),
         Op::MapKeys => Some(NATIVE_BRIDGE_MAP_KEYS),
@@ -418,7 +448,6 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::Equal | Op::NotEqual => Some(7),
         Op::PrintErr => Some(8),
         Op::MakeTypedMap(_) => Some(9),
-        Op::Constant(_) => Some(56),
         Op::JsonArray => Some(10),
         Op::MapKeys => Some(11),
         Op::JsonIndex => Some(12),
@@ -532,7 +561,7 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::Args => Some(0),
         Op::Equal | Op::NotEqual => Some(2),
         Op::PrintErr => Some(1),
-        Op::MakeTypedMap(_) | Op::Constant(_) => Some(0),
+        Op::MakeTypedMap(_) => Some(0),
         Op::JsonArray => Some(0),
         Op::MapKeys => Some(1),
         Op::JsonIndex => Some(2),
@@ -992,6 +1021,7 @@ pub(crate) struct NativeFloatList {
     /// update in place copies it first and charges the copy, as the interpreter does; after
     /// that the list is the local's alone.
     pub(crate) copy_on_write: bool,
+    /// The items are not in the arena's storage: they are in `inline`, or are a constant's.
     pub(crate) inline_storage: bool,
     pub(crate) inline: [u64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -1006,6 +1036,7 @@ pub(crate) struct NativeIntList {
     /// update in place copies it first and charges the copy, as the interpreter does; after
     /// that the list is the local's alone.
     pub(crate) copy_on_write: bool,
+    /// As for a list of `Float64`.
     pub(crate) inline_storage: bool,
     pub(crate) inline: [i64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -1020,6 +1051,7 @@ pub(crate) struct NativeHandleList {
     /// update in place copies it first and charges the copy, as the interpreter does; after
     /// that the list is the local's alone.
     pub(crate) copy_on_write: bool,
+    /// As for a list of `Float64`.
     pub(crate) inline_storage: bool,
     pub(crate) inline: [i64; NATIVE_INLINE_LIST_ITEMS],
 }
@@ -1050,6 +1082,8 @@ pub(crate) struct NativeCode {
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
     owner_sensitive: Vec<bool>,
+    /// The constants the code holds the addresses of, kept for as long as the code is.
+    constants: Arc<NativeConstants>,
     /// The machine stack one level of native calls can take when a compiled function is
     /// recursive, in bytes; 0 when none is.
     level_stack_bytes: usize,
@@ -1075,6 +1109,10 @@ pub(crate) struct NativeOutcome {
 }
 
 impl NativeCode {
+    pub(crate) fn constants(&self) -> Arc<NativeConstants> {
+        Arc::clone(&self.constants)
+    }
+
     /// The most captured values a call through a function value has room for.
     pub(crate) fn max_captured(&self) -> usize {
         self.max_captured
@@ -1350,15 +1388,23 @@ pub(crate) struct RawOutcome {
     pub calls: usize,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// The types before an instruction. Few instructions change a local, so the rows of locals are
+/// shared: a row is copied where one changes.
 struct TypeState {
     stack: Vec<Type>,
-    locals: Vec<Option<Type>>,
+    locals: Rc<Vec<Option<Type>>>,
+}
+
+/// The types an instruction is reached with, in the rows `NativeTypeStates` hands on.
+#[derive(Clone)]
+struct ReachedTypes {
+    stack: Rc<Vec<Type>>,
+    locals: Rc<Vec<Option<Type>>>,
 }
 
 struct NativeTypeStates {
-    stack_at_ip: Vec<Option<Vec<Type>>>,
-    locals_at_ip: Vec<Option<Vec<Option<Type>>>>,
+    stack_at_ip: Vec<Option<Rc<Vec<Type>>>>,
+    locals_at_ip: Vec<Option<Rc<Vec<Option<Type>>>>>,
 }
 
 /// The first text `Add` whose left operand was loaded from the local its result is stored
@@ -1375,7 +1421,13 @@ pub(crate) fn map_local_made_here(function: &Function, slot: usize) -> bool {
             let from_own_map = ip
                 .checked_sub(1)
                 .and_then(|before| function.code.get(before))
-                .is_some_and(|before| matches!(before.op, Op::MakeTypedMap(_) | Op::MapSet));
+                .is_some_and(|before| {
+                    // An update of a constant map makes this function's own.
+                    matches!(
+                        before.op,
+                        Op::MakeTypedMap(_) | Op::Constant(_) | Op::MapSet
+                    )
+                });
             if !from_own_map {
                 return false;
             }
@@ -1386,7 +1438,7 @@ pub(crate) fn map_local_made_here(function: &Function, slot: usize) -> bool {
 }
 
 fn text_append_to_local(function: &Function, types: &NativeTypeStates) -> Option<usize> {
-    let depth_at = |ip: usize| types.stack_at_ip.get(ip)?.as_ref().map(Vec::len);
+    let depth_at = |ip: usize| types.stack_at_ip.get(ip)?.as_ref().map(|stack| stack.len());
     function
         .code
         .windows(2)
@@ -2266,6 +2318,8 @@ fn list_local_is_exclusive_unchecked(
                         // A literal of floats is packed storage; an empty one is not the same
                         // value as `[]` of floats, and the types of its items are not known here.
                         Op::MakeList(count) => *count > 0,
+                        // A constant list is not marked owned: the first update copies it.
+                        Op::Constant(_) => true,
                         // The list `array_to_list` and `array_shape` make.
                         Op::Array(_, _) => true,
                         // A list a function made and returned is held by no one else.
@@ -2410,6 +2464,8 @@ fn list_returns_blocker_unchecked(
             && !flow.jump_targets[ip]
             && match &function.code[ip - 1].op {
                 Op::MakeTypedList(_) | Op::MakeList(_) | Op::Array(_, _) => true,
+                // Not marked owned, so whoever updates it copies it.
+                Op::Constant(_) => true,
                 // The list an update hands back has one holder: the interpreter updates in
                 // place only a list nothing else holds, and copies any other.
                 Op::ListPush | Op::ListSet => true,
@@ -2571,6 +2627,7 @@ fn function_loops_may_allocate(function: &Function) -> bool {
             !matches!(
                 inner.op,
                 Op::Const(_)
+                    | Op::Constant(_)
                     | Op::Load(_)
                     | Op::Store(_)
                     | Op::Pop
@@ -2767,7 +2824,7 @@ impl<'a> OwnerTracking<'a> {
     fn source(&self, producer: usize, assumed: &mut Vec<usize>) -> bool {
         let function = self.flow.function;
         match &function.code[producer].op {
-            Op::MakeList(_) | Op::MakeTypedList(_) => true,
+            Op::MakeList(_) | Op::MakeTypedList(_) | Op::Constant(_) => true,
             Op::Load(slot) => self.local(*slot, assumed),
             // A list read out of a field of a record a parameter the function never replaces
             // holds: machine code reads it as a list not marked owned, and the record keeps
@@ -3747,17 +3804,24 @@ fn infer_native_types(
         return None;
     }
     let alias_stores = list_alias_store_set(function, functions);
-    let mut initial = TypeState {
-        stack: Vec::new(),
-        locals: vec![None; function.local_count],
-    };
-    for (index, ty) in function.parameters.iter().enumerate() {
-        initial.locals[index] = Some(ty.clone());
+    // The locals an update in place is made to anywhere in the function.
+    let mut updated_lists = vec![false; function.local_count];
+    for instruction in &function.code {
+        if let Op::ListSetLocal(slot) | Op::ListPushLocal(slot) = instruction.op {
+            *updated_lists.get_mut(slot)? = true;
+        }
     }
-    let mut states = vec![None; function.code.len()];
+    let mut initial = vec![None; function.local_count];
+    for (index, ty) in function.parameters.iter().enumerate() {
+        initial[index] = Some(ty.clone());
+    }
+    let mut states: Vec<Option<ReachedTypes>> = vec![None; function.code.len()];
     let mut stack_at_ip = vec![None; function.code.len()];
     let mut locals_at_ip = vec![None; function.code.len()];
-    states[0] = Some(initial);
+    states[0] = Some(ReachedTypes {
+        stack: Rc::new(Vec::new()),
+        locals: Rc::new(initial),
+    });
     let mut pending = VecDeque::from([0]);
     // The same bounds as `too_large_for_native`, counted as the rows are made: a function with
     // an instruction `stack_depths` does not know is measured only here.
@@ -3765,7 +3829,11 @@ fn infer_native_types(
     let (mut cells, mut join_cells) = (0_usize, 0_usize);
     while let Some(ip) = pending.pop_front() {
         *blocking_ip = Some(ip);
-        let mut state = states[ip].clone()?;
+        let reached = states[ip].clone()?;
+        let mut state = TypeState {
+            stack: reached.stack.to_vec(),
+            locals: Rc::clone(&reached.locals),
+        };
         if stack_at_ip[ip].is_none() {
             let width = state.stack.len().saturating_add(function.local_count);
             cells = cells.saturating_add(width);
@@ -3776,8 +3844,8 @@ fn infer_native_types(
                 return None;
             }
         }
-        stack_at_ip[ip] = Some(state.stack.clone());
-        locals_at_ip[ip] = Some(state.locals.clone());
+        stack_at_ip[ip] = Some(reached.stack);
+        locals_at_ip[ip] = Some(reached.locals);
         let op = &function.code[ip].op;
         match op {
             Op::Const(Value::Int(value)) => {
@@ -3791,9 +3859,7 @@ fn infer_native_types(
             Op::Const(Value::Bool(_)) => state.stack.push(Type::Bool),
             Op::Const(Value::Unit) => state.stack.push(Type::Unit),
             Op::Constant(constant) => {
-                if !native_constant_type(&constant.ty, records)
-                    || constant.extent.collection_items > MAX_NATIVE_CONSTANT_ITEMS
-                {
+                if !native_constant(constant, records) {
                     return None;
                 }
                 state.stack.push(constant.ty.clone());
@@ -3837,6 +3903,7 @@ fn infer_native_types(
                         Op::GetField(_, _)
                             | Op::MakeList(_)
                             | Op::MakeTypedList(_)
+                            | Op::Constant(_)
                             | Op::ListSet
                             | Op::ListPush
                             | Op::HigherOrder(_)
@@ -3852,13 +3919,6 @@ fn infer_native_types(
                             | Op::Unwrap
                             | Op::GetError
                     )
-                    // A constant's list is shared by every use of it: a local that only reads
-                    // it may hold it here, and one that is updated stays in the interpreter.
-                    && !(matches!(function.code.get(ip.wrapping_sub(1))?.op, Op::Constant(_))
-                        && !function.code.iter().any(|instruction| {
-                            matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
-                                if updated == *slot)
-                        }))
                     && !owner_tracked_local(function, functions, *slot)
                 {
                     return None;
@@ -3869,10 +3929,7 @@ fn infer_native_types(
                 // the holder count is exact.
                 if matches!(&ty, Type::List(_))
                     && matches!(function.code.get(ip.wrapping_sub(1))?.op, Op::CallFn(_))
-                    && function.code.iter().any(|instruction| {
-                        matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
-                            if updated == *slot)
-                    })
+                    && *updated_lists.get(*slot)?
                 {
                     return None;
                 }
@@ -3882,18 +3939,14 @@ fn infer_native_types(
                     function.code.get(ip.wrapping_sub(1))?.op,
                     Op::Unwrap | Op::GetError
                 );
-                let updated = function.code.iter().any(|instruction| {
-                    matches!(instruction.op, Op::ListSetLocal(updated) | Op::ListPushLocal(updated)
-                        if updated == *slot)
-                });
-                if unwrapped && matches!(&ty, Type::List(_)) && updated {
+                if unwrapped && matches!(&ty, Type::List(_)) && *updated_lists.get(*slot)? {
                     return None;
                 }
-                let local = state.locals.get_mut(*slot)?;
-                if local.as_ref().is_some_and(|existing| *existing != ty) {
-                    return None;
+                match state.locals.get(*slot)? {
+                    Some(existing) if *existing != ty => return None,
+                    Some(_) => {}
+                    None => *Rc::make_mut(&mut state.locals).get_mut(*slot)? = Some(ty),
                 }
-                *local = Some(ty);
             }
             Op::Pop => {
                 state.stack.pop()?;
@@ -4485,7 +4538,16 @@ fn infer_native_types(
                     Type::List(item) if index_type == Type::Int && is_native_list_item(&item) => {
                         state.stack.push(*item);
                     }
-                    Type::Map(item) if index_type == Type::Text && is_native_parameter(&item) => {
+                    // A map holds the interpreter's lists; one that is read out is adopted as a
+                    // native list (`adopt_list_payload`).
+                    Type::Map(item)
+                        if index_type == Type::Text
+                            && is_native_parameter(&item)
+                            && (!matches!(*item, Type::List(_))
+                                || native_adoptable_list(&item)
+                                || matches!(&*item, Type::List(held)
+                                    if matches!(**held, Type::Record(_)))) =>
+                    {
                         state.stack.push(*item);
                     }
                     _ => return None,
@@ -4891,22 +4953,29 @@ fn infer_native_types(
             }
             match &mut states[successor] {
                 None => {
-                    states[successor] = Some(state.clone());
+                    states[successor] = Some(ReachedTypes {
+                        stack: Rc::new(state.stack.clone()),
+                        locals: Rc::clone(&state.locals),
+                    });
                     pending.push_back(successor);
                 }
                 Some(existing) => {
-                    if existing.stack != state.stack {
+                    if *existing.stack != state.stack {
                         *blocking_ip = Some(successor);
                         return None;
                     }
-                    let mut changed = false;
-                    for (old, new) in existing.locals.iter_mut().zip(&state.locals) {
-                        if old != new && old.is_some() {
-                            *old = None;
-                            changed = true;
+                    // A local the ways in disagree on has no type here.
+                    let differs =
+                        |(old, new): (&Option<Type>, &Option<Type>)| old.is_some() && old != new;
+                    if existing.locals.iter().zip(state.locals.iter()).any(differs) {
+                        for (old, new) in Rc::make_mut(&mut existing.locals)
+                            .iter_mut()
+                            .zip(state.locals.iter())
+                        {
+                            if old.is_some() && old != new {
+                                *old = None;
+                            }
                         }
-                    }
-                    if changed {
                         pending.push_back(successor);
                     }
                 }
@@ -5108,8 +5177,6 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         Op::JsonSetLocal(_) => false,
         Op::JsonPushLocal(_) => false,
         Op::ArraySetLocal(_) => false,
-        // A constant list, text or record is made without the value bridge; a map needs it.
-        Op::Constant(constant) => matches!(constant.ty, Type::Map(_) | Type::IntMap(_)),
         Op::Args
         | Op::FileNextLine
         | Op::JsonParse
@@ -5243,6 +5310,11 @@ fn native_arena_allocation_sites_with(artifact: &Artifact, lists: bool) -> Vec<V
                                 .and_then(|stack| stack.last())
                                 .is_some_and(|ty| matches!(ty, Type::List(_))))
                         || match op {
+                            Op::Constant(constant) => {
+                                lists
+                                    && matches!(constant.ty, Type::List(_))
+                                    && constant_list_may_be_copied(function, ip)
+                            }
                             Op::MakeRecord(record_index, _) => {
                                 artifact.records.get(*record_index).is_some_and(|record| {
                                     !native_record_has_native_layout(record, &artifact.records)
@@ -5591,10 +5663,6 @@ fn loop_safepoint_functions(artifact: &Artifact) -> Vec<bool> {
 }
 
 fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
-    // A constant list is made once in a call; any other constant value at every use.
-    if let Op::Constant(constant) = op {
-        return !matches!(constant.ty, Type::List(_));
-    }
     matches!(
         op,
         Op::Args
@@ -5663,9 +5731,10 @@ const NATIVE_WORD_DIGITS: usize = 19;
 fn native_eligibility_report(
     artifact: &Artifact,
     native_value_bridge_enabled: bool,
-    call_depth_limit: usize,
-    max_integer_digits: usize,
+    limits: &guion_vm_core::VmLimits,
 ) -> (Vec<bool>, Vec<Option<NativeFunctionRejectionProfile>>) {
+    let call_depth_limit = limits.call_depth_limit;
+    let max_integer_digits = limits.max_integer_digits;
     let recursive = recursive_functions(&artifact.functions);
     let allocation_sites = native_arena_allocation_sites(artifact);
     let reaches_native_arena_allocation =
@@ -5695,6 +5764,18 @@ fn native_eligibility_report(
                         "machine code does arithmetic in 64-bit words and does not check the integer digit limit, which is {max_integer_digits}; with a limit below {NATIVE_WORD_DIGITS} digits the interpreter runs the program so every result is checked"
                     ),
                     blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
+            if let Some(ip) = function.code.iter().position(|instruction| {
+                matches!(&instruction.op, Op::Constant(constant)
+                    if !guion_vm_core::constant_within_limits(constant, limits))
+            }) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "constant_past_limit".into(),
+                    reason: "a constant is larger than the runtime's limits allow; the interpreter raises the error".into(),
+                    blocking_instruction: Some(format!("bytecode instruction {ip}")),
                     blocking_callee: None,
                 });
             }
@@ -6074,6 +6155,7 @@ fn effect_free_functions(artifact: &Artifact) -> Vec<bool> {
                 .all(|instruction| match &instruction.op {
                     Op::Call(target, _) => free.get(*target).copied().unwrap_or(false),
                     Op::Const(_)
+                    | Op::Constant(_)
                     | Op::Load(_)
                     | Op::Store(_)
                     | Op::Pop
