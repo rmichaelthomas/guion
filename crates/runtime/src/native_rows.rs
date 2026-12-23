@@ -1,0 +1,1136 @@
+//! Rows of a list of lists as machine code updates them.
+//!
+//! `set grid[i][j] = v` takes the row out of the list, updates it and puts it back
+//! (`CollectionFunction::TakeItem`). The interpreter counts who holds the list and the row, and
+//! copies whichever something else holds too. Machine code finds the same answer from:
+//!
+//! - the names of the list, and of the row, that the function has (its locals keep holding a list
+//!   until a store replaces it, as the interpreter's slots do), compared when it is taken; and
+//! - the `row` mark of a row, which says what the lists of rows hold of it.
+//!
+//! What the two do not settle is left to the interpreter.
+
+use super::*;
+
+/// The list is a row of no list, or of one this does not follow.
+pub(crate) const ROW_FREE: u8 = 0;
+/// One list of rows holds it, once, and the row is not marked owned while it does.
+pub(crate) const ROW_SOLE: u8 = 1;
+/// The lists of rows the function can name hold it, however many times they do: they are looked
+/// through when it matters.
+pub(crate) const ROW_COUNTED: u8 = 2;
+
+/// How many bytes of lists the updates of rows may have copied before a loop that leaves nothing
+/// else in the arena looks for ones to let go of.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+pub(crate) const ROW_COPY_BYTES_DUE: i64 = 1 << 19;
+
+struct Hole(NativeIntList);
+// SAFETY: nothing writes the descriptor, and its data pointer is null and never followed (the
+// list has no items).
+unsafe impl Sync for Hole {}
+
+static HOLE: Hole = Hole(NativeIntList {
+    data: std::ptr::null_mut(),
+    len: 0,
+    storage_id: usize::MAX,
+    owned: false,
+    copy_on_write: false,
+    inline_storage: true,
+    row: ROW_FREE,
+    inline: [0; NATIVE_INLINE_LIST_ITEMS],
+});
+
+/// What a list of rows holds where its row was taken out: a list of no items that is not one of
+/// the arena's, so a read of it leaves machine code and nothing hands it on.
+pub(crate) fn row_hole() -> i64 {
+    std::ptr::addr_of!(HOLE.0) as usize as i64
+}
+
+/// The descriptor of a row, seen through what every kind of list has in common.
+///
+/// SAFETY: `row` is a list descriptor the arena holds.
+unsafe fn row_header<'a>(row: i64) -> &'a mut NativeIntList {
+    unsafe { &mut *(row as usize as *mut NativeIntList) }
+}
+
+/// Lists taken out of an arena that is about to be emptied, with their buffers.
+pub(crate) struct KeptLists {
+    ints: Vec<(Box<NativeIntList>, Option<Vec<i64>>)>,
+    floats: Vec<(Box<NativeFloatList>, Option<Vec<Float64>>, bool)>,
+    outers: Vec<(Box<NativeHandleList>, Option<Vec<i64>>)>,
+    /// Small lists that lived in a block of descriptors: they are stored again on their own, so
+    /// their handles change.
+    moved: Vec<(i64, Box<NativeIntList>)>,
+}
+
+type Addresses = std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHasher>>;
+
+impl NativeListArena {
+    /// Counts a copy of a list of `len` items that stays in the arena until a safepoint.
+    fn count_row_copy(&mut self, len: usize) {
+        let bytes = len.saturating_mul(8).saturating_add(128);
+        self.row_copy_bytes = self
+            .row_copy_bytes
+            .saturating_add(i64::try_from(bytes).unwrap_or(i64::MAX));
+    }
+
+    fn is_constant_list(&self, handle: i64) -> bool {
+        self.constant_origin(handle).is_some()
+    }
+
+    /// Marks that a list of rows holds `row` from now on.
+    pub(crate) fn row_enters(&mut self, row: i64) {
+        if row == 0 || row == row_hole() || self.is_constant_list(row) {
+            return;
+        }
+        // SAFETY: the arena holds every row that is not a constant.
+        let header = unsafe { row_header(row) };
+        header.row = match header.row {
+            ROW_FREE if header.owned && !header.copy_on_write => ROW_SOLE,
+            ROW_FREE => ROW_FREE,
+            _ => ROW_COUNTED,
+        };
+        header.owned = false;
+    }
+
+    /// Marks that the list of rows that held `row` lets go of it.
+    fn row_leaves(&mut self, row: i64) {
+        if row == 0 || row == row_hole() || self.is_constant_list(row) {
+            return;
+        }
+        // SAFETY: as above.
+        let header = unsafe { row_header(row) };
+        if header.row == ROW_SOLE {
+            header.row = ROW_FREE;
+            header.owned = true;
+        }
+    }
+
+    /// Marks every row of `outer` as held by whichever lists the function can name.
+    pub(crate) fn rows_are_counted(&mut self, outer: i64) {
+        let Some(list) = self.handle_list(outer) else {
+            return;
+        };
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let rows = unsafe { std::slice::from_raw_parts(list.data, list.len) }.to_vec();
+        for row in rows {
+            if row != row_hole() && !self.is_constant_list(row) {
+                // SAFETY: the arena holds every row that is not a constant.
+                let header = unsafe { row_header(row) };
+                header.row = ROW_COUNTED;
+                header.owned = false;
+            }
+        }
+    }
+
+    /// Marks the rows of a list just stored from `value`, which nothing outside it holds when
+    /// their counts say so.
+    pub(crate) fn mark_stored_rows(&mut self, outer: i64, value: &Value) {
+        let Value::List(rows) = value else { return };
+        let sole = Shared::strong_count(rows) == 1
+            && rows.iter().all(|row| match row {
+                Value::List(items) => Shared::strong_count(items) == 1,
+                Value::Float64List(items) => Shared::strong_count(items) == 1,
+                _ => false,
+            });
+        let Some(list) = self.handle_list(outer) else {
+            return;
+        };
+        // SAFETY: as above.
+        let handles = unsafe { std::slice::from_raw_parts(list.data, list.len) }.to_vec();
+        for row in handles {
+            if !self.is_constant_list(row) {
+                // SAFETY: as above.
+                let header = unsafe { row_header(row) };
+                header.row = if sole { ROW_SOLE } else { ROW_FREE };
+                header.owned = false;
+            }
+        }
+    }
+
+    /// The list of rows `outer` copied, as the interpreter copies a list something else holds
+    /// before it updates it, charged as one.
+    fn copy_rows(&mut self, outer: i64) -> Option<i64> {
+        let list = self.handle_list(outer)?;
+        // SAFETY: as above.
+        let words = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+        let mut copied = Vec::new();
+        copied.try_reserve_exact(words.len()).ok()?;
+        copied.extend_from_slice(words);
+        let bytes =
+            size_of::<Vec<Value>>().saturating_add(copied.len().saturating_mul(size_of::<Value>()));
+        if !self.charge(bytes) {
+            return None;
+        }
+        self.share_rows(&copied);
+        self.rows_copied = self.rows_copied.saturating_add(copied.len());
+        self.count_row_copy(copied.len());
+        let len = copied.len();
+        self.store_owned_handle_words(copied, len).ok()
+    }
+
+    /// Marks rows a second list holds too. One this does not follow stays that way.
+    pub(crate) fn share_rows(&mut self, rows: &[i64]) {
+        for row in rows {
+            if *row != row_hole() && !self.is_constant_list(*row) {
+                // SAFETY: as above.
+                let header = unsafe { row_header(*row) };
+                if header.row == ROW_SOLE {
+                    header.row = ROW_COUNTED;
+                }
+            }
+        }
+    }
+
+    /// Whether one of `outers` holds `row`, which was at `index` in the list it was taken from.
+    /// `None` when looking has cost more than the copies that made it necessary.
+    fn row_is_held(&mut self, row: i64, index: usize, outers: &[i64]) -> Option<bool> {
+        let mut lists: Vec<i64> = Vec::with_capacity(outers.len());
+        for outer in outers {
+            if *outer != 0 && !lists.contains(outer) {
+                lists.push(*outer);
+            }
+        }
+        let rows_of = |arena: &Self, outer: i64| -> Option<(*const i64, usize)> {
+            let list = arena.handle_list(outer)?;
+            Some((list.data.cast_const(), list.len))
+        };
+        let mut entries = 0_usize;
+        for outer in &lists {
+            let (data, len) = rows_of(self, *outer)?;
+            entries = entries.saturating_add(len);
+            // A copy holds the row where the original does.
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            if index < len && unsafe { *data.add(index) } == row {
+                return Some(true);
+            }
+        }
+        self.rows_searched = self.rows_searched.saturating_add(entries);
+        if self.rows_searched
+            > self
+                .rows_copied
+                .saturating_add(entries)
+                .saturating_mul(16)
+                .saturating_add(4096)
+        {
+            return None;
+        }
+        // Every row is counted while the lists are looked through, so the ones held once need no
+        // look of their own.
+        let mut counts: std::collections::HashMap<
+            i64,
+            u32,
+            std::hash::BuildHasherDefault<AddressHasher>,
+        > = Default::default();
+        counts.try_reserve(entries).ok()?;
+        for outer in &lists {
+            let (data, len) = rows_of(self, *outer)?;
+            // SAFETY: as above.
+            for held in unsafe { std::slice::from_raw_parts(data, len) } {
+                *counts.entry(*held).or_default() += 1;
+            }
+        }
+        for (held, count) in &counts {
+            if *count == 1 && *held != row_hole() && !self.is_constant_list(*held) {
+                // SAFETY: the arena holds every row that is not a constant.
+                let header = unsafe { row_header(*held) };
+                if header.row == ROW_COUNTED {
+                    header.row = ROW_SOLE;
+                }
+            }
+        }
+        Some(counts.contains_key(&row))
+    }
+
+    /// `TakeItem` on a list of rows: the row at `index`, leaving a hole. `words` starts with the
+    /// list, where a copy of it is written, followed by the function's `outers` other names of
+    /// lists of rows and then its names of rows.
+    fn take_row(&mut self, words: &mut [i64], outers: usize, index: i64) -> Option<i64> {
+        let (outer, others) = words.split_first_mut()?;
+        let (outers, rows) = others.split_at(outers);
+        let index = usize::try_from(index).ok()?;
+        let list = self.handle_list(*outer)?;
+        if index >= list.len {
+            return None;
+        }
+        let (owned, captured) = (list.owned, list.copy_on_write);
+        if outers.contains(outer) || self.is_constant_list(*outer) {
+            *outer = self.copy_rows(*outer)?;
+        } else if !owned || captured {
+            // Something the function cannot name holds the list.
+            self.decline_persists = true;
+            return None;
+        }
+        let data = self.handle_list(*outer)?.data;
+        // SAFETY: `index` is below the descriptor's length.
+        let row = unsafe { std::ptr::replace(data.add(index), row_hole()) };
+        if row == row_hole() {
+            return None;
+        }
+        if self.is_constant_list(row) {
+            return Some(row);
+        }
+        // SAFETY: the arena holds every row that is not a constant.
+        let mark = unsafe { row_header(row) }.row;
+        let held = match mark {
+            ROW_SOLE => Some(false),
+            ROW_COUNTED => {
+                let mut lists = Vec::with_capacity(outers.len() + 1);
+                lists.push(*outer);
+                lists.extend_from_slice(outers);
+                self.row_is_held(row, index, &lists)
+            }
+            // A name of the function's holds it, whatever else does.
+            _ => rows.contains(&row).then_some(true),
+        };
+        let Some(held) = held else {
+            self.decline_persists = true;
+            return None;
+        };
+        if !held {
+            // SAFETY: as above.
+            let header = unsafe { row_header(row) };
+            header.row = ROW_FREE;
+            header.owned = true;
+        }
+        Some(row)
+    }
+
+    /// `ListSetLocal` on a list of rows. `words` is as for `take_row`, without the rows.
+    fn put_row(&mut self, words: &mut [i64], index: i64, row: i64) -> Option<()> {
+        let (outer, outers) = words.split_first_mut()?;
+        let index = usize::try_from(index).ok()?;
+        let list = self.handle_list(*outer)?;
+        if index >= list.len {
+            return None;
+        }
+        let (owned, captured) = (list.owned, list.copy_on_write);
+        self.record_list_set_operation();
+        if outers.contains(outer) || self.is_constant_list(*outer) {
+            *outer = self.copy_rows(*outer)?;
+        } else if !owned || captured {
+            self.decline_persists = true;
+            return None;
+        } else {
+            self.record_list_set_in_place_update();
+        }
+        self.row_enters(row);
+        let data = self.handle_list(*outer)?.data;
+        // SAFETY: `index` is below the descriptor's length.
+        let old = unsafe { std::ptr::replace(data.add(index), row) };
+        self.row_leaves(old);
+        Some(())
+    }
+
+    /// Takes the lists the roots hold, and the rows of those that are lists of rows, out of an
+    /// arena that is about to let go of what was made after `mark`. `None`, with the arena as it
+    /// was, when one of them is not a list this can carry.
+    pub(crate) fn keep_lists(
+        &mut self,
+        roots: &[[i64; 3]],
+        carried: &[bool],
+        mark: &ArenaMark,
+    ) -> Option<KeptLists> {
+        let mut ints = Addresses::default();
+        let mut floats = Addresses::default();
+        let mut outers = Addresses::default();
+        for (root, carry) in roots.iter().zip(carried) {
+            if !carry
+                || !matches!(
+                    root[1],
+                    NATIVE_SAFEPOINT_INT_LIST_TAG
+                        | NATIVE_SAFEPOINT_FLOAT_LIST_TAG
+                        | NATIVE_SAFEPOINT_INT_ROWS_TAG
+                        | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG
+                )
+            {
+                continue;
+            }
+            let address = usize::try_from(root[2]).ok()?;
+            match root[1] {
+                NATIVE_SAFEPOINT_INT_LIST_TAG => {
+                    ints.insert(address);
+                }
+                NATIVE_SAFEPOINT_FLOAT_LIST_TAG => {
+                    floats.insert(address);
+                }
+                NATIVE_SAFEPOINT_INT_ROWS_TAG | NATIVE_SAFEPOINT_FLOAT_ROWS_TAG => {
+                    // A list the interpreter handed over as a value is stored again from it.
+                    if self.value(root[2]).is_some() {
+                        continue;
+                    }
+                    let list = self.handle_list(root[2])?;
+                    if !outers.insert(address) {
+                        continue;
+                    }
+                    // SAFETY: a descriptor's data holds `len` words while the arena lives.
+                    let rows = unsafe { std::slice::from_raw_parts(list.data, list.len) };
+                    let kept = if root[1] == NATIVE_SAFEPOINT_INT_ROWS_TAG {
+                        &mut ints
+                    } else {
+                        &mut floats
+                    };
+                    for row in rows {
+                        if *row != row_hole() && !self.is_constant_list(*row) {
+                            kept.insert(usize::try_from(*row).ok()?);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut small = Vec::new();
+        for address in &ints {
+            if self.int_lists.addresses.contains(address) {
+                continue;
+            }
+            if self.small_int_list_since(*address, mark)? {
+                small.push(*address);
+            }
+        }
+        if !floats
+            .iter()
+            .all(|address| self.float_lists.addresses.contains(address))
+            || !outers
+                .iter()
+                .all(|address| self.handle_lists.addresses.contains(address))
+        {
+            return None;
+        }
+        let mut kept = KeptLists {
+            ints: Vec::new(),
+            floats: Vec::new(),
+            outers: Vec::new(),
+            moved: Vec::new(),
+        };
+        kept.ints.try_reserve(ints.len()).ok()?;
+        kept.floats.try_reserve(floats.len()).ok()?;
+        kept.outers.try_reserve(outers.len()).ok()?;
+        // Nothing has changed until here, and nothing can fail from here on: a list whose buffer
+        // is not where its descriptor says does not exist.
+        for address in small {
+            // SAFETY: `small_int_list_since` found the descriptor in one of the arena's blocks.
+            let list = unsafe { &*(address as *const NativeIntList) };
+            let mut copied = Box::new(NativeIntList {
+                data: std::ptr::null_mut(),
+                len: list.len,
+                storage_id: usize::MAX,
+                owned: list.owned,
+                copy_on_write: list.copy_on_write,
+                inline_storage: true,
+                row: list.row,
+                inline: list.inline,
+            });
+            copied.data = copied.inline.as_mut_ptr();
+            kept.moved.push((address as i64, copied));
+        }
+        for list in self.int_lists.extract(mark.int_lists, &ints) {
+            let storage = (!list.inline_storage)
+                .then(|| {
+                    self.int_storage
+                        .get_mut(list.storage_id)
+                        .map(std::mem::take)
+                })
+                .flatten();
+            kept.ints.push((list, storage));
+        }
+        for list in self.float_lists.extract(mark.float_lists, &floats) {
+            let storage = (!list.inline_storage)
+                .then(|| {
+                    self.float_storage
+                        .get_mut(list.storage_id)
+                        .map(std::mem::take)
+                })
+                .flatten();
+            let boxed = self
+                .boxed_float_lists
+                .contains(&((&*list as *const NativeFloatList) as usize));
+            kept.floats.push((list, storage, boxed));
+        }
+        for list in self.handle_lists.extract(mark.handle_lists, &outers) {
+            let storage = (!list.inline_storage)
+                .then(|| {
+                    self.handle_storage
+                        .get_mut(list.storage_id)
+                        .map(std::mem::take)
+                })
+                .flatten();
+            kept.outers.push((list, storage));
+        }
+        Some(kept)
+    }
+
+    /// Puts what `keep_lists` took back into the emptied arena. Only the handles of small lists
+    /// that shared a block change, and the roots and rows that name them follow.
+    pub(crate) fn restore_kept_lists(&mut self, kept: KeptLists, roots: &mut [[i64; 3]]) {
+        for (mut list, storage) in kept.ints {
+            if let Some(storage) = storage {
+                list.storage_id = self.int_storage.len();
+                self.int_storage.push(storage);
+                if let Some(stored) = self.int_storage.last_mut() {
+                    list.data = stored.as_mut_ptr();
+                }
+            }
+            self.int_lists.push(list);
+        }
+        for (mut list, storage, boxed) in kept.floats {
+            if let Some(storage) = storage {
+                list.storage_id = self.float_storage.len();
+                self.float_storage.push(storage);
+                if let Some(stored) = self.float_storage.last_mut() {
+                    list.data = stored.as_mut_ptr().cast::<u64>();
+                }
+            }
+            let address = (&*list as *const NativeFloatList) as usize;
+            self.float_lists.push(list);
+            if boxed {
+                self.boxed_float_lists.insert(address);
+            }
+        }
+        let mut moved: std::collections::HashMap<i64, i64> = Default::default();
+        for (before, list) in kept.moved {
+            let address = (&*list as *const NativeIntList) as usize as i64;
+            self.int_lists.push(list);
+            moved.insert(before, address);
+        }
+        for (mut list, storage) in kept.outers {
+            if let Some(storage) = storage {
+                list.storage_id = self.handle_storage.len();
+                self.handle_storage.push(storage);
+                if let Some(stored) = self.handle_storage.last_mut() {
+                    list.data = stored.as_mut_ptr();
+                }
+            }
+            if !moved.is_empty() {
+                // SAFETY: a descriptor's data holds `len` words.
+                for row in unsafe { std::slice::from_raw_parts_mut(list.data, list.len) } {
+                    if let Some(after) = moved.get(row) {
+                        *row = *after;
+                    }
+                }
+            }
+            self.handle_lists.push(list);
+        }
+        if !moved.is_empty() {
+            for root in roots.iter_mut() {
+                if root[1] == NATIVE_SAFEPOINT_INT_LIST_TAG {
+                    if let Some(after) = moved.get(&root[2]) {
+                        root[2] = *after;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The list of rows a function hands back, as the interpreter holds it: rows it did not
+    /// touch are the rows of the argument they came from, and a row held twice is one value.
+    pub(crate) fn rows_result(
+        &self,
+        handle: i64,
+        row: &Type,
+        arguments: &[Value],
+    ) -> Option<Value> {
+        if let Some(list) = self.constant_origin(handle) {
+            return Some(list.clone());
+        }
+        let outer = self.handle_list(handle)?;
+        let capacity = if outer.inline_storage {
+            outer.len
+        } else {
+            self.handle_storage.get(outer.storage_id)?.capacity()
+        };
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let handles = unsafe { std::slice::from_raw_parts(outer.data, outer.len) };
+        let mut made: std::collections::HashMap<i64, Value> = Default::default();
+        let mut rows = Vec::with_capacity(capacity.max(handles.len()));
+        for held in handles {
+            let argument = self.entry_rows.get(held).and_then(|(argument, at)| {
+                match arguments.get(*argument) {
+                    Some(Value::List(rows)) => rows.get(*at),
+                    _ => None,
+                }
+            });
+            if let Some(value) = argument.or_else(|| made.get(held)) {
+                rows.push(value.clone());
+                continue;
+            }
+            let value = self.list_result_value(*held, row)?;
+            if !self.is_constant_list(*held) {
+                // SAFETY: the arena holds every row that is not a constant.
+                if unsafe { row_header(*held) }.row == ROW_COUNTED {
+                    made.insert(*held, value.clone());
+                }
+            }
+            rows.push(value);
+        }
+        Some(Value::List(Shared::new(rows)))
+    }
+
+    /// Remembers which argument's rows the rows of `outer` are (see `rows_result`), and that the
+    /// function's own name for the argument holds them.
+    pub(crate) fn note_entry_rows(&mut self, outer: i64, argument: usize) {
+        self.rows_are_counted(outer);
+        let Some(list) = self.handle_list(outer) else {
+            return;
+        };
+        // SAFETY: as above.
+        let rows = unsafe { std::slice::from_raw_parts(list.data, list.len) }.to_vec();
+        for (at, row) in rows.into_iter().enumerate() {
+            self.entry_rows.insert(row, (argument, at));
+        }
+    }
+}
+
+/// `TakeItem` on a list of rows for machine code (see `take_row`): 0 when the interpreter must
+/// run the function.
+pub(crate) unsafe extern "C" fn native_row_take(
+    arena: *mut NativeListArena,
+    words: *mut i64,
+    outers: i64,
+    rows: i64,
+    index: i64,
+) -> i64 {
+    if arena.is_null() || words.is_null() {
+        return 0;
+    }
+    // SAFETY: machine code passes the arena of the running call and that many words.
+    let (arena, words) = unsafe {
+        (
+            &mut *arena,
+            std::slice::from_raw_parts_mut(words, 1 + outers as usize + rows as usize),
+        )
+    };
+    arena.take_row(words, outers as usize, index).unwrap_or(0)
+}
+
+/// `ListSetLocal` on a list of rows for machine code (see `put_row`): the list the local holds
+/// after it, or 0.
+pub(crate) unsafe extern "C" fn native_row_put(
+    arena: *mut NativeListArena,
+    words: *mut i64,
+    outers: i64,
+    index: i64,
+    row: i64,
+) -> i64 {
+    if arena.is_null() || words.is_null() || row == 0 {
+        return 0;
+    }
+    // SAFETY: as above.
+    let (arena, words) = unsafe {
+        (
+            &mut *arena,
+            std::slice::from_raw_parts_mut(words, 1 + outers as usize),
+        )
+    };
+    match arena.put_row(words, index, row) {
+        Some(()) => words[0],
+        None => 0,
+    }
+}
+
+/// Marks the rows of a list literal of rows as held by it.
+pub(crate) unsafe extern "C" fn native_rows_enter(arena: *mut NativeListArena, outer: i64) -> i64 {
+    if arena.is_null() {
+        return 0;
+    }
+    // SAFETY: as above.
+    let arena = unsafe { &mut *arena };
+    let Some(list) = arena.handle_list(outer) else {
+        return 0;
+    };
+    // SAFETY: a descriptor's data holds `len` words while the arena lives.
+    let rows = unsafe { std::slice::from_raw_parts(list.data, list.len) }.to_vec();
+    for row in rows {
+        arena.row_enters(row);
+    }
+    outer
+}
+
+/// Runs `update` on `list` as the interpreter finds it: a list a second local holds (`held` is
+/// not 0) reads as one something else holds, so it is copied and stays as it was.
+///
+/// SAFETY: `list` is a list descriptor the arena or the program holds.
+unsafe fn as_held(
+    arena: *mut NativeListArena,
+    list: i64,
+    held: i64,
+    update: impl FnOnce() -> i64,
+) -> i64 {
+    // SAFETY: every kind of list descriptor has its marks at the same places.
+    let owned = held != 0 && unsafe { row_header(list) }.owned;
+    if owned {
+        // SAFETY: as above. The program's own lists are never owned, so none is written to.
+        unsafe { row_header(list) }.owned = false;
+    }
+    let result = update();
+    if owned {
+        // SAFETY: as above.
+        unsafe { row_header(list) }.owned = true;
+    }
+    if result != 0 && result != list {
+        // SAFETY: as above; the arena is the one of the running call.
+        unsafe { (*arena).count_row_copy(row_header(result).len) };
+    }
+    result
+}
+
+/// `set xs = list_push(xs, value)` on a local whose list another local may hold too.
+pub(crate) unsafe extern "C" fn native_list_push_held(
+    arena: *mut NativeListArena,
+    list: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    if arena.is_null() || list == 0 {
+        return 0;
+    }
+    // SAFETY: machine code passes the arena of the running call and one of its lists.
+    unsafe {
+        as_held(arena, list, held, || {
+            native_list_push(arena, list as usize as *mut std::ffi::c_void, value, kind)
+        })
+    }
+}
+
+/// `set xs[index] = value` on a local whose list another local may hold too.
+pub(crate) unsafe extern "C" fn native_list_set_held(
+    arena: *mut NativeListArena,
+    list: i64,
+    index: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    if arena.is_null() || list == 0 {
+        return 0;
+    }
+    let pointer = list as usize as *mut std::ffi::c_void;
+    // SAFETY: as above.
+    unsafe {
+        as_held(arena, list, held, || {
+            let updated = match kind {
+                NATIVE_LIST_FLOAT_KIND => native_list_set_float_local(arena, pointer, index, value),
+                NATIVE_LIST_INT_KIND => native_list_set_int_local(arena, pointer, index, value),
+                NATIVE_LIST_BOOL_KIND => native_list_set_bool_local(arena, pointer, index, value),
+                _ => std::ptr::null_mut(),
+            };
+            updated as usize as i64
+        })
+    }
+}
+
+/// What `list_insert` and `list_remove` do to the words of a list.
+#[derive(Clone, Copy)]
+enum Edit {
+    Insert(usize, i64),
+    Remove(usize),
+}
+
+impl NativeListArena {
+    /// The buffer of a list of `kind`, given one of its own first when its items are inline.
+    ///
+    /// SAFETY: `list` is a descriptor of that kind the arena holds, and is not a constant.
+    unsafe fn edit_in_place(&mut self, list: i64, kind: i64, edit: Edit) -> Option<()> {
+        macro_rules! edit {
+            ($descriptor:ty, $storage:ident, $item:expr, $pointer:expr) => {{
+                // SAFETY: as above.
+                let descriptor = unsafe { &mut *(list as usize as *mut $descriptor) };
+                if descriptor.inline_storage {
+                    let len = descriptor.len;
+                    if let Edit::Remove(at) = edit {
+                        descriptor.inline.copy_within(at + 1..len, at);
+                    }
+                    let kept = len - usize::from(matches!(edit, Edit::Remove(_)));
+                    self.$storage.try_reserve(1).ok()?;
+                    let mut moved = Vec::new();
+                    // The interpreter's list keeps the room of an item it loses, which the next
+                    // insertion is charged by, so the list needs a buffer to have it.
+                    moved.try_reserve_exact(len).ok()?;
+                    for bits in &descriptor.inline[..kept] {
+                        moved.push($item(*bits as i64)?);
+                    }
+                    descriptor.storage_id = self.$storage.len();
+                    descriptor.inline_storage = false;
+                    self.$storage.push(moved);
+                    if matches!(edit, Edit::Remove(_)) {
+                        let storage = self.$storage.last_mut()?;
+                        descriptor.data = $pointer(storage.as_mut_ptr());
+                        descriptor.len = kept;
+                        return Some(());
+                    }
+                }
+                let storage = self.$storage.get_mut(descriptor.storage_id)?;
+                match edit {
+                    Edit::Insert(at, word) => {
+                        storage.try_reserve(1).ok()?;
+                        storage.insert(at, $item(word)?);
+                    }
+                    Edit::Remove(at) => {
+                        storage.remove(at);
+                    }
+                }
+                descriptor.data = $pointer(storage.as_mut_ptr());
+                descriptor.len = storage.len();
+                Some(())
+            }};
+        }
+        match kind {
+            NATIVE_LIST_FLOAT_KIND => edit!(
+                NativeFloatList,
+                float_storage,
+                |bits: i64| Float64::new(f64::from_bits(bits as u64)),
+                |pointer: *mut Float64| pointer.cast::<u64>()
+            ),
+            NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+                edit!(NativeIntList, int_storage, |bits: i64| Some(bits), |p| p)
+            }
+            NATIVE_LIST_HANDLE_KIND => {
+                edit!(
+                    NativeHandleList,
+                    handle_storage,
+                    |bits: i64| Some(bits),
+                    |p| p
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// `list_insert` or `list_remove` on a list, in place when `held` is false and nothing
+    /// outside the function holds it, and on a copy otherwise, charged as the interpreter
+    /// charges it. Returns the list it leaves.
+    ///
+    /// SAFETY: `list` is a descriptor of `kind` the arena or the program holds.
+    unsafe fn edit_list(&mut self, list: i64, kind: i64, held: bool, edit: Edit) -> Option<i64> {
+        // SAFETY: as above.
+        let header = unsafe { native_list_header(self, list, kind) }?;
+        let (len, capacity) = (header.len, header.capacity);
+        let shared = held || !header.owned || header.copy_on_write;
+        let rows = kind == NATIVE_LIST_HANDLE_KIND
+            && len > 0
+            // SAFETY: a descriptor's data holds `len` words while the arena lives.
+            && self.is_row(unsafe { *header.data });
+        let bytes = |capacity: usize| {
+            if header.value_list {
+                size_of::<Vec<Value>>().saturating_add(capacity.saturating_mul(size_of::<Value>()))
+            } else {
+                size_of::<Vec<Float64>>()
+                    .saturating_add(capacity.saturating_mul(size_of::<Float64>()))
+            }
+        };
+        let charged = match edit {
+            Edit::Insert(at, value) => {
+                if at > len || len >= self.max_collection_items {
+                    return None;
+                }
+                let row = kind == NATIVE_LIST_HANDLE_KIND && self.is_row(value);
+                if !row && !native_list_item_fits(self, kind, value) {
+                    return None;
+                }
+                if shared || capacity == len {
+                    bytes(capacity.saturating_mul(2).max(len.saturating_add(1)).max(4))
+                } else {
+                    0
+                }
+            }
+            Edit::Remove(at) => {
+                if at >= len {
+                    return None;
+                }
+                if shared {
+                    bytes(len)
+                } else {
+                    0
+                }
+            }
+        };
+        if charged != 0 && !self.charge(charged) {
+            return None;
+        }
+        let left = if shared {
+            // SAFETY: nothing has changed the list since its header was read.
+            let words = unsafe { header.words() };
+            if rows {
+                self.share_rows(&words);
+            }
+            // The copy holds exactly the items, as the interpreter's does. A list of boxed
+            // floats stays one.
+            if kind == NATIVE_LIST_FLOAT_KIND && header.value_list {
+                self.boxed_float_lists.try_reserve(1).ok()?;
+            }
+            self.count_row_copy(words.len());
+            let copy = native_store_updated_list(self, kind, false, words)?;
+            if kind == NATIVE_LIST_FLOAT_KIND && header.value_list {
+                self.boxed_float_lists.insert(copy as usize);
+            }
+            copy
+        } else {
+            list
+        };
+        if rows {
+            if let Edit::Remove(at) = edit {
+                let data = self.handle_list(left)?.data;
+                // SAFETY: `at` is below the descriptor's length.
+                self.row_leaves(unsafe { *data.add(at) });
+            }
+        }
+        // SAFETY: the list is the arena's own: a constant is never owned, so it was copied.
+        unsafe { self.edit_in_place(left, kind, edit) }?;
+        match edit {
+            Edit::Insert(_, value) if kind == NATIVE_LIST_HANDLE_KIND && self.is_row(value) => {
+                self.row_enters(value);
+            }
+            // The interpreter holds an empty list of any type as a list of boxed values.
+            Edit::Remove(_) if kind == NATIVE_LIST_FLOAT_KIND && len == 1 && !header.value_list => {
+                if let Some(storage) = self
+                    .float_storage
+                    .get_mut(self.float_lists.find_address(left as usize)?.storage_id)
+                {
+                    *storage = Vec::new();
+                    let data = storage.as_mut_ptr().cast::<u64>();
+                    self.float_lists.find_address_mut(left as usize)?.data = data;
+                }
+                self.boxed_float_lists.insert(left as usize);
+            }
+            _ => {}
+        }
+        Some(left)
+    }
+
+    /// Whether `handle` is the descriptor of a list of numbers.
+    fn is_row(&self, handle: i64) -> bool {
+        self.int_list(handle).is_some() || self.float_list(handle).is_some()
+    }
+}
+
+/// `list_insert` on a list for machine code: the list it leaves, or 0 when the interpreter must
+/// run the function. `held` is not 0 when the function holds the list elsewhere too.
+pub(crate) unsafe extern "C" fn native_list_insert(
+    arena: *mut NativeListArena,
+    list: i64,
+    index: i64,
+    value: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    let (Ok(index), false) = (usize::try_from(index), arena.is_null() || list == 0) else {
+        return 0;
+    };
+    // SAFETY: machine code passes the arena of the running call and one of its lists.
+    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Insert(index, value)) }.unwrap_or(0)
+}
+
+/// `list_remove` on a list for machine code, as `native_list_insert`.
+pub(crate) unsafe extern "C" fn native_list_remove(
+    arena: *mut NativeListArena,
+    list: i64,
+    index: i64,
+    kind: i64,
+    held: i64,
+) -> i64 {
+    let (Ok(index), false) = (usize::try_from(index), arena.is_null() || list == 0) else {
+        return 0;
+    };
+    // SAFETY: as above.
+    unsafe { (*arena).edit_list(list, kind, held != 0, Edit::Remove(index)) }.unwrap_or(0)
+}
+
+/// Whether the record `value` holds the map `map` anywhere, for a `map_set` that would change it.
+pub(crate) unsafe extern "C" fn native_holds_map(
+    arena: *mut NativeListArena,
+    value: i64,
+    map: i64,
+) -> i64 {
+    fn holds(value: &Value, map: &Shared<TextMap>) -> bool {
+        match value {
+            Value::Map(held) => {
+                Shared::ptr_eq(held, map)
+                    || held.iter_unordered().any(|(_, value)| holds(value, map))
+            }
+            Value::Record(_, fields) => fields.iter().any(|value| holds(value, map)),
+            Value::List(items) => items.iter().any(|value| holds(value, map)),
+            Value::OptionSome(value) | Value::ResultOk(value) | Value::ResultErr(value) => {
+                holds(value, map)
+            }
+            _ => false,
+        }
+    }
+    if arena.is_null() || value == 0 {
+        return 0;
+    }
+    // SAFETY: machine code passes the arena of the running call.
+    let arena = unsafe { &*arena };
+    match (arena.value(value), arena.value(map)) {
+        (Some(value), Some(Value::Map(map))) => i64::from(holds(value, map)),
+        _ => 0,
+    }
+}
+
+impl NativeListArena {
+    /// The function of a map or set at one instruction, run on the interpreter's value the arena
+    /// holds. One that changes a map or set does it in place when the function holds it nowhere
+    /// else, and on a copy otherwise, as the interpreter's holder count has it.
+    pub(crate) fn execute_collection_operation(
+        &mut self,
+        request: &NativeOperationRequest<'_>,
+    ) -> Option<i64> {
+        let runtime = self.runtime_context.detached()?;
+        let function = runtime
+            .artifact
+            .functions
+            .get(usize::try_from(request.function_index).ok()?)?;
+        let instruction = function
+            .code
+            .get(usize::try_from(request.instruction_index).ok()?)?;
+        let changed = match &instruction.op {
+            Op::Collection(function) | Op::CollectionLocal(function, _) => *function,
+            _ => return None,
+        };
+        let (arguments, tags) = (request.arguments, request.argument_tags);
+        if native_backend::native_collection_arguments(changed)? != arguments.len()
+            || arguments.len() != tags.len()
+            || request.result_tag != 4
+        {
+            return None;
+        }
+        let span = instruction.span;
+        let tally = runtime.budget.begin_tally();
+        if !changed.updates_local() {
+            let operand = if changed == guion_model::CollectionFunction::SetFromList {
+                self.decode_bridge_list(arguments[0])?.0
+            } else {
+                self.bridge_handle_argument(arguments, tags, 0)?.clone()
+            };
+            let outcome = guion_vm_core::read_collection(
+                changed,
+                vec![operand],
+                &runtime.limits,
+                &runtime.budget,
+                span,
+            );
+            let charged = tally.charged();
+            drop(tally);
+            let Ok(value) = outcome else {
+                // The interpreter runs the instruction again and raises the error.
+                runtime.budget.refund_allocation(charged);
+                return None;
+            };
+            let stored = self.store_collection_items(changed, value, arguments, runtime);
+            if stored.is_some() {
+                self.charged_bytes = self.charged_bytes.saturating_add(charged);
+            } else {
+                runtime.budget.refund_allocation(charged);
+            }
+            return stored;
+        }
+        let operand = if tags[1] == 4 {
+            self.bridge_handle_argument(arguments, tags, 1)?.clone()
+        } else {
+            self.decode_bridge_value(arguments[1], tags[1])?
+        };
+        let handle = arguments[0];
+        let place = usize::try_from(handle.checked_sub(1)?)
+            .ok()
+            .filter(|index| *index < self.values.len());
+        let in_place = arguments[2] == 0 && place.is_some();
+        let mut target = match place {
+            Some(index) if in_place => {
+                let count = match &self.values[index] {
+                    Value::Map(map) => Shared::strong_count(map),
+                    Value::Record(_, fields) => Shared::strong_count(fields),
+                    _ => return None,
+                };
+                if count != 1 {
+                    // Something the function does not name holds it, or did.
+                    self.decline_persists = true;
+                    return None;
+                }
+                std::mem::replace(&mut self.values[index], Value::Unit)
+            }
+            _ => self.bridge_handle_argument(arguments, tags, 0)?.clone(),
+        };
+        let outcome = guion_vm_core::update_collection(
+            changed,
+            &mut target,
+            vec![operand],
+            &runtime.limits,
+            &runtime.budget,
+            span,
+        );
+        let charged = tally.charged();
+        drop(tally);
+        self.charged_bytes = self.charged_bytes.saturating_add(charged);
+        if let Err(error) = outcome {
+            // Part of it may be done, so it is raised here and not run again.
+            self.host_error = Some(error);
+            self.host_error_adds_native_trace = true;
+            return None;
+        }
+        if let (true, Some(index)) = (in_place, place) {
+            self.values[index] = target;
+            return Some(handle);
+        }
+        let unchanged = match (self.bridge_handle_argument(arguments, tags, 0)?, &target) {
+            (Value::Map(before), Value::Map(after)) => Shared::ptr_eq(before, after),
+            (Value::Record(_, before), Value::Record(_, after)) => Shared::ptr_eq(before, after),
+            _ => false,
+        };
+        if unchanged {
+            return Some(handle);
+        }
+        self.store_value(target)
+    }
+
+    /// The handle of what a function that reads a map or list made: a map, or a list of the type
+    /// machine code named.
+    fn store_collection_items(
+        &mut self,
+        function: guion_model::CollectionFunction,
+        value: Value,
+        arguments: &[i64],
+        runtime: &NativeRuntimeContext,
+    ) -> Option<i64> {
+        if function == guion_model::CollectionFunction::SetFromList {
+            return self.store_value(value);
+        }
+        let Type::List(item) = interned_type(*arguments.get(1)?)? else {
+            return None;
+        };
+        match &*item {
+            Type::List(row) => self.store_native_rows(&value, row),
+            Type::Record(name) => {
+                let index = runtime
+                    .artifact
+                    .records
+                    .iter()
+                    .position(|record| record.name == *name)?;
+                self.store_native_record_list(&value, index)
+            }
+            _ => self.store_native_list_owned(&value, &item),
+        }
+    }
+
+    /// Lets go of the operands that ended with the instruction (see
+    /// `native_backend::released_operands`).
+    pub(crate) fn release_operands(&mut self, bits: u8, arguments: &[i64]) {
+        for (operand, handle) in arguments.iter().enumerate().rev() {
+            if bits & (1 << operand) == 0 {
+                continue;
+            }
+            let Some(index) = handle
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|index| *index < self.values.len())
+            else {
+                continue;
+            };
+            if index + 1 == self.values.len() {
+                self.values.pop();
+            } else {
+                self.values[index] = Value::Unit;
+            }
+        }
+    }
+}

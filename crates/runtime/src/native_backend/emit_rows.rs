@@ -1,0 +1,303 @@
+//! Machine code for the updates of rows and of lists that `native_rows` runs: the common case,
+//! a list and a row nothing else holds, is done here, and everything else by the runtime.
+
+use super::*;
+use cranelift_codegen::ir::{
+    condcodes::IntCC, types, BlockArg, FuncRef, InstBuilder, MemFlagsData, StackSlotData,
+    StackSlotKind, Value as IrValue,
+};
+use cranelift_frontend::FunctionBuilder;
+
+/// The runtime functions behind these updates, by their place in `COLLECTION_HELPERS`.
+pub(super) const TAKE_ROW: usize = 0;
+pub(super) const PUT_ROW: usize = 1;
+pub(super) const ROWS_ENTER: usize = 2;
+pub(super) const LIST_PUSH_HELD: usize = 3;
+pub(super) const LIST_SET_HELD: usize = 4;
+pub(super) const LIST_INSERT: usize = 5;
+pub(super) const LIST_REMOVE: usize = 6;
+pub(super) const HOLDS_MAP: usize = 7;
+
+/// Where the marks of a list descriptor start: `owned`, `copy_on_write`, `inline_storage` and
+/// `row`, a byte each, read as one word.
+const MARKS: i32 = std::mem::offset_of!(NativeIntList, owned) as i32;
+const LEN: i32 = std::mem::offset_of!(NativeIntList, len) as i32;
+const DATA: i32 = std::mem::offset_of!(NativeIntList, data) as i32;
+
+const _: () = {
+    let owned = std::mem::offset_of!(NativeIntList, owned);
+    assert!(std::mem::offset_of!(NativeIntList, copy_on_write) == owned + 1);
+    assert!(std::mem::offset_of!(NativeIntList, inline_storage) == owned + 2);
+    assert!(std::mem::offset_of!(NativeIntList, row) == owned + 3);
+    assert!(std::mem::offset_of!(NativeHandleList, owned) == owned);
+    assert!(
+        std::mem::offset_of!(NativeHandleList, len) == std::mem::offset_of!(NativeIntList, len)
+    );
+    assert!(
+        std::mem::offset_of!(NativeHandleList, data) == std::mem::offset_of!(NativeIntList, data)
+    );
+    assert!(std::mem::offset_of!(NativeFloatList, owned) == owned);
+    assert!(std::mem::offset_of!(NativeFloatList, row) == owned + 3);
+    assert!(std::mem::offset_of!(NativeFloatList, len) == std::mem::offset_of!(NativeIntList, len));
+    assert!(
+        std::mem::offset_of!(NativeFloatList, data) == std::mem::offset_of!(NativeIntList, data)
+    );
+};
+
+/// 1 (as an `I8`) where nothing in `others` is the handle `value`.
+fn none_is(builder: &mut FunctionBuilder<'_>, value: IrValue, others: &[IrValue]) -> IrValue {
+    let mut free = builder.ins().iconst(types::I8, 1);
+    for other in others {
+        let differs = builder.ins().icmp(IntCC::NotEqual, *other, value);
+        free = builder.ins().band(free, differs);
+    }
+    free
+}
+
+/// 1 (as an `I64`) where something in `others` is the handle `value`.
+pub(super) fn emit_held(
+    builder: &mut FunctionBuilder<'_>,
+    value: IrValue,
+    others: &[IrValue],
+) -> IrValue {
+    let free = none_is(builder, value, others);
+    let held = builder.ins().icmp_imm_s(IntCC::Equal, free, 0);
+    builder.ins().uextend(types::I64, held)
+}
+
+/// 1 where the marks say that nothing outside the function holds the list, not even a closure.
+fn owned(builder: &mut FunctionBuilder<'_>, marks: IrValue) -> IrValue {
+    let low = builder.ins().band_imm_u(marks, 0xFFFF);
+    builder.ins().icmp_imm_s(IntCC::Equal, low, 1)
+}
+
+fn marks_of(builder: &mut FunctionBuilder<'_>, list: IrValue) -> IrValue {
+    builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), list, MARKS)
+}
+
+fn item_address(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue) -> IrValue {
+    let data = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), list, DATA);
+    let offset = builder.ins().ishl_imm_u(index, 3);
+    builder.ins().iadd(data, offset)
+}
+
+fn within(builder: &mut FunctionBuilder<'_>, list: IrValue, index: IrValue) -> IrValue {
+    let len = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), list, LEN);
+    builder.ins().icmp(IntCC::UnsignedLessThan, index, len)
+}
+
+/// The words the runtime is handed: the list, then the names it could be held by.
+fn spill(builder: &mut FunctionBuilder<'_>, first: IrValue, rest: &[&[IrValue]]) -> IrValue {
+    let count = 1 + rest.iter().map(|names| names.len()).sum::<usize>();
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (count * 8) as u32,
+        3,
+    ));
+    let words = builder.ins().stack_addr(types::I64, slot, 0);
+    builder.ins().store(MemFlagsData::new(), first, words, 0);
+    for (at, name) in rest.iter().flat_map(|names| names.iter()).enumerate() {
+        builder
+            .ins()
+            .store(MemFlagsData::new(), *name, words, ((at + 1) * 8) as i32);
+    }
+    words
+}
+
+/// `TakeItem` on the list of rows `outer`: the row (0 when the interpreter must run the function)
+/// and the list the local holds from then on.
+pub(super) fn emit_take_row(
+    builder: &mut FunctionBuilder<'_>,
+    helper: FuncRef,
+    arena: IrValue,
+    outer: IrValue,
+    index: IrValue,
+    outers: &[IrValue],
+    rows: &[IrValue],
+) -> (IrValue, IrValue) {
+    let done = builder.create_block();
+    builder.append_block_param(done, types::I64);
+    builder.append_block_param(done, types::I64);
+    let slow = builder.create_block();
+    builder.set_cold_block(slow);
+    let in_list = builder.create_block();
+    let taken = builder.create_block();
+
+    let marks = marks_of(builder, outer);
+    let sole = owned(builder, marks);
+    let free = none_is(builder, outer, outers);
+    let inside = within(builder, outer, index);
+    let sole = builder.ins().band(sole, free);
+    let sole = builder.ins().band(sole, inside);
+    builder.ins().brif(sole, in_list, &[], slow, &[]);
+
+    builder.switch_to_block(in_list);
+    builder.seal_block(in_list);
+    let address = item_address(builder, outer, index);
+    let row = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), address, 0);
+    let marks = marks_of(builder, row);
+    let mark = builder.ins().ushr_imm_u(marks, 24);
+    let sole = builder
+        .ins()
+        .icmp_imm_s(IntCC::Equal, mark, i64::from(crate::ROW_SOLE));
+    let free = none_is(builder, row, rows);
+    let sole = builder.ins().band(sole, free);
+    builder.ins().brif(sole, taken, &[], slow, &[]);
+
+    builder.switch_to_block(taken);
+    builder.seal_block(taken);
+    let hole = builder.ins().iconst(types::I64, crate::row_hole());
+    builder.ins().store(MemFlagsData::new(), hole, address, 0);
+    // The list lets go of the row, and nothing outside the function holds it.
+    let kept = builder.ins().band_imm_u(marks, 0x00FF_FF00);
+    let marks = builder.ins().bor_imm_u(kept, 1);
+    builder.ins().store(MemFlagsData::new(), marks, row, MARKS);
+    builder
+        .ins()
+        .jump(done, &[BlockArg::Value(row), BlockArg::Value(outer)]);
+
+    builder.switch_to_block(slow);
+    builder.seal_block(slow);
+    let words = spill(builder, outer, &[outers, rows]);
+    let outer_count = builder.ins().iconst(types::I64, outers.len() as i64);
+    let row_count = builder.ins().iconst(types::I64, rows.len() as i64);
+    let call = builder
+        .ins()
+        .call(helper, &[arena, words, outer_count, row_count, index]);
+    let row = builder.inst_results(call)[0];
+    let outer = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), words, 0);
+    builder
+        .ins()
+        .jump(done, &[BlockArg::Value(row), BlockArg::Value(outer)]);
+
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    let results = builder.block_params(done);
+    (results[0], results[1])
+}
+
+/// `ListSetLocal` on the list of rows `outer`: the list the local holds from then on, 0 when the
+/// interpreter must run the function.
+pub(super) fn emit_put_row(
+    builder: &mut FunctionBuilder<'_>,
+    helper: FuncRef,
+    arena: IrValue,
+    outer: IrValue,
+    index: IrValue,
+    row: IrValue,
+    outers: &[IrValue],
+) -> IrValue {
+    let done = builder.create_block();
+    builder.append_block_param(done, types::I64);
+    let slow = builder.create_block();
+    builder.set_cold_block(slow);
+    let in_list = builder.create_block();
+    let back = builder.create_block();
+
+    let marks = marks_of(builder, outer);
+    let sole = owned(builder, marks);
+    let free = none_is(builder, outer, outers);
+    let inside = within(builder, outer, index);
+    let sole = builder.ins().band(sole, free);
+    let sole = builder.ins().band(sole, inside);
+    builder.ins().brif(sole, in_list, &[], slow, &[]);
+
+    builder.switch_to_block(in_list);
+    builder.seal_block(in_list);
+    let address = item_address(builder, outer, index);
+    let before = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), address, 0);
+    let hole = builder.ins().iconst(types::I64, crate::row_hole());
+    let was_taken = builder.ins().icmp(IntCC::Equal, before, hole);
+    let marks = marks_of(builder, row);
+    // Owned, held by no closure, and a row of no list.
+    let state = builder.ins().band_imm_u(marks, 0xFF00_FFFF);
+    let fresh = builder.ins().icmp_imm_s(IntCC::Equal, state, 1);
+    let quick = builder.ins().band(was_taken, fresh);
+    builder.ins().brif(quick, back, &[], slow, &[]);
+
+    builder.switch_to_block(back);
+    builder.seal_block(back);
+    builder.ins().store(MemFlagsData::new(), row, address, 0);
+    let kept = builder.ins().band_imm_u(marks, 0x00FF_0000);
+    let marks = builder
+        .ins()
+        .bor_imm_u(kept, i64::from(crate::ROW_SOLE) << 24);
+    builder.ins().store(MemFlagsData::new(), marks, row, MARKS);
+    builder.ins().jump(done, &[BlockArg::Value(outer)]);
+
+    builder.switch_to_block(slow);
+    builder.seal_block(slow);
+    let words = spill(builder, outer, &[outers]);
+    let count = builder.ins().iconst(types::I64, outers.len() as i64);
+    let call = builder
+        .ins()
+        .call(helper, &[arena, words, count, index, row]);
+    let updated = builder.inst_results(call)[0];
+    builder.ins().jump(done, &[BlockArg::Value(updated)]);
+
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    builder.block_params(done)[0]
+}
+
+/// `ListSetLocal` on a row taken out of a list: the row the local holds from then on, 0 when the
+/// interpreter must run the function.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_set_row_item(
+    builder: &mut FunctionBuilder<'_>,
+    helper: FuncRef,
+    arena: IrValue,
+    row: IrValue,
+    index: IrValue,
+    value: IrValue,
+    kind: i64,
+    rows: &[IrValue],
+    counted: bool,
+) -> IrValue {
+    let done = builder.create_block();
+    builder.append_block_param(done, types::I64);
+    let slow = builder.create_block();
+    if !counted {
+        builder.set_cold_block(slow);
+        let quick = builder.create_block();
+        let marks = marks_of(builder, row);
+        let sole = owned(builder, marks);
+        let free = none_is(builder, row, rows);
+        let inside = within(builder, row, index);
+        let sole = builder.ins().band(sole, free);
+        let sole = builder.ins().band(sole, inside);
+        builder.ins().brif(sole, quick, &[], slow, &[]);
+        builder.switch_to_block(quick);
+        builder.seal_block(quick);
+        let address = item_address(builder, row, index);
+        builder.ins().store(MemFlagsData::new(), value, address, 0);
+        builder.ins().jump(done, &[BlockArg::Value(row)]);
+    } else {
+        // Every update is counted for the profile, so the runtime makes it.
+        builder.ins().jump(slow, &[]);
+    }
+    builder.switch_to_block(slow);
+    builder.seal_block(slow);
+    let held = emit_held(builder, row, rows);
+    let kind = builder.ins().iconst(types::I64, kind);
+    let call = builder
+        .ins()
+        .call(helper, &[arena, row, index, value, kind, held]);
+    let updated = builder.inst_results(call)[0];
+    builder.ins().jump(done, &[BlockArg::Value(updated)]);
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    builder.block_params(done)[0]
+}

@@ -188,6 +188,7 @@ impl NativeConstants {
                     owned: false,
                     copy_on_write: false,
                     inline_storage: true,
+                    row: ROW_FREE,
                     inline: [0; NATIVE_INLINE_LIST_ITEMS],
                 }));
                 let stored = self.$lists.last_mut()?;

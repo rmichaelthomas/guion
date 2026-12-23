@@ -156,7 +156,7 @@ impl FnCompiler<'_> {
     ) -> Result<(), Diagnostic> {
         self.set_keys(set, span);
         if *item == Type::Int {
-            self.int_map_keys(span)?;
+            self.int_map_keys(span);
         } else {
             self.emit(Op::MapKeys, span);
         }

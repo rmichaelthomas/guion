@@ -4523,12 +4523,6 @@ impl Locals {
         self.names.iter()
     }
 
-    fn remove(&mut self, name: &str) {
-        if let Some(previous) = self.names.remove(name) {
-            self.undo.push((name.to_string(), Some(previous)));
-        }
-    }
-
     fn mark(&self) -> usize {
         self.undo.len()
     }
@@ -5215,57 +5209,11 @@ impl<'a> FnCompiler<'a> {
     }
 
     /// With a `Map[Int, T]` on the stack, leave its keys as a `List[Int]` in ascending order.
-    /// The map stores decimal text, so this reads the sorted-by-text keys, parses each and
-    /// sorts the integers; no operation beyond the existing ones is needed.
-    fn int_map_keys(&mut self, span: Span) -> Result<(), Diagnostic> {
-        self.emit(Op::MapKeys, span);
-        let slot = self.next_local;
-        self.next_local += 1;
-        let hidden = format!("\u{0}int-map-keys{slot}");
-        self.emit(Op::Store(slot), span);
-        self.locals.insert(
-            hidden.clone(),
-            Local {
-                slot,
-                ty: Type::List(Box::new(Type::Text)),
-                mutable: false,
-                split: None,
-            },
-        );
-        let parse = Expr::Lambda(
-            vec![("k".to_owned(), Type::Text, span)],
-            Type::Int,
-            vec![Stmt::Return(
-                Expr::Call(
-                    "unwrap".to_owned(),
-                    vec![Expr::Call(
-                        "text_parse_int".to_owned(),
-                        vec![Expr::Name("k".to_owned(), span)],
-                        Vec::new(),
-                        span,
-                    )],
-                    Vec::new(),
-                    span,
-                ),
-                span,
-            )],
-            span,
-            LambdaKind::Plain,
-        );
-        let sorted = Expr::Call(
-            "sort".to_owned(),
-            vec![Expr::Call(
-                "map_list".to_owned(),
-                vec![Expr::Name(hidden.clone(), span), parse],
-                Vec::new(),
-                span,
-            )],
-            Vec::new(),
+    fn int_map_keys(&mut self, span: Span) {
+        self.emit(
+            Op::Collection(guion_model::CollectionFunction::IntMapKeys),
             span,
         );
-        self.expr(&sorted)?;
-        self.locals.remove(&hidden);
-        Ok(())
     }
 
     /// The outside variables a function literal written in the argument uses, with the literal's
@@ -9381,7 +9329,7 @@ impl<'a> FnCompiler<'a> {
                             Type::Text
                         }
                         Type::IntMap(_) => {
-                            self.int_map_keys(values.span())?;
+                            self.int_map_keys(values.span());
                             Type::Int
                         }
                         _ => {
