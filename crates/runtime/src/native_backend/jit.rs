@@ -3009,6 +3009,34 @@ impl NativeBackend {
                                 &stack_tags,
                             )?;
                             stack.push(result);
+                        } else if let Some(list_type @ Type::List(_)) = operand_types.last() {
+                            let helper = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::LISTS_EQUAL,
+                            );
+                            let ty = builder
+                                .ins()
+                                .iconst(types::I64, compared_list_code(list_type));
+                            let call = builder
+                                .ins()
+                                .call(helper, &[arena_pointer, left, right, ty]);
+                            let answer = builder.inst_results(call)[0];
+                            emit_or_fallback(
+                                &mut builder,
+                                answer,
+                                steps_var,
+                                ip,
+                                block_instruction_offsets[ip] + 1,
+                                fallback,
+                            );
+                            let wanted = if matches!(instruction.op, Op::Equal) {
+                                crate::LISTS_ARE_EQUAL
+                            } else {
+                                crate::LISTS_DIFFER
+                            };
+                            let result = builder.ins().icmp_imm_s(IntCC::Equal, answer, wanted);
+                            stack.push(builder.ins().uextend(types::I64, result));
                         } else if let Some(definition) = operand_types
                             .last()
                             .and_then(|ty| native_inline_record(ty, records))
@@ -7153,6 +7181,19 @@ fn emit_native_tagged_value_extract(
 
 // The operands are separate Cranelift values and a continuation snapshot; keeping them
 // explicit makes the generated call ABI and side-exit state auditable at the call site.
+/// How `native_lists_equal` is told the type of the lists it compares.
+fn compared_list_code(list: &Type) -> i64 {
+    match list {
+        Type::List(item) => match **item {
+            Type::Int | Type::Bool => crate::LISTS_OF_WORDS,
+            Type::Float64 => crate::LISTS_OF_FLOATS,
+            Type::Text => crate::LISTS_OF_TEXT,
+            _ => crate::intern_type(list),
+        },
+        _ => crate::intern_type(list),
+    }
+}
+
 /// Whether all that happens to the value of type `read` the `Index` at `ip` reads out of a map is
 /// that one number of it is read next: an item of a list, at a name or a constant, a list's
 /// length, or a field of a record.

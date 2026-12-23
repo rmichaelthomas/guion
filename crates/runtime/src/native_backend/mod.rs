@@ -1087,7 +1087,7 @@ pub(crate) fn releases_operands(operation: i64) -> bool {
 
 /// The runtime functions that change a list in place or a copy of it (see `native_rows`): their
 /// names, and how many words each takes after the arena.
-pub(crate) const COLLECTION_HELPERS: [(&str, usize); 12] = [
+pub(crate) const COLLECTION_HELPERS: [(&str, usize); 13] = [
     ("take_row", 4),
     ("put_row", 4),
     ("rows_enter", 1),
@@ -1100,6 +1100,7 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 12] = [
     ("update_path", 3),
     ("map_list", 3),
     ("map_item", 5),
+    ("lists_equal", 3),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -5054,7 +5055,9 @@ fn find_native_types(
                         || left == Type::Bool
                         || left == Type::Text
                         || scalar_record
-                        || value_record)
+                        || value_record
+                        || matches!(left, Type::List(_))
+                            && collections::is_compared_in_lists(&left))
                 {
                     return None;
                 }

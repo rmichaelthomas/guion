@@ -299,6 +299,109 @@ pub(crate) unsafe extern "C" fn native_map_item(
     }
 }
 
+/// What `native_lists_equal` answers; 0 is for the interpreter to find out.
+pub(crate) const LISTS_ARE_EQUAL: i64 = 1;
+pub(crate) const LISTS_DIFFER: i64 = 2;
+
+/// `ty` for a list of whole numbers or truths, of floats, and of text; other lists are named by
+/// their interned type.
+pub(crate) const LISTS_OF_WORDS: i64 = -1;
+pub(crate) const LISTS_OF_FLOATS: i64 = -2;
+pub(crate) const LISTS_OF_TEXT: i64 = -3;
+
+/// `left == right` for two lists of the type `ty` names.
+///
+/// SAFETY: machine code passes the arena of the running call and two lists of that type.
+pub(crate) unsafe extern "C" fn native_lists_equal(
+    arena: *mut NativeListArena,
+    left: i64,
+    right: i64,
+    ty: i64,
+) -> i64 {
+    if arena.is_null() || left == 0 || right == 0 {
+        return 0;
+    }
+    // SAFETY: as above.
+    let answer = unsafe {
+        let arena = &*arena;
+        match ty {
+            LISTS_OF_WORDS => arena.lists_equal(left, right, &Type::Int),
+            LISTS_OF_FLOATS => arena.lists_equal(left, right, &Type::Float64),
+            LISTS_OF_TEXT => arena.lists_equal(left, right, &Type::Text),
+            ty => native_arena::interned_type(ty).and_then(|ty| match ty {
+                Type::List(item) => arena.lists_equal(left, right, &item),
+                _ => None,
+            }),
+        }
+    };
+    match answer {
+        Some(true) => LISTS_ARE_EQUAL,
+        Some(false) => LISTS_DIFFER,
+        None => 0,
+    }
+}
+
+impl NativeListArena {
+    /// Whether two lists of `item` hold equal items, as the interpreter compares them.
+    ///
+    /// SAFETY: `left` and `right` are descriptors of such lists the arena or the program holds.
+    unsafe fn lists_equal(&self, left: i64, right: i64, item: &Type) -> Option<bool> {
+        if left == right {
+            return Some(true);
+        }
+        // SAFETY: every kind of list has its length and its words at the same places, and its
+        // data holds that many words while the arena lives.
+        let words = |list: i64| unsafe {
+            let header = row_header(list);
+            if header.len == 0 {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(header.data.cast_const(), header.len)
+            }
+        };
+        let (left, right): (&[i64], &[i64]) = (words(left), words(right));
+        if left.len() != right.len() {
+            return Some(false);
+        }
+        let mut pairs = left.iter().zip(right);
+        match item {
+            Type::Int | Type::Bool => Some(left == right),
+            // As numbers: zero equals its negative.
+            Type::Float64 => Some(pairs.all(|(left, right)| {
+                f64::from_bits(*left as u64) == f64::from_bits(*right as u64)
+            })),
+            item => {
+                for (left, right) in pairs {
+                    // SAFETY: the items of a list of lists are descriptors of lists.
+                    let equal = match item {
+                        Type::List(inner) => unsafe { self.lists_equal(*left, *right, inner) },
+                        item => self.items_equal(*left, *right, item),
+                    };
+                    if !equal? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+        }
+    }
+
+    fn items_equal(&self, left: i64, right: i64, item: &Type) -> Option<bool> {
+        if left == right {
+            return Some(true);
+        }
+        if let (Some(left), Some(right)) =
+            (self.value_or_constant(left), self.value_or_constant(right))
+        {
+            return Some(left == right);
+        }
+        Some(
+            self.materialize_native_typed(left, item)?
+                == self.materialize_native_typed(right, item)?,
+        )
+    }
+}
+
 /// `value` with storage of its own, with the room it has: what else holds it is dead, and the
 /// interpreter would have changed it where it is.
 fn unshare(value: &mut Value) {

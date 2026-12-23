@@ -21,6 +21,7 @@ pub(super) const ROW_ALONE: usize = 8;
 pub(super) const UPDATE_PATH: usize = 9;
 pub(super) const MAP_LIST: usize = 10;
 pub(super) const MAP_ITEM: usize = 11;
+pub(super) const LISTS_EQUAL: usize = 12;
 
 /// Where the marks of a list descriptor start: `owned`, `copy_on_write`, `inline_storage` and
 /// `row`, a byte each, read as one word.

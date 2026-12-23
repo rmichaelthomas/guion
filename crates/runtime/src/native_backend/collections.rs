@@ -69,6 +69,15 @@ pub(crate) fn is_number_rows(ty: &Type) -> bool {
     matches!(ty, Type::List(row) if is_number_list(row))
 }
 
+/// A type whose values machine code compares as items of a list (`xs == ys`).
+pub(super) fn is_compared_in_lists(ty: &Type) -> bool {
+    match ty {
+        Type::Int | Type::Float64 | Type::Bool | Type::Text | Type::Record(_) => true,
+        Type::List(item) | Type::Map(item) | Type::Option(item) => is_compared_in_lists(item),
+        _ => false,
+    }
+}
+
 fn is_set(ty: &Type) -> bool {
     matches!(ty, Type::Record(name) if guion_model::is_set_name(name))
 }

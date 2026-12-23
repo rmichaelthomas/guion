@@ -1918,6 +1918,7 @@ impl Instance {
                     native_update_path as *const () as *const u8,
                     native_map_list as *const () as *const u8,
                     native_map_item as *const () as *const u8,
+                    native_lists_equal as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
