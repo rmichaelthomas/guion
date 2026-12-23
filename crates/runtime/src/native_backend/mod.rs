@@ -3255,6 +3255,7 @@ impl<'a> OwnerTracking<'a> {
         };
         match &function.code[consumer].op {
             Op::Return | Op::Pop => true,
+            Op::Print if self.own_lists => true,
             Op::Store(slot) => self.local(*slot, assumed),
             Op::ListPush | Op::ListSet => operand == 0,
             // A list of rows holds it from then on, as one a row was read out of does.

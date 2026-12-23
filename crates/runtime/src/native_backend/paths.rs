@@ -583,6 +583,11 @@ pub(super) fn unseen_holder(
     let Some(flow) = ListFlow::new(function, functions) else {
         return updates.keys().next().copied();
     };
+    let made = if changed.lists.is_empty() {
+        Vec::new()
+    } else {
+        locals_made_here(&flow)
+    };
     let last = |ip: usize| {
         states
             .stack_at_ip
@@ -679,6 +684,9 @@ pub(super) fn unseen_holder(
             for (operand, ty) in stack[first..].iter().enumerate() {
                 if changed.copied(ty)
                     && !fresh_value(&flow, ip, pops - 1 - operand)
+                    && !(collections::joins_rows(op, operand)
+                        && operand_producer(&flow, ip, pops - 1 - operand)
+                            .is_some_and(|producer| made_here(&flow, producer, &made)))
                     && updated_later(function, updates, ip + 1, None)
                 {
                     return Some(ip);
@@ -689,6 +697,7 @@ pub(super) fn unseen_holder(
             && match op {
                 Op::Call(target, _) => !function_returns_fresh_lists(functions, *target),
                 Op::CallFn(_) => true,
+                Op::Index => !made_here(&flow, ip, &made),
                 Op::Collection(function) => !matches!(function, CollectionFunction::IntMapKeys),
                 _ => reads,
             };
@@ -787,8 +796,50 @@ fn makes_value(flow: &ListFlow<'_>, producer: usize) -> bool {
     }
 }
 
+/// Whether what the instruction at `producer` leaves is a list the function made, or one read out
+/// of such a list, under any of its own names (`made`): no map holds it, as one a map is given is
+/// made for the map or found there.
+fn made_here(flow: &ListFlow<'_>, producer: usize, made: &[bool]) -> bool {
+    match flow.function.code[producer].op {
+        Op::Constant(_) | Op::Const(Value::Unit) => true,
+        Op::Index => operand_producer(flow, producer, 1)
+            .is_some_and(|container| made_here(flow, container, made)),
+        Op::Load(slot) | Op::CollectionLocal(CollectionFunction::TakeItem, slot) => {
+            made.get(slot) == Some(&true)
+        }
+        Op::MakeMap(_) => false,
+        _ => makes_value(flow, producer),
+    }
+}
+
+/// The locals that only ever hold what `made_here` says the function made.
+fn locals_made_here(flow: &ListFlow<'_>) -> Vec<bool> {
+    let function = flow.function;
+    let mut made: Vec<bool> = (0..function.local_count)
+        .map(|slot| slot >= function.parameters.len())
+        .collect();
+    loop {
+        let mut changed = false;
+        for (at, instruction) in function.code.iter().enumerate() {
+            let Op::Store(slot) = instruction.op else {
+                continue;
+            };
+            if made[slot]
+                && !operand_producer(flow, at, 0)
+                    .is_some_and(|producer| made_here(flow, producer, &made))
+            {
+                made[slot] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return made;
+        }
+    }
+}
+
 /// Whether an operand was made for the instruction that takes it.
-fn fresh_value(flow: &ListFlow<'_>, ip: usize, from_top: usize) -> bool {
+pub(super) fn fresh_value(flow: &ListFlow<'_>, ip: usize, from_top: usize) -> bool {
     operand_producer(flow, ip, from_top).is_some_and(|producer| {
         match flow.function.code[producer].op {
             Op::Load(slot) => let_go_after(flow, producer + 1, slot),

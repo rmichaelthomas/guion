@@ -140,3 +140,27 @@ fn leaving_machine_code_keeps_every_name_of_a_row() {
         run(label, &body, 12, true).expect(label);
     }
 }
+
+/// A function that names a row may print it, and may keep lists in a map as well.
+#[test]
+fn a_named_row_beside_maps_and_prints() {
+    let printed = run(
+        "printed",
+        "    let g = [[1, 2], [5, 6]]\n    var r = g[1]\n    for k in range(n):\n        set r[0] = k\n        if k == 2:\n            print(r)\n            print(g)\n    return 0",
+        4,
+        false,
+    );
+    assert_eq!(printed, Ok("[2, 6]\n[[1, 2], [5, 6]]\n0\n".to_owned()));
+    gives(
+        "a map of lists",
+        "    var g = [[1, 2], [5, 6]]\n    var r = g[1]\n    var m: Map[Text, List[Int]] = {}\n    set m[\"a\"] = [1, 2]\n    for k in range(n):\n        set r[0] = k\n        set m[\"a\"][1] += k\n        set g[k % 2] = r\n        set g[0][1] = m[\"a\"][1]\n    return g[0][1] * 100 + r[0] * 10 + g[1][0]",
+        4,
+        833,
+    );
+    gives(
+        "a map literal of lists",
+        "    let g = [[1, 2], [5, 6]]\n    var r = g[1]\n    var q = {0: [1, 2], 1: [5, 6]}\n    for k in range(n):\n        set r[0] = k\n        set q[k % 2][0] = r[0] + g[1][0]\n    return q[0][0] * 10 + q[1][0]",
+        4,
+        78,
+    );
+}

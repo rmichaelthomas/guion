@@ -432,6 +432,12 @@ pub(super) fn rows_blocker(
     states: &NativeTypeStates,
 ) -> Option<usize> {
     let row = |ty: &Type| is_row(ty) || is_rows(ty);
+    let flow = std::cell::OnceCell::new();
+    let made_for = |ip, from_top| {
+        flow.get_or_init(|| ListFlow::new(function, functions))
+            .as_ref()
+            .is_some_and(|flow| paths::fresh_value(flow, ip, from_top))
+    };
     for (ip, instruction) in function.code.iter().enumerate() {
         let Some(stack) = states.stack_at_ip.get(ip).and_then(Option::as_ref) else {
             continue;
@@ -468,6 +474,9 @@ pub(super) fn rows_blocker(
                 }
                 continue;
             }
+            // A map holds a copy machine code makes: a list with no other holder may go in one.
+            Op::MapSet if made_for(ip, 0) => continue,
+            Op::MakeMap(count) if (0..*count).all(|entry| made_for(ip, entry * 2)) => continue,
             op => match stack_effect(op) {
                 Some((pops, _)) => pops,
                 None => return Some(ip),
