@@ -122,6 +122,8 @@ mod shared_text_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::int_text_order;
+    use super::CollectionFunction;
     use super::Shared;
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
@@ -2200,6 +2202,38 @@ mod tests {
     }
 
     #[test]
+    fn int_keys_order_as_numbers() {
+        let mut keys = vec!["10", "-2", "9", "0", "-10", "100000000000000000000", "-9"];
+        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+        assert_eq!(
+            keys,
+            ["-10", "-9", "-2", "0", "9", "10", "100000000000000000000"]
+        );
+    }
+
+    #[test]
+    fn collection_instructions_are_gated_on_format_117() {
+        for function in CollectionFunction::ALL {
+            assert_gated(Op::Collection(function), 117);
+            assert_eq!(
+                CollectionFunction::from_code(function.code()),
+                Some(function)
+            );
+            assert_eq!(
+                CollectionFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            if function.updates_local() {
+                assert_gated(Op::CollectionLocal(function, 0), 117);
+                assert_eq!(
+                    CollectionFunction::from_local_op_name(function.local_op_name()),
+                    Some(function)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn disk_usage_instructions_are_gated_on_format_91() {
         assert_gated(Op::Fs(FsFunction::DiskUsage), 91);
         assert_gated(Op::Fs(FsFunction::FreeSpace), 91);
@@ -2672,6 +2706,9 @@ mod tests {
 }
 
 mod array;
+mod show;
+pub use show::{inspect_value, FormatOperand, FormatSpec};
+pub use show::{FORMAT_DECIMALS_LIMIT, FORMAT_WIDTH_LIMIT};
 mod shared;
 mod table;
 
@@ -2683,7 +2720,7 @@ use shared::HybridCount;
 pub use shared::{ShareAcrossThreads, Shared};
 use std::{
     cmp::Ordering,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     ops::{Add, Mul, Sub},
 };
@@ -3979,8 +4016,10 @@ impl ShareAcrossThreads for Artifact {
     fn share_across_threads(&self) {
         for function in &self.functions {
             for instruction in &function.code {
-                if let Op::Const(value) = &instruction.op {
-                    value.share_across_threads();
+                match &instruction.op {
+                    Op::Const(value) => value.share_across_threads(),
+                    Op::Constant(constant) => constant.value.share_across_threads(),
+                    _ => {}
                 }
             }
         }
@@ -4378,8 +4417,27 @@ impl fmt::Display for SharedJson {
 }
 
 /// A record value's type name: one pointer wide so `Value` stays small, and cheap to clone.
-#[derive(Clone, Debug, PartialOrd, Ord)]
-pub struct RecordName(Shared<String>);
+/// The record an `enum` lowers to also carries its variants, so a value of it is shown the way
+/// it was written (`Circle(3)`, format 117).
+#[derive(Clone)]
+pub struct RecordName(Shared<NameData>);
+
+struct NameData {
+    text: String,
+    /// The variants of an enum, in declaration order, with the number of fields each has;
+    /// empty for every other record.
+    variants: Box<[(String, usize)]>,
+}
+
+impl ShareAcrossThreads for NameData {
+    fn share_across_threads(&self) {}
+}
+
+impl std::fmt::Debug for RecordName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RecordName").field(&self.as_str()).finish()
+    }
+}
 
 /// Names made from a record definition share its allocation, so equal pointers settle most
 /// comparisons without reading the text.
@@ -4392,6 +4450,18 @@ impl PartialEq for RecordName {
 
 impl Eq for RecordName {}
 
+impl PartialOrd for RecordName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RecordName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
 /// Hashes the text, as equality compares it (equal pointers are equal text).
 impl std::hash::Hash for RecordName {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -4400,6 +4470,32 @@ impl std::hash::Hash for RecordName {
 }
 
 impl RecordName {
+    fn data(text: String, variants: Box<[(String, usize)]>) -> NameData {
+        NameData { text, variants }
+    }
+
+    /// The name of the record an `enum` lowers to: an Int `tag` field, then the fields of each
+    /// variant in turn.
+    pub fn of_enum(name: impl Into<String>, variants: Vec<(String, usize)>) -> Self {
+        Self(Shared::new(Self::data(name.into(), variants.into())))
+    }
+
+    /// The enum's variants and their field counts; empty when the record is not an enum.
+    pub fn variants(&self) -> &[(String, usize)] {
+        &self.0.variants
+    }
+
+    /// The variant `fields` holds and that variant's own values, for a record of an enum.
+    pub fn variant_of<'a>(&'a self, fields: &'a [Value]) -> Option<(&'a str, &'a [Value])> {
+        let (Value::Int(tag), rest) = fields.split_first()? else {
+            return None;
+        };
+        let tag = usize::try_from(tag.to_i64()?).ok()?;
+        let (name, count) = self.variants().get(tag)?;
+        let start: usize = self.variants()[..tag].iter().map(|(_, count)| count).sum();
+        Some((name, rest.get(start..start.checked_add(*count)?)?))
+    }
+
     /// Whether both names are the same allocation (then they are equal).
     #[inline]
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
@@ -4408,18 +4504,21 @@ impl RecordName {
 
     /// A name that is never freed and never counted, for process-wide caches.
     pub fn immortal(name: &str) -> Self {
-        Self(Shared::immortal(name.to_owned()))
+        Self(Shared::immortal(Self::data(
+            name.to_owned(),
+            Box::default(),
+        )))
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.0.text.as_str()
     }
 }
 
 impl std::ops::Deref for RecordName {
     type Target = str;
     fn deref(&self) -> &str {
-        self.0.as_str()
+        self.as_str()
     }
 }
 
@@ -4431,13 +4530,13 @@ impl std::borrow::Borrow<str> for RecordName {
 
 impl From<&str> for RecordName {
     fn from(name: &str) -> Self {
-        Self(Shared::new(name.to_owned()))
+        Self::from(name.to_owned())
     }
 }
 
 impl From<String> for RecordName {
     fn from(name: String) -> Self {
-        Self(Shared::new(name))
+        Self(Shared::new(Self::data(name, Box::default())))
     }
 }
 
@@ -4815,6 +4914,43 @@ impl NativeResourceValue {
     }
 }
 
+/// Whether a record is a `Set[Int]` or `Set[Text]`: its one field holds the items as keys.
+pub fn is_set_name(name: &str) -> bool {
+    name.starts_with("Set[")
+}
+
+/// Whether a record is a tuple: its name is the types of its items in brackets.
+pub fn is_tuple_name(name: &str) -> bool {
+    name.starts_with('(')
+}
+
+/// The items of the set record `fields` belongs to, in the order `for` gives them.
+pub fn set_items<'a>(name: &str, fields: &'a [Value]) -> Vec<&'a str> {
+    let Some(Value::Map(items)) = fields.first() else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&str> = items.iter_unordered().map(|(key, _)| &**key).collect();
+    if name == "Set[Int]" {
+        keys.sort_unstable_by(|left, right| int_text_order(left, right));
+    } else {
+        keys.sort_unstable();
+    }
+    keys
+}
+
+/// Orders the decimal text of two `Int`s as the numbers they are. The text is as `int_to_text`
+/// writes it: no `+` and no leading zeros.
+pub fn int_text_order(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let size = |a: &str, b: &str| a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+    match (left.strip_prefix('-'), right.strip_prefix('-')) {
+        (Some(left), Some(right)) => size(right, left),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => size(left, right),
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -4822,9 +4958,34 @@ impl fmt::Display for Value {
             Value::Float64(value) => write!(f, "{}", value.get()),
             Value::Bytes(value) => write!(f, "Bytes({})", value.len()),
             Value::Array(array) => write!(f, "{array}"),
+            Value::Record(name, fields) if is_set_name(name) => {
+                f.write_str("{")?;
+                for (index, item) in set_items(name, fields).iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(item)?;
+                }
+                f.write_str("}")
+            }
             Value::Record(name, fields) => {
-                write!(f, "{name}(")?;
-                for (index, field) in fields.iter().enumerate() {
+                let shown = match name.variant_of(fields) {
+                    Some((variant, values)) => {
+                        f.write_str(variant)?;
+                        if values.is_empty() {
+                            return Ok(());
+                        }
+                        values
+                    }
+                    None => {
+                        if !is_tuple_name(name) {
+                            write!(f, "{name}")?;
+                        }
+                        fields.as_slice()
+                    }
+                };
+                f.write_str("(")?;
+                for (index, field) in shown.iter().enumerate() {
                     if index != 0 {
                         f.write_str(", ")?;
                     }
@@ -8037,9 +8198,282 @@ impl TlsFunction {
     }
 }
 
+/// The list, map and Set functions behind `Op::Collection` and `Op::CollectionLocal` (artifact
+/// format 117). Codes are part of the format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CollectionFunction {
+    /// `list_insert(xs, i, value) -> List[T]`, `i` from 0 to `len(xs)`.
+    ListInsert,
+    /// `list_remove(xs, i) -> List[T]`: the list without the item at `i`.
+    ListRemove,
+    /// `map_remove(m, key)`: the map without `key`; the same map when it has no such key.
+    MapRemove,
+    /// `map_values(m)` of a `Map[Text, T]`, in the order of its keys.
+    MapValues,
+    /// The keys of a `Map[Int, T]` as a `List[Int]`, ascending.
+    IntMapKeys,
+    /// `map_values(m)` of a `Map[Int, T]`, in ascending key order.
+    IntMapValues,
+    /// The item of a list or map at an index or key, moved out of the local that holds it, so
+    /// an update inside it (`set grid[i][j] = v`) copies nothing. The instructions that follow
+    /// put it back; only the local form exists.
+    TakeItem,
+    /// `set_of(xs)`: the keys of a set, a map from each item's text to `true`. The record that
+    /// is the set is made by the instruction after it.
+    SetFromList,
+    /// The `set_` functions, on a set record.
+    SetAdd,
+    SetRemove,
+    SetUnion,
+    SetIntersection,
+    SetDifference,
+}
+
+impl CollectionFunction {
+    pub const ALL: [CollectionFunction; 13] = [
+        CollectionFunction::ListInsert,
+        CollectionFunction::ListRemove,
+        CollectionFunction::MapRemove,
+        CollectionFunction::MapValues,
+        CollectionFunction::IntMapKeys,
+        CollectionFunction::IntMapValues,
+        CollectionFunction::TakeItem,
+        CollectionFunction::SetFromList,
+        CollectionFunction::SetAdd,
+        CollectionFunction::SetRemove,
+        CollectionFunction::SetUnion,
+        CollectionFunction::SetIntersection,
+        CollectionFunction::SetDifference,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every collection function is listed") as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    /// The instruction name used by builtin catalogs and the textual bytecode form. The form
+    /// that updates a local in place is the same name with `Local` after it.
+    pub fn op_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "ListInsert",
+            CollectionFunction::ListRemove => "ListRemove",
+            CollectionFunction::MapRemove => "MapRemove",
+            CollectionFunction::MapValues => "MapValues",
+            CollectionFunction::IntMapKeys => "IntMapKeys",
+            CollectionFunction::IntMapValues => "IntMapValues",
+            CollectionFunction::TakeItem => "TakeItem",
+            CollectionFunction::SetFromList => "SetFromList",
+            CollectionFunction::SetAdd => "SetAdd",
+            CollectionFunction::SetRemove => "SetRemove",
+            CollectionFunction::SetUnion => "SetUnion",
+            CollectionFunction::SetIntersection => "SetIntersection",
+            CollectionFunction::SetDifference => "SetDifference",
+        }
+    }
+
+    pub fn local_op_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "ListInsertLocal",
+            CollectionFunction::ListRemove => "ListRemoveLocal",
+            CollectionFunction::MapRemove => "MapRemoveLocal",
+            CollectionFunction::MapValues => "MapValuesLocal",
+            CollectionFunction::IntMapKeys => "IntMapKeysLocal",
+            CollectionFunction::IntMapValues => "IntMapValuesLocal",
+            CollectionFunction::TakeItem => "TakeItemLocal",
+            CollectionFunction::SetFromList => "SetFromListLocal",
+            CollectionFunction::SetAdd => "SetAddLocal",
+            CollectionFunction::SetRemove => "SetRemoveLocal",
+            CollectionFunction::SetUnion => "SetUnionLocal",
+            CollectionFunction::SetIntersection => "SetIntersectionLocal",
+            CollectionFunction::SetDifference => "SetDifferenceLocal",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.op_name() == name)
+    }
+
+    pub fn from_local_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.updates_local() && candidate.local_op_name() == name)
+    }
+
+    /// The name of the builtin the function implements, used in error messages.
+    pub fn builtin_name(self) -> &'static str {
+        match self {
+            CollectionFunction::ListInsert => "list_insert",
+            CollectionFunction::ListRemove => "list_remove",
+            CollectionFunction::MapRemove => "map_remove",
+            CollectionFunction::MapValues | CollectionFunction::IntMapValues => "map_values",
+            CollectionFunction::IntMapKeys => "map_keys",
+            CollectionFunction::TakeItem => "set",
+            CollectionFunction::SetFromList => "set_of",
+            CollectionFunction::SetAdd => "set_add",
+            CollectionFunction::SetRemove => "set_remove",
+            CollectionFunction::SetUnion => "set_union",
+            CollectionFunction::SetIntersection => "set_intersection",
+            CollectionFunction::SetDifference => "set_difference",
+        }
+    }
+
+    /// Number of operands `Op::Collection` pops; `Op::CollectionLocal` takes the first from its
+    /// local and pops the rest.
+    pub fn arity(self) -> usize {
+        match self {
+            CollectionFunction::ListInsert => 3,
+            CollectionFunction::ListRemove
+            | CollectionFunction::MapRemove
+            | CollectionFunction::TakeItem
+            | CollectionFunction::SetAdd
+            | CollectionFunction::SetRemove
+            | CollectionFunction::SetUnion
+            | CollectionFunction::SetIntersection
+            | CollectionFunction::SetDifference => 2,
+            CollectionFunction::MapValues
+            | CollectionFunction::IntMapKeys
+            | CollectionFunction::IntMapValues
+            | CollectionFunction::SetFromList => 1,
+        }
+    }
+
+    /// Whether the function has a form that updates a local in place (`Op::CollectionLocal`).
+    pub fn updates_local(self) -> bool {
+        matches!(
+            self,
+            CollectionFunction::ListInsert
+                | CollectionFunction::ListRemove
+                | CollectionFunction::MapRemove
+                | CollectionFunction::TakeItem
+                | CollectionFunction::SetAdd
+                | CollectionFunction::SetRemove
+                | CollectionFunction::SetUnion
+                | CollectionFunction::SetIntersection
+                | CollectionFunction::SetDifference
+        )
+    }
+}
+
+/// A list, map, record, `Option`, `Result` or long text worked out when the program was built.
+/// Every instruction that uses it shares the one value; an update of a copy copies it first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Constant {
+    pub ty: Type,
+    pub value: Value,
+    pub extent: ValueExtent,
+}
+
+impl Constant {
+    pub fn new(ty: Type, value: Value) -> Self {
+        let mut extent = ValueExtent::default();
+        extent.add(&value);
+        Self { ty, value, extent }
+    }
+}
+
+impl Op {
+    /// Calls `found` with every text the instruction holds: a literal, or any text in a constant.
+    /// Static readers of a program's URLs and paths look here.
+    pub fn each_literal_text(&self, found: &mut impl FnMut(&str)) {
+        fn walk(value: &Value, found: &mut impl FnMut(&str)) {
+            match value {
+                Value::Text(text) => found(text),
+                Value::List(items) => items.iter().for_each(|item| walk(item, found)),
+                Value::Map(items) => {
+                    let mut entries: Vec<_> = items.iter_unordered().collect();
+                    entries.sort_by(|left, right| left.0.cmp(right.0));
+                    for (key, item) in entries {
+                        found(key);
+                        walk(item, found);
+                    }
+                }
+                Value::Record(_, fields) => fields.iter().for_each(|field| walk(field, found)),
+                Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+                    walk(inner, found)
+                }
+                _ => {}
+            }
+        }
+        match self {
+            Op::Const(value) => walk(value, found),
+            Op::Constant(constant) => walk(&constant.value, found),
+            _ => {}
+        }
+    }
+}
+
+/// The largest list or map, the longest text and the longest integer anywhere in a value, so
+/// that a runtime's limits are checked without walking it again at each use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ValueExtent {
+    pub collection_items: usize,
+    pub text_bytes: usize,
+    pub integer_digits: usize,
+}
+
+impl ValueExtent {
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Int(int) => self.integer_digits = self.integer_digits.max(int.digit_count()),
+            Value::Text(text) => self.text_bytes = self.text_bytes.max(text.len()),
+            Value::List(items) => {
+                self.collection_items = self.collection_items.max(items.len());
+                items.iter().for_each(|item| self.add(item));
+            }
+            Value::Float64List(items) => {
+                self.collection_items = self.collection_items.max(items.len());
+            }
+            Value::Map(items) => {
+                self.collection_items = self.collection_items.max(items.len());
+                for (key, item) in items.iter_unordered() {
+                    self.text_bytes = self.text_bytes.max(key.len());
+                    self.add(item);
+                }
+            }
+            Value::Record(_, fields) => fields.iter().for_each(|field| self.add(field)),
+            Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+                self.add(inner)
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// A list, map or Set function (format 117).
+    Collection(CollectionFunction),
+    /// The same on the collection in a local, updated in place when nothing else holds it
+    /// (format 117): the other operands are popped.
+    CollectionLocal(CollectionFunction, usize),
+    /// The library's ways of showing values (format 117).
+    Show(ShowFunction),
+    /// The value on the stack in the format spec of an f-text hole, as Text (format 117).
+    Format(String),
+    /// `assert` of a comparison: pops the `Bool` it gave, then the right and left operands, and
+    /// raises `R_ASSERTION` with both when the `Bool` is false. Passing takes no branch.
+    AssertValues,
+    /// A failed `assert` that says more than that it failed (format 117): pops the message when
+    /// `message` is set, then the right and left operands of the comparison when `operands` is,
+    /// and always raises `R_ASSERTION`. It leaves nothing: the code after it is where a passing
+    /// `assert` jumps to.
+    AssertFail {
+        operands: bool,
+        message: bool,
+    },
     Const(Value),
+    /// Pushes a value built at compile time, shared and not copied (format 117).
+    Constant(Box<Constant>),
     Load(usize),
     Store(usize),
     Pop,
@@ -8380,6 +8814,64 @@ pub struct ExternalFunction {
     pub result: Type,
 }
 
+/// The first artifact format with `Op::Show`, `Op::Format`, `Op::AssertFail` and enum variants.
+pub const SHOW_FIRST_FORMAT: u32 = 117;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowFunction {
+    /// `to_text(value)`: the text `print` shows.
+    ToText,
+    /// `format_float(value, decimals)`.
+    FormatFloat,
+    /// `text_repeat(text, count)`.
+    TextRepeat,
+    /// `text_pad_left(text, width)`.
+    TextPadLeft,
+    /// `text_pad_right(text, width)`.
+    TextPadRight,
+}
+
+impl ShowFunction {
+    pub const ALL: [Self; 5] = [
+        Self::ToText,
+        Self::FormatFloat,
+        Self::TextRepeat,
+        Self::TextPadLeft,
+        Self::TextPadRight,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::ToText => "ToText",
+            Self::FormatFloat => "FormatFloat",
+            Self::TextRepeat => "TextRepeat",
+            Self::TextPadLeft => "TextPadLeft",
+            Self::TextPadRight => "TextPadRight",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Self::ToText => 1,
+            _ => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordField {
     pub name: String,
@@ -8389,11 +8881,23 @@ pub struct RecordField {
     pub labels: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RecordDefinition {
+    /// The name, which for an `enum` also carries the variants (format 117).
     pub name: RecordName,
     pub fields: Vec<RecordField>,
 }
+
+/// Unlike `RecordName`, two definitions are equal only when their variants are too.
+impl PartialEq for RecordDefinition {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.name.variants() == other.name.variants()
+            && self.fields == other.fields
+    }
+}
+
+impl Eq for RecordDefinition {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceLimits {
@@ -8468,8 +8972,10 @@ impl Artifact {
                 .collect();
             function.result = function.result.without_int_map();
             for instruction in &mut function.code {
-                if let Op::MakeTypedList(ty) | Op::MakeTypedMap(ty) = &mut instruction.op {
-                    *ty = ty.without_int_map();
+                match &mut instruction.op {
+                    Op::MakeTypedList(ty) | Op::MakeTypedMap(ty) => *ty = ty.without_int_map(),
+                    Op::Constant(constant) => constant.ty = constant.ty.without_int_map(),
+                    _ => {}
                 }
             }
         }
@@ -8488,7 +8994,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 116;
+    pub const CURRENT_VERSION: u32 = 117;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -8903,6 +9409,48 @@ impl Artifact {
                 "data labels on record fields (`labelled`) require artifact format 106",
             ));
         }
+        if self.format_version < SHOW_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Show(_)
+                            | Op::Format(_)
+                            | Op::AssertFail { .. }
+                            | Op::AssertValues
+                            | Op::Constant(_)
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", SHOW_REQUIRES_117));
+        }
+        if self.format_version < SHOW_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Collection(_) | Op::CollectionLocal(_, _)
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                COLLECTIONS_REQUIRE_117,
+            ));
+        }
+        if self.format_version < SHOW_FIRST_FORMAT
+            && self
+                .records
+                .iter()
+                .any(|record| !record.name.variants().is_empty())
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "enum variant names require artifact format 117",
+            ));
+        }
         if self.format_version < FramesFunction::FIRST_FORMAT && artifact_uses_frames(self) {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
@@ -9191,6 +9739,13 @@ impl Artifact {
                     }
                 }
             }
+            if self.format_version >= SHOW_FIRST_FORMAT {
+                w.count(record.name.variants().len())?;
+                for (variant, count) in record.name.variants() {
+                    w.string(variant)?;
+                    w.count(*count)?;
+                }
+            }
         }
         w.count(self.externals.len())?;
         for external in &self.externals {
@@ -9213,6 +9768,8 @@ impl Artifact {
             }
             w.ty(&external.result)?;
         }
+        // Each distinct constant is written where it is first used; later uses name it.
+        let mut constants: HashMap<Vec<u8>, usize> = HashMap::new();
         w.count(self.functions.len())?;
         for f in &self.functions {
             w.string(&f.name)?;
@@ -9281,6 +9838,58 @@ impl Artifact {
                     Op::WriteTextAtomic => w.u8(85),
                     Op::Args => w.u8(26),
                     Op::Assert => w.u8(27),
+                    Op::Collection(function) => {
+                        w.u8(254);
+                        w.u8(23);
+                        w.u8(function.code());
+                    }
+                    Op::CollectionLocal(function, slot) => {
+                        w.u8(254);
+                        w.u8(24);
+                        w.u8(function.code());
+                        w.count(*slot)?;
+                    }
+                    Op::Show(function) => {
+                        w.u8(254);
+                        w.u8(18);
+                        w.u8(function.code());
+                    }
+                    Op::Format(spec) => {
+                        w.u8(254);
+                        w.u8(19);
+                        w.u8(0);
+                        w.string(spec)?;
+                    }
+                    Op::AssertFail { operands, message } => {
+                        w.u8(254);
+                        w.u8(20);
+                        w.u8(u8::from(*operands) | (u8::from(*message) << 1));
+                    }
+                    Op::AssertValues => {
+                        w.u8(254);
+                        w.u8(21);
+                        w.u8(0);
+                    }
+                    Op::Constant(constant) => {
+                        let start = w.0.len();
+                        w.u8(254);
+                        w.u8(22);
+                        w.u8(0);
+                        w.ty(&constant.ty)?;
+                        w.value(&constant.value)?;
+                        let written = w.0[start + 3..].to_vec();
+                        let next = constants.len();
+                        match constants.entry(written) {
+                            std::collections::hash_map::Entry::Occupied(earlier) => {
+                                w.0.truncate(start + 2);
+                                w.u8(1);
+                                w.count(*earlier.get())?;
+                            }
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(next);
+                            }
+                        }
+                    }
                     Op::IsOk => w.u8(28),
                     Op::Unwrap => w.u8(29),
                     Op::GetError => w.u8(30),
@@ -9926,6 +10535,7 @@ impl Artifact {
         for _ in 0..source_count {
             sources.push(r.string()?);
         }
+        let mut constants: Vec<Constant> = Vec::new();
         let nr = r.count()?;
         let mut records = Vec::with_capacity(nr);
         for _ in 0..nr {
@@ -9945,8 +10555,28 @@ impl Artifact {
                 }
                 fields.push(RecordField { name, ty, labels });
             }
+            let mut variants = Vec::new();
+            if format_version >= SHOW_FIRST_FORMAT {
+                let count = r.count()?;
+                variants.reserve(count.min(64));
+                for _ in 0..count {
+                    variants.push((r.string()?, r.count()?));
+                }
+                let described = variants
+                    .iter()
+                    .try_fold(1usize, |total, (_, count)| total.checked_add(*count));
+                if !variants.is_empty()
+                    && (described != Some(fields.len())
+                        || !matches!(fields.first(), Some(field) if field.name == "tag" && field.ty == Type::Int))
+                {
+                    return Err(ArtifactError::new(
+                        "E_ARTIFACT_ENCODING",
+                        format!("the variants of enum `{name}` do not match its fields"),
+                    ));
+                }
+            }
             records.push(RecordDefinition {
-                name: name.into(),
+                name: RecordName::of_enum(name, variants),
                 fields,
             });
         }
@@ -10695,6 +11325,77 @@ impl Artifact {
                                 return Err(ArtifactError::new(
                                     "E_ARTIFACT_VERSION",
                                     XML_CHARSET_REQUIRES_105,
+                                ));
+                            }
+                            18 if format_version >= SHOW_FIRST_FORMAT => {
+                                Op::Show(ShowFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "show instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?)
+                            }
+                            19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                Op::Format(r.string()?)
+                            }
+                            20 if format_version >= SHOW_FIRST_FORMAT && code < 4 => {
+                                Op::AssertFail {
+                                    operands: code & 1 != 0,
+                                    message: code & 2 != 0,
+                                }
+                            }
+                            21 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                Op::AssertValues
+                            }
+                            22 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
+                                let ty = r.ty()?;
+                                let mut value = r.value()?;
+                                adopt_record_names(&mut value, &records);
+                                let constant = Constant::new(ty, value);
+                                constants.push(constant.clone());
+                                Op::Constant(Box::new(constant))
+                            }
+                            22 if format_version >= SHOW_FIRST_FORMAT && code == 1 => {
+                                let index = r.count()?;
+                                let constant = constants.get(index).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        "a constant is used before it is written",
+                                    )
+                                })?;
+                                Op::Constant(Box::new(constant.clone()))
+                            }
+                            18..=22 if format_version < SHOW_FIRST_FORMAT => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    SHOW_REQUIRES_117,
+                                ));
+                            }
+                            23 | 24 if format_version >= SHOW_FIRST_FORMAT => {
+                                let function =
+                                    CollectionFunction::from_code(code).ok_or_else(|| {
+                                        ArtifactError::new(
+                                            "E_ARTIFACT_ENCODING",
+                                            "collection instruction has unknown function code",
+                                        )
+                                    })?;
+                                if group == 23 {
+                                    Op::Collection(function)
+                                } else if function.updates_local() {
+                                    Op::CollectionLocal(function, r.count()?)
+                                } else {
+                                    return Err(ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        "collection instruction cannot update a local",
+                                    ));
+                                }
+                            }
+                            23 | 24 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    COLLECTIONS_REQUIRE_117,
                                 ));
                             }
                             16 if format_version >= ParquetFunction::FIRST_FORMAT => {
@@ -11708,6 +12409,10 @@ fn artifact_uses_format_90_text_json(artifact: &Artifact) -> bool {
     })
 }
 
+const COLLECTIONS_REQUIRE_117: &str =
+    "the list, map and Set functions of format 117 require artifact format 117";
+const SHOW_REQUIRES_117: &str =
+    "to_text, format specs, the text padding functions and assert values require artifact format 117";
 const LIST_FUNCTIONS_REQUIRE_92: &str = "list_slice, list_concat, list_reverse, list_contains, list_index_of, list_count, list_range, list_range_step, list_sum, list_min, list_max, list_argsort, list_take and `+` on lists require artifact format 92";
 
 fn artifact_uses_list_functions(artifact: &Artifact) -> bool {
@@ -12214,21 +12919,25 @@ fn artifact_uses_sha256(artifact: &Artifact) -> bool {
 }
 
 fn artifact_uses_int_map(artifact: &Artifact) -> bool {
-    artifact
-        .records
-        .iter()
-        .any(|record| record.fields.iter().any(|field| field.ty.contains_int_map()))
-        || artifact.externals.iter().any(|external| {
-            external.parameters.iter().any(Type::contains_int_map)
-                || external.result.contains_int_map()
-        })
-        || artifact.functions.iter().any(|function| {
-            function.parameters.iter().any(Type::contains_int_map)
-                || function.result.contains_int_map()
-                || function.code.iter().any(|instruction| {
-                    matches!(&instruction.op, Op::MakeTypedMap(ty) | Op::MakeTypedList(ty) if ty.contains_int_map())
+    artifact.records.iter().any(|record| {
+        record
+            .fields
+            .iter()
+            .any(|field| field.ty.contains_int_map())
+    }) || artifact.externals.iter().any(|external| {
+        external.parameters.iter().any(Type::contains_int_map) || external.result.contains_int_map()
+    }) || artifact.functions.iter().any(|function| {
+        function.parameters.iter().any(Type::contains_int_map)
+            || function.result.contains_int_map()
+            || function
+                .code
+                .iter()
+                .any(|instruction| match &instruction.op {
+                    Op::MakeTypedMap(ty) | Op::MakeTypedList(ty) => ty.contains_int_map(),
+                    Op::Constant(constant) => constant.ty.contains_int_map(),
+                    _ => false,
                 })
-        })
+    })
 }
 
 fn artifact_uses_closures(artifact: &Artifact) -> bool {
@@ -12859,6 +13568,74 @@ fn validate_digest(digest: Option<&str>, label: &str) -> Result<(), ArtifactErro
         ));
     }
     Ok(())
+}
+
+/// Gives every enum value inside `value` its definition's name, which carries the variants
+/// `print` shows. A value made by the program already has it; one that came from outside (an
+/// `invoke` argument, a host function's answer) was named by text alone. Call it only on a value
+/// that `value_matches` accepted.
+pub fn adopt_record_names(value: &mut Value, records: &[RecordDefinition]) {
+    if records
+        .iter()
+        .any(|record| !record.name.variants().is_empty())
+    {
+        adopt_within(value, records);
+    }
+}
+
+fn adopt_within(value: &mut Value, records: &[RecordDefinition]) {
+    match value {
+        Value::Record(name, fields) => {
+            let Some(definition) = records
+                .iter()
+                .find(|record| record.name.as_str() == name.as_str())
+            else {
+                return;
+            };
+            if !RecordName::ptr_eq(name, &definition.name) {
+                *name = definition.name.clone();
+            }
+            if fields.iter().any(may_hold_record) {
+                for field in Shared::make_mut(fields) {
+                    adopt_within(field, records);
+                }
+            }
+        }
+        Value::List(items) if items.iter().any(may_hold_record) => {
+            for item in Shared::make_mut(items) {
+                adopt_within(item, records);
+            }
+        }
+        Value::Map(items)
+            if items
+                .iter_unordered()
+                .any(|(_, item)| may_hold_record(item)) =>
+        {
+            let keys: Vec<_> = items.iter_unordered().map(|(key, _)| key.clone()).collect();
+            let items = Shared::make_mut(items);
+            for key in keys {
+                if let Some(item) = items.get_mut(&key) {
+                    adopt_within(item, records);
+                }
+            }
+        }
+        Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+            adopt_within(inner, records);
+        }
+        _ => {}
+    }
+}
+
+fn may_hold_record(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Record(..)
+            | Value::List(_)
+            | Value::Map(_)
+            | Value::OptionSome(_)
+            | Value::ResultOk(_)
+            | Value::ResultErr(_)
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

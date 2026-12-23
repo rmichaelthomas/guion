@@ -1,0 +1,66 @@
+import "participant.gu"
+
+fn compares(name: Text) -> Unit:
+    assert(name == "x")
+
+fn says(name: Text) -> Unit:
+    assert(len(name) > 0, name)
+
+fn plain(name: Text) -> Unit:
+    let present = len(name) > 0
+    assert(present)
+
+fn option(name: Text) -> Unit:
+    let found = Some(name)
+    let held = unwrap(found)
+
+fn refuse(name: Text) -> Result[Int, Text]:
+    return Err(name)
+
+fn opened(name: Text) -> Unit:
+    let count = unwrap(refuse(name))
+
+# Each `unwrap` here is of a `Result` already found to be `Ok`, so none shows an error.
+fn matched(name: Text) -> Int:
+    match refuse(name):
+        Ok(count):
+            let seen = count
+        Err(_):
+            return 0
+    return 0
+
+fn refused_first(name: Text) -> Int:
+    match refuse(name):
+        Err(_):
+            return 0
+        Ok(count):
+            let seen = count
+    return 0
+
+fn tested(name: Text) -> Int:
+    let answer = refuse(name)
+    if is_ok(answer):
+        let count = unwrap(answer)
+    if not is_ok(answer):
+        return 0
+    let again = unwrap(answer)
+    return 0
+
+fn untested(name: Text) -> Unit:
+    let answer = refuse(name)
+    if is_ok(answer):
+        let count = unwrap(answer)
+    let after = unwrap(answer)
+
+fn main() -> Int:
+    let name = sample().first_name
+    compares(name)
+    says(name)
+    plain(name)
+    option(name)
+    opened(name)
+    let matched_result = matched(name)
+    let refused_first_result = refused_first(name)
+    let tested_result = tested(name)
+    untested(name)
+    return 0

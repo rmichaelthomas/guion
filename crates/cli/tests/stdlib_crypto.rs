@@ -1201,8 +1201,10 @@ fn old_format_rejects_seal_ops() {
     let error = artifact.to_bytes().unwrap_err();
     assert_eq!(error.code, "E_ARTIFACT_VERSION");
     assert!(error.message.contains("format 107"), "{}", error.message);
-    // Format 107 changed no layout, so the header alone says 106.
-    let mut old = current;
+    // Format 107 changed no layout, but 117 added a variant count to every record: encode in
+    // format 116's layout, then the header alone says 106.
+    artifact.format_version = 116;
+    let mut old = artifact.to_bytes().expect("nothing newer than format 116");
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,
@@ -1307,8 +1309,10 @@ fn old_format_rejects_x25519_hkdf_and_argon2id_ops() {
     let error = artifact.to_bytes().unwrap_err();
     assert_eq!(error.code, "E_ARTIFACT_VERSION");
     assert!(error.message.contains("format 110"), "{}", error.message);
-    // Format 110 changed no layout, so the header alone says 109.
-    let mut old = current;
+    // Format 110 changed no layout, but 117 added a variant count to every record: encode in
+    // format 116's layout, then the header alone says 109.
+    artifact.format_version = 116;
+    let mut old = artifact.to_bytes().expect("nothing newer than format 116");
     old[4..8].copy_from_slice(&previous.to_le_bytes());
     assert_eq!(
         Artifact::from_bytes(&old).unwrap_err().code,

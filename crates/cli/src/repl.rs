@@ -17,6 +17,7 @@ Type an expression to see its value and type, or a statement to run it.
 let, var, set, fn, record, enum and import entries are kept for later entries
 (they are evaluated again each time, so keep them free of side effects).
 A line ending in `:` continues until an empty line.
+An entry with an open bracket continues until it is closed.
 :reset forgets everything kept, :help shows this, :quit leaves.";
 
 struct Session {
@@ -147,6 +148,8 @@ impl Session {
         types.push("Map[Text, Text]".into());
         types.push("List[List[Int]]".into());
         types.push("List[List[Text]]".into());
+        types.push("Set[Int]".into());
+        types.push("Set[Text]".into());
         types
     }
 }
@@ -227,21 +230,26 @@ pub fn run(flags: &[String]) -> Result<ExitCode, String> {
             }
             _ => {}
         }
-        if entry.trim_end().ends_with(':') {
-            loop {
-                if interactive {
-                    print!("...... ");
-                    let _ = std::io::stdout().flush();
-                }
-                let Some(Ok(next)) = lines.next() else {
-                    break;
-                };
-                if next.trim().is_empty() {
-                    break;
-                }
-                entry.push('\n');
-                entry.push_str(next.trim_end());
+        // A block goes on to an empty line, and so does an entry with an open bracket, which
+        // also ends as soon as the bracket closes.
+        let (mut open, code) = crate::line_brackets(&entry);
+        let mut block = open <= 0 && code.trim_end().ends_with(':');
+        while block || open > 0 {
+            if interactive {
+                print!("...... ");
+                let _ = std::io::stdout().flush();
             }
+            let Some(Ok(next)) = lines.next() else {
+                break;
+            };
+            if next.trim().is_empty() {
+                break;
+            }
+            entry.push('\n');
+            entry.push_str(next.trim_end());
+            let (change, code) = crate::line_brackets(&next);
+            open += change;
+            block |= open <= 0 && code.trim_end().ends_with(':');
         }
         handle(&mut session, &entry);
     }

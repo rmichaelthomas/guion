@@ -2,7 +2,7 @@
 
 For supported artifact, package, Python and host versions plus upgrade guidance, see [`compatibility-and-migrations.md`](compatibility-and-migrations.md).
 
-The current format is 116. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
+The current format is 117. The runtime also reads supported earlier artifact formats; see the compatibility guide for the exact range.
 
 ## Minimal program
 
@@ -462,22 +462,178 @@ JSON access that does not stop the program: `json_as_text`, `json_as_int`, `json
 
 ## Everyday forms
 
+- A statement goes on over several lines while a `(`, `[` or `{` is open; inside brackets a line break is only space, whatever the indentation, and comments and blank lines are allowed. A comma may follow the last item of a list or map literal, a call, a parameter list or a type list (`[1, 2,]`, `f(a, b,)`); a parenthesized expression takes none. A bracket left open is `E_BRACKET_UNCLOSED` at that bracket, found as soon as a line begins a new statement inside it (`let x`, `set x`, `return x` and so on), and `(1]` is `E_BRACKET_MISMATCH`. `guion fmt` keeps the indentation you wrote on the following lines.
 - `else if condition:` chains any number of times; the final `else:` is optional. Python's `elif` is `E_PYTHON_ELIF` and says to write `else if`.
 - `for i in range(end):`, `range(start, end)` and `range(start, end, step)` count `Int`s without building a list. The bounds are evaluated once, before the loop; `i` is immutable in the body; `step` is a non-zero integer written in the source (`2`, `-1`; anything else is `E_RANGE_STEP`); a negative step counts down; an empty range runs zero times; `break` and `continue` work as in any `for`. `range` anywhere but a `for` header is `E_RANGE_CONTEXT`; to get the numbers as a list use `list_range` or `list_range_step`.
 - `set x += e`, `-=`, `*=`, `/=`, `//=` and `%=` mean `set x = x + e` and so on, for locals and for fields (`set c.n += 1`); the two characters must touch.
-- `f"text {expression} text"` builds text. A hole holds one expression of type `Text`, `Int` or `Float64` and no string literal (`E_FSTRING_TYPE`, `E_FSTRING_HOLE`); `Int` and `Float64` convert as `int_to_text` and `float_to_text` do; `{{` and `}}` are literal braces. Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
+- `f"text {expression} text"` builds text. A hole holds one expression with no string literal (`E_FSTRING_HOLE`), of any type `print` takes, and shows it as `print` does; `{{` and `}}` are literal braces. A format may follow a colon, `{price:.2f}` (see [Showing values](#showing-values)). Only the prefix `f` with a double quote is Guion; `rf`, `fr`, `F` and single quotes keep `E_PYTHON_FSTRING`.
+
+## Collections
+
+**Changing lists and maps** (artifact format 117). Each of these gives a new value and leaves the one it was given as it was.
+
+| Function | Gives |
+|---|---|
+| `list_insert(xs, i, value)` | the list with `value` at index `i`, from `0` to `len(xs)` |
+| `list_remove(xs, i)` | the list without the item at index `i` |
+| `map_remove(m, key)` | the map without `key`; the same map when it has no such key |
+| `map_keys(m)` | the keys as a list, in the order `for k in m` has |
+| `map_values(m)` | the values as a list, in the same order |
+
+An index outside the list, a negative one included, is `R_LIST_INDEX`. Writing the result back to the variable it came from, `set xs = list_remove(xs, i)`, changes it in place when nothing else holds the value, as `list_push` does, so no copy of the list or map is made. `list_insert` and `list_remove` still move every item after `i`. A function of your own with one of these names is used instead.
+
+**Assigning by index** (artifact format 117). The target of `set` may have indexes in it, mixed with fields as needed:
+
+```
+set xs[i] = v            # replaces an existing item
+set m[k] = v             # inserts or replaces
+set xs[i] += 1           # also -=, *=, /=, //= and %=
+set r.items[i].count = 0
+set grid[i][j] = v
+```
+
+The variable at the start must be a `var`. Each index is evaluated once, left to right, and then the value. An index outside a list is `R_LIST_INDEX`; reading a missing item for a compound form, or going through a missing map key, is the error `xs[i]` and `m[k]` give. Only lists and maps can be changed this way. A slice is a value of its own and cannot be assigned (`E_ASSIGN_SLICE`). Items are changed where they are when nothing else holds them, so a loop of updates takes time in proportion to its length. Writing `xs[0] = 5` without `set` is an error that says to write `set`.
+
+**Slices.** `value[a:b]` is the part of a `List`, `Text` or `Bytes` from index `a` up to but not including `b`; `value[a:]` goes to the end and `value[:b]` starts at `0`. It is a new value. The bounds are those of `list_slice`: `0 <= a <= b <= len(value)`; anything else, a negative bound included, is an error (`R_INDEX_BOUNDS` or `R_INDEX_INVALID`). `Text` is counted in characters, as `text_slice` counts. A slice is not a target of `set`.
+
+**`in`.** `x in xs` is true when the list `xs` holds an item equal to `x`, when the map `xs` has the key `x`, or when the text `xs` contains the text `x`. `x not in xs` is the opposite. `in` binds as the comparisons do: `a + 1 in xs` is `(a + 1) in xs`, and, as with `==`, `not x in xs` is `(not x) in xs`, so write `x not in xs`. A list is searched from the start, as `list_contains` searches it.
+
+**Sets** (artifact format 117). A `Set[Int]` or `Set[Text]` holds each item once.
+
+| Function | Gives |
+|---|---|
+| `set_of(xs)` | the set of the items of a list |
+| `set_new[Int]()`, `set_new[Text]()` | an empty set; `set_new()` alone where the type is written, as in `var s: Set[Int] = set_new()` |
+| `set_add(s, x)`, `set_remove(s, x)` | the set with or without `x` |
+| `set_has(s, x)` | whether `x` is in the set, as `x in s` does |
+| `set_union(a, b)` | the items of either |
+| `set_intersection(a, b)` | the items of both |
+| `set_difference(a, b)` | the items of `a` that are not in `b` |
+| `set_to_list(s)` | the items as a list, in order |
+
+`len(s)`, `x in s`, `x not in s`, `for x in s:`, `==` and `!=` work on sets. Items come in ascending order, `Int` by value, as map keys do. A set prints as `{1, 2}`, an empty one as `{}`. A set is a value: the functions give a new one, and writing the result back to the variable it came from, `set s = set_add(s, x)`, changes it in place when nothing else holds it. A set can be a field, an item of a list, a map value, a parameter and a result, and cannot cross to a host or to Python. A record, function or constant of your own with one of these names, or a record named `Set`, is used instead.
+
+**Tuples** (artifact format 117). A tuple holds two or more values, each with its own type:
+`(1, "a")` has the type `(Int, Text)`. A tuple can be a parameter, a return value, a field, a list
+item or a map value, `==` compares it item by item, and `print` shows it as `(1, a)`. `(a)` is
+only grouping. There is no `t.0` and no `t[0]`: a tuple is taken apart by naming its values.
+
+```
+fn divide(a: Int, b: Int) -> (Int, Int):
+    return (a // b, a % b)
+
+fn main() -> Unit:
+    let quotient, remainder = divide(17, 5)
+    let _, second = (1, 2)
+    print(f"{quotient} {remainder} {second}")
+```
+
+`var a, b = t` gives names that can be assigned again, and `_` passes over a value. The same
+names go in a `for` header: `for a, b in pairs:` walks a list of tuples, `for key, value in m:`
+walks a map in the order `for key in m` has, and `for index, item in enumerate(xs):` numbers the
+items of a list or set from 0. The map and `enumerate` forms build no list of pairs; a map's keys
+and values are those it had when the loop started. `enumerate` is only for a `for` header
+(`E_ENUMERATE_CONTEXT`), and a function of your own with that name is used instead.
+
+A `match` arm can take a tuple apart, mixed with literals and variants. The arms are tried in
+order, an arm that can never run is `E_MATCH_DUPLICATE`, and values no arm takes are
+`E_MATCH_NONEXHAUSTIVE`:
+
+```
+match (name, size):
+    ("", _):
+        print("unnamed")
+    (label, 0):
+        print(f"{label} is empty")
+    (label, count):
+        print(f"{label}: {count}")
+```
+
+## Showing values
+
+`print(value)` and `eprint(value)` show an enum value the way it is written, `Circle(3)` or `Dot`, also inside lists, maps, options, results and records (artifact format 117). Records show their values without field names, `Point(1, 2)`, and `Text` is shown without quotes.
+
+`to_text(value)` gives the text `print` shows, for any value `print` takes.
+
+In f-text, a colon starts a format: `[[fill]align][sign][0][width][,][.Nf]`, with the meanings these have in Python's format specification.
+
+| Format | Meaning | `value` | Result |
+|---|---|---|---|
+| `.2f` | two decimals, `Int` or `Float64` | `2.675` | `2.67` |
+| `6`, `<6`, `>6`, `^6` | width: left, right, centred | `"ab"` | `ab    ` |
+| `*>6` | a fill character | `42` | `****42` |
+| `06` | zeros after the sign | `-42` | `-00042` |
+| `,` | thousands | `1234567` | `1,234,567` |
+| `>10,.2f` | together | `1234.5` | `  1,234.50` |
+| `+` | a sign for positive numbers too | `42` | `+42` |
+
+Without an alignment, numbers go to the right and everything else to the left. Width counts characters, and a longer value is not cut. `.Nf` rounds the exact binary value of a `Float64`, half to even, so `0.125` gives `0.12` and `2.675` (which is a little below) gives `2.67`; an `Int` keeps every digit. A width or an alignment works for any value; `.Nf`, `,`, `0`, `=` and a sign only for `Int` and `Float64`. The type letters `d` (an `Int`) and `s` (a `Text`) may be written. A format that cannot apply is a compile error (`E_FSTRING_FORMAT`).
+
+`format_float(value, decimals)` is `.Nf` as a function (0 to 1100 decimals, else `R_FORMAT_ARGUMENT`). `text_repeat(text, count)` repeats a text (nothing for a count below 1), and `text_pad_left(text, width)` and `text_pad_right(text, width)` add spaces on that side up to `width` characters. A result over the text limit is `R_TEXT_LIMIT`. These four and `to_text` are built in; a function of your own with one of these names is used instead.
+
+## Assertions
+
+`assert(condition)` stops with `R_ASSERTION` when the condition is false. When the condition is a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`), the error shows both sides:
+
+```
+runtime error[R_ASSERTION]: assertion failed
+  left: Point(x: 1.0, name: "a")
+  right: Point(x: 2.0, name: "a")
+```
+
+There `Text` is quoted, a `Float64` keeps its point (`3.0`), records show their field names, and each value is cut after 500 bytes. Each side is evaluated once. `assert(condition, "message")` adds the message, `assertion failed: message`; the message is built only when the assertion fails.
 
 ## Closures, enums and generics
 
 **Closures** (artifact format 74). `fn(x: Int) -> Int: x + offset` is a function value written where it is used, and `fn name(x: Int) -> Int:` with an indented body inside a function does the same and binds it to `name`. A nested `fn` can call itself by name, and nested functions declared next to each other can call each other (the call goes through the closure, so every call sees the values the function captured, and the call depth limit applies as for any function); a nested function can also call a sibling declared after it, when the two are adjacent (declared one after the other with no other statement between them; a `let` or any other statement between them ends the run, and the later name is `E_NAME_UNKNOWN`), whether or not that sibling calls back, and the later sibling may use any outside variable bound before the first declaration of the run; any other call goes only to nested functions declared before it (`E_NAME_UNKNOWN` otherwise). It keeps the values of the variables it uses *as they were when it was created*: a later `set` of the outer variable is not seen, and the closure cannot change them (`set` on a captured name is an error). A function can return one (`fn adder(n: Int) -> fn(Int) -> Int:` then `return fn(x: Int) -> Int: x + n`), and a closure can hold another closure or a record. `map_list`, `filter_list`, `fold_list`, `any_list`, `all_list` and calling through a variable accept closures. `try_map_list(items, f)` (format 74) calls `f` on each item as its own fault boundary and returns a `List[Result[U, TaskError]]`: an item whose call faults (an index out of range, say) is `Err(TaskError)` with `task_code`, and the other items still run. `serve` in the `web` package uses it so a handler fault answers that request with 500. `sort_by`, `sort_by_key`, `sort_by_int_key`, `merge_sorted_by_int_key`, `parallel_map` and `try_parallel_map` take a named function or a closure; the captured values go before the item, as in `sort_by_int_key(xs, fn(x: Int) -> Int: x * k)`. A worker of `parallel_map` or `try_parallel_map` runs on another thread, so what it captures must be sendable: a native resource, a task or a channel is `E_FN_CLOSURE` at check time when the function literal is written in the argument (the message names the variable and its type), and `R_FN_CLOSURE` when a closure holding one reaches the call through a variable. Any number of values can be captured; a closure made inside machine code, or called from a sort or a batch there, can hold any number of captured values of any type (text, a list of any kind, a record, an `Array`, an `Option`, a `Result`, a map or another function value included), with the same results, errors and allocation charges as on the VM. `start` takes a closure too, with the same rule: a task cannot capture a native resource, task or channel (`E_FN_CLOSURE` for a literal, `R_FN_CLOSURE` through a variable), and no function value can capture a task. A function that makes or calls function values, including the `map_list` family and the sorts of a list of any kind, has machine code, and so does one that calls `parallel_map`, `try_parallel_map` or `merge_sorted_by_int_key` (the workers run as the interpreter's workers do, with the same worker limit), returns a list it did not make itself, or unwraps a `Result` or `Option` that holds a list. Closures are only in the Rust compiler (the self-hosted compiler in `language/self_host/` still reports `E_FN_NO_CLOSURES`), and the browser VM runs them, `map_list` and the rest of the family included (see [browser.md](browser.md)).
 
-**Enums.** `enum Shape:` lists variants, each a name with optional named values: `Circle(radius: Float64)`, `Rect(width: Float64, height: Float64)`, `Dot`. Make one with its variant name, `Circle(2.0)` or `Dot`. `match shape:` takes one arm per variant, written `Circle(r):`, `Rect(w, h):`, `Dot:`; `_` skips a value. A match that leaves a variant out is `E_MATCH_MISSING_VARIANT` and names it, a repeated variant is `E_MATCH_DUPLICATE`, and a wrong number of values is `E_ENUM_ARITY`. Variant fields may be `Int`, `Float64`, `Bool`, `Text` or a `List` of those (`E_ENUM_FIELD_TYPE` otherwise). Variant names are shared by the whole program, so two enums cannot use the same one, and none may be `Some`, `None`, `Ok` or `Err`. An enum is stored as a record with an Int `tag` field plus one field per variant value, so it costs one field for every value of every variant; `pub enum` exports it like a record.
+**Enums.** `enum Shape:` lists variants, each a name with optional named values: `Circle(radius: Float64)`, `Rect(width: Float64, height: Float64)`, `Dot`. Make one with its variant name, `Circle(2.0)` or `Dot`. `match shape:` takes one arm per variant, written `Circle(r):`, `Rect(w, h):`, `Dot:`; `_` skips a value. A match that leaves a variant out is `E_MATCH_MISSING_VARIANT` and names it, a repeated variant is `E_MATCH_DUPLICATE`, and a wrong number of values is `E_ENUM_ARITY`. Variant fields may be `Int`, `Float64`, `Bool`, `Text` or a `List` of those (`E_ENUM_FIELD_TYPE` otherwise). Variant names are shared by the whole program, so two enums cannot use the same one, and none may be `Some`, `None`, `Ok` or `Err`. An enum is stored as a record with an Int `tag` field plus one field per variant value, so it costs one field for every value of every variant; `pub enum` exports it like a record. A value is printed the way it is written (see [Showing values](#showing-values)).
 
 **Maps keyed by `Int`** (artifact format 75). `Map[Int, T]` is a separate type from `Map[Text, T]`: write `let m: Map[Int, Text] = {}` or a literal with `Int` keys, `{3: "c", 1: "a"}`. `map_get(m, k)`, `map_has(m, k)`, `map_set(m, k, v)`, `m[k]` and `len(m)` take an `Int` key, and `for k in m` yields the keys as `Int` in ascending numeric order (`-3, 9, 10`, not `-3, 10, 9`). A `Map[Int, T]` is stored as a text-keyed map under the decimal text of each key, so it costs one conversion per access; it cannot be passed where a `Map[Text, T]` is wanted, `map_record_get` and `map_record_set` do not take it, and the host and JSON boundaries do not accept it. Only `Int` and `Text` are map key types (`E_TYPE_MAP_KEY`).
 
 **Generic functions.** `fn first[T](items: List[T]) -> T:` declares type parameters. A call binds them from the arguments (`first([4, 5])` is `Int`), or you write them, `empty[Int]()`, when the arguments do not say (`E_GENERIC_INFER` names the call). The compiler checks and builds the function once for each set of types it is called with, so there is no cost at run time. The body of a generic function that is never called is not checked. There are no bounds on type parameters.
 
 **Generic records.** `record Pair[A, B]:` with fields `first: A` and `second: B` declares a record with type parameters. Write the type as `Pair[Int, Text]`. A constructor call binds the parameters from its arguments, `Pair(1, "one")`, or you write them, `Box[Int]([])`, when the fields do not say (`E_GENERIC_INFER`); a record given the wrong number of type arguments, or used without any, is `E_GENERIC_ARITY`. Each set of type arguments becomes an ordinary record named `Pair<Int, Text>` in the artifact, so there is no cost at run time and no new artifact format. Generic functions may take and return generic records (`fn swap[A, B](p: Pair[A, B]) -> Pair[B, A]:`). Two instances are different types, and a generic record can be declared in one module and used from another. Limits: inference does not look through a generic-record field of another generic record (write the arguments), an empty list or map literal needs its type written, and the names `Pair<...>` appear in `guion inspect` and error messages.
+
+## Constants
+
+`let NAME = value` or `let NAME: Type = value` at the top level of a module declares a constant, and `pub let` exports it. A constant is imported, re-exported with `pub import`, and clashes or is shadowed by a local as a function is.
+
+```guion
+pub let SECONDS_PER_DAY = 60 * 60 * 24
+let HOSTS: List[Text] = [
+    "a.example",
+    "b.example",
+]
+
+fn main() -> Unit:
+    print(SECONDS_PER_DAY)
+    print(len(HOSTS))
+```
+
+The value is a literal, another constant, or an operation, list, map, record or enum variant (`Some`, `Ok`, `Err` and `None` included) made of those. A function call, a function or `fn` literal and `?` are `E_CONST_VALUE`. A constant may use the constants declared above it in its module and the public ones of the modules it imports; a later one, or itself, is `E_CONST_ORDER`. A constant cannot be assigned (`E_ASSIGN_IMMUTABLE`); `var x = NAME` gives a copy to change. There are no top-level variables: `var` there is `E_VAR_TOP_LEVEL`.
+
+A constant is worked out when the program is built, and the artifact holds each value once. A use shares that value and copies nothing, so it costs the same for a list of ten items and of ten thousand, and in the items of a `parallel_map`. A function that uses a constant runs in machine code wherever it would with a parameter of that type, whatever the constant's size, and a call into machine code does not cost more for a larger one. Updating a copy (`var x = NAME`, then `set x = list_push(x, 1)`) copies it first and leaves the constant as it was.
+
+Because the value is worked out while building, a failure in it (`1 // 0`, an index out of range) stops the build, whether or not anything uses the constant. A list or map in a constant holds at most 100,000 items (`R_COLLECTION_LIMIT`), and one constant at most 1,000,000 values and 16 MiB of text, nested 60 deep (`E_CONST_SIZE`).
+
+## Default and named arguments
+
+A parameter of a function declared at the top level may have a default value, and a call may give arguments by name:
+
+```guion
+fn row(name: Text, count: Int = 1, mark: Text = "*") -> Text:
+    return f"{name} {count} {mark}"
+
+fn main() -> Unit:
+    print(row("a"))                  # a 1 *
+    print(row("b", 3))               # b 3 *
+    print(row(mark="-", name="c"))   # c 1 -
+```
+
+Parameters with defaults come last (`E_DEFAULT_ORDER`). A default is made as a constant is, from literals and the constants the function's module sees, never from other parameters (`E_CONST_VALUE`); it is worked out when the program is built and shared by every call that leaves the argument out, and it must have the parameter's type. In a generic function it is checked for each set of types the function is used with, and it does not say what a type parameter is: `fn f[T](items: List[T] = [])` needs `f[Int]()`. Lambdas, nested functions, enum variants and `extern` declarations take no defaults (`E_DEFAULT_ARGUMENT`).
+
+Positional arguments come first and fill the first parameters; the rest are `name=value` in any order (`E_PYTHON_ARGUMENT_ORDER` for a positional one after a named one). Argument values are evaluated in the order written. An unknown name or an argument given twice is `E_CALL_KEYWORD`, and a missing or surplus argument is `E_CALL_ARITY` that says which. Names and defaults belong to the declaration, not to the function: a function used as a value (`let g = row`) has the type of all its parameters and takes every one, by position. Built-ins and host functions take arguments by position.
 
 ## Records
 

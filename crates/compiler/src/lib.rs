@@ -1,18 +1,29 @@
 pub use guion_model::Diagnostic;
 use guion_model::{
     Artifact, BigInt, CodecFunction, ExternalFunction, ExternalKind, Float64, Function,
-    HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Span, Type, Value,
+    HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Shared, Span, TextMap, Type,
+    Value,
 };
+use guion_vm_core::{new_vm_frame, run_frames, Budget, CancellationToken, ConstantHost, VmLimits};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
 mod builtin_catalog;
+mod collections;
+mod paths;
+mod sets;
+mod tuples;
+use collections::SLICE;
+use paths::{indexed_container, ON_STACK, SET_PATH};
+use sets::{is_instance_name, set_item};
+use tuples::{FOR_UNPACKED, TUPLE};
 
 /// Opt-in timings for source-module loading and function lowering.
 #[derive(Clone, Debug, Default)]
@@ -273,6 +284,9 @@ fn parse_int_literal(text: &str) -> Option<BigInt> {
 fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
     let mut tokens = Vec::new();
     let mut indent = vec![0usize];
+    // Brackets open at this point. Inside them a line break is only space: no `Newline`, no
+    // indentation. `bracket_diagnostic` says what is wrong when they do not pair up.
+    let mut open = 0usize;
     let mut offset = 0;
     for (row, raw) in source.split_inclusive('\n').enumerate() {
         let line = raw
@@ -282,10 +296,10 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             .unwrap_or(raw.strip_suffix('\n').unwrap_or(raw));
         let bytes = line.as_bytes();
         let mut pos = 0;
-        while bytes.get(pos) == Some(&b' ') {
+        while bytes.get(pos) == Some(&b' ') || (open > 0 && bytes.get(pos) == Some(&b'\t')) {
             pos += 1;
         }
-        if bytes.get(pos) == Some(&b'\t') {
+        if open == 0 && bytes.get(pos) == Some(&b'\t') {
             return Err(diagnostic(
                 "E_INDENT_TAB",
                 "tabs are not allowed for indentation",
@@ -302,7 +316,7 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             offset += raw.len();
             continue;
         }
-        if pos % 4 != 0 {
+        if open == 0 && pos % 4 != 0 {
             return Err(diagnostic(
                 "E_INDENT_WIDTH",
                 "indentation must use multiples of four spaces",
@@ -315,7 +329,11 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 },
             ));
         }
-        let current = *indent.last().unwrap();
+        let current = if open == 0 {
+            *indent.last().unwrap()
+        } else {
+            pos
+        };
         if pos > current {
             if pos != current + 4 {
                 return Err(diagnostic(
@@ -372,6 +390,9 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
             }
         }
         let mut i = pos;
+        // The characters before `counted`, kept as tokens are read: counting each token's column
+        // from the start of the line would take the square of its length.
+        let (mut counted, mut characters) = (0, 0);
         while i < bytes.len() {
             let c = bytes[i] as char;
             if c == ' ' {
@@ -544,6 +565,11 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 } else if "+-*/%() :,<>[]=?{}.".contains(c) {
                     text = c.to_string();
                     i += 1;
+                    match c {
+                        '(' | '[' | '{' => open += 1,
+                        ')' | ']' | '}' => open = open.saturating_sub(1),
+                        _ => {}
+                    }
                 } else {
                     return Err(diagnostic(
                         "E_SYNTAX",
@@ -559,6 +585,8 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                 }
                 kind = Kind::Symbol;
             }
+            characters += line[counted..start].chars().count();
+            counted = start;
             tokens.push(Token {
                 kind,
                 text,
@@ -567,21 +595,24 @@ fn lex(source: &str, source_id: u32) -> Result<Vec<Token>, Diagnostic> {
                     start: offset + start,
                     end: offset + i,
                     line: row + 1,
-                    column: line[..start].chars().count() + 1,
+                    column: characters + 1,
                 },
             });
         }
-        tokens.push(Token {
-            kind: Kind::Newline,
-            text: String::new(),
-            span: Span {
-                source_id,
-                start: offset + line.len(),
-                end: offset + line.len(),
-                line: row + 1,
-                column: line.len() + 1,
-            },
-        });
+        // A bracket still open at the end of the file gets its line end all the same.
+        if open == 0 || offset + raw.len() == source.len() {
+            tokens.push(Token {
+                kind: Kind::Newline,
+                text: String::new(),
+                span: Span {
+                    source_id,
+                    start: offset + line.len(),
+                    end: offset + line.len(),
+                    line: row + 1,
+                    column: line.len() + 1,
+                },
+            });
+        }
         offset += raw.len();
     }
     while indent.len() > 1 {
@@ -649,6 +680,91 @@ fn starts_statement(tokens: &[Token], index: usize) -> bool {
         .is_none_or(|token| token.kind == Kind::Newline)
 }
 
+/// The closing bracket that pairs with an opening one.
+fn closer_of(open: &str) -> &'static str {
+    match open {
+        "(" => ")",
+        "[" => "]",
+        _ => "}",
+    }
+}
+
+/// Whether the token at `index` begins a line that can only be a statement: a word such as `let`
+/// followed on the same line by a name or a value, which no expression allows.
+fn begins_statement_line(tokens: &[Token], index: usize) -> bool {
+    let token = &tokens[index];
+    let first_on_line = index == 0 || tokens[index - 1].span.line < token.span.line;
+    first_on_line
+        && token.kind == Kind::Name
+        && matches!(
+            token.text.as_str(),
+            "let"
+                | "var"
+                | "set"
+                | "return"
+                | "while"
+                | "record"
+                | "enum"
+                | "pub"
+                | "fn"
+                | "import"
+        )
+        && tokens.get(index + 1).is_some_and(|next| {
+            next.span.line == token.span.line
+                && matches!(next.kind, Kind::Name | Kind::Number | Kind::Text)
+        })
+}
+
+/// Brackets that do not pair up, reported at the one that opens. A closing bracket with none open
+/// is left to the parser, which reports it where it stands.
+fn bracket_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
+    let mut open: Vec<&Token> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind == Kind::Symbol && matches!(token.text.as_str(), "(" | "[" | "{") {
+            open.push(token);
+        } else if token.kind == Kind::Symbol && matches!(token.text.as_str(), ")" | "]" | "}") {
+            let opener = open.pop()?;
+            if closer_of(&opener.text) != token.text {
+                return Some(diagnostic(
+                    "E_BRACKET_MISMATCH",
+                    format!(
+                        "this `{}` is closed by `{}` on line {}; it needs `{}`",
+                        opener.text,
+                        token.text,
+                        token.span.line,
+                        closer_of(&opener.text)
+                    ),
+                    opener.span,
+                ));
+            }
+        } else if let Some(opener) = open.last() {
+            if begins_statement_line(tokens, index) {
+                return Some(diagnostic(
+                    "E_BRACKET_UNCLOSED",
+                    format!(
+                        "this `{}` is not closed: line {} starts a new statement while it is still open; close it with `{}`",
+                        opener.text,
+                        token.span.line,
+                        closer_of(&opener.text)
+                    ),
+                    opener.span,
+                ));
+            }
+        }
+    }
+    open.last().map(|opener| {
+        diagnostic(
+            "E_BRACKET_UNCLOSED",
+            format!(
+                "this `{}` is never closed; close it with `{}`",
+                opener.text,
+                closer_of(&opener.text)
+            ),
+            opener.span,
+        )
+    })
+}
+
 fn python_recovery_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
     for (index, token) in tokens.iter().enumerate() {
         if token.kind != Kind::Name {
@@ -713,6 +829,9 @@ fn python_recovery_diagnostic(tokens: &[Token]) -> Option<Diagnostic> {
 #[derive(Clone, Debug)]
 struct Program {
     functions: Vec<FunctionAst>,
+    /// `let NAME = value` at the top level, each after the constants it may use: those of
+    /// imported modules first, then in source order.
+    constants: Vec<ConstantAst>,
     externals: Vec<ExternalAst>,
     records: Vec<RecordAst>,
     imports: Vec<ImportAst>,
@@ -720,6 +839,21 @@ struct Program {
     enums: Vec<EnumAst>,
     /// `label NAME` declarations (artifact format 106), in source order.
     labels: Vec<(String, Span)>,
+}
+/// `let NAME = value` or `pub let NAME: Type = value` at the top level of a module.
+#[derive(Clone, Debug)]
+struct ConstantAst {
+    name: String,
+    ty: Option<Type>,
+    value: Expr,
+    span: Span,
+    public: bool,
+    module_id: usize,
+}
+/// A checked constant: what a use of its name builds.
+struct Constant {
+    ty: Type,
+    value: Value,
 }
 /// `enum Name:` with variants that may carry fields. It lowers to a record named `Name` with an
 /// Int `tag` field and one `Variant_field` field per variant field, before type checking.
@@ -772,6 +906,9 @@ struct FunctionAst {
     /// `fn first[T](...)`: the type parameter names; empty for an ordinary function.
     type_params: Vec<String>,
     params: Vec<(String, Type, Span)>,
+    /// The default value of each parameter, parallel to `params`; empty when none has one.
+    /// Only a function declared at the top level has any.
+    defaults: Vec<Option<Expr>>,
     result: Type,
     body: Vec<Stmt>,
     span: Span,
@@ -871,7 +1008,13 @@ enum Expr {
     /// `fn(a: Int) -> Int: expression`: a function value that may capture variables in scope.
     Lambda(Vec<(String, Type, Span)>, Type, Vec<Stmt>, Span, LambdaKind),
     /// `name[Type, ...](args)`: a call to a generic function with its type arguments written.
-    GenericCall(String, Vec<Type>, Vec<Expr>, Span),
+    GenericCall(
+        String,
+        Vec<Type>,
+        Vec<Expr>,
+        Vec<(String, Expr, Span)>,
+        Span,
+    ),
     Try(Box<Expr>, Span),
     List(Vec<Expr>, Span),
     Map(Vec<(Expr, Expr)>, Span),
@@ -942,13 +1085,35 @@ impl Expr {
             | Expr::Unary(_, _, s)
             | Expr::Binary(_, _, _, s)
             | Expr::Call(_, _, _, s)
-            | Expr::GenericCall(_, _, _, s)
+            | Expr::GenericCall(_, _, _, _, s)
             | Expr::Lambda(_, _, _, s, _) => *s,
             Expr::Try(_, s) => *s,
             Expr::List(_, s) | Expr::Map(_, s) | Expr::Index(_, _, s) | Expr::Field(_, _, s) => *s,
             Expr::Interpolated(_, s) => *s,
         }
     }
+}
+
+/// The synthetic calls an f-text hole lowers to; no source can write these names.
+const FORMAT_CALL: &str = "%format";
+const TO_TEXT_CALL: &str = "%to_text";
+
+/// Library names a function of the same name replaces.
+const OWN_FIRST_BUILTINS: [&str; 5] = [
+    "to_text",
+    "format_float",
+    "text_repeat",
+    "text_pad_left",
+    "text_pad_right",
+];
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+/// Whether a failed `assert` with these arguments reports values or a message.
+fn assert_says_more(args: &[Expr]) -> bool {
+    args.len() > 1 || matches!(args, [Expr::Binary(op, ..)] if is_comparison(op))
 }
 
 /// `set s = s + a + b` parses as `(s + a) + b`, whose first addition copies `s`. Text
@@ -993,6 +1158,8 @@ struct Parser {
     /// Names written where an `Array[...]` element type belongs, with the module that wrote
     /// them: a record name or an unknown one, told apart after every module is loaded.
     array_elements: Vec<(usize, String, Span)>,
+    /// Statements that follow the one `statement` returns, as `let a, b = t` makes several.
+    queued: Vec<Stmt>,
 }
 impl Parser {
     fn cur(&self) -> &Token {
@@ -1011,6 +1178,10 @@ impl Parser {
         } else {
             None
         }
+    }
+    /// After an item of a list in brackets: whether another follows. A comma may end the list.
+    fn another(&mut self, close: &str) -> bool {
+        self.eat(",").is_some() && !self.cur().is(close)
     }
     fn expect(&mut self, s: &str) -> Result<Token, Diagnostic> {
         self.eat(s)
@@ -1056,6 +1227,18 @@ impl Parser {
                             token.span,
                         ));
                     }
+                    // `{expression:format}`: the first `:` outside brackets starts the format.
+                    let mut depth = 0usize;
+                    let colon = hole.char_indices().find_map(|(at, c)| {
+                        match c {
+                            '(' | '[' => depth += 1,
+                            ')' | ']' => depth = depth.saturating_sub(1),
+                            ':' if depth == 0 => return Some(at),
+                            _ => {}
+                        }
+                        None
+                    });
+                    let format = colon.map(|at| hole.split_off(at)[1..].to_owned());
                     let hole = hole.trim();
                     if hole.is_empty()
                         || hole.contains('"')
@@ -1077,6 +1260,7 @@ impl Parser {
                         at: 0,
                         module_id: self.module_id,
                         array_elements: Vec::new(),
+                        queued: Vec::new(),
                     };
                     let expression = sub.expr(0)?;
                     if !matches!(sub.cur().kind, Kind::Newline | Kind::Eof | Kind::Dedent) {
@@ -1089,6 +1273,24 @@ impl Parser {
                     if !literal.is_empty() {
                         parts.push(FormatPart::Literal(std::mem::take(&mut literal)));
                     }
+                    let expression = match format {
+                        None => expression,
+                        Some(format) => {
+                            guion_model::FormatSpec::parse(&format).map_err(|message| {
+                                diagnostic(
+                                    "E_FSTRING_FORMAT",
+                                    format!("bad format `:{format}` in f-text: {message}"),
+                                    token.span,
+                                )
+                            })?;
+                            Expr::Call(
+                                FORMAT_CALL.to_owned(),
+                                vec![expression, Expr::Text(format, token.span)],
+                                Vec::new(),
+                                token.span,
+                            )
+                        }
+                    };
                     parts.push(FormatPart::Hole(expression));
                 }
                 other => literal.push(other),
@@ -1104,6 +1306,9 @@ impl Parser {
     fn match_pattern(&mut self) -> Result<Pattern, Diagnostic> {
         if let Some(literal) = self.literal_pattern()? {
             return Ok(literal);
+        }
+        if self.cur().is("(") {
+            return self.tuple_pattern();
         }
         let head = self.name()?;
         match head.text.as_str() {
@@ -1122,7 +1327,7 @@ impl Parser {
                 if !self.cur().is(")") {
                     loop {
                         parts.push(self.match_pattern()?);
-                        if self.eat(",").is_none() {
+                        if !self.another(")") {
                             break;
                         }
                     }
@@ -1193,6 +1398,10 @@ impl Parser {
         }
     }
     fn ty(&mut self) -> Result<Type, Diagnostic> {
+        if self.cur().is("(") {
+            let span = self.advance().span;
+            return self.tuple_type(span);
+        }
         let t = self.name()?;
         match t.text.as_str() {
             "Int" => Ok(Type::Int),
@@ -1214,7 +1423,7 @@ impl Parser {
                 if !self.cur().is(")") {
                     loop {
                         parameters.push(self.ty()?);
-                        if self.eat(",").is_none() {
+                        if !self.another(")") {
                             break;
                         }
                     }
@@ -1229,12 +1438,14 @@ impl Parser {
                 if self.cur().kind == Kind::Name {
                     if let Some(element) = guion_model::ElementType::from_name(&self.cur().text) {
                         self.advance();
+                        self.eat(",");
                         self.expect("]")?;
                         return Ok(Type::Array(element));
                     }
                 }
                 let inner_span = self.cur().span;
                 let inner = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 match inner {
                     // Whether the name is a record is only known once every module is
@@ -1259,6 +1470,7 @@ impl Parser {
             "List" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::List(Box::new(item)))
             }
@@ -1267,6 +1479,7 @@ impl Parser {
                 let key = self.ty()?;
                 self.expect(",")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 match key {
                     Type::Text => Ok(Type::Map(Box::new(item))),
@@ -1281,12 +1494,14 @@ impl Parser {
             "Option" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Option(Box::new(item)))
             }
             "Channel" => {
                 self.expect("[")?;
                 let item = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Channel(Box::new(item)))
             }
@@ -1295,6 +1510,7 @@ impl Parser {
                 let ok = self.ty()?;
                 self.expect(",")?;
                 let error = self.ty()?;
+                self.eat(",");
                 self.expect("]")?;
                 Ok(Type::Result(Box::new(ok), Box::new(error)))
             }
@@ -1312,7 +1528,7 @@ impl Parser {
                 if self.cur().is("[") {
                     self.advance();
                     let mut arguments = vec![self.ty()?];
-                    while self.eat(",").is_some() {
+                    while self.another("]") {
                         arguments.push(self.ty()?);
                     }
                     self.expect("]")?;
@@ -1420,7 +1636,7 @@ impl Parser {
                     ));
                 }
                 type_params.push(parameter.text);
-                if self.eat(",").is_none() {
+                if !self.another("]") {
                     break;
                 }
             }
@@ -1525,6 +1741,7 @@ impl Parser {
     }
     fn program(mut self) -> Result<Program, Diagnostic> {
         let mut functions = Vec::new();
+        let mut constants = Vec::new();
         let mut externals = Vec::new();
         let mut records = Vec::new();
         let mut enums = Vec::new();
@@ -1599,6 +1816,41 @@ impl Parser {
                 continue;
             }
             let public = self.eat("pub").is_some();
+            if self.cur().is("let") {
+                let start = self.advance().span;
+                let name = self.name()?;
+                if self.cur().is(",") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "a constant has one name; name the tuple and take it apart inside a function",
+                        self.cur().span,
+                    ));
+                }
+                let ty = if self.eat(":").is_some() {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.expect("=")?;
+                let value = self.expr(0)?;
+                self.expect_newline()?;
+                constants.push(ConstantAst {
+                    name: name.text,
+                    ty,
+                    value,
+                    span: start,
+                    public,
+                    module_id: self.module_id,
+                });
+                continue;
+            }
+            if self.cur().is("var") {
+                return Err(diagnostic(
+                    "E_VAR_TOP_LEVEL",
+                    "there are no top-level variables: functions share no changing state; write `let` for a constant, or declare `var` inside a function and pass it on",
+                    self.cur().span,
+                ));
+            }
             if self.cur().is("record") {
                 records.push(self.record(public)?);
                 continue;
@@ -1708,14 +1960,14 @@ impl Parser {
                         ));
                     }
                     type_params.push(parameter.text);
-                    if self.eat(",").is_none() {
+                    if !self.another("]") {
                         break;
                     }
                 }
                 self.expect("]")?;
             }
             self.expect("(")?;
-            let params = self.parameters_after_open()?;
+            let (params, defaults) = self.parameter_list(true)?;
             self.expect("->")?;
             let result = self.ty()?;
             self.expect(":")?;
@@ -1725,6 +1977,7 @@ impl Parser {
                 name: name.text,
                 type_params,
                 params,
+                defaults,
                 result,
                 body,
                 span: start,
@@ -1733,6 +1986,7 @@ impl Parser {
             });
         }
         if functions.is_empty()
+            && constants.is_empty()
             && externals.is_empty()
             && records.is_empty()
             && enums.is_empty()
@@ -1740,12 +1994,13 @@ impl Parser {
         {
             return Err(diagnostic(
                 "E_MODULE_EMPTY",
-                "module must define at least one function, external, or record",
+                "module must define at least one function, constant, external, or record",
                 self.cur().span,
             ));
         }
         Ok(Program {
             functions,
+            constants,
             externals,
             records,
             imports,
@@ -1759,20 +2014,55 @@ impl Parser {
         self.parameters_after_open()
     }
     fn parameters_after_open(&mut self) -> Result<Vec<(String, Type, Span)>, Diagnostic> {
-        let mut params = Vec::new();
+        Ok(self.parameter_list(false)?.0)
+    }
+    /// The parameters up to `)`, and their default values when any has one.
+    #[allow(clippy::type_complexity)]
+    fn parameter_list(
+        &mut self,
+        may_default: bool,
+    ) -> Result<(Vec<(String, Type, Span)>, Vec<Option<Expr>>), Diagnostic> {
+        let mut params: Vec<(String, Type, Span)> = Vec::new();
+        let mut defaults: Vec<Option<Expr>> = Vec::new();
         if !self.cur().is(")") {
             loop {
                 let parameter = self.name()?;
                 self.expect(":")?;
                 let ty = self.ty()?;
+                if self.cur().is("=") {
+                    if !may_default {
+                        return Err(diagnostic(
+                            "E_DEFAULT_ARGUMENT",
+                            "only a function declared at the top level of a module takes default values",
+                            self.cur().span,
+                        ));
+                    }
+                    self.advance();
+                    defaults.push(Some(self.expr(0)?));
+                } else {
+                    if let Some(position) = defaults.iter().position(Option::is_some) {
+                        return Err(diagnostic(
+                            "E_DEFAULT_ORDER",
+                            format!(
+                                "parameter `{}` has no default value but follows `{}`, which has one; parameters with defaults come last",
+                                parameter.text, params[position].0
+                            ),
+                            parameter.span,
+                        ));
+                    }
+                    defaults.push(None);
+                }
                 params.push((parameter.text, ty, parameter.span));
-                if self.eat(",").is_none() {
+                if !self.another(")") {
                     break;
                 }
             }
         }
         self.expect(")")?;
-        Ok(params)
+        if defaults.iter().all(Option::is_none) {
+            defaults.clear();
+        }
+        Ok((params, defaults))
     }
     fn expect_newline(&mut self) -> Result<(), Diagnostic> {
         if self.cur().kind == Kind::Newline {
@@ -1818,6 +2108,7 @@ impl Parser {
                 continue;
             }
             body.push(self.statement()?);
+            body.append(&mut self.queued);
         }
         if self.cur().kind != Kind::Dedent {
             return Err(diagnostic(
@@ -1865,7 +2156,18 @@ impl Parser {
             }
             "let" | "var" => {
                 let mutable = self.advance().text == "var";
+                if self.cur().is("(") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "take a tuple apart without brackets: `let a, b = ...`",
+                        self.cur().span,
+                    ));
+                }
                 let n = self.name()?;
+                if self.cur().is(",") {
+                    let names = self.more_names((n.text, n.span))?;
+                    return self.unpacking_let(names, mutable, t.span);
+                }
                 let annotation = if self.eat(":").is_some() {
                     Some(self.ty()?)
                 } else {
@@ -1887,17 +2189,20 @@ impl Parser {
                     target.push('.');
                     target.push_str(&field.text);
                 }
+                if self.cur().is(",") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "`set` assigns one name; take a tuple apart with `let a, b = ...`",
+                        self.cur().span,
+                    ));
+                }
+                // `set xs[i] = e`, `set m[k].count += 1`: a path with an index in it.
+                if self.cur().is("[") {
+                    return self.indexed_assignment(&target, n.span, t.span);
+                }
                 // `set x += e` (also `-=`, `*=`, `/=`, `//=`, `%=`) is `set x = x + e`. The two
                 // characters must touch, so `set x + = e` stays an error.
-                let compound = ["+", "-", "*", "//", "/", "%"]
-                    .into_iter()
-                    .find(|operator| {
-                        self.cur().is(operator)
-                            && self.tokens.get(self.at + 1).is_some_and(|next| {
-                                next.is("=") && next.span.start == self.cur().span.end
-                            })
-                    });
-                if let Some(operator) = compound {
+                if let Some(operator) = self.compound_operator() {
                     let operator_span = self.advance().span;
                     self.expect("=")?;
                     let operand = self.expr(0)?;
@@ -1925,6 +2230,13 @@ impl Parser {
             "return" => {
                 self.advance();
                 let e = self.expr(0)?;
+                if self.cur().is(",") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "to return several values, return a tuple: `return (a, b)`",
+                        self.cur().span,
+                    ));
+                }
                 self.expect_newline()?;
                 Ok(Stmt::Return(e, t.span))
             }
@@ -1980,7 +2292,18 @@ impl Parser {
             }
             "for" => {
                 self.advance();
+                if self.cur().is("(") {
+                    return Err(diagnostic(
+                        "E_SYNTAX",
+                        "take a tuple apart without brackets: `for a, b in ...`",
+                        self.cur().span,
+                    ));
+                }
                 let name = self.name()?;
+                if self.cur().is(",") {
+                    let names = self.more_names((name.text, name.span))?;
+                    return self.unpacking_for(names, t.span);
+                }
                 self.expect("in")?;
                 let values = self.expr(0)?;
                 self.expect(":")?;
@@ -2012,6 +2335,9 @@ impl Parser {
                         // A bare name at the top of an arm is a variant without values.
                         Pattern::Name(name, span) => MatchPattern::Variant(name, Vec::new(), span),
                         literal @ Pattern::Literal(..) => MatchPattern::Nested(literal),
+                        Pattern::Constructor(name, parts, span) if name == TUPLE => {
+                            MatchPattern::Nested(Pattern::Constructor(name, parts, span))
+                        }
                         Pattern::Constructor(name, parts, span) => {
                             let names: Option<Vec<(String, Span)>> = parts
                                 .iter()
@@ -2070,8 +2396,16 @@ impl Parser {
                 Ok(Stmt::Match(value, arms, t.span))
             }
             _ => {
+                self.refuse_unpacking_without_let()?;
+                self.refuse_assignment_without_set()?;
                 let e = self.expr(0)?;
-                if !matches!(e, Expr::Call(_, _, _, _) | Expr::GenericCall(..)) {
+                // A tuple, a slice and `in` are calls inside the compiler, not in the source.
+                let call = match &e {
+                    Expr::Call(name, _, _, _) => !name.starts_with('%'),
+                    Expr::GenericCall(..) => true,
+                    _ => false,
+                };
+                if !call {
                     return Err(diagnostic(
                         "E_STMT_EXPR",
                         "only a function call may be used as a statement",
@@ -2157,7 +2491,7 @@ impl Parser {
                         let mut types = Vec::new();
                         loop {
                             types.push(self.ty()?);
-                            if self.eat(",").is_none() {
+                            if !self.another("]") {
                                 break;
                             }
                         }
@@ -2191,21 +2525,14 @@ impl Parser {
                                 }
                                 args.push(self.expr(0)?);
                             }
-                            if self.eat(",").is_none() {
+                            if !self.another(")") {
                                 break;
                             }
                         }
                     }
                     self.expect(")")?;
                     if let Some(types) = type_arguments {
-                        if let Some((_, _, keyword_span)) = keywords.first() {
-                            return Err(diagnostic(
-                                "E_CALL_KEYWORD",
-                                "a generic call takes positional arguments only",
-                                *keyword_span,
-                            ));
-                        }
-                        Expr::GenericCall(t.text, types, args, t.span)
+                        Expr::GenericCall(t.text, types, args, keywords, t.span)
                     } else {
                         Expr::Call(t.text, args, keywords, t.span)
                     }
@@ -2214,17 +2541,13 @@ impl Parser {
                 }
             }
             Kind::Symbol if t.text == "-" => Expr::Unary(t.text, Box::new(self.expr(6)?), t.span),
-            Kind::Symbol if t.text == "(" => {
-                let e = self.expr(0)?;
-                self.expect(")")?;
-                e
-            }
+            Kind::Symbol if t.text == "(" => self.group_or_tuple(t.span)?,
             Kind::Symbol if t.text == "[" => {
                 let mut values = Vec::new();
                 if !self.cur().is("]") {
                     loop {
                         values.push(self.expr(0)?);
-                        if self.eat(",").is_none() {
+                        if !self.another("]") {
                             break;
                         }
                     }
@@ -2240,7 +2563,7 @@ impl Parser {
                         self.expect(":")?;
                         let value = self.expr(0)?;
                         values.push((key, value));
-                        if self.eat(",").is_none() {
+                        if !self.another("}") {
                             break;
                         }
                     }
@@ -2252,13 +2575,17 @@ impl Parser {
         };
         loop {
             if min <= 6 && self.eat("[").is_some() {
-                let index = self.expr(0)?;
-                self.expect("]")?;
-                let span = left.span();
-                left = Expr::Index(Box::new(left), Box::new(index), span);
+                left = self.index_or_slice(left)?;
                 continue;
             }
             if min <= 6 && self.eat(".").is_some() {
+                if self.cur().kind == Kind::Number {
+                    return Err(diagnostic(
+                        "E_FIELD_UNKNOWN",
+                        "a tuple has no fields; take it apart with `let a, b = ...`",
+                        self.cur().span,
+                    ));
+                }
                 let field = self.name()?;
                 let span = left.span();
                 left = Expr::Field(Box::new(left), field.text, span);
@@ -2269,11 +2596,21 @@ impl Parser {
                 left = Expr::Try(Box::new(left), span);
                 continue;
             }
-            let op = self.cur().text.as_str();
+            // `x not in xs` is `not (x in xs)` and binds as the comparisons do.
+            let not_in = self.cur().is("not")
+                && self
+                    .tokens
+                    .get(self.at + 1)
+                    .is_some_and(|next| next.is("in"));
+            let op = if not_in {
+                "in"
+            } else {
+                self.cur().text.as_str()
+            };
             let precedence = match op {
                 "or" => 1,
                 "and" => 2,
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => 3,
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" => 3,
                 "+" | "-" => 4,
                 "*" | "/" | "//" | "%" => 5,
                 _ => 0,
@@ -2281,10 +2618,16 @@ impl Parser {
             if precedence == 0 || precedence < min {
                 break;
             }
+            if not_in {
+                self.advance();
+            }
             let tok = self.advance();
             let right = self.expr(precedence + 1)?;
             let span = tok.span;
             left = Expr::Binary(tok.text, Box::new(left), Box::new(right), span);
+            if not_in {
+                left = Expr::Unary("not".to_owned(), Box::new(left), span);
+            }
         }
         Ok(left)
     }
@@ -2332,6 +2675,18 @@ impl FunctionArgument {
 
 /// Every dotted prefix, including the root name, of the target of each `set record.field = ...`
 /// statement in `body` (nested blocks included): `set a.b.c = x` yields `a` and `a.b`.
+/// The records along `target`, such as `a` and `a.b` of `a.b.c`, whose fields are assigned.
+fn split_prefixes(target: &str, out: &mut HashSet<String>) {
+    let mut end = 0;
+    for part in target.split('.') {
+        end += part.len();
+        if end < target.len() {
+            out.insert(target[..end].to_owned());
+        }
+        end += 1;
+    }
+}
+
 fn split_targets_of(body: &[Stmt]) -> HashSet<String> {
     fn walk(body: &[Stmt], out: &mut HashSet<String>) {
         for statement in body {
@@ -2349,14 +2704,11 @@ fn split_targets_of(body: &[Stmt]) -> HashSet<String> {
                 {
                     out.insert(target.clone());
                 }
-                Stmt::Set(target, _, _) if target.contains('.') => {
-                    let mut end = 0;
-                    for part in target.split('.') {
-                        end += part.len();
-                        if end < target.len() {
-                            out.insert(target[..end].to_owned());
-                        }
-                        end += 1;
+                Stmt::Set(target, _, _) if target.contains('.') => split_prefixes(target, out),
+                // `set r.items[i] = v` updates the field `r.items` as `set r.items = ...` would.
+                Stmt::Expr(Expr::Call(call, arguments, _, _), _) if call == SET_PATH => {
+                    if let Some(container) = arguments.first().and_then(indexed_container) {
+                        split_prefixes(&container, out);
                     }
                 }
                 Stmt::If(_, yes, no, _) => {
@@ -2411,11 +2763,12 @@ fn desugar_enums(program: &mut Program) -> Result<(), Diagnostic> {
             }
             if program.functions.iter().any(|f| f.name == variant.name)
                 || program.records.iter().any(|r| r.name == variant.name)
+                || program.constants.iter().any(|c| c.name == variant.name)
             {
                 return Err(diagnostic(
                     "E_ENUM_VARIANT_NAME",
                     format!(
-                        "variant `{}` has the same name as a function or record",
+                        "variant `{}` has the same name as a function, record or constant",
                         variant.name
                     ),
                     variant.span,
@@ -2434,7 +2787,13 @@ fn desugar_enums(program: &mut Program) -> Result<(), Diagnostic> {
     }
     let enums = program.enums.clone();
     let mut counter = 0usize;
+    for constant in &mut program.constants {
+        desugar_expr(&mut constant.value, &enums, &variants, &mut counter)?;
+    }
     for function in &mut program.functions {
+        for default in function.defaults.iter_mut().flatten() {
+            desugar_expr(default, &enums, &variants, &mut counter)?;
+        }
         desugar_block(&mut function.body, &enums, &variants, &mut counter)?;
     }
     Ok(())
@@ -2518,9 +2877,12 @@ fn desugar_expr(
                 }
             }
         }
-        Expr::GenericCall(_, _, args, _) => {
+        Expr::GenericCall(_, _, args, keywords, _) => {
             for arg in args.iter_mut() {
                 desugar_expr(arg, enums, variants, counter)?;
+            }
+            for (_, value, _) in keywords.iter_mut() {
+                desugar_expr(value, enums, variants, counter)?;
             }
         }
         Expr::Lambda(_, _, body, _, _) => desugar_block(body, enums, variants, counter)?,
@@ -2615,10 +2977,19 @@ fn desugar_block(
                     MatchPattern::None(_) => false,
                 });
                 if nested {
-                    let rows = arms
+                    let rows: Vec<(Pattern, Vec<Stmt>, Span)> = arms
                         .into_iter()
                         .map(|arm| (arm_pattern(arm.pattern, variants), arm.body, arm.span))
                         .collect();
+                    if rows
+                        .iter()
+                        .any(|(pattern, _, _)| tuples::has_tuple(pattern))
+                    {
+                        tuples::lower_tuple_match(
+                            body, value, rows, span, enums, variants, counter,
+                        )?;
+                        continue;
+                    }
                     lower_pattern_rows(body, value, rows, span, "{}", enums, variants, counter)?;
                     continue;
                 }
@@ -3266,9 +3637,14 @@ fn expression_reads_path(expression: &Expr, path: &str) -> bool {
         Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
             expression_reads_path(left, path) || expression_reads_path(right, path)
         }
-        Expr::GenericCall(_, _, arguments, _) => arguments
-            .iter()
-            .any(|argument| expression_reads_path(argument, path)),
+        Expr::GenericCall(_, _, arguments, keywords, _) => {
+            arguments
+                .iter()
+                .any(|argument| expression_reads_path(argument, path))
+                || keywords
+                    .iter()
+                    .any(|(_, value, _)| expression_reads_path(value, path))
+        }
         Expr::Lambda(..) => true,
         Expr::Call(_, arguments, keywords, _) => {
             arguments
@@ -3402,9 +3778,12 @@ fn mentioned_names(expression: &Expr, out: &mut Vec<String>) {
                 mentioned_names(value, out);
             }
         }
-        Expr::GenericCall(_, _, args, _) => {
+        Expr::GenericCall(_, _, args, keywords, _) => {
             for arg in args {
                 mentioned_names(arg, out);
+            }
+            for (_, value, _) in keywords {
+                mentioned_names(value, out);
             }
         }
         Expr::List(items, _) => {
@@ -3513,6 +3892,101 @@ fn order_record_arguments<'a>(
     Ok(slots.into_iter().flatten().collect())
 }
 
+/// The arguments given to a call of `function`, in the order written, each with the position of
+/// the parameter it fills: positional ones first, then `name=value` ones. Every parameter left
+/// out must have a default.
+fn plan_arguments<'a>(
+    name: &str,
+    function: &FunctionAst,
+    args: &'a [Expr],
+    keywords: &'a [(String, Expr, Span)],
+    span: Span,
+) -> Result<Vec<(usize, &'a Expr)>, Diagnostic> {
+    let params = &function.params;
+    if args.len() > params.len() {
+        return Err(diagnostic(
+            "E_CALL_ARITY",
+            format!(
+                "function `{name}` expects {}{} arguments, got {}",
+                if function.defaults.is_empty() {
+                    ""
+                } else {
+                    "at most "
+                },
+                params.len(),
+                args.len()
+            ),
+            span,
+        ));
+    }
+    let mut given: Vec<(usize, &Expr)> = args.iter().enumerate().collect();
+    for (keyword, value, keyword_span) in keywords {
+        let Some(position) = params
+            .iter()
+            .position(|(parameter, _, _)| parameter == keyword)
+        else {
+            let names: Vec<&str> = params.iter().map(|(name, _, _)| name.as_str()).collect();
+            return Err(diagnostic(
+                "E_CALL_KEYWORD",
+                if names.is_empty() {
+                    format!("function `{name}` takes no arguments")
+                } else {
+                    format!(
+                        "function `{name}` has no parameter `{keyword}`; its parameters are {}",
+                        names.join(", ")
+                    )
+                },
+                *keyword_span,
+            ));
+        };
+        if given.iter().any(|(filled, _)| *filled == position) {
+            return Err(diagnostic(
+                "E_CALL_KEYWORD",
+                format!("argument `{keyword}` to `{name}` is given twice"),
+                *keyword_span,
+            ));
+        }
+        given.push((position, value));
+    }
+    let missing: Vec<String> = params
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| {
+            !given.iter().any(|(filled, _)| filled == position)
+                && function.defaults.get(*position).is_none_or(Option::is_none)
+        })
+        .map(|(_, (parameter, _, _))| format!("`{parameter}`"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(diagnostic(
+            "E_CALL_ARITY",
+            if keywords.is_empty() && function.defaults.is_empty() {
+                format!(
+                    "function `{name}` expects {} arguments, got {}",
+                    params.len(),
+                    args.len()
+                )
+            } else {
+                format!(
+                    "function `{name}` is missing an argument for {}",
+                    missing.join(", ")
+                )
+            },
+            span,
+        ));
+    }
+    Ok(given)
+}
+
+/// Whether the arguments, as written, fill the first parameters in order, so that each value can
+/// stay on the stack where it is made.
+fn arguments_in_place(given: &[(usize, &Expr)]) -> bool {
+    given
+        .iter()
+        .enumerate()
+        .all(|(written, (position, _))| written == *position)
+}
+
 fn substitute_type(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Record(name) => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
@@ -3542,25 +4016,94 @@ fn substitute_type(ty: &Type, bindings: &HashMap<String, Type>) -> Type {
     }
 }
 
+/// Puts the types of one instance in place of the type parameters, wherever a generic body
+/// writes a type: annotations, the types of a function written in place, and type arguments.
 fn substitute_block(body: &mut [Stmt], bindings: &HashMap<String, Type>) {
     for statement in body {
         match statement {
-            Stmt::Let(_, _, Some(annotation), _, _) => {
-                *annotation = substitute_type(annotation, bindings)
+            Stmt::Let(_, _, annotation, value, _) => {
+                if let Some(annotation) = annotation {
+                    *annotation = substitute_type(annotation, bindings);
+                }
+                substitute_expr(value, bindings);
             }
-            Stmt::If(_, yes, no, _) => {
+            Stmt::Set(_, value, _) | Stmt::Return(value, _) | Stmt::Expr(value, _) => {
+                substitute_expr(value, bindings)
+            }
+            Stmt::If(condition, yes, no, _) => {
+                substitute_expr(condition, bindings);
                 substitute_block(yes, bindings);
                 substitute_block(no, bindings);
             }
-            Stmt::While(_, inner, _) | Stmt::For(_, _, inner, _) | Stmt::Together(inner, _) => {
-                substitute_block(inner, bindings)
+            Stmt::While(value, inner, _) | Stmt::For(_, value, inner, _) => {
+                substitute_expr(value, bindings);
+                substitute_block(inner, bindings);
             }
-            Stmt::Match(_, arms, _) => {
+            Stmt::Together(inner, _) => substitute_block(inner, bindings),
+            Stmt::Match(value, arms, _) => {
+                substitute_expr(value, bindings);
                 for arm in arms {
                     substitute_block(&mut arm.body, bindings);
                 }
             }
-            _ => {}
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn substitute_expr(expression: &mut Expr, bindings: &HashMap<String, Type>) {
+    match expression {
+        Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) | Expr::Name(..) => {}
+        Expr::Unary(_, inner, _) | Expr::Try(inner, _) | Expr::Field(inner, _, _) => {
+            substitute_expr(inner, bindings)
+        }
+        Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
+            substitute_expr(left, bindings);
+            substitute_expr(right, bindings);
+        }
+        Expr::Call(_, args, keywords, _) => {
+            for arg in args {
+                substitute_expr(arg, bindings);
+            }
+            for (_, value, _) in keywords {
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::GenericCall(_, types, args, keywords, _) => {
+            for ty in types {
+                *ty = substitute_type(ty, bindings);
+            }
+            for arg in args {
+                substitute_expr(arg, bindings);
+            }
+            for (_, value, _) in keywords {
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::List(items, _) => {
+            for item in items {
+                substitute_expr(item, bindings);
+            }
+        }
+        Expr::Map(pairs, _) => {
+            for (key, value) in pairs {
+                substitute_expr(key, bindings);
+                substitute_expr(value, bindings);
+            }
+        }
+        Expr::Interpolated(parts, _) => {
+            for part in parts {
+                if let FormatPart::Hole(inner) = part {
+                    substitute_expr(inner, bindings);
+                }
+            }
+        }
+        Expr::Lambda(params, result, body, _, _) => {
+            for (_, ty, _) in params {
+                *ty = substitute_type(ty, bindings);
+            }
+            *result = substitute_type(result, bindings);
+            substitute_block(body, bindings);
         }
     }
 }
@@ -3661,14 +4204,8 @@ fn type_label(ty: &Type) -> String {
 
 /// The name of the record a generic record becomes for one set of type arguments.
 fn record_instance_name(base: &str, arguments: &[Type]) -> String {
-    format!(
-        "{base}<{}>",
-        arguments
-            .iter()
-            .map(type_label)
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+    let labels: Vec<String> = arguments.iter().map(type_label).collect();
+    sets::instance_name(base, &labels)
 }
 
 /// `RecordApp` replaced by the plain record it names, everywhere in `ty`. The record itself is
@@ -3730,13 +4267,23 @@ impl RecordResolver<'_> {
         {
             return name;
         }
-        let Some(template) = self.generics.get(base) else {
-            self.fail(
-                "E_TYPE_UNKNOWN",
-                format!("`{base}` is not a generic record"),
-                span,
-            );
-            return name;
+        let template = match sets::builtin_template(base, arguments) {
+            Some(Ok(template)) => template,
+            Some(Err((code, message))) => {
+                self.fail(code, message, span);
+                return name;
+            }
+            None => match self.generics.get(base) {
+                Some(template) => template.clone(),
+                None => {
+                    self.fail(
+                        "E_TYPE_UNKNOWN",
+                        format!("`{base}` is not a generic record"),
+                        span,
+                    );
+                    return name;
+                }
+            },
         };
         if template.type_params.len() != arguments.len() {
             self.fail(
@@ -3764,7 +4311,7 @@ impl RecordResolver<'_> {
             .cloned()
             .zip(arguments.iter().cloned())
             .collect();
-        let mut record = template.clone();
+        let mut record = template;
         record.type_params = Vec::new();
         record.name = name.clone();
         // Register the name before resolving the fields, so a record that mentions itself ends.
@@ -3901,7 +4448,7 @@ impl RecordResolver<'_> {
                 *result = self.ty(result, *span);
                 self.block(body);
             }
-            Expr::GenericCall(name, types, args, span) => {
+            Expr::GenericCall(name, types, args, keywords, span) => {
                 for arg in args.iter_mut() {
                     self.expr(arg);
                 }
@@ -3910,7 +4457,8 @@ impl RecordResolver<'_> {
                     let arguments: Vec<Type> = types.iter().map(|t| self.ty(t, *span)).collect();
                     let instance = self.instantiate(name, &arguments, *span);
                     let args = std::mem::take(args);
-                    *expression = Expr::Call(instance, args, Vec::new(), *span);
+                    let keywords = std::mem::take(keywords);
+                    *expression = Expr::Call(instance, args, keywords, *span);
                 } else {
                     for ty in types.iter_mut() {
                         *ty = self.ty(ty, *span);
@@ -3947,6 +4495,61 @@ fn instance_function(generic: &FunctionAst, types: &[Type]) -> FunctionAst {
     substitute_block(&mut instance.body, &bindings);
     instance
 }
+/// The names in scope. A block notes where it starts with `mark` and undoes what it added with
+/// `restore`, so that leaving a block costs what the block did, not what the function holds.
+#[derive(Default)]
+struct Locals {
+    names: HashMap<String, Local>,
+    /// What each change replaced, oldest first.
+    undo: Vec<(String, Option<Local>)>,
+}
+
+impl Locals {
+    fn get(&self, name: &str) -> Option<&Local> {
+        self.names.get(name)
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    fn insert(&mut self, name: String, local: Local) -> Option<Local> {
+        let previous = self.names.insert(name.clone(), local);
+        self.undo.push((name, previous.clone()));
+        previous
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &Local)> {
+        self.names.iter()
+    }
+
+    fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    fn restore(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            match self.undo.pop() {
+                Some((name, Some(local))) => {
+                    self.names.insert(name, local);
+                }
+                Some((name, None)) => {
+                    self.names.remove(&name);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+impl std::ops::Index<&str> for Locals {
+    type Output = Local;
+
+    fn index(&self, name: &str) -> &Local {
+        &self.names[name]
+    }
+}
+
 struct FnCompiler<'a> {
     ast: &'a FunctionAst,
     signatures: &'a HashMap<String, (usize, Vec<Type>, Type)>,
@@ -3954,6 +4557,16 @@ struct FnCompiler<'a> {
     records: &'a [RecordAst],
     visible_functions: &'a HashMap<String, String>,
     visible_externals: &'a HashMap<String, String>,
+    /// The constants this module sees, by name, and those checked so far.
+    visible_constants: &'a HashMap<String, String>,
+    constants: &'a HashMap<String, Constant>,
+    /// What each module sees, for values built where they are declared.
+    views: &'a ModuleViews<'a>,
+    /// Set while compiling a constant expression to run at compile time.
+    folding: bool,
+    /// Every function that is not generic, by symbol, for the names and defaults of its
+    /// parameters.
+    declarations: &'a HashMap<String, &'a FunctionAst>,
     visible_records: &'a HashSet<String>,
     /// Symbols of functions declared in standard-library modules.
     standard_functions: &'a HashSet<String>,
@@ -3967,7 +4580,7 @@ struct FnCompiler<'a> {
     record_generics: &'a HashMap<String, RecordAst>,
     record_apps: &'a HashMap<String, (String, Vec<Type>)>,
     pending_records: &'a std::cell::RefCell<Vec<(String, Vec<Type>)>>,
-    locals: HashMap<String, Local>,
+    locals: Locals,
     next_local: usize,
     code: Vec<Instruction>,
     loops: Vec<LoopFrame>,
@@ -3980,10 +4593,120 @@ struct FnCompiler<'a> {
     /// Dotted names (`record`, `record.inner`) that some `set` statement assigns a field of; a
     /// record variable with such a name is split into one hidden local per field.
     split_targets: HashSet<String>,
+    /// The type of the value `ON_STACK` stands for.
+    on_stack: Option<Type>,
     /// Nested functions that call each other, by the place each is declared: the group, and which
     /// member the declaration is.
     local_groups: HashMap<(usize, usize), (Rc<LocalFnGroup>, usize)>,
 }
+struct ModuleViews<'a> {
+    functions: &'a HashMap<usize, HashMap<String, String>>,
+    externals: &'a HashMap<usize, HashMap<String, String>>,
+    constants: &'a HashMap<usize, HashMap<String, String>>,
+    scopes: &'a HashMap<usize, ModuleScope>,
+    record_definitions: Vec<RecordDefinition>,
+    /// Default values worked out so far, by function, parameter and type.
+    defaults: std::cell::RefCell<HashMap<String, Value>>,
+}
+/// More than any constant needs: an expression runs no loops.
+const CONSTANT_STEPS: u64 = 100_000_000;
+/// The most values, and bytes of text, one constant may hold.
+const CONSTANT_VALUES: usize = 1_000_000;
+const CONSTANT_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+/// A constant keeps within the collection and text limits, nests no deeper than an artifact
+/// holds, and is bounded as a whole: it may hold the same list many times over.
+fn constant_size(value: &Value, limits: &VmLimits, span: Span) -> Result<(), Diagnostic> {
+    fn walk(value: &Value, depth: usize, values: &mut usize, bytes: &mut usize) -> bool {
+        *values = values.saturating_add(1);
+        if depth > 60 || *values > CONSTANT_VALUES || *bytes > CONSTANT_TEXT_BYTES {
+            return false;
+        }
+        match value {
+            Value::Text(text) => {
+                *bytes = bytes.saturating_add(text.len());
+                *bytes <= CONSTANT_TEXT_BYTES
+            }
+            Value::List(items) => items
+                .iter()
+                .all(|item| walk(item, depth + 1, values, bytes)),
+            Value::Float64List(items) => {
+                *values = values.saturating_add(items.len());
+                *values <= CONSTANT_VALUES
+            }
+            Value::Map(items) => items.iter().all(|(key, item)| {
+                *bytes = bytes.saturating_add(key.len());
+                walk(item, depth + 1, values, bytes)
+            }),
+            Value::Record(_, fields) => fields
+                .iter()
+                .all(|field| walk(field, depth + 1, values, bytes)),
+            Value::OptionSome(inner) | Value::ResultOk(inner) | Value::ResultErr(inner) => {
+                walk(inner, depth + 1, values, bytes)
+            }
+            _ => true,
+        }
+    }
+    let (mut values, mut bytes) = (0, 0);
+    if !walk(value, 0, &mut values, &mut bytes) {
+        return Err(diagnostic(
+            "E_CONST_SIZE",
+            format!("this constant is too large: it may hold at most {CONSTANT_VALUES} values and {CONSTANT_TEXT_BYTES} bytes of text, nested at most 60 deep"),
+            span,
+        ));
+    }
+    let extent = guion_model::Constant::new(Type::Unit, value.clone()).extent;
+    if extent.collection_items > limits.max_collection_items {
+        return Err(diagnostic(
+            "R_COLLECTION_LIMIT",
+            format!(
+                "a list or map in a constant has {} items; the limit is {}",
+                extent.collection_items, limits.max_collection_items
+            ),
+            span,
+        ));
+    }
+    Ok(())
+}
+
+/// The form an artifact's reader builds, so that a program runs alike before and after it is
+/// written: lists of Float64 packed, and no spare room in any list.
+fn shared_form(value: &Value) -> Value {
+    match value {
+        Value::List(items) => Value::from_list_items(items.iter().map(shared_form).collect()),
+        Value::Float64List(items) => {
+            Value::Float64List(Shared::new(items.iter().copied().collect()))
+        }
+        Value::Map(items) => {
+            let mut map = TextMap::new();
+            for (key, item) in items.iter() {
+                map.insert(key.clone(), shared_form(item));
+            }
+            Value::Map(Shared::new(map))
+        }
+        Value::Record(name, fields) => Value::Record(
+            name.clone(),
+            Shared::new(fields.iter().map(shared_form).collect()),
+        ),
+        Value::OptionSome(inner) => Value::OptionSome(Box::new(shared_form(inner))),
+        Value::ResultOk(inner) => Value::ResultOk(Box::new(shared_form(inner))),
+        Value::ResultErr(inner) => Value::ResultErr(Box::new(shared_form(inner))),
+        other => other.clone(),
+    }
+}
+
+fn default_type_error(parameter: &str, actual: &Type, expected: &Type, span: Span) -> Diagnostic {
+    diagnostic(
+        "E_TYPE_ARGUMENT",
+        format!(
+            "default value of `{parameter}` has type {}, but the parameter is {}",
+            type_label(actual),
+            type_label(expected)
+        ),
+        span,
+    )
+}
+
 /// Jumps emitted by `break` and `continue` inside one loop, patched when the loop ends.
 #[derive(Default)]
 struct LoopFrame {
@@ -4006,6 +4729,20 @@ impl<'a> FnCompiler<'a> {
         field_name: &str,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if guion_model::is_set_name(record_name) {
+            return Err(diagnostic(
+                "E_FIELD_UNKNOWN",
+                format!("a {record_name} has no fields"),
+                span,
+            ));
+        }
+        if guion_model::is_tuple_name(record_name) {
+            return Err(diagnostic(
+                "E_FIELD_UNKNOWN",
+                "a tuple has no fields; take it apart with `let a, b = ...`",
+                span,
+            ));
+        }
         if let Some(record) = self
             .records
             .iter()
@@ -4223,6 +4960,197 @@ impl<'a> FnCompiler<'a> {
         self.expr_with_expected(e, None)
     }
 
+    /// The type of a value about to be shown, left on the stack: any that `print` takes.
+    fn shown_operand(&mut self, value: &Expr) -> Result<Type, Diagnostic> {
+        let ty = self.expr(value)?;
+        if self.type_has_task(&ty) {
+            return Err(diagnostic(
+                "E_SCOPE_ESCAPE",
+                "a task belongs to its `together:` block and cannot be turned into text",
+                value.span(),
+            ));
+        }
+        if self.type_has_fn(&ty) {
+            return Err(diagnostic(
+                "E_FN_NOT_SERIALIZABLE",
+                "a type that holds a function value cannot be turned into text",
+                value.span(),
+            ));
+        }
+        Ok(ty)
+    }
+
+    fn text_of(&mut self, value: &Expr, span: Span) -> Result<Type, Diagnostic> {
+        self.shown_operand(value)?;
+        self.emit(Op::Show(guion_model::ShowFunction::ToText), span);
+        Ok(Type::Text)
+    }
+
+    /// `{value:format}` in f-text.
+    fn format_hole(&mut self, args: &[Expr], span: Span) -> Result<Type, Diagnostic> {
+        use guion_model::FormatOperand;
+        let [value, Expr::Text(format, _)] = args else {
+            unreachable!("format_text emits a value and its format")
+        };
+        let operand = match self.shown_operand(value)? {
+            Type::Int => FormatOperand::Int,
+            Type::Float64 => FormatOperand::Float64,
+            Type::Text => FormatOperand::Text,
+            _ => FormatOperand::Other,
+        };
+        guion_model::FormatSpec::parse(format)
+            .and_then(|spec| spec.check(operand))
+            .map_err(|message| {
+                diagnostic(
+                    "E_FSTRING_FORMAT",
+                    format!("bad format `:{format}` in f-text: {message}"),
+                    span,
+                )
+            })?;
+        self.emit(Op::Format(format.clone()), span);
+        Ok(Type::Text)
+    }
+
+    /// Whether evaluating `expr` can do nothing but give its value: it cannot fail or print, so
+    /// a failed `assert` may evaluate it again to report it.
+    fn is_plain_value(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) | Expr::Name(..) => {
+                true
+            }
+            Expr::Field(inner, _, _) => self.is_plain_value(inner),
+            Expr::Unary(_, inner, _) => {
+                matches!(**inner, Expr::Int(..) | Expr::Float(..) | Expr::Bool(..))
+            }
+            Expr::List(items, _) => items.iter().all(|item| self.is_plain_value(item)),
+            Expr::Map(pairs, _) => pairs
+                .iter()
+                .all(|(key, value)| matches!(key, Expr::Text(..)) && self.is_plain_value(value)),
+            Expr::Call(name, args, keywords, _) => {
+                keywords.is_empty()
+                    && (matches!(name.as_str(), "Some" | "None" | "Ok" | "Err")
+                        || self.records.iter().any(|record| record.name == *name))
+                    && args.iter().all(|arg| self.is_plain_value(arg))
+            }
+            _ => false,
+        }
+    }
+
+    /// Keeps the value of an `assert` operand that must not run twice in a hidden local, and
+    /// returns what to read it by.
+    fn assert_operand(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<Expr, Diagnostic> {
+        if self.is_plain_value(expr) {
+            return Ok(expr.clone());
+        }
+        let span = expr.span();
+        let ty = self.expr_with_expected(expr, expected)?;
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.emit(Op::Store(slot), span);
+        let name = format!("%assert{slot}");
+        self.locals.insert(
+            name.clone(),
+            Local {
+                slot,
+                ty,
+                mutable: false,
+                split: None,
+            },
+        );
+        Ok(Expr::Name(name, span))
+    }
+
+    /// `assert(a == b)` (or another comparison) ends in `AssertValues`. With a message,
+    /// `assert(condition, message)`, the failure path, which alone builds the message, ends in
+    /// `AssertFail`.
+    fn assert_with_values(&mut self, args: &[Expr], span: Span) -> Result<(), Diagnostic> {
+        let (condition, message) = match args {
+            [condition] => (condition, None),
+            [condition, message] => (condition, Some(message)),
+            _ => {
+                return Err(diagnostic(
+                    "E_CALL_ARITY",
+                    format!(
+                        "`assert` expects a condition and perhaps a message, got {}",
+                        args.len()
+                    ),
+                    span,
+                ))
+            }
+        };
+        let mut condition = condition.clone();
+        let mut operands = None;
+        if let Expr::Binary(op, left, right, at) = &condition {
+            if is_comparison(op) {
+                let left = self.assert_operand(left, None)?;
+                // A right operand kept aside is typed against the left, as `==` types it.
+                let expected = if self.is_plain_value(right) {
+                    None
+                } else {
+                    let mark = self.code.len();
+                    let ty = self.expr(&left)?;
+                    self.code.truncate(mark);
+                    Some(ty)
+                };
+                let right = self.assert_operand(right, expected.as_ref())?;
+                condition = Expr::Binary(
+                    op.clone(),
+                    Box::new(left.clone()),
+                    Box::new(right.clone()),
+                    *at,
+                );
+                operands = Some((left, right));
+            }
+        }
+        // A comparison without a message takes no branch: its operands, then its `Bool`, then
+        // one instruction that checks it. Each operand is a name, a constant or a hidden local
+        // here, so loading it twice does its work once.
+        if let (Some((left, right)), None) = (&operands, message) {
+            let ty = self.expr(left)?;
+            self.expr_with_expected(right, Some(&ty))?;
+        }
+        if self.expr(&condition)? != Type::Bool {
+            return Err(diagnostic(
+                "E_TYPE_ARGUMENT",
+                "`assert` expects a Bool condition",
+                condition.span(),
+            ));
+        }
+        if operands.is_some() && message.is_none() {
+            self.emit(Op::AssertValues, span);
+            return Ok(());
+        }
+        let failed = self.emit(Op::JumpIfFalse(0), span);
+        let passed = self.emit(Op::Jump(0), span);
+        let start = self.code.len();
+        self.patch(failed, start);
+        if let Some((left, right)) = &operands {
+            // `None`, `Ok(..)` and `[]` take their type from the left operand.
+            let ty = self.expr(left)?;
+            self.expr_with_expected(right, Some(&ty))?;
+        }
+        if let Some(message) = message {
+            let ty = self.expr_with_expected(message, Some(&Type::Text))?;
+            if ty != Type::Text {
+                return Err(diagnostic(
+                    "E_TYPE_ARGUMENT",
+                    format!("the message of `assert` is Text, not {ty:?}"),
+                    message.span(),
+                ));
+            }
+        }
+        self.emit(
+            Op::AssertFail {
+                operands: operands.is_some(),
+                message: message.is_some(),
+            },
+            span,
+        );
+        let end = self.code.len();
+        self.patch(passed, end);
+        Ok(())
+    }
+
     /// Resolve the function argument of a higher-order builtin. A bare name that is not a local
     /// is a named function and emits nothing (the operation carries its index); anything else
     /// must have a function type, and its value is left on the stack.
@@ -4281,57 +5209,11 @@ impl<'a> FnCompiler<'a> {
     }
 
     /// With a `Map[Int, T]` on the stack, leave its keys as a `List[Int]` in ascending order.
-    /// The map stores decimal text, so this reads the sorted-by-text keys, parses each and
-    /// sorts the integers; no operation beyond the existing ones is needed.
-    fn int_map_keys(&mut self, span: Span) -> Result<(), Diagnostic> {
-        self.emit(Op::MapKeys, span);
-        let slot = self.next_local;
-        self.next_local += 1;
-        let hidden = format!("\u{0}int-map-keys{slot}");
-        self.emit(Op::Store(slot), span);
-        self.locals.insert(
-            hidden.clone(),
-            Local {
-                slot,
-                ty: Type::List(Box::new(Type::Text)),
-                mutable: false,
-                split: None,
-            },
-        );
-        let parse = Expr::Lambda(
-            vec![("k".to_owned(), Type::Text, span)],
-            Type::Int,
-            vec![Stmt::Return(
-                Expr::Call(
-                    "unwrap".to_owned(),
-                    vec![Expr::Call(
-                        "text_parse_int".to_owned(),
-                        vec![Expr::Name("k".to_owned(), span)],
-                        Vec::new(),
-                        span,
-                    )],
-                    Vec::new(),
-                    span,
-                ),
-                span,
-            )],
-            span,
-            LambdaKind::Plain,
-        );
-        let sorted = Expr::Call(
-            "sort".to_owned(),
-            vec![Expr::Call(
-                "map_list".to_owned(),
-                vec![Expr::Name(hidden.clone(), span), parse],
-                Vec::new(),
-                span,
-            )],
-            Vec::new(),
+    fn int_map_keys(&mut self, span: Span) {
+        self.emit(
+            Op::Collection(guion_model::CollectionFunction::IntMapKeys),
             span,
         );
-        self.expr(&sorted)?;
-        self.locals.remove(&hidden);
-        Ok(())
     }
 
     /// The outside variables a function literal written in the argument uses, with the literal's
@@ -4527,7 +5409,7 @@ impl<'a> FnCompiler<'a> {
         label: &str,
     ) -> Result<FunctionArgument, Diagnostic> {
         if let Expr::Name(name, span) = arg {
-            if !self.locals.contains_key(name) {
+            if !self.locals.contains_key(name) && !self.visible_constants.contains_key(name) {
                 let Some((index, parameters, result)) = self
                     .visible_functions
                     .get(name)
@@ -5214,7 +6096,7 @@ impl<'a> FnCompiler<'a> {
                         value.span(),
                     ));
                 };
-                if !self.visible_records.contains(&record_name) && !record_name.contains('<') {
+                if !self.visible_records.contains(&record_name) && !is_instance_name(&record_name) {
                     return Err(diagnostic(
                         "E_NAME_UNKNOWN",
                         format!("record type `{record_name}` is not imported into this module"),
@@ -5282,6 +6164,9 @@ impl<'a> FnCompiler<'a> {
                     return Ok(option_type);
                 }
                 let Some(l) = self.locals.get(n).cloned() else {
+                    if let Some(symbol) = self.visible_constants.get(n) {
+                        return self.constant(n, symbol, *s);
+                    }
                     // A bare function name denotes the function value; a local of the same
                     // name wins.
                     if let Some((index, parameters, result)) = self
@@ -5372,6 +6257,9 @@ impl<'a> FnCompiler<'a> {
                     }
                     return Ok(Type::Bool);
                 }
+                if op == "in" {
+                    return self.membership(a, b, *s);
+                }
                 let lt = self.expr(a)?;
                 let rt = self.expr(b)?;
                 if (op == "==" || op == "!=") && (self.type_has_fn(&lt) || self.type_has_fn(&rt)) {
@@ -5431,6 +6319,10 @@ impl<'a> FnCompiler<'a> {
                 for part in parts {
                     match part {
                         FormatPart::Literal(text) => converted.push(Expr::Text(text.clone(), *span)),
+                        // A hole with a format is already Text.
+                        FormatPart::Hole(hole @ Expr::Call(name, ..)) if name == FORMAT_CALL => {
+                            converted.push(hole.clone())
+                        }
                         FormatPart::Hole(hole) => {
                             // Type the hole, then drop the code: the converted call below is
                             // what gets compiled.
@@ -5451,13 +6343,12 @@ impl<'a> FnCompiler<'a> {
                                     Vec::new(),
                                     *span,
                                 ),
-                                other => {
-                                    return Err(diagnostic(
-                                        "E_FSTRING_TYPE",
-                                        format!("a hole in f-text holds Int, Float64 or Text, not {other:?}; convert it first"),
-                                        hole.span(),
-                                    ))
-                                }
+                                _ => Expr::Call(
+                                    TO_TEXT_CALL.to_owned(),
+                                    vec![hole.clone()],
+                                    Vec::new(),
+                                    *span,
+                                ),
                             });
                         }
                     }
@@ -5467,6 +6358,10 @@ impl<'a> FnCompiler<'a> {
                     chain = Expr::Binary("+".to_owned(), Box::new(chain), Box::new(next), *span);
                 }
                 self.expr_with_expected(&chain, expected)
+            }
+            // The value a path update has just read, already on the stack.
+            Expr::Call(name, _, _, _) if name == ON_STACK => {
+                Ok(self.on_stack.take().expect("set_path set the type"))
             }
             Expr::Call(name, _, _, s) if name == "range" && !self.visible_functions.contains_key(name) => {
                 Err(diagnostic(
@@ -5529,6 +6424,7 @@ impl<'a> FnCompiler<'a> {
                     name: format!("lambda@{}:{}", s.line, s.column),
                     type_params: Vec::new(),
                     params: lifted_params,
+                    defaults: Vec::new(),
                     result: result.clone(),
                     body: body.clone(),
                     span: *s,
@@ -5567,7 +6463,12 @@ impl<'a> FnCompiler<'a> {
                     Box::new(result.clone()),
                 ))
             }
-            Expr::GenericCall(name, types, args, s) => {
+            Expr::GenericCall(name, types, args, keywords, s) => {
+                if let Some(set) =
+                    self.set_builtin(name, args, keywords, Some(types), expected, *s)?
+                {
+                    return Ok(set);
+                }
                 let Some(symbol) = self
                     .visible_functions
                     .get(name)
@@ -5580,7 +6481,7 @@ impl<'a> FnCompiler<'a> {
                     ));
                 };
                 let symbol = symbol.clone();
-                self.generic_call(name, &symbol, Some(types), args, *s)
+                self.generic_call(name, &symbol, Some(types), args, keywords, *s)
             }
             Expr::Call(name, args, keywords, s)
                 if !self.locals.contains_key(name)
@@ -5589,21 +6490,21 @@ impl<'a> FnCompiler<'a> {
                         .get(name)
                         .is_some_and(|symbol| self.generics.contains_key(symbol)) =>
             {
-                if let Some((_, _, keyword_span)) = keywords.first() {
-                    return Err(diagnostic(
-                        "E_CALL_KEYWORD",
-                        "a generic call takes positional arguments only",
-                        *keyword_span,
-                    ));
-                }
                 let symbol = self.visible_functions[name].clone();
-                self.generic_call(name, &symbol, None, args, *s)
+                self.generic_call(name, &symbol, None, args, keywords, *s)
             }
             Expr::Call(name, args, keywords, s) => {
                 // A local of function type is called through its value; a local of any other
                 // type leaves the name to the functions and builtins as before.
                 if let Some(local) = self.locals.get(name).cloned() {
                     if let Type::Fn(parameters, result) = &local.ty {
+                        if !keywords.is_empty() {
+                            return Err(diagnostic(
+                                "E_CALL_KEYWORD",
+                                format!("`{name}` is a function value, which takes its arguments by position: it has no parameter names or defaults"),
+                                keywords[0].2,
+                            ));
+                        }
                         if args.len() != parameters.len() {
                             return Err(diagnostic(
                                 "E_CALL_ARITY",
@@ -5613,13 +6514,6 @@ impl<'a> FnCompiler<'a> {
                                     args.len()
                                 ),
                                 *s,
-                            ));
-                        }
-                        if !keywords.is_empty() {
-                            return Err(diagnostic(
-                                "E_CALL_KEYWORD",
-                                "keyword arguments are supported only for declared Python calls",
-                                keywords[0].2,
                             ));
                         }
                         for (arg, expected) in args.iter().zip(parameters.iter()) {
@@ -5639,7 +6533,23 @@ impl<'a> FnCompiler<'a> {
                         return Ok(result.as_ref().clone());
                     }
                 }
-                if let Some(signature) = builtin_catalog::get(name) {
+                if name == FORMAT_CALL {
+                    return self.format_hole(args, *s);
+                }
+                if name == TO_TEXT_CALL {
+                    return self.text_of(&args[0], *s);
+                }
+                // `assert` with a comparison or a message says more when it fails.
+                if name == "assert" && keywords.is_empty() && assert_says_more(args) {
+                    self.assert_with_values(args, *s)?;
+                    self.emit(Op::Const(Value::Unit), *s);
+                    return Ok(Type::Unit);
+                }
+                // These library names came after programs that declare their own.
+                let yields = OWN_FIRST_BUILTINS.contains(&name.as_str())
+                    && (self.visible_functions.contains_key(name)
+                        || self.visible_externals.contains_key(name));
+                if let Some(signature) = builtin_catalog::get(name).filter(|_| !yields) {
                     for (position, arg) in args.iter().enumerate() {
                         if let Some(parameter) = signature.parameters.get(position) {
                             if !(parameter.contains('$')
@@ -5652,6 +6562,13 @@ impl<'a> FnCompiler<'a> {
                             }
                         }
                     }
+                    if !keywords.is_empty() {
+                        return Err(diagnostic(
+                            "E_CALL_KEYWORD",
+                            format!("builtin `{name}` takes its arguments by position"),
+                            keywords[0].2,
+                        ));
+                    }
                     if args.len() != signature.parameters.len() {
                         return Err(diagnostic(
                             "E_CALL_ARITY",
@@ -5663,18 +6580,14 @@ impl<'a> FnCompiler<'a> {
                             *s,
                         ));
                     }
-                    if !keywords.is_empty() {
-                        return Err(diagnostic(
-                            "E_CALL_KEYWORD",
-                            "keyword arguments are supported only for declared Python calls",
-                            keywords[0].2,
-                        ));
-                    }
                     if let Some(result) = self.catalog_fixed_builtin(name, args, *s)? {
                         return Ok(result);
                     }
                     if let Some(result) = self.catalog_array_builtin(name, args, *s)? {
                         return Ok(result);
+                    }
+                    if name == "to_text" {
+                        return self.text_of(&args[0], *s);
                     }
                 }
                 if !keywords.is_empty()
@@ -5704,7 +6617,7 @@ impl<'a> FnCompiler<'a> {
                 {
                     return Err(diagnostic(
                         "E_CALL_KEYWORD",
-                        "keyword arguments are supported only for declared Python calls",
+                        format!("builtin `{name}` takes its arguments by position"),
                         keywords[0].2,
                     ));
                 }
@@ -6330,6 +7243,11 @@ impl<'a> FnCompiler<'a> {
                 if let Some(result) = self.list_toolkit_call(name, args, *s)? {
                     return Ok(result);
                 }
+                if let Some(result) =
+                    self.collection_builtin(name, args, keywords, expected, *s)?
+                {
+                    return Ok(result);
+                }
                 if name == "list_get" || name == "map_get" {
                     if args.len() != 2 {
                         return Err(diagnostic(
@@ -6428,8 +7346,11 @@ impl<'a> FnCompiler<'a> {
                     if args.len() != 1 {
                         return Err(diagnostic("E_CALL_ARITY", "len expects one argument", *s));
                     }
-                    if !matches!(
-                        self.expr(&args[0])?,
+                    let counted = self.expr(&args[0])?;
+                    if set_item(&counted).is_some() {
+                        self.set_keys(&counted, *s);
+                    } else if !matches!(
+                        counted,
                         Type::List(_) | Type::Map(_) | Type::IntMap(_) | Type::Bytes | Type::Text
                     ) {
                         return Err(diagnostic(
@@ -6700,7 +7621,7 @@ impl<'a> FnCompiler<'a> {
                 if let Some((record_index, record)) =
                     self.records.iter().enumerate().find(|(_, record)| {
                         record.name == *name
-                            && (self.visible_records.contains(name) || name.contains('<'))
+                            && (self.visible_records.contains(name) || is_instance_name(name))
                     })
                 {
                     if record.module_id != self.ast.module_id && !record.private_fields.is_empty() {
@@ -6756,6 +7677,12 @@ impl<'a> FnCompiler<'a> {
                         true,
                         kind == ExternalKind::Host,
                     )
+                } else if self.visible_constants.contains_key(name) {
+                    return Err(diagnostic(
+                        "E_NAME_UNKNOWN",
+                        format!("`{name}` is a constant, not a function"),
+                        *s,
+                    ));
                 } else {
                     let mut candidates: Vec<&str> = builtin_catalog::names().collect();
                     candidates.extend(["map_record_get", "map_record_set"]);
@@ -6783,7 +7710,10 @@ impl<'a> FnCompiler<'a> {
                         keywords[0].2,
                     ));
                 }
-                if (!external || host) && args.len() != params.len() {
+                if !external {
+                    return self.user_call(name, index, &params, result, args, keywords, *s);
+                }
+                if host && args.len() != params.len() {
                     return Err(diagnostic(
                         "E_CALL_ARITY",
                         format!(
@@ -6808,42 +7738,12 @@ impl<'a> FnCompiler<'a> {
                     let expected = &params[position];
                     let actual = self.expr_with_expected(arg, Some(expected))?;
                     if actual != *expected {
-                        let standard = !external
-                            && self
-                                .visible_functions
-                                .get(name)
-                                .is_some_and(|symbol| self.standard_functions.contains(symbol));
-                        if standard && self.type_has_task(&actual) {
-                            return Err(diagnostic(
-                                "E_SCOPE_ESCAPE",
-                                format!(
-                                    "a task belongs to its `together:` block and cannot cross the standard-library function `{name}`"
-                                ),
-                                arg.span(),
-                            ));
-                        }
-                        if standard && self.type_has_fn(&actual) && !self.type_has_fn(expected) {
-                            return Err(diagnostic(
-                                "E_FN_NOT_SERIALIZABLE",
-                                format!(
-                                    "a type that holds a function value cannot cross the standard-library function `{name}`"
-                                ),
-                                arg.span(),
-                            ));
-                        }
                         return Err(diagnostic(
                             "E_TYPE_ARGUMENT",
                             format!("argument to `{name}` expects {expected:?}, got {actual:?}"),
                             arg.span(),
                         ));
                     }
-                }
-                if !external && !keywords.is_empty() {
-                    return Err(diagnostic(
-                        "E_CALL_KEYWORD",
-                        "keyword arguments are supported only for declared Python calls",
-                        keywords[0].2,
-                    ));
                 }
                 let mut keyword_names = std::collections::HashSet::new();
                 for (keyword, value, span) in keywords {
@@ -6883,7 +7783,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 let op = if host {
                     Op::HostCall(index, args.len())
-                } else if external {
+                } else {
                     if keywords.is_empty() && args.len() == params.len() {
                         Op::PythonCall(index, args.len())
                     } else {
@@ -6893,14 +7793,229 @@ impl<'a> FnCompiler<'a> {
                             keywords.iter().map(|(name, _, _)| name.clone()).collect(),
                         )
                     }
-                } else {
-                    Op::Call(index, args.len())
                 };
                 self.emit(op, *s);
                 Ok(result)
             }
         }
     }
+    /// Refuses what a constant's value may not hold: anything that is not a literal, an earlier
+    /// constant, or an operation, list, map, record or variant made of those.
+    fn constant_value(&self, expression: &Expr) -> Result<(), Diagnostic> {
+        let refuse = |what: String, span: Span| {
+            Err(diagnostic(
+                "E_CONST_VALUE",
+                format!("{what}; a constant or default value is built from literals and constants, with no function calls"),
+                span,
+            ))
+        };
+        match expression {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::Text(..) => Ok(()),
+            Expr::Name(name, span) => {
+                if name != "None"
+                    && !self.visible_constants.contains_key(name)
+                    && (self.visible_functions.contains_key(name)
+                        || self.visible_externals.contains_key(name))
+                {
+                    return refuse(format!("`{name}` is a function"), *span);
+                }
+                Ok(())
+            }
+            Expr::Unary(_, inner, _) | Expr::Field(inner, _, _) => self.constant_value(inner),
+            Expr::Binary(_, left, right, _) | Expr::Index(left, right, _) => {
+                self.constant_value(left)?;
+                self.constant_value(right)
+            }
+            Expr::List(items, _) => items.iter().try_for_each(|item| self.constant_value(item)),
+            Expr::Map(pairs, _) => pairs.iter().try_for_each(|(key, value)| {
+                self.constant_value(key)?;
+                self.constant_value(value)
+            }),
+            Expr::Interpolated(parts, _) => parts.iter().try_for_each(|part| match part {
+                FormatPart::Hole(inner) => self.constant_value(inner),
+                FormatPart::Literal(_) => Ok(()),
+            }),
+            Expr::Call(name, args, keywords, span) => {
+                let constructor = matches!(
+                    name.as_str(),
+                    "Some" | "Ok" | "Err" | SLICE | TUPLE | FORMAT_CALL
+                ) || (matches!(name.as_str(), "set_of" | "set_new")
+                    && !self.has_own(name))
+                    || self.record_generics.contains_key(name.as_str())
+                    || self.records.iter().any(|record| record.name == *name);
+                if !constructor {
+                    return refuse(format!("`{name}` is a function call"), *span);
+                }
+                args.iter().try_for_each(|arg| self.constant_value(arg))?;
+                keywords
+                    .iter()
+                    .try_for_each(|(_, value, _)| self.constant_value(value))
+            }
+            Expr::GenericCall(name, _, args, keywords, _)
+                if matches!(name.as_str(), "set_of" | "set_new") && !self.has_own(name) =>
+            {
+                args.iter().try_for_each(|arg| self.constant_value(arg))?;
+                keywords
+                    .iter()
+                    .try_for_each(|(_, value, _)| self.constant_value(value))
+            }
+            Expr::GenericCall(name, _, _, _, span) => {
+                refuse(format!("`{name}` is a function call"), *span)
+            }
+            Expr::Lambda(_, _, _, span, _) => refuse("this is a function".to_owned(), *span),
+            Expr::Try(_, span) => refuse("`?` returns from a function".to_owned(), *span),
+        }
+    }
+
+    /// The literal a constant is, when it is one: a number, text or `Bool`, a negated number, or
+    /// another constant that is one.
+    fn constant(&mut self, name: &str, symbol: &str, span: Span) -> Result<Type, Diagnostic> {
+        let constants = self.constants;
+        let Some(constant) = constants.get(symbol) else {
+            return Err(diagnostic(
+                "E_CONST_ORDER",
+                format!("`{name}` is used before it is declared; a constant may use the constants declared above it"),
+                span,
+            ));
+        };
+        self.emit_value(&constant.ty, &constant.value, span);
+        Ok(constant.ty.clone())
+    }
+
+    /// Puts a value built at compile time on the stack. Scalars and short texts are written
+    /// into the instruction; anything larger is one shared constant.
+    fn emit_value(&mut self, ty: &Type, value: &Value, span: Span) {
+        let inline = match value {
+            Value::Int(_) | Value::Float64(_) | Value::Bool(_) | Value::Unit => true,
+            Value::Text(text) => text.len() <= 64,
+            _ => false,
+        };
+        if inline {
+            self.emit(Op::Const(value.clone()), span);
+        } else {
+            self.emit(
+                Op::Constant(Box::new(guion_model::Constant::new(
+                    ty.clone(),
+                    value.clone(),
+                ))),
+                span,
+            );
+        }
+    }
+
+    /// Works out a constant or default value as the module `module_id` sees it: compiles the
+    /// expression and runs it in the interpreter, so that its results and errors are the
+    /// runtime's own. Answers its type, and its value when the type is `expected`.
+    fn fold(
+        &self,
+        module_id: usize,
+        value: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<(Type, Option<Value>), Diagnostic> {
+        let probe = FunctionAst {
+            name: "constant".into(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            defaults: Vec::new(),
+            result: Type::Unit,
+            body: Vec::new(),
+            span: value.span(),
+            public: false,
+            module_id,
+        };
+        let mut folder = FnCompiler {
+            ast: &probe,
+            visible_functions: &self.views.functions[&module_id],
+            visible_externals: &self.views.externals[&module_id],
+            visible_constants: &self.views.constants[&module_id],
+            visible_records: &self.views.scopes[&module_id].records,
+            folding: true,
+            signatures: self.signatures,
+            external_signatures: self.external_signatures,
+            records: self.records,
+            constants: self.constants,
+            views: self.views,
+            declarations: self.declarations,
+            standard_functions: self.standard_functions,
+            generics: self.generics,
+            instance_index: self.instance_index,
+            pending_instances: self.pending_instances,
+            record_generics: self.record_generics,
+            record_apps: self.record_apps,
+            pending_records: self.pending_records,
+            locals: Locals::default(),
+            next_local: 0,
+            code: Vec::new(),
+            loops: Vec::new(),
+            boundary_args: Vec::new(),
+            together_floors: Vec::new(),
+            split_targets: HashSet::new(),
+            on_stack: None,
+            local_groups: HashMap::new(),
+        };
+        folder.constant_value(value)?;
+        let actual = folder.expr_with_expected(value, expected)?;
+        if expected.is_some_and(|expected| *expected != actual) {
+            return Ok((actual, None));
+        }
+        folder.emit(Op::Return, value.span());
+        // A record this value needs is still to be made: this pass is thrown away.
+        if !self.pending_records.borrow().is_empty() {
+            return Ok((actual, Some(Value::Unit)));
+        }
+        let result =
+            self.run_constant(actual.clone(), folder.next_local, folder.code, value.span())?;
+        Ok((actual, Some(result)))
+    }
+
+    fn run_constant(
+        &self,
+        ty: Type,
+        local_count: usize,
+        code: Vec<Instruction>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let artifact = Arc::new(Artifact {
+            format_version: Artifact::CURRENT_VERSION,
+            build_metadata: None,
+            compiled_source_sha256: None,
+            source_name: String::new(),
+            sources: Vec::new(),
+            entry: "constant".into(),
+            functions: vec![Function {
+                name: "constant".into(),
+                parameters: Vec::new(),
+                result: ty,
+                local_count,
+                code,
+            }],
+            externals: Vec::new(),
+            records: self.views.record_definitions.to_vec(),
+        });
+        let limits = VmLimits::default();
+        let mut host = ConstantHost::new(Arc::clone(&artifact), limits);
+        let budget = Arc::new(Budget::new(
+            CONSTANT_STEPS,
+            limits.allocation_limit_bytes,
+            CancellationToken::new(),
+            None,
+        ));
+        let value = run_frames(
+            &mut host,
+            new_vm_frame(&artifact, 0, Vec::new(), 0, None),
+            budget,
+        )
+        .map_err(|error| {
+            diagnostic(
+                &error.code,
+                format!("{} in a constant", error.message),
+                error.trace.first().copied().unwrap_or(span),
+            )
+        })?;
+        constant_size(&value, &limits, span)?;
+        Ok(shared_form(&value))
+    }
+
     /// `Some`, `None`, `Ok` and `Err` build a value of the enclosing function's result type
     /// directly: the bytecode verifier types `MakeSome` and the rest by that result. Anywhere
     /// else, such as `Ok(None)` in a function returning `Result[Option[T], E]` or `Some(1)` as a
@@ -6914,6 +8029,17 @@ impl<'a> FnCompiler<'a> {
         payload: Option<&Type>,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        // A constant is run by itself, where the value is built directly.
+        if self.folding {
+            let op = match constructor {
+                "None" => Op::MakeNone,
+                "Some" => Op::MakeSome,
+                "Ok" => Op::MakeOk,
+                _ => Op::MakeErr,
+            };
+            self.emit(op, span);
+            return Ok(());
+        }
         if self.type_has_task(ty) {
             return Err(diagnostic(
                 "E_SCOPE_ESCAPE",
@@ -6949,6 +8075,7 @@ impl<'a> FnCompiler<'a> {
                             name: format!("lambda@{constructor}/{}", type_label(ty)),
                             type_params: Vec::new(),
                             params,
+                            defaults: Vec::new(),
                             result: ty.clone(),
                             body: vec![Stmt::Return(value, span)],
                             span,
@@ -6963,6 +8090,159 @@ impl<'a> FnCompiler<'a> {
         self.emit(Op::Call(index, usize::from(payload.is_some())), span);
         Ok(())
     }
+    /// A call by name to a function that is not generic: arguments by position and by name,
+    /// defaults for the rest.
+    #[allow(clippy::too_many_arguments)]
+    fn user_call(
+        &mut self,
+        name: &str,
+        index: usize,
+        params: &[Type],
+        result: Type,
+        args: &[Expr],
+        keywords: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let symbol = self.visible_functions[name].clone();
+        let declarations = self.declarations;
+        let function = declarations[&symbol];
+        let given = plan_arguments(name, function, args, keywords, span)?;
+        let in_place = arguments_in_place(&given);
+        let mut temporaries = vec![None; params.len()];
+        let standard = self.standard_functions.contains(&symbol);
+        for &(position, argument) in &given {
+            let expected = &params[position];
+            let actual = self.expr_with_expected(argument, Some(expected))?;
+            if actual != *expected {
+                if standard && self.type_has_task(&actual) {
+                    return Err(diagnostic(
+                        "E_SCOPE_ESCAPE",
+                        format!(
+                            "a task belongs to its `together:` block and cannot cross the standard-library function `{name}`"
+                        ),
+                        argument.span(),
+                    ));
+                }
+                if standard && self.type_has_fn(&actual) && !self.type_has_fn(expected) {
+                    return Err(diagnostic(
+                        "E_FN_NOT_SERIALIZABLE",
+                        format!(
+                            "a type that holds a function value cannot cross the standard-library function `{name}`"
+                        ),
+                        argument.span(),
+                    ));
+                }
+                return Err(diagnostic(
+                    "E_TYPE_ARGUMENT",
+                    format!("argument to `{name}` expects {expected:?}, got {actual:?}"),
+                    argument.span(),
+                ));
+            }
+            if !in_place {
+                temporaries[position] = Some(self.set_aside(argument.span()));
+            }
+        }
+        self.finish_arguments(&symbol, function, params, &temporaries, &given, span)?;
+        self.emit(Op::Call(index, params.len()), span);
+        Ok(result)
+    }
+
+    /// Moves the value on the stack to a hidden local of its own.
+    fn set_aside(&mut self, span: Span) -> usize {
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.emit(Op::Store(slot), span);
+        slot
+    }
+
+    /// Completes the arguments of a call in parameter order. Given arguments that are not yet on
+    /// the stack come from their hidden locals; a parameter that was not given gets its default.
+    fn finish_arguments(
+        &mut self,
+        symbol: &str,
+        function: &FunctionAst,
+        params: &[Type],
+        temporaries: &[Option<usize>],
+        given: &[(usize, &Expr)],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let in_place = arguments_in_place(given);
+        for position in 0..params.len() {
+            if let Some(slot) = temporaries[position] {
+                self.emit(Op::Load(slot), span);
+                self.clear_local(slot, span);
+            } else if !(in_place && position < given.len()) {
+                self.default_value(symbol, function, position, &params[position], span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the default value of a parameter on the stack, as the module that declares the
+    /// function sees it.
+    fn default_value(
+        &mut self,
+        symbol: &str,
+        function: &FunctionAst,
+        position: usize,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let key = format!("{symbol}|{position}|{ty:?}");
+        let cached = self.views.defaults.borrow().get(&key).cloned();
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let written = function.defaults[position]
+                    .as_ref()
+                    .expect("the plan requires a default");
+                let (actual, value) = self.fold(function.module_id, written, Some(ty))?;
+                let Some(value) = value else {
+                    return Err(default_type_error(
+                        &function.params[position].0,
+                        &actual,
+                        ty,
+                        written.span(),
+                    ));
+                };
+                self.views.defaults.borrow_mut().insert(key, value.clone());
+                value
+            }
+        };
+        self.emit_value(ty, &value, span);
+        Ok(())
+    }
+
+    /// Checks each default value of the function being compiled against its parameter's type.
+    fn check_defaults(&mut self) -> Result<(), Diagnostic> {
+        let function = self.ast;
+        for (default, (parameter, expected, _)) in function.defaults.iter().zip(&function.params) {
+            let Some(value) = default else { continue };
+            let mut names = Vec::new();
+            mentioned_names(value, &mut names);
+            if let Some(used) = names.iter().find(|name| {
+                !self.visible_constants.contains_key(name.as_str())
+                    && function.params.iter().any(|(other, _, _)| other == *name)
+            }) {
+                return Err(diagnostic(
+                    "E_CONST_VALUE",
+                    format!("a default value cannot use parameter `{used}`: it is built from literals and constants"),
+                    value.span(),
+                ));
+            }
+            let (actual, folded) = self.fold(function.module_id, value, Some(expected))?;
+            if folded.is_none() {
+                return Err(default_type_error(
+                    parameter,
+                    &actual,
+                    expected,
+                    value.span(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Compiles a call to a generic function: binds its type parameters from the written type
     /// arguments or from the argument types, and calls the instance for those types.
     fn generic_call(
@@ -6971,21 +8251,14 @@ impl<'a> FnCompiler<'a> {
         symbol: &str,
         explicit: Option<&[Type]>,
         args: &[Expr],
+        keywords: &[(String, Expr, Span)],
         span: Span,
     ) -> Result<Type, Diagnostic> {
         let generics = self.generics;
         let generic = &generics[symbol];
-        if args.len() != generic.params.len() {
-            return Err(diagnostic(
-                "E_CALL_ARITY",
-                format!(
-                    "function `{name}` expects {} arguments, got {}",
-                    generic.params.len(),
-                    args.len()
-                ),
-                span,
-            ));
-        }
+        let given = plan_arguments(name, generic, args, keywords, span)?;
+        let in_place = arguments_in_place(&given);
+        let mut temporaries = vec![None; generic.params.len()];
         let mut bindings: HashMap<String, Type> = HashMap::new();
         if let Some(types) = explicit {
             if types.len() != generic.type_params.len() {
@@ -7003,7 +8276,8 @@ impl<'a> FnCompiler<'a> {
                 bindings.insert(parameter.clone(), ty.clone());
             }
         }
-        for (argument, (parameter_name, parameter_type, _)) in args.iter().zip(&generic.params) {
+        for &(position, argument) in &given {
+            let (parameter_name, parameter_type, _) = &generic.params[position];
             let expected =
                 explicit.map(|_| mangle_applied(&substitute_type(parameter_type, &bindings)));
             let actual = self.expr_with_expected(argument, expected.as_ref())?;
@@ -7032,6 +8306,9 @@ impl<'a> FnCompiler<'a> {
                     argument.span(),
                 ));
             }
+            if !in_place {
+                temporaries[position] = Some(self.set_aside(argument.span()));
+            }
         }
         let mut types = Vec::new();
         for parameter in &generic.type_params {
@@ -7046,6 +8323,12 @@ impl<'a> FnCompiler<'a> {
             };
             types.push(ty.clone());
         }
+        let parameters: Vec<Type> = generic
+            .params
+            .iter()
+            .map(|(_, ty, _)| mangle_applied(&substitute_type(ty, &bindings)))
+            .collect();
+        self.finish_arguments(symbol, generic, &parameters, &temporaries, &given, span)?;
         let key = format!("{symbol}|{types:?}");
         let index = match self.instance_index.get(&key) {
             Some(index) => *index,
@@ -7062,7 +8345,7 @@ impl<'a> FnCompiler<'a> {
                 0
             }
         };
-        self.emit(Op::Call(index, args.len()), span);
+        self.emit(Op::Call(index, generic.params.len()), span);
         Ok(mangle_applied(&substitute_type(&generic.result, &bindings)))
     }
     /// `Pair(1, "a")`: a call to a generic record names no type arguments, so they come from
@@ -7367,6 +8650,7 @@ impl<'a> FnCompiler<'a> {
                             name: format!("lambda@{}:{}", def.span.line, def.span.column),
                             type_params: Vec::new(),
                             params,
+                            defaults: Vec::new(),
                             result: def.result.clone(),
                             body,
                             span: def.span,
@@ -7444,6 +8728,15 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 Stmt::Set(name, value, span) => {
+                    let root = name.split('.').next().unwrap_or(name);
+                    if !self.locals.contains_key(root) && self.visible_constants.contains_key(root)
+                    {
+                        return Err(diagnostic(
+                            "E_ASSIGN_IMMUTABLE",
+                            format!("`{root}` is a constant and cannot be assigned; assign a `var` of your own"),
+                            *span,
+                        ));
+                    }
                     if name.contains('.') && !self.locals.contains_key(name) {
                         let root = name.split('.').next().unwrap_or(name);
                         let root_local = self.locals.get(root).ok_or_else(|| {
@@ -7679,9 +8972,11 @@ impl<'a> FnCompiler<'a> {
                     let optimized_local_list_update = optimized_list_push.is_some()
                         || optimized_list_set.is_some()
                         || optimized_array_set.is_some();
+                    let optimized_collection = self.update_in_place(name, &local, value)?;
                     let optimized_local_update = optimized_local_list_update
                         || optimized_json_push.is_some()
-                        || optimized_json_set.is_some();
+                        || optimized_json_set.is_some()
+                        || optimized_collection.is_some();
                     let ty = if optimized_local_update {
                         local.ty.clone()
                     } else if let Some(regrouped) = (local.ty == Type::Text)
@@ -7713,6 +9008,7 @@ impl<'a> FnCompiler<'a> {
                             .or(optimized_list_push)
                             .or(optimized_list_set)
                             .or(optimized_array_set)
+                            .or(optimized_collection)
                             .unwrap_or(Op::Store(local.slot)),
                         *span,
                     );
@@ -7786,6 +9082,15 @@ impl<'a> FnCompiler<'a> {
                         *span,
                     );
                 }
+                // As a statement nothing wants the Unit, so none is made.
+                Stmt::Expr(Expr::Call(name, args, keywords, span), _)
+                    if name == "assert" && keywords.is_empty() && assert_says_more(args) =>
+                {
+                    self.assert_with_values(args, *span)?;
+                }
+                Stmt::Expr(Expr::Call(name, args, _, _), span) if name == SET_PATH => {
+                    self.set_path(args, *span)?;
+                }
                 Stmt::Expr(Expr::Call(name, args, _, _), _) if name == LITERAL_MATCH_CHECK => {
                     let [value, Expr::Text(kind, _), Expr::Text(example, _)] = args.as_slice()
                     else {
@@ -7851,16 +9156,16 @@ impl<'a> FnCompiler<'a> {
                         ));
                     }
                     let branch = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.stmts(yes)?;
                     let jump = self.emit(Op::Jump(0), *span);
                     self.patch(branch, self.code.len());
-                    self.locals = before.clone();
+                    self.locals.restore(before);
                     if !no.is_empty() {
                         self.stmts(no)?;
                     }
                     self.patch(jump, self.code.len());
-                    self.locals = before;
+                    self.locals.restore(before);
                 }
                 Stmt::While(cond, body, span) => {
                     let start = self.code.len();
@@ -7873,14 +9178,14 @@ impl<'a> FnCompiler<'a> {
                         ));
                     }
                     let exit = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.loops.push(LoopFrame {
                         together_depth: self.together_floors.len(),
                         ..LoopFrame::default()
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = before;
+                    self.locals.restore(before);
                     self.emit(Op::Jump(start), *span);
                     let end = self.code.len();
                     self.patch(exit, end);
@@ -7893,11 +9198,11 @@ impl<'a> FnCompiler<'a> {
                 }
                 Stmt::Together(body, span) => {
                     self.emit(Op::TogetherEnter, *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.together_floors.push(self.next_local);
                     self.stmts(body)?;
                     self.together_floors.pop();
-                    self.locals = before;
+                    self.locals.restore(before);
                     self.emit(Op::TogetherExit, *span);
                 }
                 Stmt::For(
@@ -7972,7 +9277,7 @@ impl<'a> FnCompiler<'a> {
                     self.emit(Op::Load(end_slot), *span);
                     self.emit(if step > 0 { Op::Less } else { Op::Greater }, *span);
                     let exit = self.emit(Op::JumpIfFalse(0), *span);
-                    let old_locals = self.locals.clone();
+                    let old_locals = self.locals.mark();
                     let item_slot = self.next_local;
                     self.next_local += 1;
                     self.emit(Op::Load(current_slot), *span);
@@ -7992,7 +9297,7 @@ impl<'a> FnCompiler<'a> {
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = old_locals;
+                    self.locals.restore(old_locals);
                     let advance = self.code.len();
                     self.emit(Op::Load(current_slot), *span);
                     self.emit(Op::Const(Value::Int(BigInt::from_i64(step))), *span);
@@ -8008,15 +9313,26 @@ impl<'a> FnCompiler<'a> {
                         self.patch(jump, advance);
                     }
                 }
+                Stmt::For(_, Expr::Call(call, arguments, _, _), body, span)
+                    if call == FOR_UNPACKED =>
+                {
+                    self.for_unpacked(arguments, body, *span)?;
+                }
                 Stmt::For(name, values, body, span) => {
-                    let item_type = match self.expr(values)? {
+                    let iterated = self.expr(values)?;
+                    let item_type = match iterated {
+                        set if set_item(&set).is_some() => {
+                            let item = set_item(&set).expect("checked by the guard");
+                            self.set_list(&set, &item, values.span())?;
+                            item
+                        }
                         Type::List(item) => *item,
                         Type::Map(_) => {
                             self.emit(Op::MapKeys, values.span());
                             Type::Text
                         }
                         Type::IntMap(_) => {
-                            self.int_map_keys(values.span())?;
+                            self.int_map_keys(values.span());
                             Type::Int
                         }
                         _ => {
@@ -8042,7 +9358,7 @@ impl<'a> FnCompiler<'a> {
                     self.emit(Op::Load(list_slot), *span);
                     self.emit(Op::Load(index_slot), *span);
                     self.emit(Op::Index, *span);
-                    let old_locals = self.locals.clone();
+                    let old_locals = self.locals.mark();
                     if self.locals.contains_key(name) {
                         return Err(diagnostic(
                             "E_NAME_DUPLICATE",
@@ -8068,7 +9384,7 @@ impl<'a> FnCompiler<'a> {
                     });
                     self.stmts(body)?;
                     let frame = self.loops.pop().expect("loop frame was pushed above");
-                    self.locals = old_locals;
+                    self.locals.restore(old_locals);
                     let advance = self.code.len();
                     self.emit(Op::Load(index_slot), *span);
                     self.emit(Op::Const(Value::Int(BigInt::one())), *span);
@@ -8192,14 +9508,14 @@ impl<'a> FnCompiler<'a> {
                         self.emit(Op::Not, *span);
                     }
                     let branch = self.emit(Op::JumpIfFalse(0), *span);
-                    let before = self.locals.clone();
+                    let before = self.locals.mark();
                     self.match_arm(&arms[0], value_slot, &value_type)?;
-                    self.locals = before.clone();
+                    self.locals.restore(before);
                     let skip_false = self.emit(Op::Jump(0), *span);
                     self.patch(branch, self.code.len());
                     self.match_arm(&arms[1], value_slot, &value_type)?;
                     self.patch(skip_false, self.code.len());
-                    self.locals = before;
+                    self.locals.restore(before);
                 }
             }
         }
@@ -8225,7 +9541,7 @@ impl<'a> FnCompiler<'a> {
             (MatchPattern::None(_), Type::Option(_)) => None,
             _ => unreachable!("match arms are type-checked before lowering"),
         };
-        let before = self.locals.clone();
+        let before = self.locals.mark();
         if let Some((name, binding_span, ty, extract)) = binding {
             if self.locals.contains_key(name) {
                 return Err(diagnostic(
@@ -8250,7 +9566,7 @@ impl<'a> FnCompiler<'a> {
             );
         }
         self.stmts(&arm.body)?;
-        self.locals = before;
+        self.locals.restore(before);
         Ok(())
     }
 }
@@ -8354,6 +9670,7 @@ fn check_module_labels(program: &Program, visible: &HashSet<String>) -> Result<(
 #[derive(Default)]
 struct ModuleScope {
     functions: HashMap<String, usize>,
+    constants: HashMap<String, usize>,
     externals: HashMap<String, usize>,
     records: HashSet<String>,
 }
@@ -8361,6 +9678,7 @@ struct ModuleScope {
 #[derive(Clone, Default)]
 struct ModuleExports {
     functions: HashMap<String, usize>,
+    constants: HashMap<String, usize>,
     records: HashMap<String, usize>,
 }
 
@@ -8382,7 +9700,21 @@ fn public_module_exports(
         .filter(|function| function.public)
         .map(|function| function.name.clone())
         .collect::<HashSet<_>>();
+    let local_constants = node
+        .program
+        .constants
+        .iter()
+        .filter(|constant| constant.public)
+        .map(|constant| constant.name.clone())
+        .collect::<HashSet<_>>();
     let mut exports = ModuleExports {
+        constants: node
+            .program
+            .constants
+            .iter()
+            .filter(|constant| constant.public)
+            .map(|constant| (constant.name.clone(), constant.module_id))
+            .collect(),
         functions: node
             .program
             .functions
@@ -8404,9 +9736,33 @@ fn public_module_exports(
             continue;
         }
         let imported = public_module_exports(*imported_id, nodes, sources, memo)?;
-        for (name, owner) in imported.functions {
-            if local_functions.contains(&name) {
+        let clash = |name: &str| {
+            diagnostic(
+                "E_NAME_AMBIGUOUS",
+                format!("public name {name} is exported by more than one public import"),
+                *import_span,
+            )
+            .with_source_name(sources[module_id].clone())
+        };
+        for (name, owner) in imported.constants {
+            if local_functions.contains(&name) || local_constants.contains(&name) {
                 continue;
+            }
+            if exports.functions.contains_key(&name)
+                || exports
+                    .constants
+                    .insert(name.clone(), owner)
+                    .is_some_and(|previous| previous != owner)
+            {
+                return Err(clash(&name));
+            }
+        }
+        for (name, owner) in imported.functions {
+            if local_functions.contains(&name) || local_constants.contains(&name) {
+                continue;
+            }
+            if exports.constants.contains_key(&name) {
+                return Err(clash(&name));
             }
             if let Some(previous_owner) = exports.functions.get(&name) {
                 if *previous_owner != owner {
@@ -8459,12 +9815,20 @@ fn module_scope(program: &Program) -> ModuleScope {
             .iter()
             .map(|f| (f.name.clone(), f.module_id))
             .collect(),
+        constants: program
+            .constants
+            .iter()
+            .map(|c| (c.name.clone(), c.module_id))
+            .collect(),
         records: program.records.iter().map(|r| r.name.clone()).collect(),
     }
 }
 
 fn parse_program(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
     let tokens = lex(source, source_id)?;
+    if let Some(error) = bracket_diagnostic(&tokens) {
+        return Err(error);
+    }
     if let Some(error) = python_recovery_diagnostic(&tokens) {
         return Err(error);
     }
@@ -8473,6 +9837,7 @@ fn parse_program(source: &str, source_id: u32) -> Result<Program, Diagnostic> {
         at: 0,
         module_id: source_id as usize,
         array_elements: Vec::new(),
+        queued: Vec::new(),
     }
     .program()
 }
@@ -8970,6 +10335,7 @@ fn compile_project_with_roots_inner(
         .collect::<Vec<_>>();
     let mut program = Program {
         functions: Vec::new(),
+        constants: Vec::new(),
         externals: Vec::new(),
         records: Vec::new(),
         imports: Vec::new(),
@@ -8986,6 +10352,27 @@ fn compile_project_with_roots_inner(
         program
             .array_elements
             .extend(node.program.array_elements.clone());
+    }
+    // Constants may use those of the modules they import, so imported modules come first.
+    fn imports_first(
+        module_id: usize,
+        nodes: &[ModuleNode],
+        seen: &mut HashSet<usize>,
+        order: &mut Vec<usize>,
+    ) {
+        if seen.insert(module_id) {
+            for (imported, _, _) in &nodes[module_id].imports {
+                imports_first(*imported, nodes, seen, order);
+            }
+            order.push(module_id);
+        }
+    }
+    let mut order = Vec::new();
+    imports_first(0, &nodes, &mut HashSet::new(), &mut order);
+    for module_id in order {
+        program
+            .constants
+            .extend(nodes[module_id].program.constants.clone());
     }
     let has_main = nodes[0]
         .program
@@ -9005,14 +10392,43 @@ fn compile_project_with_roots_inner(
     let mut scopes = HashMap::new();
     for (module_id, node) in nodes.iter().enumerate() {
         let mut scope = module_scope(&node.program);
+        let own = module_scope(&node.program);
+        let declared_here =
+            |name: &str| own.functions.contains_key(name) || own.constants.contains_key(name);
         let mut imported_functions = HashMap::<String, usize>::new();
+        let mut imported_constants = HashMap::<String, usize>::new();
         for (imported_id, import_span, _) in &node.imports {
             let imported = &public_exports[imported_id];
+            let clash = |name: &str| {
+                diagnostic(
+                    "E_NAME_AMBIGUOUS",
+                    format!("public name {name} is exported by more than one direct import"),
+                    *import_span,
+                )
+                .with_source_name(sources[module_id].clone())
+            };
+            for (name, owner) in &imported.constants {
+                if declared_here(name) {
+                    continue;
+                }
+                if imported_functions.contains_key(name)
+                    || imported_constants
+                        .insert(name.clone(), *owner)
+                        .is_some_and(|previous| previous != *owner)
+                {
+                    return Err(clash(name));
+                }
+                scope.constants.insert(name.clone(), *owner);
+            }
             for (name, owner) in &imported.functions {
+                if own.constants.contains_key(name) {
+                    continue;
+                }
+                if imported_constants.contains_key(name) {
+                    return Err(clash(name));
+                }
                 if let Some(previous_owner) = imported_functions.get(name) {
-                    if *previous_owner != *owner
-                        && !module_scope(&node.program).functions.contains_key(name)
-                    {
+                    if *previous_owner != *owner && !own.functions.contains_key(name) {
                         return Err(diagnostic(
                             "E_NAME_AMBIGUOUS",
                             format!(
@@ -9126,6 +10542,18 @@ fn digest_sources(mut sources: Vec<(String, &str)>) -> String {
 fn compile_program(
     source_name: &str,
     sources: Vec<String>,
+    program: Program,
+    scopes: HashMap<usize, ModuleScope>,
+) -> Result<Artifact, Diagnostic> {
+    compile_program_instances(source_name, sources, program, scopes).map_err(|mut error| {
+        error.message = sets::spell_instances(&error.message);
+        error
+    })
+}
+
+fn compile_program_instances(
+    source_name: &str,
+    sources: Vec<String>,
     mut program: Program,
     scopes: HashMap<usize, ModuleScope>,
 ) -> Result<Artifact, Diagnostic> {
@@ -9167,6 +10595,10 @@ fn compile_program(
         ));
     }
     program.records = ordinary_records;
+    sets::declare_own_set(
+        record_generics.contains_key("Set")
+            || program.records.iter().any(|record| record.name == "Set"),
+    );
     let mut record_instances: Vec<RecordInstance> = Vec::new();
     {
         let mut resolver = RecordResolver {
@@ -9176,6 +10608,15 @@ fn compile_program(
         };
         for function in &mut program.functions {
             resolver.function(function);
+            for default in function.defaults.iter_mut().flatten() {
+                resolver.expr(default);
+            }
+        }
+        for constant in &mut program.constants {
+            if let Some(ty) = &mut constant.ty {
+                *ty = resolver.ty(ty, constant.span);
+            }
+            resolver.expr(&mut constant.value);
         }
         for external in &mut program.externals {
             let span = external.span;
@@ -9419,6 +10860,7 @@ fn compile_program_pass(
         if module_scope
             .functions
             .get(name)
+            .or_else(|| module_scope.constants.get(name))
             .is_some_and(|owner| *owner != external.module_id)
         {
             return Err(diagnostic(
@@ -9569,8 +11011,86 @@ fn compile_program_pass(
         })
         .map(|function| function_symbol(function.module_id, &function.name))
         .collect();
+    check_constant_names(program, &record_names, records_state.generics)?;
+    let visible_constants_by_module: HashMap<usize, HashMap<String, String>> = scopes
+        .iter()
+        .map(|(module_id, scope)| {
+            (
+                *module_id,
+                scope
+                    .constants
+                    .iter()
+                    .map(|(name, owner)| (name.clone(), function_symbol(*owner, name)))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut constants: HashMap<String, Constant> = HashMap::new();
+    // Each constant is checked as the one `let` of a function of its own, whose code is thrown
+    // away: a use builds the value where it stands.
+    let checks: Vec<FunctionAst> = program
+        .constants
+        .iter()
+        .map(|constant| FunctionAst {
+            name: constant.name.clone(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            defaults: Vec::new(),
+            result: Type::Unit,
+            body: vec![Stmt::Let(
+                constant.name.clone(),
+                false,
+                constant.ty.clone(),
+                constant.value.clone(),
+                constant.span,
+            )],
+            span: constant.span,
+            public: constant.public,
+            module_id: constant.module_id,
+        })
+        .collect();
+    let record_definitions: Vec<RecordDefinition> = program
+        .records
+        .iter()
+        .map(|record| RecordDefinition {
+            name: record_name(&record.name, &program.enums),
+            fields: record
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, (name, ty, _))| RecordField {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    labels: record
+                        .field_labels
+                        .get(index)
+                        .map(|labels| labels.iter().map(|(label, _)| label.clone()).collect())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        })
+        .collect();
+    let views = ModuleViews {
+        functions: &visible_functions_by_module,
+        externals: &visible_externals_by_module,
+        constants: &visible_constants_by_module,
+        scopes,
+        record_definitions,
+        defaults: Default::default(),
+    };
+    let declarations: HashMap<String, &FunctionAst> = program
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function_symbol(function.module_id, &function.name),
+                function,
+            )
+        })
+        .collect();
     let mut functions = Vec::new();
-    for f in &program.functions {
+    for (position, f) in checks.iter().chain(&program.functions).enumerate() {
+        let constant = program.constants.get(position);
         let mut compiler = FnCompiler {
             ast: f,
             signatures: &signatures,
@@ -9578,6 +11098,11 @@ fn compile_program_pass(
             records: &program.records,
             visible_functions: &visible_functions_by_module[&f.module_id],
             visible_externals: &visible_externals_by_module[&f.module_id],
+            visible_constants: &visible_constants_by_module[&f.module_id],
+            constants: &constants,
+            views: &views,
+            folding: false,
+            declarations: &declarations,
             visible_records: &scopes[&f.module_id].records,
             standard_functions: &standard_functions,
             generics: records_state.functions,
@@ -9586,15 +11111,17 @@ fn compile_program_pass(
             record_generics: records_state.generics,
             record_apps: records_state.apps,
             pending_records: records_state.pending,
-            locals: HashMap::new(),
+            locals: Locals::default(),
             next_local: 0,
             code: Vec::new(),
             loops: Vec::new(),
             boundary_args: Vec::new(),
             together_floors: Vec::new(),
             split_targets: split_targets_of(&f.body),
+            on_stack: None,
             local_groups: HashMap::new(),
         };
+        compiler.check_defaults()?;
         for (name, ty, span) in &f.params {
             let slot = compiler.next_local;
             compiler.next_local += 1;
@@ -9624,6 +11151,37 @@ fn compile_program_pass(
                 "a function cannot return a task or a channel: they belong to their `together:` block",
                 f.span,
             ));
+        }
+        if let Some(constant) = constant {
+            if let Some(ty) = &constant.ty {
+                if !type_is_known(ty, &record_names)
+                    || !type_is_visible(ty, &scopes[&constant.module_id].records)
+                {
+                    return Err(diagnostic(
+                        "E_TYPE_UNKNOWN",
+                        format!("unknown type `{ty:?}`"),
+                        constant.span,
+                    ));
+                }
+            }
+            compiler.constant_value(&constant.value)?;
+            // The statement is the type check; the value comes from running the expression.
+            compiler.folding = true;
+            compiler.stmts(&f.body)?;
+            let ty = compiler.locals[&constant.name].ty.clone();
+            let (_, value) = compiler.fold(constant.module_id, &constant.value, Some(&ty))?;
+            let value = value.ok_or_else(|| {
+                diagnostic(
+                    "E_TYPE_MISMATCH",
+                    "constant has another type",
+                    constant.span,
+                )
+            })?;
+            constants.insert(
+                function_symbol(constant.module_id, &constant.name),
+                Constant { ty, value },
+            );
+            continue;
         }
         compiler.stmts(&f.body)?;
         if f.result == Type::Unit {
@@ -9684,31 +11242,60 @@ fn compile_program_pass(
                 result: external.result.clone(),
             })
             .collect(),
-        records: program
-            .records
-            .iter()
-            .map(|record| RecordDefinition {
-                name: record.name.clone().into(),
-                fields: record
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (name, ty, _))| RecordField {
-                        name: name.clone(),
-                        ty: ty.clone(),
-                        labels: record
-                            .field_labels
-                            .get(index)
-                            .map(|labels| labels.iter().map(|(label, _)| label.clone()).collect())
-                            .unwrap_or_default(),
-                    })
-                    .collect(),
-            })
-            .collect(),
+        records: views.record_definitions,
     };
     guion_model::validate_sort_comparator_effects(&artifact)
         .map_err(|message| diagnostic("E_SORT_EFFECT", message, Span::default()))?;
     Ok(artifact)
+}
+
+/// A constant's name is its own: no other constant, function or external of the module has it,
+/// and no record or built-in value of the program does.
+fn check_constant_names(
+    program: &Program,
+    records: &HashSet<String>,
+    generics: &HashMap<String, RecordAst>,
+) -> Result<(), Diagnostic> {
+    let mut declared = HashSet::new();
+    for constant in &program.constants {
+        let name = constant.name.as_str();
+        let duplicate =
+            |message: String| Err(diagnostic("E_NAME_DUPLICATE", message, constant.span));
+        if matches!(name, "None" | "Some" | "Ok" | "Err" | "true" | "false") {
+            return duplicate(format!("`{name}` is already a built-in name"));
+        }
+        if records.contains(name) || generics.contains_key(name) {
+            return duplicate(format!("`{name}` is both a constant and a record"));
+        }
+        let here = |module_id: usize, other: &str| module_id == constant.module_id && other == name;
+        if program.functions.iter().any(|f| here(f.module_id, &f.name))
+            || program.externals.iter().any(|f| here(f.module_id, &f.name))
+        {
+            return duplicate(format!("`{name}` is both a constant and a function"));
+        }
+        if !declared.insert((constant.module_id, name)) {
+            return duplicate(format!(
+                "constant {name} is declared more than once in this module"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The artifact name of a record; the record an `enum` lowered to carries its variants.
+fn record_name(name: &str, enums: &[EnumAst]) -> guion_model::RecordName {
+    let variants = enums
+        .iter()
+        .find(|declared| declared.name == name)
+        .map(|declared| {
+            declared
+                .variants
+                .iter()
+                .map(|variant| (variant.name.clone(), variant.fields.len()))
+                .collect()
+        })
+        .unwrap_or_default();
+    guion_model::RecordName::of_enum(name, variants)
 }
 
 /// What a builtin's non-generic argument is, for the `E_FN_NOT_SERIALIZABLE` message.
@@ -9765,7 +11352,7 @@ fn type_is_known(ty: &Type, records: &std::collections::HashSet<String>) -> bool
 
 fn type_is_visible(ty: &Type, records: &HashSet<String>) -> bool {
     match ty {
-        Type::Record(name) => records.contains(name) || name.contains('<'),
+        Type::Record(name) => records.contains(name) || is_instance_name(name),
         Type::NativeResource(name) => matches!(
             name.as_str(),
             "FileReader"
@@ -9818,6 +11405,8 @@ fn host_wire_type_problem(ty: &Type, records: &[RecordAst]) -> Option<String> {
             | Type::Json => None,
             Type::List(item) | Type::Map(item) | Type::Option(item) => walk(item, records, seen),
             Type::Result(ok, err) => walk(ok, records, seen).or_else(|| walk(err, records, seen)),
+            Type::Record(name) if guion_model::is_set_name(name) => Some("a Set".into()),
+            Type::Record(name) if guion_model::is_tuple_name(name) => Some("a tuple".into()),
             Type::Record(name) => {
                 if seen.contains(name) {
                     return None;

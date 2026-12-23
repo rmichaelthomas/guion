@@ -34,6 +34,8 @@ fn format_failure(message: Text, path: Text) -> StdError:
     return StdError("E_FRAME_FORMAT", path + ": " + message, path, 0, 0)
 
 fn std_failure(problem: StdError, path: Text) -> StdError:
+    if limit_error(problem):
+        return problem
     return StdError("E_FRAME_FORMAT", path + ": " + problem.code + ": " + problem.message, path, 0, 0)
 
 # Whether the path is an `http://` or `https://` address.

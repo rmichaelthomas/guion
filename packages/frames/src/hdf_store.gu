@@ -377,6 +377,8 @@ fn hs_old_bytes(f: H5File, at: Int, upto: Int) -> Result[Bytes, StdError]:
         Ok(data):
             return Ok(data)
         Err(problem):
+            if text_ends_with(file_error_code(problem), "_LIMIT"):
+                return Err(StdError(file_error_code(problem), file_error_message(problem), f.path, 0, 0))
             return Err(h5_limit(file_error_message(problem)))
 
 # The first bytes of the old file with the superblock changed to name the new root group and the new end of the file.

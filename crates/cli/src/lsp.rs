@@ -67,14 +67,15 @@ fn is_name_char(character: char) -> bool {
 }
 
 fn declared_symbols(text: &str) -> Vec<Symbol> {
-    let lines: Vec<&str> = text.lines().collect();
+    let (starts, lines): (Vec<usize>, Vec<_>) = crate::logical_lines(text).into_iter().unzip();
     let mut symbols = Vec::new();
-    for (index, raw) in lines.iter().enumerate() {
+    for (position, raw) in lines.iter().enumerate() {
+        let index = starts[position];
         let trimmed = raw.trim_start();
         let indent = raw.len() - trimmed.len();
         let declaration = trimmed.strip_prefix("pub ").unwrap_or(trimmed);
-        let doc = if index > 0 && lines[index - 1].trim_start().starts_with('#') {
-            lines[index - 1]
+        let doc = if position > 0 && lines[position - 1].trim_start().starts_with('#') {
+            lines[position - 1]
                 .trim_start()
                 .trim_start_matches('#')
                 .trim()
@@ -89,6 +90,19 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                 .collect()
         };
         if indent == 0 {
+            if let Some(rest) = declaration.strip_prefix("let ") {
+                let name = take_name(rest);
+                if !name.is_empty() {
+                    symbols.push(Symbol {
+                        name,
+                        kind: "constant",
+                        line: index,
+                        signature: declaration.trim_end().to_owned(),
+                        doc,
+                    });
+                }
+                continue;
+            }
             if let Some(rest) = declaration.strip_prefix("fn ") {
                 let name = take_name(rest);
                 if !name.is_empty() {
@@ -109,7 +123,7 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                         continue;
                     }
                     let mut signature = format!("{keyword}{name}");
-                    for member in lines.iter().skip(index + 1) {
+                    for (at, member) in lines.iter().enumerate().skip(position + 1) {
                         if !member.starts_with(' ') && !member.trim().is_empty() {
                             break;
                         }
@@ -124,7 +138,7 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
                                 symbols.push(Symbol {
                                     name: variant,
                                     kind: "variant",
-                                    line: index + signature.lines().count() - 1,
+                                    line: starts[at],
                                     signature: format!(
                                         "{} variant of {name}: {}",
                                         "enum",
@@ -149,10 +163,9 @@ fn declared_symbols(text: &str) -> Vec<Symbol> {
             .strip_prefix("let ")
             .or_else(|| trimmed.strip_prefix("var "))
         {
-            let name = take_name(rest);
-            if !name.is_empty() {
+            for name in crate::declared_names(rest) {
                 symbols.push(Symbol {
-                    name,
+                    name: name.to_owned(),
                     kind: "variable",
                     line: index,
                     signature: trimmed.to_owned(),
@@ -319,6 +332,7 @@ fn completion_items(text: &str) -> Vec<Value> {
                 "function" => 3,
                 "record" | "enum" => 22,
                 "variant" => 20,
+                "constant" => 21,
                 _ => 6,
             };
             items.push(json!({"label": symbol.name, "kind": kind, "detail": symbol.signature.lines().next().unwrap_or("")}));

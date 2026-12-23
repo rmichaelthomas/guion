@@ -71,12 +71,19 @@ fn functions_that_return_int_float_bool_and_text_lists_have_machine_code() {
 #[cfg(feature = "jit")]
 #[test]
 fn the_interpreter_gets_the_lists_native_functions_return() {
-    // `main` prints lists, so it runs in the interpreter and receives each list from machine
+    // `main` prints a map, so it runs in the interpreter and receives each list from machine
     // code; it then updates them, so the capacity of what came back matters for the charges.
+    // Without the map it is machine code too.
     let source = format!(
         "{MAKE}fn main() -> Unit:\n    var a = make(9)\n    set a = list_push(a, 1)\n    var b = make_floats(5)\n    set b = list_push(b, 2.5)\n    var c = make_flags(3)\n    set c = list_push(c, true)\n    var d = make_words(5)\n    set d = list_push(d, \"z\")\n    print(a)\n    print(b)\n    print(c)\n    print(d)\n    let e: List[Int] = make(0)\n    print(e)\n    print(make_floats(0))\n"
     );
-    let (_, names) = same_compiled(&source);
+    let (lists, names) = same_compiled(&source);
+    assert_compiled(
+        &names,
+        &["main", "make", "make_floats", "make_flags", "make_words"],
+    );
+    let (out, names) = same_compiled(&format!("{source}    print({{\"a\": 1}})\n"));
+    assert_eq!(out, format!("{lists}{{\"a\": 1}}\n"));
     assert_compiled(&names, &["make", "make_floats", "make_flags", "make_words"]);
     assert_not_compiled(&names, &["main"]);
 }

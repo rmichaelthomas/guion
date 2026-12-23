@@ -627,11 +627,16 @@ impl Forgetful {
 // ---------------------------------------------------------------------------------------------
 // H10: a binary tree per hash (qualities 10 and 11).
 
+/// The positions a new match tree has room for before it grows with the input.
+const FIRST_TREE_NODES: usize = 1 << 19;
+
 pub struct BinaryTree {
     window_mask: usize,
     buckets: Vec<u32>,
     invalid_pos: u32,
     forest: Vec<u32>,
+    /// The most positions the forest keeps.
+    nodes: usize,
 }
 
 const TREE_BUCKET_BITS: u32 = 17;
@@ -645,11 +650,20 @@ impl BinaryTree {
         let window_mask = (1usize << lgwin) - 1;
         let invalid_pos = 0u32.wrapping_sub(window_mask as u32);
         BinaryTree {
+            nodes: num_nodes,
             window_mask,
             buckets: vec![invalid_pos; 1 << TREE_BUCKET_BITS],
             invalid_pos,
-            forest: vec![0; 2 * num_nodes],
+            // Two entries for each position seen, up to two for each place in the window.
+            forest: vec![0; 2 * num_nodes.min(FIRST_TREE_NODES)],
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_forest(&mut self, needed: usize) {
+        self.forest
+            .resize(needed.next_power_of_two().min(2 * self.nodes), 0);
     }
 
     #[inline(always)]
@@ -680,6 +694,12 @@ impl BinaryTree {
         best_len: &mut usize,
         mut matches: Option<(&mut Vec<BackwardMatch>, usize)>,
     ) {
+        // Positions arrive before anything that points at them, so this covers every node
+        // the walk below reads.
+        let needed = self.right_child_index(cur_ix) + 1;
+        if needed > self.forest.len() {
+            self.grow_forest(needed);
+        }
         let cur_ix_masked = cur_ix & ring_buffer_mask;
         let max_comp_len = max_length.min(MAX_TREE_COMP_LENGTH);
         let should_reroot_tree = max_length >= MAX_TREE_COMP_LENGTH;

@@ -98,7 +98,7 @@ impl Drop for Together {
 struct TaskParts {
     tape: Option<Arc<tape::Tape>>,
     artifact: Arc<Artifact>,
-    native_constants: Arc<Vec<Value>>,
+    native_constants: Arc<crate::NativeConstants>,
     registers: Arc<RegisterPrograms>,
     native_code: Option<Arc<NativeCode>>,
     native_enabled: bool,
@@ -125,6 +125,7 @@ impl TaskParts {
         database_roots.extend(policy.additional_file_roots.iter().cloned());
         database_roots.extend(policy.file_root_aliases.values().cloned());
         Instance {
+            limit_refused: false,
             program_hash: Arc::new(String::new()),
             host_functions: self.host_functions,
             tape: self.tape,

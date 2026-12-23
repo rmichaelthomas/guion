@@ -333,6 +333,11 @@ pub fn decompress(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure> {
                     Err(error) if error.code == "E_COMPRESS_LIMIT" && allowed == block_max => {
                         return Err(corrupt("a block holds more than the frame's block size"));
                     }
+                    // The failure names the ceiling of the whole call, not what was left of
+                    // it: a caller tells its own size from the run's limit by that number.
+                    Err(error) if error.code == "E_COMPRESS_LIMIT" => {
+                        return Err(limit_failure(limit as u64));
+                    }
                     Err(error) => return Err(error),
                 }
             } else {
@@ -401,5 +406,18 @@ mod tests {
         bytes.extend(compress(b"world"));
         assert_eq!(decompress(&bytes, 100).unwrap(), b"hello world");
         assert_eq!(decompress(&bytes, 5).unwrap_err().code, "E_COMPRESS_LIMIT");
+    }
+
+    #[test]
+    fn a_ceiling_passed_in_a_later_block_is_named_whole() {
+        // Three blocks of 64 KiB and more; one byte short of the whole.
+        let data = vec![7u8; 200_000];
+        let failed = decompress(&compress(&data), 199_999).unwrap_err();
+        assert_eq!(failed.code, "E_COMPRESS_LIMIT");
+        assert!(
+            failed.message.contains(" 199999 bytes"),
+            "{}",
+            failed.message
+        );
     }
 }

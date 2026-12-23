@@ -145,14 +145,14 @@ fn push_building_charges_like_the_interpreter_at_every_limit() {
 // ---- Ownership: who else holds the list ----
 
 #[test]
-fn an_alias_keeps_the_function_in_the_interpreter_and_both_observe_the_update() {
+fn both_names_of_a_list_observe_an_update_as_in_the_interpreter() {
     // `let ys = xs` makes two holders; pushing to one must leave the other as it was, and the
-    // push after the alias is charged as a copy by the interpreter. Machine code does not take
-    // the function, so the results and charges are the interpreter's own.
+    // push after the alias is charged as a copy by the interpreter. Machine code compares the
+    // two names when it updates one, and copies and charges as the interpreter does.
     let source = "fn aliased(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let ys = xs\n    set xs = list_push(xs, 99)\n    set xs = list_set(xs, 0, 7)\n    return len(ys) * 1000 + len(xs) + ys[0] * 100000 + xs[0]\n\nfn main() -> Unit:\n    print(aliased(5))\n    print(aliased(0 + 12))\n";
     let (out, names) = same_compiled(source);
     assert_eq!(out, "5013\n12020\n");
-    assert!(!names.iter().any(|name| name == "aliased"), "{names:?}");
+    assert_compiled(&names, &["aliased"]);
     sweep_limits(source, 100..2_000, 37, &[100_000, 5_000, 2_500, 1_200, 700]);
 }
 
@@ -187,9 +187,10 @@ fn a_list_stored_is_not_owned_and_a_captured_one_is_copied_at_its_next_push() {
     let source = "record Box:\n    items: List[Int]\n    n: Int\n\nfn boxed(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let b = Box(xs, n)\n    set xs = list_push(xs, 77)\n    return len(b.items) * 100 + len(xs)\n\nfn captured(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set i = i + 1\n    let f = fn(x: Int) -> Int: x + len(xs)\n    set xs = list_push(xs, 5)\n    return f(1) * 100 + len(xs)\n\nfn nested(n: Int) -> Int:\n    var xs: List[Int] = []\n    var rows: List[List[Int]] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i)\n        set rows = list_push(rows, xs)\n        set i = i + 1\n    return len(rows) * 1000 + len(rows[n - 1])\n\nfn main() -> Unit:\n    print(boxed(4))\n    print(captured(6))\n    print(nested(5))\n";
     let (out, names) = same_compiled(source);
     assert_eq!(out, "405\n707\n5005\n");
-    for name in ["boxed", "nested"] {
-        assert!(!names.iter().any(|candidate| candidate == name), "{name}");
-    }
+    assert!(!names.iter().any(|name| name == "boxed"), "{names:?}");
+    // The row pushed is held by the list of rows from then on, so its next push copies it.
+    #[cfg(feature = "jit")]
+    assert!(names.iter().any(|name| name == "nested"), "{names:?}");
     // A closure holding the list is one more holder until the next push, which copies the list
     // in machine code as in the interpreter.
     #[cfg(feature = "jit")]
@@ -281,15 +282,12 @@ fn a_cancelled_building_loop_stops_with_the_same_error() {
 #[cfg(feature = "jit")]
 #[test]
 fn for_loops_over_built_and_passed_lists_are_machine_code() {
-    // `for x in xs` copies the list into a hidden local; with no update of any list after the
-    // copy the two names are the same list for good, so the function is still provably safe.
+    // `for x in xs` gives the list a second name, a hidden local. With no update of any list
+    // after that the two are the same list for good; where there is one, they are compared.
     let source = "fn total(xs: List[Int]) -> Int:\n    var sum = 0\n    for x in xs:\n        set sum = sum + x\n    return sum\n\nfn built(n: Int) -> Int:\n    var xs: List[Int] = []\n    var i = 0\n    while i < n:\n        set xs = list_push(xs, i * i % 11)\n        set i = i + 1\n    var sum = 0\n    for x in xs:\n        set sum = sum + x\n    return sum + total(xs)\n\nfn growing(n: Int) -> Int:\n    var xs: List[Int] = [1]\n    var sum = 0\n    for round in range(0, n):\n        for x in xs:\n            set sum = sum + x\n        set xs = list_push(xs, round)\n    return sum + len(xs)\n\nfn main() -> Unit:\n    print(built(0))\n    print(built(25))\n    print(growing(6))\n    print(total([4, 5, 6]))\n";
     let (out, names) = same_compiled(source);
-    assert_compiled(&names, &["total", "built"]);
-    assert!(
-        !names.iter().any(|name| name == "growing"),
-        "an update after the copy keeps it in the interpreter: {names:?}"
-    );
+    // `growing` updates its list after the copy, on every turn of the outer loop.
+    assert_compiled(&names, &["total", "built", "growing"]);
     assert!(!out.is_empty());
     sweep_limits(
         source,

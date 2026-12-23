@@ -379,6 +379,8 @@ fn sas_header_text(piece: Bytes, codec: SasCodec) -> Result[Text, StdError]:
         Ok(found):
             return Ok(found.unique[0])
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(sas_failure("a name in the header is not " + codec.name + " text: " + problem.message))
 
 # Text in a single-byte code page of codepages.gu (the bytes below 128 are ASCII).
@@ -512,6 +514,8 @@ fn sas_open_src(data: Bytes, encoding: Text, path: Text, file_total: Int) -> Res
             Ok(items):
                 set scan = items
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(sas_failure(problem.message))
         set body = ((len(data) - header_length) // page_length) * 5
     var page_start = header_length
@@ -535,6 +539,8 @@ fn sas_open_src(data: Bytes, encoding: Text, path: Text, file_total: Int) -> Res
                     Ok(items):
                         set scan = items
                     Err(problem):
+                        if limit_error(problem):
+                            return Err(problem)
                         return Err(sas_failure(problem.message))
                 set body = pages_here * 5
                 set page_index = 0
@@ -766,6 +772,8 @@ fn sas_matrix(book: SasBook, first: Int, count: Int) -> Result[Bytes, StdError]:
                     Ok(rows_bytes):
                         set pieces = list_push(pieces, rows_bytes)
                     Err(problem):
+                        if limit_error(problem):
+                            return Err(problem)
                         return Err(sas_failure(problem.message))
         set seen = seen + rows_here
     return Ok(bytes_join(pieces))

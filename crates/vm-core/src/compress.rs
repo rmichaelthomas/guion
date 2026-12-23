@@ -30,7 +30,19 @@ pub fn failure(code: &'static str, message: impl Into<String>) -> CompressFailur
     }
 }
 
+thread_local! {
+    static CEILING_REACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a decompression on this thread stopped at its ceiling since the last call, which clears
+/// it. A run's ceiling is cut by the memory it has left, so a host that reruns work refused for
+/// memory asks this as well as the allocation pool.
+pub fn take_ceiling_reached() -> bool {
+    CEILING_REACHED.with(|reached| reached.replace(false))
+}
+
 pub fn limit_failure(limit: u64) -> CompressFailure {
+    CEILING_REACHED.with(|reached| reached.set(true));
     failure(
         "E_COMPRESS_LIMIT",
         format!("decompressed output would exceed the ceiling of {limit} bytes"),

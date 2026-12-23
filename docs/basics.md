@@ -1,6 +1,6 @@
 # The basics list
 
-**Version 1, as of Guion 0.15.0.**
+**Version 1, as of Guion 0.16.0.**
 
 This is the list of tasks a small program usually needs, with the function that covers each. The claim it supports is exactly this one: **Guion covers the basics as of this list.** It is not a claim that Guion covers everything a program might need, and the list is versioned so the claim can be checked: a test (`crates/cli/tests/basics_list.rs`) fails if any function named in the "Covered by" column is missing from the shipped standard library or the built-in functions.
 
@@ -12,15 +12,19 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 
 | Basic | Covered by | Notes |
 |---|---|---|
-| Print and write to standard error | `print`, `eprint` | |
+| Print and write to standard error | `print`, `eprint` | An enum value shows as it is written, `Circle(3)`. |
+| Format values into text | `to_text`, `format_float` | f-text holds any printable value and takes a format, `f"{price:>10,.2f}"`. |
 | Read and write a whole file | `read_text`, `read_bytes`, `write_text`, `write_text_atomic`, `write_bytes` | Needs a file grant; `write_text_atomic` replaces a file in one step. |
 | Read a file line by line | `file_open_lines`, `file_next_line`, `file_close` | Streams, so memory stays bounded. |
 | Files and directories | `fs_exists`, `fs_size`, `fs_list_dir`, `fs_walk`, `fs_disk_usage`, `fs_free_space`, `fs_is_link`, `fs_make_link`, `fs_open_writer`, `fs_write`, `fs_close_writer`, `fs_make_dir`, `fs_copy`, `fs_rename`, `fs_remove`, `fs_remove_all`, `fs_temp_dir` | `fs_walk` is a built-in, not part of `std:fs`; `fs_disk_usage`, `fs_free_space` and `fs_is_link` need `import "std:fs"` and the file-read grant; `fs_make_link` needs the file-write grant. |
 | File paths | `path_join`, `path_basename`, `path_dirname`, `path_extension`, `path_normalize` | |
-| Text | `len`, `text_slice`, `text_find`, `text_starts_with`, `text_ends_with`, `text_split`, `text_join`, `text_trim`, `text_replace`, `text_chars`, `text_casefold`, `text_normalize` | |
+| Text | `len`, `text_slice`, `text_find`, `text_starts_with`, `text_ends_with`, `text_split`, `text_join`, `text_trim`, `text_replace`, `text_chars`, `text_casefold`, `text_normalize`, `text_repeat`, `text_pad_left`, `text_pad_right` | |
 | Parse and format numbers | `text_parse_integer`, `text_parse_float`, `text_parse_decimal`, `int_to_text`, `float_to_text`, `int_to_float`, `float_to_int` | |
 | Maths | `math_abs`, `math_pow`, `math_floor`, `math_round`, `math_log`, `math_sin`, `sqrt` | |
-| Lists and maps | `list_push`, `list_get`, `list_set`, `map_get`, `map_set`, `map_has` | |
+| Part of a list, text or bytes; test membership | `list_slice`, `text_slice`, `bytes_slice`, `list_contains`, `map_has` | `xs[1:3]`, `x in xs`, `x not in xs`. |
+| Sets | `set_of`, `set_new`, `set_add`, `set_remove`, `set_has`, `set_union`, `set_intersection`, `set_difference`, `set_to_list` | `Set[Int]` and `Set[Text]`, with `len`, `in` and `for`. |
+| Change an item of a list or map | `list_set`, `map_set` | `set xs[i] = v`, `set m[k] += 1`, also through fields. |
+| Lists and maps | `list_push`, `list_get`, `list_set`, `list_insert`, `list_remove`, `map_get`, `map_set`, `map_has`, `map_remove`, `map_keys`, `map_values` |`for k, v in m` walks keys with values and `for i, x in enumerate(xs)` numbers items. A tuple `(a, b)` returns or holds several values; `let a, b = f()` takes it apart. |
 | Slice, join, search and gather lists | `list_slice`, `list_concat`, `list_reverse`, `list_contains`, `list_index_of`, `list_count`, `list_take` | Each returns a new list; two lists also join with the `+` operator. |
 | Number lists and their totals | `list_range`, `list_range_step`, `list_sum`, `list_min`, `list_max` | `list_range(0, 5)` is `[0, 1, 2, 3, 4]`; `list_min` and `list_max` give an `Option`. |
 | Sorting | `sort`, `sort_by`, `sort_by_int_key`, `list_argsort` | `list_argsort` gives the indices that sort a list; `list_take(xs, list_argsort(keys))` orders `xs` by `keys`. |
@@ -44,7 +48,7 @@ Functions in the `std:` modules need `import "std:MODULE"`; the built-in functio
 | Logging | `log_info`, `log_warn`, `log_error`, `log_open` | |
 | Version numbers | `parse_version`, `compare_versions` | |
 | Run work on several threads | `parallel_map` | |
-| Test a program | `assert` | Run with `guion test`. |
+| Test a program | `assert` | Run with `guion test`. A failed comparison shows both sides; `assert(ok, "message")` shows the message. |
 
 ## Deliberately not covered
 

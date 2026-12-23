@@ -42,9 +42,19 @@ pub use grants::{
     DenialRecord, GrantAnswer, GrantAnswerRecord, GrantAsker, GrantBroker, GrantKind, GrantRequest,
 };
 mod native_arena;
+mod native_constants;
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+mod native_paths;
+mod native_rows;
 mod replay_skip;
 pub use native_arena::native_safepoint_reclamations;
 use native_arena::*;
+#[cfg(feature = "jit")]
+#[doc(hidden)]
+pub use native_backend::live_native_modules;
+use native_constants::NativeConstants;
+use native_paths::*;
+use native_rows::*;
 mod http_client;
 mod json_decode;
 use http_client::*;
@@ -231,7 +241,7 @@ fn main() -> Int:
         arena.attach_runtime_context(
             std::ptr::null_mut(),
             std::sync::Arc::new(artifact),
-            std::sync::Arc::new(Vec::new()),
+            std::sync::Arc::new(crate::NativeConstants::default()),
             budget.clone(),
             guion_vm_core::VmLimits::default(),
         );
@@ -739,20 +749,10 @@ fn local_date_from_unix_time_ms(_unix_time_ms: i64) -> Result<(i32, i32, i32), S
 
 /// The text and byte constants native code addresses by handle. They depend only on the
 /// artifact, so an instance builds the table once, not on every native entry.
-fn native_constant_table(artifact: &Artifact) -> Arc<Vec<Value>> {
+fn native_constant_table(artifact: &Artifact) -> Arc<NativeConstants> {
     #[cfg(test)]
     ARTIFACT_SCAN_TALLY.with(|scans| scans.set(scans.get() + 1));
-    Arc::new(
-        artifact
-            .functions
-            .iter()
-            .flat_map(|function| function.code.iter())
-            .filter_map(|instruction| match &instruction.op {
-                Op::Const(value @ (Value::Text(_) | Value::Bytes(_))) => Some(value.clone()),
-                _ => None,
-            })
-            .collect(),
-    )
+    Arc::new(NativeConstants::literals(artifact))
 }
 
 fn share_artifact(artifact: Artifact) -> Arc<Artifact> {
@@ -831,7 +831,7 @@ impl Runtime {
     /// limits and tape, that shares the prototype's verified and register-compiled artifact and
     /// its machine code. Loading verifies and compiles the whole program, which costs far more
     /// than running one small test, so a test runner loads once, calls
-    /// [`Instance::prepare_native`], and forks an instance per test. The policy must have the
+    /// [`Prototype::prepare`], and forks an instance per test. The policy must have the
     /// same limits as the prototype's (machine code is built for them).
     pub fn fork(
         &self,
@@ -903,6 +903,7 @@ impl Runtime {
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
             steps_used: 0,
+            limit_refused: false,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1013,6 +1014,7 @@ impl Runtime {
             replay_skip_stderr: replay_skip::ReplaySkip::default(),
             closed: false,
             steps_used: 0,
+            limit_refused: false,
             worker_threads: HashSet::new(),
             cancelled: None,
             #[cfg(feature = "python-interop")]
@@ -1063,7 +1065,33 @@ impl Prototype {
     /// on), and switch the reference counts of its constants to atomic ones, as `parallel_map`
     /// does before it starts workers. Call this before [`Runtime::fork`].
     pub fn prepare(&mut self) {
-        self.0.ensure_native(0, false);
+        self.prepare_roots(None);
+    }
+
+    /// [`Prototype::prepare`] for forks that are only entered at the functions named: what none
+    /// of them reaches is left out of machine code, which a program with a large package is
+    /// quicker to start for. Another function can be entered still, and runs in the interpreter.
+    pub fn prepare_entries<'a>(&mut self, entries: impl IntoIterator<Item = &'a str>) {
+        let roots: Vec<usize> = entries
+            .into_iter()
+            .filter_map(|name| {
+                self.0
+                    .artifact
+                    .functions
+                    .iter()
+                    .position(|function| function.name == name)
+            })
+            .collect();
+        self.prepare_roots(Some(&roots));
+    }
+
+    /// The functions that are machine code, once the prototype is prepared.
+    pub fn native_function_names(&self) -> Vec<String> {
+        self.0.native_function_names()
+    }
+
+    fn prepare_roots(&mut self, roots: Option<&[usize]>) {
+        self.0.ensure_native(roots, false);
         self.0.artifact.share_across_threads();
         self.0.registers.share_across_threads();
     }
@@ -1782,7 +1810,7 @@ pub struct Instance {
     /// Which functions can reach an outside effect, as `parallel_map` asked for them.
     parallel_effects: BTreeMap<usize, bool>,
     artifact: Arc<Artifact>,
-    native_constants: Arc<Vec<Value>>,
+    native_constants: Arc<NativeConstants>,
     registers: Arc<RegisterPrograms>,
     native: Option<NativeBackend>,
     native_code: Option<Arc<NativeCode>>,
@@ -1847,13 +1875,16 @@ pub struct Instance {
     channels: Arc<tasks::ChannelTable>,
     /// The commands this instance started in the background.
     processes: background::ProcessTable,
+    /// Whether a limit of the run refused the latest invocation something.
+    limit_refused: bool,
     /// Instructions the latest invocation consumed.
     steps_used: u64,
 }
 
 impl Instance {
-    /// Compile the artifact to machine code once, when machine code is on.
-    fn ensure_native(&mut self, index: usize, profiled: bool) {
+    /// Compile the artifact to machine code once, when machine code is on: what `roots` reach, or
+    /// all of it.
+    fn ensure_native(&mut self, roots: Option<&[usize]>, profiled: bool) {
         if !(self.native_enabled && !self.native_compile_attempted) {
             return;
         }
@@ -1874,6 +1905,21 @@ impl Instance {
                 list_push: native_list_push as *const () as *const u8,
                 list_push_value: native_list_push_value as *const () as *const u8,
                 list_push_local_counted: native_list_push_local_counted as *const () as *const u8,
+                collections: [
+                    native_row_take as *const () as *const u8,
+                    native_row_put as *const () as *const u8,
+                    native_rows_enter as *const () as *const u8,
+                    native_list_push_held as *const () as *const u8,
+                    native_list_set_held as *const () as *const u8,
+                    native_list_insert as *const () as *const u8,
+                    native_list_remove as *const () as *const u8,
+                    native_holds_value as *const () as *const u8,
+                    native_row_alone as *const () as *const u8,
+                    native_update_path as *const () as *const u8,
+                    native_map_list as *const () as *const u8,
+                    native_map_item as *const () as *const u8,
+                    native_lists_equal as *const () as *const u8,
+                ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
                 array_f64_raise: native_array_f64_raise as *const () as *const u8,
@@ -1881,6 +1927,7 @@ impl Instance {
                 array_sum_f64: native_array_sum_f64 as *const () as *const u8,
                 list_argsort: native_list_argsort as *const () as *const u8,
                 charge_record: native_charge_record as *const () as *const u8,
+                charge_copy: native_charge_copy as *const () as *const u8,
                 make_function: native_make_function as *const () as *const u8,
                 resolve_function: native_resolve_function as *const () as *const u8,
                 higher_order: native_higher_order as *const () as *const u8,
@@ -1943,6 +1990,11 @@ impl Instance {
                     native_direct_frames_6 as *const () as *const u8,
                     native_direct_frames_7 as *const () as *const u8,
                     native_direct_frames_8 as *const () as *const u8,
+                    native_direct_show_1 as *const () as *const u8,
+                    native_direct_show_2 as *const () as *const u8,
+                    native_direct_collection_1 as *const () as *const u8,
+                    native_direct_collection_2 as *const () as *const u8,
+                    native_direct_collection_3 as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -1956,14 +2008,22 @@ impl Instance {
                 flush_tick: native_flush_tick as *const () as *const u8,
             },
             profiled,
-            self.native_whole_program_entry.then_some(index),
-            self.policy.call_depth_limit,
-            self.policy.max_integer_digits,
+            roots,
+            &self.policy.vm_limits(),
         );
-        if let Some(native) = self.native.as_ref() {
-            self.native_code = Some(native.shared_code());
+        if let Some(native) = self.native.as_mut() {
+            let code = native.shared_code();
+            self.native_constants = code.constants();
+            self.native_code = Some(code);
             self.native_compilations.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the last invocation was refused something by a limit of the run, even if the
+    /// program carried on: an `Err` value such as `E_BYTES_LIMIT`, or a decompression cut at the
+    /// memory the run had left.
+    pub fn was_refused_by_a_limit(&self) -> bool {
+        self.limit_refused
     }
 
     /// Instructions the latest invocation consumed, including one that failed. The browser
@@ -3319,6 +3379,9 @@ impl Instance {
             return Ok(());
         }
         if guion_vm_core::run_list_instruction(&mut json_context, &self.policy.vm_limits())? {
+            return Ok(());
+        }
+        if guion_vm_core::run_collection_instruction(&mut json_context, &self.policy.vm_limits())? {
             return Ok(());
         }
         if guion_vm_core::run_radix_instruction(&mut json_context, &self.policy.vm_limits())? {
@@ -6058,13 +6121,7 @@ impl Instance {
 
     pub fn native_compile_profile(&self) -> guion_json::Value {
         self.native.as_ref().map_or_else(
-            || {
-                NativeBackend::eligibility_profile_json(
-                    &self.artifact,
-                    self.policy.call_depth_limit,
-                    self.policy.max_integer_digits,
-                )
-            },
+            || NativeBackend::eligibility_profile_json(&self.artifact, &self.policy.vm_limits()),
             NativeBackend::compile_profile_json,
         )
     }
@@ -6144,7 +6201,10 @@ impl Instance {
             cancellation,
             runtime_profile.clone(),
         ));
-        self.ensure_native(index, runtime_profile.is_some());
+        self.ensure_native(
+            self.native_whole_program_entry.then_some(&[index][..]),
+            runtime_profile.is_some(),
+        );
         for (value, ty) in args.iter().zip(&self.artifact.functions[index].parameters) {
             if let Some(at) = self
                 .recent_results
@@ -6175,8 +6235,15 @@ impl Instance {
                 Span::default(),
             )?;
         }
+        let mut args = args;
+        for value in &mut args {
+            guion_vm_core::adopt_record_names(value, &self.artifact.records);
+        }
+        guion_vm_core::compress::take_ceiling_reached();
         let result = self.invoke_inner(index, args, 0, Arc::clone(&budget));
         self.steps_used = budget.steps_used();
+        self.limit_refused =
+            budget.allocation.was_refused() | guion_vm_core::compress::take_ceiling_reached();
         if let Ok(value) = &result {
             if matches!(value, Value::Record(..) | Value::List(_) | Value::Map(_)) {
                 if self.recent_results.len() == RECENT_RESULTS_KEPT {
@@ -6610,6 +6677,12 @@ impl Instance {
         let entry_list_items = args
             .iter()
             .map(|value| match value {
+                // Machine code reads a constant where it is.
+                Value::List(_) | Value::Float64List(_)
+                    if self.native_constants.holds_list(value) =>
+                {
+                    0
+                }
                 Value::List(items) => items.len(),
                 Value::Float64List(items) => items.len(),
                 _ => 0,
@@ -6731,13 +6804,25 @@ impl Instance {
             .native_code
             .as_ref()
             .is_some_and(|code| code.owner_sensitive(index));
+        // A function that updates rows of a list of rows finds who else holds one from the rows
+        // it was handed (see `native_rows`).
+        let updates_rows = self
+            .native_code
+            .as_ref()
+            .is_some_and(|code| code.updates_rows(index));
         native_arena.entry_lists_changed = false;
         let encoded_arguments = if scalar_arguments {
             Some(Vec::new())
         } else {
             args.iter()
                 .zip(&f.parameters)
-                .map(|(value, ty)| match (value, ty) {
+                .enumerate()
+                .map(|(position, (value, ty))| match (value, ty) {
+                    (list, Type::List(item))
+                        if native_arena.constant_list_handle(list, item).is_some() =>
+                    {
+                        native_arena.constant_list_handle(list, item)
+                    }
                     (Value::Int(integer), Type::Int) => integer.to_i64(),
                     (Value::Float64(float), Type::Float64) => Some(float.get().to_bits() as i64),
                     // Native code reads a Bool parameter as a raw 0 or 1. Without this arm the
@@ -6764,6 +6849,7 @@ impl Instance {
                             owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
+                            row: ROW_FREE,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
                         Some((&**native_arena.float_lists.last()? as *const NativeFloatList) as i64)
@@ -6798,6 +6884,7 @@ impl Instance {
                             owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
+                            row: ROW_FREE,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
                         let address =
@@ -6830,6 +6917,7 @@ impl Instance {
                             owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
+                            row: ROW_FREE,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
                         Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
@@ -6855,6 +6943,7 @@ impl Instance {
                             owned: owner_sensitive && Shared::strong_count(items) == 1,
                             copy_on_write: false,
                             inline_storage: false,
+                            row: ROW_FREE,
                             inline: [0; NATIVE_INLINE_LIST_ITEMS],
                         }));
                         Some((&**native_arena.int_lists.last()? as *const NativeIntList) as i64)
@@ -6907,6 +6996,7 @@ impl Instance {
                                         owned: false,
                                         copy_on_write: false,
                                         inline_storage: false,
+                                        row: ROW_FREE,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
                                     (&**native_arena.float_lists.last()? as *const NativeFloatList)
@@ -6940,6 +7030,7 @@ impl Instance {
                                         owned: false,
                                         copy_on_write: false,
                                         inline_storage: false,
+                                        row: ROW_FREE,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
                                     (&**native_arena.float_lists.last()? as *const NativeFloatList)
@@ -6962,6 +7053,7 @@ impl Instance {
                                         owned: false,
                                         copy_on_write: false,
                                         inline_storage: false,
+                                        row: ROW_FREE,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
                                     (&**native_arena.int_lists.last()? as *const NativeIntList)
@@ -6984,6 +7076,7 @@ impl Instance {
                                         owned: false,
                                         copy_on_write: false,
                                         inline_storage: false,
+                                        row: ROW_FREE,
                                         inline: [0; NATIVE_INLINE_LIST_ITEMS],
                                     }));
                                     (&**native_arena.int_lists.last()? as *const NativeIntList)
@@ -7039,7 +7132,13 @@ impl Instance {
                         if matches!(&**item, Type::List(row) if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text)) =>
                     {
                         match &**item {
-                            Type::List(row) => native_arena.store_native_rows(value, row),
+                            Type::List(row) => {
+                                let handle = native_arena.store_native_rows(value, row)?;
+                                if updates_rows {
+                                    native_arena.note_entry_rows(handle, position);
+                                }
+                                Some(handle)
+                            }
                             _ => None,
                         }
                     }
@@ -7055,6 +7154,9 @@ impl Instance {
                             .iter()
                             .position(|record| record.name == *name)?;
                         native_arena.store_native_record_list(value, record_index)
+                    }
+                    (Value::List(_), Type::List(item)) if matches!(**item, Type::Map(_)) => {
+                        native_arena.store_native_value_list(value)
                     }
                     (_, Type::List(_)) => None,
                     // An array held by nothing but the argument is the function's own, as the
@@ -7206,6 +7308,14 @@ impl Instance {
                                     };
                                     word += 1;
                                     let field = match field_type {
+                                        Type::List(_)
+                                            if native_arena.constant_origin(*encoded).is_some() =>
+                                        {
+                                            native_arena
+                                                .constant_origin(*encoded)
+                                                .cloned()
+                                                .unwrap_or(Value::Unit)
+                                        }
                                         Type::Int => Value::Int(BigInt::from_i64(*encoded)),
                                         Type::Float64 => Value::Float64(
                                             Float64::new(f64::from_bits(*encoded as u64)).unwrap(),
@@ -7440,6 +7550,27 @@ impl Instance {
                             {
                                 native_arena
                                     .list_result_value(outcome.value, item)
+                                    .ok_or_else(|| {
+                                        RuntimeError::new(
+                                            "R_NATIVE_RESULT",
+                                            "native function returned an invalid list handle",
+                                            f.code
+                                                .last()
+                                                .map(|instruction| instruction.span)
+                                                .unwrap_or_default(),
+                                        )
+                                    })?
+                            }
+                            Type::List(item)
+                                if matches!(&**item, Type::List(row)
+                                    if matches!(**row, Type::Int | Type::Float64 | Type::Bool | Type::Text))
+                                    && native_arena.handle_list(outcome.value).is_some() =>
+                            {
+                                let Type::List(row) = &**item else {
+                                    unreachable!("the guard found a list of rows")
+                                };
+                                native_arena
+                                    .rows_result(outcome.value, row, args)
                                     .ok_or_else(|| {
                                         RuntimeError::new(
                                             "R_NATIVE_RESULT",
@@ -10138,7 +10269,7 @@ struct ParallelItems {
     captured: Option<Shared<Vec<Value>>>,
     values: Arc<Vec<Value>>,
     artifact: Arc<Artifact>,
-    native_constants: Arc<Vec<Value>>,
+    native_constants: Arc<NativeConstants>,
     registers: Arc<RegisterPrograms>,
     policy: HostPolicy,
     native_enabled: bool,
@@ -10415,6 +10546,7 @@ impl ParallelItems {
         };
         let lane_name = lane.clone();
         let mut worker = Instance {
+            limit_refused: false,
             program_hash: Arc::new(String::new()),
             host_functions: Arc::clone(&self.host_functions),
             tape: self.tape.clone(),
@@ -10917,6 +11049,7 @@ unsafe extern "C" fn native_make_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: true,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             descriptor.data = descriptor.inline.as_mut_ptr();
@@ -10933,6 +11066,7 @@ unsafe extern "C" fn native_make_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: true,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             descriptor.data = descriptor.inline.as_mut_ptr();
@@ -10962,6 +11096,7 @@ unsafe extern "C" fn native_make_list(
             owned: true,
             copy_on_write: false,
             inline_storage: false,
+            row: ROW_FREE,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
         (&mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList).cast()
@@ -10984,6 +11119,7 @@ unsafe extern "C" fn native_make_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: true,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             descriptor.inline[..count].copy_from_slice(encoded);
@@ -11000,6 +11136,7 @@ unsafe extern "C" fn native_make_list(
             owned: true,
             copy_on_write: false,
             inline_storage: false,
+            row: ROW_FREE,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
         (&mut **arena.int_lists.last_mut().unwrap() as *mut NativeIntList).cast()
@@ -11020,6 +11157,7 @@ unsafe extern "C" fn native_make_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: true,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             descriptor.inline[..count].copy_from_slice(encoded);
@@ -11036,6 +11174,7 @@ unsafe extern "C" fn native_make_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: false,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             }));
             (&mut **arena.handle_lists.last_mut().unwrap() as *mut NativeHandleList).cast()
@@ -11082,9 +11221,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
         }
         let list_len = descriptor.len;
         // A copy of a list the interpreter holds as boxed values is one of boxed values.
-        let boxed = arena
-            .boxed_float_lists
-            .contains(&(descriptor as *const NativeFloatList as usize));
+        let boxed = arena.float_list_is_boxed(list as i64);
         let bytes = if boxed {
             size_of::<Vec<Value>>().saturating_add(list_len.saturating_mul(size_of::<Value>()))
         } else {
@@ -11121,6 +11258,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: true,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             copied.inline[..list_len].copy_from_slice(source);
@@ -11134,10 +11272,10 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             }
             return address.cast();
         }
-        let Some(storage) = arena.float_storage.get(descriptor.storage_id) else {
-            return std::ptr::null_mut();
-        };
-        let mut copied = storage.clone();
+        // SAFETY: a descriptor's data holds `len` floats while the arena lives.
+        let mut copied =
+            unsafe { std::slice::from_raw_parts(descriptor.data.cast::<Float64>(), list_len) }
+                .to_vec();
         copied[index] = value;
         arena.record_list_set_copy(list_len, bytes);
         let storage_id = arena.float_storage.len();
@@ -11154,6 +11292,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             owned: true,
             copy_on_write: false,
             inline_storage: false,
+            row: ROW_FREE,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
         let address = &mut **arena.float_lists.last_mut().unwrap() as *mut NativeFloatList;
@@ -11193,10 +11332,8 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             arena.record_list_set_copy(list_len, bytes);
             return arena.allocate_inline_int(source, index, value);
         }
-        let Some(storage) = arena.int_storage.get(descriptor.storage_id) else {
-            return std::ptr::null_mut();
-        };
-        let mut copied = storage.clone();
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        let mut copied = unsafe { std::slice::from_raw_parts(descriptor.data, list_len) }.to_vec();
         copied[index] = value;
         arena.record_list_set_copy(list_len, bytes);
         let storage_id = arena.int_storage.len();
@@ -11208,6 +11345,7 @@ unsafe fn native_list_set_impl<const ITEM_KIND: i64, const ALWAYS_COPY: bool>(
             owned: true,
             copy_on_write: false,
             inline_storage: false,
+            row: ROW_FREE,
             inline: [0; NATIVE_INLINE_LIST_ITEMS],
         }));
         (&mut **arena.int_lists.last_mut().unwrap() as *mut NativeIntList).cast()
@@ -11272,9 +11410,12 @@ native_list_set_entry!(native_list_set_bool_local, NATIVE_LIST_BOOL_KIND, false)
 /// is a `Vec` grown by the same rule as the interpreter's, so a list that was built the same way
 /// has the same capacity in both tiers.
 ///
-/// Returns 1 when the value was appended. Returns 0 when nothing was changed, and the function
-/// runs again in the interpreter, which raises whatever error applies: a list that is not owned,
-/// a full list, a value outside the limits, or an allocation the budget refuses.
+/// A list that is not marked owned is a constant or part of one, which the interpreter finds held
+/// twice: the push makes the local a copy, charged as one.
+///
+/// Returns the list the local holds after the push. Returns 0 when nothing was changed, and the
+/// function runs again in the interpreter, which raises whatever error applies: a full list, a
+/// value outside the limits, or an allocation the budget refuses.
 unsafe extern "C" fn native_list_push(
     arena: *mut NativeListArena,
     list: *mut std::ffi::c_void,
@@ -11285,6 +11426,18 @@ unsafe extern "C" fn native_list_push(
         return 0;
     }
     let arena = unsafe { &mut *arena };
+    // SAFETY: every kind of list descriptor has the mark at the same place.
+    let list = if unsafe { (*list.cast::<NativeIntList>()).owned } {
+        list
+    } else {
+        let rows = kind == NATIVE_LIST_HANDLE_KIND && is_native_list(arena, value);
+        // SAFETY: the list is one the arena or the program holds.
+        match unsafe { native_list_shared_copy(arena, list as i64, kind, rows) } {
+            Some(copy) => copy as usize as *mut std::ffi::c_void,
+            None => return 0,
+        }
+    };
+    let handle = list as i64;
     let Some(limits) = arena.runtime_context.as_ref().map(|context| {
         (
             context.limits.max_integer_digits,
@@ -11362,7 +11515,7 @@ unsafe extern "C" fn native_list_push(
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();
-            1
+            handle
         }
         NATIVE_LIST_FLOAT_KIND => {
             let Some(item) = Float64::new(f64::from_bits(value as u64)) else {
@@ -11429,7 +11582,7 @@ unsafe extern "C" fn native_list_push(
             storage.push(item);
             descriptor.data = storage.as_mut_ptr().cast::<u64>();
             descriptor.len = storage.len();
-            1
+            handle
         }
         NATIVE_LIST_HANDLE_KIND | NATIVE_LIST_RECORD_KIND.. => {
             // A record of scalars: the list keeps the arena's copy of its words as the item.
@@ -11444,42 +11597,12 @@ unsafe extern "C" fn native_list_push(
                 None
             };
             let mut pushed_row = false;
-            let value = if record_index.is_some() {
-                value
-            } else {
-                // A Text item: the handle must name a text within the limit; an Array item, an
-                // array the arena holds.
-                // A record the arena holds as a value (one with a Text, Array or other field
-                // that is not a block of words) is checked as the interpreter checks a pushed
-                // value.
-                let record_limits = arena
-                    .runtime_context
-                    .as_ref()
-                    .map(|context| &context.limits);
-                // A row: the descriptor of a list machine code made, whose items were checked
-                // when they were made.
-                let row = arena.int_list(value).is_some()
-                    || arena.float_list(value).is_some()
-                    || arena.handle_list(value).is_some();
-                pushed_row = row;
-                let within = row
-                    || arena
-                        .constant_value(value)
-                        .or_else(|| arena.value(value))
-                        .is_some_and(|item| match item {
-                            Value::Text(text) => text.len() <= limits.1,
-                            Value::Array(_) => true,
-                            Value::Record(_, _) => record_limits.is_some_and(|limits| {
-                                guion_vm_core::stored_limit_error(item, limits, Span::default())
-                                    .is_none()
-                            }),
-                            _ => false,
-                        });
-                if !within {
-                    return 0;
+            if record_index.is_none() {
+                match handle_item(arena, value) {
+                    Some(list) => pushed_row = list,
+                    None => return 0,
                 }
-                value
-            };
+            }
             let descriptor = unsafe { &mut *(list.cast::<NativeHandleList>()) };
             if !descriptor.owned || descriptor.len >= max_items {
                 return 0;
@@ -11535,19 +11658,158 @@ unsafe extern "C" fn native_list_push(
             // A row pushed into the list is held by it too: the interpreter finds two holders
             // from now on, so nothing updates the row in place.
             if pushed_row {
-                let address = value as usize;
-                if let Some(row) = arena.int_lists.find_address_mut(address) {
-                    row.owned = false;
-                } else if let Some(row) = arena.float_lists.find_address_mut(address) {
-                    row.owned = false;
-                } else if let Some(row) = arena.handle_lists.find_address_mut(address) {
-                    row.owned = false;
-                }
+                arena.row_enters(value);
             }
-            1
+            handle
         }
         _ => 0,
     }
+}
+
+/// Whether `value` is a list machine code made.
+fn is_native_list(arena: &NativeListArena, value: i64) -> bool {
+    arena.int_list(value).is_some()
+        || arena.float_list(value).is_some()
+        || arena.handle_list(value).is_some()
+}
+
+/// Whether what the handle `value` names is a list machine code made, where a list may hold it:
+/// such a list, whose items were checked when they were made, a text within the limit, an array
+/// the arena holds, or a record the arena holds as a value (one with a Text, Array or other field
+/// that is not a block of words) or a map the interpreter would store. `None` for anything else.
+fn handle_item(arena: &NativeListArena, value: i64) -> Option<bool> {
+    let Some(item) = arena.constant_value(value).or_else(|| arena.value(value)) else {
+        return is_native_list(arena, value).then_some(true);
+    };
+    let limits = &arena.runtime_context.as_ref()?.limits;
+    let fits = match item {
+        Value::Text(text) => text.len() <= limits.max_text_bytes,
+        Value::Array(_) => true,
+        Value::Record(_, _) | Value::Map(_) => {
+            guion_vm_core::stored_limit_error(item, limits, Span::default()).is_none()
+        }
+        _ => false,
+    };
+    fits.then_some(false)
+}
+
+/// `set xs[index] = value` on a list of texts or records: in place when the list is marked owned,
+/// and otherwise on a copy, charged as the interpreter charges it. Returns the list the local
+/// holds after it, or 0 when the interpreter must run the function.
+///
+/// SAFETY: `list` is a list of handles the arena or the program holds.
+unsafe fn native_list_set_handle(
+    arena: &mut NativeListArena,
+    list: i64,
+    index: i64,
+    value: i64,
+    kind: i64,
+) -> Option<i64> {
+    // SAFETY: as above.
+    let header = unsafe { native_list_header(arena, list, NATIVE_LIST_HANDLE_KIND) }?;
+    let index = usize::try_from(index)
+        .ok()
+        .filter(|index| *index < header.len)?;
+    let record = (kind >= NATIVE_LIST_RECORD_KIND)
+        .then(|| usize::try_from(kind - NATIVE_LIST_RECORD_KIND).ok())
+        .flatten();
+    if record.is_none() {
+        handle_item(arena, value)?;
+    }
+    let sole = header.owned && !header.copy_on_write;
+    let bytes =
+        size_of::<Vec<Value>>().saturating_add(header.len.saturating_mul(size_of::<Value>()));
+    if !sole && !arena.charge(bytes) {
+        return None;
+    }
+    arena.record_list_set_operation();
+    let value = match record {
+        // The list keeps the arena's copy of the record's words.
+        // The one it replaces stays in the arena until a safepoint, so it counts towards one.
+        Some(record) => {
+            let kept = arena.store_native_record_copy(value, record)?;
+            // SAFETY: the arena's own copy, just made.
+            let words = unsafe { (*(kept as usize as *const NativeRecord)).len };
+            arena.count_row_copy(words.saturating_add(2));
+            kept
+        }
+        None => value,
+    };
+    if sole {
+        // SAFETY: `index` is below the descriptor's length, and the list is the arena's own.
+        unsafe { row_header(list).data.add(index).write(value) };
+        return Some(list);
+    }
+    arena.record_list_set_copy(header.len, bytes);
+    // SAFETY: nothing has changed the list since its header was read.
+    let mut words = unsafe { header.words() };
+    words[index] = value;
+    native_store_updated_list(arena, NATIVE_LIST_HANDLE_KIND, false, words)
+}
+
+/// A list of the arena's own with the items of `list` and the room the interpreter's has, marked
+/// as held by something else too, so that the push that follows charges what the interpreter
+/// charges for a list with two holders. Nothing is charged here. `rows` says that its items are
+/// rows of numbers, which a second list holds from then on.
+///
+/// SAFETY: `list` is a descriptor of `kind` the arena or the program holds.
+unsafe fn native_list_shared_copy(
+    arena: &mut NativeListArena,
+    list: i64,
+    kind: i64,
+    rows: bool,
+) -> Option<i64> {
+    let kind = kind.min(NATIVE_LIST_HANDLE_KIND);
+    let header = unsafe { native_list_header(arena, list, kind) }?;
+    // SAFETY: nothing has changed the list since its header was read.
+    let words = unsafe { header.words() };
+    let boxed = kind == NATIVE_LIST_FLOAT_KIND && header.value_list;
+    macro_rules! copy {
+        ($lists:ident, $storage:ident, $descriptor:ident, $item:expr) => {{
+            let mut items = Vec::new();
+            items
+                .try_reserve_exact(header.capacity.max(header.len))
+                .ok()?;
+            for word in &words {
+                items.push($item(*word)?);
+            }
+            arena.$storage.try_reserve(1).ok()?;
+            arena.$lists.try_reserve(1).ok()?;
+            let storage_id = arena.$storage.len();
+            arena.$storage.push(items);
+            let data = arena.$storage.last_mut()?.as_mut_ptr().cast();
+            arena.$lists.push(Box::new($descriptor {
+                data,
+                len: header.len,
+                storage_id,
+                owned: true,
+                copy_on_write: true,
+                inline_storage: false,
+                row: ROW_FREE,
+                inline: [0; NATIVE_INLINE_LIST_ITEMS],
+            }));
+            let stored = arena.$lists.last_mut()?;
+            (&mut **stored as *mut $descriptor) as usize
+        }};
+    }
+    let address = match kind {
+        NATIVE_LIST_FLOAT_KIND => copy!(float_lists, float_storage, NativeFloatList, |word| {
+            Float64::new(f64::from_bits(word as u64))
+        }),
+        NATIVE_LIST_INT_KIND | NATIVE_LIST_BOOL_KIND => {
+            copy!(int_lists, int_storage, NativeIntList, Some)
+        }
+        _ => {
+            if rows {
+                arena.share_rows(&words);
+            }
+            copy!(handle_lists, handle_storage, NativeHandleList, Some)
+        }
+    };
+    if boxed {
+        arena.boxed_float_lists.insert(address);
+    }
+    i64::try_from(address).ok()
 }
 
 /// `NativeListArena::array_f64_target` for machine code.
@@ -11619,7 +11881,17 @@ struct NativeListHeader {
     copy_on_write: bool,
     /// The interpreter holds this list as boxed values (`Value::List`), not as packed floats.
     value_list: bool,
-    words: Vec<i64>,
+    data: *const i64,
+}
+
+impl NativeListHeader {
+    /// A copy of the items, with room for exactly them.
+    ///
+    /// SAFETY: the arena still holds the list as it was when this was read.
+    unsafe fn words(&self) -> Vec<i64> {
+        // SAFETY: a descriptor's data holds `len` words while the arena lives.
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }.to_vec()
+    }
 }
 
 /// Reads the list `list` of `kind` (see `NATIVE_LIST_*_KIND`) for an update that hands back a
@@ -11671,7 +11943,7 @@ unsafe fn native_list_header(
         _ => return None,
     };
     let capacity = if inline_storage {
-        len
+        arena.unstored_list_capacity(list, len)
     } else {
         match kind {
             NATIVE_LIST_FLOAT_KIND => {
@@ -11688,16 +11960,13 @@ unsafe fn native_list_header(
             }
         }
     };
-    // SAFETY: a descriptor's data holds `len` words while the arena lives.
-    let words = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     Some(NativeListHeader {
         len,
         capacity,
         owned,
         copy_on_write,
-        value_list: kind != NATIVE_LIST_FLOAT_KIND
-            || arena.boxed_float_lists.contains(&(list as usize)),
-        words,
+        value_list: kind != NATIVE_LIST_FLOAT_KIND || arena.float_list_is_boxed(list),
+        data,
     })
 }
 
@@ -11760,6 +12029,7 @@ fn native_store_updated_list(
                 owned: true,
                 copy_on_write: false,
                 inline_storage: false,
+                row: ROW_FREE,
                 inline: [0; NATIVE_INLINE_LIST_ITEMS],
             });
             let address = (&*descriptor as *const NativeFloatList) as i64;
@@ -11891,7 +12161,8 @@ unsafe extern "C" fn native_list_push_value(
     };
     let bytes = vec_bytes.saturating_add(header.len.saturating_add(1).saturating_mul(item));
     // The copy holds exactly the items, and the push grows it.
-    let mut words = header.words;
+    // SAFETY: nothing has changed the list since its header was read.
+    let mut words = unsafe { header.words() };
     debug_assert_eq!(words.capacity(), header.len);
     let _ = header.capacity;
     if words.try_reserve(1).is_err() || !arena.charge(bytes) {
@@ -11925,9 +12196,9 @@ unsafe extern "C" fn native_list_push_local_counted(
     let owned = unsafe { (*(list as usize as *const NativeIntList)).owned };
     if held == 0 && owned {
         // SAFETY: as above; `native_list_push` handles a list a closure also holds.
-        let pushed =
-            unsafe { native_list_push(arena, list as usize as *mut std::ffi::c_void, value, kind) };
-        return if pushed == 1 { list } else { 0 };
+        return unsafe {
+            native_list_push(arena, list as usize as *mut std::ffi::c_void, value, kind)
+        };
     }
     let arena = unsafe { &mut *arena };
     if !native_list_item_fits(arena, kind, value) {
@@ -11946,7 +12217,8 @@ unsafe extern "C" fn native_list_push_local_counted(
         .max(4);
     let bytes = size_of::<Vec<Value>>().saturating_add(grown.saturating_mul(size_of::<Value>()));
     // The copy holds exactly the items, and the push grows it as the interpreter's copy grows.
-    let mut words = header.words;
+    // SAFETY: nothing has changed the list since its header was read.
+    let mut words = unsafe { header.words() };
     if words.try_reserve(1).is_err() || !arena.charge(bytes) {
         return 0;
     }
@@ -12015,7 +12287,8 @@ unsafe extern "C" fn native_list_set_value(
         return 0;
     }
     arena.record_list_set_copy(header.len, bytes);
-    let mut words = header.words;
+    // SAFETY: nothing has changed the list since its header was read.
+    let mut words = unsafe { header.words() };
     words[index] = value;
     native_store_updated_list(arena, kind, header.value_list, words).unwrap_or(0)
 }
@@ -12130,10 +12403,10 @@ struct RecordView {
     words: Vec<i64>,
     items: *const Value,
     len: usize,
-    /// Machine code holds the list: a handle list of the arena's record values, and `items` are
-    /// the arena's values (an element's handle is its index there plus one). Otherwise `items`
+    /// The handle of the first of `items` where machine code holds the list: a handle list of
+    /// records among the arena's values, or among the program's constants. `None` where `items`
     /// are the interpreter's list.
-    native_list: bool,
+    first_handle: Option<i64>,
 }
 
 impl RecordView {
@@ -12164,7 +12437,7 @@ fn value_record_view(arena: &NativeListArena, list: i64) -> Option<RecordView> {
             words,
             items: items.as_ptr(),
             len: items.len(),
-            native_list: false,
+            first_handle: None,
         });
     }
     let descriptor = arena.handle_list(list)?;
@@ -12175,10 +12448,14 @@ fn value_record_view(arena: &NativeListArena, list: i64) -> Option<RecordView> {
     // the list while the batch runs.
     let handles: &[i64] =
         unsafe { std::slice::from_raw_parts(descriptor.data as *const i64, descriptor.len) };
-    let values = &arena.values;
+    let (values, first_handle) = if handles[0] >= NATIVE_CONSTANT_HANDLE_BASE {
+        (arena.constant_values(), NATIVE_CONSTANT_HANDLE_BASE)
+    } else {
+        (arena.values.as_slice(), 1)
+    };
     let mut words = Vec::with_capacity(handles.len());
     for handle in handles {
-        let index = usize::try_from(handle.checked_sub(1)?).ok()?;
+        let index = usize::try_from(handle.checked_sub(first_handle)?).ok()?;
         if !matches!(values.get(index), Some(Value::Record(_, _))) {
             return None;
         }
@@ -12188,7 +12465,7 @@ fn value_record_view(arena: &NativeListArena, list: i64) -> Option<RecordView> {
         words,
         items: values.as_ptr(),
         len: values.len(),
-        native_list: true,
+        first_handle: Some(first_handle),
     })
 }
 
@@ -12207,11 +12484,11 @@ fn store_viewed_records(
         .iter()
         .map(|word| view.position(*word))
         .collect::<Option<Vec<_>>>()?;
-    if view.native_list {
+    if let Some(first_handle) = view.first_handle {
         let mut kept = Vec::new();
         kept.try_reserve_exact(capacity.max(positions.len())).ok()?;
         for index in positions {
-            kept.push(i64::try_from(index).ok()?.checked_add(1)?);
+            kept.push(i64::try_from(index).ok()?.checked_add(first_handle)?);
         }
         arena.store_owned_handle_words(kept, capacity).ok()
     } else {
@@ -12919,7 +13196,7 @@ fn native_list_op_run(
                 words,
                 items: texts.as_ptr(),
                 len: length,
-                native_list: false,
+                first_handle: None,
             };
             let sort = ViewedSort {
                 code,
@@ -14073,6 +14350,15 @@ unsafe extern "C" fn native_charge_record(arena: *mut NativeListArena, bytes: i6
     i32::from(ok)
 }
 
+/// Charges what reading a value copies. The runtime profile counts new records, which this is not.
+unsafe extern "C" fn native_charge_copy(arena: *mut NativeListArena, bytes: i64) -> i32 {
+    match (arena.is_null(), usize::try_from(bytes)) {
+        // SAFETY: the arena is the one of the running call.
+        (false, Ok(bytes)) => i32::from(unsafe { &mut *arena }.charge(bytes)),
+        _ => 0,
+    }
+}
+
 extern "C" fn native_math(code: i64, a: f64, b: f64) -> f64 {
     u8::try_from(code)
         .ok()
@@ -14357,7 +14643,7 @@ native_direct_operation_entry!(
 native_direct_operation_entry!(
     native_direct_map_set,
     native_backend::NATIVE_BRIDGE_MAP_SET,
-    5
+    native_backend::MAP_SET_ARGUMENTS
 );
 native_direct_operation_entry!(
     native_direct_json_int,
@@ -14494,6 +14780,23 @@ native_direct_operation_entry!(
     native_backend::NATIVE_BRIDGE_FRAMES,
     8
 );
+native_direct_operation_entry!(native_direct_show_1, native_backend::NATIVE_BRIDGE_SHOW, 1);
+native_direct_operation_entry!(native_direct_show_2, native_backend::NATIVE_BRIDGE_SHOW, 2);
+native_direct_operation_entry!(
+    native_direct_collection_1,
+    native_backend::NATIVE_BRIDGE_COLLECTION,
+    1
+);
+native_direct_operation_entry!(
+    native_direct_collection_2,
+    native_backend::NATIVE_BRIDGE_COLLECTION,
+    2
+);
+native_direct_operation_entry!(
+    native_direct_collection_3,
+    native_backend::NATIVE_BRIDGE_COLLECTION,
+    3
+);
 native_direct_operation_entry!(native_direct_list_1, native_backend::NATIVE_BRIDGE_LIST, 1);
 native_direct_operation_entry!(native_direct_list_2, native_backend::NATIVE_BRIDGE_LIST, 2);
 native_direct_operation_entry!(native_direct_list_3, native_backend::NATIVE_BRIDGE_LIST, 3);
@@ -14601,6 +14904,7 @@ unsafe extern "C" fn native_loop_safepoint(
         return 0;
     }
     let arena = unsafe { &mut *arena };
+    arena.row_copy_bytes = 0;
     let roots: &mut [[i64; 3]] = if triples.is_null() || count <= 0 {
         &mut []
     } else {

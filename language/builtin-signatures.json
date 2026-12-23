@@ -40,6 +40,50 @@
       "operation": "ArgsFrom"
     },
     {
+      "name": "to_text",
+      "parameters": [
+        "Any"
+      ],
+      "result": "Text",
+      "operation": "Show.ToText"
+    },
+    {
+      "name": "format_float",
+      "parameters": [
+        "Float64",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.FormatFloat"
+    },
+    {
+      "name": "text_repeat",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextRepeat"
+    },
+    {
+      "name": "text_pad_left",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextPadLeft"
+    },
+    {
+      "name": "text_pad_right",
+      "parameters": [
+        "Text",
+        "Int"
+      ],
+      "result": "Text",
+      "operation": "Show.TextPadRight"
+    },
+    {
       "name": "assert",
       "parameters": [
         "Bool"
@@ -2887,6 +2931,126 @@
       ],
       "result": "List[$T]",
       "operation": "SortNatural"
+    },
+    {
+      "name": "list_insert",
+      "parameters": [
+        "List[$T]",
+        "Int",
+        "$T"
+      ],
+      "result": "List[$T]",
+      "operation": "ListInsert"
+    },
+    {
+      "name": "list_remove",
+      "parameters": [
+        "List[$T]",
+        "Int"
+      ],
+      "result": "List[$T]",
+      "operation": "ListRemove"
+    },
+    {
+      "name": "map_remove",
+      "parameters": [
+        "Map[$T]",
+        "Text|Int"
+      ],
+      "result": "Map[$T]",
+      "operation": "MapRemove"
+    },
+    {
+      "name": "map_keys",
+      "parameters": [
+        "Map[$T]"
+      ],
+      "result": "List[$K]",
+      "operation": "MapKeys"
+    },
+    {
+      "name": "map_values",
+      "parameters": [
+        "Map[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "MapValues"
+    },
+    {
+      "name": "set_new",
+      "parameters": [],
+      "result": "Set[$T]",
+      "operation": "SetFromList"
+    },
+    {
+      "name": "set_of",
+      "parameters": [
+        "List[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetFromList"
+    },
+    {
+      "name": "set_add",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetAdd"
+    },
+    {
+      "name": "set_remove",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetRemove"
+    },
+    {
+      "name": "set_has",
+      "parameters": [
+        "Set[$T]",
+        "$T"
+      ],
+      "result": "Bool",
+      "operation": "MapHas"
+    },
+    {
+      "name": "set_union",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetUnion"
+    },
+    {
+      "name": "set_intersection",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetIntersection"
+    },
+    {
+      "name": "set_difference",
+      "parameters": [
+        "Set[$T]",
+        "Set[$T]"
+      ],
+      "result": "Set[$T]",
+      "operation": "SetDifference"
+    },
+    {
+      "name": "set_to_list",
+      "parameters": [
+        "Set[$T]"
+      ],
+      "result": "List[$T]",
+      "operation": "MapKeys"
     },
     {
       "name": "list_slice",

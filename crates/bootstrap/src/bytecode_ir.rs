@@ -274,6 +274,16 @@ fn parse_instruction(
         "ArraySetLocal" => {
             Op::ArraySetLocal(required_usize(object.get("local"), "ArraySetLocal.local")?)
         }
+        other if guion_model::CollectionFunction::from_op_name(other).is_some() => Op::Collection(
+            guion_model::CollectionFunction::from_op_name(other).expect("checked by the guard"),
+        ),
+        other if guion_model::CollectionFunction::from_local_op_name(other).is_some() => {
+            Op::CollectionLocal(
+                guion_model::CollectionFunction::from_local_op_name(other)
+                    .expect("checked by the guard"),
+                required_usize(object.get("local"), "CollectionLocal.local")?,
+            )
+        }
         other if guion_model::ListFunction::from_op_name(other).is_some() => {
             Op::List(guion_model::ListFunction::from_op_name(other).expect("checked by the guard"))
         }
@@ -367,6 +377,15 @@ fn parse_instruction(
         "JsonProjectColumns" => Op::JsonProjectColumns,
         "JsonTextCategoriesValues" => Op::JsonTextCategoriesValues,
         "Assert" => Op::Assert,
+        "AssertValues" => Op::AssertValues,
+        "Format" => Op::Format(required_str(object.get("spec"), "Format.spec")?.to_owned()),
+        "AssertFail" => Op::AssertFail {
+            operands: object.get("operands").and_then(Json::as_bool) == Some(true),
+            message: object.get("message").and_then(Json::as_bool) == Some(true),
+        },
+        other if guion_model::ShowFunction::from_op_name(other).is_some() => {
+            Op::Show(guion_model::ShowFunction::from_op_name(other).expect("checked by the guard"))
+        }
         other => match (
             MathFunction::from_op_name(other),
             CodecFunction::from_op_name(other),
@@ -531,8 +550,24 @@ fn parse_records(value: Option<&Json>) -> Result<Vec<RecordDefinition>, String> 
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            // The variants of an enum's record, `{"name": "Circle", "fields": 1}` each.
+            let variants = object
+                .get("variants")
+                .and_then(Json::as_array)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|raw_variant| {
+                    let variant = raw_variant
+                        .as_object()
+                        .ok_or("record variant must be an object")?;
+                    Ok((
+                        required_str(variant.get("name"), "record variant.name")?.to_owned(),
+                        required_usize(variant.get("fields"), "record variant.fields")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             Ok(RecordDefinition {
-                name: name.into(),
+                name: guion_model::RecordName::of_enum(name, variants),
                 fields,
             })
         })

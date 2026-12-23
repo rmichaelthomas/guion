@@ -440,6 +440,8 @@ fn hw_text_raw(c: Column, opts: HdfWriteOptions, width: Int, rep: Text, table: B
             Ok(raw):
                 return Ok(raw)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(hw_fail(problem.message))
     let sentinel = hw_fit(hw_encode(rep, opts)?, width)
     var parts: List[Bytes] = []
@@ -1204,6 +1206,8 @@ fn hf_text_body(c: Column) -> Result[Bytes, StdError]:
         Ok(raw):
             return Ok(raw)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(hw_fail(problem.message))
 
 # The pickle fragments of the dictionary of a text column, joined (`table`, empty when more than 12 MiB) with where each starts
@@ -1259,6 +1263,8 @@ fn hf_text_run(c: Column, items: HfItems, a: Int, b: Int) -> Result[Bytes, StdEr
             Ok(raw):
                 return Ok(raw)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(hw_fail(problem.message))
     var parts: List[Bytes] = []
     var r = 0

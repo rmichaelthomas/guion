@@ -582,6 +582,8 @@ fn ar_buffer(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
                 return Ok(bytes_join([swapped, bytes_slice(raw, count * width, len(raw))]))
             return Ok(swapped)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(ar_fail(problem.message))
 
 fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
@@ -613,9 +615,8 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
         set made = zstd_decompress(packed, prefix)
     match made:
         Err(problem):
-            if text_contains(problem.message, "ceiling"):
-                # the ceiling is what is left of the run's allocation limit (the buffers and columns already made are counted)
-                return Err(ar_fail("a compressed buffer that unpacks to " + int_to_text(prefix) + " bytes does not fit what is left of the run's allocation limit (" + int_to_text(docio_limit("allocation_bytes")) + " bytes in all; raise allocation_limit_bytes in guion.toml [runtime]): " + problem.message))
+            if stopped_by_limit(problem, prefix):
+                return Err(problem)
             return Err(ar_fail("a compressed buffer does not unpack: " + problem.message))
         Ok(data):
             if len(data) != prefix:
@@ -851,6 +852,8 @@ fn ar_text_decoded(data: Bytes, offsets: Array[i64], valid: Array[bool], name: T
         Ok(found):
             return column_from_codes(name, found.codes, found.unique, valid)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             if array_size(valid) == 0:
                 return Err(ar_value_fail("column `" + name + "`: " + problem.message))
             let rows = array_size(offsets) - 1
@@ -867,6 +870,8 @@ fn ar_text_decoded(data: Bytes, offsets: Array[i64], valid: Array[bool], name: T
                 set row = row + 1
             match native_bytes_text_column(bytes_join(pieces), array_i64(cuts), "utf-8", 0):
                 Err(again):
+                    if limit_error(again):
+                        return Err(again)
                     return Err(ar_value_fail("column `" + name + "`: " + problem.message))
                 Ok(found):
                     return column_from_codes(name, found.codes, found.unique, valid)
@@ -3077,6 +3082,8 @@ fn arw_text_parts(column: Column) -> Result[List[Bytes], StdError]:
             Ok(laid):
                 set expanded = laid
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(ar_fail("column `" + column_name(column) + "`: " + problem.message))
     return Ok([array_to_bytes(offsets), expanded])
 

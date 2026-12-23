@@ -35,6 +35,8 @@ fn h5c_gather(raw: Bytes, start: Int, stride: Int, t: H5Type, count: Int, revers
         Ok(data):
             return Ok(data)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(h5_fail("the data holds fewer bytes than its shape needs (" + problem.message + ")"))
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -198,6 +200,8 @@ fn h5c_odd_ints(name: Text, t: H5Type, data: Bytes, count: Int) -> Result[Array[
                     set piece = array_sub(piece, array_mul_scalar(array_div_scalar(piece, keep), keep))
                 set total = array_add(array_mul_scalar(total, 256), piece)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(h5_fail(problem.message))
         set k = k - 1
     if t.size == 8 and not t.signed:
@@ -227,11 +231,15 @@ fn h5c_wide_ints(t: H5Type, data: Bytes, count: Int) -> Result[Array[i64], StdEr
         Ok(raw):
             set lo = array_to_i64(array_u32_from_bytes(raw))
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(h5_fail(problem.message))
     match native_bytes_gather(data, 4, 8, 4, count, false):
         Ok(raw):
             set hi = array_to_i64(array_u32_from_bytes(raw))
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(h5_fail(problem.message))
     var value = array_i64_zeros([count])
     if off >= 32:
@@ -401,6 +409,8 @@ pub fn h5c_vlen_blocks(f: H5File, raw: Bytes, start: Int, stride: Int, count: In
 # ---------------------------------------------------------------------------------------------------------------
 
 fn h5c_text_error(name: Text, problem: StdError, encoding: Text) -> StdError:
+    if limit_error(problem):
+        return problem
     return h5_fail("column `" + name + "` is not valid " + encoding + " text (" + problem.message + "); name another encoding")
 
 fn h5c_encoding(t: H5Type, encoding: Text) -> Text:

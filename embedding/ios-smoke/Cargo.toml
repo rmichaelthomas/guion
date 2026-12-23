@@ -2,7 +2,7 @@
 # Outside the workspace, built for the iOS targets only by `embedding/ios-smoke/build.sh`.
 [package]
 name = "guion-ios-smoke"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 license = "MIT"
 publish = false

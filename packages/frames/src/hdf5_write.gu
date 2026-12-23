@@ -8,6 +8,7 @@ import "std:text"
 import "std:math"
 import "std:compress"
 import "std:fs"
+import "column.gu"
 import "hdf5_base.gu"
 import "source.gu"
 import "source_append.gu"
@@ -732,6 +733,8 @@ fn w5_pack(data: Bytes, lib: Text, level: Int, shuffle: Int) -> Result[Bytes, St
             Ok(packed):
                 return Ok(packed)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(w5_fail("compression failed: " + problem.message))
     let shuffled = w5_shuffle(data, shuffle)
     if lib == "bzip2":
@@ -741,11 +744,15 @@ fn w5_pack(data: Bytes, lib: Text, level: Int, shuffle: Int) -> Result[Bytes, St
             Ok(packed):
                 return Ok(packed)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(w5_fail("compression failed: " + problem.message))
     match zlib_compress_level(shuffled, level):
         Ok(packed):
             return Ok(packed)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(w5_fail("compression failed: " + problem.message))
 
 # A one-dimensional chunked dataset of `rows` rows of `row_size` bytes (the way PyTables keeps a table: it can grow, `chunk_rows`

@@ -214,6 +214,24 @@ in a list) may run any function the program forms as a value, so what those func
 `possible` (shown as "may reach") rather than `proven`. Each flow names the function path from
 the entry point, the effect's position, and where the label was read (`origins`).
 
+The message of an error goes to stderr, so a value shown in one is a flow to `output.stderr`: the
+two sides of a failed `assert` of a comparison, the message of `assert(condition, message)`, and
+the error that `unwrap` of an `Err` reports. A plain `assert(flag)` and `unwrap` of an empty
+`Option` show no value, and neither does an `unwrap` the program has made sure of, as in the
+`Ok` arm of a `match` or under `if is_ok(result):`.
+
+A record handed on whole carries the labels of its fields, without any field being read:
+`print(participant)`, `to_text(participant)`, `f"{participant}"`, a failed comparison of two
+records, or writing or sending either. This holds at any depth: a record inside a record, and in a
+`List`, `Map`, `Option`, `Result` or enum value. Reading one field carries that field's labels
+only, and asking how long a list is, whether an `Option` has a value or a `Result` is `Ok`, or
+for the keys of a map carries none of its records' labels.
+
+Tests of results are followed through `and`, `or` and `not`: after
+`if not is_ok(a) or not is_ok(b):` returns, `unwrap(a)` and `unwrap(b)` cannot show an error.
+Giving the variable a new value ends this. A test kept in a `Bool` variable and branched on later
+is not followed.
+
 A labelled program's surface says `"labels_tracked": true`. There, a flow with `data: null`
 carries no labelled data, so a rule about one label does not apply to it; without labels, such a
 flow is `cannot_tell` under a rule about one label, because nothing says what it carries. A program

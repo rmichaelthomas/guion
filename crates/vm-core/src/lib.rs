@@ -36,18 +36,27 @@ pub mod brotli;
     clippy::type_complexity
 )]
 pub mod bzip2;
+mod collection_host;
 mod coop;
 mod intbits;
 pub mod json_decode;
 mod json_host;
 mod list_host;
+mod persist;
+mod show;
+pub use collection_host::{
+    list_bytes, map_copy_bytes, read_collection, run_collection_instruction, update_collection,
+};
 pub use json_host::run_json_instruction;
 pub use list_host::{apply_list_function, run_list_instruction};
+pub use show::{apply_show, assertion_error, show_arity};
 mod text_host;
 pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 #[allow(clippy::too_many_arguments)]
 pub mod compress_ops;
+mod constant_host;
+pub use constant_host::ConstantHost;
 pub mod csv_table;
 pub mod data;
 #[allow(
@@ -98,6 +107,7 @@ pub mod xml_host;
 pub mod yaml;
 pub mod zip;
 pub mod zstd;
+pub use persist::{SharedSlots, SharedStack};
 pub use verify::{stack_shapes, verify, FlowState, StackShape};
 
 pub use register::{build_register_programs, RegisterProgram, RegisterPrograms};
@@ -425,6 +435,10 @@ pub struct HostOpContext<'a> {
 
 /// Services the shared VM requests from whatever environment embeds it.
 pub trait VmHost {
+    /// Whether only values are built and compared here: the operations of arrays, patterns and
+    /// cryptography are then left out of the interpreter made for this host.
+    const VALUES_ONLY: bool = false;
+
     fn artifact(&self) -> &Arc<Artifact>;
     /// Register form of the functions that run. Hosts that do not build it return `None`.
     fn register_programs(&self) -> Option<Arc<RegisterPrograms>> {
@@ -779,7 +793,7 @@ impl Suspension {
             let error = cancelled_error(&self.budget, externally_cancelled, span);
             return Err(fail(error, &mut self.frames));
         }
-        let value = match answer {
+        let mut value = match answer {
             Ok(value) => value,
             Err(mut error) => {
                 if error.trace.first().copied().unwrap_or_default() == Span::default() {
@@ -801,6 +815,7 @@ impl Suspension {
         ) {
             return Err(fail(error, &mut self.frames));
         }
+        adopt_record_names(&mut value, &artifact.records);
         self.frames
             .last_mut()
             .expect("a suspended run has frames")
@@ -897,7 +912,7 @@ fn drive_frames<H: VmHost>(
     budget: &Arc<Budget>,
     suspendable: bool,
 ) -> Result<LoopExit, RuntimeError> {
-    if budget.runtime_profile.is_some() {
+    if !H::VALUES_ONLY && budget.runtime_profile.is_some() {
         run_frames_with_stack_profiled::<true, _>(host, frames, budget, suspendable)
     } else {
         run_frames_with_stack_profiled::<false, _>(host, frames, budget, suspendable)
@@ -1245,7 +1260,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     // stay on the stack interpreter.
     let registers = shared
         .registers
-        .filter(|_| instruction_fuel.reserve_locally)
+        .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
         .and_then(|programs| programs.get(function_index, f))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
@@ -1264,7 +1279,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 ));
             }
         }
-        if let Some(program) = registers {
+        if let Some(program) = registers.filter(|_| !H::VALUES_ONLY) {
             if !stay_on_stack {
                 if let Some(pc) = program.entry(ip) {
                     instruction_fuel.top_up();
@@ -1558,6 +1573,22 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     instruction.span,
                 )?;
                 push_stack!(clone_value_fast(v))
+            }
+            Op::Constant(constant) => {
+                // Its sizes are known, so a use within the limits costs the same whatever its size.
+                if !constant_within_limits(constant, limits) {
+                    if let Some(error) =
+                        value_limit_error_at_boundary(&constant.value, limits, instruction.span)
+                    {
+                        return Err(error);
+                    }
+                }
+                charge_allocation(
+                    budget.as_ref(),
+                    cloned_value_allocation_fast(&constant.value),
+                    instruction.span,
+                )?;
+                push_stack!(clone_value_fast(&constant.value))
             }
             Op::Pop => {
                 pop!();
@@ -3224,7 +3255,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Array(function, element) => {
+            Op::Array(function, element) if !H::VALUES_ONLY => {
                 let arity = function.arity();
                 let mut args = [Value::Unit, Value::Unit, Value::Unit];
                 for slot in (0..arity).rev() {
@@ -3263,7 +3294,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 push_stack!(result);
             }
-            Op::ArraySetLocal(slot) => {
+            Op::ArraySetLocal(slot) if !H::VALUES_ONLY => {
                 let value = pop!();
                 let index = pop!();
                 let span = instruction.span;
@@ -3310,7 +3341,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(Value::Float64(result));
             }
-            Op::Codec(function) => {
+            Op::Codec(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -3346,7 +3377,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Crypto(function) => {
+            Op::Crypto(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -3363,7 +3394,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Regex(function) => {
+            Op::Regex(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -4475,6 +4506,58 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     ));
                 }
             },
+            Op::Show(_) | Op::Format(_) => {
+                let arity = show_arity(&instruction.op).unwrap_or(0);
+                let value = if arity == 2 {
+                    let right = pop!();
+                    let left = pop!();
+                    apply_show(
+                        &instruction.op,
+                        &[left, right],
+                        limits,
+                        budget.as_ref(),
+                        instruction.span,
+                    )?
+                } else {
+                    let value = pop!();
+                    apply_show(
+                        &instruction.op,
+                        &[value],
+                        limits,
+                        budget.as_ref(),
+                        instruction.span,
+                    )?
+                };
+                push_stack!(value);
+            }
+            Op::AssertFail { operands, message } => {
+                let message = if *message { Some(pop!()) } else { None };
+                let operands = if *operands {
+                    let right = pop!();
+                    Some((pop!(), right))
+                } else {
+                    None
+                };
+                return Err(assertion_error(
+                    operands.as_ref().map(|(left, right)| (left, right)),
+                    message.as_ref(),
+                    &host.artifact().records,
+                    instruction.span,
+                ));
+            }
+            Op::AssertValues => {
+                let holds = pop!();
+                let right = pop!();
+                let left = pop!();
+                if !matches!(holds, Value::Bool(true)) {
+                    return Err(assertion_error(
+                        Some((&left, &right)),
+                        None,
+                        &host.artifact().records,
+                        instruction.span,
+                    ));
+                }
+            }
             Op::IsOk => match pop!() {
                 Value::ResultOk(_) => push_stack!(Value::Bool(true)),
                 Value::ResultErr(_) => push_stack!(Value::Bool(false)),
@@ -4663,12 +4746,13 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     return Err(error);
                 }
                 match host.host_call(external, &call_args, span)? {
-                    HostCallAnswer::Value(value) => {
+                    HostCallAnswer::Value(mut value) => {
                         if let Some(error) =
                             host_call_result_error(external, &value, artifact, limits, span)
                         {
                             return Err(error);
                         }
+                        adopt_record_names(&mut value, &artifact.records);
                         push_stack!(value);
                         poll_cancellation = true;
                     }
@@ -5677,6 +5761,7 @@ impl Drop for VmFrameProfileTimer {
 pub fn opcode_profile_name(op: &Op) -> &'static str {
     match op {
         Op::Const(_) => "Const",
+        Op::Constant(_) => "Constant",
         Op::Load(_) => "Load",
         Op::Store(_) => "Store",
         Op::Pop => "Pop",
@@ -5730,6 +5815,10 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Args => "Args",
         Op::ArgsFrom => "ArgsFrom",
         Op::Assert => "Assert",
+        Op::Show(function) => function.op_name(),
+        Op::Format(_) => "Format",
+        Op::AssertFail { .. } => "AssertFail",
+        Op::AssertValues => "AssertValues",
         Op::IsOk => "IsOk",
         Op::Unwrap => "Unwrap",
         Op::GetError => "GetError",
@@ -5796,6 +5885,8 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::TextTrim => "TextTrim",
         Op::Math(function) => function.op_name(),
         Op::List(function) => function.op_name(),
+        Op::Collection(function) => function.op_name(),
+        Op::CollectionLocal(function, _) => function.local_op_name(),
         Op::Array(function, _) => function.op_name(),
         Op::Codec(function) => function.op_name(),
         Op::Crypto(function) => function.op_name(),
@@ -6655,7 +6746,7 @@ pub fn allocation_limit_error(budget: &Budget, bytes: usize, span: Span) -> Runt
 
 /// The clone charge for the common values, without a call.
 #[inline(always)]
-fn cloned_value_allocation_fast(value: &Value) -> usize {
+pub fn cloned_value_allocation_fast(value: &Value) -> usize {
     match value {
         Value::Int(_) | Value::Bool(_) | Value::Float64(_) | Value::Unit | Value::OptionNone => 0,
         Value::Json(_) | Value::Map(_) | Value::List(_) | Value::Text(_) => 0,
@@ -6695,6 +6786,14 @@ fn drop_value_fast(value: Value) {
     if owns_nothing {
         std::mem::forget(value);
     }
+}
+
+/// Whether nothing inside a constant is larger than the runtime's limits allow.
+#[inline]
+pub fn constant_within_limits(constant: &guion_model::Constant, limits: &VmLimits) -> bool {
+    constant.extent.collection_items <= limits.max_collection_items
+        && constant.extent.text_bytes <= limits.max_text_bytes
+        && constant.extent.integer_digits <= limits.max_integer_digits
 }
 
 #[inline]
@@ -7196,6 +7295,8 @@ fn find_record<'a>(
         })
 }
 
+pub use guion_model::adopt_record_names;
+
 /// A record, or an option or result around one.
 fn holds_record(value: &Value) -> bool {
     match value {
@@ -7681,6 +7782,10 @@ impl PortableHost {
                 return Err(error);
             }
         }
+        let mut args = args;
+        for value in &mut args {
+            adopt_record_names(value, &artifact.records);
+        }
         Ok((index, args, budget))
     }
 }
@@ -7788,6 +7893,9 @@ impl VmHost for PortableHost {
             return Ok(());
         }
         if run_list_instruction(&mut context, &limits)? {
+            return Ok(());
+        }
+        if run_collection_instruction(&mut context, &limits)? {
             return Ok(());
         }
         if run_radix_instruction(&mut context, &limits)? {

@@ -51,15 +51,28 @@ fn markdown_section(document: &str, title: &str) -> Result<String, String> {
 }
 
 fn pub_signatures(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let declaration = line.trim();
-            declaration
-                .starts_with("pub fn ")
-                .then(|| declaration.trim_end_matches(':').to_string())
-        })
-        .collect()
+    let mut signatures = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        let mut declaration = line.trim().to_string();
+        if declaration.starts_with("pub let ") {
+            signatures.push(declaration);
+            continue;
+        }
+        if !declaration.starts_with("pub fn ") {
+            continue;
+        }
+        // A parameter list may go on over several lines.
+        while declaration.matches('(').count() > declaration.matches(')').count() {
+            let Some(more) = lines.next() else { break };
+            if !declaration.ends_with('(') && !more.trim().starts_with(')') {
+                declaration.push(' ');
+            }
+            declaration.push_str(more.trim());
+        }
+        signatures.push(declaration.trim_end_matches(':').to_string());
+    }
+    signatures
 }
 
 fn walk_files(directory: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -254,10 +267,10 @@ pub fn render(root: &Path) -> Result<String, String> {
     let digest = Sha256::digest(output.as_bytes());
     output.push_str(&format!("<!-- Generated reference content digest: sha256:{digest:x}. Validated by `cargo xtask agent-reference --check`. -->\n"));
     let bytes = output.len();
-    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers), and to 176 KiB for the format 99 deflate levels, the checksums and the whole of `std:zip` (twenty built-ins and about forty wrappers), and to 184 KiB for the format 100 bzip2 and xz functions (twenty-three built-ins and as many wrappers), and to 192 KiB for the format 103 `std:unicode` (twelve built-ins and about forty wrappers), and to 196 KiB for the format 104 `std:regex` (eight built-ins and about thirty wrappers), and to 208 KiB for the format 105 `std:xml`, `std:mime` and text encodings (thirty-seven built-ins and about fifty wrappers), and to 240 KiB for `std:decimal`, `std:formula` and `std:currency_data` (seventeen modules and their public signatures), and to 256 KiB for frames round 2 at format 113 (twelve built-ins, their wrappers and the new records).
-    if bytes > 256 * 1024 {
+    // The cap was raised from 128 KiB when std:crypto gained the beacon primitives (signatures are embedded automatically), to 148 KiB for format 91, to 152 KiB for `parse_timestamp_with`, to 160 KiB for the file writer and the parallel limit rules, and to 164 KiB for the format 97 zstd functions (nine built-ins and nine wrappers), and to 176 KiB for the format 99 deflate levels, the checksums and the whole of `std:zip` (twenty built-ins and about forty wrappers), and to 184 KiB for the format 100 bzip2 and xz functions (twenty-three built-ins and as many wrappers), and to 192 KiB for the format 103 `std:unicode` (twelve built-ins and about forty wrappers), and to 196 KiB for the format 104 `std:regex` (eight built-ins and about thirty wrappers), and to 208 KiB for the format 105 `std:xml`, `std:mime` and text encodings (thirty-seven built-ins and about fifty wrappers), and to 240 KiB for `std:decimal`, `std:formula` and `std:currency_data` (seventeen modules and their public signatures), and to 256 KiB for frames round 2 at format 113 (twelve built-ins, their wrappers and the new records), and to 280 KiB for showing values at format 117, statements over several lines, constants, and default and named arguments.
+    if bytes > 280 * 1024 {
         return Err(format!(
-            "generated agent reference is {bytes} bytes; limit is 262144"
+            "generated agent reference is {bytes} bytes; limit is 286720"
         ));
     }
     Ok(output)

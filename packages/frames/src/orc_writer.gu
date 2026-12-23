@@ -714,6 +714,8 @@ fn ow_expand(data: Bytes, offsets: Array[i64], codes: Array[i64]) -> Result[Byte
         Ok(made):
             return Ok(made)
         Err(problem):
+            if limit_error(problem):
+                return Err(problem)
             return Err(ow_value(problem.message))
 
 fn ow_text_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int], r: OwRows, ctx: OwCtx) -> Result[List[OwNode], StdError]:
@@ -875,6 +877,8 @@ fn ow_decimal_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int],
             Ok(made):
                 set pieces = list_push(pieces, made)
             Err(problem):
+                if limit_error(problem):
+                    return Err(problem)
                 return Err(ow_value(problem.message))
         let n = r.vb[g + 1] - r.vb[g]
         if n == 0:
@@ -891,6 +895,8 @@ fn ow_decimal_node(column: Column, id: Int, lo: Int, hi: Int, bounds: List[Int],
                     set low_text = encoding_utf8_decode_lossy(bytes_slice(both, 0, at))
                     set high_text = encoding_utf8_decode_lossy(bytes_slice(both, at + 1, len(both)))
                 Err(problem):
+                    if limit_error(problem):
+                        return Err(problem)
                     return Err(ow_value(problem.message))
             set stats = list_push(stats, OwStat("decimal", n, missing[g] > 0, true, false, 0, 0, 0, 0.0, 0.0, 0.0, low_text, high_text, scale))
         set g = g + 1
@@ -1076,6 +1082,8 @@ fn ow_bloom_stream(column: Column, lo: Int, hi: Int, bounds: List[Int], shape: O
                 Ok(bits):
                     set filters = list_push(filters, bits)
                 Err(problem):
+                    if limit_error(problem):
+                        return Err(problem)
                     return Err(ow_value(problem.message))
             set g = g + 1
     else:
@@ -1114,6 +1122,8 @@ fn ow_bloom_stream(column: Column, lo: Int, hi: Int, bounds: List[Int], shape: O
                 Ok(bits):
                     set filters = list_push(filters, bits)
                 Err(problem):
+                    if limit_error(problem):
+                        return Err(problem)
                     return Err(ow_value(problem.message))
             set g = g + 1
     var entries: List[Bytes] = []

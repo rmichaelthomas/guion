@@ -28,7 +28,19 @@ fn guion_in(dir: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn the_web_package_passes_its_own_tests() {
-    let result = guion_in(&web_dir(), &["test", "tests.gu"]);
+    // On a copy: the tests write files beside themselves, and other tests copy the package.
+    let copy = std::env::temp_dir().join(format!("guion-web-tests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(copy.join("src")).unwrap();
+    for entry in std::fs::read_dir(web_dir().join("src")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), copy.join("src").join(entry.file_name())).unwrap();
+    }
+    for name in ["guion.toml", "tests.gu"] {
+        std::fs::copy(web_dir().join(name), copy.join(name)).unwrap();
+    }
+    let result = guion_in(&copy, &["test", "tests.gu"]);
+    let _ = std::fs::remove_dir_all(&copy);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&result.stdout),

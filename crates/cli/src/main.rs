@@ -3139,7 +3139,7 @@ fn library_functions<'a>(
         .iter()
         .filter_map(|export| fs::read_to_string(project_root.join(export)).ok())
         .flat_map(|text| function_declarations(&text))
-        .map(|(name, _, _)| name)
+        .map(|declaration| declaration.name)
         .collect();
     let mut functions = Vec::new();
     for function in &artifact.functions {
@@ -3212,29 +3212,27 @@ fn library_literal_hosts(
     let mut hosts = std::collections::BTreeMap::new();
     for function in library_functions(artifact, project_root, exports) {
         for instruction in &function.code {
-            let Op::Const(Value::Text(text)) = &instruction.op else {
-                continue;
-            };
-            let text: &str = text.as_ref();
-            let host = if ["http://", "https://", "ws://", "wss://"]
-                .iter()
-                .any(|scheme| text.starts_with(scheme))
-            {
-                reqwest::Url::parse(text)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-            } else {
-                bare_declared_host(text, declared)
-            };
-            if let Some(host) = host {
-                let name = function
-                    .name
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&function.name)
-                    .to_owned();
-                hosts.entry(host).or_insert(name);
-            }
+            instruction.op.each_literal_text(&mut |text| {
+                let host = if ["http://", "https://", "ws://", "wss://"]
+                    .iter()
+                    .any(|scheme| text.starts_with(scheme))
+                {
+                    reqwest::Url::parse(text)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                } else {
+                    bare_declared_host(text, declared)
+                };
+                if let Some(host) = host {
+                    let name = function
+                        .name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&function.name)
+                        .to_owned();
+                    hosts.entry(host).or_insert(name);
+                }
+            });
         }
     }
     hosts
@@ -3589,7 +3587,14 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         .flat_map(|(identity, text)| {
             function_declarations(text)
                 .into_iter()
-                .map(move |(name, parameters, public)| (identity.clone(), name, parameters, public))
+                .map(move |declaration| {
+                    (
+                        identity.clone(),
+                        declaration.name,
+                        declaration.parameters,
+                        declaration.public,
+                    )
+                })
         })
         .collect::<Vec<_>>();
     let deprecations = source_texts
@@ -3608,10 +3613,15 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         }).or_else(|| declarations.iter().find(|(_, name, _, public)| name == base_name && (*public || module_id.is_none())));
         let parameter_names = selected.map(|(_, _, names, _)| names.clone()).unwrap_or_default();
         let parameters = function.parameters.iter().enumerate().map(|(index, ty)| {
-            guion_json::json!({
-                "name": parameter_names.get(index).cloned().unwrap_or_else(|| format!("arg{}", index + 1)),
+            let declared = parameter_names.get(index);
+            let mut parameter = guion_json::json!({
+                "name": declared.map_or_else(|| format!("arg{}", index + 1), |(name, _)| name.clone()),
                 "type": display_type(ty),
-            })
+            });
+            if let Some((_, Some(default))) = declared {
+                parameter["default"] = guion_json::json!(default);
+            }
+            parameter
         }).collect::<Vec<_>>();
         let effects = inspected["functions"].get(&function.name).and_then(|entry| entry["effects"].as_array()).cloned().unwrap_or_default();
         let mut entry = guion_json::json!({
@@ -3652,7 +3662,7 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
                 .and_then(|name| name.split_once('/').map(|(package, _)| package.to_owned()))
         })
         .collect::<BTreeSet<_>>();
-    guion_json::json!({
+    let mut report = guion_json::json!({
         "schema_version": 2,
         "kind": "guion_api_report",
         "source": source,
@@ -3686,7 +3696,28 @@ fn api_report(source: &str, project_root: &Path, artifact: &Artifact) -> guion_j
         "package_effects": package_effects_report(&functions, &packages, project_root),
         "optional_profiles": if !artifact.has_python_externals() { Vec::<String>::new() } else { vec!["python-interop".to_owned()] },
         "capabilities": inspected["network_grant"],
-    })
+    });
+    // Constants leave nothing in the artifact of their own, so they are read from the sources.
+    let constants = source_texts
+        .iter()
+        .flat_map(|(identity, text)| {
+            constant_declarations(text)
+                .into_iter()
+                .map(move |constant| {
+                    guion_json::json!({
+                        "name": constant.name,
+                        "source": identity,
+                        "type": constant.ty,
+                        "value": constant.value,
+                        "public": constant.public,
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    if !constants.is_empty() {
+        report["constants"] = guion_json::Value::Array(constants);
+    }
+    report
 }
 
 /// Per linked package, the union of the effects of the functions it defines (a function's effects
@@ -3782,9 +3813,79 @@ fn enforce_approved_package_effects(
     ))
 }
 
-fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
+/// How many more brackets a line opens than it closes, and the line without its comment.
+pub(crate) fn line_brackets(line: &str) -> (isize, &str) {
+    let mut open = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (at, character) in line.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            '#' => return (open, &line[..at]),
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open -= 1,
+            _ => {}
+        }
+    }
+    (open, line)
+}
+
+/// The statements of a source file, each with the index of the line it starts on. A line that
+/// ends inside brackets is joined to the ones after it, without their comments.
+pub(crate) fn logical_lines(source: &str) -> Vec<(usize, std::borrow::Cow<'_, str>)> {
+    use std::borrow::Cow;
+    let mut statements: Vec<(usize, Cow<'_, str>)> = Vec::new();
+    let mut open = 0isize;
+    for (index, line) in source.lines().enumerate() {
+        let (change, code) = line_brackets(line);
+        // A declaration at the margin ends a statement whose bracket was never closed, as while
+        // one is being typed, so what follows is still read.
+        if ["fn ", "pub ", "record ", "enum ", "let ", "import "]
+            .iter()
+            .any(|keyword| line.starts_with(keyword))
+        {
+            open = 0;
+        }
+        match statements.last_mut() {
+            Some((_, statement)) if open > 0 => {
+                let more = code.trim();
+                if !more.is_empty() {
+                    let statement = statement.to_mut();
+                    statement.truncate(line_brackets(statement).1.trim_end().len());
+                    if !statement.ends_with(['(', '[', '{']) && !more.starts_with([')', ']', '}']) {
+                        statement.push(' ');
+                    }
+                    statement.push_str(more);
+                }
+            }
+            _ => statements.push((index, Cow::Borrowed(line))),
+        }
+        open = (open + change).max(0);
+    }
+    statements
+}
+
+/// A function as its source line declares it.
+struct FunctionDeclaration {
+    name: String,
+    /// Each parameter's name, and its default value as written if it has one.
+    parameters: Vec<(String, Option<String>)>,
+    public: bool,
+}
+
+fn function_declarations(source: &str) -> Vec<FunctionDeclaration> {
     let mut declarations = Vec::new();
-    for line in source.lines() {
+    for (_, line) in logical_lines(source) {
         let trimmed = line.trim_start();
         let (signature, public) = if let Some(signature) = trimmed.strip_prefix("pub fn ") {
             (signature, true)
@@ -3797,34 +3898,62 @@ fn function_declarations(source: &str) -> Vec<(String, Vec<String>, bool)> {
             continue;
         };
         let name = signature[..open].trim();
-        // The closing parenthesis that matches this one: a parameter of function type has
-        // parentheses of its own.
-        let mut depth = 0usize;
-        let mut close = None;
-        for (index, character) in signature[open + 1..].char_indices() {
-            match character {
-                '(' => depth += 1,
-                ')' if depth == 0 => {
-                    close = Some(index);
-                    break;
-                }
-                ')' => depth -= 1,
-                _ => {}
-            }
-        }
-        let Some(close) = close else {
+        let Some(parameters) = split_signature_parameters(&signature[open + 1..]) else {
             continue;
         };
-        let parameter_text = &signature[open + 1..open + 1 + close];
-        let parameters = split_signature_parameters(parameter_text)
+        let parameters = parameters
             .into_iter()
             .filter_map(|parameter| {
-                parameter
-                    .split_once(':')
-                    .map(|(name, _)| name.trim().to_owned())
+                let (name, rest) = parameter.split_once(':')?;
+                // A type holds no `=`, so the first one starts the default value.
+                let default = rest
+                    .split_once('=')
+                    .map(|(_, value)| value.trim().to_owned());
+                Some((name.trim().to_owned(), default))
             })
             .collect();
-        declarations.push((name.to_owned(), parameters, public));
+        declarations.push(FunctionDeclaration {
+            name: name.to_owned(),
+            parameters,
+            public,
+        });
+    }
+    declarations
+}
+
+/// A top-level `let` as written: its name, the type after the name if one is written, the value,
+/// and whether it is `pub`.
+struct ConstantDeclaration {
+    name: String,
+    ty: Option<String>,
+    value: String,
+    public: bool,
+}
+
+fn constant_declarations(source: &str) -> Vec<ConstantDeclaration> {
+    let mut declarations = Vec::new();
+    for (_, line) in logical_lines(source) {
+        let (declaration, public) = match line.strip_prefix("pub ") {
+            Some(rest) => (rest, true),
+            None => (&*line, false),
+        };
+        let Some(declaration) = declaration.strip_prefix("let ") else {
+            continue;
+        };
+        let code = line_brackets(declaration).1;
+        let Some((target, value)) = code.split_once('=') else {
+            continue;
+        };
+        let (name, ty) = match target.split_once(':') {
+            Some((name, ty)) => (name, Some(ty.trim().to_owned())),
+            None => (target, None),
+        };
+        declarations.push(ConstantDeclaration {
+            name: name.trim().to_owned(),
+            ty,
+            value: value.trim().to_owned(),
+            public,
+        });
     }
     declarations
 }
@@ -3847,7 +3976,10 @@ fn parse_deprecation_comment(line: &str) -> Option<(String, String)> {
 /// The deprecation markers of a module's public functions: name to (since, replacement). The
 /// marker is a comment line in the block of `#` lines directly above `pub fn`.
 fn function_deprecations(source: &str) -> BTreeMap<String, (String, String)> {
-    let lines = source.lines().collect::<Vec<_>>();
+    let lines = logical_lines(source)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
     let mut deprecations = BTreeMap::new();
     for (index, line) in lines.iter().enumerate() {
         let Some(signature) = line.trim_start().strip_prefix("pub fn ") else {
@@ -3872,25 +4004,39 @@ fn deprecation_json(since: &str, replacement: &str) -> guion_json::Value {
     guion_json::json!({"since": since, "use": replacement})
 }
 
-fn split_signature_parameters(parameters: &str) -> Vec<&str> {
+/// The parameters in the text that follows a declaration's `(`, up to the `)` that closes it.
+/// A parameter of function type and a default value have brackets and commas of their own, and
+/// a default value may have text that holds them.
+fn split_signature_parameters(text: &str) -> Option<Vec<&str>> {
     let mut result = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
-    for (index, character) in parameters.char_indices() {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if quoted {
+            quoted = escaped || character != '"';
+            escaped = !escaped && character == '\\';
+            continue;
+        }
         match character {
-            '[' | '(' => depth += 1,
-            ']' | ')' => depth = depth.saturating_sub(1),
+            '"' => quoted = true,
+            '[' | '(' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                if !text[start..index].trim().is_empty() {
+                    result.push(text[start..index].trim());
+                }
+                return Some(result);
+            }
+            ']' | ')' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                result.push(parameters[start..index].trim());
+                result.push(text[start..index].trim());
                 start = index + 1;
             }
             _ => {}
         }
     }
-    if !parameters[start..].trim().is_empty() {
-        result.push(parameters[start..].trim());
-    }
-    result
+    None
 }
 
 fn list_stdlib_modules(root: &Path) -> Vec<String> {
@@ -3960,8 +4106,8 @@ fn std_module_report(name: &str) -> Result<guion_json::Value, String> {
         .map_err(|error| format!("cannot read std:{name}: {error}"))?;
     let public_functions = function_declarations(&module_text)
         .into_iter()
-        .filter(|(_, _, public)| *public)
-        .map(|(function, _, _)| function)
+        .filter(|declaration| declaration.public)
+        .map(|declaration| declaration.name)
         .collect::<BTreeSet<_>>();
     let record_names = module_text
         .lines()
@@ -4132,8 +4278,12 @@ fn api_function_line(function: &guion_json::Value) -> String {
         .into_iter()
         .flatten()
         .map(|parameter| {
+            let default = parameter["default"]
+                .as_str()
+                .map(|value| format!(" = {value}"))
+                .unwrap_or_default();
             format!(
-                "{}: {}",
+                "{}: {}{default}",
                 parameter["name"].as_str().unwrap_or("arg"),
                 parameter["type"].as_str().unwrap_or("?")
             )
@@ -4166,8 +4316,27 @@ fn api_function_line(function: &guion_json::Value) -> String {
     }
 }
 
+fn api_constant_line(constant: &guion_json::Value) -> String {
+    let ty = constant["type"]
+        .as_str()
+        .map(|ty| format!(": {ty}"))
+        .unwrap_or_default();
+    format!(
+        "constant {}{ty} = {}",
+        constant["name"].as_str().unwrap_or("?"),
+        constant["value"].as_str().unwrap_or("?")
+    )
+}
+
 fn print_api_report_human(report: &guion_json::Value) {
     println!("API for {}", report["source"].as_str().unwrap_or("source"));
+    for constant in report["constants"].as_array().into_iter().flatten() {
+        println!(
+            "{}  ({})",
+            api_constant_line(constant),
+            constant["source"].as_str().unwrap_or("?")
+        );
+    }
     if let Some(functions) = report["functions"].as_array() {
         for function in functions {
             println!("{}", api_function_line(function));
@@ -4217,9 +4386,10 @@ fn print_api_report_human(report: &guion_json::Value) {
 
 fn format_source(source: &str) -> String {
     let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut state = FormatState::default();
     let mut lines = normalized
         .lines()
-        .map(format_source_line)
+        .map(|line| format_source_line(line, &mut state))
         .collect::<Vec<_>>();
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
@@ -4231,7 +4401,20 @@ fn format_source(source: &str) -> String {
     }
 }
 
-fn format_source_line(line: &str) -> String {
+/// What the formatter carries from a line to the next: inside brackets a statement goes on, so
+/// the spacing at the start of a line depends on the token that ended the line before.
+#[derive(Default)]
+struct FormatState {
+    open: usize,
+    /// The brackets open so far, each with whether `fn` was written inside it: a `:` directly
+    /// inside `[` divides the bounds of a slice unless it belongs to a function written there.
+    brackets: Vec<(bool, bool)>,
+    previous_slice_colon: bool,
+    previous: Option<(String, u8)>,
+    previous_sign: bool,
+}
+
+fn format_source_line(line: &str, state: &mut FormatState) -> String {
     let indentation_len = line
         .bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
@@ -4381,10 +4564,17 @@ fn format_source_line(line: &str) -> String {
     }
 
     let mut formatted = String::from(indentation);
-    let mut previous: Option<(String, u8)> = None;
+    if state.open == 0 {
+        state.previous = None;
+        state.previous_sign = false;
+        state.previous_slice_colon = false;
+        state.brackets.clear();
+    }
+    let mut previous = state.previous.take();
     // A `-` with no value before it is a sign, and stays against its number or name: `-1`, `x = -y`.
-    let mut previous_sign = false;
-    for (text, kind) in &tokens {
+    let mut previous_sign = state.previous_sign;
+    let mut previous_slice_colon = state.previous_slice_colon;
+    for (index, (text, kind)) in tokens.iter().enumerate() {
         let sign = text == "-"
             && previous
                 .as_ref()
@@ -4403,9 +4593,10 @@ fn format_source_line(line: &str) -> String {
                                 | "match"
                         )
                 });
-        if let Some((previous_text, previous_kind)) = previous.as_ref() {
+        // The first token of a line keeps the indentation as it was written.
+        if let Some((previous_text, previous_kind)) = previous.as_ref().filter(|_| index > 0) {
             let needs_space = match text.as_str() {
-                _ if previous_sign => false,
+                _ if previous_sign || previous_slice_colon => false,
                 // A sign directly after an opening bracket stays against it: `(-1.0)`, `[-1`.
                 "-" if sign && matches!(previous_text.as_str(), "(" | "[") => false,
                 "," | ")" | "]" | "}" | "." | ":" => false,
@@ -4436,7 +4627,27 @@ fn format_source_line(line: &str) -> String {
         formatted.push_str(text);
         previous = Some((text.clone(), *kind));
         previous_sign = sign;
+        previous_slice_colon = text == ":" && matches!(state.brackets.last(), Some((true, false)));
+        match text.as_str() {
+            "(" | "[" | "{" => {
+                state.open += 1;
+                state.brackets.push((text == "[", false));
+            }
+            ")" | "]" | "}" => {
+                state.open = state.open.saturating_sub(1);
+                state.brackets.pop();
+            }
+            "fn" => {
+                if let Some(bracket) = state.brackets.last_mut() {
+                    bracket.1 = true;
+                }
+            }
+            _ => {}
+        }
     }
+    state.previous = previous;
+    state.previous_sign = previous_sign;
+    state.previous_slice_colon = previous_slice_colon;
     if let Some(comment) = comment {
         if !formatted.is_empty() && !formatted.chars().last().is_some_and(char::is_whitespace) {
             formatted.push(' ');
@@ -4454,20 +4665,17 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         let trimmed = line.trim_start();
         let leading = line.len() - trimmed.len();
         if let Some(declaration) = trimmed.strip_prefix("let ") {
-            if let Some(name) = declaration
-                .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-                .next()
-            {
-                if !name.is_empty()
-                    && identifiers
-                        .iter()
-                        .filter(|(identifier, _)| identifier == name)
-                        .count()
-                        == 1
+            for name in declared_names(declaration) {
+                if identifiers
+                    .iter()
+                    .filter(|(identifier, _)| identifier == name)
+                    .count()
+                    == 1
                 {
+                    let kind = if leading == 0 { "constant" } else { "local" };
                     diagnostics.push(lint_diagnostic(
                         "W_UNUSED_LOCAL",
-                        format!("local `{name}` is never used"),
+                        format!("{kind} `{name}` is never used"),
                         line_index + 1,
                         leading + 5,
                     ));
@@ -4503,8 +4711,8 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
             ));
         }
     }
-    for (name, _, _) in function_declarations(source) {
-        deprecated.remove(&name);
+    for declaration in function_declarations(source) {
+        deprecated.remove(&declaration.name);
     }
     if !deprecated.is_empty() {
         for (line_index, line) in lines.iter().enumerate() {
@@ -4521,7 +4729,7 @@ fn lint_source(source: &str, source_path: &Path, project_root: &Path) -> Vec<gui
         }
     }
     let mut terminating_indent: Option<usize> = None;
-    for (line_index, line) in lines.iter().enumerate() {
+    for (line_index, line) in logical_lines(source) {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -4567,6 +4775,81 @@ fn lint_diagnostic(code: &str, message: String, line: usize, column: usize) -> g
     guion_json::json!({"code": code, "message": message, "line": line, "column": column, "severity": "warning"})
 }
 
+/// The names a `let` or `var` declares: one, or the several that take a tuple apart, where `_`
+/// stands for a value that is not wanted.
+pub(crate) fn declared_names(declaration: &str) -> Vec<&str> {
+    let first = declaration
+        .trim_start()
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .next()
+        .unwrap_or("");
+    let target = declaration.split('=').next().unwrap_or(declaration);
+    let names: Vec<&str> = if !target.contains([':', '(', '[']) && target.contains(',') {
+        target
+            .split(',')
+            .map(str::trim)
+            .filter(|name| *name != "_")
+            .collect()
+    } else {
+        vec![first]
+    };
+    names.into_iter().filter(|name| !name.is_empty()).collect()
+}
+
+/// Adds the names used in the holes of f-text whose opening quote is at `cursor`, and returns
+/// where the text ends.
+fn format_text_identifiers(
+    characters: &[char],
+    mut cursor: usize,
+    line: usize,
+    identifiers: &mut Vec<(String, usize)>,
+) -> usize {
+    cursor += 1;
+    let mut hole = String::new();
+    let mut depth = 0usize;
+    let mut format = false;
+    while cursor < characters.len() {
+        let current = characters[cursor];
+        cursor += 1;
+        if current == '\\' {
+            cursor += 1;
+            continue;
+        }
+        if current == '"' {
+            break;
+        }
+        if depth == 0 {
+            if current == '{' {
+                if characters.get(cursor) == Some(&'{') {
+                    cursor += 1;
+                } else {
+                    depth = 1;
+                    format = false;
+                }
+            }
+            continue;
+        }
+        match current {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            // What follows a `:` directly in a hole says how to show the value.
+            ':' if depth == 1 => format = true,
+            _ => {}
+        }
+        if depth == 0 {
+            identifiers.extend(
+                source_identifiers(&hole)
+                    .into_iter()
+                    .map(|(name, _)| (name, line)),
+            );
+            hole.clear();
+        } else if !format {
+            hole.push(current);
+        }
+    }
+    cursor
+}
+
 fn source_identifiers(source: &str) -> Vec<(String, usize)> {
     let mut identifiers = Vec::new();
     for (line_index, line) in source.lines().enumerate() {
@@ -4598,7 +4881,16 @@ fn source_identifiers(source: &str) -> Vec<(String, usize)> {
                 {
                     cursor += 1;
                 }
-                identifiers.push((characters[start..cursor].iter().collect(), line_index + 1));
+                let word: String = characters[start..cursor].iter().collect();
+                if word == "f" && characters.get(cursor) == Some(&'"') {
+                    cursor = format_text_identifiers(
+                        &characters,
+                        cursor,
+                        line_index + 1,
+                        &mut identifiers,
+                    );
+                }
+                identifiers.push((word, line_index + 1));
             } else if characters[cursor].is_ascii_digit() {
                 // A number literal (`0xFF`, `1_000`, `1e5`) is not an identifier.
                 while cursor < characters.len()
@@ -4650,6 +4942,7 @@ fn lint_module_exports(
         let Some(declaration) = line
             .strip_prefix("pub fn ")
             .or_else(|| line.strip_prefix("pub record "))
+            .or_else(|| line.strip_prefix("pub let "))
         else {
             continue;
         };
@@ -5360,7 +5653,10 @@ fn test_command(arguments: &[String]) -> Result<ExitCode, String> {
     let mut passed = true;
     let mut matched = 0;
     for file in &files {
-        match test_file(file, &options) {
+        let outcome = test_file(file, &options);
+        // The file's program, machine code and instances are gone.
+        pool_alloc::return_free_memory();
+        match outcome {
             Ok((ran, good)) => {
                 matched += ran;
                 passed &= good;
@@ -5589,7 +5885,8 @@ struct TestOutcome {
     program_stderr: String,
     host_stderr: String,
     failed: bool,
-    /// It stopped at the run's memory limit, which other tests share.
+    /// It failed after being refused at a limit, by a stop or by an `Err` value: the run's memory
+    /// limit is shared with other tests.
     over_memory: bool,
     json: guion_json::Value,
 }
@@ -5745,19 +6042,22 @@ fn run_one_test(
             if let Some(grant) = &error.grant {
                 diagnostic["grant"] = grant_json(grant);
             }
+            // The source line goes above the values a failed `assert` reports.
+            let mut report = render_runtime(path, artifact, &error);
+            let values = report
+                .find("\n  left: ")
+                .filter(|_| error.code == "R_ASSERTION")
+                .unwrap_or(report.len());
+            report.insert_str(values, &failed_assertion(artifact, project_root, &error));
             TestOutcome {
                 stdout: None,
-                stderr: Some(format!(
-                    "FAILED {}: {}{}",
-                    test.name,
-                    render_runtime(path, artifact, &error),
-                    failed_assertion(artifact, project_root, &error)
-                )),
+                stderr: Some(format!("FAILED {}: {report}", test.name)),
                 program_stdout: String::new(),
                 program_stderr: String::new(),
                 host_stderr: String::new(),
                 failed: true,
-                over_memory: error.code == "R_ALLOCATION_LIMIT",
+                over_memory: error.code == "R_ALLOCATION_LIMIT"
+                    || instance.was_refused_by_a_limit(),
                 json: guion_json::json!({
                     "name": test.name,
                     "status": "failed",
@@ -5828,7 +6128,7 @@ fn run_tests(
     let mut prototype = Runtime::new()
         .load_prototype(artifact.clone(), base_policy.clone())
         .map_err(|error| render_runtime(path, artifact, &error))?;
-    prototype.prepare();
+    prototype.prepare_entries(tests.iter().map(|test| test.name.as_str()));
     // What the compiler and the files tested before this one left in the allocator's chunks (they are
     // never returned) is not what this file's tests hold, so the run limit does not count it.
     pool_alloc::mark_run_start();
