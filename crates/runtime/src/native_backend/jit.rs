@@ -1343,6 +1343,8 @@ impl NativeBackend {
         let takes_rows = collections::tracks_rows(function, all_functions);
         // The number lists whose holders are told at each update by comparing names.
         let compared_lists = collections::copied_updates(function, all_functions);
+        let named_rows =
+            collections::named_row_locals(function, all_functions, &held_types, &compared_lists);
         let depths = stack_depths(function).ok_or_else(|| "invalid stack graph".to_owned())?;
         let (leader_indices, block_for_ip) = bytecode_block_layout(function, &depths)
             .ok_or_else(|| "invalid bytecode block graph".to_owned())?;
@@ -1680,6 +1682,12 @@ impl NativeBackend {
             let local_vars: Vec<Variable> = (0..function.local_count)
                 .map(|_| builder.declare_var(types::I64))
                 .collect();
+            // Where the row a local names was in the list it was read out of.
+            let row_places: Vec<Option<Variable>> = named_rows
+                .iter()
+                .map(|named| named.then(|| builder.declare_var(types::I64)))
+                .collect();
+            let mut last_read = None;
             let continuation_codegen = NativeContinuationCodegen {
                 pointer_type: ptr,
                 capture: capture_vm_continuation,
@@ -1710,6 +1718,9 @@ impl NativeBackend {
             }
             let zero_steps = builder.ins().iconst(types::I64, 0);
             builder.def_var(steps_var, zero_steps);
+            for place in row_places.iter().flatten() {
+                builder.def_var(*place, zero_steps);
+            }
             let handed_fuel =
                 builder
                     .ins()
@@ -2413,6 +2424,7 @@ impl NativeBackend {
                             );
                             stack.push(value);
                         } else {
+                            last_read = stack.last().map(|at| (ip, *at));
                             let indexed_type = stack_types[ip]
                                 .as_ref()
                                 .and_then(|types| types.get(types.len().saturating_sub(2)))
@@ -2517,6 +2529,11 @@ impl NativeBackend {
                         let Some(value) = stack.pop() else {
                             return Err("stack underflow".into());
                         };
+                        if let (Some(place), Some((read, at))) = (row_places[*slot], last_read) {
+                            if read + 1 == ip && leader_indices[ip].is_none() {
+                                builder.def_var(place, at);
+                            }
+                        }
                         let array_type = type_states
                             .locals_at_ip
                             .get(ip)
@@ -4637,6 +4654,26 @@ impl NativeBackend {
                     // A row taken out of a list, whose holders were found as it was taken, or a
                     // list with another name: the names in the function are compared here.
                     Op::ListSetLocal(slot) | Op::ListPushLocal(slot) if compared_lists[*slot] => {
+                        if named_rows[*slot] {
+                            let known = emit_named_row(
+                                &mut self.module,
+                                &mut builder,
+                                arena_pointer,
+                                &held_types,
+                                &local_vars,
+                                &row_places,
+                                *slot,
+                                &mut collection_helper,
+                            );
+                            emit_or_fallback(
+                                &mut builder,
+                                known,
+                                steps_var,
+                                ip,
+                                block_instruction_offsets[ip] + 1,
+                                fallback,
+                            );
+                        }
                         let value = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let row = builder.use_var(local_vars[*slot]);
                         let kind = match &held_types[*slot] {
@@ -4704,6 +4741,26 @@ impl NativeBackend {
                             Op::CollectionLocal(_, slot) => Some(slot),
                             _ => None,
                         };
+                        if let Some(slot) = local.filter(|slot| named_rows[*slot]) {
+                            let known = emit_named_row(
+                                &mut self.module,
+                                &mut builder,
+                                arena_pointer,
+                                &held_types,
+                                &local_vars,
+                                &row_places,
+                                slot,
+                                &mut collection_helper,
+                            );
+                            emit_or_fallback(
+                                &mut builder,
+                                known,
+                                steps_var,
+                                ip,
+                                block_instruction_offsets[ip] + 1,
+                                fallback,
+                            );
+                        }
                         let value = if insert {
                             Some(stack.pop().ok_or_else(|| "stack underflow".to_owned())?)
                         } else {
@@ -6624,6 +6681,33 @@ fn native_tagged_value_pointer(
     } else {
         builder.ins().ireduce(pointer_type, address)
     }
+}
+
+/// `emit_rows::emit_row_alone` for the row the local `slot` names.
+#[allow(clippy::too_many_arguments)]
+fn emit_named_row(
+    module: &mut JITModule,
+    builder: &mut FunctionBuilder<'_>,
+    arena: cranelift_codegen::ir::Value,
+    held_types: &[Option<Type>],
+    local_vars: &[Variable],
+    row_places: &[Option<Variable>],
+    slot: usize,
+    helper: &mut impl FnMut(&mut JITModule, &mut cranelift_codegen::ir::Function, usize) -> FuncRef,
+) -> cranelift_codegen::ir::Value {
+    let row = builder.use_var(local_vars[slot]);
+    let at = match row_places[slot] {
+        Some(place) => builder.use_var(place),
+        None => builder.ins().iconst(types::I64, 0),
+    };
+    let mut outers = Vec::new();
+    for (other, ty) in held_types.iter().enumerate() {
+        if matches!(ty, Some(Type::List(item)) if Some(&**item) == held_types[slot].as_ref()) {
+            outers.push(builder.use_var(local_vars[other]));
+        }
+    }
+    let helper = helper(module, builder.func, emit_rows::ROW_ALONE);
+    emit_rows::emit_row_alone(builder, helper, arena, row, at, &outers)
 }
 
 /// Whether a value of this type holds a list.

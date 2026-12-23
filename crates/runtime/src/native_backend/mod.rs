@@ -1072,7 +1072,7 @@ pub(crate) fn releases_operands(operation: i64) -> bool {
 
 /// The runtime functions that change a list in place or a copy of it (see `native_rows`): their
 /// names, and how many words each takes after the arena.
-pub(crate) const COLLECTION_HELPERS: [(&str, usize); 8] = [
+pub(crate) const COLLECTION_HELPERS: [(&str, usize); 9] = [
     ("take_row", 4),
     ("put_row", 4),
     ("rows_enter", 1),
@@ -1081,6 +1081,7 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 8] = [
     ("list_insert", 5),
     ("list_remove", 4),
     ("holds_value", 2),
+    ("row_alone", 3),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -3159,6 +3160,14 @@ impl<'a> OwnerTracking<'a> {
             Op::Load(slot) => self.local(*slot, assumed),
             Op::List(_) | Op::Array(_, _) if self.own_lists => true,
             Op::Collection(changed) if self.own_lists => collections::makes_fresh_list(*changed),
+            // A row read out of a list of rows, which goes on holding it: whether one still does
+            // is found where the row is updated.
+            Op::Index if self.own_lists => {
+                collections::row_read(&self.flow, producer).is_some_and(|outer| {
+                    collections::row_list_locals(function, self.flow.functions).get(outer)
+                        == Some(&true)
+                })
+            }
             // A list read out of a field of a record a parameter the function never replaces
             // holds: machine code reads it as a list not marked owned, and the record keeps
             // holding it, so the interpreter finds a second holder at every push and copies, as
@@ -3221,6 +3230,10 @@ impl<'a> OwnerTracking<'a> {
             Op::Return | Op::Pop => true,
             Op::Store(slot) => self.local(*slot, assumed),
             Op::ListPush | Op::ListSet => operand == 0,
+            // A list of rows holds it from then on, as one a row was read out of does.
+            op if self.own_lists && collections::joins_rows(op, operand) => {
+                collections::tracks_rows(function, self.flow.functions)
+            }
             Op::Call(target, argc) => self.flow.functions.get(*target).is_some_and(|callee| {
                 callee.parameters.len() == *argc
                     && (list_parameter_read_or_returned(callee, self.flow.functions, operand)
@@ -5446,6 +5459,7 @@ fn find_native_types(
                 });
             if is_followed(slot)
                 && !numbers
+                && !takes_from[slot]
                 && !list_local_is_exclusive_in(function, functions, slot)
             {
                 *blocking_ip = Some(ip);

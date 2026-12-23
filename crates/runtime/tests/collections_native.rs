@@ -734,7 +734,7 @@ fn statement(dice: &mut Dice, depth: usize, out: &mut String, names: &mut usize)
         dice.pick(&["s", "q"]),
     );
     let (i, j, v) = (dice.roll(3), dice.roll(2), dice.roll(9));
-    let line = match dice.roll(if depth < 3 { 21 } else { 18 }) {
+    let line = match dice.roll(if depth < 3 { 25 } else { 22 }) {
         0 => format!("set {xs}[{i} % len({xs})] = k + {v}"),
         1 => format!("set {xs} = list_push({xs}, k * {v})"),
         2 => format!("set {xs} = list_insert({xs}, {i} % len({xs}), t % 100)"),
@@ -766,7 +766,17 @@ fn statement(dice: &mut Dice, depth: usize, out: &mut String, names: &mut usize)
         17 => format!(
             "set m = map_set(m, int_to_text({v}), k)\n{indent}set m = map_remove(m, \"{i}\")"
         ),
-        18 => {
+        18 => format!("set {xs} = {grid}[{i}]\n{indent}set {xs}[{j}] = k + {v}"),
+        19 => format!("set {grid}[{i}] = {xs}"),
+        20 => {
+            *names += 1;
+            format!(
+                "var r{names} = {grid}[{i}]\n{indent}set r{names}[{j}] = {v}\n{indent}set {grid}[{}] = r{names}\n{indent}set r{names}[0] = t % 50",
+                dice.roll(3)
+            )
+        }
+        21 => format!("set {grid} = list_push({grid}, {xs})"),
+        22 => {
             *names += 1;
             let mut inner = format!("for z{names} in range({}):", 1 + dice.roll(3));
             for _ in 0..1 + dice.roll(3) {
@@ -775,7 +785,7 @@ fn statement(dice: &mut Dice, depth: usize, out: &mut String, names: &mut usize)
             }
             inner
         }
-        19 => {
+        23 => {
             *names += 1;
             let mut inner = format!("for x{names} in list_slice({xs}, 0, 2):\n{indent}    set t = (t * 5 + x{names}) % 10007");
             inner.push('\n');
@@ -895,6 +905,79 @@ fn main() -> Int:
         let result = same_tiers(name, &source(before, line), false);
         assert!(result.is_ok(), "{name}: {result:?}");
     }
+}
+
+/// A row read out of a list of rows and given a name is held by the list too: an update of the
+/// name copies the row, unless the list has let go of it, and the next one does not.
+#[test]
+fn a_named_row_is_updated() {
+    let grid = "    var g = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]\n    var t = 0\n";
+    for (label, rest, expected) in [
+        (
+            "let",
+            "    for k in range(n):\n        var r = g[k % 3]\n        set r[k % 2] = k * 10\n        set t = t + r[0] + r[1]\n    return t * 1000 + g[0][0] + g[2][1]",
+            "177009",
+        ),
+        (
+            "put back",
+            "    var r = [0, 0, 0]\n    for k in range(n):\n        set r = g[k % 3]\n        set r[k % 2] = r[k % 2] + k\n        set g[k % 3] = r\n    return g[0][0] * 10000 + g[1][1] * 100 + g[2][0]",
+            "10609",
+        ),
+        (
+            "let go of",
+            "    var r = g[0]\n    set g[0] = [9, 9, 9]\n    for k in range(n):\n        set r[1] = r[1] + k\n    set g = [[r[1]]]\n    return r[1] + g[0][0]",
+            "34",
+        ),
+        (
+            "pushed",
+            "    var r = [n, 2]\n    for k in range(n):\n        set r[1] = k\n        set g = list_push(g, r)\n        set r = list_push(r, k)\n    return len(g) * 100 + len(g[5]) * 10 + g[5][1]",
+            "942",
+        ),
+        (
+            "two names",
+            "    var r = g[1]\n    var s = r\n    set s[0] = n\n    set r[2] = n + 1\n    var h = g\n    set h[1] = s\n    return r[0] + r[2] * 10 + s[0] * 100 + g[1][0] * 1000 + h[1][0] * 10000",
+            "64674",
+        ),
+        (
+            "insert and remove",
+            "    var r = g[n % 3]\n    set r = list_insert(r, 1, n)\n    set r = list_remove(r, 0)\n    set g[0] = r\n    set r = list_remove(r, 0)\n    return len(r) * 1000 + len(g[0]) * 100 + g[0][0]",
+            "2306",
+        ),
+    ] {
+        gives(label, "", &format!("{grid}{rest}"), 6, expected);
+    }
+    fails(
+        "past its end",
+        "",
+        &format!("{grid}    for k in range(n):\n        var r = g[k % 3]\n        set r[k] = 1\n        set t = t + r[k]\n    return t"),
+        6,
+        "R_LIST_INDEX",
+    );
+    // A number too big for a word sends the function to the interpreter half way.
+    gives(
+        "big number",
+        "",
+        &format!("{grid}    var z = 1\n    var r = g[0]\n    for k in range(n):\n        set z = z * 1000003\n        set r[0] = k\n        set g[1] = r\n        set r[1] = k\n    return z % 1000 + g[1][1] + r[1]"),
+        6,
+        "738",
+    );
+    // Rows of floats handed in by a caller.
+    let source = "fn work(g: List[List[Float64]], n: Int) -> Float64:
+    var r = g[0]
+    for k in range(n):
+        set r[k % 2] = r[0] + 1.5
+    return r[0] + g[0][0]
+
+fn main() -> Int:
+    let g = [[1.0, 2.0], [3.0, 4.0]]
+    print(work(g, 5))
+    print(g)
+    return 0
+";
+    assert_eq!(
+        same_tiers("floats handed in", source, true),
+        Ok("6.5\n[[1, 2], [3, 4]]\n".to_owned())
+    );
 }
 
 /// Who holds a map or set is found in every local, in what the function has on its stack, and in

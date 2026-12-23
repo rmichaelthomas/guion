@@ -297,6 +297,27 @@ impl NativeListArena {
         Some(row)
     }
 
+    /// Whether a list of rows still holds `row`, which a local names, before an update of it:
+    /// where none of `outers` does, it is marked as the function's own again. `None` when looking
+    /// has cost more than it saves.
+    fn row_alone(&mut self, row: i64, at: i64, outers: &[i64]) -> Option<()> {
+        if self.is_constant_list(row) {
+            return Some(());
+        }
+        // SAFETY: the arena holds every row that is not a constant.
+        if unsafe { row_header(row) }.row == ROW_FREE {
+            return Some(());
+        }
+        let index = usize::try_from(at).unwrap_or(usize::MAX);
+        if !self.row_is_held(row, index, outers)? {
+            // SAFETY: as above.
+            let header = unsafe { row_header(row) };
+            header.row = ROW_FREE;
+            header.owned = true;
+        }
+        Some(())
+    }
+
     /// `ListSetLocal` on a list of rows. `words` is as for `take_row`, without the rows.
     fn put_row(&mut self, words: &mut [i64], index: i64, row: i64) -> Option<()> {
         let (outer, outers) = words.split_first_mut()?;
@@ -626,6 +647,34 @@ pub(crate) unsafe extern "C" fn native_row_put(
     match arena.put_row(words, index, row) {
         Some(()) => words[0],
         None => 0,
+    }
+}
+
+/// Whether a list of rows holds a named row that is about to be updated (see `row_alone`):
+/// `words` is the row and then the function's names of lists of rows. 0 when the interpreter must
+/// run the function.
+pub(crate) unsafe extern "C" fn native_row_alone(
+    arena: *mut NativeListArena,
+    words: *mut i64,
+    outers: i64,
+    at: i64,
+) -> i64 {
+    if arena.is_null() || words.is_null() {
+        return 0;
+    }
+    // SAFETY: machine code passes the arena of the running call and that many words.
+    let (arena, words) = unsafe {
+        (
+            &mut *arena,
+            std::slice::from_raw_parts(words, 1 + outers as usize),
+        )
+    };
+    match arena.row_alone(words[0], at, &words[1..]) {
+        Some(()) => 1,
+        None => {
+            arena.decline_persists = true;
+            0
+        }
     }
 }
 

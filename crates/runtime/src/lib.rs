@@ -1911,6 +1911,7 @@ impl Instance {
                     native_list_insert as *const () as *const u8,
                     native_list_remove as *const () as *const u8,
                     native_holds_value as *const () as *const u8,
+                    native_row_alone as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,

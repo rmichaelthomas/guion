@@ -147,6 +147,89 @@ pub(super) fn row_list_locals(function: &Function, functions: &[Function]) -> Ve
     })
 }
 
+/// The local whose list of rows the `Index` at `ip` reads a row out of.
+pub(super) fn row_read(flow: &ListFlow<'_>, ip: usize) -> Option<usize> {
+    match flow.function.code[operand_producer(flow, ip, 1)?].op {
+        Op::Load(outer) => Some(outer),
+        _ => None,
+    }
+}
+
+/// Whether the operand of an instruction (0 the first) is a row that a list of rows holds from
+/// then on.
+pub(super) fn joins_rows(op: &Op, operand: usize) -> bool {
+    match op {
+        Op::MakeList(_) => true,
+        Op::ListPushLocal(_) => operand == 0,
+        Op::ListSetLocal(_) | Op::CollectionLocal(CollectionFunction::ListInsert, _) => {
+            operand == 1
+        }
+        _ => false,
+    }
+}
+
+/// The locals whose lists of rows hold a row that is updated under a name of its own: one the
+/// row is read out of (`var r = grid[i]`), or put in. Also those that rows are added to or taken
+/// from while another name may hold the list.
+fn lists_of_named_rows(function: &Function, functions: &[Function], lists: &mut [bool]) {
+    let mut updated: Vec<usize> = Vec::new();
+    for instruction in &function.code {
+        if let Some(slot) = list_update_slot(&instruction.op) {
+            if slot >= function.parameters.len() && !updated.contains(&slot) {
+                updated.push(slot);
+            }
+        }
+    }
+    updated.retain(|slot| !lists[*slot]);
+    if updated.is_empty() {
+        return;
+    }
+    let Some(flow) = ListFlow::new(function, functions) else {
+        return;
+    };
+    updated.retain(|slot| list_local_is_exclusive(&flow, *slot, true).is_err());
+    // A list of rows with another name that rows are only added to or taken from.
+    updated.retain(|slot| {
+        let rows = holds_lists(function, functions, *slot, &mut Vec::new());
+        lists[*slot] |= rows;
+        !rows
+    });
+    let mut mark = |outer: usize| {
+        if !lists[outer] && holds_lists(function, functions, outer, &mut Vec::new()) {
+            lists[outer] = true;
+        }
+    };
+    for (ip, instruction) in function.code.iter().enumerate() {
+        match instruction.op {
+            Op::Store(slot) if updated.contains(&slot) => {
+                let read = operand_producer(&flow, ip, 0)
+                    .filter(|producer| matches!(function.code[*producer].op, Op::Index));
+                if let Some(outer) = read.and_then(|producer| row_read(&flow, producer)) {
+                    mark(outer);
+                }
+            }
+            Op::Load(slot) if updated.contains(&slot) => {
+                let Some((consumer, operand)) = result_consumer(&flow, ip) else {
+                    continue;
+                };
+                let op = &function.code[consumer].op;
+                if !joins_rows(op, operand) {
+                    continue;
+                }
+                match (op, function.code.get(consumer + 1).map(|next| &next.op)) {
+                    (Op::MakeList(_), Some(Op::Store(outer))) => mark(*outer),
+                    (op, _) => {
+                        if let Some(outer) = list_update_slot(op) {
+                            mark(outer);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn find_row_list_locals(function: &Function, functions: &[Function]) -> Vec<bool> {
     let mut lists = vec![false; function.local_count];
     let mut asked = vec![false; function.local_count];
@@ -167,6 +250,7 @@ fn find_row_list_locals(function: &Function, functions: &[Function]) -> Vec<bool
             *entry = true;
         }
     }
+    lists_of_named_rows(function, functions, &mut lists);
     // A copy from one local to another gives a list of rows a second name.
     let copies: Vec<(usize, usize)> = function
         .code
@@ -702,4 +786,23 @@ pub(crate) fn copied_updates(function: &Function, functions: &[Function]) -> Vec
         copied[slot] |= followed && !list_local_is_exclusive_in(function, functions, slot);
     }
     copied
+}
+
+/// The number lists of `compared` (see `copied_updates`) that may be rows of a list of rows at an
+/// update, in a function that follows those.
+pub(super) fn named_row_locals(
+    function: &Function,
+    functions: &[Function],
+    types: &[Option<Type>],
+    compared: &[bool],
+) -> Vec<bool> {
+    let taken = taken_row_locals(function);
+    let tracks = tracks_rows(function, functions);
+    compared
+        .iter()
+        .enumerate()
+        .map(|(slot, compared)| {
+            tracks && *compared && !taken[slot] && types[slot].as_ref().is_some_and(is_number_list)
+        })
+        .collect()
 }
