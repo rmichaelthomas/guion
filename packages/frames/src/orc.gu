@@ -1263,7 +1263,7 @@ fn orc_lengths(ctx: OrcCtx, id: Int, present: Int, valid: Array[bool], rows: Int
         if array_min(lengths) < 0 or array_max(lengths) > orc_item_limit():
             return Err(orc_value_fail("column " + int_to_text(id) + " has a length outside 0 to " + int_to_text(orc_item_limit())))
         if array_sum(lengths) > orc_item_limit():
-            return Err(orc_value_fail("column " + int_to_text(id) + " holds more than " + int_to_text(orc_item_limit()) + " items in one stripe (the run's allocation limit)"))
+            return Err(orc_fail("column " + int_to_text(id) + " holds more than " + int_to_text(orc_item_limit()) + " items in one stripe (the run's allocation limit)"))
     return Ok(orc_spread_i64(lengths, valid)?)
 
 fn orc_offsets_of(lengths: Array[i64]) -> Array[i64]:

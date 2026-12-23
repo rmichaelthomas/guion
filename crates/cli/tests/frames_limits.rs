@@ -144,6 +144,7 @@ fn main() -> Unit:
     let o = stata_write_options()
     let wide = StataWriteOptions(117, o.convert_dates, false, "little", o.time_stamp, "", o.variable_labels, o.value_labels, [])
     print(is_ok(frame_write_stata_with(frame, "wide.dta", wide)))
+    print(is_ok(frame_write_orc(frame, "wide.orc")))
     var numbers: List[Int] = []
     set k = 0
     while k < 600000:
@@ -157,7 +158,7 @@ fn main() -> Unit:
 fn a_reader_at_the_memory_limit_does_not_call_a_good_file_damaged() {
     let mut app = App::new("readers");
     app.add_frames();
-    assert_eq!(app.run(WRITE, None), "true\ntrue\n");
+    assert_eq!(app.run(WRITE, None), "true\ntrue\ntrue\n");
     std::fs::write(app.dir.join("wide.sav"), spss_file(100_000)).unwrap();
     for (call, limit, code) in [
         (
@@ -175,6 +176,12 @@ fn a_reader_at_the_memory_limit_does_not_call_a_good_file_damaged() {
         let said = app.read(call, Some(limit));
         assert!(said.starts_with(code), "{call}: {said}");
     }
+    // ORC counts what a column will hold before it builds it, against the limit and not the file.
+    let said = app.read("frame_read_orc(\"wide.orc\")", Some(40_000_000));
+    assert!(
+        said.starts_with("E_FRAME_FORMAT ORC: column 2 holds more than"),
+        "{said}"
+    );
     // A buffer that says it is one byte shorter than it is, is damage and not the limit.
     let path = app.dir.join("packed.feather");
     let mut bytes = std::fs::read(&path).unwrap();
