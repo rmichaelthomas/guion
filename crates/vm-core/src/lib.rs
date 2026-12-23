@@ -55,6 +55,8 @@ pub use text_host::{run_radix_instruction, run_text_case_instruction};
 pub mod compress;
 #[allow(clippy::too_many_arguments)]
 pub mod compress_ops;
+mod constant_host;
+pub use constant_host::ConstantHost;
 pub mod csv_table;
 pub mod data;
 #[allow(
@@ -433,6 +435,10 @@ pub struct HostOpContext<'a> {
 
 /// Services the shared VM requests from whatever environment embeds it.
 pub trait VmHost {
+    /// Whether only values are built and compared here: the operations of arrays, patterns and
+    /// cryptography are then left out of the interpreter made for this host.
+    const VALUES_ONLY: bool = false;
+
     fn artifact(&self) -> &Arc<Artifact>;
     /// Register form of the functions that run. Hosts that do not build it return `None`.
     fn register_programs(&self) -> Option<Arc<RegisterPrograms>> {
@@ -906,7 +912,7 @@ fn drive_frames<H: VmHost>(
     budget: &Arc<Budget>,
     suspendable: bool,
 ) -> Result<LoopExit, RuntimeError> {
-    if budget.runtime_profile.is_some() {
+    if !H::VALUES_ONLY && budget.runtime_profile.is_some() {
         run_frames_with_stack_profiled::<true, _>(host, frames, budget, suspendable)
     } else {
         run_frames_with_stack_profiled::<false, _>(host, frames, budget, suspendable)
@@ -1254,7 +1260,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
     // stay on the stack interpreter.
     let registers = shared
         .registers
-        .filter(|_| instruction_fuel.reserve_locally)
+        .filter(|_| !H::VALUES_ONLY && instruction_fuel.reserve_locally)
         .and_then(|programs| programs.get(function_index, f))
         .filter(|program| program.usable_under(limits));
     // The stack interpreter takes at least one instruction after this form hands back.
@@ -1273,7 +1279,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 ));
             }
         }
-        if let Some(program) = registers {
+        if let Some(program) = registers.filter(|_| !H::VALUES_ONLY) {
             if !stay_on_stack {
                 if let Some(pc) = program.entry(ip) {
                     instruction_fuel.top_up();
@@ -3249,7 +3255,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Array(function, element) => {
+            Op::Array(function, element) if !H::VALUES_ONLY => {
                 let arity = function.arity();
                 let mut args = [Value::Unit, Value::Unit, Value::Unit];
                 for slot in (0..arity).rev() {
@@ -3288,7 +3294,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 push_stack!(result);
             }
-            Op::ArraySetLocal(slot) => {
+            Op::ArraySetLocal(slot) if !H::VALUES_ONLY => {
                 let value = pop!();
                 let index = pop!();
                 let span = instruction.span;
@@ -3335,7 +3341,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(Value::Float64(result));
             }
-            Op::Codec(function) => {
+            Op::Codec(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -3371,7 +3377,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Crypto(function) => {
+            Op::Crypto(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {
@@ -3388,7 +3394,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 )?;
                 push_stack!(value);
             }
-            Op::Regex(function) => {
+            Op::Regex(function) if !H::VALUES_ONLY => {
                 let function = *function;
                 let mut operands = Vec::with_capacity(function.arity());
                 for _ in 0..function.arity() {

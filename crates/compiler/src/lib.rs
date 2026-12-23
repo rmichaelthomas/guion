@@ -4,7 +4,7 @@ use guion_model::{
     HigherOrderKind, Instruction, Op, RecordDefinition, RecordField, Shared, Span, TextMap, Type,
     Value,
 };
-use guion_vm_core::{new_vm_frame, run_frames, Budget, CancellationToken, PortableHost, VmLimits};
+use guion_vm_core::{new_vm_frame, run_frames, Budget, CancellationToken, ConstantHost, VmLimits};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -7836,8 +7836,11 @@ impl<'a> FnCompiler<'a> {
                 FormatPart::Literal(_) => Ok(()),
             }),
             Expr::Call(name, args, keywords, span) => {
-                let constructor = matches!(name.as_str(), "Some" | "Ok" | "Err" | SLICE | TUPLE)
-                    || (matches!(name.as_str(), "set_of" | "set_new") && !self.has_own(name))
+                let constructor = matches!(
+                    name.as_str(),
+                    "Some" | "Ok" | "Err" | SLICE | TUPLE | FORMAT_CALL
+                ) || (matches!(name.as_str(), "set_of" | "set_new")
+                    && !self.has_own(name))
                     || self.record_generics.contains_key(name.as_str())
                     || self.records.iter().any(|record| record.name == *name);
                 if !constructor {
@@ -7990,7 +7993,7 @@ impl<'a> FnCompiler<'a> {
             records: self.views.record_definitions.to_vec(),
         });
         let limits = VmLimits::default();
-        let mut host = PortableHost::new(Arc::clone(&artifact), limits);
+        let mut host = ConstantHost::new(Arc::clone(&artifact), limits);
         let budget = Arc::new(Budget::new(
             CONSTANT_STEPS,
             limits.allocation_limit_bytes,
