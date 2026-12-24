@@ -32,38 +32,6 @@
       "cargo_checksum": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
       "license": "MIT OR Apache-2.0",
       "bundled_license_source": "Cargo registry package sha2-0.10.9"
-    },
-    {
-      "name": "icu_normalizer",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "404a3b8c486f205c87fe7f23ab6894d84a4ad76d6e4671ae1981ba7def87c599",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_normalizer-2.4.0"
-    },
-    {
-      "name": "icu_normalizer_data",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "20f0088bfb7441f7a37fa0c9e20cb1e9cba1cac6b9ce8cd2a6dc44294f8e8cbc",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_normalizer_data-2.4.0"
-    },
-    {
-      "name": "icu_properties",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "2ea83d991c56158f7cf898bf86436c1dfe7c07ee82fe88951f2695c9f37a379f",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_properties-2.4.0"
-    },
-    {
-      "name": "icu_properties_data",
-      "version": "2.4.0",
-      "source": "crates.io registry; exact package checksum is bound by Cargo.lock",
-      "cargo_checksum": "b98f29af82d02b163fe50161388350e743bb3107cc8e8c2f7314cb505faddfcf",
-      "license": "Unicode-3.0",
-      "bundled_license_source": "Cargo registry package icu_properties_data-2.4.0"
     }
   ],
   "data": {
@@ -78,15 +46,6 @@
       "cldr_version": "49",
       "source": "pinned by SHA-256 in xtask/src/unicode_data/mod.rs; tables generated into crates/unicode/src/generated",
       "license": "Unicode-3.0"
-    },
-    "icu4x": {
-      "version": "2.4.0",
-      "unicode_version": "18.0.0",
-      "license": "Unicode-3.0",
-      "data_crates": [
-        "icu_normalizer_data",
-        "icu_properties_data"
-      ]
     },
     "time_zone_data": {
       "version": "tzdata2026c",

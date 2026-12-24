@@ -22,8 +22,8 @@ their scope, and without anything that weakens grants, budgets or replay.
 - `try_map_list(items, f)` makes each item its own fault boundary and returns
   `List[Result[U, TaskError]]`, but runs items one at a time.
 - Cancellation (`invoke_with_cancellation`) stops scheduling and joins workers.
-  The VM checks between instructions. A blocking HTTP call is noticed only when
-  it returns or reaches its own timeout.
+  The VM checks between instructions. An HTTP call looks for it every few
+  milliseconds while it waits.
 - Tapes give each `parallel_map` item its own lane (`"lane":"0.2"`), so a
   replay gives the same output with any worker limit.
 - Guion values are immutable and closures capture by value, so workers can't
@@ -79,8 +79,8 @@ them.
   anything up.
 - A new builtin, `core_count() -> Int`, lets computing work say
   `parallel_map(items, crunch, core_count())` instead of guessing.
-- The HTTP client's internal thread pool (currently clamped to 8) is sized from
-  the worker ceiling, so 50 workers aren't funneled through 8 connections.
+- Each HTTP request runs on the thread that makes it, so 50 workers make 50
+  requests at once. The workers share one pool of kept connections.
 - `R_PARALLEL_LIMIT` names the fix:
 
   ```
