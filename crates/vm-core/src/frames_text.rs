@@ -1084,25 +1084,65 @@ pub(crate) fn bytes_gather(
             "the rows need more memory than the allocation limit allows",
         ))));
     }
-    let (start, stride, width, rows) = (
-        start as usize,
-        stride as usize,
-        width as usize,
-        rows as usize,
-    );
-    let mut out = Vec::with_capacity(total);
+    let (start, stride, width) = (start as usize, stride as usize, width as usize);
+    let mut out = vec![0u8; total];
     if width > 0 {
-        for row in 0..rows {
-            let at = start + row * stride;
-            let cell = &data[at..at + width];
-            if reverse {
-                out.extend(cell.iter().rev());
-            } else {
-                out.extend_from_slice(cell);
-            }
-        }
+        gather_rows(data, start, stride, width, reverse, &mut out);
     }
     Ok(Value::ResultOk(Box::new(Value::Bytes(Shared::new(out)))))
+}
+
+/// Fills `out` with the `width` bytes at `start + row * stride` of each row in turn, on several
+/// threads for a long column. The caller has checked that every row lies inside `data`.
+fn gather_rows(
+    data: &[u8],
+    start: usize,
+    stride: usize,
+    width: usize,
+    reverse: bool,
+    out: &mut [u8],
+) {
+    let threads = crate::parallel::threads_for_elements(out.len());
+    let done: Result<(), std::convert::Infallible> =
+        crate::parallel::for_each_chunk_mut(out, threads, |offset, chunk| {
+            // A chunk may begin and end inside a row.
+            let (mut row, mut within) = (offset / width, offset % width);
+            let mut rest = chunk;
+            if within == 0 && !reverse && (width == 8 || width == 4) {
+                let whole = rest.len() / width;
+                let (head, tail) = rest.split_at_mut(whole * width);
+                if width == 8 {
+                    for (cell, at) in head.chunks_exact_mut(8).zip(row..) {
+                        let from = start + at * stride;
+                        cell.copy_from_slice(&data[from..from + 8]);
+                    }
+                } else {
+                    for (cell, at) in head.chunks_exact_mut(4).zip(row..) {
+                        let from = start + at * stride;
+                        cell.copy_from_slice(&data[from..from + 4]);
+                    }
+                }
+                row += whole;
+                rest = tail;
+            }
+            while !rest.is_empty() {
+                let take = (width - within).min(rest.len());
+                let (cell, tail) = rest.split_at_mut(take);
+                let from = start + row * stride;
+                if reverse {
+                    for (k, byte) in cell.iter_mut().enumerate() {
+                        *byte = data[from + width - 1 - within - k];
+                    }
+                } else {
+                    cell.copy_from_slice(&data[from + within..from + within + take]);
+                }
+                rest = tail;
+                row += 1;
+                within = 0;
+            }
+            Ok(())
+        });
+    let Ok(()) = done;
 }
 
 /// Why a chunk of rows could not be read: the invocation was cancelled, or a row is not text in the encoding (the code and message
@@ -1232,6 +1272,26 @@ pub(crate) fn pickle_texts(
     pickle_texts_in(data.as_slice(), budget, span)
 }
 
+/// The dictionaries of consecutive chunks of rows (first row, row past the last, dictionary) as
+/// one, in the order of the rows; `codes` is rewritten to its codes. A negative code stays.
+fn merge_dictionaries(mut parts: Vec<(usize, usize, Dictionary)>, codes: &mut [i64]) -> Dictionary {
+    parts.sort_by_key(|(first, _, _)| *first);
+    let mut parts = parts.into_iter();
+    let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
+    for (first, last, part) in parts {
+        let mut remap = Vec::with_capacity(part.ends.len());
+        for (code, hash) in part.hashes.iter().enumerate() {
+            remap.push(dictionary.code_hashed(part.text(code), *hash));
+        }
+        for slot in &mut codes[first..last] {
+            if *slot >= 0 {
+                *slot = remap[*slot as usize];
+            }
+        }
+    }
+    dictionary
+}
+
 /// The same for a pickle held outside a Guion value (`native_pickle_texts_range` reads one from a file, so the 64 MiB a Bytes
 /// value may hold does not limit it): the allocation limit does.
 pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value, RuntimeError> {
@@ -1250,23 +1310,33 @@ pub fn pickle_texts_in(data: &[u8], budget: &Budget, span: Span) -> Result<Value
         cells.len().saturating_mul(24).saturating_add(4096),
         span,
     )?;
-    let mut dictionary = Dictionary::for_rows(cells.len());
-    let mut codes: Vec<i64> = Vec::with_capacity(cells.len());
-    for cell in &cells {
-        match cell {
-            None => codes.push(-1),
-            Some((start, length)) => {
+    // As in `bytes_text_column`: each chunk of items has a dictionary of its own, and the
+    // dictionaries are merged in the order of the chunks, which is the order of first appearance.
+    let mut codes = vec![-1i64; cells.len()];
+    let kept: std::sync::Mutex<Vec<(usize, usize, Dictionary)>> = std::sync::Mutex::new(Vec::new());
+    let threads = crate::parallel::threads_for_elements(cells.len());
+    let read = crate::parallel::for_each_chunk_mut(&mut codes, threads, |first, out| {
+        let length = out.len();
+        let mut dictionary = Dictionary::for_rows(length);
+        for (code, cell) in out.iter_mut().zip(&cells[first..first + length]) {
+            if let Some((start, length)) = cell {
                 let bytes = &data[*start as usize..(*start + *length) as usize];
-                match std::str::from_utf8(bytes) {
-                    Ok(text) => codes.push(dictionary.code(text)),
-                    Err(_) => {
-                        release();
-                        return refuse("a pickled text is not UTF-8".to_owned());
-                    }
-                }
+                *code = dictionary.code(std::str::from_utf8(bytes).map_err(|_| ())?);
             }
         }
+        kept.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((first, first + length, dictionary));
+        Ok::<(), ()>(())
+    });
+    if read.is_err() {
+        release();
+        return refuse("a pickled text is not UTF-8".to_owned());
     }
+    let dictionary = merge_dictionaries(
+        kept.into_inner().unwrap_or_else(|e| e.into_inner()),
+        &mut codes,
+    );
     release();
     let array = ArrayValue::new(shape, ArrayData::I64(codes))
         .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
@@ -1365,19 +1435,10 @@ pub(crate) fn bytes_text_column(
             TextFailure::Bad(code, message) => refuse(code, message),
         };
     }
-    let mut parts = kept.into_inner().unwrap_or_else(|e| e.into_inner());
-    parts.sort_by_key(|(first, _, _)| *first);
-    let mut parts = parts.into_iter();
-    let (_, _, mut dictionary) = parts.next().unwrap_or((0, 0, Dictionary::for_rows(0)));
-    for (first, last, part) in parts {
-        let mut remap = Vec::with_capacity(part.ends.len());
-        for (code, hash) in part.hashes.iter().enumerate() {
-            remap.push(dictionary.code_hashed(part.text(code), *hash));
-        }
-        for slot in &mut codes[first..last] {
-            *slot = remap[*slot as usize];
-        }
-    }
+    let dictionary = merge_dictionaries(
+        kept.into_inner().unwrap_or_else(|e| e.into_inner()),
+        &mut codes,
+    );
     let value = mapping_value(dictionary, codes, budget, span);
     release();
     Ok(Value::ResultOk(Box::new(value?)))

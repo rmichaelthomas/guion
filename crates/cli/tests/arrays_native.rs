@@ -278,3 +278,20 @@ fn a_large_transpose_moves_every_element() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Byte conversions and row gathering give the same values when they are split among threads.
+#[test]
+fn large_byte_columns_round_trip() {
+    let scratch = Scratch::new("bytes");
+    write(
+        &scratch,
+        "fn main() -> Unit:\n    let n = 100003\n    let a = array_i64_range(0, n, 1)\n    let data = array_to_bytes(a)\n    print(len(data))\n    print(array_sum(array_i64_from_bytes(data)))\n    match native_bytes_gather(data, 0, 16, 8, n // 2, false):\n        Ok(out):\n            print(array_sum(array_i64_from_bytes(out)))\n        Err(error):\n            print(\"refused\")\n    match native_bytes_gather(data, 1, 8, 7, n, false):\n        Ok(out):\n            print(len(out))\n            print(out[7 * 70000])\n        Err(error):\n            print(\"refused\")\n",
+    );
+    let output = guion(&scratch, &["run", "main.gu"]);
+    assert_eq!(
+        stdout_of(&output),
+        "800024\n5000250003\n2500050000\n700021\n17\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
