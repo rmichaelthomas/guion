@@ -9313,19 +9313,18 @@ impl Instance {
         match outcome.status {
             1 => {
                 if let Some(mut error) = native_arena.host_error.take() {
-                    if std::mem::take(&mut native_arena.host_error_adds_native_trace) {
-                        // A higher-order helper raised it; the machine-code functions above
-                        // that instruction are in the call trace, innermost last.
-                        for (function_index, instruction_index) in outcome.trace.iter().rev() {
-                            if let Some(span) = self
-                                .artifact
-                                .functions
-                                .get(*function_index)
-                                .and_then(|function| function.code.get(*instruction_index))
-                                .map(|instruction| instruction.span)
-                            {
-                                error.trace.push(span);
-                            }
+                    // The error holds the trace up to the instruction that raised it; the
+                    // machine-code functions above that one are in the call trace,
+                    // innermost last.
+                    for (function_index, instruction_index) in outcome.trace.iter().rev() {
+                        if let Some(span) = self
+                            .artifact
+                            .functions
+                            .get(*function_index)
+                            .and_then(|function| function.code.get(*instruction_index))
+                            .map(|instruction| instruction.span)
+                        {
+                            error.trace.push(span);
                         }
                     }
                     return Err(error);
@@ -12318,7 +12317,7 @@ unsafe extern "C" fn native_list_set_value(
 ///
 /// Returns 0 with the result word and the steps the elements used in `out`. Returns 1 when
 /// nothing ran, and the interpreter then runs the whole instruction. Returns 2 when the
-/// operation failed: the error is in the arena (see `host_error_adds_native_trace`). Returns 3
+/// operation failed: the error is in the arena. Returns 3
 /// when the elements ran and the result is not a machine word (an Int past 64 bits): `out`
 /// holds a handle to the result in the arena and the steps the elements used, and the
 /// interpreter carries on after the instruction with that result, so nothing is run twice and
@@ -12372,7 +12371,6 @@ unsafe extern "C" fn native_higher_order(
                 "native value bridge failed while executing a verified operation",
                 span,
             ));
-            arena.host_error_adds_native_trace = true;
             let left = arena
                 .runtime_context
                 .as_ref()
@@ -12842,7 +12840,6 @@ fn native_higher_order_run(
         Ok(done) => done,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
             return RAISED;
         }
@@ -13340,7 +13337,6 @@ fn native_list_op_run(
                     Ok(sorted) => sorted,
                     Err(error) => {
                         arena.host_error = Some(error);
-                        arena.host_error_adds_native_trace = true;
                         return RAISED;
                     }
                 };
@@ -13499,7 +13495,6 @@ fn native_list_op_run(
                     Ok(sorted) => sorted,
                     Err(error) => {
                         arena.host_error = Some(error);
-                        arena.host_error_adds_native_trace = true;
                         return RAISED;
                     }
                 };
@@ -13679,7 +13674,6 @@ fn native_list_op_run(
         Ok(value) => value,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             return RAISED;
         }
     };
@@ -13880,7 +13874,6 @@ fn native_sort_viewed(
             Ok(order) => order,
             Err(error) => {
                 arena.host_error = Some(error);
-                arena.host_error_adds_native_trace = true;
                 return Some(RAISED);
             }
         };
@@ -13964,7 +13957,6 @@ unsafe extern "C" fn native_list_argsort(
                 "native value bridge failed while executing a verified operation",
                 span,
             ));
-            arena.host_error_adds_native_trace = true;
             let left = arena
                 .runtime_context
                 .as_ref()
@@ -14091,7 +14083,6 @@ fn native_list_argsort_run(
         Ok(order) => order,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             return RAISED;
         }
     };

@@ -393,6 +393,7 @@ pub(crate) fn native_host_signature(op: &Op) -> Option<(Vec<Type>, Type)> {
         )),
         Op::FileErrorCode | Op::FileErrorMessage => Some((vec![Type::FileError], Type::Text)),
         Op::FileErrorLine | Op::FileErrorColumn => Some((vec![Type::FileError], Type::Int)),
+        Op::JsonNull => Some((vec![], Type::Json)),
         Op::JsonTryGetText => json_read(Type::Text),
         Op::JsonTryGetInt => json_read(Type::Int),
         Op::Xml(function) => Some((function.operand_types(), function.result_type())),
@@ -415,6 +416,7 @@ fn native_host_arity(op: &Op) -> Option<usize> {
         | Op::FileErrorLine
         | Op::FileErrorColumn => Some(1),
         Op::Fs(function) => Some(function.arity()),
+        Op::JsonNull => Some(0),
         Op::Codec(function) if !function.is_integer_bit_operation() => Some(function.arity()),
         Op::BytesFromText => Some(1),
         Op::JsonTryGetText | Op::JsonTryGetInt => Some(2),
@@ -5958,6 +5960,7 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TextParseFloat
         | Op::Fs(_)
         | Op::Codec(_)
+        | Op::JsonNull
         | Op::BytesFromText
         | Op::FileErrorCode
         | Op::FileErrorMessage

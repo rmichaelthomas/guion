@@ -327,10 +327,6 @@ pub(crate) struct NativeListArena {
     /// record value that crosses into machine code.
     record_lookup: Option<Arc<NativeRecordLookup>>,
     pub(crate) host_error: Option<RuntimeError>,
-    /// Set with `host_error` when the error was raised by a helper that ran guest code (a
-    /// higher-order operation): the error already holds the trace up to that instruction, and the
-    /// frames of the machine-code functions above it are added when it leaves the call.
-    pub(crate) host_error_adds_native_trace: bool,
     /// Set by a helper that declined for a reason that will hold on every later call (see
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
@@ -870,7 +866,6 @@ impl NativeListArena {
             runtime_context: ContextSlot::empty(),
             record_lookup: None,
             host_error: None,
-            host_error_adds_native_trace: false,
             entry_lists_changed: false,
             entry_rows: Default::default(),
             rows_copied: 0,
@@ -948,7 +943,6 @@ impl NativeListArena {
             // Kept: it is checked against the artifact each time a context is attached.
             record_lookup: _,
             host_error,
-            host_error_adds_native_trace,
             decline_persists,
             entry_lists_changed,
             entry_rows,
@@ -1025,7 +1019,6 @@ impl NativeListArena {
         native_vm_continuations.clear();
         runtime_context.clear();
         *host_error = None;
-        *host_error_adds_native_trace = false;
         *decline_persists = false;
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
@@ -1838,7 +1831,6 @@ impl NativeListArena {
                 guion_vm_core::allocation_limit_error(unsafe { &*self.budget }, bytes, span)
             });
             // Raised here, so the machine-code callers above are in its trace.
-            self.host_error_adds_native_trace = true;
             false
         }
     }
@@ -2055,7 +2047,6 @@ impl NativeListArena {
                 let (code, message) =
                     guion_vm_core::array::native_kernels::element_error(function, false, index);
                 self.host_error = Some(RuntimeError::new(code, message, span));
-                self.host_error_adds_native_trace = true;
             }
             _ => self.record_bridge_panic(site >> 32, site & 0xFFFF_FFFF),
         }
@@ -5021,7 +5012,6 @@ impl NativeListArena {
                     guion_vm_core::array::set_local(&mut array, &index, &value)
                 {
                     self.host_error = Some(RuntimeError::new(code, message, instruction.span));
-                    self.host_error_adds_native_trace = true;
                     return None;
                 }
                 let stored = self.encode_bridge_value(array, 4);
@@ -5136,7 +5126,6 @@ impl NativeListArena {
                         self.charged_bytes = self.charged_bytes.saturating_add(charged);
                         let message = limit_message.unwrap_or_else(|| message.clone());
                         self.host_error = Some(RuntimeError::new(*code, message, span));
-                        self.host_error_adds_native_trace = true;
                         return None;
                     }
                     // Any other error (an index outside the array) leaves machine code, and the
@@ -5154,7 +5143,6 @@ impl NativeListArena {
                         if taken {
                             self.charged_bytes = self.charged_bytes.saturating_add(charged);
                             self.host_error = Some(error);
-                            self.host_error_adds_native_trace = true;
                         } else {
                             budget.refund_allocation(charged);
                         }
@@ -6552,6 +6540,7 @@ impl NativeListArena {
             | Op::Fs(_)
             | Op::Codec(_)
             | Op::BytesFromText
+            | Op::JsonNull
             | Op::FileErrorCode
             | Op::FileErrorMessage
             | Op::FileErrorLine

@@ -169,3 +169,37 @@ fn main() -> Int:
 ";
     check("xml-stream", source, &["main", "xml_next"]).unwrap();
 }
+
+/// An error raised by a host operation inside a compiled callee names the calls above it.
+#[cfg(feature = "jit")]
+#[test]
+fn a_limit_reached_in_a_compiled_callee_keeps_the_callers_in_its_trace() {
+    let source = "import \"std:json\"
+
+fn field_text(value: Json, name: Text) -> Text:
+    let found = json_get_text_safe(value, name)
+    if is_ok(found):
+        return unwrap(found)
+    return \"-\"
+
+fn main() -> Int:
+    var out = \"\"
+    var i = 0
+    while i < 30:
+        set i = i + 1
+        let parsed = json_parse(\"{\\\"s\\\": \\\"abcdefghijklmnopqrstuvwxyz\\\"}\")
+        if is_ok(parsed):
+            set out = field_text(unwrap(parsed), \"s\")
+    print(out)
+    return 0
+";
+    check("callee-trace", source, &["field_text", "main"]).unwrap();
+    let edge = sort_support::smallest(false, source, &sort_support::with_allocation, 1 << 24);
+    for limit in (0..edge).step_by(7) {
+        assert_eq!(
+            sort_support::run_tier(true, source, sort_support::with_allocation(limit)).0,
+            sort_support::run_tier(false, source, sort_support::with_allocation(limit)).0,
+            "limit {limit}"
+        );
+    }
+}

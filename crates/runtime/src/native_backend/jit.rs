@@ -6643,6 +6643,7 @@ impl NativeBackend {
                     | Op::Fs(_)
                     | Op::Codec(_)
                     | Op::BytesFromText
+                    | Op::JsonNull
                     | Op::FileErrorCode
                     | Op::FileErrorMessage
                     | Op::FileErrorLine

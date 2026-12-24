@@ -1581,7 +1581,6 @@ impl NativeListArena {
         if let Err(error) = outcome {
             // Part of it may be done, so it is raised here and not run again.
             self.host_error = Some(error);
-            self.host_error_adds_native_trace = true;
             return None;
         }
         if let Some(index) = place {
