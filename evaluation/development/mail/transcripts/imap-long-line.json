@@ -1,0 +1,26 @@
+[
+ [
+  "imap",
+  64,
+  32
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK ready\r\n"
+ ],
+ [
+  "server",
+  "* OK xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ ],
+ [
+  "server",
+  "* OK ok\r\n"
+ ],
+ [
+  "call",
+  "noop"
+ ]
+]

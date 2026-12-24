@@ -199,6 +199,61 @@ subject: Notes on the Analytical Engine
 plain: The notes are attached.
 ```
 
+`std:imap` and `std:smtp` read mail from a server and hand mail to one. They are written in Guion and hold no socket: each call takes the state and returns a step, `ImapStep(imap, send, events)` or `SmtpStep(smtp, send, events)`, with the bytes to send and what happened, so the caller owns the connection, TLS and the clock, and a talk can be tested as text. Bytes may arrive in any pieces. A password is refused (`E_IMAP_TLS`, `E_SMTP_TLS`) until the caller has said that the connection is under TLS (`imap_secured`, `smtp_secured`); what a server sent in the clear before TLS is dropped. An argument with a line break or NUL is `E_IMAP_ARGUMENT` or `E_SMTP_ARGUMENT`, and a line, literal or reply over the limits, or an answer to a command that was not sent, ends the talk with `E_IMAP_LIMIT`, `E_SMTP_LIMIT`, `E_IMAP_PROTOCOL` or `E_SMTP_PROTOCOL`.
+
+`std:imap` speaks IMAP4rev1 with IDLE, UIDPLUS, SPECIAL-USE, ID, STARTTLS, `AUTHENTICATE PLAIN` and Gmail's labels. It fetches with `BODY.PEEK`, so reading marks nothing as read, and has no call that deletes, moves or flags a message; `imap_append` is the one call that changes a mailbox. `imap_mailbox_shown` turns a mailbox's name on the wire (modified UTF-7) into text. `std:smtp` speaks RFC 5321 with STARTTLS, `AUTH PLAIN` and `LOGIN`, SIZE, 8BITMIME and SMTPUTF8. `smtp_send` gives a message to all of its recipients or to none. From the step that carries the message's last bytes until the server answers, `smtp_unanswered` is true: a connection that ends then leaves it unknown whether the message went, and in every earlier state it did not.
+
+`std:mbox` reads a mailbox file of any size a window at a time (`mbox_open`, `mbox_open_at`, `mbox_next`), in the `mboxrd` or `mboxo` form with either line end. A message over `max_message` is given by its place and with its start only (`too_large`). `std:vcard` reads vCard 2.1, 3.0 and 4.0, in UTF-8 or UTF-16: `vcard_parse(source, limits)` returns the cards and, by name, what could not be read. `calendar_parse_full(source, floating_zone)` in `std:calendar` adds to each event of `calendar_parse` its place, description, address, people, reminder, excluded and added times and which time of a repeat it stands for, and names each event that cannot be read instead of refusing the calendar.
+
+`std:pst` reads Outlook's `.pst` and `.ost` files from Microsoft's published [MS-PST]: Unicode files (version 23 and later, with 512-byte pages or the 4,096-byte pages of version 36) and ANSI files (14 and 15), without encryption or with "compressible encryption"; "high encryption" is `E_PST_ENCRYPTED`. `pst_open(path, limits)` reads the file's two indexes and its folders, `pst_items` lists a folder's items and `pst_message` reads one, with its people, times, bodies and attachments, by ranges of the file. `pst_contact` gives a contact as a `VCard`, `pst_appointment` an appointment with its repeat as an RFC 5545 rule, and `pst_zone` the IANA name of a Windows time zone (CLDR). Every place in the file is checked before it is followed and every page and block against its checksum; what fails is named in `problems` or as that item's error, and the rest is read. An Outlook file does not keep a message's original bytes: `pst_message_mime` builds a message from the headers, bodies and attachments that it does keep, and writes an address that exists only inside an Exchange server as `unknown@invalid`.
+
+```guion
+import "std:imap"
+import "std:text"
+import "std:vcard"
+
+# A talk with a mail server, without a network: std:imap says what to send and reads what came.
+# The caller owns the connection, so the same code works over any socket and in a test.
+
+fn answer(imap: Imap, text: Text) -> Imap:
+    let step = imap_receive(imap, bytes_from_text(text))
+    for event in step.events:
+        if event.kind == "fetch":
+            print("message " + int_to_text(event.uid) + ": " + int_to_text(len(event.data)) + " bytes")
+        else:
+            print(event.kind)
+    return step.imap
+
+fn say(step: ImapStep) -> Imap:
+    print("> " + text_trim(text_from_bytes_lossy(step.send)))
+    return step.imap
+
+fn main() -> Int:
+    var imap = imap_secured(imap_new(imap_limits_default()))
+    set imap = answer(imap, "* PREAUTH ready\r\n")
+    set imap = say(imap_fetch_messages(imap, [7]))
+    # The rest of a literal may come in any number of pieces.
+    set imap = answer(imap, "* 1 FETCH (UID 7 BODY[] {12}\r\nSubject: ")
+    set imap = answer(imap, "a\r\n)\r\ng1 OK done\r\n")
+    match vcard_parse(bytes_from_text("BEGIN:VCARD\nVERSION:3.0\nFN:Jonah Bell\nEMAIL:jonah@example.com\nEND:VCARD\n"), vcard_limits_default()):
+        Ok(found):
+            for card in found.cards:
+                print(card.name + " <" + card.emails[0].value + ">")
+        Err(problem):
+            print(problem.code)
+    return 0
+```
+
+It prints:
+
+```text
+greeting
+> g1 UID FETCH 7 (UID RFC822.SIZE BODY.PEEK[])
+message 7: 12 bytes
+done
+Jonah Bell <jonah@example.com>
+```
+
 The complete `std:unicode` (artifact format 103) is Unicode 18.0.0 written in Guion's own engine, with no outside library. Case: `unicode_lower`, `unicode_upper` and `unicode_title` apply the full mappings of SpecialCasing (the final sigma, ß to SS), and `unicode_lower_in`, `unicode_upper_in` and `unicode_title_in(value, language)` the Turkish, Azeri and Lithuanian rules for the languages `tr`, `az` and `lt`, `unicode_casefold` is full case folding, `unicode_casefold_simple` simple folding and `unicode_casefold_turkic` the Turkic folding; `unicode_caseless_equal` and `unicode_compat_caseless_equal` are the canonical and compatibility caseless matches. Normalization: `unicode_normalize(value, form)` and `unicode_is_normalized(value, form)` take `NFC`, `NFD`, `NFKC` or `NFKD`. Boundaries: `unicode_segments(value, kind)` splits text at the grapheme, word, sentence or line boundaries of UAX 29 and UAX 14 (kinds `grapheme`, `word`, `sentence`, `line`), and `unicode_graphemes`, `unicode_words`, `unicode_sentences` and `unicode_line_pieces` are the same with the kind fixed. `unicode_grapheme_breaks`, `unicode_word_breaks`, `unicode_sentence_breaks` and `unicode_line_breaks` give the same boundaries as character positions, `unicode_mandatory_breaks` the places a line must break, and `unicode_wrap(value, columns)` wraps text into lines of at most that many terminal columns, breaking only where UAX 14 allows (trailing spaces are dropped, a piece wider than a line is split between characters). `unicode_width(value)` is the number of terminal columns (UAX 11 and emoji presentation). Characters (a code point is an `Int`): `unicode_property_value(code_point, name)` gives a property by name (general category, script, block, age, bidi class, combining class, numeric value, East Asian width, line, word, sentence and grapheme break classes, and the like), `unicode_category`, `unicode_script`, `unicode_numeric` and `unicode_east_asian_width` are the four most used, `unicode_property(code_point, name)` is a binary property (`alphabetic`, `white_space`, `emoji`, `math`, and the rest of the 65 the standard lists), `unicode_name(code_point)` the character's name and `unicode_lookup(name)` the character with a given name or alias. Collation: `unicode_compare(left, right, locale)` is -1, 0 or 1 and `unicode_sort_key(value, locale)` the bytes that sort the same way, by the Unicode Collation Algorithm with CLDR 49's root order and all of its tailorings; `locale` is a language tag with the usual `-u-` options (`-u-co-phonebk` for the type, `-u-ks-level1` to `-u-ks-identic` for the strength, `-u-kf-upper` or `-u-kf-lower`, `-u-kn-true` for numbers, `-u-ka-shifted` for punctuation, `-u-kb-true` for backwards accents, `-u-kc-true` for a case level); an empty locale or `root` is the root order, `ducet` or `und-u-co-ducet` is the order of the Default Unicode Collation Element Table of the UCA itself (without the CLDR changes; it takes the same options), a language with no tailoring of its own sorts by the root order, and a malformed tag or an unknown collation type is `E_UNICODE_LOCALE`. `unicode_version()` is `18.0.0`; `unicode_locales()` lists the languages with tailorings. An unknown name, form, kind or property is `E_UNICODE_MODE`, `E_NORMALIZATION_FORM`, `E_UNICODE_SEGMENT_KIND`, `E_UNICODE_PROPERTY` or `E_UNICODE_NAME`, and a value that is not a Unicode scalar value is `E_UNICODE_CODE_POINT`. `Text` `lower`, `upper`, `casefold`, `normalize` and the whitespace functions use the same engine.
 
 `fs_disk_usage(path)`, `fs_free_space(path)` and `fs_is_link(path)` (`std:fs`, artifact format 91) measure disk use and links. `fs_disk_usage` is the bytes the entry occupies on disk, `st_blocks * 512` as `du -k` counts (a sparse file counts only its allocated blocks); a directory adds everything beneath it. It never follows symlinks (a link, including one at `path`, counts its own blocks), skips other devices like `du -x` and counts a hard-linked file once per call. A missing path is `R_FILE_NOT_FOUND`; a directory beneath that cannot be read is `R_FILE_PERMISSION` naming its relative path; a child that vanishes during the walk is skipped. `fs_free_space` is the bytes free to an unprivileged user on the volume holding `path` (`statvfs`: `f_bavail * f_frsize`), following links; `fs_free_space(".")` is the file root. `fs_is_link` is `Ok(true)` for a symbolic link, dangling or not, and `Ok(false)` for anything else or a missing path; the link is not followed. All three need only the file-read grant (`filesystem.read`). `fs_disk_usage` and `fs_is_link` search every read root and, like `fs_walk`, refuse a path through a symlink in a leading component with `R_HOST_DENIED`. Windows gives `R_FILE_UNSUPPORTED` for `fs_disk_usage` and `fs_free_space` (`fs_is_link` works there) and the browser VM `R_HOST_UNSUPPORTED` for all three.

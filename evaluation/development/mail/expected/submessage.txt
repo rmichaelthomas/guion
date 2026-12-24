@@ -1,0 +1,6 @@
+{"password":false,"problems":[],"version":23}
+{"deleted":false,"folder":["Search Root"],"items":0,"kind":"mail","visible":false}
+{"deleted":true,"folder":["Deleted Items"],"items":0,"kind":"mail","visible":true}
+{"deleted":false,"folder":["submessage"],"items":1,"kind":"mail","visible":true}
+{"attachments":["This is an embedded message.eml|419|8868a977f56b20758c6333fe5a9add41f9b22fa50699ffe240e27d3974b64968|"],"class":"IPM.Note","defects":[],"from":"Terry Mahaffey|terrymah@microsoft.com","headers":1162,"html":1653,"id":2097188,"message_id":"<B2FDDB8BE384C94794441DB4A7F3D8B804AF79BC@TK5EX14MBXC114.redmond.corp.microsoft.com>","mime":3271,"plain":"This is the body of the regular message\r\n\r\n","problems":[],"received":1268866931,"recipients":["to|Terry Mahaffey|terrymah@microsoft.com"],"sent":1268866929,"subject":"This is a message which has an embedded message attached","to":["terrymah@microsoft.com"]}
+items 1 unreadable 0

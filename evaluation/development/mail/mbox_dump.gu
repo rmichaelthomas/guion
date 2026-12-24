@@ -1,0 +1,25 @@
+import "std:mbox"
+import "std:encoding"
+import "std:crypto"
+
+# guion run mbox_dump.gu FILE FORM WINDOW MAX: each message's start, length, whether it was too
+# large, and its SHA-256, for mbox_check.py.
+
+fn main() -> Int:
+    let argv = args()
+    let limits = MboxLimits(unwrap(text_parse_int(argv[3])), unwrap(text_parse_int(argv[2])), argv[1])
+    match mbox_open(argv[0], limits):
+        Err(problem):
+            print("error " + problem.code)
+            return 0
+        Ok(opened):
+            var reader = opened
+            while true:
+                let step = unwrap(mbox_next(reader))
+                set reader = step.reader
+                match step.message:
+                    None:
+                        break
+                    Some(message):
+                        print(int_to_text(message.start) + " " + int_to_text(message.length) + " " + hex_encode(crypto_sha256(message.data)) + " " + message.postmark)
+    return 0

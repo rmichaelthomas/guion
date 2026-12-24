@@ -64,6 +64,7 @@ Everyday forms: see `docs/reference.md`.
 - The complete `std:regex` (format 104) adds Python's `re` features on Guion's own engine: backreferences, lookahead and lookbehind, atomic groups, possessive quantifiers and conditionals (these run on a backtracking engine that stops with `E_REGEX_LIMIT` after a step budget; every other pattern runs on automata in time linear in the subject), compiled patterns (`regex_compile`), match records with scalar positions, `regex_sub`, `regex_split_limit`, `regex_replace_count` and `regex_replace_with`, and the error codes `E_REGEX_SYNTAX`, `E_REGEX_SIZE`, `E_REGEX_LIMIT`, `E_REGEX_FLAGS` and `E_REGEX_TEMPLATE`. Unicode classes and case folding are Unicode 18.0.0. See `docs/reference.md`.
 - XML, text encodings and mail (artifact format 105): `std:xml` reads, edits and writes XML 1.0 with namespaces (`xml_parse`, `xml_parse_limits`, `xml_new`, the node readers `xml_root`, `xml_kind`, `xml_name`, `xml_attributes`, `xml_attribute`, `xml_children`, `xml_child_elements`, `xml_parent`, `xml_text`, the editors `xml_set_attribute`, `xml_remove_attribute`, `xml_set_text`, `xml_append_element`, `xml_insert_element_before`, `xml_append_text`, `xml_remove`, `xml_render`, the stream `xml_reader`, `xml_reader_file`, `xml_next`, `xml_skip`, the writer `xml_writer`, `xml_write_declaration`, `xml_write_start`, `xml_write_text`, `xml_write_end`, `xml_writer_finish`, and `xml_escape_text`, `xml_escape_attribute`); a DOCTYPE with an internal subset and every entity declaration are refused, and an unedited UTF-8 document renders back byte for byte. The errors are `E_XML_PARSE`, `E_XML_ENCODING`, `E_XML_DOCTYPE`, `E_XML_NAMESPACE`, `E_XML_LIMIT`, `E_XML_NODE`, `E_XML_EDIT` and `E_XML_WRITE`. `std:encoding` decodes every WHATWG Encoding Standard encoding (`encoding_decode`, `encoding_decode_strict`, `encoding_name`; `E_ENCODING_LABEL`, `E_ENCODING_INVALID`, `E_ENCODING_UNAVAILABLE`) and has `quoted_printable_decode` and `quoted_printable_encode`. `std:mime` parses mail tolerantly (`mime_parse`, with defects named by stable codes), reads headers, addresses, dates, ids, bodies and attachments, and builds messages (`mime_build`); the errors are `E_MIME_PARSE`, `E_MIME_LIMIT` and `E_MIME_DRAFT`. See `docs/reference.md`.
 - Sealing, strict DAG-CBOR decoding, multiformats and merging (artifact format 107): `std:crypto` seals with XChaCha20-Poly1305 (`crypto_seal`, `crypto_seal_with_nonce`, `crypto_open`; `E_SEAL_FORMAT`, `E_SEAL_OPEN`, `E_CRYPTO_INPUT`). `std:encoding` decodes canonical DAG-CBOR strictly (`dagcbor_decode`; `E_DAGCBOR_DECODE`) and has base32 lower (`E_BASE32`), varints (`varint_encode`, `varint_decode`; `E_VARINT`), base58btc (`E_BASE58`), multibase (`E_MULTIBASE`), Ed25519 `did:key` (`did_key_from_ed25519`, `did_key_ed25519_public_key`; `E_DID_KEY`) and CIDv1 (`CidParts`, `cid_v1`, `cid_v1_bytes`, `cid_parse`, `cid_from_bytes`; `E_CID`). `std:merge` has hybrid logical clocks (`hlc_zero`, `hlc_send`, `hlc_receive`, `hlc_compare`, `hlc_to_text`, `hlc_from_text`; `E_HLC`, `E_HLC_DRIFT`, `E_HLC_COUNTER`), last-write-wins values (`lww_merge`) and Fugue sequences (`fugue_new`, `fugue_insert_at`, `fugue_remove_at`, `fugue_apply_insert`, `fugue_apply_remove`, `fugue_length`, `fugue_pending`, `fugue_id_at`, `fugue_index_of`, `fugue_slices`, and snapshots `fugue_encode` and `fugue_decode`; `E_MERGE_ID`, `E_MERGE_RUN`, `E_MERGE_INDEX`, `E_MERGE_SNAPSHOT`). Only the sealing and decoding functions need format 107; the rest are written in Guion. See `docs/reference.md`.
+- Mail servers, mailbox files, contacts and Outlook files (no format change; written in Guion): `std:imap` and `std:smtp` are state machines over bytes the caller moves (`imap_receive`, `smtp_receive`; every call returns the new state, the bytes to send and the events). `std:mbox` reads a mailbox file through a window (`mbox_next`), `std:vcard` vCard 2.1 to 4.0 (`vcard_parse`), and `std:pst` Outlook files of versions 14, 15, 23 and later (`pst_open`, `pst_items`, `pst_message`, `pst_message_mime`, `pst_contact`, `pst_appointment`). `std:calendar` has `calendar_parse_full`, and `std:fs` has `fs_read_range`. None of them traps on damaged input: it is an `Err` or a named problem.
 - Exact decimals (no format change; written in Guion): `std:decimal` has `record Decimal: coefficient: Int, exponent: Int` (value = coefficient x 10^exponent) and follows IEEE 754 decimal128 and Python's `decimal` in the context `prec=34, ROUND_HALF_EVEN, Emin=-6143, Emax=6144`: a result is the exact value rounded once, half to even, to at most 34 significant digits; the adjusted exponent of a non-zero result lies in -6143 to 6144 (above it is `R_DECIMAL_OVERFLOW`; below it the result is subnormal, rounded to a multiple of 10^-6176, and may be zero); there is no NaN, no infinity and no negative zero. Every Decimal a public function returns is normalized (trailing zeros stripped, zero is `Decimal(0, 0)`), so `==` is equality of value. Functions: `decimal_zero`, `decimal_from_int`, `decimal_parse(text)` (optional sign, digits with an optional point, optional exponent; nothing else, `E_DECIMAL_PARSE`), `decimal_to_text` (plain notation for exponents -40 to 40, scientific otherwise; `decimal_parse` reads it back), `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_div` (`1 / 3` is 34 threes), `decimal_div_floor` and `decimal_rem` (as `//` and `%` for Int; the integer part of the quotient must have at most 34 digits), `decimal_neg`, `decimal_abs`, `decimal_compare` (-1, 0 or 1), `decimal_round(value, places, mode)` (negative places round to tens; modes `"half_even"`, `"half_up"`, `"down"`, `"up"`, `"floor"`, `"ceiling"`; another mode is `E_DECIMAL_MODE`), `decimal_pow_int(base, exponent)` (the exact power rounded once, for a negative exponent the exact reciprocal rounded once), `decimal_is_integer`, `decimal_to_int` (truncates toward zero), `decimal_to_float` and `decimal_from_float` (`0.1` becomes exactly 0.1, and the round trip of any finite Float64 is exact). The elementary functions are correctly rounded (the exact value rounded once, in the same context) and computed over `Int` alone, so they give the same result on every platform: `decimal_sqrt`, `decimal_exp`, `decimal_ln`, `decimal_log10`, `decimal_log(x, base)`, `decimal_pow(base, exponent)` (any exponent; an exact power is found and returned exactly rounded), `decimal_sin`, `decimal_cos`, `decimal_tan` (radians, any magnitude), `decimal_asin`, `decimal_acos`, `decimal_atan`, `decimal_atan2(y, x)` and `decimal_pi()` (3.141592653589793238462643383279503); an argument outside the domain is `R_DECIMAL_DOMAIN`. The error codes are `E_DECIMAL_PARSE`, `E_DECIMAL_MODE`, `R_DECIMAL_OVERFLOW`, `R_DECIMAL_DOMAIN`, `R_DIV_ZERO` (a zero divisor, `0 / 0`, `0^0`, 0 to a negative power) and `R_FLOAT_NONFINITE`; an Int beyond `max_integer_digits` is the runtime's `R_INTEGER_LIMIT`. Guion's own `Int` and `Float64` rules are unchanged. See `docs/reference.md`. Example: `decimal_add` of the parsed `"0.1"` and `"0.2"` has `decimal_to_text` `"0.3"`.
 - Formulas, version 1 (no format change; written in Guion): `std:formula` compiles spreadsheet-style formulas once and evaluates them many times, with exact Decimal arithmetic and no clock, file, network or random number. `formula_compile(source, version)` returns `Result[Formula, FormulaError]` (`FormulaError(code, message, start, end)`, offsets in Unicode scalars); `formula_versions()` is `[1]`; `formula_refs` and `formula_ranges` list the `ref("key")` and `range(ref("first"), ref("last"))` uses (keys are the caller's own); `formula_eval(f, values, blocks, now_ms, zone)` returns an `FValue` of kind `"empty"`, `"number"`, `"text"`, `"bool"`, `"date"` (whole days since 1970-01-01), `"money"` (a Decimal and an ISO 4217 code) or `"error"`, built with `fv_empty`, `fv_number`, `fv_text`, `fv_bool`, `fv_date`, `fv_money` and `fv_error`; `formula_source` gives the canonical spelling; `formula_error_name(code)` maps an error code to `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#N/A` or `#NUM!`. Every function is computed in Decimal by Guion code, with no Float64, so a formula gives the same result on every platform: `sqrt`, `exp`, `ln`, `log`, `log10`, the trigonometric functions, `power` and the square root, powers and logarithm inside the statistics and finance functions are std:decimal's correctly rounded functions, and `rate` and `irr` are Newton's method in Decimal with a fixed rule. The language has `+ - * / // %`, `== != < <= > >=`, `and`, `or`, `not`, numbers, texts and function calls (`sum`, `if`, `power`, `choose` and 106 more: the 110 functions of the OpenFormula 1.4 "Small Group", in math, information, text, date and time, statistics, database, finance and lookup). There is no implicit conversion between kinds (`"1" + 1` and `1 + true` are errors), comparing different kinds is `R_FORMULA_TYPE`, money arithmetic rounds half-even to the minor units of the currency, text compares by Unicode scalar value, and an error operand propagates (the leftmost wins). The compile-time codes are `E_FORMULA_SYNTAX`, `E_FORMULA_FUNCTION`, `E_FORMULA_ARITY`, `E_FORMULA_RANGE`, `E_FORMULA_TYPE`, `E_FORMULA_LIMIT` (a source over 8,192 bytes, nesting over 64) and `E_FORMULA_VERSION`; the run-time codes are `R_FORMULA_TYPE`, `R_FORMULA_CURRENCY`, `R_FORMULA_NUM`, `R_FORMULA_REF`, `R_FORMULA_NA`, `R_DIV_ZERO` and `R_DECIMAL_OVERFLOW`. Spreadsheet notation both ways: `formula_from_spreadsheet(text, separator, version)` reads `=SUM(A1:A9)` as typed (separator `","` or `";"`), `formula_to_spreadsheet(source, version, names, separator)` writes it back, and `formula_rename_refs(source, version, keys)` renames references, with the codes `E_FORMULA_SEPARATOR`, `E_FORMULA_SHEET_OPERATOR`, `E_FORMULA_SHEET_LITERAL`, `E_FORMULA_SHEET_REF` and `E_FORMULA_SHEET_GROUPING`. Currency minor units come from `std:currency_data` (`currency_minor_units(code) -> Option[Int]`, generated from the ISO 4217 list by `cargo xtask currency-data`). A formula version is permanent: `formula_compile(source, 1)` gives the same answers in every Guion release, as recorded in `language/conformance/formula-1/` (see `docs/stability-policy.md`). Example: `formula_compile("sum(ref(\"a\"), ref(\"b\")) * 2", 1)` with `a` set to `fv_number` of 0.1 and `b` to 0.2 evaluates to the number 0.6. See `docs/reference.md`.
 - Processes and signals (artifact format 56): `std:process` provides `process_run(command, arguments, stdin)` returning `Result[ProcessResult, StdError]` with `exit_code`, `stdout` and `stderr` (a child killed by signal N reports `128 + N`; output is decoded as lossy UTF-8), `process_pid()`, `core_count()` (artifact format 76; the number of processor cores, for sizing `parallel_map` on computing work) and `process_signal_poll()` and `process_stop_requested() -> Bool` (artifact format 90: true once an `INT`, `TERM` or `HUP` has arrived in a program that polls for signals; it stays true, does not clear the pending signal, is the same on every thread and is always false in the browser VM; no grant, effect `process.signals`). Starting a program is denied by default: the command name must be listed exactly in `guion.toml` `[process].commands` or passed with `guion run --allow-command NAME`; a grant for one command never covers another. The command starts without a shell from an argument list, with a cleared environment holding only `PATH` and the variables granted in `[environment]`, the project file root as working directory, and its own process group. `[process].timeout_ms` (default 30,000) and `[process].max_output_bytes` (default 16 MiB per stream) bound each call; exceeding either kills the whole group and returns `E_PROCESS_TIMEOUT` or `E_PROCESS_OUTPUT_LIMIT`. Other error codes are `E_PROCESS_DENIED`, `E_PROCESS_ARGUMENT` and `E_PROCESS_SPAWN`. `process_signal_poll()` installs `INT`, `TERM` and `HUP` handlers on first use, so those signals no longer end the program by themselves; it returns and clears the pending signal name, or `""`. Calls are synchronous: there is no way to leave a child running after the call returns. Static inspection reports `process.spawn` and `process.signals`, with a `process_grant` section.
@@ -851,6 +852,7 @@ std:bytes — pub fn bytes_index_of(value: Bytes, needle: Bytes) -> Option[Int]
 std:bytes — pub fn bytes_split(value: Bytes, delimiter: Bytes) -> List[Bytes]
 std:bytes — pub fn bytes_replace(value: Bytes, needle: Bytes, replacement: Bytes) -> Bytes
 std:calendar — pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]
+std:calendar — pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]
 std:cli — pub fn parse_cli(arguments: List[Text], options: List[CliOption]) -> Result[CliArgs, FileError]
 std:cms — pub fn der_tlv(tag: Int, body: Bytes) -> Bytes
 std:cms — pub fn der_sequence(items: List[Bytes]) -> Bytes
@@ -1153,6 +1155,7 @@ std:fs — pub fn fs_close_writer(writer: FileWriter) -> Result[Unit, FileError]
 std:fs — pub fn fs_exists(path: Text) -> Result[Bool, FileError]
 std:fs — pub fn fs_kind(path: Text) -> Result[Text, FileError]
 std:fs — pub fn fs_size(path: Text) -> Result[Int, FileError]
+std:fs — pub fn fs_read_range(path: Text, start: Int, length: Int) -> Result[Bytes, FileError]
 std:fs — pub fn fs_modified_ms(path: Text) -> Result[Int, FileError]
 std:fs — pub fn fs_list_dir(path: Text) -> Result[List[Text], FileError]
 std:fs — pub fn fs_make_dir(path: Text) -> Result[Unit, FileError]
@@ -1220,6 +1223,34 @@ std:hyphen — pub fn hyphen_new(lang: Text, patterns: Text, exceptions: Text, l
 std:hyphen — pub fn hyphen_load(directory: Text, lang: Text) -> Result[Hyphenator, StdError]
 std:hyphen — pub fn hyphen_points(h: Hyphenator, word: Text) -> List[Int]
 std:hyphen — pub fn hyphen_word(h: Hyphenator, word: Text, mark: Text) -> Text
+std:imap — pub fn imap_limits_default() -> ImapLimits
+std:imap — pub fn imap_new(limits: ImapLimits) -> Imap
+std:imap — pub fn imap_secured(imap: Imap) -> Imap
+std:imap — pub fn imap_can(imap: Imap, capability: Text) -> Bool
+std:imap — pub fn imap_busy(imap: Imap) -> Bool
+std:imap — pub fn imap_usable(imap: Imap) -> Bool
+std:imap — pub fn imap_capability(imap: Imap) -> ImapStep
+std:imap — pub fn imap_noop(imap: Imap) -> ImapStep
+std:imap — pub fn imap_logout(imap: Imap) -> ImapStep
+std:imap — pub fn imap_id(imap: Imap, fields: List[Text]) -> ImapStep
+std:imap — pub fn imap_starttls(imap: Imap) -> ImapStep
+std:imap — pub fn imap_login(imap: Imap, user: Text, password: Text) -> ImapStep
+std:imap — pub fn imap_authenticate_plain(imap: Imap, user: Text, password: Text) -> ImapStep
+std:imap — pub fn imap_list(imap: Imap) -> ImapStep
+std:imap — pub fn imap_examine(imap: Imap, mailbox: Text) -> ImapStep
+std:imap — pub fn imap_select(imap: Imap, mailbox: Text) -> ImapStep
+std:imap — pub fn imap_search_uids(imap: Imap, first: Int, last: Int) -> ImapStep
+std:imap — pub fn imap_search_since(imap: Imap, year: Int, month: Int, day: Int) -> ImapStep
+std:imap — pub fn imap_search_address(imap: Imap, address: Text) -> ImapStep
+std:imap — pub fn imap_search_message_id(imap: Imap, message_id: Text) -> ImapStep
+std:imap — pub fn imap_fetch_sizes(imap: Imap, uids: List[Int]) -> ImapStep
+std:imap — pub fn imap_fetch_headers(imap: Imap, uids: List[Int]) -> ImapStep
+std:imap — pub fn imap_fetch_messages(imap: Imap, uids: List[Int]) -> ImapStep
+std:imap — pub fn imap_idle(imap: Imap) -> ImapStep
+std:imap — pub fn imap_idle_done(imap: Imap) -> ImapStep
+std:imap — pub fn imap_append(imap: Imap, mailbox: Text, flags: List[Text], message: Bytes) -> ImapStep
+std:imap — pub fn imap_receive(imap: Imap, data: Bytes) -> ImapStep
+std:imap — pub fn imap_mailbox_shown(name: Text) -> Text
 std:io — pub fn stdin_read_line() -> Result[Option[Text], StdError]
 std:io — pub fn stdin_read_all() -> Result[Bytes, StdError]
 std:json — pub fn json_get_safe(value: Json, key: Text) -> Result[Json, JsonError]
@@ -1278,6 +1309,10 @@ std:math — pub fn math_ceil_int(value: Float64) -> Int
 std:math — pub fn math_round_int(value: Float64) -> Int
 std:math — pub fn math_radians(degrees: Float64) -> Float64
 std:math — pub fn math_degrees(radians: Float64) -> Float64
+std:mbox — pub fn mbox_limits_default() -> MboxLimits
+std:mbox — pub fn mbox_open(path: Text, limits: MboxLimits) -> Result[MboxReader, StdError]
+std:mbox — pub fn mbox_open_at(path: Text, limits: MboxLimits, at: Int) -> Result[MboxReader, StdError]
+std:mbox — pub fn mbox_next(reader: MboxReader) -> Result[MboxStep, StdError]
 std:merge — pub fn hlc_zero(node: Text) -> Hlc
 std:merge — pub fn hlc_send(local: Hlc, now_ms: Int) -> Result[Hlc, StdError]
 std:merge — pub fn hlc_receive(local: Hlc, remote: Hlc, now_ms: Int, max_drift_ms: Int) -> Result[Hlc, StdError]
@@ -1404,6 +1439,17 @@ std:process — pub fn process_line(process: Process) -> Option[Text]
 std:process — pub fn process_write(process: Process, input: Text) -> Result[Unit, StdError]
 std:process — pub fn process_close_input(process: Process) -> Result[Unit, StdError]
 std:process — pub fn process_wait(process: Process) -> Result[ProcessResult, StdError]
+std:pst — pub fn pst_limits_default() -> PstLimits
+std:pst — pub fn pst_open(path: Text, limits: PstLimits) -> Result[Pst, StdError]
+std:pst — pub fn pst_items(pst: Pst, folder: PstFolder) -> List[Int]
+std:pst — pub fn pst_message(pst: Pst, id: Int) -> Result[PstMessage, StdError]
+std:pst — pub fn pst_item_class(pst: Pst, id: Int) -> Result[Text, StdError]
+std:pst — pub fn pst_rtf_unpack(packed: Bytes, limit: Int) -> Result[Bytes, StdError]
+std:pst — pub fn pst_rtf_text(rtf: Bytes) -> PstText
+std:pst — pub fn pst_message_mime(message: PstMessage) -> Result[Bytes, StdError]
+std:pst — pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]
+std:pst — pub fn pst_zone(name: Text) -> Text
+std:pst — pub fn pst_appointment(pst: Pst, message: PstMessage) -> Option[PstAppointment]
 std:qr — pub fn qr_encode(data: Bytes, ecc: Text) -> Result[QrCode, StdError]
 std:qr — pub fn qr_encode_with(data: Bytes, mode: Text, ecc: Text, min_version: Int, max_version: Int, mask: Int) -> Result[QrCode, StdError]
 std:qr — pub fn qr_module(code: QrCode, x: Int, y: Int) -> Bool
@@ -1459,6 +1505,18 @@ std:regex — pub fn regex_compiled_sub(re: Regex, text: Text, replacement: Text
 std:regex — pub fn regex_compiled_split_limit(re: Regex, text: Text, maxsplit: Int) -> Result[List[Text], StdError]
 std:semver — pub fn parse_version(value: Text) -> Result[SemVer, FileError]
 std:semver — pub fn compare_versions(left: SemVer, right: SemVer) -> Int
+std:smtp — pub fn smtp_limits_default() -> SmtpLimits
+std:smtp — pub fn smtp_new(limits: SmtpLimits) -> Smtp
+std:smtp — pub fn smtp_secured(smtp: Smtp) -> Smtp
+std:smtp — pub fn smtp_state(smtp: Smtp) -> Text
+std:smtp — pub fn smtp_unanswered(smtp: Smtp) -> Bool
+std:smtp — pub fn smtp_offer(smtp: Smtp, keyword: Text) -> Option[Text]
+std:smtp — pub fn smtp_hello(smtp: Smtp, name: Text) -> SmtpStep
+std:smtp — pub fn smtp_starttls(smtp: Smtp) -> SmtpStep
+std:smtp — pub fn smtp_login(smtp: Smtp, user: Text, password: Text) -> SmtpStep
+std:smtp — pub fn smtp_send(smtp: Smtp, sender: Text, recipients: List[Text], message: Bytes) -> SmtpStep
+std:smtp — pub fn smtp_quit(smtp: Smtp) -> SmtpStep
+std:smtp — pub fn smtp_receive(smtp: Smtp, data: Bytes) -> SmtpStep
 std:sqlite — pub fn sqlite_open(path: Text) -> Result[Db, StdError]
 std:sqlite — pub fn sqlite_begin(database: Db) -> Result[Transaction, StdError]
 std:sqlite — pub fn sqlite_begin_read(database: Db) -> Result[Transaction, StdError]
@@ -1594,6 +1652,8 @@ std:url — pub fn url_parse(input: Text) -> Result[Url, StdError]
 std:url — pub fn url_to_text(url: Url) -> Text
 std:url — pub fn url_query_parse(query: Text) -> Result[List[QueryPair], StdError]
 std:url — pub fn url_query_build(pairs: List[QueryPair]) -> Text
+std:vcard — pub fn vcard_limits_default() -> VCardLimits
+std:vcard — pub fn vcard_parse(source: Bytes, limits: VCardLimits) -> Result[VCards, StdError]
 std:websocket — pub fn ws_accept_key(key: Text) -> Text
 std:websocket — pub fn ws_server_accept(request: HttpServerRequest) -> Result[WsConn, StdError]
 std:websocket — pub fn ws_client_handshake(conn: TcpConn, host: Text, path: Text, timeout_ms: Int, seed: Int) -> Result[WsConn, StdError]
@@ -2016,6 +2076,11 @@ E_ICAL_RANGE
 E_ICAL_TZID
 E_ICAL_UID
 E_ICAL_UTF8
+E_IMAP_ARGUMENT
+E_IMAP_LIMIT
+E_IMAP_PROTOCOL
+E_IMAP_STATE
+E_IMAP_TLS
 E_IMPORT_DUPLICATE
 E_IMPORT_ESCAPE
 E_IMPORT_PATH
@@ -2056,6 +2121,7 @@ E_MATCH_PATTERN
 E_MATCH_TYPE
 E_MATCH_UNCLOSED
 E_MATCH_VARIANT
+E_MBOX_FORMAT
 E_MERGE_ID
 E_MERGE_INDEX
 E_MERGE_RUN
@@ -2138,6 +2204,11 @@ E_PROCESS_WRITE
 E_PROJECT_ENTRY
 E_PROJECT_NOT_FOUND
 E_PROJECT_ROOT
+E_PST_DAMAGED
+E_PST_ENCRYPTED
+E_PST_FORMAT
+E_PST_LIMIT
+E_PST_MISSING
 E_PUBLISHER_INVALID
 E_PYTHON_ARGUMENT_ORDER
 E_PYTHON_BOOL
@@ -2187,6 +2258,14 @@ E_SEMVER_IDENTIFIER
 E_SEMVER_LIMIT
 E_SEMVER_PRERELEASE
 E_SIGNING_UNAVAILABLE
+E_SMTP_ARGUMENT
+E_SMTP_AUTH
+E_SMTP_LIMIT
+E_SMTP_PROTOCOL
+E_SMTP_SIZE
+E_SMTP_STATE
+E_SMTP_TLS
+E_SMTP_UTF8
 E_SORT_COMPARATOR
 E_SORT_EFFECT
 E_SORT_KEY
@@ -2295,6 +2374,8 @@ E_UV_UNAVAILABLE
 E_UV_VERSION_MISMATCH
 E_VARINT
 E_VAR_TOP_LEVEL
+E_VCARD_LIMIT
+E_VCARD_PARSE
 E_VERSION_EXISTS
 E_VERSION_INVALID
 E_WS_CLOSED
@@ -2692,4 +2773,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:eca85b3e749fa2c81568823db861df3ea35eab44bf48a424b3a139443cba5921. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:62042225b530be74a6effe5c35c4581e5480f49b1f562f311ff2b25b4976b300. Validated by `cargo xtask agent-reference --check`. -->

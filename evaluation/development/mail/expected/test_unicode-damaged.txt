@@ -1,0 +1,8 @@
+whole: 4 folders, 2 items read, named: []
+a byte of the largest block: 4 folders, 2 items read, named: ['the names of properties: a part whose checksum is wrong']
+an index that leads back to itself: 2 folders, 0 items read, named: ['an index page on the wrong level']
+a block past the end: 4 folders, 2 items read, named: ['its formatted text: a part outside the file']
+cut in half: 4 folders, 2 items read, named: []
+not one: error E_PST_FORMAT the file is not an Outlook data file
+empty: error E_PST_FORMAT the file is not an Outlook data file
+high encryption: error E_PST_ENCRYPTED the file is encrypted in a way this does not read

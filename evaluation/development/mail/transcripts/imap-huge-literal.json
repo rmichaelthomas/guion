@@ -1,0 +1,23 @@
+[
+ [
+  "imap",
+  200,
+  32
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* PREAUTH ready\r\n"
+ ],
+ [
+  "call",
+  "messages",
+  1
+ ],
+ [
+  "server",
+  "* 1 FETCH (UID 1 BODY[] {99999999999999999999}\r\n"
+ ]
+]

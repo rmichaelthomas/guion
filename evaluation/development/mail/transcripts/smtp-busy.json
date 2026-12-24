@@ -1,0 +1,16 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "server",
+  "554 No SMTP service here\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ]
+]

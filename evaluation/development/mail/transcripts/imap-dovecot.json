@@ -1,0 +1,133 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK [CAPABILITY IMAP4rev1 SASL-IR LOGIN-REFERRALS ID ENABLE IDLE LITERAL+ AUTH=PLAIN] Dovecot ready.\r\n"
+ ],
+ [
+  "call",
+  "id",
+  "name",
+  "MyMatters"
+ ],
+ [
+  "server",
+  "* ID (\"name\" \"Dovecot\")\r\ng1 OK ID completed.\r\n"
+ ],
+ [
+  "call",
+  "plain",
+  "rob@example.com",
+  "pä ss"
+ ],
+ [
+  "server",
+  "g2 OK [CAPABILITY IMAP4rev1 SASL-IR ID ENABLE IDLE UIDPLUS LITERAL+ SPECIAL-USE] Logged in\r\n"
+ ],
+ [
+  "call",
+  "list"
+ ],
+ [
+  "server",
+  "* LIST (\\HasNoChildren \\UnMarked \\Sent) \".\" Sent\r\n* LIST (\\HasChildren) \".\" \"Work.R&AOk-sum&AOk-\"\r\n* LIST (\\HasNoChildren) \".\" INBOX\r\n* LIST (\\Noselect) NIL {6}\r\nA & \"B\r\ng3 OK List completed (0.001 + 0.000 secs).\r\n"
+ ],
+ [
+  "call",
+  "examine",
+  "INBOX"
+ ],
+ [
+  "server",
+  "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* OK [PERMANENTFLAGS ()] Read-only mailbox.\r\n* 3 EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1700000001] UIDs valid\r\n* OK [UIDNEXT 14] Predicted next UID\r\ng4 OK [READ-ONLY] Examine completed.\r\n"
+ ],
+ [
+  "call",
+  "uids",
+  14,
+  0
+ ],
+ [
+  "server",
+  "* SEARCH 13\r\ng5 OK Search completed.\r\n"
+ ],
+ [
+  "call",
+  "uids",
+  10,
+  0
+ ],
+ [
+  "server",
+  "* SEARCH 13 11 12\r\ng6 OK Search completed.\r\n"
+ ],
+ [
+  "call",
+  "messages",
+  11,
+  12
+ ],
+ [
+  "server",
+  "* 1 FETCH (UID 11 RFC822.SIZE 78 BODY[] {78}\r\nFrom: Jonah <jonah@example.com>\r\nSubject: Renewal\r\n\r\nLine {5}\r\n(paren \"quote\r\n)\r\n* 2 FETCH (UID 12 BODY[] {0}\r\n RFC822.SIZE 0)\r\n* 3 FETCH (UID 13 BODY[] NIL)\r\ng7 OK Fetch completed.\r\n"
+ ],
+ [
+  "call",
+  "headers",
+  11
+ ],
+ [
+  "server",
+  "* 1 FETCH (UID 11 RFC822.SIZE 9 BODY[HEADER] \"Subject: \\\"a\\\\b\\\"\")\r\ng8 OK Fetch completed.\r\n"
+ ],
+ [
+  "call",
+  "idle"
+ ],
+ [
+  "server",
+  "+ idling\r\n"
+ ],
+ [
+  "server",
+  "* 4 EXISTS\r\n"
+ ],
+ [
+  "call",
+  "list"
+ ],
+ [
+  "call",
+  "idle_done"
+ ],
+ [
+  "server",
+  "g9 OK Idle completed.\r\n"
+ ],
+ [
+  "call",
+  "append",
+  "Sent",
+  "Subject: x\r\n\r\nhi\r\n",
+  "\\Seen"
+ ],
+ [
+  "server",
+  "g10 OK [APPENDUID 1700000002 44] Append completed.\r\n"
+ ],
+ [
+  "call",
+  "logout"
+ ],
+ [
+  "server",
+  "* BYE Logging out\r\ng11 OK Logout completed.\r\n"
+ ]
+]

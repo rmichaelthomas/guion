@@ -1,0 +1,22 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK hi\r\n"
+ ],
+ [
+  "server",
+  "* BYE Autologout; idle for too long\r\n"
+ ],
+ [
+  "call",
+  "noop"
+ ]
+]

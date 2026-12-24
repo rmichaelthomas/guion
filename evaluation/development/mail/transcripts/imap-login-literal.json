@@ -1,0 +1,64 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK ready\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "ü",
+  "é"
+ ],
+ [
+  "server",
+  "+ go\r\n"
+ ],
+ [
+  "server",
+  "+ go\r\n"
+ ],
+ [
+  "server",
+  "g1 OK in\r\n"
+ ],
+ [
+  "call",
+  "append",
+  "Sent",
+  "a\r\n"
+ ],
+ [
+  "server",
+  "+ go\r\n"
+ ],
+ [
+  "server",
+  "g2 NO [TRYCREATE] no such mailbox\r\n"
+ ],
+ [
+  "call",
+  "append",
+  "Sent",
+  "a\r\n"
+ ],
+ [
+  "server",
+  "g3 NO [OVERQUOTA] full\r\n"
+ ],
+ [
+  "call",
+  "noop"
+ ],
+ [
+  "server",
+  "g4 BAD what\r\n"
+ ]
+]

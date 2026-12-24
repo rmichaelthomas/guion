@@ -1,0 +1,22 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK ready\r\n"
+ ],
+ [
+  "call",
+  "noop"
+ ],
+ [
+  "server",
+  "g2 OK no\r\n"
+ ]
+]

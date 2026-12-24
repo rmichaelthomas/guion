@@ -1,0 +1,18 @@
+[
+ [
+  "imap",
+  64,
+  32
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* PREAUTH ready\r\n"
+ ],
+ [
+  "server",
+  "* LIST () \"/\" {1}\r\na bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n"
+ ]
+]

@@ -1,0 +1,36 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK ready\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "a\r\nb",
+  "p"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "p\n"
+ ],
+ [
+  "call",
+  "plain",
+  "a",
+  "p\u0000q"
+ ],
+ [
+  "call",
+  "list"
+ ]
+]

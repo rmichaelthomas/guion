@@ -1,0 +1,118 @@
+import "std:pst"
+import "std:crypto"
+import "std:encoding"
+import "std:time"
+import "std:mime"
+import "std:text"
+
+# guion run pst_dump.gu FILE: one JSON line for the file, each folder and each item, for
+# pst_check.py. A last argument `quiet` prints only counts.
+
+fn people(found: List[PstPerson]) -> Json:
+    var out = json_array()
+    for person in found:
+        set out = json_push(out, json_text(person.kind + "|" + person.name + "|" + person.address))
+    return out
+
+fn when(moment: Option[Instant]) -> Json:
+    match moment:
+        Some(at):
+            return json_int(at.unix_microseconds // 1000000)
+        None:
+            return json_null()
+
+fn texts(values: List[Text]) -> Json:
+    var out = json_array()
+    for value in values:
+        set out = json_push(out, json_text(value))
+    return out
+
+fn main() -> Int:
+    match pst_open(args()[0], pst_limits_default()):
+        Err(problem):
+            print("error " + problem.code + " " + problem.message)
+        Ok(pst):
+            let quiet = len(args()) > 1
+            var items = 0
+            var failed = 0
+            var head = json_set(json_object(), "version", json_int(pst.version))
+            set head = json_set(head, "problems", texts(pst.problems))
+            set head = json_set(head, "password", json_bool(pst.has_password))
+            print(json_stringify(head))
+            for folder in pst.folders:
+                if not quiet:
+                    var line = json_set(json_object(), "folder", texts(folder.path))
+                    set line = json_set(line, "kind", json_text(folder.kind))
+                    set line = json_set(line, "visible", json_bool(folder.visible))
+                    set line = json_set(line, "deleted", json_bool(folder.deleted))
+                    set line = json_set(line, "items", json_int(folder.items))
+                    print(json_stringify(line))
+                for id in pst_items(pst, folder):
+                    set items = items + 1
+                    match pst_message(pst, id):
+                        Err(problem):
+                            set failed = failed + 1
+                            print(json_stringify(json_set(json_set(json_object(), "id", json_int(id)), "error", json_text(problem.code + " " + problem.message))))
+                        Ok(message):
+                            let raw = unwrap(pst_message_mime(message))
+                            if not quiet:
+                                show(pst, message, raw)
+            print("items " + int_to_text(items) + " unreadable " + int_to_text(failed))
+    return 0
+
+fn show(pst: Pst, message: PstMessage, raw: Bytes) -> Unit:
+    var line = json_set(json_object(), "id", json_int(message.id))
+    set line = json_set(line, "class", json_text(message.item_class))
+    set line = json_set(line, "subject", json_text(message.subject))
+    set line = json_set(line, "from", json_text(message.sender.name + "|" + message.sender.address))
+    set line = json_set(line, "recipients", people(message.recipients))
+    set line = json_set(line, "sent", when(message.sent))
+    set line = json_set(line, "received", when(message.received))
+    set line = json_set(line, "message_id", json_text(message.message_id))
+    set line = json_set(line, "plain", json_text(message.plain))
+    set line = json_set(line, "html", json_int(len(message.html)))
+    set line = json_set(line, "headers", json_int(len(message.headers)))
+    set line = json_set(line, "mime", json_int(len(raw)))
+    let read = unwrap(mime_parse(raw, mime_limits_default()))
+    set line = json_set(line, "defects", texts(read.defects))
+    var to: List[Text] = []
+    for name in ["To", "Cc"]:
+        match mime_header(read.headers, name):
+            Some(value):
+                match mime_addresses(value):
+                    Ok(found):
+                        for address in found:
+                            if text_find(address.address, "@", 0) > 0 and address.address != "unknown@invalid" and not list_contains(to, text_lower(address.address)):
+                                set to = list_push(to, text_lower(address.address))
+                    Err(problem):
+                        set to = to
+            None:
+                set to = to
+    set line = json_set(line, "to", texts(sort(to)))
+    var attached = json_array()
+    for attachment in message.attachments:
+        set attached = json_push(attached, json_text(attachment.name + "|" + int_to_text(len(attachment.data)) + "|" + hex_encode(crypto_sha256(attachment.data)) + "|" + attachment.problem))
+    set line = json_set(line, "attachments", attached)
+    set line = json_set(line, "problems", texts(message.problems))
+    match pst_contact(pst, message):
+        Some(card):
+            var values: List[Text] = [card.name, card.given, card.family, card.birthday, text_of(card.organisation)]
+            for email in card.emails:
+                set values = list_push(values, email.value)
+            for phone in card.phones:
+                set values = list_push(values, phone.value)
+            set line = json_set(line, "contact", texts(values))
+        None:
+            set line = line
+    match pst_appointment(pst, message):
+        Some(event):
+            set line = json_set(line, "event", texts([event.uid, event.title, event.location, format_utc(event.start), format_utc(event.end), pst_zone(event.timezone), to_text(event.first_day), event.recurrence_rule, int_to_text(len(event.excluded)), int_to_text(len(event.moved)), event.status]))
+        None:
+            set line = line
+    print(json_stringify(line))
+
+fn text_of(values: List[Text]) -> Text:
+    var out = ""
+    for value in values:
+        set out = out + "/" + value
+    return out

@@ -1,0 +1,35 @@
+3.0 Jonah Bell
+[Dr., Jonah, Lee Ray, Bell, Jr.]
+  email jonah@example.com [home]
+  email jonah@studio.example *
+  phone +1 555 0100 [cell]
+VCardAddress(, Floor 2, 12 Main St; rear, Oakland, CA, 94601, USA, [work], false)
+[Studio, Inc., Leasing]
+  title Owner
+  note First line
+second, with a very long tail
+  birthday 1985-04-12
+  photo 204 image/png
+[X-ABLABEL]
+[myContacts, friends]
+4.0 Dana
+[, , , , ]
+  email dana@example.com
+  phone +1-555-0101 [voice] [home] *
+[]
+  kind individual
+  photo 6 image/jpeg
+[]
+[]
+2.1 Zoë Müller
+[, Zoë, , Müller, ]
+  email zoe@example.com *
+  phone (425) 555-0123 [work] [voice]
+VCardAddress(, , 1 Way
+Suite 2, Redmond, WA, 98052, USA, [work], true)
+[]
+  photo 10 image/jpeg
+[LABEL, AGENT, X-MS-OL-DESIGN]
+[]
+unread a contact with no name, address or number
+unread Cut off: the contact never ends

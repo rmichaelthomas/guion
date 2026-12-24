@@ -1,0 +1,2215 @@
+pub import "std:http_types"
+import "std:text"
+import "std:fs"
+pub import "std:time"
+import "std:encoding"
+import "std:compress"
+import "std:mime"
+pub import "std:vcard"
+
+# std:pst: Outlook data files (written in Guion from Microsoft's published [MS-PST],
+# [MS-OXRTFCP], [MS-OXOCAL] and [MS-OXCDATA]; no natives).
+#
+#   let pst = pst_open(path, pst_limits_default())?
+#   for folder in pst.folders:
+#       for item in pst_items(pst, folder):
+#           let message = pst_message(pst, item)?
+#           let raw = pst_message_mime(message)?
+#
+# What it reads. Unicode files (versions 23 and later, and version 36, the 4,096-byte-page form
+# Outlook writes for its .ost files, whose blocks may be deflated) and ANSI files (14 and 15), with no
+# encryption or "compressible encryption". The rarely used "high encryption" is E_PST_ENCRYPTED. A
+# password on a .pst does not encrypt it: the file says that there is one (`has_password`).
+#
+# How. The two indexes of the file (its nodes and its blocks) are read on opening and kept, about 60
+# bytes for each 8 KB of mail; everything else is read by ranges when it is asked for. Nothing in the
+# file is trusted: every offset is checked against the file before it is followed, every page and
+# block against its checksum and its own name, an index page may only lead to pages one level below
+# it, and no more pages are read than the file can hold. What fails a check is named, in
+# `pst.problems` when it is part of an index and as the Err of the item otherwise, and the rest is
+# still read.
+#
+# What an Outlook file does not have is a message's original bytes. pst_message_mime builds a
+# message from what is kept: the transport headers when they are there, the bodies, and the
+# attachments. A compressed RTF body is used only when there is neither an HTML nor a plain one.
+#
+# Error codes: E_PST_FORMAT (not an Outlook file, or a version this module does not read),
+# E_PST_ENCRYPTED, E_PST_DAMAGED, E_PST_MISSING (a part the file names and does not have),
+# E_PST_LIMIT, and the file's own errors.
+
+pub record PstLimits:
+    # The most bytes one property, body or attachment may have.
+    max_value: Int
+    # The most bytes an item's own tables may have.
+    max_table: Int
+    # How deep attached messages may be inside one another.
+    max_depth: Int
+
+pub record PstFolder:
+    id: Int
+    parent: Int
+    name: Text
+    # The names from the top of the mailbox down to this one.
+    path: List[Text]
+    # mail, contacts, calendar, notes, tasks, journal, or other.
+    kind: Text
+    # False for the folders Outlook keeps for itself, outside the mailbox a person sees.
+    visible: Bool
+    # Deleted Items, or a folder in it.
+    deleted: Bool
+    items: Int
+    first: Int
+
+# The leaves of an index: each one's first key and its entries.
+record PstTree:
+    keys: List[Int]
+    leaves: List[Bytes]
+
+pub record Pst:
+    path: Text
+    limits: PstLimits
+    version: Int
+    size: Int
+    # Unicode files have 8-byte places, ANSI files 4-byte ones; `large` is the 4,096-byte-page form.
+    wide: Bool
+    large: Bool
+    scrambled: Bool
+    nodes: PstTree
+    blocks: PstTree
+    # Every item as its folder's number times 2^32 plus its own id, ascending.
+    owned: List[Int]
+    # The names of named properties: "GUID:number" or "GUID:name" to the property's id.
+    named: Map[Text, Int]
+    charset: Text
+    folders: List[PstFolder]
+    has_password: Bool
+    problems: List[Text]
+
+pub record PstPerson:
+    # to, cc or bcc; "" for a sender.
+    kind: Text
+    name: Text
+    # An address with an @, or "" when the file has only an address inside an Exchange server.
+    address: Text
+
+pub record PstAttachment:
+    name: Text
+    content_type: Text
+    content_id: Text
+    data: Bytes
+    # Why there is no data, or "".
+    problem: Text
+    # The picture of a contact.
+    picture: Bool
+
+pub record PstMessage:
+    id: Int
+    # The message class: IPM.Note, IPM.Contact, IPM.Appointment, IPM.StickyNote, IPM.Task ...
+    item_class: Text
+    subject: Text
+    sender: PstPerson
+    recipients: List[PstPerson]
+    sent: Option[Instant]
+    received: Option[Instant]
+    modified: Option[Instant]
+    # The headers it arrived with, as text, or "".
+    headers: Text
+    message_id: Text
+    in_reply_to: Text
+    references: Text
+    plain: Text
+    html: Text
+    read: Bool
+    draft: Bool
+    attachments: List[PstAttachment]
+    # What could not be read of it.
+    problems: List[Text]
+    # About how many bytes were read for its attachments, counted against max_value so that
+    # messages attached inside one another cannot multiply.
+    weight: Int
+    properties: PstProperties
+
+# A property bag: each property's id to its type and its value or where that is.
+pub record PstProperties:
+    kinds: Map[Text, Int]
+    values: Map[Text, Int]
+    heap: PstHeap
+    parts: List[PstPart]
+    charset: Text
+    # The named properties, from the file.
+    names: Map[Text, Int]
+
+record PstPart:
+    id: Int
+    data: Int
+    parts: Int
+
+record PstHeap:
+    blocks: List[Bytes]
+    maps: List[List[Int]]
+    root: Int
+    client: Int
+    large: Bool
+
+pub fn pst_limits_default() -> PstLimits:
+    return PstLimits(157286400, 67108864, 8)
+
+fn ps_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn ps_damaged(message: Text) -> StdError:
+    return ps_error("E_PST_DAMAGED", message)
+
+fn ps_none() -> Bytes:
+    return bytes_from_text("")
+
+# ---- numbers ------------------------------------------------------------------------------------
+
+fn ps_u16(data: Bytes, at: Int) -> Int:
+    let b = bytes_to_ints(bytes_slice(data, at, at + 2))
+    return b[0] + b[1] * 256
+
+fn ps_u32(data: Bytes, at: Int) -> Int:
+    let b = bytes_to_ints(bytes_slice(data, at, at + 4))
+    return b[0] + b[1] * 256 + b[2] * 65536 + b[3] * 16777216
+
+fn ps_u64(data: Bytes, at: Int) -> Int:
+    return ps_u32(data, at) + ps_u32(data, at + 4) * 4294967296
+
+# A place: 8 bytes in a Unicode file, 4 in an ANSI one.
+fn ps_place(data: Bytes, at: Int, wide: Bool) -> Int:
+    if wide:
+        return ps_u64(data, at)
+    return ps_u32(data, at)
+
+fn ps_byte(data: Bytes, at: Int) -> Int:
+    return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
+
+# The format's CRC starts from 0 and is not inverted at the end.
+fn ps_crc(data: Bytes) -> Int:
+    return int_xor(crc32_update(4294967295, data), 4294967295)
+
+fn ps_read(path: Text, start: Int, length: Int) -> Result[Bytes, StdError]:
+    match fs_read_range(path, start, length):
+        Ok(data):
+            if len(data) != length:
+                return Err(ps_damaged("the file ends before a part it names"))
+            return Ok(data)
+        Err(problem):
+            return Err(ps_error(file_error_code(problem), file_error_message(problem)))
+
+# ---- pages and blocks ---------------------------------------------------------------------------
+
+record PstPage:
+    data: Bytes
+    count: Int
+    width: Int
+    level: Int
+
+fn ps_page(pst: Pst, at: Int, name: Int, kind: Int) -> Result[PstPage, StdError]:
+    var size = 512
+    if pst.large:
+        set size = 4096
+    if at < size or at + size > pst.size:
+        return Err(ps_damaged("an index page outside the file"))
+    let page = ps_read(pst.path, at, size)?
+    var trailer = 496
+    if not pst.wide:
+        set trailer = 500
+    if pst.large:
+        set trailer = 4072
+    if ps_byte(page, trailer) != kind or ps_byte(page, trailer + 1) != kind:
+        return Err(ps_damaged("an index page that is not one"))
+    var crc_at = trailer + 4
+    var name_at = trailer + 8
+    if not pst.wide:
+        set crc_at = trailer + 8
+        set name_at = trailer + 4
+    if ps_u32(page, crc_at) != ps_crc(bytes_slice(page, 0, trailer)):
+        return Err(ps_damaged("an index page whose checksum is wrong"))
+    if ps_place(page, name_at, pst.wide) != name:
+        return Err(ps_damaged("an index page that belongs elsewhere"))
+    if pst.large:
+        return ps_page_checked(PstPage(page, ps_u16(page, 4056), ps_byte(page, 4060), ps_byte(page, 4061)), 4056)
+    var about = 488
+    if not pst.wide:
+        set about = 496
+    return ps_page_checked(PstPage(page, ps_byte(page, about), ps_byte(page, about + 2), ps_byte(page, about + 3)), about)
+
+fn ps_page_checked(page: PstPage, room: Int) -> Result[PstPage, StdError]:
+    if page.width < 8 or page.count * page.width > room or page.level > 16:
+        return Err(ps_damaged("an index page that does not fit itself"))
+    return Ok(page)
+
+record PstLoaded:
+    tree: PstTree
+    problems: List[Text]
+
+record PstStep:
+    at: Int
+    name: Int
+    # The level the page must have; -1 for the root, which may have any.
+    level: Int
+
+# Reads a whole index. `width` is the least size of its leaf entries.
+fn ps_tree(pst: Pst, at: Int, name: Int, kind: Int, width: Int) -> PstLoaded:
+    var keys: List[Int] = []
+    var leaves: List[Bytes] = []
+    var problems: List[Text] = []
+    var waiting: List[PstStep] = [PstStep(at, name, -1)]
+    var pages = 0
+    var key_size = 8
+    if not pst.wide:
+        set key_size = 4
+    let most = pst.size // 512 + 1
+    while len(waiting) > 0:
+        let step = waiting[len(waiting) - 1]
+        set waiting = list_slice(waiting, 0, len(waiting) - 1)
+        set pages = pages + 1
+        if pages > most:
+            set problems = list_push(problems, "an index leads back into itself")
+            break
+        match ps_page(pst, step.at, step.name, kind):
+            Err(problem):
+                set problems = list_push(problems, problem.message)
+            Ok(page):
+                if step.level >= 0 and page.level != step.level:
+                    set problems = list_push(problems, "an index page on the wrong level")
+                    continue
+                if page.level == 0:
+                    if page.width < width:
+                        set problems = list_push(problems, "an index page with entries that are too short")
+                        continue
+                    if page.count > 0:
+                        set keys = list_push(keys, ps_place(page.data, 0, pst.wide))
+                        set leaves = list_push(leaves, ps_packed(page, width))
+                    continue
+                if page.width < key_size * 3:
+                    set problems = list_push(problems, "an index page with entries that are too short")
+                    continue
+                var index = page.count - 1
+                while index >= 0:
+                    let entry = index * page.width
+                    set waiting = list_push(waiting, PstStep(ps_place(page.data, entry + key_size * 2, pst.wide), ps_place(page.data, entry + key_size, pst.wide), page.level - 1))
+                    set index = index - 1
+    return PstLoaded(PstTree(keys, leaves), problems)
+
+# A leaf's entries, each cut to `width` bytes.
+fn ps_packed(page: PstPage, width: Int) -> Bytes:
+    if page.width == width:
+        return bytes_slice(page.data, 0, page.count * width)
+    var pieces: List[Bytes] = []
+    for index in range(0, page.count):
+        set pieces = list_push(pieces, bytes_slice(page.data, index * page.width, index * page.width + width))
+    return bytes_join(pieces)
+
+fn ps_node_width(pst: Pst) -> Int:
+    if pst.wide:
+        return 28
+    return 16
+
+fn ps_block_width(pst: Pst) -> Int:
+    if pst.wide:
+        return 20
+    return 10
+
+# The entry for `key`, or no bytes.
+fn ps_find(tree: PstTree, key: Int, width: Int, wide: Bool) -> Bytes:
+    var low = 0
+    var high = len(tree.keys)
+    while low < high:
+        let middle = (low + high) // 2
+        if tree.keys[middle] <= key:
+            set low = middle + 1
+        else:
+            set high = middle
+    if low == 0:
+        return ps_none()
+    let leaf = tree.leaves[low - 1]
+    set low = 0
+    set high = len(leaf) // width
+    while low < high:
+        let middle = (low + high) // 2
+        let found = ps_place(leaf, middle * width, wide)
+        if found == key:
+            return bytes_slice(leaf, middle * width, middle * width + width)
+        if found < key:
+            set low = middle + 1
+        else:
+            set high = middle
+    return ps_none()
+
+let PS_DECODE = [71, 241, 180, 230, 11, 106, 114, 72, 133, 78, 158, 235, 226, 248, 148, 83, 224, 187, 160, 2, 232, 90, 9, 171, 219, 227, 186, 198, 124, 195, 16, 221, 57, 5, 150, 48, 245, 55, 96, 130, 140, 201, 19, 74, 107, 29, 243, 251, 143, 38, 151, 202, 145, 23, 1, 196, 50, 45, 110, 49, 149, 255, 217, 35, 209, 0, 94, 121, 220, 68, 59, 26, 40, 197, 97, 87, 32, 144, 61, 131, 185, 67, 190, 103, 210, 70, 66, 118, 192, 109, 91, 126, 178, 15, 22, 41, 60, 169, 3, 84, 13, 218, 93, 223, 246, 183, 199, 98, 205, 141, 6, 211, 105, 92, 134, 214, 20, 247, 165, 102, 117, 172, 177, 233, 69, 33, 112, 12, 135, 159, 116, 164, 34, 76, 111, 191, 31, 86, 170, 46, 179, 120, 51, 80, 176, 163, 146, 188, 207, 25, 28, 167, 99, 203, 30, 77, 62, 75, 27, 155, 79, 231, 240, 238, 173, 58, 181, 89, 4, 234, 64, 85, 37, 81, 229, 122, 137, 56, 104, 82, 123, 252, 39, 174, 215, 189, 250, 7, 244, 204, 142, 95, 239, 53, 156, 132, 43, 21, 213, 119, 52, 73, 182, 18, 10, 127, 113, 136, 253, 157, 24, 65, 125, 147, 216, 88, 44, 206, 254, 36, 175, 222, 184, 54, 200, 161, 128, 166, 153, 152, 168, 47, 14, 129, 101, 115, 228, 194, 162, 138, 212, 225, 17, 208, 8, 139, 42, 242, 237, 154, 100, 63, 193, 108, 249, 236]
+
+# Undoes "compressible encryption", a fixed exchange of bytes ([MS-PST] section 5.1).
+fn ps_unscramble(data: Bytes) -> Bytes:
+    if len(data) == 0:
+        return data
+    return array_to_bytes(array_take(array_u8(PS_DECODE), array_to_i64(array_u8_from_bytes(data))))
+
+# One block, checked, inflated and unscrambled.
+fn ps_block(pst: Pst, name: Int) -> Result[Bytes, StdError]:
+    # The lowest bit of a block's name is not part of it.
+    let key = name - name % 2
+    let entry = ps_find(pst.blocks, key, ps_block_width(pst), pst.wide)
+    if len(entry) == 0:
+        return Err(ps_error("E_PST_MISSING", "a part the file names is not in it"))
+    var at = 0
+    var size = 0
+    var full = 0
+    if pst.wide:
+        set at = ps_u64(entry, 8)
+        set size = ps_u16(entry, 16)
+        set full = ps_u16(entry, 18)
+    else:
+        set at = ps_u32(entry, 4)
+        set size = ps_u16(entry, 8)
+    var trailer = 16
+    var unit = 64
+    if not pst.wide:
+        set trailer = 12
+    if pst.large:
+        set trailer = 24
+        set unit = 512
+    let whole = (size + trailer + unit - 1) // unit * unit
+    if at < 512 or at + whole > pst.size:
+        return Err(ps_damaged("a part outside the file"))
+    let data = ps_read(pst.path, at, whole)?
+    let tail = whole - trailer
+    var crc_at = tail + 4
+    var name_at = tail + 8
+    if not pst.wide:
+        set crc_at = tail + 8
+        set name_at = tail + 4
+    if ps_u16(data, tail) != size:
+        return Err(ps_damaged("a part with the wrong size"))
+    let named = ps_place(data, name_at, pst.wide)
+    if named - named % 2 != key:
+        return Err(ps_damaged("a part that belongs elsewhere"))
+    var body = bytes_slice(data, 0, size)
+    if ps_u32(data, crc_at) != ps_crc(body):
+        return Err(ps_damaged("a part whose checksum is wrong"))
+    if pst.large and full != size and full > 0:
+        match zlib_decompress(body, full):
+            Ok(inflated):
+                set body = inflated
+            Err(problem):
+                return Err(ps_damaged("a part that cannot be unpacked"))
+    if pst.scrambled and name // 2 % 2 == 0:
+        return Ok(ps_unscramble(body))
+    return Ok(body)
+
+# The blocks of a node's data, in order. Internal blocks name others, two levels at most.
+fn ps_data(pst: Pst, name: Int, limit: Int) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if name == 0:
+        return Ok(out)
+    let first = ps_block(pst, name)?
+    if name // 2 % 2 == 0:
+        if len(first) > limit:
+            return Err(ps_error("E_PST_LIMIT", "a value of " + int_to_text(len(first)) + " bytes"))
+        return Ok([first])
+    var names = ps_names(pst, first)?
+    if ps_u32(first, 4) > limit:
+        return Err(ps_error("E_PST_LIMIT", "a value of " + int_to_text(ps_u32(first, 4)) + " bytes"))
+    if ps_byte(first, 1) == 2:
+        var inner: List[Int] = []
+        for part in names:
+            if part // 2 % 2 == 0:
+                return Err(ps_damaged("a list of parts that is not one"))
+            let block = ps_block(pst, part)?
+            let more = ps_names(pst, block)?
+            if ps_byte(block, 1) != 1:
+                return Err(ps_damaged("a list of parts on the wrong level"))
+            set inner = list_concat(inner, more)
+            if len(inner) * 8 > limit + 65536:
+                return Err(ps_error("E_PST_LIMIT", "a value in too many parts"))
+        set names = inner
+    var total = 0
+    for part in names:
+        if part // 2 % 2 != 0:
+            return Err(ps_damaged("a list of parts that leads to another"))
+        let block = ps_block(pst, part)?
+        set total = total + len(block)
+        if total > limit:
+            return Err(ps_error("E_PST_LIMIT", "a value of more than " + int_to_text(limit) + " bytes"))
+        set out = list_push(out, block)
+    return Ok(out)
+
+fn ps_names(pst: Pst, block: Bytes) -> Result[List[Int], StdError]:
+    var width = 8
+    if not pst.wide:
+        set width = 4
+    if len(block) < 8 or ps_byte(block, 0) != 1 or ps_byte(block, 1) < 1 or ps_byte(block, 1) > 2:
+        return Err(ps_damaged("a list of parts that is not one"))
+    let count = ps_u16(block, 2)
+    if 8 + count * width > len(block):
+        return Err(ps_damaged("a list of parts that is cut short"))
+    var names: List[Int] = []
+    for index in range(0, count):
+        set names = list_push(names, ps_place(block, 8 + index * width, pst.wide))
+    return Ok(names)
+
+# The parts (subnodes) of a node.
+fn ps_parts(pst: Pst, name: Int) -> Result[List[PstPart], StdError]:
+    if name == 0:
+        return Ok([])
+    let block = ps_block(pst, name)?
+    var head = 8
+    var width = 8
+    if not pst.wide:
+        set head = 4
+        set width = 4
+    if name // 2 % 2 == 0 or len(block) < head or ps_byte(block, 0) != 2:
+        return Err(ps_damaged("a table of parts that is not one"))
+    let count = ps_u16(block, 2)
+    if ps_byte(block, 1) == 0:
+        return ps_leaf_parts(pst, block)
+    if ps_byte(block, 1) != 1 or head + count * width * 2 > len(block):
+        return Err(ps_damaged("a table of parts on the wrong level"))
+    var parts: List[PstPart] = []
+    for index in range(0, count):
+        let leaf = ps_block(pst, ps_place(block, head + index * width * 2 + width, pst.wide))?
+        if len(leaf) < head or ps_byte(leaf, 0) != 2 or ps_byte(leaf, 1) != 0:
+            return Err(ps_damaged("a table of parts on the wrong level"))
+        set parts = list_concat(parts, ps_leaf_parts(pst, leaf)?)
+        if len(parts) > 500000:
+            return Err(ps_error("E_PST_LIMIT", "an item with more than 500000 parts"))
+    return Ok(parts)
+
+fn ps_leaf_parts(pst: Pst, block: Bytes) -> Result[List[PstPart], StdError]:
+    var head = 8
+    var width = 8
+    if not pst.wide:
+        set head = 4
+        set width = 4
+    let count = ps_u16(block, 2)
+    if head + count * width * 3 > len(block):
+        return Err(ps_damaged("a table of parts that is cut short"))
+    var parts: List[PstPart] = []
+    for index in range(0, count):
+        let at = head + index * width * 3
+        set parts = list_push(parts, PstPart(ps_u32(block, at), ps_place(block, at + width, pst.wide), ps_place(block, at + width * 2, pst.wide)))
+    return Ok(parts)
+
+fn ps_part(parts: List[PstPart], id: Int) -> Option[PstPart]:
+    for part in parts:
+        if part.id == id:
+            return Some(part)
+    return None
+
+# ---- heaps, trees and tables on them ------------------------------------------------------------
+
+fn ps_heap(blocks: List[Bytes], large: Bool) -> Result[PstHeap, StdError]:
+    if len(blocks) == 0 or len(blocks[0]) < 12 or ps_byte(blocks[0], 2) != 236:
+        return Err(ps_damaged("an item whose properties are not there"))
+    var maps: List[List[Int]] = []
+    for block in blocks:
+        var offsets: List[Int] = []
+        if len(block) >= 2:
+            let at = ps_u16(block, 0)
+            if at + 4 <= len(block):
+                let count = ps_u16(block, at) + 1
+                if at + 4 + count * 2 <= len(block):
+                    let raw = bytes_to_ints(bytes_slice(block, at + 4, at + 4 + count * 2))
+                    for index in range(0, count):
+                        set offsets = list_push(offsets, raw[index * 2] + raw[index * 2 + 1] * 256)
+        set maps = list_push(maps, offsets)
+    return Ok(PstHeap(blocks, maps, ps_u32(blocks[0], 4), ps_byte(blocks[0], 3), large))
+
+fn ps_item(heap: PstHeap, id: Int) -> Result[Bytes, StdError]:
+    if id == 0:
+        return Ok(ps_none())
+    var index = id // 32 % 2048
+    var block = id // 65536
+    if heap.large:
+        set index = id // 32 % 16384
+        set block = id // 524288
+    if id % 32 != 0 or index == 0 or block >= len(heap.blocks) or index >= len(heap.maps[block]):
+        return Err(ps_damaged("a value that is not where the item says"))
+    let start = heap.maps[block][index - 1]
+    let end = heap.maps[block][index]
+    if start > end or end > len(heap.blocks[block]):
+        return Err(ps_damaged("a value outside its item"))
+    return Ok(bytes_slice(heap.blocks[block], start, end))
+
+record PstBth:
+    records: List[Bytes]
+    key: Int
+    value: Int
+
+# The records of a tree on a heap, joined by leaf.
+fn ps_bth(heap: PstHeap, id: Int) -> Result[PstBth, StdError]:
+    let head = ps_item(heap, id)?
+    if len(head) < 8 or ps_byte(head, 0) != 181:
+        return Err(ps_damaged("an item whose list of values is not one"))
+    let key = ps_byte(head, 1)
+    let value = ps_byte(head, 2)
+    var level = ps_byte(head, 3)
+    if key < 2 or key > 16 or value < 1 or value > 32 or level > 8:
+        return Err(ps_damaged("an item whose list of values is not one"))
+    var places: List[Int] = [ps_u32(head, 4)]
+    if places[0] == 0:
+        return Ok(PstBth([], key, value))
+    while level > 0:
+        var next: List[Int] = []
+        for place in places:
+            let table = ps_item(heap, place)?
+            for index in range(0, len(table) // (key + 4)):
+                set next = list_push(next, ps_u32(table, index * (key + 4) + key))
+            if len(next) > 500000:
+                return Err(ps_damaged("a list of values that leads back into itself"))
+        set places = next
+        set level = level - 1
+    var records: List[Bytes] = []
+    for place in places:
+        set records = list_push(records, ps_item(heap, place)?)
+    return Ok(PstBth(records, key, value))
+
+fn ps_properties(pst: Pst, data: Int, parts: Int, charset: Text) -> Result[PstProperties, StdError]:
+    let blocks = ps_data(pst, data, pst.limits.max_table)?
+    let heap = ps_heap(blocks, pst.large)?
+    if heap.client != 188:
+        return Err(ps_damaged("an item whose properties are not there"))
+    let tree = ps_bth(heap, heap.root)?
+    if tree.key != 2 or tree.value != 6:
+        return Err(ps_damaged("an item whose properties are not there"))
+    var kinds: Map[Text, Int] = {}
+    var values: Map[Text, Int] = {}
+    for leaf in tree.records:
+        for index in range(0, len(leaf) // 8):
+            let name = int_to_text(ps_u16(leaf, index * 8))
+            set kinds[name] = ps_u16(leaf, index * 8 + 2)
+            set values[name] = ps_u32(leaf, index * 8 + 4)
+    var read: List[PstPart] = []
+    if parts != 0:
+        set read = ps_parts(pst, parts)?
+    var bag = PstProperties(kinds, values, heap, read, charset, pst.named)
+    let page = ps_int(bag, 16381)
+    if page > 0:
+        set bag.charset = ps_charset(page, charset)
+    return Ok(bag)
+
+fn ps_has(bag: PstProperties, id: Int) -> Bool:
+    return map_has(bag.kinds, int_to_text(id))
+
+fn ps_kind(bag: PstProperties, id: Int) -> Int:
+    match map_get(bag.kinds, int_to_text(id)):
+        Some(kind):
+            return kind
+        None:
+            return 0
+
+# A number or a yes: 0 when the property is not there.
+fn ps_int(bag: PstProperties, id: Int) -> Int:
+    let name = int_to_text(id)
+    let kind = ps_kind(bag, id)
+    if kind == 2:
+        return bag.values[name] % 65536
+    if kind == 11:
+        return bag.values[name] % 256
+    if kind == 3:
+        return bag.values[name]
+    return 0
+
+# The bytes of a value kept outside the list.
+fn ps_value(pst: Pst, bag: PstProperties, id: Int) -> Result[Bytes, StdError]:
+    match map_get(bag.values, int_to_text(id)):
+        None:
+            return Ok(ps_none())
+        Some(place):
+            return ps_place_bytes(pst, bag, place)
+
+fn ps_place_bytes(pst: Pst, bag: PstProperties, place: Int) -> Result[Bytes, StdError]:
+    if place % 32 == 0:
+        return ps_item(bag.heap, place)
+    match ps_part(bag.parts, place):
+        None:
+            return Err(ps_error("E_PST_MISSING", "a value the item names is not in it"))
+        Some(part):
+            return Ok(bytes_join(ps_data(pst, part.data, pst.limits.max_value)?))
+
+fn ps_charset(page: Int, otherwise: Text) -> Text:
+    if page == 65001:
+        return "utf-8"
+    if page == 1200:
+        return "utf-16le"
+    if page >= 1250 and page <= 1258 or page == 874:
+        return "windows-" + int_to_text(page)
+    if page == 932:
+        return "shift_jis"
+    if page == 936 or page == 54936:
+        return "gb18030"
+    if page == 949 or page == 51949:
+        return "euc-kr"
+    if page == 950:
+        return "big5"
+    if page == 51932 or page == 20932:
+        return "euc-jp"
+    if page >= 50220 and page <= 50222:
+        return "iso-2022-jp"
+    if page == 20866:
+        return "koi8-r"
+    if page == 21866:
+        return "koi8-u"
+    if page >= 28592 and page <= 28606:
+        return "iso-8859-" + int_to_text(page - 28590)
+    if page == 28591 or page == 20127:
+        return "windows-1252"
+    return otherwise
+
+fn ps_decode(data: Bytes, charset: Text) -> Text:
+    match encoding_decode(data, charset):
+        Ok(text):
+            return ps_until_nul(text)
+        Err(problem):
+            return ps_until_nul(text_from_bytes_lossy(data))
+
+fn ps_until_nul(text: Text) -> Text:
+    let nul = text_find(text, "\u{0}", 0)
+    if nul < 0:
+        return text
+    return text_slice(text, 0, nul)
+
+fn ps_typed_text(kind: Int, data: Bytes, charset: Text) -> Text:
+    if kind == 31:
+        return ps_decode(data, "utf-16le")
+    if kind == 30:
+        return ps_decode(data, charset)
+    return ""
+
+# A text value: "" when it is not there or cannot be read.
+fn ps_text(pst: Pst, bag: PstProperties, id: Int) -> Text:
+    let kind = ps_kind(bag, id)
+    if kind != 30 and kind != 31:
+        return ""
+    match ps_value(pst, bag, id):
+        Ok(data):
+            return ps_typed_text(kind, data, bag.charset)
+        Err(problem):
+            return ""
+
+fn ps_moment(raw: Int) -> Option[Instant]:
+    # 100-nanosecond steps from 1601. Outlook writes a day in 4501 for "none".
+    let micros = raw // 10 - 11644473600000000
+    if raw == 0 or micros < -62135596800000000 or micros > 79870000000000000:
+        return None
+    return Some(Instant(micros))
+
+fn ps_time(pst: Pst, bag: PstProperties, id: Int) -> Option[Instant]:
+    if ps_kind(bag, id) != 64:
+        return None
+    match ps_value(pst, bag, id):
+        Ok(data):
+            if len(data) < 8:
+                return None
+            return ps_moment(ps_u64(data, 0))
+        Err(problem):
+            return None
+
+record PstRow:
+    id: Int
+    data: Bytes
+
+record PstColumn:
+    kind: Int
+    at: Int
+    size: Int
+    bit: Int
+
+record PstTable:
+    columns: Map[Text, PstColumn]
+    rows: List[PstRow]
+    present: Int
+    bag: PstProperties
+
+# A table: recipients, and the lists of folders and items.
+fn ps_table(pst: Pst, data: Int, parts: Int, charset: Text) -> Result[PstTable, StdError]:
+    let heap = ps_heap(ps_data(pst, data, pst.limits.max_table)?, pst.large)?
+    let head = ps_item(heap, heap.root)?
+    if heap.client != 124 or len(head) < 22 or ps_byte(head, 0) != 124:
+        return Err(ps_damaged("a table that is not one"))
+    let count = ps_byte(head, 1)
+    let present = ps_u16(head, 6)
+    let width = ps_u16(head, 8)
+    if len(head) < 22 + count * 8 or width < 4 or present > width or present + (count + 7) // 8 > width:
+        return Err(ps_damaged("a table that does not fit itself"))
+    var columns: Map[Text, PstColumn] = {}
+    for index in range(0, count):
+        let at = 22 + index * 8
+        let column = PstColumn(ps_u16(head, at), ps_u16(head, at + 4), ps_byte(head, at + 6), ps_byte(head, at + 7))
+        if column.at + column.size > width or column.bit >= count:
+            return Err(ps_damaged("a table that does not fit itself"))
+        set columns[int_to_text(ps_u16(head, at + 2))] = column
+    var read: List[PstPart] = []
+    if parts != 0:
+        set read = ps_parts(pst, parts)?
+    let bag = PstProperties({}, {}, heap, read, charset, pst.named)
+    var rows: List[PstRow] = []
+    let place = ps_u32(head, 14)
+    if place == 0:
+        return Ok(PstTable(columns, rows, present, bag))
+    var blocks: List[Bytes] = []
+    if place % 32 == 0:
+        set blocks = [ps_item(heap, place)?]
+    else:
+        match ps_part(read, place):
+            None:
+                return Err(ps_error("E_PST_MISSING", "a table whose rows are not in the file"))
+            Some(part):
+                set blocks = ps_data(pst, part.data, pst.limits.max_table)?
+    let listed = ps_bth(heap, ps_u32(head, 10))?
+    if listed.key != 4 or listed.value != 4 and listed.value != 2:
+        return Err(ps_damaged("a table whose list of rows is not one"))
+    var each = 0
+    if len(blocks) > 0:
+        set each = len(blocks[0]) // width
+    for leaf in listed.records:
+        for index in range(0, len(leaf) // (4 + listed.value)):
+            let at = index * (4 + listed.value)
+            var row = ps_u16(leaf, at + 4)
+            if listed.value == 4:
+                set row = ps_u32(leaf, at + 4)
+            if each == 0 or row // each >= len(blocks) or (row % each + 1) * width > len(blocks[row // each]):
+                return Err(ps_damaged("a table with a row that is not there"))
+            set rows = list_push(rows, PstRow(ps_u32(leaf, at), bytes_slice(blocks[row // each], row % each * width, (row % each + 1) * width)))
+    return Ok(PstTable(columns, rows, present, bag))
+
+fn ps_cell(table: PstTable, row: PstRow, id: Int) -> Option[PstColumn]:
+    match map_get(table.columns, int_to_text(id)):
+        None:
+            return None
+        Some(column):
+            let flags = ps_byte(row.data, table.present + column.bit // 8)
+            if int_shift_right(flags, 7 - column.bit % 8) % 2 == 0:
+                return None
+            return Some(column)
+
+fn ps_cell_int(table: PstTable, row: PstRow, id: Int) -> Int:
+    match ps_cell(table, row, id):
+        Some(column):
+            if column.size == 4:
+                return ps_u32(row.data, column.at)
+            if column.size == 2:
+                return ps_u16(row.data, column.at)
+            if column.size == 1:
+                return ps_byte(row.data, column.at)
+            return 0
+        None:
+            return 0
+
+fn ps_cell_text(pst: Pst, table: PstTable, row: PstRow, id: Int) -> Text:
+    match ps_cell(table, row, id):
+        Some(column):
+            if column.size != 4 or column.kind != 30 and column.kind != 31:
+                return ""
+            match ps_place_bytes(pst, table.bag, ps_u32(row.data, column.at)):
+                Ok(data):
+                    return ps_typed_text(column.kind, data, table.bag.charset)
+                Err(problem):
+                    return ""
+        None:
+            return ""
+
+# ---- opening ------------------------------------------------------------------------------------
+
+record PstNode:
+    data: Int
+    parts: Int
+    parent: Int
+
+fn ps_node(pst: Pst, id: Int) -> Result[PstNode, StdError]:
+    let entry = ps_find(pst.nodes, id, ps_node_width(pst), pst.wide)
+    if len(entry) == 0:
+        return Err(ps_error("E_PST_MISSING", "the file has no such item"))
+    if pst.wide:
+        return Ok(PstNode(ps_u64(entry, 8), ps_u64(entry, 16), ps_u32(entry, 24)))
+    return Ok(PstNode(ps_u32(entry, 4), ps_u32(entry, 8), ps_u32(entry, 12)))
+
+pub fn pst_open(path: Text, limits: PstLimits) -> Result[Pst, StdError]:
+    var size = 0
+    match fs_size(path):
+        Ok(found):
+            set size = found
+        Err(problem):
+            return Err(ps_error(file_error_code(problem), file_error_message(problem)))
+    if size < 564:
+        return Err(ps_error("E_PST_FORMAT", "the file is not an Outlook data file"))
+    let head = ps_read(path, 0, 564)?
+    if bytes_slice(head, 0, 4) != bytes_from_text("!BDN"):
+        return Err(ps_error("E_PST_FORMAT", "the file is not an Outlook data file"))
+    let version = ps_u16(head, 10)
+    if version != 14 and version != 15 and version < 23:
+        return Err(ps_error("E_PST_FORMAT", "an Outlook data file of version " + int_to_text(version) + ", which this does not read"))
+    let wide = version >= 23
+    if ps_u32(head, 4) != ps_crc(bytes_slice(head, 8, 479)):
+        return Err(ps_damaged("the start of the file is damaged"))
+    var crypt = ps_byte(head, 461)
+    if wide:
+        set crypt = ps_byte(head, 513)
+    if crypt > 1:
+        return Err(ps_error("E_PST_ENCRYPTED", "the file is encrypted in a way this does not read"))
+    let empty = PstTree([], [])
+    var pst = Pst(path, limits, version, size, wide, version >= 36, crypt == 1, empty, empty, [], {}, "windows-1252", [], false, [])
+    var node_at = 188
+    var node_name = 184
+    var block_at = 196
+    var block_name = 192
+    if wide:
+        set node_at = 224
+        set node_name = 216
+        set block_at = 240
+        set block_name = 232
+    let nodes = ps_tree(pst, ps_place(head, node_at, wide), ps_place(head, node_name, wide), 129, ps_node_width(pst))
+    let blocks = ps_tree(pst, ps_place(head, block_at, wide), ps_place(head, block_name, wide), 128, ps_block_width(pst))
+    set pst.nodes = nodes.tree
+    set pst.blocks = blocks.tree
+    set pst.problems = list_concat(nodes.problems, blocks.problems)
+    if len(nodes.tree.keys) == 0 or len(blocks.tree.keys) == 0:
+        return Err(ps_damaged("the file's index cannot be read"))
+    match ps_names_map(pst):
+        Ok(named):
+            set pst.named = named
+        Err(problem):
+            set pst.problems = list_push(pst.problems, "the names of properties: " + problem.message)
+    return ps_folders(pst)
+
+fn ps_guid(data: Bytes, at: Int) -> Text:
+    return hex_encode(bytes_slice(data, at, at + 16))
+
+# {00062004-...}, {00062002-...}, {00062008-...}: the sets of contact, appointment and common names,
+# as their bytes are written.
+fn ps_set_contact() -> Text:
+    return "0420060000000000c000000000000046"
+
+fn ps_set_appointment() -> Text:
+    return "0220060000000000c000000000000046"
+
+fn ps_set_common() -> Text:
+    return "0820060000000000c000000000000046"
+
+fn ps_set_meeting() -> Text:
+    return "90dad86e0b451b1098da00aa003f1305"
+
+fn ps_names_map(pst: Pst) -> Result[Map[Text, Int], StdError]:
+    let node = ps_node(pst, 97)?
+    let bag = ps_properties(pst, node.data, node.parts, "windows-1252")?
+    let guids = ps_value(pst, bag, 2)?
+    let entries = ps_value(pst, bag, 3)?
+    var named: Map[Text, Int] = {}
+    for index in range(0, len(entries) // 8):
+        let id = ps_u32(entries, index * 8)
+        let where = ps_u16(entries, index * 8 + 4)
+        let set_index = where // 2
+        # Names that are words, and the two sets this module does not use, are left out.
+        if where % 2 == 0 and set_index >= 3 and (set_index - 2) * 16 <= len(guids):
+            let name = ps_guid(guids, (set_index - 3) * 16) + ":" + int_to_text(id)
+            set named[name] = 32768 + ps_u16(entries, index * 8 + 6)
+    return Ok(named)
+
+fn ps_entry_node(pst: Pst, bag: PstProperties, id: Int) -> Int:
+    match ps_value(pst, bag, id):
+        Ok(data):
+            if len(data) == 24:
+                return ps_u32(data, 20)
+            return 0
+        Err(problem):
+            return 0
+
+record PstRaw:
+    id: Int
+    parent: Int
+
+fn ps_folders(given: Pst) -> Result[Pst, StdError]:
+    var pst = given
+    var top = 0
+    var deleted = 0
+    match ps_node(pst, 33):
+        Ok(node):
+            match ps_properties(pst, node.data, node.parts, pst.charset):
+                Ok(store):
+                    set pst.charset = store.charset
+                    set pst.has_password = ps_int(store, 26623) != 0
+                    set top = ps_entry_node(pst, store, 13792)
+                    set deleted = ps_entry_node(pst, store, 13795)
+                Err(problem):
+                    set pst.problems = list_push(pst.problems, "the mailbox: " + problem.message)
+        Err(problem):
+            set pst.problems = list_push(pst.problems, "the mailbox: " + problem.message)
+    # Every node says which folder it is in, so items are found even when a folder's own list is
+    # damaged. Folders are type 2, messages and other items type 4.
+    var raws: List[PstRaw] = []
+    var owned: List[Int] = []
+    let width = ps_node_width(pst)
+    for leaf in pst.nodes.leaves:
+        for index in range(0, len(leaf) // width):
+            let id = ps_u32(leaf, index * width)
+            let kind = id % 32
+            if kind == 2 or kind == 4:
+                var parent = 0
+                if pst.wide:
+                    set parent = ps_u32(leaf, index * width + 24)
+                else:
+                    set parent = ps_u32(leaf, index * width + 12)
+                if kind == 2:
+                    set raws = list_push(raws, PstRaw(id, parent))
+                else if parent % 32 == 2:
+                    set owned = list_push(owned, parent // 32 * 4294967296 + id)
+    set owned = sort(owned)
+    set pst.owned = owned
+    var names: Map[Text, Text] = {}
+    var parents: Map[Text, Int] = {}
+    var classes: Map[Text, Text] = {}
+    for raw in raws:
+        let key = int_to_text(raw.id)
+        set parents[key] = raw.parent
+        var name = ""
+        var item_class = ""
+        match ps_node(pst, raw.id):
+            Ok(node):
+                match ps_properties(pst, node.data, node.parts, pst.charset):
+                    Ok(bag):
+                        set name = ps_text(pst, bag, 12289)
+                        set item_class = ps_text(pst, bag, 13843)
+                    Err(problem):
+                        set pst.problems = list_push(pst.problems, "a folder: " + problem.message)
+            Err(problem):
+                set pst.problems = list_push(pst.problems, "a folder: " + problem.message)
+        set names[key] = name
+        set classes[key] = item_class
+    if top == 0 or not map_has(names, int_to_text(top)):
+        # An .ost file does not say where the mailbox starts; its folder has this name.
+        for raw in raws:
+            if names[int_to_text(raw.id)] == "IPM_SUBTREE" and map_has(names, int_to_text(raw.parent)):
+                if names[int_to_text(raw.parent)] != "Root - Public":
+                    set top = raw.id
+    var folders: List[PstFolder] = []
+    for raw in raws:
+        var path: List[Text] = []
+        var visible = top == 0
+        var gone = false
+        var at = raw.id
+        var steps = 0
+        while steps < 100:
+            let key = int_to_text(at)
+            if at == deleted and deleted != 0 or deleted == 0 and top != 0 and at != 290 and map_has(names, key):
+                if at == deleted or names[key] == "Deleted Items" and parents[key] == top:
+                    set gone = true
+            if at == top and top != 0:
+                set visible = true
+                break
+            if at == 290 or not map_has(names, key):
+                break
+            set path = list_push(path, names[key])
+            if parents[key] == at:
+                break
+            set at = parents[key]
+            set steps = steps + 1
+        let key = int_to_text(raw.id)
+        let first = ps_first(owned, raw.id // 32 * 4294967296)
+        let last = ps_first(owned, (raw.id // 32 + 1) * 4294967296)
+        if raw.id != 290 and raw.id != top:
+            set folders = list_push(folders, PstFolder(raw.id, raw.parent, names[key], list_reverse(path), ps_folder_kind(classes[key]), visible and steps < 100, gone, last - first, first))
+        else if last > first:
+            set folders = list_push(folders, PstFolder(raw.id, raw.parent, names[key], list_reverse(path), ps_folder_kind(classes[key]), raw.id == top, gone, last - first, first))
+    set pst.folders = folders
+    return Ok(pst)
+
+fn ps_first(values: List[Int], least: Int) -> Int:
+    var low = 0
+    var high = len(values)
+    while low < high:
+        let middle = (low + high) // 2
+        if values[middle] < least:
+            set low = middle + 1
+        else:
+            set high = middle
+    return low
+
+fn ps_folder_kind(item_class: Text) -> Text:
+    let name = text_lower(item_class)
+    if name == "" or name == "ipf" or text_starts_with(name, "ipf.note") or text_starts_with(name, "ipf.imap"):
+        return "mail"
+    if text_starts_with(name, "ipf.contact"):
+        return "contacts"
+    if text_starts_with(name, "ipf.appointment"):
+        return "calendar"
+    if text_starts_with(name, "ipf.stickynote"):
+        return "notes"
+    if text_starts_with(name, "ipf.task"):
+        return "tasks"
+    if text_starts_with(name, "ipf.journal"):
+        return "journal"
+    return "other"
+
+# The ids of a folder's items, ascending.
+pub fn pst_items(pst: Pst, folder: PstFolder) -> List[Int]:
+    var out: List[Int] = []
+    for index in range(folder.first, folder.first + folder.items):
+        set out = list_push(out, pst.owned[index] % 4294967296)
+    return out
+
+# ---- items --------------------------------------------------------------------------------------
+
+pub fn pst_message(pst: Pst, id: Int) -> Result[PstMessage, StdError]:
+    let node = ps_node(pst, id)?
+    return ps_message(pst, id, node.data, node.parts, 0, pst.limits.max_value)
+
+# An item's class alone, without its bodies or attachments.
+pub fn pst_item_class(pst: Pst, id: Int) -> Result[Text, StdError]:
+    let node = ps_node(pst, id)?
+    let bag = ps_properties(pst, node.data, 0, pst.charset)?
+    if ps_has(bag, 26) and unwrap(map_get(bag.values, "26")) % 32 != 0:
+        let whole = ps_properties(pst, node.data, node.parts, pst.charset)?
+        return Ok(ps_text(pst, whole, 26))
+    return Ok(ps_text(pst, bag, 26))
+
+fn ps_smtp(value: Text) -> Text:
+    var clean = text_trim(value)
+    if len(clean) > 2 and text_starts_with(clean, "'") and text_ends_with(clean, "'"):
+        set clean = text_slice(clean, 1, len(clean) - 1)
+    let at = text_find(clean, "@", 0)
+    if at <= 0 or at == len(clean) - 1 or text_find(clean, " ", 0) >= 0 or text_starts_with(clean, "/"):
+        return ""
+    return clean
+
+fn ps_best(values: List[Text]) -> Text:
+    for value in values:
+        let found = ps_smtp(value)
+        if found != "":
+            return found
+    return ""
+
+fn ps_first_text(values: List[Text]) -> Text:
+    for value in values:
+        if value != "":
+            return value
+    return ""
+
+fn ps_subject(raw: Text) -> Text:
+    # Outlook puts \u{1} and the length of "RE: " before a subject.
+    if text_starts_with(raw, "\u{1}") and len(raw) >= 2:
+        return text_slice(raw, 2, len(raw))
+    return raw
+
+fn ps_message(pst: Pst, id: Int, data: Int, parts: Int, depth: Int, room: Int) -> Result[PstMessage, StdError]:
+    var problems: List[Text] = []
+    var bag = PstProperties({}, {}, PstHeap([], [], 0, 0, pst.large), [], pst.charset, pst.named)
+    match ps_properties(pst, data, parts, pst.charset):
+        Ok(found):
+            set bag = found
+        Err(problem):
+            # The item's own values may still be there when its table of parts is not.
+            match ps_properties(pst, data, 0, pst.charset):
+                Ok(found):
+                    set bag = found
+                    set problems = list_push(problems, "its parts: " + problem.message)
+                Err(other):
+                    return Err(problem)
+    let flags = ps_int(bag, 3591)
+    let represented = PstPerson("", ps_text(pst, bag, 66), ps_best([ps_text(pst, bag, 23810), ps_text(pst, bag, 101), ps_text(pst, bag, 66)]))
+    let actual = PstPerson("", ps_text(pst, bag, 3098), ps_best([ps_text(pst, bag, 23809), ps_text(pst, bag, 3103), ps_text(pst, bag, 3098)]))
+    var sender = represented
+    if sender.address == "" and actual.address != "" or sender.name == "" and sender.address == "":
+        set sender = actual
+    var recipients: List[PstPerson] = []
+    match ps_part(bag.parts, 1682):
+        Some(part):
+            match ps_table(pst, part.data, part.parts, bag.charset):
+                Ok(table):
+                    for row in table.rows:
+                        set recipients = list_push(recipients, ps_recipient(pst, table, row))
+                Err(problem):
+                    set problems = list_push(problems, "who it was sent to: " + problem.message)
+        None:
+            set recipients = []
+    var plain = ""
+    var html = ""
+    match ps_body(pst, bag, 4096):
+        Ok(text):
+            set plain = text
+        Err(problem):
+            set problems = list_push(problems, "its text: " + problem.message)
+    match ps_body(pst, bag, 4115):
+        Ok(text):
+            set html = text
+        Err(problem):
+            set problems = list_push(problems, "its formatted text: " + problem.message)
+    if plain == "" and html == "" and ps_kind(bag, 4105) == 258:
+        match ps_value(pst, bag, 4105):
+            Ok(packed):
+                match pst_rtf_unpack(packed, pst.limits.max_value):
+                    Ok(rtf):
+                        let read = pst_rtf_text(rtf)
+                        set plain = read.plain
+                        set html = read.html
+                    Err(problem):
+                        set problems = list_push(problems, "its text: " + problem.message)
+            Err(problem):
+                set problems = list_push(problems, "its text: " + problem.message)
+    var weight = 0
+    var attachments: List[PstAttachment] = []
+    for part in bag.parts:
+        if part.id % 32 == 5:
+            set weight = weight + 1024
+            if weight > room:
+                set problems = list_push(problems, "its attachments: more than " + int_to_text(pst.limits.max_value) + " bytes")
+                break
+            match ps_attachment(pst, part, bag.charset, depth, room - weight):
+                Ok(read):
+                    let attachment = read.attachment
+                    set weight = weight + read.weight
+                    set attachments = list_push(attachments, attachment)
+                    if attachment.problem != "":
+                        set problems = list_push(problems, "an attachment: " + attachment.problem)
+                Err(problem):
+                    set problems = list_push(problems, "an attachment: " + problem.message)
+                    set attachments = list_push(attachments, PstAttachment("", "", "", ps_none(), problem.message, false))
+    return Ok(PstMessage(id, ps_text(pst, bag, 26), ps_subject(ps_text(pst, bag, 55)), sender, recipients, ps_time(pst, bag, 57), ps_time(pst, bag, 3590), ps_time(pst, bag, 12296), ps_text(pst, bag, 125), text_trim(ps_text(pst, bag, 4149)), text_trim(ps_text(pst, bag, 4162)), text_trim(ps_text(pst, bag, 4153)), plain, html, flags % 2 == 1, flags // 8 % 2 == 1, attachments, problems, weight, bag))
+
+fn ps_recipient(pst: Pst, table: PstTable, row: PstRow) -> PstPerson:
+    let kinds = ["to", "to", "cc", "bcc"]
+    # The high bits say whether it was delivered.
+    let kind = ps_cell_int(table, row, 3093) % 16
+    var word = "to"
+    if kind < 4:
+        set word = kinds[kind]
+    let name = ps_first_text([ps_cell_text(pst, table, row, 12289), ps_cell_text(pst, table, row, 24566)])
+    # The last resort is a name that is itself an address.
+    return PstPerson(word, name, ps_best([ps_cell_text(pst, table, row, 14846), ps_cell_text(pst, table, row, 12291), name]))
+
+fn ps_body(pst: Pst, bag: PstProperties, id: Int) -> Result[Text, StdError]:
+    let kind = ps_kind(bag, id)
+    if kind == 0:
+        return Ok("")
+    let data = ps_value(pst, bag, id)?
+    if kind == 258:
+        let page = ps_int(bag, 16350)
+        return Ok(ps_decode(data, ps_charset(page, bag.charset)))
+    return Ok(ps_typed_text(kind, data, bag.charset))
+
+record PstWeighed:
+    attachment: PstAttachment
+    weight: Int
+
+fn ps_attachment(pst: Pst, part: PstPart, charset: Text, depth: Int, room: Int) -> Result[PstWeighed, StdError]:
+    let bag = ps_properties(pst, part.data, part.parts, charset)?
+    let method = ps_int(bag, 14085)
+    let name = ps_first_text([ps_text(pst, bag, 14087), ps_text(pst, bag, 14084), ps_text(pst, bag, 12289)])
+    let picture = ps_int(bag, 32767) != 0
+    var id = text_trim(ps_text(pst, bag, 14098))
+    if text_starts_with(id, "<") and text_ends_with(id, ">"):
+        set id = text_slice(id, 1, len(id) - 1)
+    let kind = text_lower(text_trim(ps_text(pst, bag, 14094)))
+    if ps_kind(bag, 14081) == 13:
+        let where = ps_value(pst, bag, 14081)?
+        if len(where) < 4:
+            return Err(ps_damaged("an attached item that is not there"))
+        match ps_part(bag.parts, ps_u32(where, 0)):
+            None:
+                return Err(ps_error("E_PST_MISSING", "an attached item that is not there"))
+            Some(inner):
+                if method != 5:
+                    # An embedded object: its storage, as Outlook keeps it.
+                    let data = bytes_join(ps_data(pst, inner.data, pst.limits.max_value)?)
+                    return Ok(PstWeighed(PstAttachment(name, "application/octet-stream", id, data, "", picture), len(data)))
+                if depth >= pst.limits.max_depth:
+                    return Err(ps_error("E_PST_LIMIT", "messages attached inside one another more than " + int_to_text(pst.limits.max_depth) + " deep"))
+                let message = ps_message(pst, inner.id, inner.data, inner.parts, depth + 1, room)?
+                let data = pst_message_mime(message)?
+                var shown = name
+                if shown == "":
+                    set shown = message.subject
+                if shown == "":
+                    set shown = "message"
+                return Ok(PstWeighed(PstAttachment(shown + ".eml", "message/rfc822", id, data, "", picture), message.weight + len(data)))
+    if ps_kind(bag, 14081) != 258:
+        return Ok(PstWeighed(PstAttachment(name, kind, id, ps_none(), "only a link to it is in the file", picture), 0))
+    let data = ps_value(pst, bag, 14081)?
+    return Ok(PstWeighed(PstAttachment(name, kind, id, data, "", picture), len(data)))
+
+# ---- compressed RTF -----------------------------------------------------------------------------
+
+fn ps_rtf_start() -> Text:
+    return "{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx"
+
+# [MS-OXRTFCP]: a sliding window of 4,096 bytes that starts with well-known RTF.
+pub fn pst_rtf_unpack(packed: Bytes, limit: Int) -> Result[Bytes, StdError]:
+    if len(packed) < 16:
+        return Err(ps_damaged("formatted text that is cut short"))
+    let full = ps_u32(packed, 4)
+    let kind = ps_u32(packed, 8)
+    if full > limit:
+        return Err(ps_error("E_PST_LIMIT", "formatted text of " + int_to_text(full) + " bytes"))
+    if kind == 1095517517:
+        let end = ps_least(16 + full, len(packed))
+        return Ok(bytes_slice(packed, 16, end))
+    if kind != 1967544908:
+        return Err(ps_damaged("formatted text that is not packed as Outlook packs it"))
+    var window = bytes_to_ints(bytes_from_text(ps_rtf_start()))
+    var write = len(window)
+    while len(window) < 4096:
+        set window = list_push(window, 32)
+    var pieces: List[Bytes] = []
+    var out: List[Int] = []
+    var done = 0
+    var at = 16
+    let size = len(packed)
+    var codes: List[Int] = []
+    # `codes` holds the packed bytes from `base` on, a part at a time.
+    var base = 16
+    while at < size and done + len(out) < full:
+        if at - base + 17 > len(codes):
+            set base = at
+            set codes = bytes_to_ints(bytes_slice(packed, at, ps_least(at + 32768, size)))
+        var control = codes[at - base]
+        set at = at + 1
+        var bit = 0
+        while bit < 8 and at < size:
+            if control % 2 == 0:
+                let code = codes[at - base]
+                set out = list_push(out, code)
+                set window = list_set(window, write, code)
+                set write = (write + 1) % 4096
+                set at = at + 1
+            else:
+                if at + 1 >= size:
+                    return Err(ps_damaged("formatted text that is cut short"))
+                let word = codes[at - base] * 256 + codes[at - base + 1]
+                set at = at + 2
+                var from = word // 16
+                if from == write:
+                    set pieces = list_push(pieces, bytes_from_ints(out))
+                    let whole = bytes_join(pieces)
+                    return Ok(bytes_slice(whole, 0, ps_least(len(whole), full)))
+                var left = word % 16 + 2
+                while left > 0:
+                    let code = window[from]
+                    set out = list_push(out, code)
+                    set window = list_set(window, write, code)
+                    set write = (write + 1) % 4096
+                    set from = (from + 1) % 4096
+                    set left = left - 1
+            set control = control // 2
+            set bit = bit + 1
+        if len(out) >= 32768:
+            set pieces = list_push(pieces, bytes_from_ints(out))
+            set done = done + len(out)
+            set out = []
+    set pieces = list_push(pieces, bytes_from_ints(out))
+    let whole = bytes_join(pieces)
+    return Ok(bytes_slice(whole, 0, ps_least(len(whole), full)))
+
+fn ps_least(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+pub record PstText:
+    plain: Text
+    html: Text
+
+record PstRtfState:
+    skip: Bool
+    # Inside \*\htmltag, and inside \htmlrtf ... \htmlrtf0.
+    tag: Bool
+    hidden: Bool
+    # Characters written after \uN for programs that cannot read it.
+    fallback: Int
+
+fn ps_letter(code: Int) -> Bool:
+    return code >= 97 and code <= 122 or code >= 65 and code <= 90
+
+let PS_RTF_WORDS = {"par": "\n", "line": "\n", "row": "\n", "tab": "\t", "cell": "\t", "lquote": "\u{2018}", "rquote": "\u{2019}", "ldblquote": "\u{201c}", "rdblquote": "\u{201d}", "bullet": "\u{2022}", "endash": "\u{2013}", "emdash": "\u{2014}"}
+
+fn ps_rtf_said(word: Text, from_html: Bool) -> Text:
+    match map_get(PS_RTF_WORDS, word):
+        Some(said):
+            if from_html and said == "\n":
+                return "\r\n"
+            return said
+        None:
+            return ""
+
+# The words of an RTF text; for one Outlook made from HTML ([MS-OXRTFEX]), the HTML itself.
+pub fn pst_rtf_text(rtf: Bytes) -> PstText:
+    let from_html = bytes_find(rtf, bytes_from_text("\\fromhtml"), 0) >= 0
+    let marks = bytes_from_text("\\{}\r\n")
+    let ignored = ["fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer", "pntext", "mhtmltag", "generator", "listtable", "listoverridetable", "themedata", "datastore"]
+    var charset = "windows-1252"
+    var whole: List[Text] = []
+    var out: List[Text] = []
+    # Bytes that wait to be read in `charset`: a character may take two of them.
+    var codes: List[Bytes] = []
+    var state = PstRtfState(false, false, false, 1)
+    var stack: List[PstRtfState] = []
+    var at = 0
+    let size = len(rtf)
+    var passing = 0
+    while at < size:
+        if len(out) > 4096:
+            set whole = list_push(whole, text_join(out, ""))
+            set out = []
+        if len(codes) > 4096:
+            set out = ps_rtf_flush(out, codes, charset)
+            set codes = []
+        var stop = bytes_find_any(rtf, marks, at)
+        if stop < 0:
+            set stop = size
+        if stop > at:
+            let drop = ps_least(passing, stop - at)
+            set passing = passing - drop
+            if ps_rtf_shown(state, from_html) and at + drop < stop:
+                set codes = list_push(codes, bytes_slice(rtf, at + drop, stop))
+            set at = stop
+            continue
+        let near = bytes_to_ints(bytes_slice(rtf, at, ps_least(at + 48, size)))
+        let mark = near[0]
+        if mark == 123:
+            # Nobody writes groups this deep: what follows is not a text.
+            if len(stack) > 5000:
+                break
+            set stack = list_push(stack, state)
+            set at = at + 1
+            continue
+        if mark == 125:
+            if len(stack) > 0:
+                set state = stack[len(stack) - 1]
+                set stack = list_slice(stack, 0, len(stack) - 1)
+            set at = at + 1
+            continue
+        if mark != 92:
+            set at = at + 1
+            continue
+        if len(near) < 2:
+            break
+        let next = near[1]
+        if next == 39:
+            var code = -1
+            if len(near) >= 4:
+                set code = ps_hex(text_from_bytes_lossy(bytes_slice(rtf, at + 2, at + 4)))
+            set at = at + 4
+            if passing > 0:
+                set passing = passing - 1
+            else if code >= 0 and ps_rtf_shown(state, from_html):
+                set codes = list_push(codes, bytes_from_ints([code]))
+            continue
+        if not ps_letter(next):
+            set at = at + 2
+            if next == 42:
+                set state.skip = true
+            else if ps_rtf_shown(state, from_html):
+                if next == 123 or next == 125 or next == 92:
+                    set codes = list_push(codes, bytes_from_ints([next]))
+                    continue
+                var said = ""
+                if next == 126:
+                    set said = "\u{a0}"
+                if next == 10 or next == 13:
+                    set said = "\n"
+                if next == 95:
+                    set said = "-"
+                if said != "":
+                    set out = list_push(ps_rtf_flush(out, codes, charset), said)
+                    set codes = []
+            continue
+        var end = 1
+        while end < len(near) and ps_letter(near[end]):
+            set end = end + 1
+        let word = text_from_bytes_lossy(bytes_slice(rtf, at + 1, at + end))
+        var number = 1
+        var has_number = false
+        var digits = end
+        var minus = false
+        if digits < len(near) and near[digits] == 45:
+            set minus = true
+            set digits = digits + 1
+        var value = 0
+        while digits < len(near) and near[digits] >= 48 and near[digits] <= 57:
+            set value = value * 10 + near[digits] - 48
+            set digits = digits + 1
+            set has_number = true
+        if has_number:
+            set number = value
+            if minus:
+                set number = -value
+            set end = digits
+        if end < len(near) and near[end] == 32:
+            set end = end + 1
+        set at = at + end
+        if word == "bin" and has_number and number > 0:
+            set at = ps_least(at + number, size)
+            continue
+        if word == "ansicpg":
+            set out = ps_rtf_flush(out, codes, charset)
+            set codes = []
+            set charset = ps_charset(number, charset)
+        else if word == "uc":
+            if number >= 0 and number < 10:
+                set state.fallback = number
+        else if word == "htmltag":
+            set state.skip = false
+            set state.tag = true
+        else if word == "htmlrtf":
+            set state.hidden = number != 0
+        else if list_contains(ignored, word):
+            set state.skip = true
+        else if ps_rtf_shown(state, from_html):
+            var said = ps_rtf_said(word, from_html)
+            if word == "u" and has_number and number > -65536 and number < 65536:
+                set said = ps_unit((number + 65536) % 65536)
+                set passing = state.fallback
+            if said != "":
+                set out = list_push(ps_rtf_flush(out, codes, charset), said)
+                set codes = []
+    set whole = list_push(whole, text_join(ps_rtf_flush(out, codes, charset), ""))
+    # A character above U+FFFF comes as two halves, which are joined here.
+    let read = ps_halves(text_join(whole, ""))
+    if from_html:
+        return PstText("", read)
+    return PstText(text_trim(read), "")
+
+fn ps_rtf_shown(state: PstRtfState, from_html: Bool) -> Bool:
+    if state.skip:
+        return false
+    if from_html:
+        return state.tag or not state.hidden
+    return true
+
+fn ps_rtf_flush(out: List[Text], codes: List[Bytes], charset: Text) -> List[Text]:
+    if len(codes) == 0:
+        return out
+    return list_push(out, ps_decode(bytes_join(codes), charset))
+
+fn ps_hex(text: Text) -> Int:
+    match text_parse_int_radix(text, 16):
+        Ok(value):
+            if len(text) != 2 or value < 0:
+                return -1
+            return value
+        Err(problem):
+            return -1
+
+# A UTF-16 unit. A half is kept as a private character (U+F0000 on) until its other half comes.
+fn ps_unit(unit: Int) -> Text:
+    if unit >= 55296 and unit < 57344:
+        return ps_scalar(983040 + unit - 55296)
+    return ps_scalar(unit)
+
+fn ps_scalar(code: Int) -> Text:
+    if code < 128:
+        return unwrap(text_from_bytes(bytes_from_ints([code])))
+    if code < 2048:
+        return unwrap(text_from_bytes(bytes_from_ints([192 + code // 64, 128 + code % 64])))
+    if code < 65536:
+        return unwrap(text_from_bytes(bytes_from_ints([224 + code // 4096, 128 + code // 64 % 64, 128 + code % 64])))
+    return unwrap(text_from_bytes(bytes_from_ints([240 + code // 262144, 128 + code // 4096 % 64, 128 + code // 64 % 64, 128 + code % 64])))
+
+fn ps_halves(text: Text) -> Text:
+    let raw = bytes_from_text(text)
+    let mark = bytes_from_ints([243, 176])
+    var at = bytes_find(raw, mark, 0)
+    if at < 0:
+        return text
+    var pieces: List[Bytes] = []
+    var from = 0
+    while at >= 0:
+        if len(pieces) > 4096:
+            set pieces = [bytes_join(pieces)]
+        set pieces = list_push(pieces, bytes_slice(raw, from, at))
+        let half = ps_half(raw, at)
+        set from = at + 4
+        if half >= 0 and half < 1024:
+            let low = ps_half(raw, at + 4)
+            if low >= 1024:
+                set pieces = list_push(pieces, bytes_from_text(ps_scalar(65536 + half * 1024 + low - 1024)))
+                set from = at + 8
+        else if half < 0:
+            # Not a half: a private character somebody wrote.
+            set pieces = list_push(pieces, bytes_slice(raw, at, at + 4))
+        set at = bytes_find(raw, mark, from)
+    set pieces = list_push(pieces, bytes_slice(raw, from, len(raw)))
+    return text_from_bytes_lossy(bytes_join(pieces))
+
+# Which half stands at `at` (0 to 2047), or -1.
+fn ps_half(raw: Bytes, at: Int) -> Int:
+    if at + 4 > len(raw):
+        return -1
+    let b = bytes_to_ints(bytes_slice(raw, at, at + 4))
+    if b[0] != 243 or b[1] != 176 or b[2] >= 160:
+        return -1
+    return (b[2] - 128) * 64 + b[3] - 128
+
+# ---- a message as mail --------------------------------------------------------------------------
+
+fn ps_line(text: Text) -> Text:
+    return text_trim(text_replace(text_replace(text_replace(text, "\r\n", " "), "\r", " "), "\n", " "))
+
+fn ps_mailbox(person: PstPerson) -> MimeAddress:
+    var address = person.address
+    if ps_smtp(address) == "":
+        set address = "unknown@invalid"
+    return MimeAddress(ps_line(person.name), address, "")
+
+fn ps_listed(headers: List[MimeHeader], name: Text) -> List[MimeAddress]:
+    match mime_header(headers, name):
+        None:
+            return []
+        Some(value):
+            match mime_addresses(value):
+                Err(problem):
+                    return []
+                Ok(found):
+                    var out: List[MimeAddress] = []
+                    for address in found:
+                        if address.address != "":
+                            set out = list_push(out, MimeAddress(ps_line(address.name), address.address, ""))
+                    return out
+
+# Message ids in a header: every <left@right> in it.
+fn ps_ids(value: Text) -> List[Text]:
+    var out: List[Text] = []
+    var at = 0
+    while true:
+        let open = text_find(value, "<", at)
+        if open < 0:
+            break
+        let close = text_find(value, ">", open)
+        if close < 0:
+            break
+        let id = text_slice(value, open, close + 1)
+        if ps_id_ok(id):
+            set out = list_push(out, id)
+        set at = close + 1
+    return out
+
+fn ps_id_ok(id: Text) -> Bool:
+    let inside = text_slice(id, 1, len(id) - 1)
+    let parts = text_split(inside, "@")
+    if len(parts) != 2 or parts[0] == "" or parts[1] == "":
+        return false
+    for character in text_chars(inside):
+        let codes = bytes_to_ints(bytes_from_text(character))
+        if len(codes) > 1 or codes[0] <= 32 or codes[0] == 127 or text_find("<>()[],;:\\\"", character, 0) >= 0:
+            return false
+    return true
+
+fn ps_kept_header(name: Text) -> Bool:
+    let lower = text_lower(name)
+    return list_contains(["reply-to", "list-id", "list-unsubscribe", "list-post", "sender", "precedence", "auto-submitted", "importance", "x-priority", "delivered-to", "return-path"], lower)
+
+# The message as bytes: from its transport headers when it has them, and otherwise from its
+# properties. An address the file has only as a name inside an Exchange server is written as
+# unknown@invalid beside the person's name.
+pub fn pst_message_mime(message: PstMessage) -> Result[Bytes, StdError]:
+    var headers: List[MimeHeader] = []
+    if message.headers != "":
+        match mime_parse(bytes_from_text(text_trim(message.headers) + "\r\n\r\n"), mime_limits_default()):
+            Ok(read):
+                set headers = read.headers
+            Err(problem):
+                set headers = []
+    var from = ps_mailbox(message.sender)
+    let said = ps_listed(headers, "From")
+    if len(said) > 0:
+        set from = said[0]
+    var to = ps_listed(headers, "To")
+    var cc = ps_listed(headers, "Cc")
+    if len(to) == 0 and len(cc) == 0:
+        for person in message.recipients:
+            if person.kind == "to":
+                set to = list_push(to, ps_mailbox(person))
+            if person.kind == "cc":
+                set cc = list_push(cc, ps_mailbox(person))
+    var date = Instant(0)
+    for moment in [message.modified, message.received, message.sent]:
+        if is_some(moment):
+            set date = unwrap(moment)
+    match mime_header(headers, "Date"):
+        Some(value):
+            match mime_date(value):
+                Ok(read):
+                    set date = read
+                Err(problem):
+                    set date = date
+        None:
+            set date = date
+    let ids = ps_ids(ps_first_text([message.message_id, ps_header(headers, "Message-ID")]))
+    let replies = ps_ids(ps_first_text([message.in_reply_to, ps_header(headers, "In-Reply-To")]))
+    let references = ps_ids(ps_first_text([message.references, ps_header(headers, "References")]))
+    var extra: List[MimeHeader] = []
+    for header in headers:
+        if ps_kept_header(header.name) and ps_line(header.value) != "":
+            set extra = list_push(extra, MimeHeader(header.name, ps_line(header.value)))
+    var attachments: List[MimeAttachment] = []
+    for attachment in message.attachments:
+        if attachment.problem == "":
+            set attachments = list_push(attachments, ps_attached(attachment))
+    var draft = MimeDraft(from, to, cc, [], ps_line(message.subject), date, ps_one(ids), ps_one(replies), references, message.plain, message.html, attachments, extra)
+    if len(to) + len(cc) == 0:
+        # Not written; mime_build wants somebody.
+        set draft.bcc = [MimeAddress("", "unknown@invalid", "")]
+    match mime_build(draft):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return mime_build(ps_plainest(draft))
+
+fn ps_header(headers: List[MimeHeader], name: Text) -> Text:
+    match mime_header(headers, name):
+        Some(value):
+            return value
+        None:
+            return ""
+
+fn ps_one(ids: List[Text]) -> Text:
+    if len(ids) == 0:
+        return ""
+    return ids[0]
+
+fn ps_attached(attachment: PstAttachment) -> MimeAttachment:
+    var kind = attachment.content_type
+    let parts = text_split(kind, "/")
+    var good = len(parts) == 2 and parts[0] != "" and parts[1] != "" and parts[0] != "multipart"
+    for character in text_chars(kind):
+        if text_find("abcdefghijklmnopqrstuvwxyz0123456789!#$&-^_.+/", character, 0) < 0:
+            set good = false
+    if not good:
+        set kind = "application/octet-stream"
+    var name = ps_line(attachment.name)
+    if name == "":
+        set name = "attachment"
+    var id = attachment.content_id
+    for character in text_chars(id):
+        let codes = bytes_to_ints(bytes_from_text(character))
+        if len(codes) > 1 or codes[0] <= 32 or codes[0] == 127 or character == "<" or character == ">":
+            set id = ""
+            break
+    return MimeAttachment(name, kind, attachment.data, id)
+
+# The same message without what mime_build may refuse: addresses and ids that are not well formed.
+fn ps_plainest(draft: MimeDraft) -> MimeDraft:
+    var plain = draft
+    set plain.from_address = ps_safe(draft.from_address)
+    var to: List[MimeAddress] = []
+    for address in draft.to:
+        set to = list_push(to, ps_safe(address))
+    var cc: List[MimeAddress] = []
+    for address in draft.cc:
+        set cc = list_push(cc, ps_safe(address))
+    set plain.to = to
+    set plain.cc = cc
+    set plain.message_id = ""
+    set plain.in_reply_to = ""
+    set plain.references = []
+    set plain.extra_headers = []
+    var attachments: List[MimeAttachment] = []
+    for attachment in draft.attachments:
+        set attachments = list_push(attachments, MimeAttachment(attachment.filename, "application/octet-stream", attachment.data, ""))
+    set plain.attachments = attachments
+    return plain
+
+fn ps_safe(address: MimeAddress) -> MimeAddress:
+    let parts = text_split(address.address, "@")
+    var good = len(parts) == 2
+    for character in text_chars(address.address):
+        if text_find("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_+@", character, 0) < 0 and character != ".":
+            set good = false
+    if text_find("." + text_replace(address.address, "@", ".") + ".", "..", 0) >= 0:
+        set good = false
+    if good:
+        return address
+    return MimeAddress(address.name, "unknown@invalid", "")
+
+# ---- contacts and appointments ------------------------------------------------------------------
+
+fn ps_named_id(bag: PstProperties, set_name: Text, number: Int) -> Int:
+    match map_get(bag.names, set_name + ":" + int_to_text(number)):
+        Some(id):
+            return id
+        None:
+            return 0
+
+fn ps_named_text(pst: Pst, bag: PstProperties, set_name: Text, number: Int) -> Text:
+    return ps_text(pst, bag, ps_named_id(bag, set_name, number))
+
+fn ps_put(values: List[VCardValue], value: Text, kinds: List[Text]) -> List[VCardValue]:
+    let clean = text_trim(value)
+    if clean == "":
+        return values
+    for held in values:
+        if held.value == clean:
+            return values
+    return list_push(values, VCardValue(clean, kinds, false))
+
+fn ps_home(pst: Pst, bag: PstProperties, ids: List[Int], kind: Text) -> List[VCardAddress]:
+    # Street, city, region, code, country.
+    var parts: List[Text] = []
+    for id in ids:
+        set parts = list_push(parts, text_trim(ps_text(pst, bag, id)))
+    if text_join(parts, "") == "":
+        return []
+    return [VCardAddress("", "", parts[0], parts[1], parts[2], parts[3], parts[4], [kind], false)]
+
+# A contact (IPM.Contact) as std:vcard gives one. None for any other item.
+pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]:
+    if not text_starts_with(text_lower(message.item_class), "ipm.contact"):
+        return None
+    let bag = message.properties
+    let contact = ps_set_contact()
+    var emails: List[VCardValue] = []
+    for base in [32896, 32912, 32928]:
+        # Each address has a name, a kind, the address and what it shows as.
+        let address = ps_best([ps_named_text(pst, bag, contact, base + 3), ps_named_text(pst, bag, contact, base + 4)])
+        set emails = ps_put(emails, address, [])
+    var phones: List[VCardValue] = []
+    set phones = ps_put(phones, ps_text(pst, bag, 14876), ["cell"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14856), ["work"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14857), ["home"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14874), [])
+    set phones = ps_put(phones, ps_text(pst, bag, 14875), ["work"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14895), ["home"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14879), ["other"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14935), ["work"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14884), ["work", "fax"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14885), ["home", "fax"])
+    set phones = ps_put(phones, ps_text(pst, bag, 14881), ["pager"])
+    var addresses = ps_home(pst, bag, [14941, 14937, 14940, 14939, 14938], "home")
+    let work = ps_home(pst, bag, [ps_named_id(bag, contact, 32837), ps_named_id(bag, contact, 32838), ps_named_id(bag, contact, 32839), ps_named_id(bag, contact, 32840), ps_named_id(bag, contact, 32841)], "work")
+    set addresses = list_concat(addresses, work)
+    var organisation: List[Text] = []
+    for id in [14870, 14872]:
+        let part = text_trim(ps_text(pst, bag, id))
+        if part != "":
+            set organisation = list_push(organisation, part)
+    var birthday = ""
+    match ps_time(pst, bag, 14914):
+        Some(moment):
+            # Kept as a midnight somewhere on Earth: the nearest day.
+            set birthday = format_utc_date(Instant(moment.unix_microseconds + 43200000000))
+        None:
+            set birthday = ""
+    var photo = ps_none()
+    for attachment in message.attachments:
+        if attachment.picture and len(photo) == 0:
+            set photo = attachment.data
+    var nicknames: List[Text] = []
+    if ps_text(pst, bag, 14927) != "":
+        set nicknames = [ps_text(pst, bag, 14927)]
+    var urls: List[VCardValue] = []
+    set urls = ps_put(urls, ps_text(pst, bag, 14929), ["work"])
+    set urls = ps_put(urls, ps_text(pst, bag, 14928), ["home"])
+    let name = ps_first_text([text_trim(ps_text(pst, bag, 12289)), text_trim(message.subject)])
+    var kind = ""
+    if len(photo) > 0:
+        set kind = "image/jpeg"
+    var card = VCard("", "", name, ps_text(pst, bag, 14865), ps_text(pst, bag, 14854), ps_text(pst, bag, 14916), ps_text(pst, bag, 14917), ps_text(pst, bag, 14853), nicknames, emails, phones, addresses, organisation, text_trim(ps_text(pst, bag, 14871)), "", text_trim(message.plain), birthday, urls, photo, kind, "", "individual", [], [])
+    if card.name == "" and len(organisation) > 0:
+        set card.name = organisation[0]
+    if card.name == "" and len(emails) > 0:
+        set card.name = emails[0].value
+    return Some(card)
+
+# Windows zone names to IANA ones: the "001" rows of CLDR's windowsZones.xml.
+let PS_ZONES = {
+    "Dateline Standard Time": "Etc/GMT+12",
+    "UTC-11": "Etc/GMT+11",
+    "Aleutian Standard Time": "America/Adak",
+    "Hawaiian Standard Time": "Pacific/Honolulu",
+    "Marquesas Standard Time": "Pacific/Marquesas",
+    "Alaskan Standard Time": "America/Anchorage",
+    "UTC-09": "Etc/GMT+9",
+    "Pacific Standard Time (Mexico)": "America/Tijuana",
+    "UTC-08": "Etc/GMT+8",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "US Mountain Standard Time": "America/Phoenix",
+    "Mountain Standard Time (Mexico)": "America/Mazatlan",
+    "Mountain Standard Time": "America/Denver",
+    "British Columbia Standard Time": "America/Vancouver",
+    "Yukon Standard Time": "America/Whitehorse",
+    "Alberta Standard Time": "America/Edmonton",
+    "Central America Standard Time": "America/Guatemala",
+    "Central Standard Time": "America/Chicago",
+    "Easter Island Standard Time": "Pacific/Easter",
+    "Central Standard Time (Mexico)": "America/Mexico_City",
+    "Canada Central Standard Time": "America/Regina",
+    "Manitoba Standard Time": "America/Winnipeg",
+    "SA Pacific Standard Time": "America/Bogota",
+    "Eastern Standard Time (Mexico)": "America/Cancun",
+    "Eastern Standard Time": "America/New_York",
+    "Haiti Standard Time": "America/Port-au-Prince",
+    "Cuba Standard Time": "America/Havana",
+    "US Eastern Standard Time": "America/Indianapolis",
+    "Turks And Caicos Standard Time": "America/Grand_Turk",
+    "Paraguay Standard Time": "America/Asuncion",
+    "Atlantic Standard Time": "America/Halifax",
+    "Venezuela Standard Time": "America/Caracas",
+    "Central Brazilian Standard Time": "America/Cuiaba",
+    "SA Western Standard Time": "America/La_Paz",
+    "Pacific SA Standard Time": "America/Santiago",
+    "Newfoundland Standard Time": "America/St_Johns",
+    "Tocantins Standard Time": "America/Araguaina",
+    "E. South America Standard Time": "America/Sao_Paulo",
+    "SA Eastern Standard Time": "America/Cayenne",
+    "Argentina Standard Time": "America/Buenos_Aires",
+    "Greenland Standard Time": "America/Godthab",
+    "Montevideo Standard Time": "America/Montevideo",
+    "Magallanes Standard Time": "America/Punta_Arenas",
+    "Saint Pierre Standard Time": "America/Miquelon",
+    "Bahia Standard Time": "America/Bahia",
+    "UTC-02": "Etc/GMT+2",
+    "Azores Standard Time": "Atlantic/Azores",
+    "Cape Verde Standard Time": "Atlantic/Cape_Verde",
+    "UTC": "Etc/UTC",
+    "GMT Standard Time": "Europe/London",
+    "Greenwich Standard Time": "Atlantic/Reykjavik",
+    "Sao Tome Standard Time": "Africa/Sao_Tome",
+    "Morocco Standard Time": "Africa/Casablanca",
+    "W. Europe Standard Time": "Europe/Berlin",
+    "Central Europe Standard Time": "Europe/Budapest",
+    "Romance Standard Time": "Europe/Paris",
+    "Central European Standard Time": "Europe/Warsaw",
+    "W. Central Africa Standard Time": "Africa/Lagos",
+    "Jordan Standard Time": "Asia/Amman",
+    "GTB Standard Time": "Europe/Bucharest",
+    "Middle East Standard Time": "Asia/Beirut",
+    "Egypt Standard Time": "Africa/Cairo",
+    "E. Europe Standard Time": "Europe/Chisinau",
+    "Syria Standard Time": "Asia/Damascus",
+    "West Bank Standard Time": "Asia/Hebron",
+    "South Africa Standard Time": "Africa/Johannesburg",
+    "FLE Standard Time": "Europe/Kiev",
+    "Israel Standard Time": "Asia/Jerusalem",
+    "South Sudan Standard Time": "Africa/Juba",
+    "Kaliningrad Standard Time": "Europe/Kaliningrad",
+    "Sudan Standard Time": "Africa/Khartoum",
+    "Libya Standard Time": "Africa/Tripoli",
+    "Namibia Standard Time": "Africa/Windhoek",
+    "Arabic Standard Time": "Asia/Baghdad",
+    "Turkey Standard Time": "Europe/Istanbul",
+    "Arab Standard Time": "Asia/Riyadh",
+    "Belarus Standard Time": "Europe/Minsk",
+    "Russian Standard Time": "Europe/Moscow",
+    "E. Africa Standard Time": "Africa/Nairobi",
+    "Iran Standard Time": "Asia/Tehran",
+    "Arabian Standard Time": "Asia/Dubai",
+    "Astrakhan Standard Time": "Europe/Astrakhan",
+    "Azerbaijan Standard Time": "Asia/Baku",
+    "Russia Time Zone 3": "Europe/Samara",
+    "Mauritius Standard Time": "Indian/Mauritius",
+    "Saratov Standard Time": "Europe/Saratov",
+    "Georgian Standard Time": "Asia/Tbilisi",
+    "Volgograd Standard Time": "Europe/Volgograd",
+    "Caucasus Standard Time": "Asia/Yerevan",
+    "Afghanistan Standard Time": "Asia/Kabul",
+    "West Asia Standard Time": "Asia/Tashkent",
+    "Ekaterinburg Standard Time": "Asia/Yekaterinburg",
+    "Pakistan Standard Time": "Asia/Karachi",
+    "Qyzylorda Standard Time": "Asia/Qyzylorda",
+    "India Standard Time": "Asia/Calcutta",
+    "Sri Lanka Standard Time": "Asia/Colombo",
+    "Nepal Standard Time": "Asia/Katmandu",
+    "Central Asia Standard Time": "Asia/Bishkek",
+    "Bangladesh Standard Time": "Asia/Dhaka",
+    "Omsk Standard Time": "Asia/Omsk",
+    "Myanmar Standard Time": "Asia/Rangoon",
+    "SE Asia Standard Time": "Asia/Bangkok",
+    "Altai Standard Time": "Asia/Barnaul",
+    "W. Mongolia Standard Time": "Asia/Hovd",
+    "North Asia Standard Time": "Asia/Krasnoyarsk",
+    "N. Central Asia Standard Time": "Asia/Novosibirsk",
+    "Tomsk Standard Time": "Asia/Tomsk",
+    "China Standard Time": "Asia/Shanghai",
+    "North Asia East Standard Time": "Asia/Irkutsk",
+    "Singapore Standard Time": "Asia/Singapore",
+    "W. Australia Standard Time": "Australia/Perth",
+    "Taipei Standard Time": "Asia/Taipei",
+    "Ulaanbaatar Standard Time": "Asia/Ulaanbaatar",
+    "Aus Central W. Standard Time": "Australia/Eucla",
+    "Transbaikal Standard Time": "Asia/Chita",
+    "Tokyo Standard Time": "Asia/Tokyo",
+    "North Korea Standard Time": "Asia/Pyongyang",
+    "Korea Standard Time": "Asia/Seoul",
+    "Yakutsk Standard Time": "Asia/Yakutsk",
+    "Cen. Australia Standard Time": "Australia/Adelaide",
+    "AUS Central Standard Time": "Australia/Darwin",
+    "E. Australia Standard Time": "Australia/Brisbane",
+    "AUS Eastern Standard Time": "Australia/Sydney",
+    "West Pacific Standard Time": "Pacific/Port_Moresby",
+    "Tasmania Standard Time": "Australia/Hobart",
+    "Vladivostok Standard Time": "Asia/Vladivostok",
+    "Lord Howe Standard Time": "Australia/Lord_Howe",
+    "Bougainville Standard Time": "Pacific/Bougainville",
+    "Russia Time Zone 10": "Asia/Srednekolymsk",
+    "Magadan Standard Time": "Asia/Magadan",
+    "Norfolk Standard Time": "Pacific/Norfolk",
+    "Sakhalin Standard Time": "Asia/Sakhalin",
+    "Central Pacific Standard Time": "Pacific/Guadalcanal",
+    "Russia Time Zone 11": "Asia/Kamchatka",
+    "New Zealand Standard Time": "Pacific/Auckland",
+    "UTC+12": "Etc/GMT-12",
+    "Fiji Standard Time": "Pacific/Fiji",
+    "Chatham Islands Standard Time": "Pacific/Chatham",
+    "UTC+13": "Etc/GMT-13",
+    "Tonga Standard Time": "Pacific/Tongatapu",
+    "Samoa Standard Time": "Pacific/Apia",
+    "Line Islands Standard Time": "Pacific/Kiritimati",
+}
+
+# The IANA name of a zone Windows names, or "" for one it does not name (a zone somebody made).
+pub fn pst_zone(name: Text) -> Text:
+    match map_get(PS_ZONES, name):
+        Some(zone):
+            return zone
+        None:
+            return ""
+
+# One time of a repeat that was moved or changed.
+pub record PstMoved:
+    # The day it was on, and its new start and end, all in the appointment's own zone.
+    original: Date
+    start: LocalDateTime
+    end: LocalDateTime
+    title: Text
+    location: Text
+
+pub record PstAppointment:
+    uid: Text
+    title: Text
+    location: Text
+    description: Text
+    start: Instant
+    end: Instant
+    all_day: Bool
+    # For a whole-day appointment: its first day and the day after its last.
+    first_day: Date
+    end_day: Date
+    # The Windows name of the zone it was made in, such as Pacific Standard Time, or "" (see
+    # pst_zone).
+    timezone: Text
+    # RRULE's value (RFC 5545), or "". UNTIL is the last day, in the appointment's zone.
+    recurrence_rule: Text
+    # The days of the repeat that were deleted or moved.
+    excluded: List[Date]
+    moved: List[PstMoved]
+    organiser: PstPerson
+    attendees: List[PstPerson]
+    # Minutes before the start, when it has a reminder.
+    reminder: Option[Int]
+    # CONFIRMED, TENTATIVE or CANCELLED.
+    status: Text
+
+# An appointment or meeting (IPM.Appointment). None for any other item, or one with no start.
+pub fn pst_appointment(pst: Pst, message: PstMessage) -> Option[PstAppointment]:
+    if not text_starts_with(text_lower(message.item_class), "ipm.appointment"):
+        return None
+    let bag = message.properties
+    let own = ps_set_appointment()
+    var start = ps_time(pst, bag, ps_named_id(bag, own, 33293))
+    if not is_some(start):
+        set start = ps_time(pst, bag, 96)
+    if not is_some(start):
+        return None
+    var end = ps_time(pst, bag, ps_named_id(bag, own, 33294))
+    if not is_some(end):
+        set end = ps_time(pst, bag, 97)
+    if not is_some(end):
+        set end = start
+    var status = "CONFIRMED"
+    if ps_int(bag, ps_named_id(bag, own, 33285)) == 1:
+        set status = "TENTATIVE"
+    if ps_int(bag, ps_named_id(bag, own, 33303)) // 4 % 2 == 1:
+        set status = "CANCELLED"
+    var reminder: Option[Int] = None
+    let common = ps_set_common()
+    if ps_int(bag, ps_named_id(bag, common, 34051)) != 0:
+        set reminder = Some(ps_int(bag, ps_named_id(bag, common, 34049)))
+    var uid = ""
+    match ps_value(pst, bag, ps_named_id(bag, ps_set_meeting(), 3)):
+        Ok(data):
+            set uid = ps_global_id(data)
+        Err(problem):
+            set uid = ""
+    let all_day = ps_int(bag, ps_named_id(bag, own, 33301)) != 0
+    let zone = ps_zone_name(pst, bag)
+    var found = PstAppointment(uid, message.subject, ps_named_text(pst, bag, own, 33288), message.plain, unwrap(start), unwrap(end), all_day, ps_midnight(unwrap(start), zone), ps_midnight(unwrap(end), zone), zone, "", [], [], message.sender, message.recipients, reminder, status)
+    if ps_int(bag, ps_named_id(bag, own, 33315)) != 0:
+        match ps_value(pst, bag, ps_named_id(bag, own, 33302)):
+            Ok(data):
+                set found = ps_repeat(found, data)
+            Err(problem):
+                set found.recurrence_rule = ""
+    return Some(found)
+
+# The day that begins at `moment` in the zone it was made in. A zone this module can name says so;
+# otherwise a midnight before noon UTC is west of Greenwich and one after it is east.
+fn ps_midnight(moment: Instant, windows: Text) -> Date:
+    var micros = moment.unix_microseconds
+    match time_zone_offset(moment, pst_zone(windows)):
+        Ok(offset):
+            set micros = micros + offset * 1000000
+        Err(problem):
+            set micros = micros + 43199000000
+    let civil = utc_datetime(Instant(micros))
+    return Date(civil.year, civil.month, civil.day)
+
+# The iCalendar UID inside a global object id, or its hexadecimal ([MS-OXCICAL] section 2.1.3.1.1.20.26).
+fn ps_global_id(data: Bytes) -> Text:
+    if len(data) < 40:
+        return ""
+    let mark = bytes_from_text("vCal-Uid")
+    if len(data) > 52 and bytes_slice(data, 40, 48) == mark:
+        return text_trim(ps_until_nul(text_from_bytes_lossy(bytes_slice(data, 52, len(data)))))
+    # The day of one time of a repeat is not part of the id.
+    return text_upper(hex_encode(bytes_join([bytes_slice(data, 0, 16), bytes_from_ints([0, 0, 0, 0]), bytes_slice(data, 20, len(data))])))
+
+# The key name in a time zone definition: version 2 or 3 bytes in, a count of characters, UTF-16.
+fn ps_zone_name(pst: Pst, bag: PstProperties) -> Text:
+    let own = ps_set_appointment()
+    for number in [33374, 33376, 33375]:
+        match ps_value(pst, bag, ps_named_id(bag, own, number)):
+            Ok(data):
+                if len(data) >= 8:
+                    let count = ps_u16(data, 6)
+                    if count > 0 and 8 + count * 2 <= len(data):
+                        return ps_decode(bytes_slice(data, 8, 8 + count * 2), "utf-16le")
+            Err(problem):
+                continue
+    return ""
+
+fn ps_civil(minutes: Int) -> LocalDateTime:
+    # Minutes from 1601.
+    return utc_datetime(Instant((minutes - 194074560) * 60000000))
+
+fn ps_day(minutes: Int) -> Date:
+    let civil = ps_civil(minutes)
+    return Date(civil.year, civil.month, civil.day)
+
+fn ps_two(number: Int) -> Text:
+    return ps_pad(int_to_text(number), 2, "0")
+
+fn ps_pad(text: Text, width: Int, fill: Text) -> Text:
+    var out = text
+    while len(out) < width:
+        set out = fill + out
+    return out
+
+fn ps_weekdays(bits: Int) -> List[Text]:
+    let names = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+    var out: List[Text] = []
+    for index in range(0, 7):
+        if int_shift_right(bits, index) % 2 == 1:
+            set out = list_push(out, names[index])
+    return out
+
+# AppointmentRecurrencePattern ([MS-OXOCAL] section 2.2.1.44.5).
+fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
+    var found = given
+    if len(data) < 54:
+        return found
+    let frequency = ps_u16(data, 4)
+    let pattern = ps_u16(data, 6)
+    let period = ps_u32(data, 14)
+    var at = 22
+    var first = 0
+    var second = 0
+    if pattern != 0:
+        set first = ps_u32(data, at)
+        set at = at + 4
+    if pattern == 3 or pattern == 11:
+        set second = ps_u32(data, at)
+        set at = at + 4
+    if at + 16 > len(data):
+        return found
+    let end_kind = ps_u32(data, at)
+    let times = ps_u32(data, at + 4)
+    let week_start = ps_u32(data, at + 8)
+    set at = at + 12
+    let gone = ps_u32(data, at)
+    set at = at + 4
+    if at + gone * 4 + 4 > len(data):
+        return found
+    var excluded: List[Date] = []
+    for index in range(0, gone):
+        set excluded = list_push(excluded, ps_day(ps_u32(data, at + index * 4)))
+    set at = at + gone * 4
+    let changed = ps_u32(data, at)
+    set at = at + 4 + changed * 4
+    if at + 8 > len(data):
+        return found
+    let begins = ps_civil(ps_u32(data, at))
+    let ends = ps_civil(ps_u32(data, at + 4))
+    set at = at + 8
+    var rule: List[Text] = []
+    if frequency == 8202 and pattern == 0:
+        set rule = ["FREQ=DAILY", ps_interval(period // 1440)]
+    else if pattern == 1:
+        set rule = ["FREQ=WEEKLY", ps_interval(period), "BYDAY=" + text_join(ps_weekdays(first), ",")]
+        if period > 1 and week_start < 7:
+            set rule = list_push(rule, "WKST=" + ps_weekdays(int_shift_left(1, week_start))[0])
+    else if pattern == 2 or pattern == 4 or pattern == 3:
+        if frequency == 8205 or period % 12 == 0 and period > 0:
+            set rule = ["FREQ=YEARLY", ps_interval(period // 12), "BYMONTH=" + int_to_text(begins.month)]
+        else:
+            set rule = ["FREQ=MONTHLY", ps_interval(period)]
+        if pattern == 3:
+            var place = second
+            if second == 5:
+                set place = -1
+            set rule = list_concat(rule, ["BYDAY=" + text_join(ps_weekdays(first), ","), "BYSETPOS=" + int_to_text(place)])
+        else if pattern == 4 or first >= 31:
+            set rule = list_push(rule, "BYMONTHDAY=-1")
+        else:
+            set rule = list_push(rule, "BYMONTHDAY=" + int_to_text(first))
+    else:
+        # A repeat on another calendar: the first time is given, without the rule.
+        return found
+    if end_kind == 8226:
+        set rule = list_push(rule, "COUNT=" + int_to_text(times))
+    if end_kind == 8225:
+        set rule = list_push(rule, "UNTIL=" + ps_pad(int_to_text(ends.year), 4, "0") + ps_two(ends.month) + ps_two(ends.day))
+    var kept: List[Text] = []
+    for part in rule:
+        if part != "":
+            set kept = list_push(kept, part)
+    set found.recurrence_rule = text_join(kept, ";")
+    set found.excluded = excluded
+    # The times that were changed follow, in minutes of local time.
+    if at + 18 > len(data):
+        return found
+    let count = ps_u16(data, at + 16)
+    set at = at + 18
+    var moved: List[PstMoved] = []
+    for index in range(0, count):
+        if at + 14 > len(data):
+            break
+        var one = PstMoved(ps_day(ps_u32(data, at + 8)), ps_civil(ps_u32(data, at)), ps_civil(ps_u32(data, at + 4)), "", "")
+        let flags = ps_u16(data, at + 12)
+        set at = at + 14
+        var whole = true
+        for bit in range(0, 9):
+            if int_shift_right(flags, bit) % 2 == 0:
+                continue
+            if bit == 0 or bit == 4:
+                if at + 4 > len(data) or at + 4 + ps_u16(data, at + 2) > len(data):
+                    set whole = false
+                    break
+                let size = ps_u16(data, at + 2)
+                let text = ps_decode(bytes_slice(data, at + 4, at + 4 + size), "windows-1252")
+                if bit == 0:
+                    set one.title = text
+                else:
+                    set one.location = text
+                set at = at + 4 + size
+            else:
+                set at = at + 4
+        if not whole:
+            break
+        set moved = list_push(moved, one)
+    set found.moved = moved
+    return found
+
+fn ps_interval(count: Int) -> Text:
+    if count <= 1:
+        return ""
+    return "INTERVAL=" + int_to_text(count)

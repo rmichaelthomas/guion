@@ -1,0 +1,6 @@
+{"password":true,"problems":[],"version":14}
+{"deleted":false,"folder":["Search Root"],"items":0,"kind":"mail","visible":false}
+{"deleted":true,"folder":["Deleted Items"],"items":0,"kind":"mail","visible":true}
+{"deleted":false,"folder":["Folder"],"items":1,"kind":"mail","visible":true}
+{"attachments":[],"class":"IPM.Post","defects":[],"from":"Terry Mahaffey|","headers":0,"html":1655,"id":2097188,"message_id":"","mime":2149,"plain":"Post\r\n\r\n","problems":[],"received":1215627065,"recipients":[],"sent":1215627065,"subject":"Post","to":[]}
+items 1 unreadable 0

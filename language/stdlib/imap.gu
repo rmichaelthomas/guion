@@ -1,0 +1,1041 @@
+pub import "std:http_types"
+import "std:text"
+import "std:encoding"
+
+# std:imap: an IMAP4rev1 client as a state machine (written in Guion; no natives, no sockets).
+#
+# Bytes that arrive go in through imap_receive; bytes to send and events come out. The module never
+# opens a connection, so a program can carry it over any transport it has.
+#
+#   var imap = imap_new(imap_limits_default())
+#   set imap = imap_secured(imap)              # the caller's word that the connection is under TLS
+#   let step = imap_receive(imap, data)        # step.imap, step.send, step.events
+#   let next = imap_login(step.imap, user, password)
+#
+# Every function that changes the state gives an ImapStep: keep `imap`, send `send` (it may be
+# empty) and look at `events`.
+#
+# What it speaks. RFC 3501, and when the server offers them RFC 2971 (ID), RFC 6154 (special-use),
+# RFC 2177 (IDLE), RFC 4315 (UIDPLUS), RFC 7888 (LITERAL+ and LITERAL-), RFC 4959 (SASL-IR) and
+# Gmail's X-GM-EXT-1 labels. One command is in flight at a time. Reading uses EXAMINE and BODY.PEEK,
+# so nothing on the server changes by being read; there is no function here that deletes, moves or
+# flags a message.
+#
+# Passwords. imap_login and imap_authenticate_plain send nothing until the caller has said the
+# connection is under TLS. After STARTTLS is accepted, whatever arrived before imap_secured is
+# dropped, and so are the capabilities a server claimed in the clear. No event holds a password.
+#
+# Events. `kind` says what happened; the other fields hold what that kind has and are empty
+# otherwise (`number`, `uid` and `size` are then -1):
+#   greeting    status OK or PREAUTH; text
+#   capability  names: the capabilities, in upper case
+#   list        mailbox: as the server names it (give it back unchanged); names: its attributes in
+#               lower case (\sent, \noselect ...); text: the hierarchy delimiter
+#   exists, recent, expunge   number
+#   flags       names
+#   uidvalidity, uidnext      number
+#   id          names: field, value, field, value ...
+#   search      numbers: the UIDs found, ascending
+#   fetch       number (the sequence number), uid, size, names (flags), labels (Gmail), section
+#               ("" for the whole message, "HEADER"), data (the literal), has_data
+#   idling      the server has accepted IDLE
+#   note        status OK, NO or BAD: an untagged remark; code and text
+#   done        command, status OK, NO or BAD, code (a response code such as AUTHENTICATIONFAILED)
+#               and text. For append, code APPENDUID leaves number = UIDVALIDITY and uid = the UID
+#   secure      STARTTLS was accepted: start TLS, then call imap_secured
+#   bye         the server is closing; text
+#   refused     the call was not made (nothing was sent, nothing changed): code and text
+#   error       the connection can no longer be used: code and text
+#
+# Error codes (in `code`): E_IMAP_LIMIT (a line over max_line, a literal over max_literal),
+# E_IMAP_PROTOCOL (an answer that cannot be read, or one to a command that was not sent),
+# E_IMAP_ARGUMENT (an argument with a line break or a NUL, or out of range), E_IMAP_STATE (a command
+# is in flight, or the call does not fit the state), E_IMAP_TLS (a password without TLS).
+
+pub record ImapLimits:
+    max_line: Int
+    max_literal: Int
+
+pub record ImapEvent:
+    kind: Text
+    command: Text
+    status: Text
+    code: Text
+    text: Text
+    mailbox: Text
+    number: Int
+    uid: Int
+    size: Int
+    names: List[Text]
+    labels: List[Text]
+    numbers: List[Int]
+    section: Text
+    data: Bytes
+    has_data: Bool
+
+# One piece of a response: a line's text, or a literal's bytes.
+record ImapPiece:
+    literal: Bool
+    data: Bytes
+
+pub record Imap:
+    limits: ImapLimits
+    # greeting, ready, starttls (waiting for TLS), closed, failed
+    state: Text
+    secure: Bool
+    authenticated: Bool
+    capabilities: List[Text]
+    tag_number: Int
+    # The command in flight, or "".
+    command: Text
+    tag: Text
+    # What is sent at each continuation request, in order.
+    waiting: List[Bytes]
+    idling: Bool
+    done_wanted: Bool
+    least_uid: Int
+    # The line or literal being read, in pieces whose sizes at least halve, and its length.
+    parts: List[Bytes]
+    held: Int
+    # Bytes of the literal still to come, or -1 when a line is being read.
+    need: Int
+    pieces: List[ImapPiece]
+    line_total: Int
+    literal_total: Int
+
+pub record ImapStep:
+    imap: Imap
+    send: Bytes
+    events: List[ImapEvent]
+
+pub fn imap_limits_default() -> ImapLimits:
+    return ImapLimits(1048576, 52428800)
+
+fn im_none() -> Bytes:
+    return bytes_from_text("")
+
+fn im_event(kind: Text) -> ImapEvent:
+    return ImapEvent(kind, "", "", "", "", "", -1, -1, -1, [], [], [], "", im_none(), false)
+
+fn im_said(kind: Text, code: Text, text: Text) -> ImapEvent:
+    var event = im_event(kind)
+    set event.code = code
+    set event.text = text
+    return event
+
+pub fn imap_new(limits: ImapLimits) -> Imap:
+    return Imap(limits, "greeting", false, false, [], 0, "", "", [], false, false, 0, [], 0, -1, [], 0, 0)
+
+# The caller's word that the connection is under TLS: at once for a TLS port, or when the handshake
+# after a `secure` event is complete. What came in the clear is forgotten.
+pub fn imap_secured(imap: Imap) -> Imap:
+    var next = imap
+    set next.secure = true
+    set next.capabilities = []
+    set next.parts = []
+    set next.held = 0
+    set next.need = -1
+    set next.pieces = []
+    set next.line_total = 0
+    set next.literal_total = 0
+    if next.state == "starttls":
+        set next.state = "ready"
+    return next
+
+pub fn imap_can(imap: Imap, capability: Text) -> Bool:
+    return list_contains(imap.capabilities, text_upper(capability))
+
+pub fn imap_busy(imap: Imap) -> Bool:
+    return imap.command != ""
+
+pub fn imap_usable(imap: Imap) -> Bool:
+    return imap.state == "ready"
+
+# ---- arguments ----------------------------------------------------------------------------------
+
+fn im_refuse(imap: Imap, code: Text, text: Text) -> ImapStep:
+    return ImapStep(imap, im_none(), [im_said("refused", code, text)])
+
+fn im_breaks(text: Text) -> Bool:
+    return text_find(text, "\r", 0) >= 0 or text_find(text, "\n", 0) >= 0 or text_find(text, "\u{0}", 0) >= 0
+
+fn im_ascii(text: Text) -> Bool:
+    return len(bytes_from_text(text)) == len(text)
+
+fn im_quoted(text: Text) -> Text:
+    return "\"" + text_replace(text_replace(text, "\\", "\\\\"), "\"", "\\\"") + "\""
+
+# A command as the bytes sent at once and the bytes that wait for each continuation request.
+record ImapOut:
+    chunks: List[Bytes]
+    now: Bytes
+
+fn im_out(text: Text) -> ImapOut:
+    return ImapOut([], bytes_from_text(text))
+
+fn im_text(out: ImapOut, text: Text) -> ImapOut:
+    return ImapOut(out.chunks, bytes_join([out.now, bytes_from_text(text)]))
+
+# A literal: sent straight on when the server takes non-synchronizing literals of this size.
+fn im_literal(imap: Imap, out: ImapOut, data: Bytes) -> ImapOut:
+    let size = int_to_text(len(data))
+    if imap_can(imap, "LITERAL+") or imap_can(imap, "LITERAL-") and len(data) <= 4096:
+        return ImapOut(out.chunks, bytes_join([out.now, bytes_from_text("{" + size + "+}\r\n"), data]))
+    return ImapOut(list_push(out.chunks, bytes_join([out.now, bytes_from_text("{" + size + "}\r\n")])), data)
+
+# A string argument: quoted when it is short ASCII, a literal otherwise.
+fn im_string(imap: Imap, out: ImapOut, text: Text) -> ImapOut:
+    if im_ascii(text) and len(text) <= 1000:
+        return im_text(out, im_quoted(text))
+    return im_literal(imap, out, bytes_from_text(text))
+
+fn im_start(imap: Imap, command: Text, build: ImapOut) -> ImapStep:
+    var next = imap
+    let number = imap.tag_number + 1
+    let tag = "g" + int_to_text(number)
+    set next.tag_number = number
+    set next.tag = tag
+    set next.command = command
+    var chunks: List[Bytes] = []
+    for chunk in build.chunks:
+        set chunks = list_push(chunks, chunk)
+    set chunks = list_push(chunks, bytes_join([build.now, bytes_from_text("\r\n")]))
+    let first = bytes_join([bytes_from_text(tag + " "), chunks[0]])
+    set next.waiting = list_slice(chunks, 1, len(chunks))
+    return ImapStep(next, first, [])
+
+# Why a command cannot be sent now, or "".
+fn im_blocked(imap: Imap) -> Text:
+    if imap.state == "greeting":
+        return "the server has not greeted yet"
+    if imap.state == "starttls":
+        return "TLS has not started yet"
+    if imap.state != "ready":
+        return "the connection is closed"
+    if imap.command != "":
+        return "the " + imap.command + " command has not been answered yet"
+    return ""
+
+fn im_simple(imap: Imap, command: Text, line: Text) -> ImapStep:
+    let blocked = im_blocked(imap)
+    if blocked != "":
+        return im_refuse(imap, "E_IMAP_STATE", blocked)
+    return im_start(imap, command, im_out(line))
+
+fn im_signed_in(imap: Imap, command: Text, build: ImapOut) -> ImapStep:
+    let blocked = im_blocked(imap)
+    if blocked != "":
+        return im_refuse(imap, "E_IMAP_STATE", blocked)
+    if not imap.authenticated:
+        return im_refuse(imap, "E_IMAP_STATE", "not signed in")
+    return im_start(imap, command, build)
+
+# ---- commands -----------------------------------------------------------------------------------
+
+pub fn imap_capability(imap: Imap) -> ImapStep:
+    return im_simple(imap, "capability", "CAPABILITY")
+
+pub fn imap_noop(imap: Imap) -> ImapStep:
+    return im_simple(imap, "noop", "NOOP")
+
+pub fn imap_logout(imap: Imap) -> ImapStep:
+    return im_simple(imap, "logout", "LOGOUT")
+
+# RFC 2971. `fields` is field, value, field, value ...; an empty list sends NIL.
+pub fn imap_id(imap: Imap, fields: List[Text]) -> ImapStep:
+    let blocked = im_blocked(imap)
+    if blocked != "":
+        return im_refuse(imap, "E_IMAP_STATE", blocked)
+    if len(fields) % 2 != 0 or len(fields) > 60:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "ID fields come in pairs, at most 30")
+    if len(fields) == 0:
+        return im_start(imap, "id", im_out("ID NIL"))
+    var shown: List[Text] = []
+    for field in fields:
+        if im_breaks(field) or not im_ascii(field) or len(field) > 1000:
+            return im_refuse(imap, "E_IMAP_ARGUMENT", "an ID field is not a line of plain text")
+        set shown = list_push(shown, im_quoted(field))
+    return im_start(imap, "id", im_out("ID (" + text_join(shown, " ") + ")"))
+
+pub fn imap_starttls(imap: Imap) -> ImapStep:
+    if imap.secure:
+        return im_refuse(imap, "E_IMAP_STATE", "the connection is already under TLS")
+    if imap.authenticated:
+        return im_refuse(imap, "E_IMAP_STATE", "STARTTLS comes before signing in")
+    return im_simple(imap, "starttls", "STARTTLS")
+
+fn im_password_check(imap: Imap, user: Text, password: Text) -> Option[ImapStep]:
+    let blocked = im_blocked(imap)
+    if blocked != "":
+        return Some(im_refuse(imap, "E_IMAP_STATE", blocked))
+    if not imap.secure:
+        return Some(im_refuse(imap, "E_IMAP_TLS", "a password is not sent without TLS"))
+    if imap.authenticated:
+        return Some(im_refuse(imap, "E_IMAP_STATE", "already signed in"))
+    if im_breaks(user) or im_breaks(password) or user == "":
+        return Some(im_refuse(imap, "E_IMAP_ARGUMENT", "the user name or the password holds a character that cannot be sent"))
+    return None
+
+pub fn imap_login(imap: Imap, user: Text, password: Text) -> ImapStep:
+    match im_password_check(imap, user, password):
+        Some(step):
+            return step
+        None:
+            if imap_can(imap, "LOGINDISABLED"):
+                return im_refuse(imap, "E_IMAP_STATE", "the server does not take LOGIN")
+            let first = im_text(im_string(imap, im_out("LOGIN "), user), " ")
+            return im_start(imap, "login", im_string(imap, first, password))
+
+# SASL PLAIN (RFC 4616), with the response in the first line when the server offers SASL-IR.
+pub fn imap_authenticate_plain(imap: Imap, user: Text, password: Text) -> ImapStep:
+    match im_password_check(imap, user, password):
+        Some(step):
+            return step
+        None:
+            let secret = base64_encode(bytes_from_text("\u{0}" + user + "\u{0}" + password))
+            if imap_can(imap, "SASL-IR"):
+                return im_start(imap, "authenticate", im_out("AUTHENTICATE PLAIN " + secret))
+            return im_start(imap, "authenticate", ImapOut([bytes_from_text("AUTHENTICATE PLAIN\r\n")], bytes_from_text(secret)))
+
+# Every mailbox, with its special use when the server says it (RFC 6154).
+pub fn imap_list(imap: Imap) -> ImapStep:
+    return im_signed_in(imap, "list", im_out("LIST \"\" \"*\""))
+
+fn im_open(imap: Imap, command: Text, word: Text, mailbox: Text) -> ImapStep:
+    if im_breaks(mailbox) or mailbox == "":
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a mailbox name is one line")
+    return im_signed_in(imap, command, im_string(imap, im_out(word + " "), mailbox))
+
+# Opens a mailbox to read only: nothing in it changes by being looked at.
+pub fn imap_examine(imap: Imap, mailbox: Text) -> ImapStep:
+    return im_open(imap, "examine", "EXAMINE", mailbox)
+
+pub fn imap_select(imap: Imap, mailbox: Text) -> ImapStep:
+    return im_open(imap, "select", "SELECT", mailbox)
+
+fn im_range(first: Int, last: Int) -> Text:
+    if last == 0:
+        return int_to_text(first) + ":*"
+    return int_to_text(first) + ":" + int_to_text(last)
+
+fn im_range_ok(first: Int, last: Int) -> Bool:
+    return first >= 1 and first <= 4294967295 and (last == 0 or last >= first and last <= 4294967295)
+
+# The UIDs from `first` to `last` (0 for the newest). A server answers `n:*` with its newest message
+# even when that is older than n; such a UID is left out.
+pub fn imap_search_uids(imap: Imap, first: Int, last: Int) -> ImapStep:
+    if not im_range_ok(first, last):
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a UID range runs from 1 to 4294967295")
+    return im_search(imap, first, im_out("UID SEARCH UID " + im_range(first, last)))
+
+fn im_search(imap: Imap, least: Int, build: ImapOut) -> ImapStep:
+    var step = im_signed_in(imap, "search", build)
+    if step.imap.command == "search" and imap.command == "":
+        set step.imap.least_uid = least
+    return step
+
+fn im_date(year: Int, month: Int, day: Int) -> Text:
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return int_to_text(day) + "-" + months[month - 1] + "-" + int_to_text(year)
+
+fn im_date_ok(year: Int, month: Int, day: Int) -> Bool:
+    return year >= 1970 and year <= 9999 and month >= 1 and month <= 12 and day >= 1 and day <= 31
+
+# The UIDs of messages the server received on that day or later (its own clock and zone).
+pub fn imap_search_since(imap: Imap, year: Int, month: Int, day: Int) -> ImapStep:
+    if not im_date_ok(year, month, day):
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "not a date")
+    return im_search(imap, 0, im_out("UID SEARCH SINCE " + im_date(year, month, day)))
+
+# The UIDs of messages from, to or copied to an address.
+pub fn imap_search_address(imap: Imap, address: Text) -> ImapStep:
+    if im_breaks(address) or address == "" or not im_ascii(address) or len(address) > 320:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "not an email address the server can look for")
+    let shown = im_quoted(address)
+    return im_search(imap, 0, im_out("UID SEARCH OR FROM " + shown + " OR TO " + shown + " CC " + shown))
+
+# The UIDs of messages with this Message-ID.
+pub fn imap_search_message_id(imap: Imap, message_id: Text) -> ImapStep:
+    if im_breaks(message_id) or message_id == "" or not im_ascii(message_id) or len(message_id) > 1000:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "not a Message-ID the server can look for")
+    return im_search(imap, 0, im_out("UID SEARCH HEADER Message-ID " + im_quoted(message_id)))
+
+fn im_fetch(imap: Imap, uids: List[Int], items: Text) -> ImapStep:
+    if len(uids) == 0 or len(uids) > 1000:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a fetch names 1 to 1000 UIDs")
+    var shown: List[Text] = []
+    for uid in uids:
+        if uid < 1 or uid > 4294967295:
+            return im_refuse(imap, "E_IMAP_ARGUMENT", "a UID runs from 1 to 4294967295")
+        set shown = list_push(shown, int_to_text(uid))
+    var asked = "UID " + items
+    if imap_can(imap, "X-GM-EXT-1"):
+        set asked = asked + " X-GM-LABELS"
+    return im_signed_in(imap, "fetch", im_out("UID FETCH " + text_join(shown, ",") + " (" + asked + ")"))
+
+# RFC822.SIZE and the flags, to know a message's size before it is asked for.
+pub fn imap_fetch_sizes(imap: Imap, uids: List[Int]) -> ImapStep:
+    return im_fetch(imap, uids, "RFC822.SIZE FLAGS")
+
+pub fn imap_fetch_headers(imap: Imap, uids: List[Int]) -> ImapStep:
+    return im_fetch(imap, uids, "RFC822.SIZE BODY.PEEK[HEADER]")
+
+pub fn imap_fetch_messages(imap: Imap, uids: List[Int]) -> ImapStep:
+    return im_fetch(imap, uids, "RFC822.SIZE BODY.PEEK[]")
+
+# RFC 2177. The server speaks when something changes; end it with imap_idle_done.
+pub fn imap_idle(imap: Imap) -> ImapStep:
+    if not imap_can(imap, "IDLE"):
+        return im_refuse(imap, "E_IMAP_STATE", "the server does not offer IDLE")
+    var step = im_signed_in(imap, "idle", im_out("IDLE"))
+    if step.imap.command == "idle" and imap.command == "":
+        set step.imap.idling = false
+        set step.imap.done_wanted = false
+    return step
+
+pub fn imap_idle_done(imap: Imap) -> ImapStep:
+    if imap.command != "idle" or imap.done_wanted or imap.state != "ready":
+        return im_refuse(imap, "E_IMAP_STATE", "the connection is not idling")
+    var next = imap
+    set next.done_wanted = true
+    if not imap.idling:
+        return ImapStep(next, im_none(), [])
+    set next.idling = false
+    return ImapStep(next, bytes_from_text("DONE\r\n"), [])
+
+# Adds a message to a mailbox. `flags` are IMAP flags such as \Seen.
+pub fn imap_append(imap: Imap, mailbox: Text, flags: List[Text], message: Bytes) -> ImapStep:
+    if im_breaks(mailbox) or mailbox == "":
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a mailbox name is one line")
+    if len(message) == 0 or bytes_find(message, bytes_from_ints([0]), 0) >= 0:
+        return im_refuse(imap, "E_IMAP_ARGUMENT", "a message has at least one byte and no NUL")
+    for flag in flags:
+        if not im_flag_ok(flag):
+            return im_refuse(imap, "E_IMAP_ARGUMENT", "not a flag: " + text_replace(text_replace(flag, "\r", " "), "\n", " "))
+    var out = im_string(imap, im_out("APPEND "), mailbox)
+    if len(flags) > 0:
+        set out = im_text(out, " (" + text_join(flags, " ") + ")")
+    return im_signed_in(imap, "append", im_literal(imap, im_text(out, " "), message))
+
+fn im_flag_ok(flag: Text) -> Bool:
+    var name = flag
+    if text_starts_with(flag, "\\"):
+        set name = text_slice(flag, 1, len(flag))
+    if name == "" or not im_ascii(name):
+        return false
+    for code in bytes_to_ints(bytes_from_text(name)):
+        if code <= 32 or code >= 127 or list_contains([34, 37, 40, 41, 42, 92, 93, 123], code):
+            return false
+    return true
+
+# ---- receiving ----------------------------------------------------------------------------------
+
+# Adds bytes to the pieces of a line or literal. Neighbours are joined as in a binary counter, so
+# there are few pieces and each byte is copied a logarithmic number of times, however it arrives.
+fn im_hold(parts: List[Bytes], data: Bytes) -> List[Bytes]:
+    if len(data) == 0:
+        return parts
+    var held = parts
+    var last = data
+    while len(held) > 0 and len(held[len(held) - 1]) <= len(last):
+        set last = bytes_join([held[len(held) - 1], last])
+        set held = list_slice(held, 0, len(held) - 1)
+    return list_push(held, last)
+
+fn im_fail(imap: Imap, code: Text, text: Text, send: Bytes, events: List[ImapEvent]) -> ImapStep:
+    var next = imap
+    set next.state = "failed"
+    set next.command = ""
+    set next.waiting = []
+    set next.parts = []
+    set next.pieces = []
+    set next.held = 0
+    set next.need = -1
+    return ImapStep(next, send, list_push(events, im_said("error", code, text)))
+
+# The size in a line's closing {n}, {n+} or {n-}: -1 when there is none, -2 when it is not a size.
+fn im_literal_size(line: Bytes) -> Int:
+    let size = len(line)
+    if size < 3 or bytes_to_ints(bytes_slice(line, size - 1, size))[0] != 125:
+        return -1
+    let open = bytes_find_last(line, bytes_from_text("{"), size)
+    if open < 0:
+        return -1
+    var stop = size - 1
+    let before = bytes_to_ints(bytes_slice(line, stop - 1, stop))[0]
+    if before == 43 or before == 45:
+        set stop = stop - 1
+    if stop == open + 1:
+        return -1
+    var value = 0
+    for code in bytes_to_ints(bytes_slice(line, open + 1, stop)):
+        if code < 48 or code > 57:
+            return -1
+        set value = value * 10 + code - 48
+        if value > 1000000000000:
+            return -2
+    return value
+
+pub fn imap_receive(imap: Imap, data: Bytes) -> ImapStep:
+    if imap.state == "starttls" or imap.state == "closed" or imap.state == "failed":
+        return ImapStep(imap, im_none(), [])
+    var now = imap
+    var sent: List[Bytes] = []
+    var events: List[ImapEvent] = []
+    let newline = bytes_from_text("\n")
+    let size = len(data)
+    var at = 0
+    while at < size or now.need == 0:
+        if now.need >= 0:
+            var take = now.need
+            if take > size - at:
+                set take = size - at
+            set now.parts = im_hold(now.parts, bytes_slice(data, at, at + take))
+            set now.need = now.need - take
+            set at = at + take
+            if now.need == 0:
+                set now.pieces = list_push(now.pieces, ImapPiece(true, bytes_join(now.parts)))
+                set now.parts = []
+                set now.held = 0
+                set now.need = -1
+            continue
+        let found = bytes_find(data, newline, at)
+        var stop = size
+        if found >= 0:
+            set stop = found + 1
+        if now.line_total + now.held + stop - at > now.limits.max_line:
+            return im_fail(now, "E_IMAP_LIMIT", "a line is longer than " + int_to_text(now.limits.max_line) + " bytes", bytes_join(sent), events)
+        set now.parts = im_hold(now.parts, bytes_slice(data, at, stop))
+        set now.held = now.held + stop - at
+        set at = stop
+        if found < 0:
+            break
+        let whole = bytes_join(now.parts)
+        var end = len(whole) - 1
+        if end > 0 and bytes_to_ints(bytes_slice(whole, end - 1, end))[0] == 13:
+            set end = end - 1
+        let line = bytes_slice(whole, 0, end)
+        set now.parts = []
+        set now.held = 0
+        set now.line_total = now.line_total + len(whole)
+        set now.pieces = list_push(now.pieces, ImapPiece(false, line))
+        let literal = im_literal_size(line)
+        if literal == -2 or literal >= 0 and now.literal_total + literal > now.limits.max_literal:
+            return im_fail(now, "E_IMAP_LIMIT", "a literal is longer than " + int_to_text(now.limits.max_literal) + " bytes", bytes_join(sent), events)
+        if literal >= 0:
+            set now.need = literal
+            set now.literal_total = now.literal_total + literal
+            continue
+        let pieces = now.pieces
+        set now.pieces = []
+        set now.line_total = 0
+        set now.literal_total = 0
+        let step = im_response(now, pieces)
+        set now = step.imap
+        if len(step.send) > 0:
+            set sent = list_push(sent, step.send)
+        for event in step.events:
+            set events = list_push(events, event)
+        if now.state == "starttls" or now.state == "closed" or now.state == "failed":
+            # What follows an accepted STARTTLS in the same read was sent in the clear.
+            break
+    return ImapStep(now, bytes_join(sent), events)
+
+# ---- responses ----------------------------------------------------------------------------------
+
+# A token: kind is atom, string, open, close or end.
+record ImapToken:
+    kind: Text
+    text: Text
+    data: Bytes
+
+# Bytes as text for a person: UTF-8, with what is not UTF-8 shown replaced.
+fn im_shown(data: Bytes) -> Text:
+    match encoding_utf8_decode(data):
+        Ok(text):
+            return text
+        Err(problem):
+            return text_from_bytes_lossy(data)
+
+fn im_token(kind: Text, data: Bytes) -> ImapToken:
+    return ImapToken(kind, im_shown(data), data)
+
+fn im_unescape(data: Bytes) -> Bytes:
+    let slash = bytes_from_text("\\")
+    if bytes_find(data, slash, 0) < 0:
+        return data
+    var out: List[Bytes] = []
+    var at = 0
+    let size = len(data)
+    while at < size:
+        let found = bytes_find(data, slash, at)
+        if found < 0 or found + 1 >= size:
+            set out = list_push(out, bytes_slice(data, at, size))
+            break
+        set out = list_push(out, bytes_slice(data, at, found))
+        set out = list_push(out, bytes_slice(data, found + 1, found + 2))
+        set at = found + 2
+    return bytes_join(out)
+
+# The end of the quoted string whose opening quote is at `at`: its closing quote, or -1.
+fn im_quote_end(line: Bytes, at: Int) -> Int:
+    var pos = at + 1
+    let stops = bytes_from_text("\"\\")
+    let size = len(line)
+    while pos < size:
+        let found = bytes_find_any(line, stops, pos)
+        if found < 0:
+            return -1
+        if bytes_to_ints(bytes_slice(line, found, found + 1))[0] == 34:
+            return found
+        set pos = found + 2
+    return -1
+
+# The tokens of a response from `start` in its first piece. A literal is a string token; a section
+# such as BODY[HEADER.FIELDS (DATE)] stays one atom. None when the response cannot be read.
+fn im_tokens(pieces: List[ImapPiece], start: Int) -> Option[List[ImapToken]]:
+    var tokens: List[ImapToken] = []
+    var first = true
+    let stops = bytes_from_text(" ()\"[")
+    let bracket = bytes_from_text("]")
+    var index = 0
+    while index < len(pieces):
+        let piece = pieces[index]
+        if piece.literal:
+            set tokens = list_push(tokens, ImapToken("string", "", piece.data))
+            set index = index + 1
+            continue
+        var line = piece.data
+        if index + 1 < len(pieces):
+            var open = bytes_find_last(line, bytes_from_text("{"), len(line))
+            if open > 0 and bytes_to_ints(bytes_slice(line, open - 1, open))[0] == 126:
+                set open = open - 1
+            set line = bytes_slice(line, 0, open)
+        var at = 0
+        if first:
+            set at = start
+            set first = false
+        let size = len(line)
+        while at < size:
+            let code = bytes_to_ints(bytes_slice(line, at, at + 1))[0]
+            if code == 32:
+                set at = at + 1
+                continue
+            if code == 40:
+                set tokens = list_push(tokens, ImapToken("open", "(", im_none()))
+                set at = at + 1
+                continue
+            if code == 41:
+                set tokens = list_push(tokens, ImapToken("close", ")", im_none()))
+                set at = at + 1
+                continue
+            if code == 34:
+                let close = im_quote_end(line, at)
+                if close < 0:
+                    return None
+                set tokens = list_push(tokens, im_token("string", im_unescape(bytes_slice(line, at + 1, close))))
+                set at = close + 1
+                continue
+            var end = at
+            while true:
+                let found = bytes_find_any(line, stops, end)
+                if found < 0:
+                    set end = size
+                    break
+                if bytes_to_ints(bytes_slice(line, found, found + 1))[0] != 91:
+                    set end = found
+                    break
+                let close = bytes_find(line, bracket, found)
+                if close < 0:
+                    return None
+                set end = close + 1
+            if end == at:
+                return None
+            set tokens = list_push(tokens, im_token("atom", bytes_slice(line, at, end)))
+            set at = end
+        set index = index + 1
+    return Some(tokens)
+
+fn im_number(text: Text) -> Int:
+    if text == "" or len(text) > 19:
+        return -1
+    for code in bytes_to_ints(bytes_from_text(text)):
+        if code < 48 or code > 57:
+            return -1
+    match text_parse_int(text):
+        Ok(value):
+            return value
+        Err(problem):
+            return -1
+
+fn im_words(text: Text) -> List[Text]:
+    var words: List[Text] = []
+    for word in text_split(text, " "):
+        if word != "":
+            set words = list_push(words, word)
+    return words
+
+record ImapSaid:
+    code: Text
+    argument: Text
+    text: Text
+
+# resp-text: an optional [CODE argument] and the words for a person.
+fn im_said_text(rest: Text) -> ImapSaid:
+    let clean = text_trim(rest)
+    if not text_starts_with(clean, "["):
+        return ImapSaid("", "", clean)
+    let close = text_find(clean, "]", 0)
+    if close < 0:
+        return ImapSaid("", "", clean)
+    let inside = text_slice(clean, 1, close)
+    let text = text_trim(text_slice(clean, close + 1, len(clean)))
+    let space = text_find(inside, " ", 0)
+    if space < 0:
+        return ImapSaid(text_upper(inside), "", text)
+    return ImapSaid(text_upper(text_slice(inside, 0, space)), text_slice(inside, space + 1, len(inside)), text)
+
+fn im_capabilities(text: Text) -> List[Text]:
+    var names: List[Text] = []
+    for word in im_words(text):
+        set names = list_push(names, text_upper(word))
+    return names
+
+fn im_protocol(imap: Imap, text: Text) -> ImapStep:
+    return im_fail(imap, "E_IMAP_PROTOCOL", text, im_none(), [])
+
+fn im_response(imap: Imap, pieces: List[ImapPiece]) -> ImapStep:
+    let line = pieces[0].data
+    let shown = im_shown(line)
+    if text_starts_with(shown, "* "):
+        return im_untagged(imap, pieces, text_slice(shown, 2, len(shown)))
+    if imap.state == "greeting":
+        return im_protocol(imap, "the server did not greet as an IMAP server does")
+    if text_starts_with(shown, "+"):
+        return im_continue(imap)
+    let space = text_find(shown, " ", 0)
+    if space <= 0:
+        return im_protocol(imap, "an answer that cannot be read")
+    if imap.command == "" or text_slice(shown, 0, space) != imap.tag:
+        return im_protocol(imap, "an answer to a command that was not sent")
+    return im_tagged(imap, text_slice(shown, space + 1, len(shown)))
+
+# A continuation request sends what waits. One nobody waits for is let pass.
+fn im_continue(imap: Imap) -> ImapStep:
+    var next = imap
+    if imap.command == "idle" and not imap.idling:
+        if imap.done_wanted:
+            return ImapStep(next, bytes_from_text("DONE\r\n"), [im_event("idling")])
+        set next.idling = true
+        return ImapStep(next, im_none(), [im_event("idling")])
+    if len(imap.waiting) > 0:
+        set next.waiting = list_slice(imap.waiting, 1, len(imap.waiting))
+        return ImapStep(next, imap.waiting[0], [])
+    if imap.command == "authenticate":
+        # A challenge after the response: the server is explaining a failure and wants an empty line.
+        return ImapStep(next, bytes_from_text("\r\n"), [])
+    return ImapStep(next, im_none(), [])
+
+fn im_status(rest: Text) -> Text:
+    let words = im_words(rest)
+    if len(words) == 0:
+        return ""
+    return text_upper(words[0])
+
+fn im_after_word(rest: Text) -> Text:
+    let clean = text_trim(rest)
+    let space = text_find(clean, " ", 0)
+    if space < 0:
+        return ""
+    return text_slice(clean, space + 1, len(clean))
+
+fn im_tagged(imap: Imap, rest: Text) -> ImapStep:
+    let status = im_status(rest)
+    if status != "OK" and status != "NO" and status != "BAD":
+        return im_protocol(imap, "an answer that is neither OK, NO nor BAD")
+    let said = im_said_text(im_after_word(rest))
+    var event = im_event("done")
+    set event.command = imap.command
+    set event.status = status
+    set event.code = said.code
+    set event.text = said.text
+    var next = imap
+    set next.command = ""
+    set next.tag = ""
+    set next.waiting = []
+    set next.idling = false
+    set next.done_wanted = false
+    set next.least_uid = 0
+    var events: List[ImapEvent] = []
+    if said.code == "CAPABILITY":
+        set next.capabilities = im_capabilities(said.argument)
+        var offered = im_event("capability")
+        set offered.names = next.capabilities
+        set events = list_push(events, offered)
+    if said.code == "APPENDUID":
+        let words = im_words(said.argument)
+        if len(words) == 2:
+            set event.number = im_number(words[0])
+            set event.uid = im_number(words[1])
+    set events = list_push(events, event)
+    if status == "OK":
+        if imap.command == "login" or imap.command == "authenticate":
+            set next.authenticated = true
+            if said.code != "CAPABILITY":
+                # What a server offers can change once somebody is signed in.
+                set next.capabilities = []
+        if imap.command == "starttls":
+            set next.state = "starttls"
+            set next.capabilities = []
+            set events = list_push(events, im_event("secure"))
+        if imap.command == "logout":
+            set next.state = "closed"
+    return ImapStep(next, im_none(), events)
+
+fn im_untagged(imap: Imap, pieces: List[ImapPiece], rest: Text) -> ImapStep:
+    let word = im_status(rest)
+    if imap.state == "greeting":
+        return im_greeting(imap, word, im_after_word(rest))
+    if word == "OK" or word == "NO" or word == "BAD":
+        return im_note(imap, word, im_said_text(im_after_word(rest)))
+    if word == "BYE":
+        var event = im_event("bye")
+        let said = im_said_text(im_after_word(rest))
+        set event.code = said.code
+        set event.text = said.text
+        var next = imap
+        if imap.command != "logout":
+            set next.state = "closed"
+        return ImapStep(next, im_none(), [event])
+    if word == "CAPABILITY":
+        var next = imap
+        set next.capabilities = im_capabilities(im_after_word(rest))
+        var event = im_event("capability")
+        set event.names = next.capabilities
+        return ImapStep(next, im_none(), [event])
+    if word == "SEARCH":
+        return im_found(imap, im_after_word(rest))
+    match im_tokens(pieces, 2):
+        None:
+            return im_protocol(imap, "an answer that cannot be read")
+        Some(tokens):
+            return im_data(imap, tokens)
+
+fn im_greeting(imap: Imap, word: Text, rest: Text) -> ImapStep:
+    let said = im_said_text(rest)
+    var event = im_event("greeting")
+    set event.status = word
+    set event.code = said.code
+    set event.text = said.text
+    if word == "BYE":
+        var closed = imap
+        set closed.state = "closed"
+        set event.kind = "bye"
+        return ImapStep(closed, im_none(), [event])
+    if word != "OK" and word != "PREAUTH":
+        return im_protocol(imap, "the server did not greet as an IMAP server does")
+    if word == "PREAUTH" and not imap.secure:
+        # Signed in before TLS: STARTTLS is no longer possible, so the session can never be private.
+        return im_fail(imap, "E_IMAP_TLS", "the server signs in before TLS", im_none(), [])
+    var next = imap
+    set next.state = "ready"
+    set next.authenticated = word == "PREAUTH"
+    var events: List[ImapEvent] = [event]
+    if said.code == "CAPABILITY":
+        set next.capabilities = im_capabilities(said.argument)
+        var offered = im_event("capability")
+        set offered.names = next.capabilities
+        set events = list_push(events, offered)
+    return ImapStep(next, im_none(), events)
+
+fn im_note(imap: Imap, status: Text, said: ImapSaid) -> ImapStep:
+    var next = imap
+    if said.code == "CAPABILITY":
+        set next.capabilities = im_capabilities(said.argument)
+        var offered = im_event("capability")
+        set offered.names = next.capabilities
+        return ImapStep(next, im_none(), [offered])
+    if said.code == "UIDVALIDITY" or said.code == "UIDNEXT":
+        var event = im_event(text_lower(said.code))
+        set event.number = im_number(text_trim(said.argument))
+        return ImapStep(next, im_none(), [event])
+    var event = im_event("note")
+    set event.status = status
+    set event.code = said.code
+    set event.text = said.text
+    return ImapStep(next, im_none(), [event])
+
+fn im_found(imap: Imap, rest: Text) -> ImapStep:
+    var uids: List[Int] = []
+    for word in im_words(rest):
+        if text_starts_with(word, "("):
+            break
+        let uid = im_number(word)
+        if uid < 0:
+            return im_protocol(imap, "a search answer that is not a list of numbers")
+        if uid >= imap.least_uid:
+            set uids = list_push(uids, uid)
+    var event = im_event("search")
+    set event.numbers = sort(uids)
+    return ImapStep(imap, im_none(), [event])
+
+# Text of a token that may be NIL.
+fn im_value(token: ImapToken) -> Text:
+    if token.kind == "atom" and text_upper(token.text) == "NIL":
+        return ""
+    if token.kind == "string":
+        return im_shown(token.data)
+    return token.text
+
+record ImapGroup:
+    items: List[ImapToken]
+    next: Int
+
+# The tokens inside the parentheses that open at `at`, and where they close. Nested ones are kept.
+fn im_group(tokens: List[ImapToken], at: Int) -> Option[ImapGroup]:
+    if at >= len(tokens) or tokens[at].kind != "open":
+        return None
+    var depth = 1
+    var items: List[ImapToken] = []
+    var pos = at + 1
+    while pos < len(tokens):
+        let token = tokens[pos]
+        if token.kind == "open":
+            set depth = depth + 1
+        if token.kind == "close":
+            set depth = depth - 1
+            if depth == 0:
+                return Some(ImapGroup(items, pos + 1))
+        set items = list_push(items, token)
+        set pos = pos + 1
+    return None
+
+fn im_group_names(items: List[ImapToken], lower: Bool) -> List[Text]:
+    var names: List[Text] = []
+    for token in items:
+        if token.kind != "open" and token.kind != "close":
+            if lower:
+                set names = list_push(names, text_lower(im_value(token)))
+            else:
+                set names = list_push(names, im_value(token))
+    return names
+
+fn im_data(imap: Imap, tokens: List[ImapToken]) -> ImapStep:
+    if len(tokens) == 0:
+        return im_protocol(imap, "an empty answer")
+    let word = text_upper(tokens[0].text)
+    if word == "LIST" or word == "LSUB" or word == "XLIST":
+        match im_group(tokens, 1):
+            None:
+                return im_protocol(imap, "a mailbox that cannot be read")
+            Some(group):
+                if group.next + 2 > len(tokens):
+                    return im_protocol(imap, "a mailbox that cannot be read")
+                var event = im_event("list")
+                set event.names = im_group_names(group.items, true)
+                set event.text = im_value(tokens[group.next])
+                let name = tokens[group.next + 1]
+                set event.mailbox = name.text
+                if name.kind == "string":
+                    set event.mailbox = im_shown(name.data)
+                return ImapStep(imap, im_none(), [event])
+    if word == "FLAGS":
+        match im_group(tokens, 1):
+            None:
+                return im_protocol(imap, "flags that cannot be read")
+            Some(group):
+                var event = im_event("flags")
+                set event.names = im_group_names(group.items, false)
+                return ImapStep(imap, im_none(), [event])
+    if word == "ID":
+        var event = im_event("id")
+        match im_group(tokens, 1):
+            None:
+                return ImapStep(imap, im_none(), [event])
+            Some(group):
+                set event.names = im_group_names(group.items, false)
+                return ImapStep(imap, im_none(), [event])
+    let number = im_number(tokens[0].text)
+    if number >= 0 and len(tokens) >= 2:
+        let kind = text_upper(tokens[1].text)
+        if kind == "EXISTS" or kind == "RECENT" or kind == "EXPUNGE":
+            var event = im_event(text_lower(kind))
+            set event.number = number
+            return ImapStep(imap, im_none(), [event])
+        if kind == "FETCH":
+            return im_fetched(imap, number, tokens)
+    # Anything else (STATUS, NAMESPACE, an extension) is an answer this client did not ask for.
+    return ImapStep(imap, im_none(), [])
+
+fn im_fetched(imap: Imap, number: Int, tokens: List[ImapToken]) -> ImapStep:
+    match im_group(tokens, 2):
+        None:
+            return im_protocol(imap, "a message that cannot be read")
+        Some(group):
+            var event = im_event("fetch")
+            set event.number = number
+            let items = group.items
+            var at = 0
+            while at < len(items):
+                let name = text_upper(items[at].text)
+                if items[at].kind != "atom" or at + 1 >= len(items):
+                    return im_protocol(imap, "a message that cannot be read")
+                if items[at + 1].kind == "open":
+                    match im_group(items, at + 1):
+                        None:
+                            return im_protocol(imap, "a message that cannot be read")
+                        Some(inner):
+                            if name == "FLAGS":
+                                set event.names = im_group_names(inner.items, false)
+                            if name == "X-GM-LABELS":
+                                set event.labels = im_group_names(inner.items, false)
+                            set at = inner.next
+                    continue
+                let value = items[at + 1]
+                if name == "UID":
+                    set event.uid = im_number(value.text)
+                if name == "RFC822.SIZE":
+                    set event.size = im_number(value.text)
+                if text_starts_with(name, "BODY[") and (value.kind == "string" or text_upper(value.text) == "NIL"):
+                    let close = text_find(name, "]", 0)
+                    set event.section = text_slice(name, 5, close)
+                    if value.kind == "string":
+                        set event.data = value.data
+                        set event.has_data = true
+                set at = at + 2
+            return ImapStep(imap, im_none(), [event])
+
+# ---- mailbox names ------------------------------------------------------------------------------
+
+# A mailbox name as the server writes it (modified UTF-7, RFC 3501 section 5.1.3) to the name a
+# person sees. A name that is not well formed is shown as it is.
+pub fn imap_mailbox_shown(name: Text) -> Text:
+    var out: List[Text] = []
+    var at = 0
+    let size = len(name)
+    while at < size:
+        let open = text_find(name, "&", at)
+        if open < 0:
+            set out = list_push(out, text_slice(name, at, size))
+            break
+        set out = list_push(out, text_slice(name, at, open))
+        let close = text_find(name, "-", open)
+        if close < 0:
+            return name
+        if close == open + 1:
+            set out = list_push(out, "&")
+        else:
+            var packed = text_replace(text_slice(name, open + 1, close), ",", "/")
+            while len(packed) % 4 != 0:
+                set packed = packed + "="
+            match base64_decode(packed):
+                Err(problem):
+                    return name
+                Ok(units):
+                    match encoding_decode_strict(units, "utf-16be"):
+                        Ok(text):
+                            set out = list_push(out, text)
+                        Err(problem):
+                            return name
+        set at = close + 1
+    return text_join(out, "")

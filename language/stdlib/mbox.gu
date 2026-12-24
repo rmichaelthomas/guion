@@ -1,0 +1,289 @@
+pub import "std:http_types"
+import "std:text"
+import "std:fs"
+
+# std:mbox: the messages of an mbox file, one at a time, read by ranges (written in Guion).
+#
+#   var reader = mbox_open(path, mbox_limits_default())?
+#   while true:
+#       let step = mbox_next(reader)?
+#       set reader = step.reader
+#       match step.message:
+#           Some(message): ...
+#           None: break
+#
+# The file is never held: only one window of it and the message being given. A message larger than
+# `max_message` is given with `too_large` true and no bytes, and the next one follows it.
+#
+# Where a message starts. A line that begins `From `, at the start of the file or after an empty
+# line, and reads as a postmark: a time (dd:dd) and a year of four digits after the sender. Writers
+# that leave `From ` in a message's text unmarked are common, and a sentence such as "From what I
+# hear" does not have those. Lines may end in CR LF or LF.
+#
+# Marks. In an mboxrd file every line of a message that begins with any number of `>` and then
+# `From ` had one `>` put before it, and exactly one is taken off again. In an mboxo file only
+# `From ` itself was marked, so only `>From ` loses its mark. Google Takeout writes mboxrd.
+#
+# Error codes: E_MBOX_FORMAT (the file does not start with a postmark), and the file's own errors.
+
+pub record MboxLimits:
+    max_message: Int
+    # The bytes of the file held at a time: 4096 to 16777216.
+    window: Int
+    # mboxrd or mboxo.
+    form: Text
+
+pub record MboxMessage:
+    # Where the message is in the file: `start` is the byte after the postmark line, `length` runs to
+    # the end of its last line, before the empty line that ends it.
+    start: Int
+    length: Int
+    # The postmark line, without its line end.
+    postmark: Text
+    # The message, with the marks taken off; empty when it is too large.
+    data: Bytes
+    too_large: Bool
+
+pub record MboxReader:
+    path: Text
+    limits: MboxLimits
+    size: Int
+    # Where the next postmark line starts, or `size` at the end.
+    at: Int
+    held_at: Int
+    held: Bytes
+
+pub record MboxStep:
+    reader: MboxReader
+    message: Option[MboxMessage]
+
+pub fn mbox_limits_default() -> MboxLimits:
+    return MboxLimits(52428800, 1048576, "mboxrd")
+
+fn mx_file_error(problem: FileError) -> StdError:
+    return StdError(file_error_code(problem), file_error_message(problem), "", 0, 0)
+
+fn mx_read(path: Text, start: Int, length: Int) -> Result[Bytes, StdError]:
+    match fs_read_range(path, start, length):
+        Ok(data):
+            return Ok(data)
+        Err(problem):
+            return Err(mx_file_error(problem))
+
+pub fn mbox_open(path: Text, limits: MboxLimits) -> Result[MboxReader, StdError]:
+    return mbox_open_at(path, limits, 0)
+
+# A reader that goes on from `at`: an `at` that an earlier reader on the same file had.
+pub fn mbox_open_at(path: Text, limits: MboxLimits, at: Int) -> Result[MboxReader, StdError]:
+    if limits.window < 4096 or limits.window > 16777216 or limits.max_message < 1:
+        return Err(StdError("E_MBOX_FORMAT", "the window is 4096 to 16777216 bytes and a message at least one", path, 0, 0))
+    if limits.form != "mboxrd" and limits.form != "mboxo":
+        return Err(StdError("E_MBOX_FORMAT", "the form is mboxrd or mboxo", path, 0, 0))
+    match fs_size(path):
+        Err(problem):
+            return Err(mx_file_error(problem))
+        Ok(size):
+            let held = mx_read(path, at, limits.window)?
+            var start = at
+            if at == 0:
+                # Empty lines, and a byte order mark, before the first postmark are let pass.
+                if len(held) >= 3 and bytes_slice(held, 0, 3) == bytes_from_ints([239, 187, 191]):
+                    set start = 3
+                while start < len(held) and mx_is_break(mx_byte(held, start)):
+                    set start = start + 1
+                if start < size and not mx_postmark(held, start):
+                    return Err(StdError("E_MBOX_FORMAT", "the file does not start with a From line", path, 0, 0))
+            return Ok(MboxReader(path, limits, size, start, at, held))
+
+fn mx_byte(data: Bytes, at: Int) -> Int:
+    return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
+
+fn mx_is_break(code: Int) -> Bool:
+    return code == 10 or code == 13
+
+# How far a postmark line is looked at.
+fn mx_reach() -> Int:
+    return 1000
+
+# Whether the line at `at` is a postmark. The line, or its first 1,000 bytes, must be in `data`.
+fn mx_postmark(data: Bytes, at: Int) -> Bool:
+    let from = bytes_from_text("From ")
+    if at + 5 > len(data) or bytes_slice(data, at, at + 5) != from:
+        return false
+    var stop = at + mx_reach()
+    if stop > len(data):
+        set stop = len(data)
+    let line = bytes_slice(data, at + 5, stop)
+    let newline = bytes_find(line, bytes_from_text("\n"), 0)
+    var codes = bytes_to_ints(line)
+    if newline >= 0:
+        set codes = list_slice(codes, 0, newline)
+    var clock = false
+    var run = 0
+    var year = false
+    for index in range(0, len(codes)):
+        let code = codes[index]
+        if code >= 48 and code <= 57:
+            set run = run + 1
+            continue
+        if code == 58 and (run == 1 or run == 2) and index + 1 < len(codes) and codes[index + 1] >= 48 and codes[index + 1] <= 57:
+            set clock = true
+        if run == 4 and mx_year(codes, index - 4):
+            set year = true
+        set run = 0
+    if run == 4 and mx_year(codes, len(codes) - 4):
+        set year = true
+    return clock and year
+
+# Four digits that stand alone and read 19xx or 20xx or 21xx.
+fn mx_year(codes: List[Int], at: Int) -> Bool:
+    let first = codes[at] * 10 + codes[at + 1] - 528
+    if first != 19 and first != 20 and first != 21:
+        return false
+    return at > 0 and codes[at - 1] == 32
+
+# The start of the postmark that ends the message whose text starts at `from`, or the file's size.
+# `reader` comes back holding the window it was found in.
+record MboxFound:
+    reader: MboxReader
+    at: Int
+
+# A window for looking from `at`: the two bytes before it are held too, to see an empty line.
+fn mx_around(reader: MboxReader, at: Int) -> Result[MboxReader, StdError]:
+    if at < 2:
+        return mx_window(reader, 0)
+    return mx_window(reader, at - 2)
+
+fn mx_window(reader: MboxReader, at: Int) -> Result[MboxReader, StdError]:
+    var next = reader
+    let data = mx_read(reader.path, at, reader.limits.window)?
+    set next.held = data
+    set next.held_at = at
+    return Ok(next)
+
+fn mx_next_postmark(reader: MboxReader, from: Int) -> Result[MboxFound, StdError]:
+    let needle = bytes_from_text("\nFrom ")
+    var now = reader
+    # The line break before the postmark may be the one that ends the first postmark line itself.
+    var at = from - 1
+    while true:
+        if at < now.held_at or at >= now.held_at + len(now.held):
+            if at >= now.size:
+                return Ok(MboxFound(now, now.size))
+            set now = mx_around(now, at)?
+            if len(now.held) == 0:
+                return Ok(MboxFound(now, now.size))
+        let last = now.held_at + len(now.held) >= now.size
+        let found = bytes_find(now.held, needle, at - now.held_at)
+        if found < 0:
+            if last:
+                return Ok(MboxFound(now, now.size))
+            # The needle may lie across the end of the window.
+            set at = now.held_at + len(now.held) - 5
+            set now = mx_around(now, at)?
+            continue
+        if not last and found + 1 + mx_reach() > len(now.held) and found > 2:
+            # Too near the end to see the whole line: look again with it near the start.
+            set at = now.held_at + found
+            set now = mx_around(now, at)?
+            continue
+        if mx_postmark(now.held, found + 1) and mx_after_empty(now, found, from):
+            return Ok(MboxFound(now, now.held_at + found + 1))
+        set at = now.held_at + found + 1
+    return Ok(MboxFound(now, now.size))
+
+# Whether the line break at `found` ends an empty line, or the message has no text at all.
+fn mx_after_empty(reader: MboxReader, found: Int, from: Int) -> Bool:
+    if reader.held_at + found < from:
+        return true
+    var before = found - 1
+    if before >= 0 and mx_byte(reader.held, before) == 13:
+        set before = before - 1
+    if reader.held_at + before < from:
+        return true
+    return before >= 0 and mx_byte(reader.held, before) == 10
+
+fn mx_bytes(reader: MboxReader, start: Int, length: Int) -> Result[Bytes, StdError]:
+    if start >= reader.held_at and start + length <= reader.held_at + len(reader.held):
+        return Ok(bytes_slice(reader.held, start - reader.held_at, start - reader.held_at + length))
+    var pieces: List[Bytes] = []
+    var done = 0
+    while done < length:
+        var take = length - done
+        if take > 16777216:
+            set take = 16777216
+        let piece = mx_read(reader.path, start + done, take)?
+        if len(piece) == 0:
+            break
+        set pieces = list_push(pieces, piece)
+        set done = done + len(piece)
+    return Ok(bytes_join(pieces))
+
+# Takes one mark off every marked line.
+fn mx_unmark(data: Bytes, form: Text) -> Bytes:
+    let needle = bytes_from_text(">From ")
+    var pieces: List[Bytes] = []
+    var kept = 0
+    var at = 0
+    while true:
+        let found = bytes_find(data, needle, at)
+        if found < 0:
+            break
+        set at = found + 6
+        # Back over the other marks to where the line starts.
+        var start = found
+        if form == "mboxrd":
+            while start > 0 and mx_byte(data, start - 1) == 62:
+                set start = start - 1
+        if start == 0 or mx_byte(data, start - 1) == 10:
+            set pieces = list_push(pieces, bytes_slice(data, kept, start))
+            set kept = start + 1
+    if kept == 0:
+        return data
+    set pieces = list_push(pieces, bytes_slice(data, kept, len(data)))
+    return bytes_join(pieces)
+
+pub fn mbox_next(reader: MboxReader) -> Result[MboxStep, StdError]:
+    if reader.at >= reader.size:
+        return Ok(MboxStep(reader, None))
+    var now = reader
+    if now.at < now.held_at or now.at + mx_reach() > now.held_at + len(now.held):
+        set now = mx_window(now, now.at)?
+    let at = now.at - now.held_at
+    let newline = bytes_find(now.held, bytes_from_text("\n"), at)
+    var text_start = now.size
+    var line_end = len(now.held)
+    if newline >= 0:
+        set text_start = now.held_at + newline + 1
+        set line_end = newline
+    if line_end > at and mx_byte(now.held, line_end - 1) == 13:
+        set line_end = line_end - 1
+    let postmark = text_from_bytes_lossy(bytes_slice(now.held, at, line_end))
+    let found = mx_next_postmark(now, text_start)?
+    set now = found.reader
+    set now.at = found.at
+    # The empty line before the next postmark belongs to neither.
+    var length = found.at - text_start
+    if length > 0:
+        var tail_length = 4
+        if length < 4:
+            set tail_length = length
+        let tail = bytes_to_ints(mx_bytes(now, text_start + length - tail_length, tail_length)?)
+        set length = length - mx_empty_tail(tail)
+    if length > now.limits.max_message:
+        return Ok(MboxStep(now, Some(MboxMessage(text_start, length, postmark, bytes_from_text(""), true))))
+    let data = mx_bytes(now, text_start, length)?
+    return Ok(MboxStep(now, Some(MboxMessage(text_start, length, postmark, mx_unmark(data, now.limits.form), false))))
+
+# The bytes of the empty line that ends `tail`: 2 for CR LF, 1 for LF, 0 when there is none.
+fn mx_empty_tail(tail: List[Int]) -> Int:
+    let size = len(tail)
+    if size == 0 or tail[size - 1] != 10:
+        return 0
+    if size >= 2 and tail[size - 2] == 13:
+        if size == 2 or tail[size - 3] == 10:
+            return 2
+        return 0
+    if size == 1 or tail[size - 2] == 10:
+        return 1
+    return 0

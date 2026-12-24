@@ -1,0 +1,19 @@
+[
+ [
+  "smtp",
+  40,
+  200
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "220 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ]
+]

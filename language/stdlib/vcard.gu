@@ -1,0 +1,503 @@
+pub import "std:http_types"
+import "std:text"
+import "std:encoding"
+
+# std:vcard: contact cards (written in Guion). vCard 3.0 (RFC 2426), 4.0 (RFC 6350) and 2.1 as
+# Outlook and older telephones write it: quoted-printable values, a CHARSET on one property, types
+# written without TYPE=, and base64 pictures that end at an empty line.
+#
+# vcard_parse gives every card in the text, in order. A property this module does not read is
+# listed in `unknown` by name, so nothing is dropped in silence; a card that never ends, or holds
+# nothing a person could use, is counted in `unread`.
+#
+# Error codes: E_VCARD_PARSE (no card at all), E_VCARD_LIMIT.
+
+pub record VCardLimits:
+    max_bytes: Int
+    max_cards: Int
+    max_photo: Int
+
+pub record VCardValue:
+    value: Text
+    # home, work, cell, fax ... in lower case, in the order written, without pref.
+    kinds: List[Text]
+    preferred: Bool
+
+pub record VCardAddress:
+    box: Text
+    extended: Text
+    street: Text
+    city: Text
+    region: Text
+    code: Text
+    country: Text
+    kinds: List[Text]
+    preferred: Bool
+
+pub record VCard:
+    version: Text
+    uid: Text
+    # FN: the name as it is shown. Built from the parts, the organisation or the first address when
+    # the card has none.
+    name: Text
+    family: Text
+    given: Text
+    additional: Text
+    prefix: Text
+    suffix: Text
+    nicknames: List[Text]
+    emails: List[VCardValue]
+    phones: List[VCardValue]
+    addresses: List[VCardAddress]
+    # The organisation and its units.
+    organisation: List[Text]
+    title: Text
+    role: Text
+    note: Text
+    # As written: 1985-04-12, 19850412, --0412 ...
+    birthday: Text
+    urls: List[VCardValue]
+    photo: Bytes
+    photo_type: Text
+    # Where the picture is, when the card names a place instead of holding it. It is not fetched.
+    photo_url: Text
+    # KIND in lower case, or "": individual, group, org, location.
+    kind: Text
+    categories: List[Text]
+    unknown: List[Text]
+
+pub record VCards:
+    cards: List[VCard]
+    # Cards that could not be read, each in words.
+    unread: List[Text]
+
+pub fn vcard_limits_default() -> VCardLimits:
+    return VCardLimits(268435456, 200000, 16777216)
+
+record VcLine:
+    name: Text
+    # Parameters in the order written: names in upper case, and "TYPE" for a bare one.
+    names: List[Text]
+    values: List[Text]
+    value: Bytes
+
+fn vc_empty() -> VCard:
+    return VCard("", "", "", "", "", "", "", "", [], [], [], [], [], "", "", "", "", [], bytes_from_text(""), "", "", "", [], [])
+
+fn vc_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn vc_parameter(line: VcLine, name: Text) -> Text:
+    for index in range(0, len(line.names)):
+        if line.names[index] == name:
+            return line.values[index]
+    return ""
+
+# The parts of `text` between `mark` where it is not inside quotes.
+fn vc_parts(text: Text, mark: Text) -> List[Text]:
+    if text_find(text, "\"", 0) < 0:
+        return text_split(text, mark)
+    var parts: List[Text] = []
+    var start = 0
+    var at = 0
+    var quoted = false
+    let size = len(text)
+    while at < size:
+        let character = text_slice(text, at, at + 1)
+        if character == "\"":
+            set quoted = not quoted
+        if character == mark and not quoted:
+            set parts = list_push(parts, text_slice(text, start, at))
+            set start = at + 1
+        set at = at + 1
+    return list_push(parts, text_slice(text, start, size))
+
+fn vc_known_encoding(word: Text) -> Bool:
+    return word == "QUOTED-PRINTABLE" or word == "BASE64" or word == "B" or word == "8BIT" or word == "7BIT"
+
+# Reads one unfolded line: [group.]NAME[;parameters]:value.
+fn vc_line(raw: Bytes) -> VcLine:
+    let nothing = VcLine("", [], [], bytes_from_text(""))
+    # The first colon outside quotes. The head is short, so it is looked for as text.
+    var colon = bytes_find(raw, bytes_from_text(":"), 0)
+    while colon > 0 and bytes_count(bytes_slice(raw, 0, colon), bytes_from_text("\"")) % 2 == 1:
+        set colon = bytes_find(raw, bytes_from_text(":"), colon + 1)
+    if colon <= 0:
+        return nothing
+    let head = vc_parts(vc_text(bytes_slice(raw, 0, colon), ""), ";")
+    var name = text_upper(text_trim(head[0]))
+    let dot = text_find(name, ".", 0)
+    if dot >= 0:
+        set name = text_slice(name, dot + 1, len(name))
+    var names: List[Text] = []
+    var values: List[Text] = []
+    for index in range(1, len(head)):
+        let part = text_trim(head[index])
+        let equals = text_find(part, "=", 0)
+        if equals < 0:
+            let word = text_upper(part)
+            if vc_known_encoding(word):
+                set names = list_push(names, "ENCODING")
+            else:
+                set names = list_push(names, "TYPE")
+            set values = list_push(values, part)
+        else:
+            set names = list_push(names, text_upper(text_trim(text_slice(part, 0, equals))))
+            set values = list_push(values, text_replace(text_trim(text_slice(part, equals + 1, len(part))), "\"", ""))
+    return VcLine(name, names, values, bytes_slice(raw, colon + 1, len(raw)))
+
+fn vc_text(data: Bytes, charset: Text) -> Text:
+    if charset != "":
+        match encoding_decode(data, charset):
+            Ok(text):
+                return text
+            Err(problem):
+                return vc_text(data, "")
+    match encoding_utf8_decode(data):
+        Ok(text):
+            return text
+        Err(problem):
+            match encoding_decode(data, "windows-1252"):
+                Ok(text):
+                    return text
+                Err(other):
+                    return text_from_bytes_lossy(data)
+
+fn vc_encoding(line: VcLine) -> Text:
+    return text_upper(vc_parameter(line, "ENCODING"))
+
+# The value as text, its transfer encoding undone, its escapes still in it.
+fn vc_value(line: VcLine) -> Text:
+    var data = line.value
+    if vc_encoding(line) == "QUOTED-PRINTABLE":
+        set data = quoted_printable_decode(data)
+    return vc_text(data, vc_parameter(line, "CHARSET"))
+
+# Cuts a value at `mark` where it is not escaped, and undoes the escapes. An empty mark cuts nowhere.
+fn vc_split(value: Text, mark: Text) -> List[Text]:
+    var out: List[Text] = []
+    var piece: List[Text] = []
+    var at = 0
+    let size = len(value)
+    while at <= size:
+        var slash = text_find(value, "\\", at)
+        var cut = -1
+        if mark != "":
+            set cut = text_find(value, mark, at)
+        if slash >= 0 and (cut < 0 or slash < cut):
+            set piece = list_push(piece, text_slice(value, at, slash))
+            if slash + 1 >= size:
+                set piece = list_push(piece, "\\")
+                set at = size + 1
+                continue
+            let next = text_slice(value, slash + 1, slash + 2)
+            if next == "n" or next == "N":
+                set piece = list_push(piece, "\n")
+            else if next == "\\" or next == "," or next == ";" or next == ":":
+                set piece = list_push(piece, next)
+            else:
+                set piece = list_push(piece, "\\" + next)
+            set at = slash + 2
+            continue
+        if cut >= 0:
+            set piece = list_push(piece, text_slice(value, at, cut))
+            set out = list_push(out, vc_clean(text_join(piece, "")))
+            set piece = []
+            set at = cut + 1
+            continue
+        set piece = list_push(piece, text_slice(value, at, size))
+        set at = size + 1
+    return list_push(out, vc_clean(text_join(piece, "")))
+
+fn vc_clean(text: Text) -> Text:
+    return text_trim(text_replace(text_replace(text, "\r\n", "\n"), "\r", "\n"))
+
+fn vc_whole(line: VcLine) -> Text:
+    return vc_split(vc_value(line), "")[0]
+
+# `parts[index]`, with the parts of a name that hold several joined by a space.
+fn vc_at(parts: List[Text], index: Int) -> Text:
+    if index < len(parts):
+        var words: List[Text] = []
+        for word in text_split(text_replace(parts[index], ",", " "), " "):
+            if word != "":
+                set words = list_push(words, word)
+        return text_join(words, " ")
+    return ""
+
+fn vc_part(parts: List[Text], index: Int) -> Text:
+    if index < len(parts):
+        return parts[index]
+    return ""
+
+record VcKinds:
+    kinds: List[Text]
+    preferred: Bool
+
+fn vc_kinds(line: VcLine) -> VcKinds:
+    var kinds: List[Text] = []
+    var preferred = false
+    for index in range(0, len(line.names)):
+        if line.names[index] == "PREF" and line.values[index] == "1":
+            set preferred = true
+        if line.names[index] == "TYPE":
+            for word in text_split(line.values[index], ","):
+                let kind = text_lower(text_trim(word))
+                if kind == "pref":
+                    set preferred = true
+                else if kind != "" and kind != "internet" and not list_contains(kinds, kind):
+                    set kinds = list_push(kinds, kind)
+    return VcKinds(kinds, preferred)
+
+fn vc_tagged(line: VcLine, value: Text) -> VCardValue:
+    let kinds = vc_kinds(line)
+    return VCardValue(value, kinds.kinds, kinds.preferred)
+
+fn vc_without(value: Text, scheme: Text) -> Text:
+    if len(value) >= len(scheme) and text_lower(text_slice(value, 0, len(scheme))) == scheme:
+        return text_slice(value, len(scheme), len(value))
+    return value
+
+fn vc_photo(card: VCard, line: VcLine, limits: VCardLimits) -> Result[VCard, StdError]:
+    var next = card
+    let encoding = vc_encoding(line)
+    var packed = line.value
+    var kind = text_lower(vc_parameter(line, "TYPE"))
+    if encoding != "B" and encoding != "BASE64":
+        let value = text_trim(vc_value(line))
+        if text_lower(text_slice(value + "     ", 0, 5)) != "data:":
+            set next.photo_url = value
+            return Ok(next)
+        let comma = text_find(value, ",", 0)
+        var about = ""
+        if comma > 5:
+            set about = text_lower(text_slice(value, 5, comma))
+        if text_find(about, ";base64", 0) < 0:
+            set next.unknown = list_push(next.unknown, "PHOTO")
+            return Ok(next)
+        set kind = text_slice(about, 0, text_find(about, ";", 0))
+        set packed = bytes_from_text(text_slice(value, comma + 1, len(value)))
+    var text = text_from_bytes_lossy(packed)
+    for blank in [" ", "\t", "\r", "\n"]:
+        set text = text_replace(text, blank, "")
+    if len(text) // 4 * 3 > limits.max_photo:
+        return Err(vc_error("E_VCARD_LIMIT", "a picture is larger than " + int_to_text(limits.max_photo) + " bytes"))
+    while len(text) % 4 != 0:
+        set text = text + "="
+    match base64_decode(text):
+        Ok(data):
+            set next.photo = data
+            if kind != "" and text_find(kind, "/", 0) < 0:
+                set kind = "image/" + kind
+            set next.photo_type = kind
+        Err(problem):
+            set next.unknown = list_push(next.unknown, "PHOTO")
+    return Ok(next)
+
+fn vc_set(card: VCard, line: VcLine, limits: VCardLimits) -> Result[VCard, StdError]:
+    var next = card
+    let name = line.name
+    if name == "VERSION":
+        set next.version = vc_whole(line)
+    else if name == "FN":
+        if next.name == "":
+            set next.name = vc_whole(line)
+    else if name == "N":
+        let parts = vc_split(vc_value(line), ";")
+        set next.family = vc_at(parts, 0)
+        set next.given = vc_at(parts, 1)
+        set next.additional = vc_at(parts, 2)
+        set next.prefix = vc_at(parts, 3)
+        set next.suffix = vc_at(parts, 4)
+    else if name == "NICKNAME":
+        for word in vc_split(vc_value(line), ","):
+            if word != "":
+                set next.nicknames = list_push(next.nicknames, word)
+    else if name == "EMAIL":
+        let value = vc_without(vc_whole(line), "mailto:")
+        if value != "":
+            set next.emails = list_push(next.emails, vc_tagged(line, value))
+    else if name == "TEL":
+        let value = vc_without(vc_whole(line), "tel:")
+        if value != "":
+            set next.phones = list_push(next.phones, vc_tagged(line, value))
+    else if name == "ADR":
+        let parts = vc_split(vc_value(line), ";")
+        let kinds = vc_kinds(line)
+        let address = VCardAddress(vc_part(parts, 0), vc_part(parts, 1), vc_part(parts, 2), vc_part(parts, 3), vc_part(parts, 4), vc_part(parts, 5), vc_part(parts, 6), kinds.kinds, kinds.preferred)
+        if text_join(parts, "") != "":
+            set next.addresses = list_push(next.addresses, address)
+    else if name == "ORG":
+        if len(next.organisation) == 0:
+            for part in vc_split(vc_value(line), ";"):
+                if part != "":
+                    set next.organisation = list_push(next.organisation, part)
+    else if name == "TITLE":
+        set next.title = vc_whole(line)
+    else if name == "ROLE":
+        set next.role = vc_whole(line)
+    else if name == "NOTE":
+        let value = vc_whole(line)
+        if next.note != "" and value != "":
+            set next.note = next.note + "\n" + value
+        else if value != "":
+            set next.note = value
+    else if name == "BDAY":
+        set next.birthday = vc_whole(line)
+    else if name == "URL":
+        let value = vc_whole(line)
+        if value != "":
+            set next.urls = list_push(next.urls, vc_tagged(line, value))
+    else if name == "UID":
+        set next.uid = vc_whole(line)
+    else if name == "KIND" or name == "X-ADDRESSBOOKSERVER-KIND":
+        set next.kind = text_lower(vc_whole(line))
+    else if name == "CATEGORIES":
+        for word in vc_split(vc_value(line), ","):
+            if word != "":
+                set next.categories = list_push(next.categories, word)
+    else if name == "PHOTO":
+        return vc_photo(next, line, limits)
+    else if name == "PRODID" or name == "REV":
+        return Ok(next)
+    else if not list_contains(next.unknown, name):
+        set next.unknown = list_push(next.unknown, name)
+    return Ok(next)
+
+fn vc_named(card: VCard) -> VCard:
+    var next = card
+    if next.name != "":
+        return next
+    var parts: List[Text] = []
+    for part in [card.prefix, card.given, card.additional, card.family, card.suffix]:
+        if part != "":
+            set parts = list_push(parts, part)
+    if len(parts) > 0:
+        set next.name = text_join(parts, " ")
+    else if len(card.organisation) > 0:
+        set next.name = card.organisation[0]
+    else if len(card.emails) > 0:
+        set next.name = card.emails[0].value
+    else if len(card.phones) > 0:
+        set next.name = card.phones[0].value
+    return next
+
+# The end of the line at `at` (before its line end) and where the next one starts.
+record VcEnd:
+    end: Int
+    next: Int
+
+fn vc_line_end(data: Bytes, at: Int) -> VcEnd:
+    let newline = bytes_find(data, bytes_from_text("\n"), at)
+    if newline < 0:
+        return VcEnd(len(data), len(data))
+    if newline > at and bytes_to_ints(bytes_slice(data, newline - 1, newline))[0] == 13:
+        return VcEnd(newline - 1, newline + 1)
+    return VcEnd(newline, newline + 1)
+
+fn vc_first(data: Bytes, at: Int) -> Int:
+    if at >= len(data):
+        return -1
+    return bytes_to_ints(bytes_slice(data, at, at + 1))[0]
+
+pub fn vcard_parse(source: Bytes, limits: VCardLimits) -> Result[VCards, StdError]:
+    if len(source) > limits.max_bytes:
+        return Err(vc_error("E_VCARD_LIMIT", "the file is larger than " + int_to_text(limits.max_bytes) + " bytes"))
+    var data = source
+    if len(source) >= 2:
+        let mark = bytes_to_ints(bytes_slice(source, 0, 2))
+        if mark[0] == 255 and mark[1] == 254:
+            set data = bytes_from_text(vc_text(bytes_slice(source, 2, len(source)), "utf-16le"))
+        if mark[0] == 254 and mark[1] == 255:
+            set data = bytes_from_text(vc_text(bytes_slice(source, 2, len(source)), "utf-16be"))
+        if mark[0] == 239 and mark[1] == 187:
+            set data = bytes_slice(source, 3, len(source))
+    var cards: List[VCard] = []
+    var unread: List[Text] = []
+    var card = vc_empty()
+    var open = false
+    var depth = 0
+    var after_agent = false
+    var at = 0
+    let size = len(data)
+    while at < size:
+        var end = vc_line_end(data, at)
+        if end.end == at:
+            set at = end.next
+            continue
+        var pieces: List[Bytes] = [bytes_slice(data, at, end.end)]
+        set at = end.next
+        # A folded line goes on after one space or tab. In quoted-printable a line that ends in "="
+        # goes on with no space.
+        let head = vc_line(pieces[0])
+        let quoted = vc_encoding(head) == "QUOTED-PRINTABLE"
+        while at < size:
+            let first = vc_first(data, at)
+            let last = pieces[len(pieces) - 1]
+            if quoted:
+                if len(last) == 0 or vc_first(last, len(last) - 1) != 61:
+                    break
+                set pieces = list_set(pieces, len(pieces) - 1, bytes_slice(last, 0, len(last) - 1))
+                set end = vc_line_end(data, at)
+                set pieces = list_push(pieces, bytes_slice(data, at, end.end))
+                set at = end.next
+                continue
+            if first != 32 and first != 9:
+                break
+            set end = vc_line_end(data, at)
+            set pieces = list_push(pieces, bytes_slice(data, at + 1, end.end))
+            set at = end.next
+        var line = head
+        if len(pieces) > 1:
+            set line = vc_line(bytes_join(pieces))
+        if line.name == "":
+            continue
+        let word = text_upper(text_trim(text_from_bytes_lossy(bytes_slice(line.value, 0, vc_least(len(line.value), 20)))))
+        if line.name == "BEGIN" and word == "VCARD":
+            if open:
+                # A card inside a card (AGENT in 2.1) is not a contact of its own.
+                if after_agent or depth > 0:
+                    set depth = depth + 1
+                else:
+                    set unread = list_push(unread, vc_unended(card))
+                    set card = vc_empty()
+            else:
+                set open = true
+                set depth = 0
+                set card = vc_empty()
+            set after_agent = false
+            continue
+        if not open:
+            continue
+        set after_agent = line.name == "AGENT"
+        if line.name == "END" and word == "VCARD":
+            if depth > 0:
+                set depth = depth - 1
+                continue
+            set open = false
+            set card = vc_named(card)
+            if card.name == "":
+                set unread = list_push(unread, "a contact with no name, address or number")
+            else:
+                set cards = list_push(cards, card)
+            if len(cards) > limits.max_cards:
+                return Err(vc_error("E_VCARD_LIMIT", "more than " + int_to_text(limits.max_cards) + " contacts"))
+            continue
+        if depth == 0:
+            set card = vc_set(card, line, limits)?
+    if open:
+        set unread = list_push(unread, vc_unended(card))
+    if len(cards) == 0 and len(unread) == 0:
+        return Err(vc_error("E_VCARD_PARSE", "the text holds no vCard"))
+    return Ok(VCards(cards, unread))
+
+fn vc_least(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn vc_unended(card: VCard) -> Text:
+    let named = vc_named(card)
+    if named.name == "":
+        return "a contact that never ends"
+    return named.name + ": the contact never ends"

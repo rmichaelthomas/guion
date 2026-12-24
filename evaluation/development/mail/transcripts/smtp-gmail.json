@@ -1,0 +1,68 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "220 smtp.gmail.com ESMTP a1 - gsmtp\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "[127.0.0.1]"
+ ],
+ [
+  "server",
+  "250-smtp.gmail.com at your service, [192.0.2.1]\r\n250-SIZE 35882577\r\n250-8BITMIME\r\n250-AUTH LOGIN PLAIN XOAUTH2 PLAIN-CLIENTTOKEN OAUTHBEARER XOAUTH\r\n250-ENHANCEDSTATUSCODES\r\n250-PIPELINING\r\n250-CHUNKING\r\n250 SMTPUTF8\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "rob@gmail.com",
+  "pass"
+ ],
+ [
+  "server",
+  "235 2.7.0 Accepted\r\n"
+ ],
+ [
+  "call",
+  "send",
+  "rob@gmail.com",
+  "a@x.com,b@y.com",
+  "Subject: x\r\n\r\n.dot\r\n..two\r\nend"
+ ],
+ [
+  "server",
+  "250 2.1.0 OK a1 - gsmtp\r\n"
+ ],
+ [
+  "server",
+  "250 2.1.5 OK\r\n"
+ ],
+ [
+  "server",
+  "250 2.1.5 OK\r\n"
+ ],
+ [
+  "server",
+  "354 Go ahead\r\n"
+ ],
+ [
+  "server",
+  "250 2.0.0 OK  1766500000 a1 - gsmtp\r\n"
+ ],
+ [
+  "call",
+  "quit"
+ ],
+ [
+  "server",
+  "221 2.0.0 closing connection\r\n"
+ ]
+]

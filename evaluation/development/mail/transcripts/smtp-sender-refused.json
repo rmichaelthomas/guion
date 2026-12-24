@@ -1,0 +1,38 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "220 hi\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "server",
+  "250-mail.example.com\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250-SMTPUTF8\r\n250-ENHANCEDSTATUSCODES\r\n250 AUTH PLAIN LOGIN\r\n"
+ ],
+ [
+  "call",
+  "send",
+  "a@x.com",
+  "b@x.com",
+  "Subject: x\r\n\r\n.dot\r\n..two\r\nend"
+ ],
+ [
+  "server",
+  "530 5.7.0 Authentication required\r\n"
+ ],
+ [
+  "server",
+  "250 reset\r\n"
+ ]
+]

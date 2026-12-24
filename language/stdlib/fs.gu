@@ -57,6 +57,11 @@ pub fn fs_kind(path: Text) -> Result[Text, FileError]:
 pub fn fs_size(path: Text) -> Result[Int, FileError]:
     return native_fs_size(path)
 
+# At most `length` bytes of a file from byte `start`: fewer when the file ends first, none past its
+# end. One read is at most 16 MiB (R_FILE_READ), so a large file is read in turns without being held.
+pub fn fs_read_range(path: Text, start: Int, length: Int) -> Result[Bytes, FileError]:
+    return native_fs_read_range(path, int_to_text(start), int_to_text(length))
+
 pub fn fs_modified_ms(path: Text) -> Result[Int, FileError]:
     return native_fs_modified_ms(path)
 
