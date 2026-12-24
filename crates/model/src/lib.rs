@@ -2213,7 +2213,14 @@ mod tests {
 
     #[test]
     fn workbook_scans_are_gated_on_format_118() {
-        for function in [FramesFunction::XlsxSheet, FramesFunction::XlsxSharedStrings] {
+        for function in [
+            FramesFunction::XlsxSheet,
+            FramesFunction::XlsxSharedStrings,
+            FramesFunction::Moments,
+            FramesFunction::RoundEven,
+            FramesFunction::RunningExtreme,
+            FramesFunction::ArrowColumn,
+        ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
             assert_eq!(
@@ -9585,7 +9592,7 @@ impl Artifact {
         {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
-                "the frames package's workbook scans require artifact format 118",
+                "the frames package's workbook scans and column kernels require artifact format 118",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {

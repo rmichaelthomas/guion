@@ -427,6 +427,7 @@ native_archive_zip_pack(List[Text], List[Bytes], List[Int], List[Int], List[Text
 native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], List[Text], Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
+native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -585,6 +586,7 @@ native_math_sin(Float64) -> Float64
 native_math_sinh(Float64) -> Float64
 native_math_tan(Float64) -> Float64
 native_math_tanh(Float64) -> Float64
+native_moments(Array[f64]) -> Array[f64]
 native_net_close(Int) -> Result[Unit, List[Text]]
 native_net_local_port(Int) -> Result[Int, List[Text]]
 native_net_peer_address(Int) -> Result[Text, List[Text]]
@@ -657,6 +659,8 @@ native_regex_split(Text, Text) -> Result[List[Text], Text]
 native_regex_split_limit(Text, Int, Text, Int) -> Result[List[Text], Record[StdError]]
 native_regex_sub(Text, Int, Text, Text, Int) -> Result[Text, Record[StdError]]
 native_render_rows(List[Array[i64]], List[Array[f64]], List[Array[bool]], List[List[Text]], List[Text]) -> Text
+native_round_even(Array[f64], Float64, Bool) -> Array[f64]
+native_running_extreme(Array[f64], Array[bool], Bool) -> Array[f64]
 native_runtime_limit(Text) -> Int
 native_sas_expand(Bytes, Array[i64], Array[i64], Int, Int) -> Result[Bytes, Record[StdError]]
 native_sas_pages(Bytes, Int, Int, Int, Int, Int, Int) -> Result[Array[i64], Record[StdError]]
@@ -2775,4 +2779,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:e6fbb88ab80385507b7d93f622da47b6be9c0f98313b9aa65c18091c6a3a8ce8. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:d2f357e08e95245e9215b1bbaa54878fda820af4bf076165ad4fc0e3a25dfb57. Validated by `cargo xtask agent-reference --check`. -->

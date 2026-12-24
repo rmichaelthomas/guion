@@ -3954,9 +3954,9 @@ mod rolling_tests {
             bounds.extend((0..n).map(|row| row as i64 + 1));
             bounds.extend(&present);
             let args = [
-                array(ArrayData::F64(values.clone().into()), n),
-                array(ArrayData::I64(bounds.into()), 3 * n),
-                array(ArrayData::F64(vec![1.0].into()), 1),
+                array(ArrayData::F64(values.clone()), n),
+                array(ArrayData::I64(bounds), 3 * n),
+                array(ArrayData::F64(vec![1.0]), 1),
             ];
             let out = rolling(ArrayFunction::RollingMax, &args, &mut |_| Ok(()))
                 .unwrap_or_else(|_| panic!("the rolling maximum"));
@@ -3971,7 +3971,9 @@ mod rolling_tests {
                 let best = (from..=row)
                     .filter(|at| present[*at] != 0)
                     .map(|at| values[at])
-                    .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))));
+                    .fold(None, |best: Option<f64>, v| {
+                        Some(best.map_or(v, |b| b.max(v)))
+                    });
                 assert_eq!(out[n + row], f64::from(u8::from(best.is_some())));
                 assert_eq!(out[row], best.unwrap_or(0.0));
             }

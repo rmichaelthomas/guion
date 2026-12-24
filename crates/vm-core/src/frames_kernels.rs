@@ -9,7 +9,7 @@ fn invalid(what: &str, span: Span) -> RuntimeError {
     RuntimeError::new("R_TYPE_INVALID", format!("expected {what}"), span)
 }
 
-pub(crate) fn floats<'a>(value: &'a Value, span: Span) -> Result<&'a [f64], RuntimeError> {
+pub(crate) fn floats(value: &Value, span: Span) -> Result<&[f64], RuntimeError> {
     match value {
         Value::Array(array) => match &array.data {
             ArrayData::F64(items) => Ok(items),
