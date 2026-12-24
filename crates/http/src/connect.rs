@@ -1,7 +1,7 @@
 //! Opening connections and keeping them for the next request.
 
 use crate::proxy::Proxy;
-use crate::transport::{would_block, Tls, Transport};
+use crate::transport::{would_block, Socket, Tls, Transport, POLLED};
 use crate::{failed, Control, Error, Url, SLICE};
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -81,7 +81,7 @@ impl Connection {
             tcp.peek(&mut [0]),
             Err(error) if error.kind() == ErrorKind::WouldBlock
         );
-        quiet && tcp.set_nonblocking(false).is_ok()
+        quiet && tcp.set_nonblocking(POLLED).is_ok()
     }
 
     pub(crate) fn open(
@@ -120,7 +120,7 @@ impl Connection {
 
 /// A TCP connection to `host`. Name lookup and connect run on their own threads, so that the
 /// deadline and cancel check hold while the system calls are still waiting.
-fn tcp(host: &str, port: u16, control: Control<'_>) -> Result<TcpStream, Error> {
+fn tcp(host: &str, port: u16, control: Control<'_>) -> Result<Socket, Error> {
     let name = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -142,12 +142,7 @@ fn tcp(host: &str, port: u16, control: Control<'_>) -> Result<TcpStream, Error> 
             Err(RecvTimeoutError::Disconnected) => return Err(failed("connecting failed")),
         }
     };
-    stream
-        .set_nodelay(true)
-        .and_then(|()| stream.set_read_timeout(Some(SLICE)))
-        .and_then(|()| stream.set_write_timeout(Some(SLICE)))
-        .map_err(|error| failed(format!("cannot configure the socket: {error}")))?;
-    Ok(stream)
+    Socket::new(stream).map_err(|error| failed(format!("cannot configure the socket: {error}")))
 }
 
 /// Connects to the first of the host's addresses that answers. An address that is slow has the

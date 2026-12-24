@@ -1,21 +1,82 @@
 //! A byte stream to a server: TCP, or TLS over another transport (over TCP, or over a TLS
 //! tunnel through an HTTPS proxy). Reads and writes wait at most [`SLICE`](crate::SLICE) and then
 //! report `WouldBlock`, so that the caller can look at its deadline.
+//!
+//! The wait is the socket's own timeout, except on Windows, where a socket is left in an
+//! undefined state by a timed-out call: there the socket does not block, and the wait is a sleep
+//! that grows from a few microseconds up to the slice.
 
-use crate::{failed, Control, Error};
+use crate::{failed, Control, Error, SLICE};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) trait Transport: Read + Write + Send {
     fn tcp(&self) -> &TcpStream;
 }
 
-impl Transport for TcpStream {
+/// Whether sockets are polled rather than given timeouts.
+pub(crate) const POLLED: bool = cfg!(windows);
+const SHORTEST_PAUSE: Duration = Duration::from_micros(20);
+
+pub(crate) struct Socket {
+    stream: TcpStream,
+    pause: Duration,
+}
+
+impl Socket {
+    pub(crate) fn new(stream: TcpStream) -> io::Result<Socket> {
+        stream.set_nodelay(true)?;
+        if POLLED {
+            stream.set_nonblocking(true)?;
+        } else {
+            stream.set_read_timeout(Some(SLICE))?;
+            stream.set_write_timeout(Some(SLICE))?;
+        }
+        Ok(Socket {
+            stream,
+            pause: SHORTEST_PAUSE,
+        })
+    }
+
+    fn paced(&mut self, result: io::Result<usize>) -> io::Result<usize> {
+        if POLLED {
+            match &result {
+                Err(error) if would_block(error) => {
+                    std::thread::sleep(self.pause);
+                    self.pause = (self.pause * 2).min(SLICE);
+                }
+                _ => self.pause = SHORTEST_PAUSE,
+            }
+        }
+        result
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let result = self.stream.read(buffer);
+        self.paced(result)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let result = self.stream.write(data);
+        self.paced(result)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl Transport for Socket {
     fn tcp(&self) -> &TcpStream {
-        self
+        &self.stream
     }
 }
 
