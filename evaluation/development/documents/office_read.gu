@@ -1,0 +1,46 @@
+# Reads each office document named and writes what it holds. `office/make_marks.py` and
+# `office/README.md` say where the files come from.
+import "std:document"
+import "std:types"
+
+fn shown(path: Text) -> Int:
+    print("==== " + path)
+    let data = unwrap(read_bytes(path))
+    match document_read(data, "", true):
+        Err(problem):
+            print(problem.code + " " + problem.message)
+        Ok(found):
+            print(found.format + " images " + to_text(len(found.images)) + " notes " + to_text(len(found.notes)) + " comments " + to_text(len(found.comments)))
+            print(document_to_text(found))
+            for comment in found.comments:
+                print("comment by " + comment.author + ": " + document_blocks_text(comment.blocks))
+            for change in found.changes:
+                print(change.kind + " by " + change.author + ": " + change.text)
+            if len(found.headers) > 0:
+                print("header: " + document_blocks_text(found.headers))
+            if len(found.footers) > 0:
+                print("footer: " + document_blocks_text(found.footers))
+            match map_get(found.properties, "title"):
+                Some(title):
+                    print("title: " + title)
+                None:
+                    print("no title")
+    return 0
+
+fn main() -> Int:
+    for path in args():
+        let done = shown(path)
+    let marks = unwrap(document_read(unwrap(read_bytes("office/marks.docx"))))
+    print(document_to_html(marks))
+    print(rtf_text(bytes_from_text("{\\rtf1 plain}")).plain)
+    match document_read(bytes_from_text("not a document")):
+        Err(problem):
+            print(problem.code)
+        Ok(found):
+            print("read")
+    match document_read_limited(unwrap(read_bytes("office/a.docx")), "", false, DocumentLimits(1000000, 1000000, 5, 1000000, 1000000)):
+        Err(problem):
+            print(problem.code)
+        Ok(found):
+            print("read")
+    return 0

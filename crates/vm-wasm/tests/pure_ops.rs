@@ -2318,3 +2318,29 @@ fn main() -> Int:
         &["first line\nsecond", "|686|Times-Roman|E_PDF_READ"],
     )
 }
+
+#[test]
+fn browser_document_reading_matches_native() {
+    agree(
+        "document-read",
+        r#"import "std:document"
+import "std:types"
+
+fn transcript() -> Text:
+    let rtf = bytes_from_text("{\\rtf1\\ansi One \\b two\\b0\\par Three\\cell Four\\cell\\row}")
+    let found = unwrap(document_read(rtf))
+    var problem = ""
+    match document_read(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(d):
+            set problem = d.format
+    return f"{document_to_html(found)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["<p>One <strong>two</strong></p>\n<table>\n<tr><td><p>Three</p>\n</td><td><p>Four</p>\n</td></tr>\n</table>\n", "|E_DOCUMENT_UNSUPPORTED"],
+    )
+}

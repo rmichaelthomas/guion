@@ -8997,10 +8997,16 @@ pub enum DocumentFunction {
     /// text, 2 for positioned runs and 4 for the outline; pages are counted from 0, and a count
     /// of 0 is all of them from `first`.
     PdfRead,
+    /// `(data: Bytes, format: Text, parts: Int, limits: List[Int])` ->
+    /// `Result[Record[Document], Record[StdError]]`: an office document as blocks. `format` is
+    /// "" to tell from the bytes; `parts` 1 lists tracked changes.
+    DocumentRead,
+    /// `(data: Bytes)` -> `Record[RtfText]`: the words of an RTF text, or the HTML inside it.
+    RtfText,
 }
 
 impl DocumentFunction {
-    pub const ALL: [Self; 1] = [Self::PdfRead];
+    pub const ALL: [Self; 3] = [Self::PdfRead, Self::DocumentRead, Self::RtfText];
 
     pub fn code(self) -> u8 {
         self as u8
@@ -9013,6 +9019,8 @@ impl DocumentFunction {
     pub fn op_name(self) -> &'static str {
         match self {
             Self::PdfRead => "PdfRead",
+            Self::DocumentRead => "DocumentRead",
+            Self::RtfText => "RtfText",
         }
     }
 
@@ -9034,6 +9042,8 @@ impl DocumentFunction {
                 Type::Int,
                 limits,
             ],
+            Self::DocumentRead => vec![Type::Bytes, Type::Text, Type::Int, limits],
+            Self::RtfText => vec![Type::Bytes],
         }
     }
 
@@ -9051,6 +9061,8 @@ impl DocumentFunction {
         };
         match self {
             Self::PdfRead => fallible("PdfContent"),
+            Self::DocumentRead => fallible("Document"),
+            Self::RtfText => Type::Record("RtfText".into()),
         }
     }
 }

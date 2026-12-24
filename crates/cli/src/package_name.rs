@@ -23,6 +23,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "csv",
     "currency-data",
     "decimal",
+    "document",
     "encoding",
     "font",
     "formula",

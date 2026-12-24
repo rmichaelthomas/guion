@@ -62,3 +62,37 @@ fn what_std_pdf_writes_it_reads_back() {
     let report = guion(&scratch.0, &["run", "pdf_roundtrip.gu", "fixture.ttf"]);
     assert_eq!(report, expected("pdf_roundtrip.txt"));
 }
+
+#[test]
+fn std_document_reads_each_office_format() {
+    let scratch = Scratch::new("office");
+    scratch.copy("evaluation/development/documents/office_read.gu");
+    std::fs::create_dir(scratch.0.join("office")).unwrap();
+    let files = [
+        "a.docx",
+        "a.pptx",
+        "a.odt",
+        "a.ods",
+        "a.odp",
+        "t.docx",
+        "t.odt",
+        "t.rtf",
+        "t.doc",
+        "marks.docx",
+        "marks.odt",
+        "poi-61586.doc",
+    ];
+    for file in files {
+        std::fs::copy(
+            root()
+                .join("evaluation/development/documents/office")
+                .join(file),
+            scratch.0.join("office").join(file),
+        )
+        .unwrap();
+    }
+    let paths: Vec<String> = files.iter().map(|f| format!("office/{f}")).collect();
+    let mut args = vec!["run", "office_read.gu"];
+    args.extend(paths.iter().map(String::as_str));
+    assert_eq!(guion(&scratch.0, &args), expected("office_read.txt"));
+}

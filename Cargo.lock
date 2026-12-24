@@ -916,6 +916,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-office"
+version = "0.16.0"
+dependencies = [
+ "guion-encodings",
+ "guion-xml",
+]
+
+[[package]]
 name = "guion-pdf"
 version = "0.16.0"
 dependencies = [
@@ -997,6 +1005,7 @@ dependencies = [
  "guion-ical",
  "guion-json",
  "guion-model",
+ "guion-office",
  "guion-pdf",
  "guion-regex",
  "guion-toml",

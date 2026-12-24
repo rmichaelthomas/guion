@@ -5,6 +5,8 @@
 //! Every limit a guest passes is capped by the instance's own ceilings, and what a read returns
 //! is charged to the allocation limit.
 
+mod office;
+
 use crate::{Budget, VmLimits};
 use guion_model::{BigInt, DocumentFunction, Float64, RuntimeError, Shared, Span, TextMap, Value};
 
@@ -132,6 +134,8 @@ pub fn run_document(
     };
     match function {
         DocumentFunction::PdfRead => pdf_read(&operands, vm, budget),
+        DocumentFunction::DocumentRead => office::document_read(&operands, vm, budget),
+        DocumentFunction::RtfText => office::rtf_text(&operands, budget),
     }
 }
 

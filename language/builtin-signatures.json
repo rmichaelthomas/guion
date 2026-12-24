@@ -6499,6 +6499,25 @@
       ],
       "result": "Result[Record[PdfContent], Record[StdError]]",
       "operation": "PdfRead"
+    },
+    {
+      "name": "native_document_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[Document], Record[StdError]]",
+      "operation": "DocumentRead"
+    },
+    {
+      "name": "native_rtf_text",
+      "parameters": [
+        "Bytes"
+      ],
+      "result": "Record[RtfText]",
+      "operation": "RtfText"
     }
   ]
 }
