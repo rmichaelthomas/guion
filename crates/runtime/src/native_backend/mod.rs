@@ -7350,7 +7350,7 @@ fn native_fn_type_ok(ty: &Type, records: &[guion_model::RecordDefinition]) -> bo
 
 /// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
 /// call.
-fn function_value_targets(functions: &[Function]) -> Vec<usize> {
+pub(crate) fn function_value_targets(functions: &[Function]) -> Vec<usize> {
     let mut targets: Vec<usize> = functions
         .iter()
         .flat_map(|function| function.code.iter())

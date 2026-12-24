@@ -212,3 +212,33 @@ fn main() -> Int:
         );
     }
 }
+
+/// `return a + b` extends `a` in place only where the interpreter does: a call through a
+/// function value lets go of nothing, a direct `set s = f(s)` does.
+#[cfg(feature = "jit")]
+#[test]
+fn a_returned_concatenation_is_charged_as_the_interpreter_charges_it() {
+    for (label, call) in [
+        ("through-a-value", "f(s, i)"),
+        ("direct", "add(add(\"\", i) + s, i)"),
+    ] {
+        let source = format!(
+            "fn add(a: Text, b: Int) -> Text:
+    return a + \"ab\"
+
+fn main() -> Int:
+    let f = add
+    var s = \"\"
+    var i = 0
+    while i < 30:
+        set s = {call}
+        set i = i + 1
+    print(len(s) + len(f(s, 0)))
+    return 0
+"
+        );
+        // Only the call through a value is sure to run in machine code.
+        compile_value_bound_loops();
+        same_tiers(label, &source, label == "through-a-value").unwrap();
+    }
+}
