@@ -30,7 +30,9 @@ This compatibility is a migration aid, not a guarantee that old names will remai
 
 A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its constructor needs the new fields (`VCard.other`, `CalendarFull.zones`, `CalendarFullEvent.other`, each a list, `[]` for none); these readers' records are otherwise unchanged. New names in `std:time`, `std:calendar` and `std:vcard` can be shadowed by a program's own functions.
 
-- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
+Guion's own HTTP client and URL parser behave as before, with these differences. A response whose end could be read two ways is `R_HTTP_REQUEST`, a URL with a line break inside it is `R_HTTP_URL`, registry and package commands given a `socks` proxy say that it is not supported, and an ASCII domain is taken as it is, so a host such as `xn--a` is no longer an invalid URL.
+
+- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html` and two `Frames` function codes (56 and 57), the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
 
 ## Moving from 0.15.0 to 0.16.0
 
@@ -38,7 +40,6 @@ Nothing is removed or renamed, and no word is newly reserved. Programs written f
 
 Three checks can report what they passed over before: `guion fmt` puts no space after an opening bracket and, like `guion lint`, takes every file of a project, so run `guion fmt` once; an option a command does not have, or a second path, is an error; and `guion inspect --flows` and `guion terms check` follow labels through whole records and error messages.
 
-- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. Format 118 adds two `Frames` function codes (56 and 57): the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs. An older runtime refuses such an artifact with `E_ARTIFACT_VERSION`.
 - **Artifact format 117.** The runtime reads formats 14 through 117 and writes 117. Each record entry now lists the variants of its `enum`, which is what lets a value print as written. It also adds the instructions behind `to_text`, `format_float`, `text_repeat`, `text_pad_left`, `text_pad_right`, f-text formats and the values of a failed `assert`. It adds `Constant`, a value worked out when the program is built and held once. It adds the instructions behind `list_insert`, `list_remove`, `map_remove`, `map_keys`, `map_values` and the set functions, and changing such a value in place. An older runtime refuses a format 117 artifact with `E_ARTIFACT_VERSION`; older artifacts load and print as before.
 
 ## Moving from 0.14.0 to 0.15.0
