@@ -144,8 +144,17 @@ fn head_end(bytes: &[u8], from: usize) -> Option<usize> {
 fn read_head(connection: &mut Connection, control: Control<'_>) -> Result<Head, Error> {
     let mut total = 0;
     loop {
-        let mut scanned = 0;
+        let mut scanned: usize = 0;
         let end = loop {
+            // Empty lines before a status line are read past (RFC 9112 section 2.2).
+            let blank = connection
+                .buffer
+                .iter()
+                .take_while(|&&b| b == b'\r' || b == b'\n')
+                .count();
+            total += blank;
+            connection.buffer.drain(..blank);
+            scanned = scanned.saturating_sub(blank);
             if let Some(end) = head_end(&connection.buffer, scanned) {
                 break end;
             }

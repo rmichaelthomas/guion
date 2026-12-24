@@ -165,6 +165,8 @@ fn length_chunked_and_close_delimited_bodies_are_read() {
         body_of(b"HTTP/1.1 200\nContent-Length: 2\n\nhi", false).unwrap(),
         b"hi"
     );
+    let blank = b"\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    assert_eq!(body_of(blank, false).unwrap(), b"hi");
 }
 
 #[test]
