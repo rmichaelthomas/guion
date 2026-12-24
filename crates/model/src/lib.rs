@@ -7439,6 +7439,13 @@ pub enum FramesFunction {
     /// valid row the largest (or smallest) valid value up to that row, a later tie taking the place of
     /// an earlier one; 0 at a row that is not valid. Pure.
     RunningExtreme,
+    /// `(bodies: List[Bytes], plan: Array[i64], kind: Int, limit: Int)` -> `ColumnParts` (format 118): one
+    /// column of an Arrow IPC file from the buffers of all its record batches. `plan` holds ten numbers
+    /// for each batch: the body, the rows, the nulls, the codec (-1 none, 0 LZ4, 1 Zstandard) and the
+    /// offset and length of the validity, value or offset, and data buffers. `kind` is 0 int64, 1
+    /// float64, 2 bool, 3 utf8, 4 large utf8; `limit` is the most one buffer may unpack to. `ok` is
+    /// false for anything wrong or over a limit. Pure.
+    ArrowColumn,
 }
 
 impl FramesFunction {
@@ -7503,6 +7510,7 @@ impl FramesFunction {
             | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
             FramesFunction::XlsxSheet
             | FramesFunction::XlsxSharedStrings
+            | FramesFunction::ArrowColumn
             | FramesFunction::RunningExtreme
             | FramesFunction::RoundEven
             | FramesFunction::Moments => Self::XLSX_FIRST_FORMAT,
@@ -7510,7 +7518,7 @@ impl FramesFunction {
         }
     }
 
-    pub const ALL: [FramesFunction; 61] = [
+    pub const ALL: [FramesFunction; 62] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7572,6 +7580,7 @@ impl FramesFunction {
         FramesFunction::Moments,
         FramesFunction::RoundEven,
         FramesFunction::RunningExtreme,
+        FramesFunction::ArrowColumn,
     ];
 
     pub fn code(self) -> u8 {
@@ -7642,6 +7651,7 @@ impl FramesFunction {
             FramesFunction::PickleTextsRange => "PickleTextsRange",
             FramesFunction::XlsxSheet => "XlsxSheet",
             FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
+            FramesFunction::ArrowColumn => "ArrowColumn",
             FramesFunction::RunningExtreme => "RunningExtreme",
             FramesFunction::RoundEven => "RoundEven",
             FramesFunction::Moments => "Moments",
@@ -7707,6 +7717,7 @@ impl FramesFunction {
                 | FramesFunction::LzfDecompress
                 | FramesFunction::XlsxSheet
                 | FramesFunction::XlsxSharedStrings
+                | FramesFunction::ArrowColumn
                 | FramesFunction::RunningExtreme
                 | FramesFunction::RoundEven
                 | FramesFunction::Moments
@@ -7722,6 +7733,12 @@ impl FramesFunction {
         let reader = Type::NativeResource("FileReader".into());
         let keys = Type::Record("ParquetKeys".into());
         match self {
+            FramesFunction::ArrowColumn => vec![
+                Type::List(Box::new(Type::Bytes)),
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
             FramesFunction::RunningExtreme => vec![
                 Type::Array(ElementType::F64),
                 Type::Array(ElementType::Bool),
@@ -7970,6 +7987,7 @@ impl FramesFunction {
             FramesFunction::Moments => Type::Array(ElementType::F64),
             FramesFunction::RoundEven => Type::Array(ElementType::F64),
             FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
+            FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
             FramesFunction::RuntimeLimit => Type::Int,
             FramesFunction::BytesGather => Type::Result(
                 Box::new(Type::Bytes),

@@ -91,11 +91,11 @@ impl Hasher for TextHasher {
 
 /// The distinct texts seen, in order of first appearance, kept end to end in one buffer, and a
 /// table from a text's hash to its code.
-struct Dictionary {
+pub(crate) struct Dictionary {
     bytes: Vec<u8>,
-    ends: Vec<usize>,
+    pub(crate) ends: Vec<usize>,
     slots: Vec<u32>,
-    hashes: Vec<u64>,
+    pub(crate) hashes: Vec<u64>,
     mask: usize,
 }
 
@@ -110,7 +110,7 @@ fn hash_text(text: &str) -> u64 {
 impl Dictionary {
     /// A dictionary for about `rows` texts, whose table is big enough that the common case of
     /// many distinct texts never has to grow it.
-    fn for_rows(rows: usize) -> Self {
+    pub(crate) fn for_rows(rows: usize) -> Self {
         let size = (rows.saturating_mul(2))
             .clamp(1024, 1 << 23)
             .next_power_of_two();
@@ -123,7 +123,7 @@ impl Dictionary {
         }
     }
 
-    fn text(&self, code: usize) -> &str {
+    pub(crate) fn text(&self, code: usize) -> &str {
         let start = if code == 0 { 0 } else { self.ends[code - 1] };
         // The buffer holds only whole `str`s, copied end to end.
         // SAFETY: the buffer is only ever extended by whole `str`s, and `ends` holds the
@@ -131,11 +131,11 @@ impl Dictionary {
         unsafe { std::str::from_utf8_unchecked(&self.bytes[start..self.ends[code]]) }
     }
 
-    fn code(&mut self, text: &str) -> i64 {
+    pub(crate) fn code(&mut self, text: &str) -> i64 {
         self.code_hashed(text, hash_text(text))
     }
 
-    fn code_hashed(&mut self, text: &str, hash: u64) -> i64 {
+    pub(crate) fn code_hashed(&mut self, text: &str, hash: u64) -> i64 {
         let mut at = (hash as usize) & self.mask;
         loop {
             let slot = self.slots[at];

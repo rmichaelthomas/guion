@@ -1,0 +1,533 @@
+//! `native_arrow_column` (artifact format 118): one column of an Arrow IPC or Feather file from
+//! the buffers of all its record batches, built in one pass per batch on the pool's threads.
+//!
+//! It takes only the well-formed case. Anything a reader has to report (a buffer outside its
+//! body or too short, offsets that go down, text that is not UTF-8, an infinity, a buffer that
+//! does not unpack) or cannot hold within the run's limits gives `ok` false, and the caller
+//! reads the file the long way, which words the error.
+
+use std::sync::Mutex;
+
+use guion_model::{ArrayData, ArrayValue, RuntimeError, Shared, Span, Value};
+
+use crate::frames_text::Dictionary;
+use crate::Budget;
+
+/// The numbers `plan` holds for each batch: body, rows, nulls, codec, and the offset and length
+/// of the validity, value (or offsets) and data buffers.
+const PLAN: usize = 10;
+
+const INT64: i64 = 0;
+const FLOAT64: i64 = 1;
+const BOOL: i64 = 2;
+const UTF8: i64 = 3;
+const LARGE_UTF8: i64 = 4;
+
+/// One buffer of a batch: where it lies in the body, and the length it has once unpacked.
+#[derive(Clone, Copy)]
+struct Buffer<'a> {
+    bytes: &'a [u8],
+    /// `Some` for a compressed buffer: the codec, with `bytes` the frame.
+    codec: Option<i64>,
+    length: usize,
+}
+
+impl<'a> Buffer<'a> {
+    fn find(body: &'a [u8], codec: i64, offset: i64, length: i64, limit: u64) -> Option<Self> {
+        let offset = usize::try_from(offset).ok()?;
+        let length = usize::try_from(length).ok()?;
+        let bytes = body.get(offset..offset.checked_add(length)?)?;
+        if codec < 0 || length == 0 {
+            return Some(Buffer {
+                bytes,
+                codec: None,
+                length,
+            });
+        }
+        if length < 8 {
+            return None;
+        }
+        let prefix = i64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
+        let packed = &bytes[8..];
+        if prefix == -1 {
+            return Some(Buffer {
+                bytes: packed,
+                codec: None,
+                length: packed.len(),
+            });
+        }
+        if prefix < 0 || prefix as u64 > limit {
+            return None;
+        }
+        Some(Buffer {
+            bytes: packed,
+            codec: Some(codec),
+            length: prefix as usize,
+        })
+    }
+
+    fn open(&self) -> Option<std::borrow::Cow<'a, [u8]>> {
+        let Some(codec) = self.codec else {
+            return Some(std::borrow::Cow::Borrowed(self.bytes));
+        };
+        let limit = self.length as u64;
+        let unpacked = if codec == 0 {
+            crate::lz4_frame::decompress(self.bytes, limit)
+        } else {
+            crate::zstd::decompress(self.bytes, limit)
+        }
+        .ok()?;
+        (unpacked.len() == self.length).then_some(std::borrow::Cow::Owned(unpacked))
+    }
+
+    fn unpacked_bytes(&self) -> usize {
+        if self.codec.is_some() {
+            self.length
+        } else {
+            0
+        }
+    }
+}
+
+struct Batch<'a> {
+    rows: usize,
+    validity: Option<Buffer<'a>>,
+    values: Buffer<'a>,
+    data: Buffer<'a>,
+}
+
+/// The batches `plan` describes, or `None` when a buffer is missing or too short.
+fn batches<'a>(bodies: &'a [Value], plan: &[i64], kind: i64, limit: u64) -> Option<Vec<Batch<'a>>> {
+    if !plan.len().is_multiple_of(PLAN) {
+        return None;
+    }
+    let width = match kind {
+        INT64 | FLOAT64 => 8,
+        UTF8 => 4,
+        LARGE_UTF8 => 8,
+        BOOL => 0,
+        _ => return None,
+    };
+    let mut found = Vec::with_capacity(plan.len() / PLAN);
+    for entry in plan.chunks_exact(PLAN) {
+        let Value::Bytes(body) = bodies.get(usize::try_from(entry[0]).ok()?)? else {
+            return None;
+        };
+        let rows = usize::try_from(entry[1]).ok()?;
+        if rows > i32::MAX as usize {
+            return None;
+        }
+        let (nulls, codec) = (entry[2], entry[3]);
+        let buffer = |at: usize| Buffer::find(body, codec, entry[at], entry[at + 1], limit);
+        let mut validity = None;
+        if nulls != 0 && rows != 0 {
+            let bits = buffer(4)?;
+            if bits.length != 0 {
+                if bits.length < rows.div_ceil(8) {
+                    return None;
+                }
+                validity = Some(bits);
+            }
+        }
+        let values = buffer(6)?;
+        let needed = match kind {
+            BOOL => rows.div_ceil(8),
+            INT64 | FLOAT64 => rows * width,
+            _ if rows == 0 && values.length < width => 0,
+            _ => (rows + 1) * width,
+        };
+        if values.length < needed {
+            return None;
+        }
+        let data = if kind == UTF8 || kind == LARGE_UTF8 {
+            buffer(8)?
+        } else {
+            Buffer {
+                bytes: &[],
+                codec: None,
+                length: 0,
+            }
+        };
+        found.push(Batch {
+            rows,
+            validity,
+            values,
+            data,
+        });
+    }
+    Some(found)
+}
+
+fn bit(bits: &[u8], at: usize) -> bool {
+    bits[at / 8] & (1 << (at % 8)) != 0
+}
+
+/// Fills `valid` from the validity bitmap of a batch (every row present without one).
+fn fill_valid(batch: &Batch<'_>, valid: &mut [bool]) -> Option<()> {
+    match &batch.validity {
+        None => valid.fill(true),
+        Some(buffer) => {
+            let bits = buffer.open()?;
+            for (at, slot) in valid.iter_mut().enumerate() {
+                *slot = bit(&bits, at);
+            }
+        }
+    }
+    Some(())
+}
+
+/// Splits `whole` into one slice per batch.
+fn split<'a, T>(mut whole: &'a mut [T], batches: &[Batch<'_>]) -> Vec<&'a mut [T]> {
+    let mut parts = Vec::with_capacity(batches.len());
+    for batch in batches {
+        let (part, rest) = whole.split_at_mut(batch.rows);
+        parts.push(part);
+        whole = rest;
+    }
+    parts
+}
+
+/// Runs `work` for every batch on the pool; `false` when any batch fails.
+fn for_each_batch<'a, T: Send>(
+    jobs: Vec<(&Batch<'a>, T)>,
+    rows: usize,
+    work: impl Fn(usize, &Batch<'a>, T) -> Option<()> + Sync,
+) -> bool {
+    let threads = crate::parallel::threads_for_elements(rows);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let queue = Mutex::new(jobs.into_iter().enumerate());
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+        let Some((index, (batch, part))) = next else {
+            return;
+        };
+        if failed.load(std::sync::atomic::Ordering::Relaxed) || work(index, batch, part).is_none() {
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    !failed.into_inner()
+}
+
+#[derive(Default)]
+struct Parts {
+    ints: Vec<i64>,
+    floats: Vec<f64>,
+    flags: Vec<bool>,
+    codes: Vec<i64>,
+    dictionary: Vec<Value>,
+    valid: Vec<bool>,
+}
+
+fn words(bytes: &[u8], rows: usize) -> impl Iterator<Item = [u8; 8]> + '_ {
+    bytes[..rows * 8]
+        .chunks_exact(8)
+        .map(|chunk| chunk.try_into().expect("eight bytes"))
+}
+
+fn build(batches: &[Batch<'_>], kind: i64, rows: usize, budget: &Budget) -> Option<Parts> {
+    let mut parts = Parts {
+        valid: vec![true; rows],
+        ..Parts::default()
+    };
+    let ok = match kind {
+        INT64 => {
+            parts.ints = vec![0; rows];
+            let jobs = batches
+                .iter()
+                .zip(split(&mut parts.ints, batches))
+                .zip(split(&mut parts.valid, batches))
+                .map(|((batch, out), valid)| (batch, (out, valid)))
+                .collect();
+            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
+                fill_valid(batch, valid)?;
+                if batch.rows != 0 {
+                    let bytes = batch.values.open()?;
+                    for (slot, word) in out.iter_mut().zip(words(&bytes, batch.rows)) {
+                        *slot = i64::from_le_bytes(word);
+                    }
+                }
+                Some(())
+            })
+        }
+        FLOAT64 => {
+            parts.floats = vec![0.0; rows];
+            let jobs = batches
+                .iter()
+                .zip(split(&mut parts.floats, batches))
+                .zip(split(&mut parts.valid, batches))
+                .map(|((batch, out), valid)| (batch, (out, valid)))
+                .collect();
+            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
+                fill_valid(batch, valid)?;
+                if batch.rows == 0 {
+                    return Some(());
+                }
+                let bytes = batch.values.open()?;
+                for ((slot, there), word) in out
+                    .iter_mut()
+                    .zip(valid.iter_mut())
+                    .zip(words(&bytes, batch.rows))
+                {
+                    let value = f64::from_le_bytes(word);
+                    if value.is_finite() {
+                        *slot = value;
+                    } else if value.is_nan() {
+                        *there = false;
+                    } else if *there {
+                        return None;
+                    }
+                }
+                Some(())
+            })
+        }
+        BOOL => {
+            parts.flags = vec![false; rows];
+            let jobs = batches
+                .iter()
+                .zip(split(&mut parts.flags, batches))
+                .zip(split(&mut parts.valid, batches))
+                .map(|((batch, out), valid)| (batch, (out, valid)))
+                .collect();
+            for_each_batch(jobs, rows, |_, batch, (out, valid)| {
+                fill_valid(batch, valid)?;
+                if batch.rows != 0 {
+                    let bytes = batch.values.open()?;
+                    for (at, slot) in out.iter_mut().enumerate() {
+                        *slot = bit(&bytes, at);
+                    }
+                }
+                Some(())
+            })
+        }
+        _ => {
+            parts.codes = vec![0; rows];
+            let kept: Mutex<Vec<(usize, Dictionary)>> = Mutex::new(Vec::new());
+            let jobs = batches
+                .iter()
+                .zip(split(&mut parts.codes, batches))
+                .zip(split(&mut parts.valid, batches))
+                .map(|((batch, out), valid)| (batch, (out, valid)))
+                .collect();
+            let wide = kind == LARGE_UTF8;
+            let ok = for_each_batch(jobs, rows, |index, batch, (out, valid)| {
+                fill_valid(batch, valid)?;
+                let dictionary = text_codes(batch, wide, out, budget)?;
+                kept.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((index, dictionary));
+                Some(())
+            });
+            if !ok {
+                return None;
+            }
+            // The batches' dictionaries merged in order, which is the order of first
+            // appearance over the whole column.
+            let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
+            kept.sort_by_key(|(index, _)| *index);
+            let distinct: usize = kept.iter().map(|(_, part)| part.ends.len()).sum();
+            let mut whole = Dictionary::for_rows(distinct);
+            let slices = split(&mut parts.codes, batches);
+            for ((_, part), codes) in kept.into_iter().zip(slices) {
+                let remap: Vec<i64> = part
+                    .hashes
+                    .iter()
+                    .enumerate()
+                    .map(|(code, hash)| whole.code_hashed(part.text(code), *hash))
+                    .collect();
+                for slot in codes {
+                    *slot = remap[*slot as usize];
+                }
+            }
+            parts.dictionary = (0..whole.ends.len())
+                .map(|code| Value::Text(whole.text(code).into()))
+                .collect();
+            true
+        }
+    };
+    ok.then_some(parts)
+}
+
+/// The codes of one batch of text and its dictionary; `None` for offsets or text that are wrong.
+fn text_codes(
+    batch: &Batch<'_>,
+    wide: bool,
+    codes: &mut [i64],
+    budget: &Budget,
+) -> Option<Dictionary> {
+    let mut dictionary = Dictionary::for_rows(batch.rows);
+    if batch.rows == 0 {
+        return Some(dictionary);
+    }
+    let raw = batch.values.open()?;
+    let width = if wide { 8 } else { 4 };
+    let offsets: Vec<i64> = raw[..(batch.rows + 1) * width]
+        .chunks_exact(width)
+        .map(|chunk| {
+            if wide {
+                i64::from_le_bytes(chunk.try_into().expect("eight bytes"))
+            } else {
+                i64::from(i32::from_le_bytes(chunk.try_into().expect("four bytes")))
+            }
+        })
+        .collect();
+    if offsets[0] < 0 || offsets.windows(2).any(|pair| pair[1] < pair[0]) {
+        return None;
+    }
+    let data = batch.data.open()?;
+    if offsets[batch.rows] as u64 > data.len() as u64 {
+        return None;
+    }
+    for (row, slot) in codes.iter_mut().enumerate() {
+        if row % 4096 == 0 && budget.is_cancelled() {
+            return None;
+        }
+        let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
+        *slot = dictionary.code(std::str::from_utf8(piece).ok()?);
+    }
+    Some(dictionary)
+}
+
+fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
+    fn array(data: ArrayData, size: usize, span: Span) -> Result<Value, RuntimeError> {
+        ArrayValue::new(vec![size], data)
+            .map(|array| Value::Array(Shared::new(array)))
+            .map_err(|(code, message)| RuntimeError::new(code, message, span))
+    }
+    let sizes = (
+        parts.ints.len(),
+        parts.floats.len(),
+        parts.flags.len(),
+        parts.codes.len(),
+    );
+    // No mask when every row is present.
+    let valid = if parts.valid.iter().all(|there| *there) {
+        Vec::new()
+    } else {
+        parts.valid
+    };
+    let present = valid.len();
+    Ok(Value::Record(
+        "ColumnParts".into(),
+        Shared::new(vec![
+            Value::Bool(ok),
+            array(ArrayData::I64(parts.ints), sizes.0, span)?,
+            array(ArrayData::F64(parts.floats), sizes.1, span)?,
+            array(ArrayData::Bool(parts.flags), sizes.2, span)?,
+            array(ArrayData::I64(parts.codes), sizes.3, span)?,
+            Value::List(Shared::new(parts.dictionary)),
+            array(ArrayData::Bool(valid), present, span)?,
+        ]),
+    ))
+}
+
+/// `(bodies: List[Bytes], plan: Array[i64], kind: Int, limit: Int)`.
+pub(crate) fn arrow_column(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let invalid = |what: &str| RuntimeError::new("R_TYPE_INVALID", what.to_owned(), span);
+    let Value::List(bodies) = &operands[0] else {
+        return Err(invalid("expected List[Bytes]"));
+    };
+    let Value::Array(plan) = &operands[1] else {
+        return Err(invalid("expected Array[i64]"));
+    };
+    let ArrayData::I64(plan) = &plan.data else {
+        return Err(invalid("expected Array[i64]"));
+    };
+    let (Value::Int(kind), Value::Int(limit)) = (&operands[2], &operands[3]) else {
+        return Err(invalid("expected Int"));
+    };
+    let (kind, limit) = (
+        kind.to_i64().unwrap_or(-1),
+        limit.to_i64().unwrap_or(0).max(0) as u64,
+    );
+    let Some(batches) = batches(bodies, plan, kind, limit) else {
+        return record(false, Parts::default(), span);
+    };
+    let rows = batches.iter().try_fold(0usize, |total, batch| {
+        total
+            .checked_add(batch.rows)
+            .filter(|n| *n <= i32::MAX as usize)
+    });
+    let unpacked = batches.iter().fold(0usize, |total, batch| {
+        let held = [batch.values, batch.data]
+            .iter()
+            .chain(batch.validity.iter())
+            .map(Buffer::unpacked_bytes)
+            .sum::<usize>();
+        total.saturating_add(held)
+    });
+    // Values, mask and, for text, the offsets and dictionary; charged before anything is built.
+    let width = match kind {
+        BOOL => 2,
+        UTF8 | LARGE_UTF8 => 9 + 8 + 32,
+        _ => 9,
+    };
+    let Some(rows) =
+        rows.filter(|rows| budget.allocate(rows.saturating_mul(width).saturating_add(unpacked)))
+    else {
+        return record(false, Parts::default(), span);
+    };
+    match build(&batches, kind, rows, budget) {
+        Some(parts) => record(true, parts, span),
+        None => record(false, Parts::default(), span),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(rows: i64, offsets: (i64, i64), data: (i64, i64), codec: i64) -> [i64; PLAN] {
+        [
+            0, rows, 0, codec, 0, 0, offsets.0, offsets.1, data.0, data.1,
+        ]
+    }
+
+    fn built(body: Vec<u8>, plan: &[i64], kind: i64) -> Option<usize> {
+        let bodies = [Value::Bytes(Shared::new(body))];
+        let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
+        let found = batches(&bodies, plan, kind, 1 << 20)?;
+        let rows = found.iter().map(|batch| batch.rows).sum();
+        build(&found, kind, rows, &budget).map(|_| rows)
+    }
+
+    #[test]
+    fn a_buffer_that_is_wrong_is_refused() {
+        let mut body = Vec::new();
+        for offset in [0i32, 1, 3] {
+            body.extend_from_slice(&offset.to_le_bytes());
+        }
+        body.extend_from_slice(b"abc");
+        let good = plan(2, (0, 12), (12, 3), -1);
+        assert_eq!(built(body.clone(), &good, UTF8), Some(2));
+        // Outside the body, too short, past the data, going down, not UTF-8, a huge prefix.
+        for wrong in [
+            plan(2, (0, 120), (12, 3), -1),
+            plan(2, (-1, 12), (12, 3), -1),
+            plan(2, (0, 8), (12, 3), -1),
+            plan(2, (0, 12), (12, 2), -1),
+            plan(2, (0, 12), (12, 3), 0),
+        ] {
+            assert_eq!(built(body.clone(), &wrong, UTF8), None);
+        }
+        let mut down = body.clone();
+        down[4] = 4;
+        assert_eq!(built(down, &good, UTF8), None);
+        let mut latin = body.clone();
+        latin[13] = 0xff;
+        assert_eq!(built(latin, &good, UTF8), None);
+        let huge = [i64::MAX.to_le_bytes().as_slice(), b"xx"].concat();
+        assert_eq!(built(huge, &plan(1, (0, 10), (0, 0), 0), INT64), None);
+    }
+
+    #[test]
+    fn an_infinity_is_refused_and_a_nan_is_missing() {
+        let body = |values: [f64; 2]| values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let plan = plan(2, (0, 16), (0, 0), -1);
+        assert_eq!(built(body([1.0, f64::NAN]), &plan, FLOAT64), Some(2));
+        assert_eq!(built(body([1.0, f64::INFINITY]), &plan, FLOAT64), None);
+    }
+}

@@ -356,6 +356,7 @@ pub fn run_frames(
         FramesFunction::RunningExtreme => {
             crate::frames_kernels::running_extreme(&operands, budget, span)?
         }
+        FramesFunction::ArrowColumn => crate::frames_arrow::arrow_column(&operands, budget, span)?,
         FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?

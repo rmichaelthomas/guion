@@ -6127,6 +6127,17 @@
       "operation": "XlsxSharedStrings"
     },
     {
+      "name": "native_arrow_column",
+      "parameters": [
+        "List[Bytes]",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Record[ColumnParts]",
+      "operation": "ArrowColumn"
+    },
+    {
       "name": "native_running_extreme",
       "parameters": [
         "Array[f64]",

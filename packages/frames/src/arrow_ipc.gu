@@ -1840,12 +1840,112 @@ fn ar_decode_codes(batch: ArBatch, field: ArField, pos: ArPos) -> Result[ArOut, 
     let codes = ar_indices(batch, field, b + 1, length, valid)?
     return Ok(ArOut(column_from_i64(field.name, codes, array_ge_scalar(codes, -1)), ArPos(next.node, b + 2, next.var_at)))
 
+# The kind `native_arrow_column` builds a field as (0 int64, 1 float64, 2 bool, 3 utf8, 4 large utf8), or -1 for a field
+# that is decoded batch by batch. A field with a dictionary, children or an extension type is, and so is a timestamp in
+# seconds or milliseconds, whose values are checked.
+fn ar_whole_kind(field: ArField) -> Int:
+    if field.dict_id >= 0 or len(field.children) > 0 or ar_extension_name(field) != "":
+        return -1
+    if field.code == 2 and field.a == 64 and field.signed:
+        return 0
+    if field.code == 10 and field.a >= 2 and field.a <= 3:
+        return 0
+    if field.code == 3 and field.a == 2:
+        return 1
+    if field.code == 6:
+        return 2
+    if field.code == 5:
+        return 3
+    if field.code == 20:
+        return 4
+    return -1
+
+fn ar_all_whole(fields: List[ArField], picks: List[Int]) -> Bool:
+    if len(picks) == 0:
+        return false
+    for pick in picks:
+        if ar_whole_kind(fields[pick]) < 0:
+            return false
+    return true
+
+# What `native_arrow_column` needs of one batch for each picked field, in the order of the fields: ten numbers for each
+# (the body, rows, nulls, codec, and the offset and length of its three buffers). An empty list is a batch that is not
+# as the schema says, which the batch-by-batch decoder words.
+fn ar_whole_plan(batch: ArBatch, fields: List[ArField], picked: List[Bool], body: Int, rows: Int) -> Result[List[Int], StdError]:
+    var plan: List[Int] = []
+    var current = ArPos(0, 0, 0)
+    var index = 0
+    while index < len(fields):
+        let field = fields[index]
+        let next = ar_skip(batch, field, current)
+        if picked[index]:
+            let length = ar_node_length(batch, current)?
+            if length != rows:
+                return Ok([])
+            let count = next.buf - current.buf
+            if 2 * next.buf > array_size(batch.bufs):
+                return Ok([])
+            set plan = list_concat(plan, [body, length, ar_node_nulls(batch, current), batch.codec])
+            var buffer = 0
+            while buffer < 3:
+                if buffer < count:
+                    set plan = list_concat(plan, [array_get(batch.bufs, 2 * (current.buf + buffer)), array_get(batch.bufs, 2 * (current.buf + buffer) + 1)])
+                else:
+                    set plan = list_concat(plan, [0, 0])
+                set buffer = buffer + 1
+        set current = next
+        set index = index + 1
+    return Ok(plan)
+
+# The picked columns, each built from the buffers of every batch at once; `None` when one cannot be, so the file is read
+# batch by batch.
+fn ar_whole_columns(fields: List[ArField], picked: List[Bool], bodies: List[Bytes], plans: List[List[Int]]) -> Result[Option[List[Column]], StdError]:
+    var limit = source_max_output()
+    if docio_limit("file_bytes") < limit:
+        set limit = docio_limit("file_bytes")
+    var columns: List[Column] = []
+    var slot = 0
+    for index in range(0, len(fields)):
+        if not picked[index]:
+            continue
+        let field = fields[index]
+        var plan: List[Int] = []
+        for batch in plans:
+            var at = 10 * slot
+            while at < 10 * slot + 10:
+                set plan = list_push(plan, batch[at])
+                set at = at + 1
+        let kind = ar_whole_kind(field)
+        let parts = native_arrow_column(bodies, array_i64(plan), kind, limit)
+        if not parts.ok:
+            return Ok(None)
+        if field.code == 10:
+            var made = column_from_timestamp(field.name, ar_zero_missing(parts.ints, parts.valid), parts.valid)
+            if field.a != 2:
+                set made = column_with_meta(made, "unit", ar_unit_text(field.a))
+            if field.tz != "":
+                set made = column_with_meta(made, "tz", field.tz)
+            set columns = list_push(columns, made)
+        else if kind == 0:
+            set columns = list_push(columns, column_from_i64(field.name, parts.ints, parts.valid))
+        else if kind == 1:
+            set columns = list_push(columns, column_from_f64(field.name, parts.floats, parts.valid))
+        else if kind == 2:
+            set columns = list_push(columns, column_from_bool(field.name, parts.flags, parts.valid))
+        else if array_size(parts.codes) == 0:
+            set columns = list_push(columns, column_from_codes(field.name, ar_no_ints(), [], ar_no_flags())?)
+        else:
+            set columns = list_push(columns, column_from_codes(field.name, parts.codes, parts.dictionary, parts.valid)?)
+        set slot = slot + 1
+    return Ok(Some(columns))
+
 fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, StdError]:
-    return ar_read_src(data, wanted, use_pandas, "", -1)
+    return ar_read_src(data, wanted, use_pandas, "", -1, true)
 
 # `ar_read` of the bytes `data`; when `total` is not -1 the file at `path` (of `total` bytes) is taken by ranges and `data` is its
 # first bytes: the footer, each message and the buffers of the columns asked for are read as they are needed.
-fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, total: Int) -> Result[Frame, StdError]:
+# With `whole` the columns of a file of plain fields are built from all the batches at once.
+fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, total: Int, whole: Bool) -> Result[Frame, StdError]:
     let ranged = total >= 0
     var size_all = len(data)
     if ranged:
@@ -1880,6 +1980,9 @@ fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, to
     var epoch_now: Map[Text, Int] = {}
     var dict_len: Map[Text, Int] = {}
     var batch_epochs: List[List[Int]] = []
+    var plain = false
+    var bodies: List[Bytes] = []
+    var plans: List[List[Int]] = []
     var inflated = 0
     var zero_rows = 0
     let memory = docio_limit("allocation_bytes")
@@ -1930,6 +2033,7 @@ fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, to
                             set picked = ar_pick_flags(picks, len(parsed.fields))
                             set dict_fields = ar_dictionary_fields(parsed.fields, {})
                             set lazy = not ar_nested_dictionary(parsed.fields)
+                            set plain = whole and not parsed.big_endian and ar_all_whole(parsed.fields, picks)
                             set schema = Some(parsed)
                 else if message.kind == 2:
                     match schema:
@@ -2001,12 +2105,20 @@ fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, to
                                 set batch = ar_batch_ranged(path, total, message, message.header, known.fields, picked, record_swaps)?
                             else:
                                 set batch = ar_batch_of(data, message, message.header, record_swaps)?
-                            set zero_rows = zero_rows + arfb_int(message.fb, message.header, 0, 8, true, 0)
+                            let batch_rows = arfb_int(message.fb, message.header, 0, 8, true, 0)
+                            set zero_rows = zero_rows + batch_rows
                             set inflated = inflated + ar_inflated_size(batch)
                             if inflated > memory // 2:
                                 return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
                             if not batch.empty and array_size(batch.nodes) > 2 * size_all:
                                 return Err(ar_fail("a record batch with more nodes than the file has bytes"))
+                            if plain:
+                                let plan = ar_whole_plan(batch, known.fields, picked, len(bodies), batch_rows)?
+                                if len(plan) == 0:
+                                    return ar_read_src(data, wanted, use_pandas, path, total, false)
+                                set plans = list_push(plans, plan)
+                                set bodies = list_push(bodies, batch.body)
+                                continue
                             var current = ArPos(0, 0, 0)
                             var columns: List[Column] = []
                             var epochs: List[Int] = []
@@ -2056,6 +2168,13 @@ fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, to
             return Err(ar_fail("the stream has no schema"))
         Some(known):
             var pieces = batches
+            if plain and len(bodies) > 0:
+                match ar_whole_columns(known.fields, picked, bodies, plans)?:
+                    Some(built):
+                        set pieces = [built]
+                        set batch_epochs = [ar_all_epochs(len(built))]
+                    None:
+                        return ar_read_src(data, wanted, use_pandas, path, total, false)
             if len(pieces) == 0:
                 var current = ArPos(0, 0, 0)
                 var columns: List[Column] = []
@@ -2654,7 +2773,7 @@ fn ar_read_ranged(path: Text, size: Int, columns: List[Text]) -> Result[Frame, S
     if head_size > size:
         set head_size = size
     let head = source_read_span(path, size, 0, head_size)?
-    match ar_read_src(head, columns, true, path, size):
+    match ar_read_src(head, columns, true, path, size, true):
         Ok(frame):
             return Ok(frame)
         Err(problem):

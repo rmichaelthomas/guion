@@ -66,6 +66,7 @@ pub mod data;
     clippy::type_complexity
 )]
 pub mod deflate;
+mod frames_arrow;
 mod frames_hdf;
 mod frames_hdf_pack;
 pub mod frames_host;

@@ -41,6 +41,18 @@ pub record HtmlNodes:
     attr_name: List[Text]
     attr_value: List[Text]
 
+# One column built from the buffers of every record batch of an Arrow file (`native_arrow_column`): `ok` false means the
+# caller reads the file the long way; only the arrays of the column's kind have its length, and `valid` is empty when
+# every row is present.
+pub record ColumnParts:
+    ok: Bool
+    ints: Array[i64]
+    floats: Array[f64]
+    flags: Array[bool]
+    codes: Array[i64]
+    dictionary: List[Text]
+    valid: Array[bool]
+
 # The cells of one worksheet, as the frames package's `read_excel` reads them (`native_xlsx_sheet`): the last row and
 # column that hold a cell (0 for none), the kind and value of every cell of that range a column at a time, and the strings
 # the sheet adds after the shared ones.
