@@ -2212,6 +2212,18 @@ mod tests {
     }
 
     #[test]
+    fn workbook_scans_are_gated_on_format_118() {
+        for function in [FramesFunction::XlsxSheet, FramesFunction::XlsxSharedStrings] {
+            assert_gated(Op::Frames(function), 118);
+            assert_eq!(FramesFunction::from_code(function.code()), Some(function));
+            assert_eq!(
+                FramesFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+        }
+    }
+
+    #[test]
     fn collection_instructions_are_gated_on_format_117() {
         for function in CollectionFunction::ALL {
             assert_gated(Op::Collection(function), 117);
@@ -7407,6 +7419,14 @@ pub enum FramesFunction {
     /// is cut short, or is not a pickled array of texts, is an `Err` (`E_PICKLE_SHAPE`). The
     /// browser VM refuses it.
     PickleTextsRange,
+    /// `(data: Bytes, limits: List[Int], classes: List[Int], shared: List[Text], max_cells: Int)`
+    /// -> `Result[XlsxCells, StdError]` (format 118): the cells of one worksheet part of an
+    /// `.xlsx` workbook, read with `guion-xml`'s stream reader under the six XML limits, with the
+    /// number class of each cell style and the shared strings. Pure.
+    XlsxSheet,
+    /// `(data: Bytes, limits: List[Int])` -> `Result[List[Text], StdError]` (format 118): the
+    /// strings of an `.xlsx` shared-strings part, in order. Pure.
+    XlsxSharedStrings,
 }
 
 impl FramesFunction {
@@ -7420,6 +7440,8 @@ impl FramesFunction {
     pub const ORC_FIRST_FORMAT: u32 = 116;
     /// The first format of the HDF5 filter kernels (LZO and Blosc).
     pub const HDF_FIRST_FORMAT: u32 = 116;
+    /// The first format of the worksheet scan.
+    pub const XLSX_FIRST_FORMAT: u32 = 118;
 
     /// The first artifact format that has the function.
     pub fn min_format(self) -> u32 {
@@ -7467,11 +7489,14 @@ impl FramesFunction {
             | FramesFunction::FileCreatePiece
             | FramesFunction::FileFinishPiece
             | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
+            FramesFunction::XlsxSheet | FramesFunction::XlsxSharedStrings => {
+                Self::XLSX_FIRST_FORMAT
+            }
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 56] = [
+    pub const ALL: [FramesFunction; 58] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7528,6 +7553,8 @@ impl FramesFunction {
         FramesFunction::FileCreatePiece,
         FramesFunction::FileFinishPiece,
         FramesFunction::PickleTextsRange,
+        FramesFunction::XlsxSheet,
+        FramesFunction::XlsxSharedStrings,
     ];
 
     pub fn code(self) -> u8 {
@@ -7596,6 +7623,8 @@ impl FramesFunction {
             FramesFunction::FileCreatePiece => "FileCreatePiece",
             FramesFunction::FileFinishPiece => "FileFinishPiece",
             FramesFunction::PickleTextsRange => "PickleTextsRange",
+            FramesFunction::XlsxSheet => "XlsxSheet",
+            FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7656,6 +7685,8 @@ impl FramesFunction {
                 | FramesFunction::LzoDecompress
                 | FramesFunction::BloscDecompress
                 | FramesFunction::LzfDecompress
+                | FramesFunction::XlsxSheet
+                | FramesFunction::XlsxSharedStrings
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7728,6 +7759,16 @@ impl FramesFunction {
                 vec![Type::Text, Type::List(Box::new(Type::Text)), options]
             }
             FramesFunction::HtmlParse => vec![Type::Bytes],
+            FramesFunction::XlsxSharedStrings => {
+                vec![Type::Bytes, Type::List(Box::new(Type::Int))]
+            }
+            FramesFunction::XlsxSheet => vec![
+                Type::Bytes,
+                Type::List(Box::new(Type::Int)),
+                Type::List(Box::new(Type::Int)),
+                Type::List(Box::new(Type::Text)),
+                Type::Int,
+            ],
             FramesFunction::RuntimeLimit => vec![Type::Text],
             FramesFunction::BytesGather => vec![
                 Type::Bytes,
@@ -7884,6 +7925,14 @@ impl FramesFunction {
             ),
             FramesFunction::HtmlParse => Type::Result(
                 Box::new(Type::Record("HtmlNodes".into())),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::XlsxSharedStrings => Type::Result(
+                Box::new(Type::List(Box::new(Type::Text))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::XlsxSheet => Type::Result(
+                Box::new(Type::Record("XlsxCells".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::RuntimeLimit => Type::Int,
@@ -8994,7 +9043,7 @@ impl Artifact {
             .any(|external| external.kind == ExternalKind::Python)
     }
 
-    pub const CURRENT_VERSION: u32 = 117;
+    pub const CURRENT_VERSION: u32 = 118;
     pub fn entry(&self) -> &str {
         &self.entry
     }
@@ -9469,6 +9518,21 @@ impl Artifact {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
                 "the frames package's LZO, LZF and Blosc kernels require artifact format 116",
+            ));
+        }
+        if self.format_version < FramesFunction::XLSX_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function.code.iter().any(|instruction| {
+                    matches!(
+                        instruction.op,
+                        Op::Frames(f) if f.min_format() == FramesFunction::XLSX_FIRST_FORMAT
+                    )
+                })
+            })
+        {
+            return Err(ArtifactError::new(
+                "E_ARTIFACT_VERSION",
+                "the frames package's workbook scans require artifact format 118",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {

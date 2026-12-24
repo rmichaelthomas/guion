@@ -41,6 +41,16 @@ pub record HtmlNodes:
     attr_name: List[Text]
     attr_value: List[Text]
 
+# The cells of one worksheet, as the frames package's `read_excel` reads them (`native_xlsx_sheet`): the last row and
+# column that hold a cell (0 for none), the kind and value of every cell of that range a column at a time, and the strings
+# the sheet adds after the shared ones.
+pub record XlsxCells:
+    rows: Int
+    cols: Int
+    kinds: Array[u8]
+    values: Array[f64]
+    strings: List[Text]
+
 pub record CalendarEvent:
     uid: Text
     summary: Text

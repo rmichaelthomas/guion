@@ -6106,6 +6106,27 @@
       "operation": "HtmlParse"
     },
     {
+      "name": "native_xlsx_sheet",
+      "parameters": [
+        "Bytes",
+        "List[Int]",
+        "List[Int]",
+        "List[Text]",
+        "Int"
+      ],
+      "result": "Result[Record[XlsxCells], Record[StdError]]",
+      "operation": "XlsxSheet"
+    },
+    {
+      "name": "native_xlsx_shared_strings",
+      "parameters": [
+        "Bytes",
+        "List[Int]"
+      ],
+      "result": "Result[List[Text], Record[StdError]]",
+      "operation": "XlsxSharedStrings"
+    },
+    {
       "name": "native_runtime_limit",
       "parameters": [
         "Text"

@@ -341,6 +341,16 @@ pub fn run_frames(
                 }
             }
         }
+        FramesFunction::XlsxSheet => {
+            crate::frames_xlsx::xlsx_sheet(&operands, limits, decompress_ceiling, budget, span)?
+        }
+        FramesFunction::XlsxSharedStrings => crate::frames_xlsx::xlsx_shared_strings(
+            &operands,
+            limits,
+            decompress_ceiling,
+            budget,
+            span,
+        )?,
         FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?

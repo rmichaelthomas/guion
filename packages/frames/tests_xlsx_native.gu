@@ -1,0 +1,234 @@
+import "src/excel.gu"
+import "std:text"
+
+# The native scans of a worksheet and of the shared strings (`native_xlsx_sheet`, `native_xlsx_shared_strings`)
+# against the readings in Guion, over random parts: valid ones, ones that break a rule of the sheet, and damaged XML.
+
+fn next(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+# A generator carries its seed in a list of one, so each helper can move it.
+record Gen:
+    seed: Int
+    text: Text
+
+fn pick(seed: Int, pool: List[Text]) -> Text:
+    return pool[(seed // 65536) % len(pool)]
+
+# Mostly from `usual`, now and then from `odd`.
+fn mostly(seed: Int, usual: List[Text], odd: List[Text], one_in: Int) -> Text:
+    if (seed // 1024) % one_in == 0:
+        return pick(next(seed), odd)
+    return pick(next(seed), usual)
+
+fn usual_refs() -> List[Text]:
+    return ["", "", "", "A1", "B1", "C2", "D2", "A3", "b4", "AA5", "Z9", "B", "7"]
+
+fn odd_refs() -> List[Text]:
+    return ["A0", "XFD1", "XFE1", "ZZZZZZ1", "1A", "", "A1048576", "A1048577", "A99999999999999999999", "B-3", "É1", "A+2", "A 1"]
+
+fn usual_types() -> List[Text]:
+    return ["", "", "", "n", "s", "str", "inlineStr", "b", "d", "e"]
+
+fn usual_styles() -> List[Text]:
+    return ["", "", "0", "1", "2", "3"]
+
+fn odd_styles() -> List[Text]:
+    return ["-1", "99", "x", "99999999999999999999", "+1", " 1"]
+
+fn usual_values(t: Text) -> List[Text]:
+    if t == "s":
+        return ["0", "1", "2", "3", " 1 "]
+    if t == "b":
+        return ["0", "1", "true", "false", " 1", "TRUE", ""]
+    if t == "d":
+        return ["2020-02-29", "1969-12-31T23:59:59.5", "2021-06-01T12:00:00Z", "0001-01-01", "9999-12-31T24:00:00", " 2020-1-2 ", "2020-01-02T"]
+    if t == "str" or t == "inlineStr" or t == "e":
+        return ["", "a", "#DIV/0!", " x ", "&lt;tag&gt; &amp; &#233;", "日本"]
+    return ["0", "1", "-7", "2.5", "1e3", " 42 ", "-0", "45000.5", "9007199254740992", "9007199254740993", "-12345678901234567890", "1e300", "", "  ", ".5", "5.", "+3", "0.1"]
+
+fn odd_values() -> List[Text]:
+    return ["x", "1,5", "inf", "-inf", "NaN", "1e999", "7", "-1", "4", "99999999999999999999", "2020-02-30", "2019-02-29", "2020-13-01", "2020-01-01T25:00:00", "2020-01-01T10:61:00", "2020-01-01T10:00", "10000-01-01", "2020-01-01Tx:00:00", "0x10", "1_000"]
+
+fn attribute(name: Text, value: Text) -> Text:
+    if value == "":
+        return ""
+    return " " + name + "='" + value + "'"
+
+fn value_element(seed: Int, t: Text) -> Text:
+    let v = mostly(seed, usual_values(t), odd_values(), 60)
+    let shape = (seed // 4096) % 20
+    if shape == 0:
+        return "<v><![CDATA[" + v + "]]></v>"
+    if shape == 1:
+        return "<v>" + v + "</v><v>1</v>"
+    if shape == 2:
+        return "<v/>"
+    if shape == 3:
+        return "<f>A1+1</f><v>" + v + "<!-- c --></v>"
+    if shape == 4:
+        return "<x:v xmlns:x='u'>" + v + "</x:v>"
+    return "<v>" + v + "</v>"
+
+fn inline_element(seed: Int) -> Text:
+    let v = mostly(seed, usual_values("inlineStr"), odd_values(), 20)
+    let shape = (seed // 4096) % 5
+    if shape == 0:
+        return "<is><r><t>" + v + "</t></r><r><t xml:space='preserve'> two </t></r></is>"
+    if shape == 1:
+        return "<is><t>" + v + "</t><rPh sb='0' eb='1'><t>phonetic</t></rPh></is>"
+    if shape == 2:
+        return "<is/>"
+    if shape == 3:
+        return "<is><rPh><rPh/><t>no</t></rPh><t>" + v + "</t></is>"
+    return "<is><t>" + v + "</t></is>"
+
+fn cell(start: Int) -> Gen:
+    var seed = next(start)
+    let r = mostly(seed, usual_refs(), odd_refs(), 60)
+    set seed = next(seed)
+    let t = mostly(seed, usual_types(), ["x", "S"], 30)
+    set seed = next(seed)
+    let s = mostly(seed, usual_styles(), odd_styles(), 30)
+    set seed = next(seed)
+    var body = ""
+    if t == "inlineStr":
+        set body = inline_element(seed)
+    else:
+        set body = value_element(seed, t)
+    set seed = next(seed)
+    let shape = (seed // 4096) % 25
+    if shape == 0:
+        set body = ""
+    if shape == 1:
+        set body = body + "<c r='Q2'><v>5</v></c>"
+    if shape == 2:
+        set body = "text " + body
+    return Gen(seed, "<c" + attribute("r", r) + attribute("t", t) + attribute("s", s) + ">" + body + "</c>")
+
+fn sheet(start: Int) -> Gen:
+    var seed = next(start)
+    var out = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData>"
+    let rows = (seed // 65536) % 5
+    var row = 0
+    while row < rows:
+        set seed = next(seed)
+        let r = mostly(seed, ["", "", "1", "2", "3", "5", "10"], ["0", "1048576", "1048577", "x", "-1", "99999999999999999999"], 40)
+        set out = out + "<row" + attribute("r", r) + ">"
+        set seed = next(seed)
+        let cells = (seed // 65536) % 4
+        var at = 0
+        while at < cells:
+            let made = cell(seed)
+            set seed = made.seed
+            set out = out + made.text
+            set at = at + 1
+        set out = out + "</row>"
+        set row = row + 1
+    set out = out + "</sheetData></worksheet>"
+    return Gen(seed, out)
+
+# Cuts or splices a part, so that it is often not well formed.
+fn damaged(seed: Int, part: Text) -> Text:
+    let at = (seed // 256) % len(part)
+    let shape = (seed // 16) % 12
+    if shape == 0:
+        return text_slice(part, 0, at)
+    if shape == 1:
+        return text_slice(part, 0, at) + "<" + text_slice(part, at, len(part))
+    if shape == 2:
+        return text_slice(part, 0, at) + "&nope;" + text_slice(part, at, len(part))
+    if shape == 3:
+        return "<!DOCTYPE x [<!ENTITY a 'b'>]>" + part
+    if shape == 4:
+        return text_slice(part, 0, at) + "</c>" + text_slice(part, at, len(part))
+    if shape == 5:
+        return text_slice(part, 0, at) + "\u{1}" + text_slice(part, at, len(part))
+    if shape == 6:
+        return "<?xml version='1.0' encoding='no-such'?>" + part
+    if shape == 7:
+        return text_slice(part, 0, at) + text_slice(part, min_at(at + 3, len(part)), len(part))
+    return part
+
+fn min_at(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn shared_table() -> List[Text]:
+    return ["alpha", "", "gamma", "delta"]
+
+fn compare(part: Text) -> Text:
+    let classes = [0, 1, 2, 0]
+    let native = excel_sheet_scan_text(bytes_from_text(part), classes, shared_table(), true)
+    let plain = excel_sheet_scan_text(bytes_from_text(part), classes, shared_table(), false)
+    if native != plain:
+        print("part " + part)
+        print("native " + native)
+        print("guion  " + plain)
+    assert(native == plain)
+    return native
+
+fn test_native_sheets_match_the_guion_reading() -> Unit:
+    var seed = 20261224
+    var good = 0
+    var cells = 0
+    var round = 0
+    while round < 3000:
+        let made = sheet(seed)
+        set seed = next(made.seed)
+        var part = made.text
+        set seed = next(seed)
+        if (seed // 65536) % 5 == 0:
+            set part = damaged(seed, part)
+        let outcome = compare(part)
+        if text_starts_with(outcome, "Ok"):
+            set good = good + 1
+            if text_contains(outcome, "="):
+                set cells = cells + 1
+        set round = round + 1
+    # Both outcomes are well covered.
+    assert(good > 900)
+    assert(cells > 500)
+    assert(good < 2700)
+
+# Every kind of failure the scan reports, one part each.
+fn test_native_sheet_failures_match() -> Unit:
+    let parts = ["<worksheet><row r='x'/></worksheet>", "<worksheet><row r='0'/></worksheet>", "<worksheet><row r='1048577'/></worksheet>", "<worksheet><row><c r='1'/></row></worksheet>", "<worksheet><row><c r='A1048577'/></row></worksheet>", "<worksheet><row><c r='XFD1'/><c/></row></worksheet>", "<worksheet><c t='s'><v>4</v></c></worksheet>", "<worksheet><c t='s'><v>x</v></c></worksheet>", "<worksheet><c t='d'><v> no </v></c></worksheet>", "<worksheet><c><v>no</v></c></worksheet>", "<worksheet><c r='XFD1048576'><v>1</v></c></worksheet>", "<worksheet><c r='A1048576'><v>1</v></c><c r='T1'><v>1</v></c></worksheet>", "<worksheet>", "", "<a b='1' b='2'/>", "<p:a/>", "<!DOCTYPE a [<!ENTITY x 'y'>]><a/>"]
+    for part in parts:
+        let outcome = compare(part)
+        assert(text_starts_with(outcome, "Err"))
+
+fn test_native_strings_match_the_guion_reading() -> Unit:
+    var seed = 987654
+    var good = 0
+    var round = 0
+    while round < 1500:
+        var part = "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>"
+        set seed = next(seed)
+        let count = (seed // 65536) % 6
+        var at = 0
+        while at < count:
+            set seed = next(seed)
+            let body = inline_element(seed)
+            if text_starts_with(body, "<is>"):
+                set part = part + "<si>" + text_slice(body, 4, len(body) - 5) + "</si>"
+            else:
+                set part = part + "<si/><t>outside</t>"
+            set at = at + 1
+        set part = part + "</sst>"
+        set seed = next(seed)
+        if (seed // 65536) % 5 == 0:
+            set part = damaged(seed, part)
+        let native = excel_strings_scan_text(bytes_from_text(part), true)
+        let plain = excel_strings_scan_text(bytes_from_text(part), false)
+        if native != plain:
+            print("part " + part)
+            print("native " + native)
+            print("guion  " + plain)
+        assert(native == plain)
+        if text_starts_with(native, "Ok"):
+            set good = good + 1
+        set round = round + 1
+    assert(good > 900)
+    assert(good < 1450)

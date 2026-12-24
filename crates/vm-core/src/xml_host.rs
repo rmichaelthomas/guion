@@ -97,7 +97,7 @@ fn resource(value: &Value, kind: &str, owner: u64, span: Span) -> Result<u64, Ru
     Ok(id)
 }
 
-fn xml_error(error: XmlError) -> ServiceError {
+pub(crate) fn xml_error(error: XmlError) -> ServiceError {
     let mut service = ServiceError::new(error.code, error.message);
     service.line = error.line;
     service.column = error.column;
@@ -155,7 +155,7 @@ fn name_of(namespace: String, local: String, prefix: String) -> Name {
 }
 
 /// The guest's `XmlLimits` as a list of six Ints, capped by the instance's ceilings.
-fn limits(
+pub(crate) fn limits(
     value: &Value,
     vm: &VmLimits,
     ceiling: u64,

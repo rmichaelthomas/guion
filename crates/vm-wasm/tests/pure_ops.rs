@@ -1648,6 +1648,42 @@ fn main() -> Int:
     );
 }
 
+/// The native worksheet and shared-strings scans of `frames` (format 118) are pure, so the browser
+/// VM answers as native does.
+#[test]
+fn browser_xlsx_scans_match_native() {
+    agree(
+        "frames-xlsx",
+        r##"import "std:types"
+
+fn transcript() -> Text:
+    let limits = [1073741824, 512, 1024, 4096, 16777216, 10000000]
+    let table = unwrap(native_xlsx_shared_strings(bytes_from_text("<sst><si><t>a</t></si><si><r><t>b</t></r><rPh><t>x</t></rPh></si></sst>"), limits))
+    var out = table[0] + table[1] + int_to_text(len(table))
+    let part = "<w><row r='2'><c r='B2' s='1'><v>45000.5</v></c><c t='inlineStr'><is><t>in</t></is></c><c t='s'><v>1</v></c></row></w>"
+    let found = unwrap(native_xlsx_sheet(bytes_from_text(part), limits, [0, 1], table, 1000))
+    set out = out + "|" + int_to_text(found.rows) + "x" + int_to_text(found.cols) + ":" + int_to_text(array_size(found.kinds))
+    set out = out + ":" + int_to_text(array_to_list(array_to_i64(found.kinds))[3]) + float_to_text(array_get(found.values, 3)) + found.strings[0]
+    match native_xlsx_sheet(bytes_from_text("<w><c t='s'><v>9</v></c></w>"), limits, [], table, 1000):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    match native_xlsx_shared_strings(bytes_from_text("<sst>"), limits):
+        Ok(unused):
+            set out = out + "|ok"
+        Err(problem):
+            set out = out + "|" + problem.code
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["ab2|2x4:8:445000.5in|E_FRAME_FORMAT|E_XML_PARSE"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]

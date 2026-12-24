@@ -73,6 +73,7 @@ mod frames_json;
 mod frames_orc;
 mod frames_sas;
 mod frames_text;
+mod frames_xlsx;
 pub use frames_text::pickle_texts_in;
 mod html_entities;
 mod html_tree;

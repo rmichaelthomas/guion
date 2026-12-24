@@ -174,6 +174,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
         ("tests_write_permissions.gu", 31),
         ("tests_xls.gu", 129),
         ("tests_xlsb.gu", 86),
+        ("tests_xlsx_native.gu", 3),
     ];
     let mut present: Vec<String> = std::fs::read_dir(package())
         .unwrap()
