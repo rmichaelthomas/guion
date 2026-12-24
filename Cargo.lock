@@ -1076,6 +1076,7 @@ dependencies = [
  "guion-crypto",
  "guion-encodings",
  "guion-html",
+ "guion-ical",
  "guion-json",
  "guion-model",
  "guion-regex",

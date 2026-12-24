@@ -160,7 +160,7 @@ fn vc_line(raw: Bytes) -> VcLine:
     var names: List[Text] = []
     var values: List[Text] = []
     for index in range(1, len(head)):
-        let part = text_trim(head[index])
+        let part = text_trim(text_replace(head[index], "\r", ""))
         let equals = text_find(part, "=", 0)
         if equals < 0:
             let word = text_upper(part)
@@ -171,7 +171,7 @@ fn vc_line(raw: Bytes) -> VcLine:
             set values = list_push(values, part)
         else:
             set names = list_push(names, text_upper(text_trim(text_slice(part, 0, equals))))
-            set values = list_push(values, vc_circumflex(text_replace(text_trim(text_slice(part, equals + 1, len(part))), "\"", "")))
+            set values = list_push(values, vc_circumflex(text_replace(text_replace(text_trim(text_slice(part, equals + 1, len(part))), "\"", ""), "\r", "")))
     return VcLine(name, names, values, bytes_slice(raw, colon + 1, len(raw)))
 
 fn vc_text(data: Bytes, charset: Text) -> Text:
@@ -292,7 +292,10 @@ fn vc_photo(card: VCard, line: VcLine, limits: VCardLimits) -> Result[VCard, Std
     var packed = line.value
     var kind = text_lower(vc_parameter(line, "TYPE"))
     if encoding != "B" and encoding != "BASE64":
-        let value = text_trim(vc_value(line))
+        let value = vc_one_line(text_trim(vc_value(line)))
+        if value == "":
+            set next.unknown = list_push(next.unknown, "PHOTO")
+            return Ok(next)
         if text_lower(text_slice(value + "     ", 0, 5)) != "data:":
             set next.photo_url = value
             return Ok(next)
@@ -312,12 +315,15 @@ fn vc_photo(card: VCard, line: VcLine, limits: VCardLimits) -> Result[VCard, Std
         return Err(vc_error("E_VCARD_LIMIT", "a picture is larger than " + int_to_text(limits.max_photo) + " bytes"))
     while len(text) % 4 != 0:
         set text = text + "="
+    if text == "":
+        set next.unknown = list_push(next.unknown, "PHOTO")
+        return Ok(next)
     match base64_decode(text):
         Ok(data):
             set next.photo = data
             if kind != "" and text_find(kind, "/", 0) < 0:
                 set kind = "image/" + kind
-            set next.photo_type = kind
+            set next.photo_type = vc_media_type(kind)
         Err(problem):
             set next.unknown = list_push(next.unknown, "PHOTO")
     return Ok(next)
@@ -353,7 +359,7 @@ fn vc_set(card: VCard, line: VcLine, limits: VCardLimits) -> Result[VCard, StdEr
         let parts = vc_split(vc_value(line), ";")
         let kinds = vc_kinds(line)
         let address = VCardAddress(vc_part(parts, 0), vc_part(parts, 1), vc_part(parts, 2), vc_part(parts, 3), vc_part(parts, 4), vc_part(parts, 5), vc_part(parts, 6), kinds.kinds, kinds.preferred)
-        if text_join(parts, "") != "":
+        if address.box + address.extended + address.street + address.city + address.region + address.code + address.country != "":
             set next.addresses = list_push(next.addresses, address)
     else if name == "ORG":
         if len(next.organisation) == 0:
@@ -517,7 +523,10 @@ pub fn vcard_parse(source: Bytes, limits: VCardLimits) -> Result[VCards, StdErro
             let listed = list_contains(card.unknown, line.name)
             set card = vc_set(card, line, limits)?
             if len(card.unknown) > had or (listed and line.name != "PHOTO") or (photo and len(card.photo) == 0 and card.photo_url == ""):
-                set card.other = list_push(card.other, vc_text(bytes_join(pieces), ""))
+                # The name and the value are decoded apart, as vc_line decodes the name.
+                let raw = bytes_join(pieces)
+                let head_text = vc_text(bytes_slice(raw, 0, len(raw) - len(line.value)), "")
+                set card.other = list_push(card.other, vc_kept(head_text + vc_text(line.value, "")))
     if open:
         set unread = list_push(unread, vc_unended(card))
     if len(cards) == 0 and len(unread) == 0:
@@ -550,6 +559,36 @@ pub fn vcard_new(name: Text) -> VCard:
     set card.version = "4.0"
     set card.name = name
     return card
+
+fn vc_quoted_printable(line: Text) -> Bool:
+    return vc_encoding(vc_line(bytes_from_text(line))) == "QUOTED-PRINTABLE"
+
+# A property line as it can be written again: with no blank before it, and, in quoted-printable, no
+# `=` at its end, which would take in the line after it.
+fn vc_kept(line: Text) -> Text:
+    var kept = vc_unindented(line)
+    if vc_quoted_printable(kept):
+        while text_ends_with(kept, "="):
+            set kept = text_slice(kept, 0, len(kept) - 1)
+    return kept
+
+# A picture's media type, or "" for what is not one (it goes in a data URI).
+fn vc_media_type(kind: Text) -> Text:
+    for character in text_chars(kind):
+        if text_find("abcdefghijklmnopqrstuvwxyz0123456789.+-/_", character, 0) < 0:
+            return ""
+    return kind
+
+# An address holds no line break, and is read and written as it stands.
+fn vc_one_line(value: Text) -> Text:
+    return text_replace(text_replace(value, "\r", ""), "\n", "")
+
+# A line that begins with a blank would continue the line before it.
+fn vc_unindented(line: Text) -> Text:
+    var at = 0
+    while at < len(line) and (text_slice(line, at, at + 1) == " " or text_slice(line, at, at + 1) == "\t"):
+        set at = at + 1
+    return text_slice(line, at, len(line))
 
 fn vc_fold(line: Text) -> Text:
     let size = len(bytes_from_text(line))
@@ -647,7 +686,7 @@ fn vc_written(card: VCard, asked: Text) -> Result[Text, StdError]:
                 set line = line + ";TYPE=" + kind
             set lines = list_push(lines, line + ":" + base64_encode(card.photo))
     if card.photo_url != "":
-        set lines = list_push(lines, "PHOTO;VALUE=uri:" + vc_plain(card.photo_url))
+        set lines = list_push(lines, "PHOTO;VALUE=uri:" + vc_one_line(card.photo_url))
     if card.kind != "":
         var name = "KIND"
         if version == "3.0":
@@ -659,10 +698,10 @@ fn vc_written(card: VCard, asked: Text) -> Result[Text, StdError]:
     for line in lines:
         set out = list_push(out, vc_fold(line))
     for line in card.other:
-        if text_find(line, "\r", 0) >= 0 or text_find(line, "\n", 0) >= 0:
-            return Err(vc_error("E_VCARD_VALUE", "a kept line holds a line break"))
+        if text_find(line, "\r", 0) >= 0 or text_find(line, "\n", 0) >= 0 or vc_kept(line) != line:
+            return Err(vc_error("E_VCARD_VALUE", "a kept line holds a line break, begins with a blank or ends in a soft break"))
         # A quoted-printable value continues by its own soft breaks, so it stays on one line.
-        if text_find(text_upper(line), "QUOTED-PRINTABLE", 0) >= 0:
+        if vc_quoted_printable(line):
             set out = list_push(out, line + "\r\n")
         else:
             set out = list_push(out, vc_fold(line))

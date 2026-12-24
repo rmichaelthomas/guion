@@ -60,8 +60,20 @@ fn hard_cards() -> List[VCard]:
     set away.photo_url = "https://x.example/p.jpg"
     return [card, away]
 
+# Texts a fuzzer found: what is read from each must be written so that it reads the same.
+fn broken() -> List[Text]:
+    let head = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Z\r\n"
+    let foot = "END:VCARD\r\n"
+    var out: List[Text] = []
+    for body in ["TEL;HO\rE;VOICE:1\r\n", "ADR;TYPE=work:;;;;;;;;;1 St\r\n", "  X-A:after blanks\r\nX-B:b\r\n", "(N;ENCODING=QUOTED-PRINTABLE:=C3=A9;B=\r\n\r\n", "PHOTO:\\data:image/png;basd64,AAAA\r\n", "PHOTO:data:image/png;base64,\r\nPHOTO:data:image/png;base64,AAAA\r\n", "PHOTO:data:image/png;base64,AAAA\r\nPHOTO:\r\n", "PHOTO;ENCODING=b;TYPE=image/,,jpeg:/9j/\r\n"]:
+        set out = list_push(out, head + body + foot)
+    return out
+
 fn main() -> Int:
     var checked = check("made", hard_cards())
+    for source in broken():
+        let found = unwrap(vcard_parse(bytes_from_text(source), vcard_limits_default()))
+        set checked = checked + check(source, found.cards)
     for path in args():
         match read_bytes(path):
             Err(problem):

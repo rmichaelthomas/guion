@@ -41,6 +41,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "formula-syntax",
     "formula-types",
     "fs",
+    "html",
     "http",
     "http-body",
     "http-response",

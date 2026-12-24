@@ -70,7 +70,7 @@ pub mod stdlib_data;
 pub mod stdlib_services;
 use guion_vm_core::{
     entropy_error_value, file_error_result, http_error, runtime_service_resource,
-    service_error_value, service_result_value,
+    service_result_value,
 };
 
 mod background;
@@ -4652,62 +4652,6 @@ impl Instance {
                     }
                 }
             }
-            Op::TimeResolveLocal => {
-                let timezone = match pop!() {
-                    Value::Text(timezone) => timezone,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "resolve_local timezone must be Text",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let fields = match pop!() {
-                    Value::Record(name, fields) if name == "LocalDateTime" && fields.len() == 7 => {
-                        fields
-                    }
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "resolve_local requires a LocalDateTime record",
-                            instruction.span,
-                        ));
-                    }
-                };
-                let integer_field = |index: usize, field: &str, code: &str| match &fields[index] {
-                    Value::Int(value) => value.to_i64().ok_or_else(|| {
-                        stdlib_services::ServiceError::new(
-                            code,
-                            format!("{field} is outside the supported integer range"),
-                        )
-                    }),
-                    _ => Err(stdlib_services::ServiceError::new(
-                        "E_TIME_INPUT",
-                        format!("LocalDateTime.{field} is not an integer"),
-                    )),
-                };
-                let local = (|| {
-                    Ok(stdlib_services::LocalDateTime {
-                        year: integer_field(0, "year", "E_DATE")?,
-                        month: integer_field(1, "month", "E_DATE")?,
-                        day: integer_field(2, "day", "E_DATE")?,
-                        hour: integer_field(3, "hour", "E_TIME")?,
-                        minute: integer_field(4, "minute", "E_TIME")?,
-                        second: integer_field(5, "second", "E_TIME")?,
-                        microsecond: integer_field(6, "microsecond", "E_TIME")?,
-                    })
-                })();
-                let result =
-                    local.and_then(|local| stdlib_services::resolve_local_time(local, &timezone));
-                let value = temporal_resolution_result_value(result);
-                charge_allocation(
-                    budget.as_ref(),
-                    cloned_value_allocation(&value),
-                    instruction.span,
-                )?;
-                push_stack!(value);
-            }
             Op::Sleep => {
                 let requested = match pop!() {
                     Value::Int(ms) => ms,
@@ -5428,41 +5372,6 @@ impl Instance {
                     .close(stdlib_services::DbHandle::from_parts(owner, id))
                     .map(|()| Value::Unit);
                 push_stack!(service_result_value(result));
-            }
-            Op::CalendarParse => {
-                let source = match pop!() {
-                    Value::Text(source) => source,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "calendar_parse input must be Text",
-                            instruction.span,
-                        ));
-                    }
-                };
-                match stdlib_services::calendar_parse(&source) {
-                    Ok(events) if events.len() <= self.policy.max_collection_items => {
-                        let values = events
-                            .into_iter()
-                            .map(service_calendar_event)
-                            .collect::<Vec<_>>();
-                        let bytes = values
-                            .iter()
-                            .map(cloned_value_allocation)
-                            .fold(0usize, usize::saturating_add);
-                        charge_allocation(budget.as_ref(), bytes, instruction.span)?;
-                        push_stack!(Value::ResultOk(Box::new(Value::from_list_items(values))));
-                    }
-                    Ok(_) => push_stack!(Value::ResultErr(Box::new(service_error_value(
-                        stdlib_services::ServiceError::new(
-                            "E_ICAL_LIMIT",
-                            "calendar event count exceeds the configured collection limit"
-                        )
-                    )))),
-                    Err(error) => {
-                        push_stack!(Value::ResultErr(Box::new(service_error_value(error))))
-                    }
-                }
             }
             Op::ReadText => {
                 let path = match pop!() {
@@ -15223,21 +15132,6 @@ fn runtime_sql_values(
         .collect()
 }
 
-fn temporal_resolution_result_value(
-    result: Result<stdlib_services::TemporalResolution, stdlib_services::ServiceError>,
-) -> Value {
-    match result {
-        Ok(resolution) => Value::ResultOk(Box::new(temporal_resolution_value(resolution))),
-        Err(error) => Value::ResultErr(Box::new(Value::Record(
-            "TimeError".into(),
-            Shared::new(vec![
-                Value::Text(error.code.into()),
-                Value::Text(error.message.into()),
-            ]),
-        ))),
-    }
-}
-
 fn service_sql_value(value: stdlib_services::SqlValue) -> Value {
     let (kind, integer, real, text, blob) = match value {
         stdlib_services::SqlValue::Null => ("null", 0, 0.0, String::new(), Vec::new()),
@@ -15256,79 +15150,6 @@ fn service_sql_value(value: stdlib_services::SqlValue) -> Value {
             Value::Float64(Float64::new(real).expect("SQLite service returns finite reals")),
             Value::Text(text.into()),
             Value::Bytes(Shared::new(blob)),
-        ]),
-    )
-}
-
-fn service_calendar_event(event: stdlib_services::CalendarEvent) -> Value {
-    let resolution = |resolution: Option<stdlib_services::TemporalResolution>| {
-        resolution
-            .map(|resolution| Value::OptionSome(Box::new(temporal_resolution_value(resolution))))
-            .unwrap_or(Value::OptionNone)
-    };
-    let date = |date: Option<(i32, u8, u8)>| {
-        date.map(|(year, month, day)| {
-            Value::OptionSome(Box::new(Value::Record(
-                "Date".into(),
-                Shared::new(vec![
-                    Value::Int(BigInt::from_i64(i64::from(year))),
-                    Value::Int(BigInt::from_i64(i64::from(month))),
-                    Value::Int(BigInt::from_i64(i64::from(day))),
-                ]),
-            )))
-        })
-        .unwrap_or(Value::OptionNone)
-    };
-    let recurrence = event
-        .recurrence_rule
-        .map(|rule| Value::OptionSome(Box::new(Value::Text(rule.into()))))
-        .unwrap_or(Value::OptionNone);
-    Value::Record(
-        "CalendarEvent".into(),
-        Shared::new(vec![
-            Value::Text(event.uid.into()),
-            Value::Text(event.summary.into()),
-            resolution(event.start_resolution),
-            resolution(event.end_resolution),
-            date(event.start_date),
-            date(event.end_date),
-            Value::Text(event.status.into()),
-            Value::Bool(event.all_day),
-            recurrence,
-        ]),
-    )
-}
-
-fn temporal_resolution_value(resolution: stdlib_services::TemporalResolution) -> Value {
-    let local = resolution.local;
-    let instants = resolution
-        .unix_microseconds
-        .into_iter()
-        .map(|microseconds| {
-            Value::Record(
-                "Instant".into(),
-                Shared::new(vec![Value::Int(BigInt::from_i64(microseconds))]),
-            )
-        })
-        .collect();
-    Value::Record(
-        "TemporalResolution".into(),
-        Shared::new(vec![
-            Value::Text(resolution.kind.into()),
-            Value::Record(
-                "LocalDateTime".into(),
-                Shared::new(vec![
-                    Value::Int(BigInt::from_i64(local.year)),
-                    Value::Int(BigInt::from_i64(local.month)),
-                    Value::Int(BigInt::from_i64(local.day)),
-                    Value::Int(BigInt::from_i64(local.hour)),
-                    Value::Int(BigInt::from_i64(local.minute)),
-                    Value::Int(BigInt::from_i64(local.second)),
-                    Value::Int(BigInt::from_i64(local.microsecond)),
-                ]),
-            ),
-            Value::Text(resolution.timezone.into()),
-            Value::from_list_items(instants),
         ]),
     )
 }

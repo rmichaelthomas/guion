@@ -149,7 +149,11 @@ fn cal_parameter(parameters: Text, name: Text) -> Text:
         return text_slice(parameters, start, end)
     return ""
 
-fn cal_text(value: Text) -> Text:
+# A property's text: its escapes undone, and a stray carriage return read as a line break.
+fn cal_text(given: Text) -> Text:
+    var value = given
+    if text_find(value, "\r", 0) >= 0:
+        set value = text_replace(value, "\r", "\n")
     if text_find(value, "\\", 0) < 0:
         return value
     var out: List[Text] = []
@@ -170,7 +174,10 @@ fn cal_text(value: Text) -> Text:
     return text_join(out, "")
 
 # RFC 6868: in a parameter value ^n is a line break, ^' a double quote and ^^ a circumflex.
-fn cal_circumflex(value: Text) -> Text:
+fn cal_circumflex(given: Text) -> Text:
+    var value = given
+    if text_find(value, "\r", 0) >= 0:
+        set value = text_replace(value, "\r", "\n")
     if text_find(value, "^", 0) < 0:
         return value
     var out: List[Text] = []
@@ -475,11 +482,14 @@ fn cal_full(block: CalBlock, source: CalSource, found: List[CalendarEvent], at: 
     for line in block.lines:
         if line.name == "ATTENDEE":
             set attendees = list_push(attendees, cal_person(line))
+    var cleaned = event
+    set cleaned.uid = text_replace(event.uid, "\r", "\n")
+    set cleaned.summary = text_replace(event.summary, "\r", "\n")
     var other: List[Text] = []
     for line in block.lines:
         if line.name != "" and not list_contains(["UID", "DTSTAMP", "SUMMARY", "STATUS", "RRULE", "DTSTART", "DTEND", "DURATION", "LOCATION", "DESCRIPTION", "URL", "ORGANIZER", "ATTENDEE", "EXDATE", "RDATE", "RECURRENCE-ID", "BEGIN", "END"], line.name):
             set other = list_push(other, line.name + line.parameters + ":" + line.value)
-    return CalendarFullEvent(event, cal_first_text(block.lines, "LOCATION"), cal_first_text(block.lines, "DESCRIPTION"), cal_first_text(block.lines, "URL"), organiser, attendees, cal_alarm(block, event), excluded, added, instance, other)
+    return CalendarFullEvent(cleaned, cal_first_text(block.lines, "LOCATION"), cal_first_text(block.lines, "DESCRIPTION"), cal_first_text(block.lines, "URL"), organiser, attendees, cal_alarm(block, event), excluded, added, instance, other)
 
 pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]:
     # Folded lines are joined: a line break and one space or tab is nothing.
@@ -739,7 +749,7 @@ fn cal_written_event(full: CalendarFullEvent, stamp: Instant) -> Result[List[Tex
     for line in full.other:
         let kept = cal_checked(line)?
         let name = cal_line(kept).name
-        if name == "" or name == "BEGIN" or name == "END":
+        if name == "" or name == "BEGIN" or name == "END" or text_starts_with(kept, " ") or text_starts_with(kept, "\t"):
             return Err(cal_error("E_ICAL_VALUE", "a kept line is not a property"))
         set lines = list_push(lines, kept)
     for time in full.excluded:

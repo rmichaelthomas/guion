@@ -98,7 +98,10 @@ fn cards_come_back_the_same() {
         .to_vec();
     let report = guion(&scratch.0, &args);
     assert_eq!(report.lines().count(), 1, "{report}");
-    assert!(report.starts_with("cards written and read back: "), "{report}");
+    assert!(
+        report.starts_with("cards written and read back: "),
+        "{report}"
+    );
 }
 
 #[test]

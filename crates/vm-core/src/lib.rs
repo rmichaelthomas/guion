@@ -97,6 +97,7 @@ mod matmul;
 pub mod ordering;
 pub mod parallel;
 pub use parallel::run_on_pool;
+pub mod calendar_host;
 pub mod html_host;
 mod register;
 pub mod services;

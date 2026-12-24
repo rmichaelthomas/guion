@@ -4,6 +4,14 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+Artifact format 118; older artifacts still load.
+
+- New module `std:html`: reads HTML as a browser does (checked against html5lib-tests), finds elements by tag, id, class and CSS selector, edits and writes them, gives the text of a page or a mail as `innerText` does, decodes and escapes character references, and cleans HTML from someone else to an allow-list. Five new instructions, run by the browser VM too.
+- `calendar_write` in `std:calendar` writes what `calendar_parse_full` reads, with a `VTIMEZONE` for every time zone used; `calendar_new`, `calendar_event`, `calendar_on` and `calendar_at` build events. A `CalendarFull` has the new field `zones` and a `CalendarFullEvent` the field `other`, so that nothing read is lost in writing.
+- `vcard_write` in `std:vcard` writes vCard 4.0 or 3.0, and `vcard_new` starts a card. A `VCard` has the new field `other`, the lines of the properties it does not model.
+- `std:time` counts days: `date_to_days`, `date_from_days`, `date_to_text`, `date_weekday`, `date_month_length`, `date_add_days`, `date_add_months` and `time_local_date`.
+- `resolve_local` in `std:time` and `calendar_parse` in `std:calendar` run in the browser VM; before, they stopped with `R_HOST_UNSUPPORTED`.
+- The package name `html` is reserved in the registry for the standard library.
 - New modules `std:imap` and `std:smtp`: reading mail from a server and handing mail to one, as state machines with no socket of their own. `std:mbox`, `std:vcard` and `std:pst`: mailbox files, contact files and Outlook's `.pst` and `.ost` files. All five are written in Guion, with no new instruction and no artifact format change. See the [reference](docs/reference.md).
 - `calendar_parse_full` in `std:calendar` gives an event's place, description, people, reminder and changed times, and names the events it cannot read instead of refusing the calendar.
 - `fs_read_range` in `std:fs` reads part of a file.

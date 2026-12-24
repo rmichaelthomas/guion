@@ -845,7 +845,7 @@ fn main() -> Int:
 /// operation per class listed in `docs/browser.md`.
 #[test]
 fn host_capability_operations_stay_unsupported_in_the_browser() {
-    let cases: [(&str, &str); 26] = [
+    let cases: [(&str, &str); 25] = [
         ("args", "let value = args()"),
         ("env", "let value = env(\"HOME\")"),
         ("read_text", "let value = read_text(\"a\")"),
@@ -874,7 +874,6 @@ fn host_capability_operations_stay_unsupported_in_the_browser() {
             "log_default_level",
             "let value = native_log_default_level()",
         ),
-        ("calendar_parse", "let value = native_calendar_parse(\"\")"),
         ("fs_exists", "let value = native_fs_exists(\"a\")"),
         (
             "process_run",
@@ -948,17 +947,28 @@ fn keyed_parquet_operations_are_unsupported_in_the_browser() {
     }
 }
 
-/// Resolving a local time needs the packaged timezone library, a native C library.
+/// Resolving a local time and reading a calendar need no host: Guion's own time zone data and
+/// iCalendar reader are in the module.
 #[test]
-fn resolve_local_is_unsupported_in_the_browser() {
-    let artifact = gub_project(
-        "resolve-local",
-        "import \"std:time\"\nfn run() -> Int:\n    let value = resolve_local(LocalDateTime(2026, 1, 1, 0, 0, 0, 0), \"UTC\")\n    return 0\nfn main() -> Int:\n    return 0\n",
-    );
-    assert_eq!(
-        browser(&artifact, "run"),
-        Outcome::Error("R_HOST_UNSUPPORTED".to_owned())
-    );
+fn browser_local_times_and_calendars_match_native() {
+    agree(
+        "local-times",
+        r#"import "std:time"
+import "std:calendar"
+
+fn transcript() -> Text:
+    let fold = resolve_local(LocalDateTime(2026, 11, 1, 1, 30, 0, 0), "America/New_York")
+    let unknown = resolve_local(LocalDateTime(2026, 1, 1, 0, 0, 0, 0), "Nowhere")
+    let events = calendar_parse("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Paris:20260701T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    let bad = calendar_parse("nothing")
+    return to_text(fold) + "|" + to_text(unknown) + "|" + to_text(events) + "|" + to_text(bad)
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["fold", "E_TIMEZONE_UNKNOWN", "Europe/Paris", "E_ICAL"],
+    )
 }
 
 #[test]
@@ -2197,4 +2207,37 @@ fn main() -> Int:
         Outcome::Error("R_ASSERTION".to_owned())
     );
     assert_eq!(native(&artifact, "fails"), browser(&artifact, "fails"));
+}
+
+#[test]
+fn browser_html_calendar_contact_and_day_functions_match_native() {
+    agree(
+        "html",
+        r#"import "std:html"
+import "std:calendar"
+import "std:vcard"
+import "std:time"
+
+fn transcript() -> Text:
+    let page = unwrap(html_parse(bytes_from_text("<meta charset=windows-1252><ul><li class=a>x<li>y</ul>")))
+    let found = unwrap(html_select(page, html_document_node(page), "li.a + li"))
+    let clean = unwrap(html_sanitize("<p onclick=a()>k<script>s</script><img src=https://t.example/p>"))
+    let event = calendar_event("u", "s", calendar_on(Date(2026, 3, 1)), calendar_on(date_add_months(Date(2026, 3, 1), 1)))
+    let timed = calendar_event("v", "t", unwrap(calendar_at(LocalDateTime(2026, 7, 1, 9, 0, 0, 0), "Europe/Paris")), unwrap(calendar_at(LocalDateTime(2026, 7, 1, 10, 0, 0, 0), "Europe/Paris")))
+    let calendar = unwrap(calendar_write(calendar_new([event, timed]), Instant(0)))
+    let cards = unwrap(vcard_write([vcard_new("Ann; B")]))
+    return html_render(page) + "|" + html_text(page, found[0]) + "|" + clean.html + "|" + unwrap(html_to_text("<p>a</p><p>b &amp; c</p>")) + "|" + html_decode_entities("&notin;&amp") + "|" + html_encode_entities("<é>") + "|" + calendar + "|" + cards
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &[
+            "<li class=\"a\">x</li>",
+            "|y|<p>k<img></p>|a\n\nb & c|∉&|",
+            "DTEND;VALUE=DATE:20260401",
+            "BEGIN:VTIMEZONE",
+            "FN:Ann; B",
+        ],
+    )
 }

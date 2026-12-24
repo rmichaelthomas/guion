@@ -68,6 +68,25 @@ pub fn run_pure_instruction(
         };
     }
     match instruction.op {
+        Op::TimeResolveLocal => {
+            let timezone = pop!();
+            let local = pop!();
+            push_stack!(crate::calendar_host::run_resolve_local(
+                local,
+                timezone,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
+        Op::CalendarParse => {
+            let source = pop!();
+            push_stack!(crate::calendar_host::run_calendar_parse(
+                source,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::Html(function) => {
             let mut operands = Vec::with_capacity(function.arity());
             for _ in 0..function.arity() {
