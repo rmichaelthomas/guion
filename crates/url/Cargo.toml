@@ -1,0 +1,12 @@
+[package]
+name = "guion-url"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own URL parser and serializer: the WHATWG URL Standard, with UTS #46 domain processing. No outside dependencies."
+
+[dependencies]
+guion-unicode.workspace = true
+
+[dev-dependencies]
+guion-json.workspace = true

@@ -5,6 +5,7 @@
 //! compiler and runtime never reach it.
 
 use crate::package_version::{resolve, Candidate, PackageIndex, Version, VersionReq};
+use crate::web::{Answer, BodyFailure, Web};
 use guion_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -42,6 +43,7 @@ pub struct Registry {
     base: String,
     /// The ed25519 keys a log entry may be signed with; empty accepts unsigned entries.
     public_keys: Vec<[u8; 32]>,
+    web: Web,
 }
 
 /// The Guion package registry (registry/ deployed as a Cloudflare Worker over R2).
@@ -114,8 +116,8 @@ impl Registry {
     }
 
     pub fn new(url: &str) -> Result<Registry, String> {
-        let parsed =
-            reqwest::Url::parse(url).map_err(|error| format!("invalid registry URL: {error}"))?;
+        let parsed = guion_http::Url::parse(url)
+            .map_err(|error| format!("invalid registry URL: {error}"))?;
         let host = parsed.host_str().unwrap_or_default();
         let secure = parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback(host));
         if !secure
@@ -135,51 +137,54 @@ impl Registry {
         } else {
             Vec::new()
         };
-        Ok(Registry { base, public_keys })
+        let web = Web::new(std::time::Duration::from_secs(120))
+            .map_err(|error| format!("cannot configure the registry client: {error}"))?;
+        Ok(Registry {
+            base,
+            public_keys,
+            web,
+        })
     }
 
     pub fn object_url(&self, sha256: &str) -> String {
         format!("{}/objects/{sha256}.tar", self.base)
     }
 
-    fn client() -> Result<(reqwest::Client, tokio::runtime::Runtime), String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|error| format!("cannot configure the registry client: {error}"))?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("cannot start the registry client: {error}"))?;
-        Ok((client, runtime))
+    fn get(&self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let url = format!("{}/{path}", self.base);
+        let answer = self
+            .web
+            .send("GET", &url, &[], &[])
+            .map_err(|error| format!("cannot reach the registry: {error}"))?;
+        if answer.status().0 == 404 {
+            return Ok(None);
+        }
+        if !answer.status().is_success() {
+            return Err(format!("the registry answered HTTP {}", answer.status()));
+        }
+        answer.body(limit).map(Some).map_err(read_failure)
     }
 
-    fn get(&self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        let (client, runtime) = Self::client()?;
-        let url = format!("{}/{path}", self.base);
-        runtime.block_on(async move {
-            let response = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|error| format!("cannot reach the registry: {error}"))?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(None);
-            }
-            if !response.status().is_success() {
-                return Err(format!("the registry answered HTTP {}", response.status()));
-            }
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|error| format!("cannot read the registry response: {error}"))?;
-            if bytes.len() > limit {
-                return Err("the registry response is larger than the allowed limit".into());
-            }
-            Ok(Some(bytes.to_vec()))
-        })
+    /// A request that carries the publisher token, and what the registry says to it.
+    fn call(
+        &self,
+        method: &str,
+        url: &str,
+        token: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Value, String> {
+        let mut all = vec![("authorization".to_owned(), format!("Bearer {token}"))];
+        all.extend(
+            headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        let answer = self
+            .web
+            .send(method, url, &all, body)
+            .map_err(|error| format!("cannot reach the registry: {error}"))?;
+        Self::read_outcome(answer)
     }
 
     fn get_json(&self, path: &str) -> Result<Option<Value>, String> {
@@ -507,20 +512,15 @@ impl Registry {
     ) -> Result<String, String> {
         let token = Self::token()?;
         let sha256 = format!("{:x}", Sha256::digest(&archive));
-        let (client, runtime) = Self::client()?;
         let url = format!("{}/v1/publish/{name}/{version}", self.base);
-        let result = runtime.block_on(async {
-            let response = client
-                .put(&url)
-                .bearer_auth(&token)
-                .header("x-guion-sha256", &sha256)
-                .header("x-guion-meta", meta.to_string())
-                .body(archive)
-                .send()
-                .await
-                .map_err(|error| format!("cannot reach the registry: {error}"))?;
-            Self::read_outcome(response).await
-        });
+        let meta = meta.to_string();
+        let result = self.call(
+            "PUT",
+            &url,
+            &token,
+            &[("x-guion-sha256", &sha256), ("x-guion-meta", &meta)],
+            &archive,
+        );
         let body = result.map_err(|message| Self::redact(message, &token))?;
         Ok(format!(
             "published {name} {version} ({sha256}), log entry {}",
@@ -530,22 +530,13 @@ impl Registry {
 
     pub fn set_yanked(&self, name: &str, version: &str, yanked: bool) -> Result<String, String> {
         let token = Self::token()?;
-        let (client, runtime) = Self::client()?;
         let action = if yanked { "yank" } else { "unyank" };
         let url = format!(
             "{}/v1/{action}/{}/{version}",
             self.base,
             crate::package_name::collision_key(name)
         );
-        let result = runtime.block_on(async {
-            let response = client
-                .post(&url)
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|error| format!("cannot reach the registry: {error}"))?;
-            Self::read_outcome(response).await
-        });
+        let result = self.call("POST", &url, &token, &[], &[]);
         result.map_err(|message| Self::redact(message, &token))?;
         Ok(format!("{action}ed {name} {version}"))
     }
@@ -554,18 +545,9 @@ impl Registry {
     /// replacement, which is returned; without it the token is revoked outright.
     pub fn retire_token(&self, rotate: bool) -> Result<String, String> {
         let token = Self::token()?;
-        let (client, runtime) = Self::client()?;
         let action = if rotate { "rotate" } else { "revoke" };
         let url = format!("{}/v1/tokens/{action}", self.base);
-        let result = runtime.block_on(async {
-            let response = client
-                .post(&url)
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|error| format!("cannot reach the registry: {error}"))?;
-            Self::read_outcome(response).await
-        });
+        let result = self.call("POST", &url, &token, &[], &[]);
         let body = result.map_err(|message| Self::redact(message, &token))?;
         let publisher = body["publisher"].as_str().unwrap_or("the publisher");
         if !rotate {
@@ -581,13 +563,11 @@ impl Registry {
         ))
     }
 
-    async fn read_outcome(response: reqwest::Response) -> Result<Value, String> {
-        let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|error| format!("cannot read the registry response: {error}"))?;
-        let body: Value = guion_json::from_str(&text).unwrap_or(Value::Null);
+    fn read_outcome(answer: Answer) -> Result<Value, String> {
+        let status = answer.status();
+        let text = answer.body(MAX_INDEX_BYTES).map_err(read_failure)?;
+        let body: Value =
+            guion_json::from_str(&String::from_utf8_lossy(&text)).unwrap_or(Value::Null);
         if status.is_success() {
             return Ok(body);
         }
@@ -596,6 +576,13 @@ impl Registry {
             .as_str()
             .unwrap_or("the registry refused the request");
         Err(format!("{code}: {message} (HTTP {status})"))
+    }
+}
+
+fn read_failure(failure: BodyFailure) -> String {
+    match failure {
+        BodyFailure::TooLarge => "the registry response is larger than the allowed limit".into(),
+        BodyFailure::Unreadable => format!("cannot read the registry response: {failure}"),
     }
 }
 

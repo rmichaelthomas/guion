@@ -264,7 +264,7 @@ pub fn needs_by_function(artifact: &Artifact, inspected: &guion_json::Value) -> 
                             .iter()
                             .any(|scheme| text.starts_with(scheme))
                         {
-                            if let Some(host) = reqwest::Url::parse(text).ok().and_then(|url| {
+                            if let Some(host) = guion_http::Url::parse(text).ok().and_then(|url| {
                                 url.host_str()
                                     .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
                             }) {
