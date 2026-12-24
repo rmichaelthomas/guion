@@ -1,0 +1,57 @@
+# Reading, finding, editing, writing and cleaning HTML through std:html: each line says what did not
+# come out as expected, then a count.
+import "std:html"
+import "std:text"
+
+fn check(wrong: Int, label: Text, got: Text, want: Text) -> Int:
+    if got == want:
+        return wrong
+    print(label + ": got " + got + ", not " + want)
+    return wrong + 1
+
+fn main() -> Int:
+    var wrong = 0
+    let page = unwrap(html_parse(bytes_from_text("<!DOCTYPE html><title>T</title><meta charset=utf-8><ul id=list><li class='a b'>one<li class=b>two</ul><table><td>é</table>")))
+    let root = html_document_node(page)
+    set wrong = check(wrong, "quirks", page.quirks, "no-quirks")
+    set wrong = check(wrong, "root", html_name(page, html_root(page)), "html")
+    set wrong = check(wrong, "implied tbody", to_text(len(unwrap(html_select(page, root, "table > tbody > tr > td")))), "1")
+    set wrong = check(wrong, "select", to_text(len(unwrap(html_select(page, root, "#list li.b, td")))), "3")
+    set wrong = check(wrong, "sibling", html_text(page, unwrap(unwrap(html_select_first(page, root, "li.a + li")))), "two")
+    set wrong = check(wrong, "by class", to_text(len(html_elements_by_class(page, root, "b"))), "2")
+    let list = unwrap(html_element_by_id(page, "list"))
+    var edited = unwrap(html_set_attribute(page, list, "data-n", "a\"<&"))
+    let added = unwrap(html_append_element(edited, list, "li"))
+    set edited = unwrap(html_set_text(added.document, added.node, "3 < 4 & 5"))
+    set edited = unwrap(html_remove(edited, html_child_elements(edited, list, "li")[0]))
+    set wrong = check(wrong, "edited", html_render_node(edited, list), "<ul id=\"list\" data-n=\"a&quot;&lt;&amp;\"><li class=\"b\">two</li><li>3 &lt; 4 &amp; 5</li></ul>")
+    set wrong = check(wrong, "old value unchanged", to_text(len(html_child_elements(page, list, "li"))), "2")
+    let again = unwrap(html_parse_text(html_render(edited)))
+    set wrong = check(wrong, "writes what it reads", html_render(again), html_render(edited))
+    let cell = unwrap(html_parse_fragment("<td>x</td>", "tr"))
+    set wrong = check(wrong, "fragment", html_render(cell), "<td>x</td>")
+    match html_select(page, root, "li:first-child"):
+        Ok(found):
+            set wrong = check(wrong, "selector", "accepted", "refused")
+        Err(problem):
+            set wrong = check(wrong, "selector", problem.code, "E_HTML_SELECTOR")
+    var limits = html_limits_default()
+    set limits.max_depth = 4
+    match html_parse_limits(bytes_from_text("<div><div><div><div><div><div>"), limits):
+        Ok(found):
+            set wrong = check(wrong, "depth", "accepted", "refused")
+        Err(problem):
+            set wrong = check(wrong, "depth", problem.code, "E_HTML_LIMIT")
+    set wrong = check(wrong, "decode", html_decode_entities("&amp;&#65;&nbsp;&bogus;&copy"), "&A\u{a0}&bogus;©")
+    set wrong = check(wrong, "decode in an attribute", html_decode_attribute("?a=1&copy=2"), "?a=1&copy=2")
+    set wrong = check(wrong, "escape", html_escape_attribute("<\"&>"), "&lt;&quot;&amp;&gt;")
+    let clean = unwrap(html_sanitize("<p onclick=x() style='color:red'>a<script>b</script><a href='JaVaScRiPt:x'>c</a><img src='https://t.example/p.gif'></p>"))
+    set wrong = check(wrong, "clean", clean.html, "<p>a<a>c</a><img></p>")
+    set wrong = check(wrong, "remote", text_join(clean.remote_images, ","), "https://t.example/p.gif")
+    var policy = html_policy_default()
+    set policy.styles = true
+    set policy.remote_images = true
+    let kept = unwrap(html_sanitize_with("<p style='color:red;position:fixed;background:url(x)'><img src=//t.example/p alt=a>", policy))
+    set wrong = check(wrong, "policy", kept.html, "<p style=\"color: red\"><img src=\"//t.example/p\" alt=\"a\"></p>")
+    print(f"wrong: {wrong}")
+    return 0

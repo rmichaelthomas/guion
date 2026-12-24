@@ -1,4 +1,5 @@
-//! `calendar_write` and `vcard_write`: what they write reads back as the same value. The calendars are
+//! `calendar_write` and `vcard_write`: what they write reads back as the same value; and the day
+//! arithmetic of std:time. The calendars are
 //! the 2,800 recorded from the libical corpus (crates/runtime/tests/fixtures/libical-golden).
 
 use std::path::{Path, PathBuf};
@@ -110,4 +111,12 @@ fn written_time_zones_agree_with_the_database() {
     );
     assert_eq!(report.lines().count(), 1, "{report}");
     assert!(report.starts_with("times checked: "), "{report}");
+}
+
+#[test]
+fn days_of_the_calendar_are_counted_right() {
+    let scratch = Scratch::new("days");
+    scratch.copy("evaluation/development/writers/days.gu");
+    let report = guion(&scratch.0, &["run".to_owned(), "days.gu".to_owned()]);
+    assert_eq!(report.trim(), "wrong: 0", "{report}");
 }

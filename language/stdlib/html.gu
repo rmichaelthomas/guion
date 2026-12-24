@@ -23,7 +23,7 @@ import "std:text"
 # node, as `textContent`; html_inner_text is what a person would see.
 #
 # Plain text (html_to_text). The HTML Standard's `innerText` rules: a line break where a block starts and
-# ends, `<br>`, a tab between table cells and a line for each row, `<pre>` as written, other white space
+# ends, `<br>`, a tab between table cells (none after the last cell that has text) and a line for each row, `<pre>` as written, other white space
 # collapsed. As a browser's copy does, paragraphs, headings, lists, tables and quotations stand apart by a
 # blank line. List items get a bullet or their number. Scripts, styles, the head, `noscript`, and elements
 # hidden by `hidden`, `display:none` or `visibility:hidden` are left out.

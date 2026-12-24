@@ -252,6 +252,60 @@ pub fn format_instant_with(value: Instant, format: Text, timezone: Text) -> Resu
                         return Err(TimeError("E_TIME_FORMAT", "the format directive `%" + d + "` at format position " + int_to_text(k - 2) + " is not supported (supported: %Y %y %m %d %e %H %I %p %M %S %f %j %w %u %a %A %b %B %z %F %T %D %R %%)"))
             return Ok(out)
 
+# ---- days of the calendar ------------------------------------------------------------------------
+#
+# Arithmetic on the proleptic Gregorian calendar, with no clock and no time zone. A day number counts days
+# from 1970-01-01 (day 0); it is exact for every year.
+
+# The day number of a date. A day or month past its end counts on into the next, so Date(2026, 1, 32) is
+# 1 February.
+pub fn date_to_days(date: Date) -> Int:
+    let months = date.month - 1
+    return tf_days_from_civil(date.year + months // 12, months % 12 + 1, 1) + date.day - 1
+
+pub fn date_from_days(days: Int) -> Date:
+    let at = utc_datetime(Instant(days * 86400000000))
+    return Date(at.year, at.month, at.day)
+
+# "2026-02-28": what parse_date reads.
+pub fn date_to_text(date: Date) -> Text:
+    return f"{date.year:04}-{date.month:02}-{date.day:02}"
+
+# The day of the week, Monday 1 to Sunday 7, as utc_weekday.
+pub fn date_weekday(date: Date) -> Int:
+    return (date_to_days(date) + 3) % 7 + 1
+
+# The number of days in a month (1 to 12); 0 for another number.
+pub fn date_month_length(year: Int, month: Int) -> Int:
+    if month < 1 or month > 12:
+        return 0
+    if month == 12:
+        return 31
+    return tf_days_from_civil(year, month + 1, 1) - tf_days_from_civil(year, month, 1)
+
+pub fn date_add_days(date: Date, days: Int) -> Date:
+    return date_from_days(date_to_days(date) + days)
+
+# The date `months` months on (back when negative), on `day` of the month, or on the date's own day when
+# `day` is 0. A month without that day gives its last, so a monthly event that began on the 31st keeps
+# `day: 31` and returns to it.
+pub fn date_add_months(date: Date, months: Int, day: Int = 0) -> Date:
+    let total = date.year * 12 + date.month - 1 + months
+    let year = total // 12
+    let month = total % 12 + 1
+    var wanted = day
+    if wanted <= 0:
+        set wanted = date.day
+    let length = date_month_length(year, month)
+    if wanted > length:
+        set wanted = length
+    return Date(year, month, wanted)
+
+# The date it is at an instant in a time zone.
+pub fn time_local_date(value: Instant, timezone: Text) -> Result[Date, TimeError]:
+    let at = time_local_datetime(value, timezone)?
+    return Ok(Date(at.year, at.month, at.day))
+
 # Helpers of format_instant_with. The names are private to this module.
 fn tf_pad(number: Int, width: Int) -> Text:
     var digits = int_to_text(number)
