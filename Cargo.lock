@@ -1060,6 +1060,14 @@ name = "guion-unicode"
 version = "0.16.0"
 
 [[package]]
+name = "guion-url"
+version = "0.16.0"
+dependencies = [
+ "guion-json",
+ "guion-unicode",
+]
+
+[[package]]
 name = "guion-vm-core"
 version = "0.16.0"
 dependencies = [

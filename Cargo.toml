@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bytes-search", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/unicode", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
+members = ["crates/bytes-search", "crates/regex", "crates/json", "crates/toml", "crates/encodings", "crates/xml", "crates/unicode", "crates/url", "crates/tz", "crates/ical", "crates/model", "crates/crypto", "crates/compiler", "crates/vm-core", "crates/vm-wasm", "crates/runtime", "crates/cli", "crates/bootstrap", "xtask"]
 exclude = ["embedding/ios-smoke"]
 
 [workspace.package]
@@ -16,6 +16,7 @@ guion-toml = { path = "crates/toml" }
 guion-encodings = { path = "crates/encodings" }
 guion-xml = { path = "crates/xml" }
 guion-unicode = { path = "crates/unicode" }
+guion-url = { path = "crates/url" }
 guion-tz = { path = "crates/tz" }
 guion-ical = { path = "crates/ical" }
 guion-model = { path = "crates/model" }
