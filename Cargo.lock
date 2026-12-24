@@ -991,6 +991,15 @@ name = "guion-encodings"
 version = "0.16.0"
 
 [[package]]
+name = "guion-http"
+version = "0.16.0"
+dependencies = [
+ "guion-url",
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "guion-ical"
 version = "0.16.0"
 dependencies = [
