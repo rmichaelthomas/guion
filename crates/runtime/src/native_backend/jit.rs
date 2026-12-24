@@ -109,6 +109,8 @@ pub(crate) struct NativeBackend {
     /// Functions whose list updates depend on who holds the list (`owner_sensitive_functions`):
     /// a call to one marks the list arguments the caller still holds.
     owner_sensitive: Vec<bool>,
+    /// `map_releasing_functions`, by function.
+    map_releasing: Vec<bool>,
     /// Functions that take rows out of lists of rows (`collections::tracks_rows`).
     updates_rows: Vec<bool>,
     list_argsort: FuncId,
@@ -965,6 +967,7 @@ impl NativeBackend {
             array_release: array_release_id,
             array_sum_f64: array_sum_f64_id,
             owner_sensitive: owner_sensitive_functions(&artifact.functions),
+            map_releasing: map_releasing_functions(&artifact.functions),
             updates_rows: artifact
                 .functions
                 .iter()
@@ -1278,6 +1281,7 @@ impl NativeBackend {
             max_result_words: self.max_result_words,
             vm_call_stays_in_vm: self.vm_call_stays_in_vm.clone(),
             owner_sensitive: self.owner_sensitive.clone(),
+            map_releasing: self.map_releasing.clone(),
             updates_rows: self.updates_rows.clone(),
             constants: Arc::clone(&self.constants),
             level_stack_bytes: if self.recursion_compiled {
@@ -1405,18 +1409,23 @@ impl NativeBackend {
                     }),
                 _ => native_direct_operation_index(&instruction.op).is_some(),
             };
-            let tagged_value_requires_capture = matches!(
-                &instruction.op,
-                Op::Unwrap | Op::GetError | Op::MakeOk | Op::MakeErr | Op::MakeSome | Op::MakeNone
-            ) || matches!(
-                &instruction.op,
-                Op::CallFn(_) | Op::MakeClosure(_, _)
-            ) || native_host_op_code(&instruction.op).is_some()
-                || matches!(&instruction.op, Op::WriteTextAtomic)
-                || matches!(
+            let tagged_value_requires_capture =
+                matches!(
                     &instruction.op,
-                    Op::List(guion_model::ListFunction::Argsort)
-                );
+                    Op::Unwrap
+                        | Op::TryResult
+                        | Op::GetError
+                        | Op::MakeOk
+                        | Op::MakeErr
+                        | Op::MakeSome
+                        | Op::MakeNone
+                ) || matches!(&instruction.op, Op::CallFn(_) | Op::MakeClosure(_, _))
+                    || native_host_op_code(&instruction.op).is_some()
+                    || matches!(&instruction.op, Op::WriteTextAtomic)
+                    || matches!(
+                        &instruction.op,
+                        Op::List(guion_model::ListFunction::Argsort)
+                    );
             direct_operation_requires_capture
                 || tagged_value_requires_capture
                 || record_requires_direct_call
@@ -2426,7 +2435,9 @@ impl NativeBackend {
                         if stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
-                            .is_some_and(|ty| matches!(ty, Type::Text | Type::Map(_))) =>
+                            .is_some_and(|ty| {
+                                matches!(ty, Type::Text | Type::Map(_) | Type::Bytes)
+                            }) =>
                     {
                         let text = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
                         let input_types = stack_types[ip]
@@ -3785,6 +3796,112 @@ impl NativeBackend {
                             Op::CallFn(argc) => (None, argc),
                             _ => unreachable!(),
                         };
+                        // A callee that lets go of its names for a map before it updates it
+                        // is told which of its map arguments are held outside it.
+                        let mut lent = None;
+                        if let Some(target) =
+                            static_target.filter(|target| self.map_releasing[*target])
+                        {
+                            let input_types = stack_types[ip]
+                                .as_ref()
+                                .ok_or_else(|| "missing call input types".to_owned())?;
+                            let start = stack
+                                .len()
+                                .checked_sub(*argc)
+                                .ok_or_else(|| "stack underflow".to_owned())?;
+                            // The interpreter lets go of the names a call's result replaces.
+                            let next = function.code.get(ip + 1).map(|next| &next.op);
+                            let lets_go = |slot: usize, ty: &Type| {
+                                matches!(ty, Type::Map(_) | Type::List(_) | Type::Text)
+                                    && match next {
+                                        Some(Op::Return) => true,
+                                        Some(Op::Store(stored)) => *stored == slot,
+                                        _ => false,
+                                    }
+                            };
+                            let parameters = &all_functions[target].parameters;
+                            for (argument, ty) in parameters.iter().enumerate() {
+                                if !matches!(ty, Type::Map(_)) {
+                                    continue;
+                                }
+                                let map = stack[start + argument];
+                                let mut held = Vec::new();
+                                let mut unseen =
+                                    if constants_contain_value(all_functions, ty, records) {
+                                        crate::VALUE_MAY_BE_CONSTANT
+                                    } else {
+                                        0
+                                    };
+                                for (slot, local) in held_types.iter().enumerate() {
+                                    let Some(local) = local else { continue };
+                                    if matches!(local, Type::Fn(_, _)) {
+                                        unseen |= crate::VALUE_MAY_BE_HELD;
+                                    }
+                                    if !lets_go(slot, local) {
+                                        held.push((local, builder.use_var(local_vars[slot])));
+                                    }
+                                }
+                                held.extend(
+                                    input_types[..start]
+                                        .iter()
+                                        .zip(stack[..start].iter().copied()),
+                                );
+                                let holds = collection_helper(
+                                    &mut self.module,
+                                    builder.func,
+                                    emit_rows::HOLDS_VALUE,
+                                );
+                                let mut found = emit_rows::emit_value_holders(
+                                    &mut builder,
+                                    holds,
+                                    arena_pointer,
+                                    map,
+                                    ty,
+                                    &held,
+                                    records,
+                                );
+                                if unseen != 0 {
+                                    found = builder.ins().bor_imm_s(found, unseen);
+                                }
+                                let lend = collection_helper(
+                                    &mut self.module,
+                                    builder.func,
+                                    emit_rows::LEND,
+                                );
+                                let call = builder.ins().call(lend, &[arena_pointer, map, found]);
+                                let before = builder.inst_results(call)[0];
+                                let told = builder.ins().icmp_imm_s(
+                                    IntCC::SignedGreaterThanOrEqual,
+                                    before,
+                                    0,
+                                );
+                                let success = builder.create_block();
+                                let failure = builder.create_block();
+                                builder.ins().brif(told, success, &[], failure, &[]);
+                                builder.switch_to_block(failure);
+                                let local_tags =
+                                    continuation_local_tags(function, &type_states, ip, records);
+                                let stack_tags = continuation_stack_tags(
+                                    &type_states,
+                                    ip,
+                                    instruction_stack.len(),
+                                    records,
+                                );
+                                emit_native_capture_exit(
+                                    &mut builder,
+                                    continuation_codegen,
+                                    ip,
+                                    block_instruction_offsets[ip],
+                                    &local_tags,
+                                    &instruction_stack,
+                                    &stack_tags,
+                                );
+                                builder.seal_block(failure);
+                                builder.switch_to_block(success);
+                                builder.seal_block(success);
+                                lent.get_or_insert(before);
+                            }
+                        }
                         let completed_instructions = block_instruction_counts[block_for_ip[ip]];
                         let steps =
                             step_count_after(&mut builder, steps_var, completed_instructions);
@@ -4185,6 +4302,14 @@ impl NativeBackend {
                         builder.ins().return_(&[status]);
 
                         builder.switch_to_block(success);
+                        if let Some(before) = lent {
+                            let unlend = collection_helper(
+                                &mut self.module,
+                                builder.func,
+                                emit_rows::UNLEND,
+                            );
+                            builder.ins().call(unlend, &[arena_pointer, before]);
+                        }
                         for (argument, saved, owned_offset) in owner_marks {
                             builder
                                 .ins()
@@ -4626,6 +4751,12 @@ impl NativeBackend {
                                 }
                             }
                         };
+                        // `return map_set(..)`: the function's names for the map are let go
+                        // first, as the interpreter does.
+                        let returned = matches!(
+                            function.code.get(ip + 1).map(|next| &next.op),
+                            Some(Op::Return)
+                        );
                         let mut held = Vec::new();
                         let mut unseen =
                             if constants_contain_value(all_functions, &map_type, records) {
@@ -4640,6 +4771,7 @@ impl NativeBackend {
                             }
                             if Some(local) != stored
                                 && parent.as_ref().is_none_or(|parent| parent.slot != local)
+                                && !(returned && *ty == map_type)
                             {
                                 held.push((ty, builder.use_var(local_vars[local])));
                             }
@@ -6229,7 +6361,7 @@ impl NativeBackend {
                         let matched = builder.ins().icmp(IntCC::Equal, kind, expected);
                         stack.push(builder.ins().uextend(types::I64, matched));
                     }
-                    Op::Unwrap | Op::GetError => {
+                    Op::Unwrap | Op::GetError | Op::TryResult => {
                         let input_type = stack_types[ip]
                             .as_ref()
                             .and_then(|types| types.last())
@@ -6240,12 +6372,48 @@ impl NativeBackend {
                             .and_then(|types| types.last())
                             .ok_or_else(|| "missing tagged output type".to_owned())?;
                         let expected_kind = match (&instruction.op, input_type) {
-                            (Op::Unwrap, Type::Result(_, _)) => NATIVE_TAGGED_RESULT_OK,
+                            (Op::Unwrap | Op::TryResult, Type::Result(_, _)) => {
+                                NATIVE_TAGGED_RESULT_OK
+                            }
                             (Op::Unwrap, Type::Option(_)) => NATIVE_TAGGED_OPTION_SOME,
                             (Op::GetError, Type::Result(_, _)) => NATIVE_TAGGED_RESULT_ERR,
                             _ => return Err("invalid native tagged extraction".into()),
                         };
                         let handle = stack.pop().ok_or_else(|| "stack underflow".to_owned())?;
+                        // `?` on an `Err` returns it as it stands, as `return` would: a
+                        // tagged value of one `Result` type serves another with the same
+                        // error.
+                        if matches!(instruction.op, Op::TryResult) {
+                            let pointer = native_tagged_value_pointer(&mut builder, ptr, handle);
+                            let kind_offset =
+                                i32::try_from(std::mem::offset_of!(NativeTaggedValue, kind))
+                                    .map_err(|_| "tagged value layout is invalid".to_owned())?;
+                            let kind = builder.ins().load(
+                                types::I64,
+                                MemFlagsData::new(),
+                                pointer,
+                                kind_offset,
+                            );
+                            let is_error = builder.ins().icmp_imm_s(
+                                IntCC::Equal,
+                                kind,
+                                NATIVE_TAGGED_RESULT_ERR,
+                            );
+                            let leaves = builder.create_block();
+                            let stays = builder.create_block();
+                            builder.ins().brif(is_error, leaves, &[], stays, &[]);
+                            builder.switch_to_block(leaves);
+                            builder.seal_block(leaves);
+                            // The instructions of this block up to and including this one.
+                            let completed = block_instruction_offsets[ip] + 1;
+                            let steps = step_count_after(&mut builder, steps_var, completed);
+                            let remaining = fuel_count_after(&mut builder, fuel_var, completed);
+                            store_output(&mut builder, result_pointer, 0, handle);
+                            let calls = builder.use_var(native_calls_var);
+                            emit_success(&mut builder, output_pointer, steps, remaining, calls);
+                            builder.switch_to_block(stays);
+                            builder.seal_block(stays);
+                        }
                         let local_tags =
                             continuation_local_tags(function, &type_states, ip, records);
                         let stack_tags = continuation_stack_tags(
@@ -6466,6 +6634,20 @@ impl NativeBackend {
                     | Op::TextCollapseWhitespace
                     | Op::TimeParseTimestamp
                     | Op::TimeFormatUtc
+                    | Op::Xml(_)
+                    | Op::Charset(_)
+                    | Op::JsonTryGetText
+                    | Op::JsonTryGetInt
+                    | Op::TextParseInt
+                    | Op::TextParseFloat
+                    | Op::Fs(_)
+                    | Op::Codec(_)
+                    | Op::BytesFromText
+                    | Op::JsonNull
+                    | Op::FileErrorCode
+                    | Op::FileErrorMessage
+                    | Op::FileErrorLine
+                    | Op::FileErrorColumn
                     | Op::Frames(_) => {
                         let argument_count = native_direct_argument_count(&instruction.op)
                             .ok_or_else(|| "missing direct native argument count".to_owned())?;
@@ -6606,7 +6788,21 @@ impl NativeBackend {
                             builder.switch_to_block(kernel);
                             builder.seal_block(kernel);
                         }
-                        let result = emit_native_direct_operation_call(
+                        // A list of machine code's own goes to a host operation by its type,
+                        // so the runtime can read it as the interpreter's value.
+                        let list_tags: Vec<Option<i64>> =
+                            if matches!(instruction.op, Op::Xml(_) | Op::Charset(_)) {
+                                input_types[argument_start..]
+                                    .iter()
+                                    .map(|ty| {
+                                        matches!(ty, Type::List(_))
+                                            .then(|| native_list_bridge_tag(ty))
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                        let result = emit_native_direct_operation_call_with_argument_tag_overrides(
                             &mut builder,
                             ptr,
                             direct_operations[operation_index],
@@ -6615,6 +6811,7 @@ impl NativeBackend {
                             block_instruction_offsets[ip],
                             &arguments,
                             &input_types[argument_start..],
+                            &list_tags,
                             result_type,
                             &local_tags,
                             &instruction_stack,

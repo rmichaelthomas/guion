@@ -52,6 +52,9 @@ use native_arena::*;
 #[cfg(feature = "jit")]
 #[doc(hidden)]
 pub use native_backend::live_native_modules;
+#[cfg(feature = "jit")]
+#[doc(hidden)]
+pub use native_backend::COMPILE_VALUE_BOUND_LOOPS;
 use native_constants::NativeConstants;
 use native_paths::*;
 use native_rows::*;
@@ -1919,6 +1922,8 @@ impl Instance {
                     native_map_list as *const () as *const u8,
                     native_map_item as *const () as *const u8,
                     native_lists_equal as *const () as *const u8,
+                    native_lend as *const () as *const u8,
+                    native_unlend as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
@@ -1995,6 +2000,7 @@ impl Instance {
                     native_direct_collection_1 as *const () as *const u8,
                     native_direct_collection_2 as *const () as *const u8,
                     native_direct_collection_3 as *const () as *const u8,
+                    native_direct_frames_0 as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -6713,6 +6719,10 @@ impl Instance {
             .native_code
             .as_ref()
             .is_some_and(|code| code.owner_sensitive(index));
+        let map_releasing = self
+            .native_code
+            .as_ref()
+            .is_some_and(|code| code.map_releasing(index));
         // A function that updates rows of a list of rows finds who else holds one from the rows
         // it was handed (see `native_rows`).
         let updates_rows = self
@@ -7074,6 +7084,16 @@ impl Instance {
                         let sole = Shared::strong_count(array) == 1;
                         let handle = native_arena.store_value(value.clone())?;
                         native_arena.mark_array_view_owned(handle, sole);
+                        Some(handle)
+                    }
+                    // A function that lets go of its names for a map before it updates it
+                    // is told that something outside the argument holds this one.
+                    (Value::Map(map), Type::Map(_))
+                        if map_releasing && Shared::strong_count(map) > 1 =>
+                    {
+                        let handle = native_arena.store_value(value.clone())?;
+                        native_arena.lent.try_reserve(1).ok()?;
+                        native_arena.lent.push(handle);
                         Some(handle)
                     }
                     _ => native_arena.store_value(value.clone()),
@@ -9205,19 +9225,18 @@ impl Instance {
         match outcome.status {
             1 => {
                 if let Some(mut error) = native_arena.host_error.take() {
-                    if std::mem::take(&mut native_arena.host_error_adds_native_trace) {
-                        // A higher-order helper raised it; the machine-code functions above
-                        // that instruction are in the call trace, innermost last.
-                        for (function_index, instruction_index) in outcome.trace.iter().rev() {
-                            if let Some(span) = self
-                                .artifact
-                                .functions
-                                .get(*function_index)
-                                .and_then(|function| function.code.get(*instruction_index))
-                                .map(|instruction| instruction.span)
-                            {
-                                error.trace.push(span);
-                            }
+                    // The error holds the trace up to the instruction that raised it; the
+                    // machine-code functions above that one are in the call trace,
+                    // innermost last.
+                    for (function_index, instruction_index) in outcome.trace.iter().rev() {
+                        if let Some(span) = self
+                            .artifact
+                            .functions
+                            .get(*function_index)
+                            .and_then(|function| function.code.get(*instruction_index))
+                            .map(|instruction| instruction.span)
+                        {
+                            error.trace.push(span);
                         }
                     }
                     return Err(error);
@@ -12210,7 +12229,7 @@ unsafe extern "C" fn native_list_set_value(
 ///
 /// Returns 0 with the result word and the steps the elements used in `out`. Returns 1 when
 /// nothing ran, and the interpreter then runs the whole instruction. Returns 2 when the
-/// operation failed: the error is in the arena (see `host_error_adds_native_trace`). Returns 3
+/// operation failed: the error is in the arena. Returns 3
 /// when the elements ran and the result is not a machine word (an Int past 64 bits): `out`
 /// holds a handle to the result in the arena and the steps the elements used, and the
 /// interpreter carries on after the instruction with that result, so nothing is run twice and
@@ -12264,7 +12283,6 @@ unsafe extern "C" fn native_higher_order(
                 "native value bridge failed while executing a verified operation",
                 span,
             ));
-            arena.host_error_adds_native_trace = true;
             let left = arena
                 .runtime_context
                 .as_ref()
@@ -12734,7 +12752,6 @@ fn native_higher_order_run(
         Ok(done) => done,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             out[1] = i64::try_from(steps).unwrap_or(i64::MAX);
             return RAISED;
         }
@@ -13232,7 +13249,6 @@ fn native_list_op_run(
                     Ok(sorted) => sorted,
                     Err(error) => {
                         arena.host_error = Some(error);
-                        arena.host_error_adds_native_trace = true;
                         return RAISED;
                     }
                 };
@@ -13391,7 +13407,6 @@ fn native_list_op_run(
                     Ok(sorted) => sorted,
                     Err(error) => {
                         arena.host_error = Some(error);
-                        arena.host_error_adds_native_trace = true;
                         return RAISED;
                     }
                 };
@@ -13571,7 +13586,6 @@ fn native_list_op_run(
         Ok(value) => value,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             return RAISED;
         }
     };
@@ -13772,7 +13786,6 @@ fn native_sort_viewed(
             Ok(order) => order,
             Err(error) => {
                 arena.host_error = Some(error);
-                arena.host_error_adds_native_trace = true;
                 return Some(RAISED);
             }
         };
@@ -13856,7 +13869,6 @@ unsafe extern "C" fn native_list_argsort(
                 "native value bridge failed while executing a verified operation",
                 span,
             ));
-            arena.host_error_adds_native_trace = true;
             let left = arena
                 .runtime_context
                 .as_ref()
@@ -13983,7 +13995,6 @@ fn native_list_argsort_run(
         Ok(order) => order,
         Err(error) => {
             arena.host_error = Some(error);
-            arena.host_error_adds_native_trace = true;
             return RAISED;
         }
     };
@@ -14458,6 +14469,11 @@ macro_rules! native_direct_operation_entry {
     };
 }
 
+native_direct_operation_entry!(
+    native_direct_frames_0,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    0
+);
 native_direct_operation_entry!(
     native_direct_json_parse,
     native_backend::NATIVE_BRIDGE_JSON_PARSE,

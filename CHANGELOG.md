@@ -6,6 +6,10 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 Artifact format 118; older artifacts still load.
 
+- More of the language has machine code: `?`, `len` of `Bytes`, and functions that end with `return map_set(m, ..)`, whose updates stay in place exactly when the interpreter's are. A loop that makes and drops maps through such a function, with arithmetic beside it, ran about 20 percent faster.
+- The XML, charset, codec, filesystem, file-error, text-parsing and converting JSON instructions have machine code too, used outside loops. A loop whose work is these stays in the interpreter, which runs it faster; `guion inspect --speed` names it `value_bound_loop`.
+- Fixed: an error raised by a runtime operation inside a compiled function left the calls above that function out of its trace.
+- Fixed: in machine code, `return a + b` with `Text` could be charged more against `allocation_limit_bytes` than the interpreter charges.
 - Frames: reading `.xlsx` is several times faster. A sheet's XML and its shared strings are read by two native functions, `native_xlsx_sheet` and `native_xlsx_shared_strings` (Frames function codes 56 and 57, artifact format 118, run by the browser VM as well), with the same cells, errors and limit faults as the reading in Guion, which is kept and compared with them over random and damaged parts. The step from the cells to columns, which `.xls` and `.xlsb` share, uses array kernels.
 - New module `std:html`: reads HTML as a browser does (checked against html5lib-tests), finds elements by tag, id, class and CSS selector, edits and writes them, gives the text of a page or a mail as `innerText` does, decodes and escapes character references, and cleans HTML from someone else to an allow-list. Five new instructions, run by the browser VM too.
 - `calendar_write` in `std:calendar` writes what `calendar_parse_full` reads, with a `VTIMEZONE` for every time zone used; `calendar_new`, `calendar_event`, `calendar_on` and `calendar_at` build events. A `CalendarFull` has the new field `zones` and a `CalendarFullEvent` the field `other`, so that nothing read is lost in writing.

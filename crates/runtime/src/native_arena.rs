@@ -308,6 +308,9 @@ pub(crate) struct NativeListArena {
     /// `record_blocks`.
     open_record_blocks: Vec<(usize, usize)>,
     pub(crate) values: Vec<Value>,
+    /// Maps handed to a call that something outside the callee still holds (see
+    /// `map_releasing_functions`), innermost last.
+    pub(crate) lent: Vec<i64>,
     /// The program's constants, which every arena reads in place.
     pub(crate) constants: Option<Arc<NativeConstants>>,
     /// Heap block of `NATIVE_INLINE_TAGGED_VALUES` slots, owned through this raw pointer so that
@@ -324,10 +327,6 @@ pub(crate) struct NativeListArena {
     /// record value that crosses into machine code.
     record_lookup: Option<Arc<NativeRecordLookup>>,
     pub(crate) host_error: Option<RuntimeError>,
-    /// Set with `host_error` when the error was raised by a helper that ran guest code (a
-    /// higher-order operation): the error already holds the trace up to that instruction, and the
-    /// frames of the machine-code functions above it are added when it leaves the call.
-    pub(crate) host_error_adds_native_trace: bool,
     /// Set by a helper that declined for a reason that will hold on every later call (see
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
@@ -695,12 +694,21 @@ pub(crate) struct NativeRecordLookup {
     /// Per function, which operands of each text concatenation are temporaries no one else
     /// holds (see `native_backend::text_temporary_operands`); computed on first use.
     text_plans: Vec<std::sync::OnceLock<Vec<u8>>>,
+    /// Which functions are made into values, computed on first use.
+    value_targets: std::sync::OnceLock<Vec<usize>>,
     /// Per function, which operands end with the instruction they are given to
     /// (`native_backend::released_operands`); computed on first use.
     released_plans: Vec<std::sync::OnceLock<Vec<u8>>>,
 }
 
 impl NativeRecordLookup {
+    fn is_value_target(&self, function: usize) -> bool {
+        self.value_targets
+            .get_or_init(|| native_backend::function_value_targets(&self.artifact.functions))
+            .binary_search(&function)
+            .is_ok()
+    }
+
     fn new(artifact: Arc<Artifact>) -> Self {
         let records = &artifact.records;
         let mut by_name = HashMap::with_capacity(records.len());
@@ -722,6 +730,7 @@ impl NativeRecordLookup {
             artifact,
             by_name,
             array_plans,
+            value_targets: std::sync::OnceLock::new(),
             text_plans,
             released_plans,
         }
@@ -849,6 +858,7 @@ impl NativeListArena {
             record_block_records: 0,
             open_record_blocks: Vec::new(),
             values: Vec::new(),
+            lent: Vec::new(),
             constants: None,
             inline_tagged_base: Box::into_raw(Box::new(
                 [NativeTaggedValue {
@@ -866,7 +876,6 @@ impl NativeListArena {
             runtime_context: ContextSlot::empty(),
             record_lookup: None,
             host_error: None,
-            host_error_adds_native_trace: false,
             entry_lists_changed: false,
             entry_rows: Default::default(),
             rows_copied: 0,
@@ -933,6 +942,7 @@ impl NativeListArena {
             record_block_records,
             open_record_blocks,
             values,
+            lent,
             constants,
             inline_tagged_base: _,
             inline_tagged_value_len,
@@ -943,7 +953,6 @@ impl NativeListArena {
             // Kept: it is checked against the artifact each time a context is attached.
             record_lookup: _,
             host_error,
-            host_error_adds_native_trace,
             decline_persists,
             entry_lists_changed,
             entry_rows,
@@ -1012,6 +1021,7 @@ impl NativeListArena {
             *record_block_records = 0;
         }
         values.clear();
+        lent.clear();
         *constants = None;
         *inline_tagged_value_len = 0;
         tagged_values.clear();
@@ -1019,7 +1029,6 @@ impl NativeListArena {
         native_vm_continuations.clear();
         runtime_context.clear();
         *host_error = None;
-        *host_error_adds_native_trace = false;
         *decline_persists = false;
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
@@ -1781,6 +1790,19 @@ impl NativeListArena {
                 }
             }
         }
+        // A lent map made after the mark has a new handle, or is gone and lent no longer.
+        self.lent.retain_mut(|handle| {
+            if usize::try_from(*handle).is_ok_and(|handle| handle <= mark.values) {
+                return true;
+            }
+            match renamed.iter().find(|(old, _)| old == handle) {
+                Some((_, after)) => {
+                    *handle = *after;
+                    true
+                }
+                None => false,
+            }
+        });
         self.reclamations = self.reclamations.saturating_add(1);
         SAFEPOINT_RECLAMATIONS.with(|count| count.set(count.get().saturating_add(1)));
         true
@@ -1819,7 +1841,6 @@ impl NativeListArena {
                 guion_vm_core::allocation_limit_error(unsafe { &*self.budget }, bytes, span)
             });
             // Raised here, so the machine-code callers above are in its trace.
-            self.host_error_adds_native_trace = true;
             false
         }
     }
@@ -2036,7 +2057,6 @@ impl NativeListArena {
                 let (code, message) =
                     guion_vm_core::array::native_kernels::element_error(function, false, index);
                 self.host_error = Some(RuntimeError::new(code, message, span));
-                self.host_error_adds_native_trace = true;
             }
             _ => self.record_bridge_panic(site >> 32, site & 0xFFFF_FFFF),
         }
@@ -2789,27 +2809,62 @@ impl NativeListArena {
         if descriptor_value.kind == NATIVE_TAGGED_OPTION_NONE {
             return Some(0);
         }
-        let payload_bytes = match self
-            .decode_bridge_value(descriptor_value.payload, descriptor_value.payload_tag)
-        {
-            Some(payload) => cloned_value_allocation(&payload),
-            // A list machine code made is shared by a clone, as the interpreter's is: it
-            // allocates nothing.
-            None if descriptor_value.payload_tag == 4
-                && (self.int_list(descriptor_value.payload).is_some()
-                    || self.float_list(descriptor_value.payload).is_some()
-                    || self.handle_list(descriptor_value.payload).is_some()) =>
-            {
-                0
-            }
-            None => return None,
-        };
+        let payload_bytes =
+            self.clone_charge_of(descriptor_value.payload, descriptor_value.payload_tag)?;
         let bytes = size_of::<Value>().saturating_add(payload_bytes);
         let charge = u64::try_from(bytes).unwrap_or(u64::MAX);
         // The generated code has no Rust reference to this descriptor while the
         // callback runs; update only its cached quota field.
         unsafe { std::ptr::addr_of_mut!((*descriptor).clone_charge_bytes).write(charge) };
         Some(bytes)
+    }
+
+    /// What the interpreter charges to clone the value `value` with the tag `tag` stands for,
+    /// read where it lies: building the value to measure it would cost more than the loop
+    /// turn that asks.
+    fn clone_charge_of(&mut self, value: i64, tag: i64) -> Option<usize> {
+        if matches!(tag, 1..=3) {
+            return Some(0);
+        }
+        if tag == 4 {
+            if let Some(constant) = self
+                .constant_value(value)
+                .or_else(|| self.constant_origin(value))
+            {
+                return Some(cloned_value_allocation(constant));
+            }
+            if let Some((_, record)) = self.native_record(value) {
+                return self.record_clone_charge(record);
+            }
+            // A list machine code made is shared by a clone, as the interpreter's is: it
+            // allocates nothing.
+            if self.int_list(value).is_some()
+                || self.float_list(value).is_some()
+                || self.handle_list(value).is_some()
+            {
+                return Some(0);
+            }
+            if self.tagged_value(value).is_some() {
+                return self.tagged_clone_charge_bytes(value);
+            }
+            return self.value(value).map(cloned_value_allocation);
+        }
+        if let Some(record) = native_backend::native_record_bridge_index(tag) {
+            return self.record_clone_charge(record);
+        }
+        self.decode_bridge_value(value, tag)
+            .map(|value| cloned_value_allocation(&value))
+    }
+
+    /// A record clone allocates its name, as `cloned_value_allocation` counts it.
+    fn record_clone_charge(&self, record: usize) -> Option<usize> {
+        let definition = self
+            .runtime_context
+            .as_ref()?
+            .artifact
+            .records
+            .get(record)?;
+        Some(size_of::<String>().saturating_add(definition.name.len()))
     }
 
     pub(crate) fn native_value_handle_exists(&self, handle: i64) -> bool {
@@ -4463,6 +4518,7 @@ impl NativeListArena {
                 match self.bridge_handle_argument(arguments, tags, 0)? {
                     Value::Text(text) => i64::try_from(text.char_count()).ok(),
                     Value::Map(map) => i64::try_from(map.len()).ok(),
+                    Value::Bytes(bytes) => i64::try_from(bytes.len()).ok(),
                     _ => None,
                 }
             }
@@ -4547,8 +4603,31 @@ impl NativeListArena {
                 if text_bytes > runtime.limits.max_text_bytes {
                     return None;
                 }
+                // `return a + b` lets the function's names for `a` go first, so the interpreter
+                // extends a growable text that nothing else holds and charges only `b`; who
+                // else holds it cannot be told here, so the interpreter makes that one. What it
+                // makes where it cannot extend is growable. A call through a function value
+                // lets nothing go, so a function made into one always copies.
+                let returned = runtime
+                    .artifact
+                    .functions
+                    .get(usize::try_from(request.function_index).ok()?)?
+                    .code
+                    .get(usize::try_from(request.instruction_index).ok()? + 1)
+                    .is_some_and(|next| matches!(next.op, Op::Return))
+                    && !self
+                        .record_lookup
+                        .as_ref()?
+                        .is_value_target(usize::try_from(request.function_index).ok()?);
+                if returned && left.appends_in_place() {
+                    return None;
+                }
                 // The interpreter's concatenation: one allocation of exactly the two lengths.
-                let text = SharedText::concat(left, right, 0, false);
+                let text = if returned {
+                    SharedText::concat(left, right, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
+                } else {
+                    SharedText::concat(left, right, 0, false)
+                };
                 // Room for the value first, so a store that cannot happen is never charged.
                 self.values.try_reserve(1).ok()?;
                 if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
@@ -4983,7 +5062,6 @@ impl NativeListArena {
                     guion_vm_core::array::set_local(&mut array, &index, &value)
                 {
                     self.host_error = Some(RuntimeError::new(code, message, instruction.span));
-                    self.host_error_adds_native_trace = true;
                     return None;
                 }
                 let stored = self.encode_bridge_value(array, 4);
@@ -5098,7 +5176,6 @@ impl NativeListArena {
                         self.charged_bytes = self.charged_bytes.saturating_add(charged);
                         let message = limit_message.unwrap_or_else(|| message.clone());
                         self.host_error = Some(RuntimeError::new(*code, message, span));
-                        self.host_error_adds_native_trace = true;
                         return None;
                     }
                     // Any other error (an index outside the array) leaves machine code, and the
@@ -5116,7 +5193,6 @@ impl NativeListArena {
                         if taken {
                             self.charged_bytes = self.charged_bytes.saturating_add(charged);
                             self.host_error = Some(error);
-                            self.host_error_adds_native_trace = true;
                         } else {
                             budget.refund_allocation(charged);
                         }
@@ -5770,34 +5846,9 @@ impl NativeListArena {
                 };
                 return self.store_value(value);
             }
-            Op::Add => {
-                if arguments.len() != 2 || argument_tags != [4, 4] || result_tag != 4 {
-                    return None;
-                }
-                let Value::Text(left) = self.bridge_handle_argument(arguments, argument_tags, 0)?
-                else {
-                    return None;
-                };
-                let left = left.clone();
-                let Value::Text(right) =
-                    self.bridge_handle_argument(arguments, argument_tags, 1)?
-                else {
-                    return None;
-                };
-                let right = right.clone();
-                let text_bytes = left.len().saturating_add(right.len());
-                if text_bytes > runtime.limits.max_text_bytes {
-                    return None;
-                }
-                let allocation = size_of::<String>().saturating_add(text_bytes);
-                if !self.charge(allocation) {
-                    return None;
-                }
-                let mut text = String::with_capacity(text_bytes);
-                text.push_str(&left);
-                text.push_str(&right);
-                return self.store_value(Value::Text(text.into()));
-            }
+            // Text concatenation is made by `execute_hot_text_operation` alone, and one it
+            // declines is the interpreter's.
+            Op::Add => return None,
             Op::Equal | Op::NotEqual => {
                 if arguments.len() != 2 || argument_tags[0] != argument_tags[1] || result_tag != 3 {
                     return None;
@@ -5966,11 +6017,11 @@ impl NativeListArena {
                 if arguments.len() != 1 || argument_tags != [4] || result_tag != 1 {
                     return None;
                 }
-                let Value::Text(text) = self.bridge_handle_argument(arguments, argument_tags, 0)?
-                else {
-                    return None;
+                return match self.bridge_handle_argument(arguments, argument_tags, 0)? {
+                    Value::Text(text) => i64::try_from(text.char_count()).ok(),
+                    Value::Bytes(bytes) => i64::try_from(bytes.len()).ok(),
+                    _ => None,
                 };
-                return i64::try_from(text.char_count()).ok();
             }
             Op::TextFind => {
                 if arguments.len() != 3 || argument_tags != [4, 4, 1] || result_tag != 1 {
@@ -6529,6 +6580,95 @@ impl NativeListArena {
                     return None;
                 }
                 Value::Record(definition.name.clone(), Shared::new(values))
+            }
+            Op::Xml(_)
+            | Op::Charset(_)
+            | Op::JsonTryGetText
+            | Op::JsonTryGetInt
+            | Op::TextParseInt
+            | Op::TextParseFloat
+            | Op::Fs(_)
+            | Op::Codec(_)
+            | Op::BytesFromText
+            | Op::JsonNull
+            | Op::FileErrorCode
+            | Op::FileErrorMessage
+            | Op::FileErrorLine
+            | Op::FileErrorColumn => {
+                if arguments.len() != native_backend::native_host_arity(&instruction.op)? {
+                    return None;
+                }
+                let mut stack = self.decode_bridge_arguments(arguments, argument_tags)?;
+                // An operation can move a reader or write to a document, so nothing may send
+                // the instruction back to the interpreter once it has run.
+                self.values.try_reserve(2).ok()?;
+                self.ensure_tagged_capacity_for(2)?;
+                let tally = runtime.budget.begin_tally();
+                let mut locals = Vec::new();
+                let budget = runtime.budget.as_ref();
+                let mut result = match &instruction.op {
+                    // These are the interpreter's own loop's, not its host's.
+                    Op::Codec(codec) => guion_vm_core::run_codec(
+                        *codec,
+                        std::mem::take(&mut stack),
+                        &runtime.limits,
+                        budget,
+                        instruction.span,
+                    )
+                    .map(|value| stack.push(value)),
+                    Op::BytesFromText => {
+                        guion_vm_core::run_bytes_from_text(stack.pop()?, budget, instruction.span)
+                            .map(|value| stack.push(value))
+                    }
+                    // SAFETY: as for the other host operations below.
+                    _ => unsafe {
+                        VmHost::host_op(
+                            &mut *runtime.instance,
+                            HostOpContext {
+                                instruction,
+                                function,
+                                stack: &mut stack,
+                                locals: &mut locals,
+                                budget: &runtime.budget,
+                                depth: usize::try_from(depth).ok()?,
+                            },
+                        )
+                    },
+                };
+                self.charged_bytes = self.charged_bytes.saturating_add(tally.charged());
+                drop(tally);
+                if result.is_ok() && guion_vm_core::host_result_needs_limit_check(&instruction.op) {
+                    if let Some(error) = stack.last().and_then(|value| {
+                        guion_vm_core::value_limit_error(value, &runtime.limits, instruction.span)
+                    }) {
+                        result = Err(error);
+                    }
+                }
+                if let Err(error) = result {
+                    self.host_error = Some(error);
+                    return None;
+                }
+                if stack.len() != 1 {
+                    return None;
+                }
+                let value = stack.pop()?;
+                let stored = if matches!(value, Value::List(_)) {
+                    // Machine code reads a list as a descriptor.
+                    let result_type = native_backend::native_host_result(&instruction.op)?;
+                    let guion_model::Type::List(item) = result_type else {
+                        return None;
+                    };
+                    self.store_native_list_field(&value, &item)
+                } else {
+                    self.encode_bridge_value(value, result_tag)
+                };
+                if stored.is_none() {
+                    self.record_bridge_panic(
+                        i64::try_from(function_index).unwrap_or(0),
+                        i64::try_from(instruction_index).unwrap_or(0),
+                    );
+                }
+                return stored;
             }
             _ => {
                 let mut stack = self.decode_bridge_arguments(arguments, argument_tags)?;

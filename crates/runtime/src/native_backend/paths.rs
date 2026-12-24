@@ -670,7 +670,7 @@ pub(super) fn unseen_holder(
         let result = (pushes == 1).then(|| last(ip + 1)).flatten();
         let reads = matches!(
             op,
-            Op::Index | Op::GetField(_, _) | Op::Unwrap | Op::GetError
+            Op::Index | Op::GetField(_, _) | Op::Unwrap | Op::GetError | Op::TryResult
         );
         let keeps = match op {
             Op::ListPushLocal(_)

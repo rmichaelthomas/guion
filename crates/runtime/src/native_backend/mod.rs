@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::{NativeConstants, NativeListArena, NativeVmContinuationFrame};
@@ -145,7 +146,7 @@ pub(crate) const NATIVE_BRIDGE_FRAMES: i64 = 46;
 pub(crate) const NATIVE_BRIDGE_SHOW: i64 = 47;
 pub(crate) const NATIVE_BRIDGE_COLLECTION: i64 = 48;
 
-pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 59] = [
+pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 60] = [
     "json_parse",
     "json_try_text",
     "json_try_get",
@@ -205,6 +206,7 @@ pub(crate) const NATIVE_DIRECT_OPERATION_NAMES: [&str; 59] = [
     "collection_1",
     "collection_2",
     "collection_3",
+    "frames_0",
 ];
 
 pub(crate) const NATIVE_BRIDGE_TAG_INT: i64 = 1;
@@ -361,7 +363,86 @@ fn constant_list_may_be_copied(function: &Function, ip: usize) -> bool {
     }
 }
 
+/// The operand and result types of a host operation whose types the instruction alone fixes, and
+/// which machine code runs through the runtime as the interpreter's own operation over decoded
+/// operands: the XML and charset instructions, the JSON reads that convert what they find, and the
+/// Frames functions machine code calls. Each takes at most `NATIVE_BRIDGE_MAX_ARGUMENTS`.
+pub(crate) fn native_host_signature(op: &Op) -> Option<(Vec<Type>, Type)> {
+    let json_read = |ok: Type| {
+        Some((
+            vec![Type::Json, Type::Text],
+            Type::Result(Box::new(ok), Box::new(Type::JsonError)),
+        ))
+    };
+    match op {
+        Op::TextParseInt => Some((
+            vec![Type::Text],
+            Type::Result(Box::new(Type::Int), Box::new(Type::FileError)),
+        )),
+        Op::TextParseFloat => Some((
+            vec![Type::Text],
+            Type::Result(Box::new(Type::Float64), Box::new(Type::FileError)),
+        )),
+        // The integer bit operations are machine instructions, not a call to the runtime.
+        Op::Codec(function) if !function.is_integer_bit_operation() => {
+            Some(guion_vm_core::codec_signature(*function))
+        }
+        Op::BytesFromText => Some((vec![Type::Text], Type::Bytes)),
+        Op::Fs(function) => Some((
+            vec![Type::Text; function.arity()],
+            guion_vm_core::fs_result_type(*function),
+        )),
+        Op::FileErrorCode | Op::FileErrorMessage => Some((vec![Type::FileError], Type::Text)),
+        Op::FileErrorLine | Op::FileErrorColumn => Some((vec![Type::FileError], Type::Int)),
+        Op::JsonNull => Some((vec![], Type::Json)),
+        Op::JsonTryGetText => json_read(Type::Text),
+        Op::JsonTryGetInt => json_read(Type::Int),
+        Op::Xml(function) => Some((function.operand_types(), function.result_type())),
+        Op::Charset(function) => Some((function.operand_types(), function.result_type())),
+        Op::Frames(function) if native_frames_function(*function) => {
+            Some((function.operand_types(), function.result_type()))
+        }
+        _ => None,
+    }
+}
+
+/// The result type of a host operation, without building its operands' types where the
+/// operation can say it alone: this is asked once per value that comes back as a list.
+pub(crate) fn native_host_result(op: &Op) -> Option<Type> {
+    match op {
+        Op::Xml(function) => Some(function.result_type()),
+        Op::Charset(function) => Some(function.result_type()),
+        _ => native_host_signature(op).map(|(_, result)| result),
+    }
+}
+
+/// The number of operands of a host operation `native_host_signature` knows, without building
+/// its types.
+pub(crate) fn native_host_arity(op: &Op) -> Option<usize> {
+    match op {
+        Op::TextParseInt
+        | Op::TextParseFloat
+        | Op::FileErrorCode
+        | Op::FileErrorMessage
+        | Op::FileErrorLine
+        | Op::FileErrorColumn => Some(1),
+        Op::Fs(function) => Some(function.arity()),
+        Op::JsonNull => Some(0),
+        Op::Codec(function) if !function.is_integer_bit_operation() => Some(function.arity()),
+        Op::BytesFromText => Some(1),
+        Op::JsonTryGetText | Op::JsonTryGetInt => Some(2),
+        Op::Xml(function) => Some(function.arity()),
+        Op::Charset(function) => Some(function.arity()),
+        Op::Frames(function) if native_frames_function(*function) => Some(function.arity()),
+        _ => None,
+    }
+    .filter(|arity| *arity <= NATIVE_BRIDGE_MAX_ARGUMENTS)
+}
+
 pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
+    if native_host_arity(op).is_some() {
+        return Some(NATIVE_BRIDGE_FRAMES);
+    }
     match op {
         Op::JsonTryText => Some(NATIVE_BRIDGE_JSON_TRY_TEXT),
         Op::JsonTryGet => Some(NATIVE_BRIDGE_JSON_TRY_GET),
@@ -401,7 +482,6 @@ pub(crate) fn native_bridge_operation(op: &Op) -> Option<i64> {
         Op::Show(_) | Op::Format(_) => Some(NATIVE_BRIDGE_SHOW),
         Op::TextLower => Some(NATIVE_BRIDGE_TEXT_LOWER),
         Op::TextUpper => Some(NATIVE_BRIDGE_TEXT_UPPER),
-        Op::Frames(function) if native_frames_function(*function) => Some(NATIVE_BRIDGE_FRAMES),
         Op::JsonSetLocal(_) => Some(NATIVE_BRIDGE_JSON_SET_LOCAL),
         Op::JsonPushLocal(_) => Some(NATIVE_BRIDGE_JSON_PUSH_LOCAL),
         Op::ArraySetLocal(_) => Some(NATIVE_BRIDGE_ARRAY),
@@ -489,6 +569,10 @@ pub(crate) fn native_collection_arguments(
 }
 
 fn native_direct_operation_index(op: &Op) -> Option<usize> {
+    // Slots 46 to 53 hold host operations by their number of operands, and 59 those with none.
+    if let Some(arity) = native_host_arity(op) {
+        return Some(if arity == 0 { 59 } else { 45 + arity });
+    }
     match op {
         Op::JsonParse => Some(0),
         Op::JsonTryText => Some(1),
@@ -545,7 +629,6 @@ fn native_direct_operation_index(op: &Op) -> Option<usize> {
         Op::NumberToText => Some(43),
         Op::TextLower => Some(44),
         Op::TextUpper => Some(45),
-        Op::Frames(function) if native_frames_function(*function) => Some(45 + function.arity()),
         // Slots 54 and 55 hold the show instructions of one and two operands.
         Op::Show(_) | Op::Format(_) => guion_vm_core::show_arity(op).map(|arity| 53 + arity),
         _ => None,
@@ -615,6 +698,9 @@ fn native_integer_overflow_operation_at(
 pub(crate) const MAP_SET_ARGUMENTS: usize = 6;
 
 fn native_direct_argument_count(op: &Op) -> Option<usize> {
+    if let Some(arity) = native_host_arity(op) {
+        return Some(arity);
+    }
     match op {
         Op::JsonTryGet => Some(2),
         Op::JsonTryText | Op::JsonTryInt | Op::JsonParse | Op::FileNextLine => Some(1),
@@ -640,7 +726,6 @@ fn native_direct_argument_count(op: &Op) -> Option<usize> {
         Op::TextCollapseWhitespace => Some(1),
         Op::TimeParseTimestamp => Some(1),
         Op::TimeFormatUtc => Some(1),
-        Op::Frames(function) if native_frames_function(*function) => Some(function.arity()),
         Op::TextSlice => Some(3),
         Op::TextFind | Op::TextReplace => Some(3),
         Op::TextSplit | Op::TextJoin => Some(2),
@@ -1089,7 +1174,7 @@ pub(crate) fn releases_operands(operation: i64) -> bool {
 
 /// The runtime functions that change a list in place or a copy of it (see `native_rows`): their
 /// names, and how many words each takes after the arena.
-pub(crate) const COLLECTION_HELPERS: [(&str, usize); 13] = [
+pub(crate) const COLLECTION_HELPERS: [(&str, usize); 15] = [
     ("take_row", 4),
     ("put_row", 4),
     ("rows_enter", 1),
@@ -1103,6 +1188,8 @@ pub(crate) const COLLECTION_HELPERS: [(&str, usize); 13] = [
     ("map_list", 3),
     ("map_item", 5),
     ("lists_equal", 3),
+    ("lend", 2),
+    ("unlend", 1),
 ];
 
 pub(crate) struct NativeSymbols {
@@ -1253,6 +1340,8 @@ pub(crate) struct NativeCode {
     max_result_words: usize,
     vm_call_stays_in_vm: Vec<bool>,
     owner_sensitive: Vec<bool>,
+    /// `map_releasing_functions`, by function.
+    map_releasing: Vec<bool>,
     updates_rows: Vec<bool>,
     /// The constants the code holds the addresses of, kept for as long as the code is.
     constants: Arc<NativeConstants>,
@@ -1320,6 +1409,13 @@ impl NativeCode {
     /// Whether the function decides between updating a list it was handed in place and copying
     /// it by who holds the list (`owner_sensitive_functions`), so a list argument the interpreter
     /// holds once enters it marked as owned.
+    pub(crate) fn map_releasing(&self, function_index: usize) -> bool {
+        self.map_releasing
+            .get(function_index)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub(crate) fn owner_sensitive(&self, function_index: usize) -> bool {
         self.owner_sensitive
             .get(function_index)
@@ -3392,6 +3488,39 @@ pub(crate) fn update_operand_is_loaded(
         .is_some_and(|producer| matches!(function.code[producer].op, Op::Load(_)))
 }
 
+/// Functions that end with `return map_set(m, ..)`, or call one that does: the interpreter frees
+/// the function's own names for `m` before the update, so it is in place exactly when nothing
+/// outside holds the map. A caller in machine code tells them which of their map arguments it
+/// still holds (`native_lend`), and so does the interpreter when it enters one.
+pub(crate) fn map_releasing_functions(functions: &[Function]) -> Vec<bool> {
+    let mut releasing: Vec<bool> = functions
+        .iter()
+        .map(|function| {
+            function
+                .code
+                .windows(2)
+                .any(|pair| matches!(pair[0].op, Op::MapSet) && matches!(pair[1].op, Op::Return))
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (index, function) in functions.iter().enumerate() {
+            if !releasing[index]
+                && function.code.iter().any(|instruction| {
+                    matches!(instruction.op, Op::Call(target, _)
+                        if releasing.get(target).copied().unwrap_or(false))
+                })
+            {
+                releasing[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return releasing;
+        }
+    }
+}
+
 /// Functions that update a list they did not make, where the interpreter's choice between an
 /// update in place and a copy depends on who else holds it (`owner_tracked_update`). A list
 /// argument enters them marked as owned when nothing outside holds it.
@@ -3572,7 +3701,9 @@ pub(crate) fn array_reuse_plan(
         let pushed = match &instruction.op {
             Op::Array(_, _) => ArrayHeld::Fresh,
             Op::Load(slot) => ArrayHeld::Local(*slot),
-            Op::GetField(_, _) | Op::Index | Op::Unwrap if inside_a_local => ArrayHeld::Held,
+            Op::GetField(_, _) | Op::Index | Op::Unwrap | Op::TryResult if inside_a_local => {
+                ArrayHeld::Held
+            }
             Op::Call(target, _) if function_returns_fresh_arrays(functions, *target) => {
                 ArrayHeld::Fresh
             }
@@ -4057,7 +4188,6 @@ fn find_native_types(
     for (ip, instruction) in function.code.iter().enumerate() {
         let next = function.code.get(ip + 1).map(|next| &next.op);
         let hands_collection_on = match &instruction.op {
-            Op::MapSet => matches!(next, Some(Op::Return)),
             // An update that hands back a list is made in machine code where the list's holders
             // can be told at run time (see `owner_tracked_update`). Every way into such a
             // function marks its list arguments: a direct call, a call through a function value
@@ -4102,6 +4232,29 @@ fn find_native_types(
         };
         if hands_collection_on {
             *blocking_ip = Some(ip);
+            return None;
+        }
+    }
+    // `return map_set(m, ..)` lets go of the function's own names for the map first, so whether
+    // the update is in place turns on who holds it outside. A direct call says so (see
+    // `map_releasing_functions`); a call through a function value cannot, as what a closure
+    // captured is held by the closure, so a function made into a value stays in the interpreter.
+    if let Some(at) = function.code.windows(2).position(|pair| {
+        matches!(pair[0].op, Op::MapSet | Op::Call(_, _)) && matches!(pair[1].op, Op::Return)
+    }) {
+        let index = functions
+            .iter()
+            .position(|other| std::ptr::eq(other, function))
+            .or_else(|| {
+                functions
+                    .iter()
+                    .position(|other| other.name == function.name)
+            });
+        if index.is_none_or(|index| {
+            function_value_targets(functions).contains(&index)
+                && map_releasing_functions(functions)[index]
+        }) {
+            *blocking_ip = Some(at);
             return None;
         }
     }
@@ -4369,6 +4522,7 @@ fn find_native_types(
                             | Op::ParallelMap(_)
                             | Op::CallFn(_)
                             | Op::Unwrap
+                            | Op::TryResult
                             | Op::GetError
                             | Op::Collection(_)
                             | Op::CollectionLocal(_, _)
@@ -4391,7 +4545,7 @@ fn find_native_types(
                 // function that binds it may only read it.
                 let unwrapped = matches!(
                     function.code.get(ip.wrapping_sub(1))?.op,
-                    Op::Unwrap | Op::GetError
+                    Op::Unwrap | Op::GetError | Op::TryResult
                 );
                 if unwrapped && matches!(&ty, Type::List(_)) && *updated_lists.get(*slot)? {
                     return None;
@@ -4603,6 +4757,18 @@ fn find_native_types(
                     _ => return None,
                 }
             }
+            // `?` takes the value out, or returns the `Err` it was given as it stands.
+            Op::TryResult => {
+                let Type::Result(ok, error) = state.stack.pop()? else {
+                    return None;
+                };
+                if !matches!(&function.result, Type::Result(_, wanted) if *wanted == error)
+                    || matches!(*ok, Type::List(_)) && !native_adoptable_list(&ok)
+                {
+                    return None;
+                }
+                state.stack.push(*ok);
+            }
             Op::GetError => {
                 let Type::Result(_, error) = state.stack.pop()? else {
                     return None;
@@ -4643,7 +4809,7 @@ fn find_native_types(
             Op::Length => {
                 match state.stack.pop()? {
                     Type::List(item) if is_native_list_item(&item) => {}
-                    Type::Text | Type::Map(_) => {}
+                    Type::Text | Type::Map(_) | Type::Bytes => {}
                     _ => return None,
                 }
                 state.stack.push(Type::Int);
@@ -4740,14 +4906,14 @@ fn find_native_types(
                 }
                 state.stack.push(Type::Text);
             }
-            Op::Frames(function) if native_frames_function(*function) => {
-                let operands = function.operand_types();
+            op if native_host_arity(op).is_some() => {
+                let (operands, result) = native_host_signature(op)?;
                 for expected in operands.iter().rev() {
                     if &state.stack.pop()? != expected {
                         return None;
                     }
                 }
-                state.stack.push(function.result_type());
+                state.stack.push(result);
             }
             Op::Array(function, element) => {
                 if !native_array_function(*function) || !function.element_class().accepts(*element)
@@ -5797,6 +5963,20 @@ fn instruction_requires_native_value_bridge(instruction: &guion_model::Instructi
         | Op::TimeParseTimestamp
         | Op::TimeFormatUtc
         | Op::Frames(_)
+        | Op::Xml(_)
+        | Op::Charset(_)
+        | Op::JsonTryGetText
+        | Op::JsonTryGetInt
+        | Op::TextParseInt
+        | Op::TextParseFloat
+        | Op::Fs(_)
+        | Op::Codec(_)
+        | Op::JsonNull
+        | Op::BytesFromText
+        | Op::FileErrorCode
+        | Op::FileErrorMessage
+        | Op::FileErrorLine
+        | Op::FileErrorColumn
         | Op::TextSlice
         | Op::TextFind
         | Op::TextSplit
@@ -5844,6 +6024,10 @@ fn functions_reaching_native_host_callbacks(artifact: &Artifact) -> Vec<bool> {
                 instruction.op,
                 Op::JsonParse
                     | Op::JsonTryGet
+                    | Op::JsonTryGetText
+                    | Op::JsonTryGetInt
+                    | Op::Xml(_)
+                    | Op::Charset(_)
                     | Op::JsonTryText
                     | Op::JsonTryInt
                     | Op::FileNextLine
@@ -6410,6 +6594,16 @@ fn instruction_may_allocate_native_arena_value(op: &Op) -> bool {
             | Op::TimeParseTimestamp
             | Op::TimeFormatUtc
             | Op::Frames(_)
+            | Op::Xml(_)
+            | Op::Charset(_)
+            | Op::JsonTryGetText
+            | Op::JsonTryGetInt
+            | Op::TextParseInt
+            | Op::TextParseFloat
+            | Op::Fs(_)
+            | Op::BytesFromText
+            | Op::FileErrorCode
+            | Op::FileErrorMessage
             | Op::JsonTryGet
             | Op::JsonTryText
             | Op::JsonTryInt
@@ -6450,6 +6644,7 @@ fn native_eligibility_report(
             })
         })
         .collect();
+    let (value_users, value_bound) = value_bound_functions(&artifact.functions);
     let mut rejected: Vec<Option<NativeFunctionRejectionProfile>> = artifact
         .functions
         .iter()
@@ -6513,6 +6708,15 @@ fn native_eligibility_report(
                     reason_code: "function_too_large".into(),
                     reason: "the function is too long, with too many locals or calls or too deep a stack, to be analysed for machine code".into(),
                     blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
+            if value_bound[index] && !COMPILE_VALUE_BOUND_LOOPS.load(Ordering::Relaxed) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "value_bound_loop".into(),
+                    reason: "the work here is reading and making values through the runtime, which machine code reaches by a call that costs more than the interpreter's own step".into(),
+                    blocking_instruction: value_bound_instruction(function, &value_users),
                     blocking_callee: None,
                 });
             }
@@ -6638,6 +6842,86 @@ fn native_eligibility_report(
     }
 
     (eligible, rejected)
+}
+
+/// Set by differential tests, so that the machine code for value-bound loops is compared with
+/// the interpreter although it is not chosen.
+#[doc(hidden)]
+pub static COMPILE_VALUE_BOUND_LOOPS: AtomicBool = AtomicBool::new(false);
+
+/// Whether machine code runs `op` as the interpreter's operation over decoded operands
+/// (`native_host_signature`; the Frames functions are whole-column work and not counted).
+fn crosses_the_value_bridge(op: &Op) -> bool {
+    !matches!(op, Op::Frames(_)) && native_host_arity(op).is_some()
+}
+
+/// Whether `op` crosses the value bridge, itself or in a function it names.
+fn reaches_the_value_bridge(op: &Op, users: &[bool]) -> bool {
+    match op {
+        Op::Call(target, _) | Op::MakeFn(target) | Op::MakeClosure(target, _) => {
+            users.get(*target).copied().unwrap_or(false)
+        }
+        _ => crosses_the_value_bridge(op),
+    }
+}
+
+/// The first instruction of a loop of `function` that reaches the value bridge.
+fn value_bound_instruction(function: &Function, users: &[bool]) -> Option<String> {
+    function
+        .code
+        .iter()
+        .enumerate()
+        .find_map(|(at, instruction)| {
+            let (Op::Jump(target) | Op::JumpIfFalse(target)) = instruction.op else {
+                return None;
+            };
+            let body = function.code.get(target..=at)?;
+            body.iter()
+                .position(|inner| reaches_the_value_bridge(&inner.op, users))
+                .map(|offset| {
+                    format!(
+                        "bytecode instruction {}: {:?}",
+                        target + offset,
+                        body[offset].op
+                    )
+                })
+        })
+}
+
+/// The functions that reach the value bridge, and among them those left to the interpreter:
+/// the ones that do so inside a loop, and the ones with no loop, which are what such a loop
+/// calls. A function whose loops are its own machine work and which converts a value outside
+/// them is compiled.
+fn value_bound_functions(functions: &[Function]) -> (Vec<bool>, Vec<bool>) {
+    let mut users = vec![false; functions.len()];
+    loop {
+        let mut changed = false;
+        for (index, function) in functions.iter().enumerate() {
+            if !users[index]
+                && function
+                    .code
+                    .iter()
+                    .any(|instruction| reaches_the_value_bridge(&instruction.op, &users))
+            {
+                users[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let bound = functions
+        .iter()
+        .zip(&users)
+        .map(|(function, user)| {
+            let loops = function.code.iter().enumerate().any(|(at, instruction)| {
+                matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= at)
+            });
+            *user && (!loops || value_bound_instruction(function, &users).is_some())
+        })
+        .collect();
+    (users, bound)
 }
 
 /// Whether all that a loop leaves in the arena are the copies made of lists and rows something
@@ -7066,7 +7350,7 @@ fn native_fn_type_ok(ty: &Type, records: &[guion_model::RecordDefinition]) -> bo
 
 /// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
 /// call.
-fn function_value_targets(functions: &[Function]) -> Vec<usize> {
+pub(crate) fn function_value_targets(functions: &[Function]) -> Vec<usize> {
     let mut targets: Vec<usize> = functions
         .iter()
         .flat_map(|function| function.code.iter())
@@ -7318,6 +7602,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         | Op::IsOk
         | Op::IsSome
         | Op::Unwrap
+        | Op::TryResult
         | Op::GetError
         | Op::MakeOk
         | Op::MakeErr
@@ -7354,7 +7639,7 @@ fn stack_effect(op: &Op) -> Option<(usize, usize)> {
         Op::TextCollapseWhitespace => (1, 1),
         Op::TimeParseTimestamp => (1, 1),
         Op::TimeFormatUtc => (1, 1),
-        Op::Frames(function) if native_frames_function(*function) => (function.arity(), 1),
+        op if native_host_arity(op).is_some() => (native_host_arity(op)?, 1),
         Op::MapKeys => (1, 1),
         Op::JsonIndex => (2, 1),
         Op::JsonGet => (2, 1),
