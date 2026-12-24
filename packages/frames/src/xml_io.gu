@@ -261,7 +261,12 @@ fn rows_to_frame(rows: List[RowKeys], options: XmlReadOptions) -> Result[Frame, 
     return docio_floaten_frame(built, options.rules)
 
 fn selected_elements(doc: XmlDocument, options: XmlReadOptions, path: Text) -> Result[List[XmlNode], StdError]:
-    let found = xpath_elements(doc, options.xpath, options.namespaces)?
+    var found: List[XmlNode] = []
+    if options.xpath == "./*":
+        # The default: the root's child elements, taken without the general XPath evaluator.
+        set found = child_elements(doc, xml_root(doc))
+    else:
+        set found = xpath_elements(doc, options.xpath, options.namespaces)?
     if len(found) == 0:
         return Err(StdError("E_FRAME_PARSE", path + ": xpath `" + options.xpath + "` does not return any nodes", path, 0, 0))
     return Ok(found)

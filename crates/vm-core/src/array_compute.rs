@@ -2248,36 +2248,68 @@ fn rolling(
     if !quantile {
         let better = |new: f64, old: f64| if is_min { new <= old } else { new >= old };
         if monotone {
-            let mut deque: VecDeque<usize> = VecDeque::new();
-            let mut high = 0usize;
-            for row in 0..n {
-                while high < ends[row] {
-                    if present[high] != 0 {
-                        while let Some(back) = deque.back() {
-                            if better(values[high], values[*back]) {
-                                deque.pop_back();
-                            } else {
-                                break;
+            // The queue at any row is what sliding from that row's window start alone would hold,
+            // so chunks of rows slide on their own threads and give the values of one pass.
+            let slide = |offset: usize, values_out: &mut [f64], found_out: &mut [f64]| {
+                let mut deque: VecDeque<usize> = VecDeque::new();
+                let mut high = starts.get(offset).copied().unwrap_or(0);
+                for (at, (value, found)) in values_out.iter_mut().zip(found_out).enumerate() {
+                    let row = offset + at;
+                    while high < ends[row] {
+                        if present[high] != 0 {
+                            while let Some(back) = deque.back() {
+                                if better(values[high], values[*back]) {
+                                    deque.pop_back();
+                                } else {
+                                    break;
+                                }
                             }
+                            deque.push_back(high);
                         }
-                        deque.push_back(high);
+                        high += 1;
                     }
-                    high += 1;
-                }
-                while let Some(front) = deque.front() {
-                    if *front < starts[row] {
-                        deque.pop_front();
-                    } else {
-                        break;
+                    while let Some(front) = deque.front() {
+                        if *front < starts[row] {
+                            deque.pop_front();
+                        } else {
+                            break;
+                        }
+                    }
+                    let seen = counts[ends[row]] - counts[starts[row]];
+                    if seen > 0 && seen >= min_periods {
+                        if let Some(front) = deque.front() {
+                            *value = values[*front];
+                            *found = 1.0;
+                        }
                     }
                 }
-                let seen = counts[ends[row]] - counts[starts[row]];
-                if seen > 0 && seen >= min_periods {
-                    if let Some(front) = deque.front() {
-                        out[row] = values[*front];
-                        out[n + row] = 1.0;
-                    }
-                }
+            };
+            let threads = crate::parallel::threads_for_elements(n).min(16);
+            let chunk = n.div_ceil(threads.max(1)).max(1);
+            // Windows that are long beside a chunk would be read again by every thread.
+            let short = (0..n)
+                .step_by(chunk)
+                .all(|row| ends[row] - starts[row] <= chunk / 4);
+            let (values_out, found_out) = out.split_at_mut(n);
+            if threads > 1 && short {
+                let jobs: Vec<_> = values_out
+                    .chunks_mut(chunk)
+                    .zip(found_out.chunks_mut(chunk))
+                    .enumerate()
+                    .collect();
+                let jobs = std::sync::Mutex::new(jobs.into_iter());
+                crate::parallel::run_on_pool(threads, &|| loop {
+                    let job = jobs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next();
+                    let Some((index, (values_out, found_out))) = job else {
+                        return;
+                    };
+                    slide(index * chunk, values_out, found_out);
+                });
+            } else {
+                slide(0, values_out, found_out);
             }
         } else {
             for row in 0..n {
@@ -3895,5 +3927,54 @@ mod radix_tests {
         assert_apply_matches_reference(&b);
         let c: Vec<u32> = (0..5000).map(|_| ((next() % 200) as u32) << 16).collect();
         assert_apply_matches_reference(&c);
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+
+    fn array(data: ArrayData, len: usize) -> Value {
+        Value::Array(Shared::new(ArrayValue {
+            shape: vec![len],
+            data,
+        }))
+    }
+
+    /// Rows enough to slide on several threads give the extreme each window holds.
+    #[test]
+    fn a_long_rolling_extreme_is_that_of_each_window() {
+        let n = 400_000usize;
+        let values: Vec<f64> = (0..n).map(|row| ((row * 7919) % 10_007) as f64).collect();
+        let present: Vec<i64> = (0..n).map(|row| i64::from(row % 11 != 0)).collect();
+        for width in [1usize, 10, 997] {
+            let mut bounds: Vec<i64> = (0..n)
+                .map(|row| row.saturating_sub(width - 1) as i64)
+                .collect();
+            bounds.extend((0..n).map(|row| row as i64 + 1));
+            bounds.extend(&present);
+            let args = [
+                array(ArrayData::F64(values.clone().into()), n),
+                array(ArrayData::I64(bounds.into()), 3 * n),
+                array(ArrayData::F64(vec![1.0].into()), 1),
+            ];
+            let out = rolling(ArrayFunction::RollingMax, &args, &mut |_| Ok(()))
+                .unwrap_or_else(|_| panic!("the rolling maximum"));
+            let Value::Array(out) = out else {
+                panic!("an array")
+            };
+            let ArrayData::F64(out) = &out.data else {
+                panic!("floats")
+            };
+            for row in (0..n).step_by(373) {
+                let from = row.saturating_sub(width - 1);
+                let best = (from..=row)
+                    .filter(|at| present[*at] != 0)
+                    .map(|at| values[at])
+                    .fold(None, |best: Option<f64>, v| Some(best.map_or(v, |b| b.max(v))));
+                assert_eq!(out[n + row], f64::from(u8::from(best.is_some())));
+                assert_eq!(out[row], best.unwrap_or(0.0));
+            }
+        }
     }
 }
