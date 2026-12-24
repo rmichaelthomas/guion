@@ -2344,3 +2344,31 @@ fn main() -> Int:
         &["<p>One <strong>two</strong></p>\n<table>\n<tr><td><p>Three</p>\n</td><td><p>Four</p>\n</td></tr>\n</table>\n", "|E_DOCUMENT_UNSUPPORTED"],
     )
 }
+
+#[test]
+fn browser_image_work_matches_native() {
+    agree(
+        "image-work",
+        r#"import "std:image"
+import "std:types"
+
+fn transcript() -> Text:
+    let image = Image(2, 2, "rgb8", bytes_from_text("abcdefghijkl"))
+    let jpeg = unwrap(image_encode_jpeg(image, 100, false))
+    let back = unwrap(image_decode(unwrap(image_encode_png(unwrap(image_resize(image, 4, 4, "nearest"))))))
+    let info = unwrap(image_probe(jpeg))
+    var problem = ""
+    match image_decode(bytes_from_text("junk")):
+        Err(e):
+            set problem = e.code
+        Ok(found):
+            set problem = found.layout
+    return f"{info.format} {info.width} {back.width} {len(back.pixels)}|{problem}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["jpeg 2 4 48|E_IMAGE_UNSUPPORTED"],
+    )
+}

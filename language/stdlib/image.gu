@@ -1,0 +1,136 @@
+# Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, with the header of
+# those, WebP, HEIC and AVIF read without decoding (artifact format 118; pure, and the same in
+# the browser VM).
+#
+# An `Image` is its size, its `layout` and its `pixels`, rows from the top without padding. The
+# layouts are "gray8", "graya8", "rgb8", "rgba8", "gray16", "graya16", "rgb16", "rgba16" (16-bit
+# samples are big-endian) and "cmyk8". A decoded image keeps what the file holds: a palette
+# becomes "rgb8" or "rgba8", and fewer than 8 bits become 8.
+#
+# JPEG decodes baseline, extended and progressive Huffman files to the same pixels as
+# libjpeg-turbo's default ("islow") decoder. It writes baseline files. GIF frames, and APNG
+# frames, are each the whole picture as it shows. A TIFF's pages are its frames. WebP, HEIC and
+# AVIF are recognised but not decoded.
+#
+# Errors: E_IMAGE_FORMAT (damaged), E_IMAGE_UNSUPPORTED (another kind of picture),
+# E_IMAGE_ARGUMENT (an argument out of range, or pixels that do not fit a size) and
+# E_IMAGE_LIMIT.
+
+import "std:types"
+
+pub record Image:
+    width: Int
+    height: Int
+    layout: Text
+    pixels: Bytes
+
+# One picture of an animation or of a many-paged file.
+pub record ImageFrame:
+    image: Image
+    delay_ms: Int
+
+# `channels` counts the samples of a pixel (0 when the header does not say), a palette as its
+# colours. `orientation` is Exif's, 1 to 8. `width` and `height` are as stored. `adobe` marks a
+# JPEG with Adobe's marker, whose CMYK samples are stored inverted.
+pub record ImageInfo:
+    format: Text
+    width: Int
+    height: Int
+    bit_depth: Int
+    channels: Int
+    animated: Bool
+    orientation: Int
+    adobe: Bool
+
+# `gamma` and the dots per inch are 0 when the file does not say, and `srgb_intent` is -1.
+# `exif` is tags by name; `text` is a PNG's text chunks and a JPEG's or GIF's comments.
+pub record ImageMetadata:
+    gamma: Float64
+    srgb_intent: Int
+    icc_name: Text
+    icc: Bytes
+    dpi_x: Float64
+    dpi_y: Float64
+    exif: Map[Text, Text]
+    text: Map[Text, Text]
+
+# What the header says, without decoding the picture.
+pub fn image_probe(data: Bytes) -> Result[ImageInfo, StdError]:
+    return native_image_probe(data)
+
+# The picture: the first frame of an animation, the first page of a TIFF. With `orient` it is
+# turned as its Exif orientation says. `max_pixels` refuses larger pictures before their pixels
+# are allocated; 0 is the most the program's limits allow.
+pub fn image_decode(data: Bytes, orient: Bool = false, max_pixels: Int = 0) -> Result[Image, StdError]:
+    var parts = 0
+    if orient:
+        set parts = 1
+    let frames = native_image_read(data, parts, max_pixels)?
+    return Ok(frames[0].image)
+
+# Every frame of a GIF or an animated PNG, every page of a TIFF, or the one picture.
+pub fn image_decode_frames(data: Bytes, max_pixels: Int = 0) -> Result[List[ImageFrame], StdError]:
+    return native_image_read(data, 2, max_pixels)
+
+pub fn image_metadata(data: Bytes) -> Result[ImageMetadata, StdError]:
+    return native_image_metadata(data)
+
+# `level` is 0 (stored) to 9 (smallest).
+pub fn image_encode_png(image: Image, level: Int = 6) -> Result[Bytes, StdError]:
+    return native_image_encode([ImageFrame(image, 0)], "png", [level, 0])
+
+# A baseline JPEG. `quality` is 1 to 100 on libjpeg's scale; `subsample` halves the colour both
+# ways. Alpha is dropped and 16 bits are rounded to 8.
+pub fn image_encode_jpeg(image: Image, quality: Int = 85, subsample: Bool = true) -> Result[Bytes, StdError]:
+    var halve = 0
+    if subsample:
+        set halve = 1
+    return native_image_encode([ImageFrame(image, 0)], "jpeg", [quality, halve])
+
+# One frame or an animation of frames of one size. Each frame has its own palette of at most 256
+# colours, chosen by median cut; pixels less than half opaque are clear. `loops` 0 repeats for
+# ever.
+pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Bytes, StdError]:
+    return native_image_encode(frames, "gif", [loops, 0])
+
+# 24 bits, or 32 with alpha.
+pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]:
+    return native_image_encode([ImageFrame(image, 0)], "bmp", [0, 0])
+
+# Each image as a page. With `compress` the pages are Deflate-compressed.
+pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]:
+    var frames: List[ImageFrame] = []
+    for page in pages:
+        set frames = frames + [ImageFrame(page, 0)]
+    var deflate = 0
+    if compress:
+        set deflate = 1
+    return native_image_encode(frames, "tiff", [deflate, 0])
+
+# The same picture in another layout. Alpha that a layout lacks is discarded, and gray
+# is the Rec. 601 luma.
+pub fn image_convert(image: Image, layout: Text) -> Result[Image, StdError]:
+    return native_image_transform(image, "convert", layout, [0, 0, 0, 0])
+
+# The alpha channel as a gray picture of the same depth; all opaque when there is none.
+pub fn image_alpha(image: Image) -> Result[Image, StdError]:
+    return native_image_transform(image, "alpha", "", [0, 0, 0, 0])
+
+# The `width` by `height` rectangle whose top left corner is at (x, y).
+pub fn image_crop(image: Image, x: Int, y: Int, width: Int, height: Int) -> Result[Image, StdError]:
+    return native_image_transform(image, "crop", "", [x, y, width, height])
+
+# `filter` is "nearest", "bilinear", "area" (a good default for making smaller) or "lanczos3".
+pub fn image_resize(image: Image, width: Int, height: Int, filter: Text = "lanczos3") -> Result[Image, StdError]:
+    return native_image_transform(image, "resize", filter, [width, height, 0, 0])
+
+# `degrees` clockwise: 0, 90, 180 or 270.
+pub fn image_rotate(image: Image, degrees: Int) -> Result[Image, StdError]:
+    return native_image_transform(image, "rotate", "", [degrees, 0, 0, 0])
+
+# Mirrored left to right, or with `horizontal` false, top to bottom.
+pub fn image_flip(image: Image, horizontal: Bool = true) -> Result[Image, StdError]:
+    var across = 0
+    if horizontal:
+        set across = 1
+    return native_image_transform(image, "flip", "", [across, 0, 0, 0])

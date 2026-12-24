@@ -2,6 +2,7 @@ import "std:types"
 pub import "std:http_types"
 import "std:compress"
 import "std:encoding"
+import "std:image"
 import "std:math"
 import "std:text"
 import "std:xml"
@@ -47,7 +48,8 @@ import "std:xml"
 #   CIDToGIDMap /Identity, /FontFile2 and /W widths, and a ToUnicode CMap from the caller's map of
 #   glyph id to the text the glyph stands for (a ligature maps to several characters).
 # - pdf_add_jpeg(w, bytes) passes a baseline or progressive JPEG through as /DCTDecode;
-#   pdf_add_png(w, bytes) re-encodes a PNG as /FlateDecode, its alpha as an /SMask.
+#   pdf_add_png(w, bytes) embeds a PNG as /FlateDecode, its transparency as an /SMask (std:image
+#   decodes one that is transparent or interlaced).
 # - pdf_add_metadata(w, xmp) stores an XMP packet (pdf_xmp builds one with std:xml).
 # - pdf_add_embedded_file(w, name, media_type, data, relationship, description) writes an embedded
 #   file stream and its file specification with /AFRelationship.
@@ -102,7 +104,7 @@ import "std:xml"
 #
 # Errors: E_PDF_ARGUMENT (an object number not allocated, a slot or capacity that is out of range, a
 # slot content with a line break or too long), E_PDF_IMAGE (an image this module does not read:
-# interlaced PNG, 16-bit PNG with alpha, a JPEG with no frame header), E_PDF_SIGNATURE (no signature
+# a PNG or JPEG that is damaged, or bytes that are neither), E_PDF_SIGNATURE (no signature
 # placeholder, or DER larger than the hole), E_PDF_READ (bytes the reader cannot follow),
 # E_PDF_PASSWORD, E_PDF_UNSUPPORTED and E_PDF_LIMIT.
 
@@ -664,61 +666,28 @@ fn map_keys_sorted_numeric(m: Map[Text, Int]) -> List[Text]:
 # ---- Images ------------------------------------------------------------------------------------
 
 pub fn pdf_add_jpeg(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
-    var i = 2
-    var width = 0
-    var height = 0
-    var comps = 0
-    var adobe = false
-    if len(data) < 4 or data[0] != 0xFF or data[1] != 0xD8:
+    var info = ImageInfo("", 0, 0, 0, 0, false, 1, false)
+    match image_probe(data):
+        Ok(found):
+            set info = found
+        Err(problem):
+            return Err(std_error("E_PDF_IMAGE", problem.message))
+    if info.format != "jpeg":
         return Err(std_error("E_PDF_IMAGE", "the data is not a JPEG"))
-    while i + 4 <= len(data):
-        if data[i] != 0xFF:
-            return Err(std_error("E_PDF_IMAGE", f"a JPEG marker is missing at byte {i}"))
-        let marker = data[i + 1]
-        let size = data[i + 2] * 256 + data[i + 3]
-        if marker == 0xEE:
-            set adobe = true
-        if (marker >= 0xC0 and marker <= 0xC3) or (marker >= 0xC5 and marker <= 0xC7) or (marker >= 0xC9 and marker <= 0xCB) or (marker >= 0xCD and marker <= 0xCF):
-            if i + 10 > len(data):
-                return Err(std_error("E_PDF_IMAGE", "the JPEG frame header is cut short"))
-            set height = data[i + 5] * 256 + data[i + 6]
-            set width = data[i + 7] * 256 + data[i + 8]
-            set comps = data[i + 9]
-            break
-        set i = i + 2 + size
-    if comps == 0:
-        return Err(std_error("E_PDF_IMAGE", "the JPEG has no frame header"))
     var space = "/DeviceRGB"
     var decode = ""
-    if comps == 1:
+    if info.channels == 1:
         set space = "/DeviceGray"
-    else if comps == 4:
+    else if info.channels == 4:
         set space = "/DeviceCMYK"
-        if adobe:
+        if info.adobe:
             set decode = " /Decode [1 0 1 0 1 0 1 0]"
     let ref = pdf_alloc(w)
-    let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8{decode} /Filter /DCTDecode", data)?
+    let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {info.width} /Height {info.height} /ColorSpace {space} /BitsPerComponent 8{decode} /Filter /DCTDecode", data)?
     return Ok(PdfRef(x, ref.number))
 
 fn png_u32(data: Bytes, at: Int) -> Int:
     return ((data[at] * 256 + data[at + 1]) * 256 + data[at + 2]) * 256 + data[at + 3]
-
-fn paeth(a: Int, b: Int, c: Int) -> Int:
-    let p = a + b - c
-    var pa = p - a
-    if pa < 0:
-        set pa = -pa
-    var pb = p - b
-    if pb < 0:
-        set pb = -pb
-    var pc = p - c
-    if pc < 0:
-        set pc = -pc
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
 
 pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
     if len(data) < 33 or bytes_slice(data, 0, 8) != bytes_from_ints([137, 80, 78, 71, 13, 10, 26, 10]):
@@ -730,7 +699,7 @@ pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
     var ctype = 0
     var interlace = 0
     var palette = bytes_from_ints([])
-    var transparency = bytes_from_ints([])
+    var transparent = false
     var idat: List[Bytes] = []
     while at + 8 <= len(data):
         let size = png_u32(data, at)
@@ -747,74 +716,55 @@ pub fn pdf_add_png(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
         else if kind == "PLTE":
             set palette = body
         else if kind == "tRNS":
-            set transparency = body
+            set transparent = true
         else if kind == "IDAT":
             set idat = list_push(idat, body)
         else if kind == "IEND":
             break
         set at = at + 12 + size
-    if interlace != 0:
-        return Err(std_error("E_PDF_IMAGE", "interlaced PNG is not read"))
-    let compressed = bytes_join(idat)
     var colors = 1
     var space = "/DeviceGray"
-    if ctype == 2 or ctype == 6:
+    if ctype == 2:
         set colors = 3
         set space = "/DeviceRGB"
     else if ctype == 3:
         set space = f"[/Indexed /DeviceRGB {len(palette) // 3 - 1} {pdf_hex(palette)}]"
-    if ctype == 0 or ctype == 2 or ctype == 3:
-        # No alpha channel: the zlib data passes through with the PNG predictors.
+    if interlace == 0 and not transparent and (ctype == 0 or ctype == 2 or ctype == 3):
+        # The zlib data passes through with the PNG predictors.
         let ref = pdf_alloc(w)
-        let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms <</Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {width}>>", compressed)?
+        let x = pdf_set_raw_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms <</Predictor 15 /Colors {colors} /BitsPerComponent {depth} /Columns {width}>>", bytes_join(idat))?
         return Ok(PdfRef(x, ref.number))
-    if depth != 8:
-        return Err(std_error("E_PDF_IMAGE", "PNG with alpha is read at 8 bits a sample only"))
-    let channels = colors + 1
-    let stride = width * channels
-    let raw = zlib_decompress(compressed, (stride + 1) * height)?
-    var prev: List[Int] = []
-    var k = 0
-    while k < stride:
-        set prev = list_push(prev, 0)
-        set k = k + 1
-    var color: List[Int] = []
-    var alpha: List[Int] = []
-    var y = 0
-    while y < height:
-        let base = y * (stride + 1)
-        let filter = raw[base]
-        var line: List[Int] = []
-        var x = 0
-        while x < stride:
-            let v = raw[base + 1 + x]
-            var left = 0
-            var up_left = 0
-            if x >= channels:
-                set left = line[x - channels]
-                set up_left = prev[x - channels]
-            let up = prev[x]
-            var out = v
-            if filter == 1:
-                set out = (v + left) % 256
-            else if filter == 2:
-                set out = (v + up) % 256
-            else if filter == 3:
-                set out = (v + (left + up) // 2) % 256
-            else if filter == 4:
-                set out = (v + paeth(left, up, up_left)) % 256
-            set line = list_push(line, out)
-            if x % channels == channels - 1:
-                set alpha = list_push(alpha, out)
-            else:
-                set color = list_push(color, out)
-            set x = x + 1
-        set prev = line
-        set y = y + 1
-    let mask = pdf_alloc(w)
-    var wr = pdf_set_stream(mask.writer, mask.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8", bytes_from_ints(alpha), true)?
+    return pdf_add_pixels(w, data)
+
+# A picture that is interlaced or has transparency is decoded: its colour becomes one stream and
+# its alpha the /SMask.
+fn pdf_add_pixels(w: PdfWriter, data: Bytes) -> Result[PdfRef, StdError]:
+    var image = Image(0, 0, "", bytes_from_ints([]))
+    match image_decode(data):
+        Ok(found):
+            set image = found
+        Err(problem):
+            return Err(std_error("E_PDF_IMAGE", problem.message))
+    var bits = 8
+    var suffix = "8"
+    if text_ends_with(image.layout, "16"):
+        set bits = 16
+        set suffix = "16"
+    var space = "/DeviceRGB"
+    var target = "rgb" + suffix
+    if text_starts_with(image.layout, "gray"):
+        set space = "/DeviceGray"
+        set target = "gray" + suffix
+    let color = image_convert(image, target)?
+    var extra = ""
+    var wr = w
+    if text_starts_with(image.layout, "graya") or text_starts_with(image.layout, "rgba"):
+        let alpha = image_alpha(image)?
+        let mask = pdf_alloc(wr)
+        set wr = pdf_set_stream(mask.writer, mask.number, f" /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} /ColorSpace /DeviceGray /BitsPerComponent {bits}", alpha.pixels, true)?
+        set extra = f" /SMask {pdf_ref(mask.number)}"
     let ref = pdf_alloc(wr)
-    set wr = pdf_set_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8 /SMask {pdf_ref(mask.number)}", bytes_from_ints(color), true)?
+    set wr = pdf_set_stream(ref.writer, ref.number, f" /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} /ColorSpace {space} /BitsPerComponent {bits}{extra}", color.pixels, true)?
     return Ok(PdfRef(wr, ref.number))
 
 # ---- Metadata, files, structure, outline -----------------------------------------------------------

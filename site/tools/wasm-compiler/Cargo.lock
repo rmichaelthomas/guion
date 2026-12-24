@@ -618,6 +618,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-image"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
+]
+
+[[package]]
 name = "guion-json"
 version = "0.16.0"
 
@@ -685,6 +692,7 @@ dependencies = [
  "guion-encodings",
  "guion-html",
  "guion-ical",
+ "guion-image",
  "guion-json",
  "guion-model",
  "guion-office",

@@ -241,6 +241,22 @@ fn main() -> Int:
     return 0
 ```
 
+`std:image` decodes and encodes still images (artifact format 118) on Guion's own codecs (`crates/image`): PNG and APNG, JPEG, GIF, BMP and TIFF, with the header of those, WebP, HEIC and AVIF read without decoding (`image_probe`). `image_decode(data)` answers an `Image` of width, height, layout (`"gray8"`, `"graya8"`, `"rgb8"`, `"rgba8"`, their 16-bit big-endian forms, or `"cmyk8"`) and pixel bytes; `orient: true` turns it as its Exif orientation says, and `image_decode_frames` answers every frame of an animation or page of a TIFF. JPEG pixels are those of libjpeg-turbo's default decoder; the writer is baseline JPEG with a `quality` of 1 to 100. `image_convert`, `image_alpha`, `image_crop`, `image_resize` (`"nearest"`, `"bilinear"`, `"area"`, `"lanczos3"`), `image_rotate` and `image_flip` change a picture, and `image_metadata` reads Exif tags, the ICC profile, gamma, density and text notes. A size a file states is checked against the allocation limit before anything is allocated for it. WebP, HEIC and AVIF are not decoded. It needs no grant and runs in the browser VM.
+
+```guion
+import "std:image"
+import "std:types"
+
+fn main() -> Int:
+    match image_decode(unwrap(read_bytes("photo.jpg")), true):
+        Err(problem):
+            print(problem.code + " " + problem.message)
+        Ok(photo):
+            let small = unwrap(image_resize(photo, 320, photo.height * 320 // photo.width, "area"))
+            let done = write_bytes("small.jpg", unwrap(image_encode_jpeg(small)))
+    return 0
+```
+
 ```guion
 import "std:html"
 

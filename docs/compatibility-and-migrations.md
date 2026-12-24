@@ -32,7 +32,7 @@ A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its 
 
 Guion's own HTTP client and URL parser behave as before, with these differences. A response whose end could be read two ways is `R_HTTP_REQUEST`, a URL with a line break inside it is `R_HTTP_URL`, registry and package commands given a `socks` proxy say that it is not supported, and an ASCII domain is taken as it is, so a host such as `xn--a` is no longer an invalid URL.
 
-- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`, the `Document` instructions that read PDF files for `std:pdf` and office documents for `std:document`, and two `Frames` function codes (56 and 57), the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
+- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`, the `Document` instructions that read PDF files for `std:pdf`, office documents for `std:document` and images for `std:image`, and two `Frames` function codes (56 and 57), the scans of an `.xlsx` worksheet part and of its shared strings that `read_excel` runs. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
 
 ## Moving from 0.15.0 to 0.16.0
 

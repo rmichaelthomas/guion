@@ -50,6 +50,7 @@ const STDLIB_MODULE_NAMES: &[&str] = &[
     "http-static",
     "http-types",
     "hyphen",
+    "image",
     "imap",
     "io",
     "json",

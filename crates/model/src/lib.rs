@@ -9003,10 +9003,36 @@ pub enum DocumentFunction {
     DocumentRead,
     /// `(data: Bytes)` -> `Record[RtfText]`: the words of an RTF text, or the HTML inside it.
     RtfText,
+    /// `(data: Bytes)` -> `Result[Record[ImageInfo], Record[StdError]]`: what a picture's header
+    /// says.
+    ImageProbe,
+    /// `(data: Bytes, parts: Int, max_pixels: Int)` ->
+    /// `Result[List[Record[ImageFrame]], Record[StdError]]`: a picture's pixels. `parts` adds 1
+    /// to turn it as its Exif orientation says and 2 for every frame or page; `max_pixels` 0 is
+    /// the most the instance's limits allow.
+    ImageRead,
+    /// `(data: Bytes)` -> `Result[Record[ImageMetadata], Record[StdError]]`.
+    ImageMetadata,
+    /// `(frames: List[Record[ImageFrame]], format: Text, options: List[Int])` ->
+    /// `Result[Bytes, Record[StdError]]`: a PNG, JPEG, GIF, BMP or TIFF.
+    ImageEncode,
+    /// `(image: Record[Image], operation: Text, detail: Text, arguments: List[Int])` ->
+    /// `Result[Record[Image], Record[StdError]]`: "convert", "crop", "resize", "rotate",
+    /// "flip" or "alpha".
+    ImageTransform,
 }
 
 impl DocumentFunction {
-    pub const ALL: [Self; 3] = [Self::PdfRead, Self::DocumentRead, Self::RtfText];
+    pub const ALL: [Self; 8] = [
+        Self::PdfRead,
+        Self::DocumentRead,
+        Self::RtfText,
+        Self::ImageProbe,
+        Self::ImageRead,
+        Self::ImageMetadata,
+        Self::ImageEncode,
+        Self::ImageTransform,
+    ];
 
     pub fn code(self) -> u8 {
         self as u8
@@ -9021,6 +9047,11 @@ impl DocumentFunction {
             Self::PdfRead => "PdfRead",
             Self::DocumentRead => "DocumentRead",
             Self::RtfText => "RtfText",
+            Self::ImageProbe => "ImageProbe",
+            Self::ImageRead => "ImageRead",
+            Self::ImageMetadata => "ImageMetadata",
+            Self::ImageEncode => "ImageEncode",
+            Self::ImageTransform => "ImageTransform",
         }
     }
 
@@ -9043,7 +9074,16 @@ impl DocumentFunction {
                 limits,
             ],
             Self::DocumentRead => vec![Type::Bytes, Type::Text, Type::Int, limits],
-            Self::RtfText => vec![Type::Bytes],
+            Self::RtfText | Self::ImageProbe | Self::ImageMetadata => vec![Type::Bytes],
+            Self::ImageRead => vec![Type::Bytes, Type::Int, Type::Int],
+            Self::ImageEncode => vec![
+                Type::List(Box::new(Type::Record("ImageFrame".into()))),
+                Type::Text,
+                limits,
+            ],
+            Self::ImageTransform => {
+                vec![Type::Record("Image".into()), Type::Text, Type::Text, limits]
+            }
         }
     }
 
@@ -9053,13 +9093,15 @@ impl DocumentFunction {
 
     /// The type the function pushes.
     pub fn result_type(self) -> Type {
-        let fallible = |ok: &str| {
-            Type::Result(
-                Box::new(Type::Record(ok.into())),
-                Box::new(Type::Record("StdError".into())),
-            )
-        };
+        let or_error =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        let fallible = |ok: &str| or_error(Type::Record(ok.into()));
         match self {
+            Self::ImageProbe => fallible("ImageInfo"),
+            Self::ImageRead => or_error(Type::List(Box::new(Type::Record("ImageFrame".into())))),
+            Self::ImageMetadata => fallible("ImageMetadata"),
+            Self::ImageEncode => or_error(Type::Bytes),
+            Self::ImageTransform => fallible("Image"),
             Self::PdfRead => fallible("PdfContent"),
             Self::DocumentRead => fallible("Document"),
             Self::RtfText => Type::Record("RtfText".into()),

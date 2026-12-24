@@ -64,6 +64,27 @@ fn what_std_pdf_writes_it_reads_back() {
 }
 
 #[test]
+fn std_image_reads_changes_and_writes_pictures() {
+    let scratch = Scratch::new("image");
+    scratch.copy("evaluation/development/documents/image_read.gu");
+    std::fs::create_dir(scratch.0.join("image")).unwrap();
+    let files = ["basi6a08.png", "baseline420.jpg", "still.gif", "lzw.tif"];
+    for file in files {
+        std::fs::copy(
+            root()
+                .join("evaluation/development/documents/image")
+                .join(file),
+            scratch.0.join("image").join(file),
+        )
+        .unwrap();
+    }
+    let paths: Vec<String> = files.iter().map(|f| format!("image/{f}")).collect();
+    let mut args = vec!["run", "image_read.gu"];
+    args.extend(paths.iter().map(String::as_str));
+    assert_eq!(guion(&scratch.0, &args), expected("image_read.txt"));
+}
+
+#[test]
 fn std_document_reads_each_office_format() {
     let scratch = Scratch::new("office");
     scratch.copy("evaluation/development/documents/office_read.gu");

@@ -5,6 +5,7 @@
 //! Every limit a guest passes is capped by the instance's own ceilings, and what a read returns
 //! is charged to the allocation limit.
 
+mod image;
 mod office;
 
 use crate::{Budget, VmLimits};
@@ -136,6 +137,11 @@ pub fn run_document(
         DocumentFunction::PdfRead => pdf_read(&operands, vm, budget),
         DocumentFunction::DocumentRead => office::document_read(&operands, vm, budget),
         DocumentFunction::RtfText => office::rtf_text(&operands, budget),
+        DocumentFunction::ImageProbe => image::probe(&operands, budget),
+        DocumentFunction::ImageRead => image::read(&operands, vm, budget),
+        DocumentFunction::ImageMetadata => image::metadata(&operands, vm, budget),
+        DocumentFunction::ImageEncode => image::encode(&operands, vm, budget),
+        DocumentFunction::ImageTransform => image::transform(&operands, vm, budget),
     }
 }
 

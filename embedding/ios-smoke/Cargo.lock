@@ -648,6 +648,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guion-image"
+version = "0.16.0"
+dependencies = [
+ "guion-deflate",
+]
+
+[[package]]
 name = "guion-ios-smoke"
 version = "0.16.0"
 dependencies = [
@@ -743,6 +750,7 @@ dependencies = [
  "guion-encodings",
  "guion-html",
  "guion-ical",
+ "guion-image",
  "guion-json",
  "guion-model",
  "guion-office",
