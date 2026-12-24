@@ -802,10 +802,20 @@ fn w5_run_make(source: fn(Int, Int) -> Result[Bytes, StdError], at: Int, count: 
         return Ok(w5_cat(chunks))
     return made
 
+# The most packed bytes a lazy dataset keeps from the pass that learns the chunk sizes: a run that is kept is not packed again.
+fn w5_keep_bytes() -> Int:
+    return h5_min(native_runtime_limit("allocation_bytes") // 8, 134217728)
+
+fn w5_kept_make(data: Bytes) -> fn() -> Result[Bytes, StdError]:
+    fn made() -> Result[Bytes, StdError]:
+        return Ok(data)
+    return made
+
 # A chunked dataset of `dims` (the first dimension cut into chunks of `chunk_rows` rows of `row_size` bytes) whose rows `source(from, to)`
 # gives, a run of chunks at a time as the file is written, so that no value is as large as the dataset: the way PyTables keeps a table
 # (`growable`: it may grow) or a compressed array. A compressed chunk's size is only known once it is packed, so each run is packed here
-# to learn the sizes and again when the file is written.
+# to learn the sizes; the packed runs are
+# kept up to `w5_keep_bytes`, and a run past that is packed again when the file is written.
 pub fn w5_e_rows_lazy(path: Text, datatype: Bytes, dims: List[Int], growable: Bool, row_size: Int, source: fn(Int, Int) -> Result[Bytes, StdError], chunk_rows: Int, lib: Text, level: Int, shuffle: Int, attrs: List[Bytes]) -> Result[W5Entry, StdError]:
     if chunk_rows < 1:
         return Err(w5_fail("a chunk of no rows"))
@@ -816,11 +826,13 @@ pub fn w5_e_rows_lazy(path: Text, datatype: Bytes, dims: List[Int], growable: Bo
     let per_run = h5_max(1, w5_run_bytes() // h5_max(chunk_bytes, 1)) * chunk_rows
     var lazy: List[W5Lazy] = []
     var at = 0
+    var room = w5_keep_bytes()
     while at < rows:
         let count = h5_min(per_run, rows - at)
         var offsets: List[List[Int]] = []
         var sizes: List[Int] = []
         var size = 0
+        var make = w5_run_make(source, at, count, rows, chunk_rows, row_size, lib, level, shuffle)
         if level <= 0:
             var row = at
             while row < at + count:
@@ -836,7 +848,10 @@ pub fn w5_e_rows_lazy(path: Text, datatype: Bytes, dims: List[Int], growable: Bo
                 set sizes = list_push(sizes, len(piece))
                 set size = size + len(piece)
                 set row = row + chunk_rows
-        set lazy = list_push(lazy, W5Lazy(size, w5_run_make(source, at, count, rows, chunk_rows, row_size, lib, level, shuffle), offsets, sizes))
+            if size <= room:
+                set room = room - size
+                set make = w5_kept_make(w5_cat(packed))
+        set lazy = list_push(lazy, W5Lazy(size, make, offsets, sizes))
         set at = at + count
     var chunk: List[Int] = [chunk_rows]
     var k = 1
