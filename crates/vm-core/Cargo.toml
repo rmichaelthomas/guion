@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 guion-model.workspace = true
+guion-html.workspace = true
 guion-xml.workspace = true
 guion-encodings.workspace = true
 guion-crypto.workspace = true

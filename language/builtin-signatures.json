@@ -6410,6 +6410,61 @@
       ],
       "result": "Result[Record[TextMapping], Record[StdError]]",
       "operation": "PickleTextsRange"
+    },
+    {
+      "name": "native_html_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Bool",
+        "List[Int]"
+      ],
+      "result": "Result[Record[HtmlDocument], Record[StdError]]",
+      "operation": "HtmlRead"
+    },
+    {
+      "name": "native_html_inner_text",
+      "parameters": [
+        "Text",
+        "Text",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text"
+      ],
+      "result": "Result[Text, Record[StdError]]",
+      "operation": "HtmlInnerText"
+    },
+    {
+      "name": "native_html_sanitize",
+      "parameters": [
+        "Text",
+        "List[Text]",
+        "List[Text]",
+        "List[Text]",
+        "Bool",
+        "Bool",
+        "Bool"
+      ],
+      "result": "Result[Record[HtmlSanitized], Record[StdError]]",
+      "operation": "HtmlSanitize"
+    },
+    {
+      "name": "native_html_decode",
+      "parameters": [
+        "Text",
+        "Bool"
+      ],
+      "result": "Text",
+      "operation": "HtmlDecode"
+    },
+    {
+      "name": "native_html_encode",
+      "parameters": [
+        "Text"
+      ],
+      "result": "Text",
+      "operation": "HtmlEncode"
     }
   ]
 }

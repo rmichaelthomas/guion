@@ -68,6 +68,20 @@ pub fn run_pure_instruction(
         };
     }
     match instruction.op {
+        Op::Html(function) => {
+            let mut operands = Vec::with_capacity(function.arity());
+            for _ in 0..function.arity() {
+                operands.push(pop!());
+            }
+            operands.reverse();
+            push_stack!(crate::html_host::run_html(
+                function,
+                operands,
+                limits,
+                budget.as_ref(),
+                instruction.span,
+            )?);
+        }
         Op::Xml(function) => {
             let mut operands = Vec::with_capacity(function.arity());
             for _ in 0..function.arity() {

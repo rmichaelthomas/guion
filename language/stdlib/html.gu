@@ -1,0 +1,916 @@
+import "std:types"
+pub import "std:http_types"
+import "std:text"
+
+# std:html: read, find, edit and write HTML; take its text; clean it (artifact format 118).
+#
+# What it reads. The HTML Standard's parser (13.2), tokenizer and tree construction, as a browser reads a
+# page: no input is refused for being wrong, unclosed tags are closed where a browser closes them, and a
+# table gets the rows it implies. It is checked against html5lib-tests. Scripts are read and never run.
+# html_parse takes bytes and finds the encoding as a browser does (a byte order mark, then a `meta`
+# charset, then UTF-8, then windows-1252); html_parse_text takes text already decoded.
+# html_parse_fragment reads what `innerHTML` of a context element would.
+#
+# Limits (HtmlLimits; html_limits_default gives the values in brackets). max_bytes is the whole input
+# [64 MiB], max_depth the element nesting [512], max_nodes the nodes of a tree [2,000,000, and never more
+# than the run's collection limit], max_attributes the attributes on one element [1,024]. Over a limit is
+# E_HTML_LIMIT.
+#
+# The tree. An HtmlDocument is a value: nodes are HtmlNode ids into it, and an edit gives a new document.
+# Ids stay valid across edits. Node 0 is the document (or the root of a fragment). html_kind is document,
+# fragment, element, text, comment or doctype; a removed or unknown node reads as nothing. Element names
+# are lower case (SVG keeps its own casing, such as foreignObject). html_text is all the text beneath a
+# node, as `textContent`; html_inner_text is what a person would see.
+#
+# Plain text (html_to_text). The HTML Standard's `innerText` rules: a line break where a block starts and
+# ends, `<br>`, a tab between table cells and a line for each row, `<pre>` as written, other white space
+# collapsed. As a browser's copy does, paragraphs, headings, lists, tables and quotations stand apart by a
+# blank line. List items get a bullet or their number. Scripts, styles, the head, `noscript`, and elements
+# hidden by `hidden`, `display:none` or `visibility:hidden` are left out.
+#
+# Cleaning (html_sanitize). For showing HTML that came from someone else. Only the elements, attributes and
+# URL schemes of an HtmlPolicy are kept; an element that is not kept gives its content to its parent,
+# except those whose content is not text (script, style, iframe, template and the like), which go whole.
+# Whatever a policy says, script, style, iframe, object, embed, meta, base, link, template, noscript, svg,
+# math and the other elements that run code or change how what follows is read are never kept, nor `on*`
+# and `srcdoc` attributes, nor `javascript:`, `vbscript:`, `file:` and `blob:` URLs, nor `data:` URLs other
+# than raster images in `img` when data_images is set. The result is read and cleaned again until that
+# changes nothing, so what a browser makes of it holds nothing outside the policy.
+#
+# Selectors (html_select). Type and `*`, `#id`, `.class`, `[attr]`, `[attr=v]` and `^=` `$=` `*=` `~=` `|=`,
+# compound selectors, the descendant and `>` `+` `~` combinators, and groups with commas. Other selector
+# syntax is E_HTML_SELECTOR.
+#
+# Error codes: E_HTML_LIMIT, E_HTML_NODE (a node not in this document, removed, or of the wrong kind),
+# E_HTML_EDIT (a name that is not one), E_HTML_SELECTOR.
+
+# A page read by std:html, as parallel lists indexed by node number (node 0 is the document, or the
+# root of a fragment). `kind` is document, fragment, element, text, comment or doctype; `parent`,
+# `first`, `last` and `next` link the nodes (-1 for none); a node's attributes are
+# `attr_name[attr_start .. attr_start + attr_count]`. `quirks` is no-quirks, limited-quirks or quirks.
+pub record HtmlDocument:
+    quirks: Text
+    kind: List[Text]
+    namespace: List[Text]
+    name: List[Text]
+    text: List[Text]
+    parent: List[Int]
+    first: List[Int]
+    last: List[Int]
+    next: List[Int]
+    attr_start: List[Int]
+    attr_count: List[Int]
+    attr_name: List[Text]
+    attr_value: List[Text]
+
+pub record HtmlSanitized:
+    html: Text
+    # What was taken out, each kind once, in the order first met.
+    removed: List[Text]
+    # The addresses of the images that were not loaded.
+    remote_images: List[Text]
+
+pub record HtmlLimits:
+    max_bytes: Int
+    max_depth: Int
+    max_nodes: Int
+    max_attributes: Int
+
+pub record HtmlNode:
+    id: Int
+
+pub record HtmlAttribute:
+    name: Text
+    value: Text
+
+# A document and a node just added to it.
+pub record HtmlEdit:
+    document: HtmlDocument
+    node: HtmlNode
+
+pub record HtmlTextOptions:
+    # Writes a link as `text (url)`.
+    links: Bool
+    # Writes an image's alt text.
+    images: Bool
+    # The marker of an unordered list item; "" for none.
+    bullet: Text
+    # The mark put before each line of a blockquote, once per level; "" for none.
+    quote: Text
+
+pub record HtmlPolicy:
+    elements: List[Text]
+    # `name` for any element, `element.name` for one.
+    attributes: List[Text]
+    # The URL schemes a link may have. A relative URL has none and is kept.
+    schemes: List[Text]
+    # Keeps `data:` raster images in img src.
+    data_images: Bool
+    # Keeps images that load from a server; otherwise their src is removed and listed in remote_images.
+    remote_images: Bool
+    # Keeps style attributes, cut to the properties that only set how text and boxes look.
+    styles: Bool
+
+pub fn html_limits_default() -> HtmlLimits:
+    return HtmlLimits(67108864, 512, 2000000, 1024)
+
+fn html_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn html_limit_list(limits: HtmlLimits) -> List[Int]:
+    return [limits.max_bytes, limits.max_depth, limits.max_nodes, limits.max_attributes]
+
+# ---- Reading ------------------------------------------------------------------------------------
+
+pub fn html_parse(source: Bytes) -> Result[HtmlDocument, StdError]:
+    return native_html_read(source, "", true, html_limit_list(html_limits_default()))
+
+pub fn html_parse_limits(source: Bytes, limits: HtmlLimits) -> Result[HtmlDocument, StdError]:
+    return native_html_read(source, "", true, html_limit_list(limits))
+
+pub fn html_parse_text(source: Text) -> Result[HtmlDocument, StdError]:
+    return native_html_read(bytes_from_text(source), "", false, html_limit_list(html_limits_default()))
+
+# A fragment as `innerHTML` of a `context` element reads it ("body", "tr", "svg path" ...). The
+# fragment's nodes are the children of html_root.
+pub fn html_parse_fragment(source: Text, context: Text = "body") -> Result[HtmlDocument, StdError]:
+    var element = context
+    if element == "":
+        set element = "body"
+    return native_html_read(bytes_from_text(source), element, false, html_limit_list(html_limits_default()))
+
+# ---- The tree -----------------------------------------------------------------------------------
+
+fn html_has(document: HtmlDocument, id: Int) -> Bool:
+    return id >= 0 and id < len(document.kind) and document.kind[id] != ""
+
+fn html_is_element(document: HtmlDocument, id: Int) -> Bool:
+    return id >= 0 and id < len(document.kind) and document.kind[id] == "element"
+
+# The document itself: the parent of the doctype and of the `html` element.
+pub fn html_document_node(document: HtmlDocument) -> HtmlNode:
+    return HtmlNode(0)
+
+# The `html` element of a document; for a fragment, the node that holds it.
+pub fn html_root(document: HtmlDocument) -> HtmlNode:
+    if len(document.kind) == 0 or document.kind[0] == "fragment":
+        return HtmlNode(0)
+    var at = document.first[0]
+    while at >= 0:
+        if document.kind[at] == "element":
+            return HtmlNode(at)
+        set at = document.next[at]
+    return HtmlNode(0)
+
+pub fn html_kind(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    return document.kind[node.id]
+
+# An element's name, or a doctype's.
+pub fn html_name(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    return document.name[node.id]
+
+# "html", "svg" or "mathml" for an element; "" otherwise.
+pub fn html_namespace(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    return document.namespace[node.id]
+
+pub fn html_attributes(document: HtmlDocument, node: HtmlNode) -> List[HtmlAttribute]:
+    var out: List[HtmlAttribute] = []
+    if not html_is_element(document, node.id):
+        return out
+    let start = document.attr_start[node.id]
+    for at in range(start, start + document.attr_count[node.id]):
+        set out = list_push(out, HtmlAttribute(document.attr_name[at], document.attr_value[at]))
+    return out
+
+fn html_value_of(document: HtmlDocument, id: Int, name: Text) -> Option[Text]:
+    let start = document.attr_start[id]
+    var at = start
+    let end = start + document.attr_count[id]
+    while at < end:
+        if document.attr_name[at] == name:
+            return Some(document.attr_value[at])
+        set at = at + 1
+    return None
+
+pub fn html_attribute(document: HtmlDocument, node: HtmlNode, name: Text) -> Option[Text]:
+    if not html_is_element(document, node.id):
+        return None
+    return html_value_of(document, node.id, name)
+
+fn html_child_ids(document: HtmlDocument, id: Int) -> List[Int]:
+    var out: List[Int] = []
+    var at = document.first[id]
+    while at >= 0:
+        set out = list_push(out, at)
+        set at = document.next[at]
+    return out
+
+pub fn html_children(document: HtmlDocument, node: HtmlNode) -> List[HtmlNode]:
+    var out: List[HtmlNode] = []
+    if not html_has(document, node.id):
+        return out
+    var at = document.first[node.id]
+    while at >= 0:
+        set out = list_push(out, HtmlNode(at))
+        set at = document.next[at]
+    return out
+
+# The child elements with a name; "" for every child element.
+pub fn html_child_elements(document: HtmlDocument, node: HtmlNode, name: Text = "") -> List[HtmlNode]:
+    var out: List[HtmlNode] = []
+    if not html_has(document, node.id):
+        return out
+    var at = document.first[node.id]
+    while at >= 0:
+        if document.kind[at] == "element" and (name == "" or document.name[at] == name):
+            set out = list_push(out, HtmlNode(at))
+        set at = document.next[at]
+    return out
+
+pub fn html_parent(document: HtmlDocument, node: HtmlNode) -> Option[HtmlNode]:
+    if not html_has(document, node.id) or document.parent[node.id] < 0:
+        return None
+    return Some(HtmlNode(document.parent[node.id]))
+
+# The node after `id` in document order, staying under `top`; -1 past the last.
+fn html_following(document: HtmlDocument, top: Int, id: Int) -> Int:
+    if document.first[id] >= 0:
+        return document.first[id]
+    var at = id
+    while at != top and at >= 0:
+        if document.next[at] >= 0:
+            return document.next[at]
+        set at = document.parent[at]
+    return -1
+
+# All the text beneath a node, in document order, as `textContent`: nothing is hidden or collapsed.
+pub fn html_text(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    let top = node.id
+    if document.kind[top] == "text" or document.kind[top] == "comment":
+        return document.text[top]
+    var pieces: List[Text] = []
+    var at = html_following(document, top, top)
+    while at >= 0:
+        if document.kind[at] == "text":
+            set pieces = list_push(pieces, document.text[at])
+        set at = html_following(document, top, at)
+    return text_join(pieces, "")
+
+# ---- Finding ------------------------------------------------------------------------------------
+
+# The elements named `name` ("*" for all) under `node`, in document order.
+pub fn html_elements_by_tag(document: HtmlDocument, node: HtmlNode, name: Text) -> List[HtmlNode]:
+    var out: List[HtmlNode] = []
+    if not html_has(document, node.id):
+        return out
+    var at = html_following(document, node.id, node.id)
+    while at >= 0:
+        if document.kind[at] == "element" and (name == "*" or document.name[at] == name):
+            set out = list_push(out, HtmlNode(at))
+        set at = html_following(document, node.id, at)
+    return out
+
+pub fn html_element_by_id(document: HtmlDocument, id: Text) -> Option[HtmlNode]:
+    if len(document.kind) == 0:
+        return None
+    var at = html_following(document, 0, 0)
+    while at >= 0:
+        if document.kind[at] == "element":
+            match html_value_of(document, at, "id"):
+                Some(found):
+                    if found == id:
+                        return Some(HtmlNode(at))
+                None:
+                    pass
+        set at = html_following(document, 0, at)
+    return None
+
+fn html_words(value: Text) -> List[Text]:
+    var out: List[Text] = []
+    let flat = text_replace(text_replace(text_replace(text_replace(value, "\t", " "), "\n", " "), "\r", " "), "\u{c}", " ")
+    for word in text_split(flat, " "):
+        if word != "":
+            set out = list_push(out, word)
+    return out
+
+pub fn html_elements_by_class(document: HtmlDocument, node: HtmlNode, class_name: Text) -> List[HtmlNode]:
+    var out: List[HtmlNode] = []
+    if not html_has(document, node.id):
+        return out
+    var at = html_following(document, node.id, node.id)
+    while at >= 0:
+        if document.kind[at] == "element":
+            match html_value_of(document, at, "class"):
+                Some(found):
+                    if list_contains(html_words(found), class_name):
+                        set out = list_push(out, HtmlNode(at))
+                None:
+                    pass
+        set at = html_following(document, node.id, at)
+    return out
+
+# ---- Selectors ----------------------------------------------------------------------------------
+
+# One test of a compound selector: kind is tag, id, class or attribute.
+record HtmlTest:
+    kind: Text
+    name: Text
+    op: Text
+    value: Text
+
+# A compound selector and the combinator on its left: "" for the first, " ", ">", "+" or "~".
+record HtmlCompound:
+    combinator: Text
+    tests: List[HtmlTest]
+
+record HtmlSelector:
+    parts: List[HtmlCompound]
+
+fn html_selector_failure(selector: Text) -> StdError:
+    return html_error("E_HTML_SELECTOR", "the selector is not one std:html reads: " + selector)
+
+fn html_name_character(c: Text) -> Bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "-" or c == "_" or c > "\u{7f}"
+
+# The end of the name that starts at `at`.
+fn html_name_end(chars: List[Text], at: Int) -> Int:
+    var end = at
+    while end < len(chars) and html_name_character(chars[end]):
+        set end = end + 1
+    return end
+
+fn html_slice(chars: List[Text], from: Int, to: Int) -> Text:
+    return text_join(list_slice(chars, from, to), "")
+
+fn html_space(c: Text) -> Bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{c}"
+
+fn html_skip_space(chars: List[Text], at: Int) -> Int:
+    var end = at
+    while end < len(chars) and html_space(chars[end]):
+        set end = end + 1
+    return end
+
+fn html_selectors(selector: Text) -> Result[List[HtmlSelector], StdError]:
+    if len(selector) > 4096:
+        return Err(html_selector_failure("longer than 4096 characters"))
+    let chars = text_chars(selector)
+    let size = len(chars)
+    var groups: List[HtmlSelector] = []
+    var parts: List[HtmlCompound] = []
+    var tests: List[HtmlTest] = []
+    var combinator = ""
+    var started = false
+    var at = html_skip_space(chars, 0)
+    while at < size:
+        let c = chars[at]
+        if html_space(c) or c == ">" or c == "+" or c == "~" or c == ",":
+            let next = html_skip_space(chars, at)
+            var mark = " "
+            var after = next
+            if next < size and (chars[next] == ">" or chars[next] == "+" or chars[next] == "~" or chars[next] == ","):
+                set mark = chars[next]
+                set after = html_skip_space(chars, next + 1)
+            if next >= size:
+                set at = size
+                continue
+            if not started:
+                return Err(html_selector_failure(selector))
+            set parts = list_push(parts, HtmlCompound(combinator, tests))
+            set tests = []
+            set started = false
+            if mark == ",":
+                set groups = list_push(groups, HtmlSelector(parts))
+                set parts = []
+                set combinator = ""
+            else:
+                set combinator = mark
+            set at = after
+            if at >= size:
+                return Err(html_selector_failure(selector))
+            continue
+        if c == "*":
+            if started:
+                return Err(html_selector_failure(selector))
+            set at = at + 1
+        else if c == "#" or c == ".":
+            let end = html_name_end(chars, at + 1)
+            if end == at + 1:
+                return Err(html_selector_failure(selector))
+            var kind = "id"
+            if c == ".":
+                set kind = "class"
+            set tests = list_push(tests, HtmlTest(kind, html_slice(chars, at + 1, end), "", ""))
+            set at = end
+        else if c == "[":
+            let start = html_skip_space(chars, at + 1)
+            var end = start
+            while end < size and (html_name_character(chars[end]) or chars[end] == ":"):
+                set end = end + 1
+            if end == start:
+                return Err(html_selector_failure(selector))
+            let name = text_lower(html_slice(chars, start, end))
+            var here = html_skip_space(chars, end)
+            var op = ""
+            var value = ""
+            if here < size and chars[here] == "=":
+                set op = "="
+                set here = here + 1
+            else if here + 1 < size and chars[here + 1] == "=" and (chars[here] == "^" or chars[here] == "$" or chars[here] == "*" or chars[here] == "~" or chars[here] == "|"):
+                set op = chars[here] + "="
+                set here = here + 2
+            if op != "":
+                set here = html_skip_space(chars, here)
+                if here >= size:
+                    return Err(html_selector_failure(selector))
+                if chars[here] == "\"" or chars[here] == "'":
+                    let quote = chars[here]
+                    var close = here + 1
+                    while close < size and chars[close] != quote:
+                        set close = close + 1
+                    if close >= size:
+                        return Err(html_selector_failure(selector))
+                    set value = html_slice(chars, here + 1, close)
+                    set here = close + 1
+                else:
+                    let close = html_name_end(chars, here)
+                    if close == here:
+                        return Err(html_selector_failure(selector))
+                    set value = html_slice(chars, here, close)
+                    set here = close
+                set here = html_skip_space(chars, here)
+            if here >= size or chars[here] != "]":
+                return Err(html_selector_failure(selector))
+            set tests = list_push(tests, HtmlTest("attribute", name, op, value))
+            set at = here + 1
+        else if html_name_character(c):
+            if started:
+                return Err(html_selector_failure(selector))
+            let end = html_name_end(chars, at)
+            set tests = list_push(tests, HtmlTest("tag", html_slice(chars, at, end), "", ""))
+            set at = end
+        else:
+            return Err(html_selector_failure(selector))
+        set started = true
+    if not started:
+        return Err(html_selector_failure(selector))
+    set parts = list_push(parts, HtmlCompound(combinator, tests))
+    return Ok(list_push(groups, HtmlSelector(parts)))
+
+fn html_test_passes(document: HtmlDocument, id: Int, test: HtmlTest) -> Bool:
+    if test.kind == "tag":
+        let name = document.name[id]
+        return name == test.name or (document.namespace[id] == "html" and name == text_lower(test.name))
+    var attribute = test.name
+    if test.kind == "id":
+        set attribute = "id"
+    if test.kind == "class":
+        set attribute = "class"
+    match html_value_of(document, id, attribute):
+        None:
+            return false
+        Some(value):
+            if test.kind == "id":
+                return value == test.name
+            if test.kind == "class":
+                return list_contains(html_words(value), test.name)
+            if test.op == "":
+                return true
+            if test.op == "=":
+                return value == test.value
+            if test.op == "~=":
+                return list_contains(html_words(value), test.value)
+            if test.op == "|=":
+                return value == test.value or text_starts_with(value, test.value + "-")
+            if test.value == "":
+                return false
+            if test.op == "^=":
+                return text_starts_with(value, test.value)
+            if test.op == "$=":
+                return text_ends_with(value, test.value)
+            return text_contains(value, test.value)
+
+fn html_compound_passes(document: HtmlDocument, id: Int, compound: HtmlCompound) -> Bool:
+    if document.kind[id] != "element":
+        return false
+    for test in compound.tests:
+        if not html_test_passes(document, id, test):
+            return false
+    return true
+
+# The element before `id` among its parent's children, or -1.
+fn html_previous(document: HtmlDocument, id: Int) -> Int:
+    let parent = document.parent[id]
+    if parent < 0:
+        return -1
+    var at = document.first[parent]
+    var found = -1
+    while at >= 0 and at != id:
+        if document.kind[at] == "element":
+            set found = at
+        set at = document.next[at]
+    return found
+
+# Whether `id` is matched by parts[0 .. index] with parts[index] on it.
+fn html_matches_from(document: HtmlDocument, id: Int, parts: List[HtmlCompound], index: Int) -> Bool:
+    if not html_compound_passes(document, id, parts[index]):
+        return false
+    if index == 0:
+        return true
+    let combinator = parts[index].combinator
+    if combinator == ">":
+        let parent = document.parent[id]
+        return parent >= 0 and html_matches_from(document, parent, parts, index - 1)
+    if combinator == "+":
+        let before = html_previous(document, id)
+        return before >= 0 and html_matches_from(document, before, parts, index - 1)
+    if combinator == "~":
+        var before = html_previous(document, id)
+        while before >= 0:
+            if html_matches_from(document, before, parts, index - 1):
+                return true
+            set before = html_previous(document, before)
+        return false
+    var above = document.parent[id]
+    while above >= 0:
+        if html_matches_from(document, above, parts, index - 1):
+            return true
+        set above = document.parent[above]
+    return false
+
+fn html_selected(document: HtmlDocument, id: Int, selectors: List[HtmlSelector]) -> Bool:
+    for selector in selectors:
+        if html_matches_from(document, id, selector.parts, len(selector.parts) - 1):
+            return true
+    return false
+
+fn html_select_up_to(document: HtmlDocument, node: HtmlNode, selector: Text, most: Int) -> Result[List[HtmlNode], StdError]:
+    let selectors = html_selectors(selector)?
+    var out: List[HtmlNode] = []
+    if not html_has(document, node.id):
+        return Ok(out)
+    var at = html_following(document, node.id, node.id)
+    while at >= 0:
+        if document.kind[at] == "element" and html_selected(document, at, selectors):
+            set out = list_push(out, HtmlNode(at))
+            if len(out) >= most:
+                return Ok(out)
+        set at = html_following(document, node.id, at)
+    return Ok(out)
+
+# The elements under `node` that the selector matches, in document order.
+pub fn html_select(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[List[HtmlNode], StdError]:
+    return html_select_up_to(document, node, selector, len(document.kind) + 1)
+
+pub fn html_select_first(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[Option[HtmlNode], StdError]:
+    let found = html_select_up_to(document, node, selector, 1)?
+    if len(found) == 0:
+        return Ok(None)
+    return Ok(Some(found[0]))
+
+pub fn html_matches(document: HtmlDocument, node: HtmlNode, selector: Text) -> Result[Bool, StdError]:
+    let selectors = html_selectors(selector)?
+    return Ok(html_is_element(document, node.id) and html_selected(document, node.id, selectors))
+
+# ---- Editing ------------------------------------------------------------------------------------
+
+fn html_node_failure(node: HtmlNode) -> StdError:
+    return html_error("E_HTML_NODE", "node " + int_to_text(node.id) + " is not an element of this document that can take this edit")
+
+fn html_good_name(name: Text) -> Bool:
+    if name == "":
+        return false
+    for c in text_chars(name):
+        if html_space(c) or c == "/" or c == ">" or c == "<" or c == "=" or c == "\"" or c == "'" or c == "\u{0}":
+            return false
+    return true
+
+fn html_set_list(document: HtmlDocument, id: Int, names: List[Text], values: List[Text]) -> HtmlDocument:
+    var next = document
+    # The element's attributes are moved to the end, so that the others stay where they are.
+    set next.attr_start = list_set(next.attr_start, id, len(next.attr_name))
+    set next.attr_count = list_set(next.attr_count, id, len(names))
+    set next.attr_name = list_concat(next.attr_name, names)
+    set next.attr_value = list_concat(next.attr_value, values)
+    return next
+
+# The document with the attribute set: in its place when the element has it, else last.
+pub fn html_set_attribute(document: HtmlDocument, node: HtmlNode, name: Text, value: Text) -> Result[HtmlDocument, StdError]:
+    if not html_is_element(document, node.id):
+        return Err(html_node_failure(node))
+    let wanted = text_lower(name)
+    if not html_good_name(wanted):
+        return Err(html_error("E_HTML_EDIT", "not an attribute name: " + name))
+    var names: List[Text] = []
+    var values: List[Text] = []
+    var found = false
+    for attribute in html_attributes(document, node):
+        set names = list_push(names, attribute.name)
+        if attribute.name == wanted:
+            set values = list_push(values, value)
+            set found = true
+        else:
+            set values = list_push(values, attribute.value)
+    if not found:
+        set names = list_push(names, wanted)
+        set values = list_push(values, value)
+    return Ok(html_set_list(document, node.id, names, values))
+
+# The document without the attribute; the same document when the element does not have it.
+pub fn html_remove_attribute(document: HtmlDocument, node: HtmlNode, name: Text) -> HtmlDocument:
+    if not html_is_element(document, node.id):
+        return document
+    let wanted = text_lower(name)
+    var names: List[Text] = []
+    var values: List[Text] = []
+    for attribute in html_attributes(document, node):
+        if attribute.name != wanted:
+            set names = list_push(names, attribute.name)
+            set values = list_push(values, attribute.value)
+    return html_set_list(document, node.id, names, values)
+
+# Appends a node with no parent yet and gives its id as len - 1.
+fn html_new_node(document: HtmlDocument, kind: Text, name: Text, value: Text) -> HtmlDocument:
+    var next = document
+    var namespace = ""
+    if kind == "element":
+        set namespace = "html"
+    set next.kind = list_push(next.kind, kind)
+    set next.namespace = list_push(next.namespace, namespace)
+    set next.name = list_push(next.name, name)
+    set next.text = list_push(next.text, value)
+    set next.parent = list_push(next.parent, -1)
+    set next.first = list_push(next.first, -1)
+    set next.last = list_push(next.last, -1)
+    set next.next = list_push(next.next, -1)
+    set next.attr_start = list_push(next.attr_start, len(next.attr_name))
+    set next.attr_count = list_push(next.attr_count, 0)
+    return next
+
+# Links `child` under `parent` before `sibling` (-1 for the end).
+fn html_link(document: HtmlDocument, parent: Int, child: Int, sibling: Int) -> HtmlDocument:
+    var next = document
+    set next.parent = list_set(next.parent, child, parent)
+    set next.next = list_set(next.next, child, sibling)
+    var before = -1
+    if sibling < 0:
+        set before = next.last[parent]
+        set next.last = list_set(next.last, parent, child)
+    else:
+        var at = next.first[parent]
+        while at >= 0 and at != sibling:
+            set before = at
+            set at = next.next[at]
+    if before < 0:
+        set next.first = list_set(next.first, parent, child)
+    else:
+        set next.next = list_set(next.next, before, child)
+    return next
+
+fn html_unlink(document: HtmlDocument, id: Int) -> HtmlDocument:
+    var next = document
+    let parent = next.parent[id]
+    if parent < 0:
+        return next
+    var before = -1
+    var at = next.first[parent]
+    while at >= 0 and at != id:
+        set before = at
+        set at = next.next[at]
+    if before < 0:
+        set next.first = list_set(next.first, parent, next.next[id])
+    else:
+        set next.next = list_set(next.next, before, next.next[id])
+    if next.last[parent] == id:
+        set next.last = list_set(next.last, parent, before)
+    set next.parent = list_set(next.parent, id, -1)
+    set next.next = list_set(next.next, id, -1)
+    return next
+
+fn html_can_hold(document: HtmlDocument, id: Int) -> Bool:
+    if not html_has(document, id):
+        return false
+    let kind = document.kind[id]
+    return kind == "element" or kind == "fragment" or kind == "document"
+
+pub fn html_append_element(document: HtmlDocument, parent: HtmlNode, name: Text) -> Result[HtmlEdit, StdError]:
+    if not html_can_hold(document, parent.id):
+        return Err(html_node_failure(parent))
+    if not html_good_name(name):
+        return Err(html_error("E_HTML_EDIT", "not an element name: " + name))
+    let id = len(document.kind)
+    let added = html_new_node(document, "element", text_lower(name), "")
+    return Ok(HtmlEdit(html_link(added, parent.id, id, -1), HtmlNode(id)))
+
+pub fn html_insert_element_before(document: HtmlDocument, sibling: HtmlNode, name: Text) -> Result[HtmlEdit, StdError]:
+    if not html_has(document, sibling.id) or document.parent[sibling.id] < 0:
+        return Err(html_node_failure(sibling))
+    if not html_good_name(name):
+        return Err(html_error("E_HTML_EDIT", "not an element name: " + name))
+    let id = len(document.kind)
+    let added = html_new_node(document, "element", text_lower(name), "")
+    return Ok(HtmlEdit(html_link(added, document.parent[sibling.id], id, sibling.id), HtmlNode(id)))
+
+pub fn html_append_text(document: HtmlDocument, parent: HtmlNode, value: Text) -> Result[HtmlEdit, StdError]:
+    if not html_can_hold(document, parent.id):
+        return Err(html_node_failure(parent))
+    let id = len(document.kind)
+    let added = html_new_node(document, "text", "", value)
+    return Ok(HtmlEdit(html_link(added, parent.id, id, -1), HtmlNode(id)))
+
+# Takes a node and what is under it out of the document; their ids then read as nothing.
+pub fn html_remove(document: HtmlDocument, node: HtmlNode) -> Result[HtmlDocument, StdError]:
+    if not html_has(document, node.id) or node.id == 0:
+        return Err(html_node_failure(node))
+    var gone: List[Int] = [node.id]
+    var at = html_following(document, node.id, node.id)
+    while at >= 0:
+        set gone = list_push(gone, at)
+        set at = html_following(document, node.id, at)
+    var next = html_unlink(document, node.id)
+    for id in gone:
+        set next.kind = list_set(next.kind, id, "")
+    return Ok(next)
+
+# Replaces what a node holds with one text (for a text or comment node, its content).
+pub fn html_set_text(document: HtmlDocument, node: HtmlNode, value: Text) -> Result[HtmlDocument, StdError]:
+    if not html_has(document, node.id):
+        return Err(html_node_failure(node))
+    let kind = document.kind[node.id]
+    if kind == "text" or kind == "comment":
+        var next = document
+        set next.text = list_set(next.text, node.id, value)
+        return Ok(next)
+    if not html_can_hold(document, node.id):
+        return Err(html_node_failure(node))
+    var next = document
+    for child in html_child_ids(document, node.id):
+        set next = html_remove(next, HtmlNode(child))?
+    if value != "":
+        let id = len(next.kind)
+        set next = html_link(html_new_node(next, "text", "", value), node.id, id, -1)
+    return Ok(next)
+
+# ---- Writing ------------------------------------------------------------------------------------
+
+pub fn html_escape_text(value: Text) -> Text:
+    let first = text_replace(text_replace(value, "&", "&amp;"), "\u{a0}", "&nbsp;")
+    return text_replace(text_replace(first, "<", "&lt;"), ">", "&gt;")
+
+pub fn html_escape_attribute(value: Text) -> Text:
+    return text_replace(html_escape_text(value), "\"", "&quot;")
+
+# Character references replaced, as in the text of an element.
+pub fn html_decode_entities(value: Text) -> Text:
+    return native_html_decode(value, false)
+
+# As in an attribute value, where `&amp` before `=` or a letter stays as written.
+pub fn html_decode_attribute(value: Text) -> Text:
+    return native_html_decode(value, true)
+
+# `& < > " '` and every character past ASCII as a reference, by name where there is one.
+pub fn html_encode_entities(value: Text) -> Text:
+    return native_html_encode(value)
+
+fn html_void(name: Text) -> Bool:
+    return list_contains(["area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr"], name)
+
+fn html_raw(name: Text) -> Bool:
+    return list_contains(["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext"], name)
+
+fn html_open_tag(document: HtmlDocument, id: Int) -> Text:
+    var pieces: List[Text] = ["<", document.name[id]]
+    let start = document.attr_start[id]
+    for at in range(start, start + document.attr_count[id]):
+        set pieces = list_push(list_push(list_push(list_push(pieces, " "), document.attr_name[at]), "=\""), html_escape_attribute(document.attr_value[at]))
+        set pieces = list_push(pieces, "\"")
+    return text_join(list_push(pieces, ">"), "")
+
+# The HTML Standard's fragment serialisation (13.3) of `top` and what is under it, or of its children only.
+fn html_written(document: HtmlDocument, top: Int, outer: Bool) -> Text:
+    var pieces: List[Text] = []
+    var ids: List[Int] = [top]
+    # 0 writes the node, 1 its end tag.
+    var closing: List[Int] = [0]
+    var size = 1
+    while size > 0:
+        set size = size - 1
+        let id = ids[size]
+        let close = closing[size]
+        if close == 1:
+            set pieces = list_push(pieces, "</" + document.name[id] + ">")
+            continue
+        let kind = document.kind[id]
+        var descend = false
+        if kind == "element":
+            let name = document.name[id]
+            let html = document.namespace[id] == "html"
+            if outer or id != top:
+                set pieces = list_push(pieces, html_open_tag(document, id))
+                if html and html_void(name):
+                    continue
+                if html and (name == "pre" or name == "textarea" or name == "listing"):
+                    let first = document.first[id]
+                    if first >= 0 and document.kind[first] == "text" and text_starts_with(document.text[first], "\n"):
+                        set pieces = list_push(pieces, "\n")
+                if size < len(ids):
+                    set ids = list_set(ids, size, id)
+                    set closing = list_set(closing, size, 1)
+                else:
+                    set ids = list_push(ids, id)
+                    set closing = list_push(closing, 1)
+                set size = size + 1
+            set descend = true
+        else if kind == "document" or kind == "fragment":
+            set descend = true
+        else if kind == "text":
+            let parent = document.parent[id]
+            if parent >= 0 and document.namespace[parent] == "html" and html_raw(document.name[parent]):
+                set pieces = list_push(pieces, document.text[id])
+            else:
+                set pieces = list_push(pieces, html_escape_text(document.text[id]))
+        else if kind == "comment":
+            set pieces = list_push(pieces, "<!--" + document.text[id] + "-->")
+        else if kind == "doctype":
+            set pieces = list_push(pieces, "<!DOCTYPE " + document.name[id] + ">")
+        if descend:
+            let children = html_child_ids(document, id)
+            var at = len(children) - 1
+            while at >= 0:
+                if size < len(ids):
+                    set ids = list_set(ids, size, children[at])
+                    set closing = list_set(closing, size, 0)
+                else:
+                    set ids = list_push(ids, children[at])
+                    set closing = list_push(closing, 0)
+                set size = size + 1
+                set at = at - 1
+    return text_join(pieces, "")
+
+# The whole document as HTML.
+pub fn html_render(document: HtmlDocument) -> Text:
+    if len(document.kind) == 0:
+        return ""
+    return html_written(document, 0, true)
+
+# A node with its tags (`outerHTML`).
+pub fn html_render_node(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    return html_written(document, node.id, true)
+
+# What a node holds (`innerHTML`).
+pub fn html_inner_html(document: HtmlDocument, node: HtmlNode) -> Text:
+    if not html_has(document, node.id):
+        return ""
+    return html_written(document, node.id, false)
+
+# ---- Plain text ---------------------------------------------------------------------------------
+
+pub fn html_text_options_default() -> HtmlTextOptions:
+    return HtmlTextOptions(false, true, "• ", "")
+
+pub fn html_to_text(source: Text) -> Result[Text, StdError]:
+    return html_to_text_with(source, html_text_options_default())
+
+pub fn html_to_text_with(source: Text, options: HtmlTextOptions) -> Result[Text, StdError]:
+    return native_html_inner_text(source, "", options.links, options.images, options.bullet, options.quote)
+
+# What a person would see of one node, as html_to_text.
+pub fn html_inner_text(document: HtmlDocument, node: HtmlNode, options: HtmlTextOptions) -> Result[Text, StdError]:
+    if not html_has(document, node.id):
+        return Err(html_node_failure(node))
+    let kind = document.kind[node.id]
+    if kind == "text":
+        return native_html_inner_text(html_escape_text(document.text[node.id]), "div", options.links, options.images, options.bullet, options.quote)
+    if kind == "element" and node.id != html_root(document).id and document.name[node.id] != "body":
+        # Read back in the place it stood, so that a row or cell is still one.
+        let parent = document.parent[node.id]
+        var context = "body"
+        if parent >= 0 and document.kind[parent] == "element" and document.namespace[parent] == "html":
+            set context = document.name[parent]
+        return native_html_inner_text(html_written(document, node.id, true), context, options.links, options.images, options.bullet, options.quote)
+    return native_html_inner_text(html_written(document, node.id, true), "", options.links, options.images, options.bullet, options.quote)
+
+# ---- Cleaning -----------------------------------------------------------------------------------
+
+# A set fit for showing mail: text, lists, tables, links and images; no scripts, styles, forms or frames;
+# images from a server blocked and listed.
+pub fn html_policy_default() -> HtmlPolicy:
+    let elements = ["a", "abbr", "acronym", "address", "article", "aside", "b", "bdi", "bdo", "big", "blockquote", "br", "caption", "center", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "font", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "i", "img", "ins", "kbd", "li", "main", "mark", "nav", "ol", "p", "pre", "q", "rp", "rt", "ruby", "s", "samp", "section", "small", "span", "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "time", "tr", "tt", "u", "ul", "var", "wbr"]
+    let attributes = ["title", "alt", "dir", "lang", "a.href", "img.src", "img.width", "img.height", "blockquote.cite", "q.cite", "del.datetime", "ins.datetime", "time.datetime", "ol.start", "ol.type", "ol.reversed", "li.value", "table.width", "table.border", "table.cellpadding", "table.cellspacing", "table.bgcolor", "table.align", "table.summary", "tr.align", "tr.valign", "tr.bgcolor", "td.align", "td.valign", "td.width", "td.height", "td.colspan", "td.rowspan", "td.bgcolor", "td.headers", "th.align", "th.valign", "th.width", "th.height", "th.colspan", "th.rowspan", "th.bgcolor", "th.scope", "th.abbr", "col.span", "col.width", "colgroup.span", "div.align", "p.align", "font.color", "font.face", "font.size", "details.open"]
+    return HtmlPolicy(elements, attributes, ["http", "https", "mailto", "tel", "cid"], false, false, false)
+
+pub fn html_sanitize(source: Text) -> Result[HtmlSanitized, StdError]:
+    return html_sanitize_with(source, html_policy_default())
+
+pub fn html_sanitize_with(source: Text, policy: HtmlPolicy) -> Result[HtmlSanitized, StdError]:
+    return native_html_sanitize(source, policy.elements, policy.attributes, policy.schemes, policy.data_images, policy.remote_images, policy.styles)
