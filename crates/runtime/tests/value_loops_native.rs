@@ -1,0 +1,171 @@
+//! Loops that read lines, JSON and XML, make records, options and results, and count in maps
+//! run as machine code. Every program here runs with machine code on and off and must agree on
+//! output, error, trace, and the smallest instruction and allocation limits.
+
+#![cfg_attr(not(feature = "jit"), allow(dead_code, unused_imports))]
+
+mod sort_support;
+
+use sort_support::{build_artifact, policy, same_tiers};
+
+#[cfg(feature = "jit")]
+fn compiled_names(source: &str) -> Vec<String> {
+    let mut instance = guion_runtime::Runtime::new()
+        .load(build_artifact(source), policy())
+        .expect("loads");
+    let _ = instance.invoke("main", vec![]);
+    instance.native_function_names()
+}
+
+#[cfg(feature = "jit")]
+fn check(label: &str, source: &str, names: &[&str]) -> Result<String, String> {
+    let output = same_tiers(label, source, true);
+    let compiled = compiled_names(source);
+    for name in names {
+        assert!(
+            compiled
+                .iter()
+                .any(|compiled| compiled == name || compiled.ends_with(&format!("::{name}"))),
+            "{label}: {name} has no machine code; compiled: {compiled:?}"
+        );
+    }
+    output
+}
+
+const BUMP: &str = "fn bump(counts: Map[Text, Int], key: Text) -> Map[Text, Int]:
+    if map_has(counts, key):
+        return map_set(counts, key, counts[key] + 1)
+    return map_set(counts, key, 1)
+
+fn wrap(counts: Map[Text, Int], key: Text) -> Map[Text, Int]:
+    return bump(counts, key)
+
+fn size(counts: Map[Text, Int]) -> Text:
+    var out = \"\"
+    for name in counts:
+        set out = out + name + \"=\" + int_to_text(counts[name]) + \";\"
+    return out
+
+";
+
+/// A map handed to a function that updates and returns it is changed in place only when nothing
+/// outside holds it, as the interpreter decides: under another name, in a list, from a caller's
+/// caller, or not at all.
+#[cfg(feature = "jit")]
+#[test]
+fn a_returned_map_update_keeps_what_others_hold() {
+    let source = format!(
+        "{BUMP}fn kept(counts: Map[Text, Int]) -> Text:
+    let other = wrap(counts, \"k\")
+    return size(counts) + size(other)
+
+fn main() -> Int:
+    var a: Map[Text, Int] = {{}}
+    var held: List[Map[Text, Int]] = []
+    var i = 0
+    while i < 40:
+        set a = bump(a, \"x\" + int_to_text(i % 3))
+        let b = bump(a, \"x\")
+        let c = wrap(a, \"y\")
+        var d = a
+        set a = wrap(a, \"z\")
+        set held = list_push(held, a)
+        set a = bump(a, \"w\")
+        set d = bump(d, \"q\")
+        print(kept(a))
+        print(size(a) + size(b) + size(c) + size(d) + size(held[i]))
+        set a = bump(held[i], \"h\")
+        print(size(held[i]) + size(a))
+        set i = i + 1
+    return 0
+"
+    );
+    check("map-holders", &source, &["bump", "wrap", "kept", "main"]).unwrap();
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn a_log_summary_loop_runs_as_machine_code() {
+    let source = format!(
+        "import \"std:json\"
+
+{BUMP}fn field_text(value: Json, name: Text) -> Text:
+    let found = json_get_text_safe(value, name)
+    if is_ok(found):
+        return unwrap(found)
+    return \"-\"
+
+fn main() -> Int:
+    var by_path: Map[Text, Int] = {{}}
+    var total = 0
+    var bad = 0
+    var i = 0
+    while i < 4000:
+        var line = \"{{\\\"status\\\": \" + int_to_text(200 + i % 5 * 100) + \", \\\"path\\\": \\\"/p\" + int_to_text(i % 4) + \"\\\"}}\"
+        if i % 97 == 0:
+            set line = \"nonsense\"
+        set i = i + 1
+        let parsed = json_parse(line)
+        if not is_ok(parsed):
+            set bad = bad + 1
+            continue
+        let record = unwrap(parsed)
+        let status = json_get_int_safe(record, \"status\")
+        if is_ok(status):
+            set total = total + unwrap(status)
+        set by_path = bump(by_path, field_text(record, \"path\"))
+        set by_path = bump(by_path, field_text(record, \"missing\"))
+        if i == 3900:
+            break
+    print(total)
+    print(bad)
+    print(size(by_path))
+    return 0
+"
+    );
+    check("log-summary", &source, &["bump", "field_text", "main"]).unwrap();
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn an_xml_stream_loop_runs_as_machine_code() {
+    let source = "import \"std:encoding\"
+import \"std:xml\"
+
+fn feed() -> Bytes:
+    var out = \"<sheet>\"
+    var i = 0
+    while i < 600:
+        set out = out + \"<row r=\\\"\" + int_to_text(i) + \"\\\"><c t=\\\"n\\\">\" + int_to_text(i * 3) + \"</c></row>\"
+        set i = i + 1
+    return encoding_utf8_encode(out + \"</sheet>\")
+
+fn main() -> Int:
+    let opened = xml_reader(feed(), xml_limits_default())
+    if not is_ok(opened):
+        return 1
+    let reader = unwrap(opened)
+    var rows = 0
+    var total = 0
+    var texts = \"\"
+    while true:
+        let step = xml_next(reader)
+        if not is_ok(step):
+            break
+        let event = unwrap(step)
+        if event.kind == \"eof\":
+            break
+        if event.kind == \"start\" and event.name.local == \"row\":
+            set rows = rows + 1
+        if event.kind == \"text\":
+            let value = text_parse_int(event.text)
+            if is_ok(value):
+                set total = total + unwrap(value)
+            set texts = event.text
+    print(rows)
+    print(total)
+    print(texts)
+    return 0
+";
+    check("xml-stream", source, &["main", "xml_next"]).unwrap();
+}

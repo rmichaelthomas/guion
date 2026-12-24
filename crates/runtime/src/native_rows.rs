@@ -1216,6 +1216,36 @@ pub(crate) fn copied_value(value: &Value) -> Value {
     }
 }
 
+/// Before a call to a function that lets go of its names for a map before it updates it: records
+/// that `map` is held outside the callee when `found` says so. Returns what `native_unlend` takes
+/// back after the call, or -1 when the holders cannot be told and the interpreter must call.
+pub(crate) unsafe extern "C" fn native_lend(
+    arena: *mut NativeListArena,
+    map: i64,
+    found: i64,
+) -> i64 {
+    // SAFETY: machine code passes the arena of the running call.
+    let Some(arena) = (unsafe { arena.as_mut() }) else {
+        return -1;
+    };
+    let before = arena.lent.len();
+    match arena.value_is_sole(map, found) {
+        Some(true) => {}
+        Some(false) if arena.lent.try_reserve(1).is_ok() => arena.lent.push(map),
+        _ => return -1,
+    }
+    i64::try_from(before).unwrap_or(-1)
+}
+
+/// Takes back what `native_lend` recorded, once the call has returned.
+pub(crate) unsafe extern "C" fn native_unlend(arena: *mut NativeListArena, before: i64) -> i64 {
+    // SAFETY: as above.
+    if let Some(arena) = unsafe { arena.as_mut() } {
+        arena.lent.truncate(usize::try_from(before).unwrap_or(0));
+    }
+    0
+}
+
 /// Whether the container `held` (0 for a local that holds nothing yet) holds the map or set
 /// `target` anywhere, for an update that would change it.
 pub(crate) unsafe extern "C" fn native_holds_value(
@@ -1293,7 +1323,7 @@ impl NativeListArena {
     /// Whether the interpreter would find the map or set at `handle` held once, from what machine
     /// code saw. `None` when that cannot be told, or telling it costs more than it saves.
     pub(crate) fn value_is_sole(&mut self, handle: i64, found: i64) -> Option<bool> {
-        if found & VALUE_HELD != 0 {
+        if found & VALUE_HELD != 0 || self.lent.contains(&handle) {
             return Some(false);
         }
         let place = usize::try_from(handle.checked_sub(1)?).ok()?;

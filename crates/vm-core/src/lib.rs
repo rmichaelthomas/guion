@@ -3349,34 +3349,13 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     operands.push(pop!());
                 }
                 operands.reverse();
-                if let (CodecFunction::BytesAt, [Value::Bytes(bytes), Value::Int(index)]) =
-                    (function, operands.as_slice())
-                {
-                    if let Some(index) = index.to_usize().filter(|index| *index >= bytes.len()) {
-                        return Err(RuntimeError::new(
-                            "R_INDEX_BOUNDS",
-                            format!(
-                                "bytes index {index} is out of range for length {}",
-                                bytes.len()
-                            ),
-                            instruction.span,
-                        ));
-                    }
-                }
-                let value = apply_codec(function, operands).map_err(|(code, message)| {
-                    RuntimeError::new(code, message, instruction.span)
-                })?;
-                if matches!(value, Value::Int(_)) {
-                    if let Some(error) = value_limit_error(&value, limits, instruction.span) {
-                        return Err(error);
-                    }
-                }
-                charge_allocation(
+                push_stack!(run_codec(
+                    function,
+                    operands,
+                    limits,
                     budget.as_ref(),
-                    new_value_allocation(&value),
-                    instruction.span,
-                )?;
-                push_stack!(value);
+                    instruction.span
+                )?);
             }
             Op::Crypto(function) if !H::VALUES_ONLY => {
                 let function = *function;
@@ -3561,25 +3540,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 push_stack!(Value::Bytes(Shared::new(bytes)));
             }
             Op::BytesFromText => {
-                let text = match pop!() {
-                    Value::Text(text) => text,
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "R_TYPE_INVALID",
-                            "bytes_from_text requires Text",
-                            instruction.span,
-                        ));
-                    }
-                };
-                if text.len() > 64 * 1024 * 1024 {
-                    return Err(RuntimeError::new(
-                        "R_ALLOCATION_LIMIT",
-                        "byte value exceeds the 64 MiB limit",
-                        instruction.span,
-                    ));
-                }
-                charge_allocation(budget.as_ref(), text.len(), instruction.span)?;
-                push_stack!(Value::Bytes(Shared::new(text.as_bytes().to_vec())));
+                let text = pop!();
+                push_stack!(run_bytes_from_text(
+                    text,
+                    budget.as_ref(),
+                    instruction.span
+                )?);
             }
             Op::BytesJoin => {
                 let values = match pop!() {
@@ -4831,7 +4797,8 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
 /// These operations were reached through forwarding wrappers whose return applied the
 /// value limits; the check stays now that they are called directly. `CsvNext` checks its own
 /// row, where it knows the shape.
-fn host_result_needs_limit_check(op: &Op) -> bool {
+#[doc(hidden)]
+pub fn host_result_needs_limit_check(op: &Op) -> bool {
     matches!(
         op,
         Op::JsonTryGet
@@ -8665,7 +8632,8 @@ pub fn splitmix64_mix(state: u64) -> u64 {
 }
 
 /// The `Result[T, FileError]` type a filesystem function pushes.
-fn fs_result_type(function: FsFunction) -> Type {
+#[doc(hidden)]
+pub fn fs_result_type(function: FsFunction) -> Type {
     let ok = match function {
         FsFunction::Exists | FsFunction::IsLink => Type::Bool,
         FsFunction::Kind | FsFunction::TempDir | FsFunction::TempFile => Type::Text,
@@ -9742,7 +9710,8 @@ fn apply_crypto(
 }
 
 /// Operand and result types of a codec function; operands are listed in push order.
-fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
+#[doc(hidden)]
+pub fn codec_signature(function: CodecFunction) -> (Vec<Type>, Type) {
     let option = |inner: Type| Type::Option(Box::new(inner));
     match function {
         CodecFunction::Base64Encode
@@ -10221,6 +10190,66 @@ fn bytes_count(data: &[u8], needle: &[u8]) -> usize {
         from = at + needle.len();
     }
     count
+}
+
+/// A `Codec` instruction over its operands (in push order), with its errors and charges. The
+/// interpreter and machine code both run it.
+#[doc(hidden)]
+pub fn run_codec(
+    function: CodecFunction,
+    operands: Vec<Value>,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if let (CodecFunction::BytesAt, [Value::Bytes(bytes), Value::Int(index)]) =
+        (function, operands.as_slice())
+    {
+        if let Some(index) = index.to_usize().filter(|index| *index >= bytes.len()) {
+            return Err(RuntimeError::new(
+                "R_INDEX_BOUNDS",
+                format!(
+                    "bytes index {index} is out of range for length {}",
+                    bytes.len()
+                ),
+                span,
+            ));
+        }
+    }
+    let value = apply_codec(function, operands)
+        .map_err(|(code, message)| RuntimeError::new(code, message, span))?;
+    if matches!(value, Value::Int(_)) {
+        if let Some(error) = value_limit_error(&value, limits, span) {
+            return Err(error);
+        }
+    }
+    charge_allocation(budget, new_value_allocation(&value), span)?;
+    Ok(value)
+}
+
+/// `bytes_from_text`, with its errors and charges, for both tiers.
+#[doc(hidden)]
+pub fn run_bytes_from_text(
+    text: Value,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let Value::Text(text) = text else {
+        return Err(RuntimeError::new(
+            "R_TYPE_INVALID",
+            "bytes_from_text requires Text",
+            span,
+        ));
+    };
+    if text.len() > 64 * 1024 * 1024 {
+        return Err(RuntimeError::new(
+            "R_ALLOCATION_LIMIT",
+            "byte value exceeds the 64 MiB limit",
+            span,
+        ));
+    }
+    charge_allocation(budget, text.len(), span)?;
+    Ok(Value::Bytes(Shared::new(text.as_bytes().to_vec())))
 }
 
 fn apply_codec(

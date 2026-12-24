@@ -1919,6 +1919,8 @@ impl Instance {
                     native_map_list as *const () as *const u8,
                     native_map_item as *const () as *const u8,
                     native_lists_equal as *const () as *const u8,
+                    native_lend as *const () as *const u8,
+                    native_unlend as *const () as *const u8,
                 ],
                 list_set_value: native_list_set_value as *const () as *const u8,
                 array_f64_target: native_array_f64_target as *const () as *const u8,
@@ -1995,6 +1997,7 @@ impl Instance {
                     native_direct_collection_1 as *const () as *const u8,
                     native_direct_collection_2 as *const () as *const u8,
                     native_direct_collection_3 as *const () as *const u8,
+                    native_direct_frames_0 as *const () as *const u8,
                 ],
                 make_record: native_direct_make_record as *const () as *const u8,
                 capture_vm_continuation: native_capture_vm_continuation as *const () as *const u8,
@@ -6804,6 +6807,10 @@ impl Instance {
             .native_code
             .as_ref()
             .is_some_and(|code| code.owner_sensitive(index));
+        let map_releasing = self
+            .native_code
+            .as_ref()
+            .is_some_and(|code| code.map_releasing(index));
         // A function that updates rows of a list of rows finds who else holds one from the rows
         // it was handed (see `native_rows`).
         let updates_rows = self
@@ -7165,6 +7172,16 @@ impl Instance {
                         let sole = Shared::strong_count(array) == 1;
                         let handle = native_arena.store_value(value.clone())?;
                         native_arena.mark_array_view_owned(handle, sole);
+                        Some(handle)
+                    }
+                    // A function that lets go of its names for a map before it updates it
+                    // is told that something outside the argument holds this one.
+                    (Value::Map(map), Type::Map(_))
+                        if map_releasing && Shared::strong_count(map) > 1 =>
+                    {
+                        let handle = native_arena.store_value(value.clone())?;
+                        native_arena.lent.try_reserve(1).ok()?;
+                        native_arena.lent.push(handle);
                         Some(handle)
                     }
                     _ => native_arena.store_value(value.clone()),
@@ -14549,6 +14566,11 @@ macro_rules! native_direct_operation_entry {
     };
 }
 
+native_direct_operation_entry!(
+    native_direct_frames_0,
+    native_backend::NATIVE_BRIDGE_FRAMES,
+    0
+);
 native_direct_operation_entry!(
     native_direct_json_parse,
     native_backend::NATIVE_BRIDGE_JSON_PARSE,
