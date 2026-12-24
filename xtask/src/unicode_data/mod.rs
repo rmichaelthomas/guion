@@ -4,6 +4,7 @@
 //!
 //! Sources, all pinned to Unicode 18.0.0 (CLDR 49 carries the UCA 18.0.0 root collation):
 //!   - https://www.unicode.org/Public/18.0.0/ucd/UCD.zip
+//!   - https://www.unicode.org/Public/18.0.0/idna/IdnaMappingTable.txt
 //!   - https://www.unicode.org/Public/18.0.0/uca/allkeys.txt and CollationTest.zip
 //!   - https://www.unicode.org/Public/cldr/49/cldr-common-49.zip
 //!
@@ -11,6 +12,7 @@
 
 pub mod casing;
 pub mod collation;
+pub mod idna;
 pub mod norm;
 pub mod props;
 pub mod seg;
@@ -36,6 +38,12 @@ struct Source {
 }
 
 const SOURCES: &[Source] = &[
+    Source {
+        file: "IdnaMappingTable.txt",
+        url: "https://www.unicode.org/Public/18.0.0/idna/IdnaMappingTable.txt",
+        sha256: "a03b1eb38032268c696406a83f0972d6a815acd2c8d4151d42ec0fda70ffced1",
+        extract: "",
+    },
     Source {
         file: "UCD.zip",
         url: "https://www.unicode.org/Public/18.0.0/ucd/UCD.zip",
@@ -299,6 +307,7 @@ pub fn build(root: &Path) -> Result<Output, String> {
     text_names::generate(root, &mut output, &mut tables)?;
     collation::generate(root, &mut output, &mut tables)?;
     collation::ducet(root, &mut output, &mut tables)?;
+    idna::generate(root, &mut output, &mut tables)?;
     output.add_text("tables.rs", tables.text);
     let mut sums = String::new();
     for (name, bytes) in &output.files {

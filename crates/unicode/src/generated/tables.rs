@@ -25767,3 +25767,6 @@ pub static DUCET_IMPLICIT: [(u32, u32, u32); 8] = [
     (0x3d000, 0x3fc3f, 0xfb05),
 ];
 pub const DUCET_VARIABLE_TOP: u32 = 0x3002220;
+pub static IDNA: Blob = Blob::new(include_bytes!("idna.zst"));
+pub static IDNA_POOL: Blob = Blob::new(include_bytes!("idna_pool.zst"));
+pub static JOINING: Blob = Blob::new(include_bytes!("joining.zst"));
