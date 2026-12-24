@@ -169,6 +169,7 @@ fn random_value_loops_agree_with_the_interpreter() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(40);
+    guion_runtime::COMPILE_VALUE_BOUND_LOOPS.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut compiled, mut errors) = (0, 0);
     for seed in 0..seeds {
         let source = program(seed);

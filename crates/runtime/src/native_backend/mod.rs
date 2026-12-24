@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::{NativeConstants, NativeListArena, NativeVmContinuationFrame};
@@ -405,9 +406,19 @@ pub(crate) fn native_host_signature(op: &Op) -> Option<(Vec<Type>, Type)> {
     }
 }
 
+/// The result type of a host operation, without building its operands' types where the
+/// operation can say it alone: this is asked once per value that comes back as a list.
+pub(crate) fn native_host_result(op: &Op) -> Option<Type> {
+    match op {
+        Op::Xml(function) => Some(function.result_type()),
+        Op::Charset(function) => Some(function.result_type()),
+        _ => native_host_signature(op).map(|(_, result)| result),
+    }
+}
+
 /// The number of operands of a host operation `native_host_signature` knows, without building
 /// its types.
-fn native_host_arity(op: &Op) -> Option<usize> {
+pub(crate) fn native_host_arity(op: &Op) -> Option<usize> {
     match op {
         Op::TextParseInt
         | Op::TextParseFloat
@@ -420,8 +431,8 @@ fn native_host_arity(op: &Op) -> Option<usize> {
         Op::Codec(function) if !function.is_integer_bit_operation() => Some(function.arity()),
         Op::BytesFromText => Some(1),
         Op::JsonTryGetText | Op::JsonTryGetInt => Some(2),
-        Op::Xml(function) => Some(function.operand_types().len()),
-        Op::Charset(function) => Some(function.operand_types().len()),
+        Op::Xml(function) => Some(function.arity()),
+        Op::Charset(function) => Some(function.arity()),
         Op::Frames(function) if native_frames_function(*function) => Some(function.arity()),
         _ => None,
     }
@@ -6633,6 +6644,7 @@ fn native_eligibility_report(
             })
         })
         .collect();
+    let (value_users, value_bound) = value_bound_functions(&artifact.functions);
     let mut rejected: Vec<Option<NativeFunctionRejectionProfile>> = artifact
         .functions
         .iter()
@@ -6696,6 +6708,15 @@ fn native_eligibility_report(
                     reason_code: "function_too_large".into(),
                     reason: "the function is too long, with too many locals or calls or too deep a stack, to be analysed for machine code".into(),
                     blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
+            if value_bound[index] && !COMPILE_VALUE_BOUND_LOOPS.load(Ordering::Relaxed) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "value_bound_loop".into(),
+                    reason: "the work here is reading and making values through the runtime, which machine code reaches by a call that costs more than the interpreter's own step".into(),
+                    blocking_instruction: value_bound_instruction(function, &value_users),
                     blocking_callee: None,
                 });
             }
@@ -6821,6 +6842,86 @@ fn native_eligibility_report(
     }
 
     (eligible, rejected)
+}
+
+/// Set by differential tests, so that the machine code for value-bound loops is compared with
+/// the interpreter although it is not chosen.
+#[doc(hidden)]
+pub static COMPILE_VALUE_BOUND_LOOPS: AtomicBool = AtomicBool::new(false);
+
+/// Whether machine code runs `op` as the interpreter's operation over decoded operands
+/// (`native_host_signature`; the Frames functions are whole-column work and not counted).
+fn crosses_the_value_bridge(op: &Op) -> bool {
+    !matches!(op, Op::Frames(_)) && native_host_arity(op).is_some()
+}
+
+/// Whether `op` crosses the value bridge, itself or in a function it names.
+fn reaches_the_value_bridge(op: &Op, users: &[bool]) -> bool {
+    match op {
+        Op::Call(target, _) | Op::MakeFn(target) | Op::MakeClosure(target, _) => {
+            users.get(*target).copied().unwrap_or(false)
+        }
+        _ => crosses_the_value_bridge(op),
+    }
+}
+
+/// The first instruction of a loop of `function` that reaches the value bridge.
+fn value_bound_instruction(function: &Function, users: &[bool]) -> Option<String> {
+    function
+        .code
+        .iter()
+        .enumerate()
+        .find_map(|(at, instruction)| {
+            let (Op::Jump(target) | Op::JumpIfFalse(target)) = instruction.op else {
+                return None;
+            };
+            let body = function.code.get(target..=at)?;
+            body.iter()
+                .position(|inner| reaches_the_value_bridge(&inner.op, users))
+                .map(|offset| {
+                    format!(
+                        "bytecode instruction {}: {:?}",
+                        target + offset,
+                        body[offset].op
+                    )
+                })
+        })
+}
+
+/// The functions that reach the value bridge, and among them those left to the interpreter:
+/// the ones that do so inside a loop, and the ones with no loop, which are what such a loop
+/// calls. A function whose loops are its own machine work and which converts a value outside
+/// them is compiled.
+fn value_bound_functions(functions: &[Function]) -> (Vec<bool>, Vec<bool>) {
+    let mut users = vec![false; functions.len()];
+    loop {
+        let mut changed = false;
+        for (index, function) in functions.iter().enumerate() {
+            if !users[index]
+                && function
+                    .code
+                    .iter()
+                    .any(|instruction| reaches_the_value_bridge(&instruction.op, &users))
+            {
+                users[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let bound = functions
+        .iter()
+        .zip(&users)
+        .map(|(function, user)| {
+            let loops = function.code.iter().enumerate().any(|(at, instruction)| {
+                matches!(instruction.op, Op::Jump(target) | Op::JumpIfFalse(target) if target <= at)
+            });
+            *user && (!loops || value_bound_instruction(function, &users).is_some())
+        })
+        .collect();
+    (users, bound)
 }
 
 /// Whether all that a loop leaves in the arena are the copies made of lists and rows something

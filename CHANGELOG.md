@@ -4,6 +4,10 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- More of the language has machine code: `?`, `len` of `Bytes`, and functions that end with `return map_set(m, ..)`, whose updates stay in place exactly when the interpreter's are. A loop that makes and drops maps through such a function, with arithmetic beside it, ran about 20 percent faster.
+- The XML, charset, codec, filesystem, file-error, text-parsing and converting JSON instructions have machine code too, used outside loops. A loop whose work is these stays in the interpreter, which runs it faster; `guion inspect --speed` names it `value_bound_loop`.
+- Fixed: an error raised by a runtime operation inside a compiled function left the calls above that function out of its trace.
+- Fixed: in machine code, `return a + b` with `Text` could be charged more against `allocation_limit_bytes` than the interpreter charges.
 - Frames: reading `.xlsx` is several times faster. A sheet's XML and its shared strings are read by two native functions, `native_xlsx_sheet` and `native_xlsx_shared_strings` (Frames function codes 56 and 57, artifact format 118, run by the browser VM as well), with the same cells, errors and limit faults as the reading in Guion, which is kept and compared with them over random and damaged parts. The step from the cells to columns, which `.xls` and `.xlsb` share, uses array kernels.
 - New modules `std:imap` and `std:smtp`: reading mail from a server and handing mail to one, as state machines with no socket of their own. `std:mbox`, `std:vcard` and `std:pst`: mailbox files, contact files and Outlook's `.pst` and `.ost` files. All five are written in Guion, with no new instruction and no artifact format change. See the [reference](docs/reference.md).
 - `calendar_parse_full` in `std:calendar` gives an event's place, description, people, reminder and changed times, and names the events it cannot read instead of refusing the calendar.

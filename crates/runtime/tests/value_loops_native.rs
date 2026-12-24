@@ -8,8 +8,16 @@ mod sort_support;
 
 use sort_support::{build_artifact, policy, same_tiers};
 
+/// Loops whose work is value bridges are left to the interpreter, which is faster at them. These
+/// tests compare the machine code for them all the same.
+#[cfg(feature = "jit")]
+fn compile_value_bound_loops() {
+    guion_runtime::COMPILE_VALUE_BOUND_LOOPS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(feature = "jit")]
 fn compiled_names(source: &str) -> Vec<String> {
+    compile_value_bound_loops();
     let mut instance = guion_runtime::Runtime::new()
         .load(build_artifact(source), policy())
         .expect("loads");
@@ -19,6 +27,7 @@ fn compiled_names(source: &str) -> Vec<String> {
 
 #[cfg(feature = "jit")]
 fn check(label: &str, source: &str, names: &[&str]) -> Result<String, String> {
+    compile_value_bound_loops();
     let output = same_tiers(label, source, true);
     let compiled = compiled_names(source);
     for name in names {

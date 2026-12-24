@@ -2799,27 +2799,62 @@ impl NativeListArena {
         if descriptor_value.kind == NATIVE_TAGGED_OPTION_NONE {
             return Some(0);
         }
-        let payload_bytes = match self
-            .decode_bridge_value(descriptor_value.payload, descriptor_value.payload_tag)
-        {
-            Some(payload) => cloned_value_allocation(&payload),
-            // A list machine code made is shared by a clone, as the interpreter's is: it
-            // allocates nothing.
-            None if descriptor_value.payload_tag == 4
-                && (self.int_list(descriptor_value.payload).is_some()
-                    || self.float_list(descriptor_value.payload).is_some()
-                    || self.handle_list(descriptor_value.payload).is_some()) =>
-            {
-                0
-            }
-            None => return None,
-        };
+        let payload_bytes =
+            self.clone_charge_of(descriptor_value.payload, descriptor_value.payload_tag)?;
         let bytes = size_of::<Value>().saturating_add(payload_bytes);
         let charge = u64::try_from(bytes).unwrap_or(u64::MAX);
         // The generated code has no Rust reference to this descriptor while the
         // callback runs; update only its cached quota field.
         unsafe { std::ptr::addr_of_mut!((*descriptor).clone_charge_bytes).write(charge) };
         Some(bytes)
+    }
+
+    /// What the interpreter charges to clone the value `value` with the tag `tag` stands for,
+    /// read where it lies: building the value to measure it would cost more than the loop
+    /// turn that asks.
+    fn clone_charge_of(&mut self, value: i64, tag: i64) -> Option<usize> {
+        if matches!(tag, 1..=3) {
+            return Some(0);
+        }
+        if tag == 4 {
+            if let Some(constant) = self
+                .constant_value(value)
+                .or_else(|| self.constant_origin(value))
+            {
+                return Some(cloned_value_allocation(constant));
+            }
+            if let Some((_, record)) = self.native_record(value) {
+                return self.record_clone_charge(record);
+            }
+            // A list machine code made is shared by a clone, as the interpreter's is: it
+            // allocates nothing.
+            if self.int_list(value).is_some()
+                || self.float_list(value).is_some()
+                || self.handle_list(value).is_some()
+            {
+                return Some(0);
+            }
+            if self.tagged_value(value).is_some() {
+                return self.tagged_clone_charge_bytes(value);
+            }
+            return self.value(value).map(cloned_value_allocation);
+        }
+        if let Some(record) = native_backend::native_record_bridge_index(tag) {
+            return self.record_clone_charge(record);
+        }
+        self.decode_bridge_value(value, tag)
+            .map(|value| cloned_value_allocation(&value))
+    }
+
+    /// A record clone allocates its name, as `cloned_value_allocation` counts it.
+    fn record_clone_charge(&self, record: usize) -> Option<usize> {
+        let definition = self
+            .runtime_context
+            .as_ref()?
+            .artifact
+            .records
+            .get(record)?;
+        Some(size_of::<String>().saturating_add(definition.name.len()))
     }
 
     pub(crate) fn native_value_handle_exists(&self, handle: i64) -> bool {
@@ -6545,9 +6580,7 @@ impl NativeListArena {
             | Op::FileErrorMessage
             | Op::FileErrorLine
             | Op::FileErrorColumn => {
-                let (operand_types, result_type) =
-                    native_backend::native_host_signature(&instruction.op)?;
-                if arguments.len() != operand_types.len() {
+                if arguments.len() != native_backend::native_host_arity(&instruction.op)? {
                     return None;
                 }
                 let mut stack = self.decode_bridge_arguments(arguments, argument_tags)?;
@@ -6604,10 +6637,15 @@ impl NativeListArena {
                     return None;
                 }
                 let value = stack.pop()?;
-                let stored = match &result_type {
+                let stored = if matches!(value, Value::List(_)) {
                     // Machine code reads a list as a descriptor.
-                    guion_model::Type::List(item) => self.store_native_list_field(&value, item),
-                    _ => self.encode_bridge_value(value, result_tag),
+                    let result_type = native_backend::native_host_result(&instruction.op)?;
+                    let guion_model::Type::List(item) = result_type else {
+                        return None;
+                    };
+                    self.store_native_list_field(&value, &item)
+                } else {
+                    self.encode_bridge_value(value, result_tag)
                 };
                 if stored.is_none() {
                     self.record_bridge_panic(

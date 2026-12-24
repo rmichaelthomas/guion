@@ -52,6 +52,9 @@ use native_arena::*;
 #[cfg(feature = "jit")]
 #[doc(hidden)]
 pub use native_backend::live_native_modules;
+#[cfg(feature = "jit")]
+#[doc(hidden)]
+pub use native_backend::COMPILE_VALUE_BOUND_LOOPS;
 use native_constants::NativeConstants;
 use native_paths::*;
 use native_rows::*;
