@@ -795,3 +795,255 @@ fn mutated_responses_never_panic() {
         );
     }
 }
+
+/// A TLS server that handshakes and then sends what `after` makes of the connection a piece at a
+/// time, never pausing long enough for a socket wait to time out.
+fn dripping_server(tickets: usize, plaintext: usize, piece: usize, pause: Duration) -> Server {
+    let mut config = (*tls_config()).clone();
+    config.send_tls13_tickets = tickets;
+    let config = Arc::new(config);
+    serve(move |mut stream, _| {
+        stream.set_nodelay(true).unwrap();
+        let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+        while tls.is_handshaking() {
+            while tls.is_handshaking() && tls.wants_write() {
+                if tls.write_tls(&mut stream).is_err() {
+                    return;
+                }
+            }
+            if !tls.is_handshaking() {
+                break;
+            }
+            if tls.read_tls(&mut stream).unwrap_or(0) == 0 || tls.process_new_packets().is_err() {
+                return;
+            }
+        }
+        if plaintext > 0 {
+            let mut response = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n".to_vec();
+            response.resize(plaintext, b'x');
+            tls.writer().write_all(&response).unwrap();
+        }
+        let mut wire = Vec::new();
+        while tls.wants_write() {
+            tls.write_tls(&mut wire).unwrap();
+        }
+        for part in wire.chunks(piece) {
+            if stream.write_all(part).is_err() {
+                return;
+            }
+            std::thread::sleep(pause);
+        }
+        std::thread::sleep(Duration::from_secs(20));
+    })
+}
+
+fn ends_in_time(server: &Server) {
+    let client = Client::new(trusting()).unwrap();
+    let url = https(server.port);
+    let request = Request {
+        method: "GET",
+        url: &url,
+        headers: &[],
+        body: b"",
+    };
+    let run = |control: Control<'_>| {
+        client
+            .send(&request, control)
+            .and_then(|response| response.read_body(LIMIT))
+    };
+    let started = Instant::now();
+    let outcome = run(Control {
+        deadline: started + Duration::from_millis(500),
+        cancelled: &never,
+    });
+    assert_eq!(outcome.unwrap_err(), Error::Timeout);
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    let after = move || started.elapsed() > Duration::from_millis(300);
+    let outcome = run(Control {
+        deadline: started + Duration::from_secs(60),
+        cancelled: &after,
+    });
+    assert_eq!(outcome.unwrap_err(), Error::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// One byte of a record at a time, each sooner than a socket wait times out.
+#[test]
+fn a_dripped_tls_record_meets_the_deadline_and_the_cancel_check() {
+    ends_in_time(&dripping_server(0, 16_000, 1, Duration::from_millis(1)));
+}
+
+/// Records that carry no plaintext: a stream of session tickets.
+#[test]
+fn a_stream_of_empty_records_meets_the_deadline_and_the_cancel_check() {
+    ends_in_time(&dripping_server(300, 0, 16, Duration::from_millis(1)));
+}
+
+/// Plaintext that TLS has decrypted and nothing has read makes a connection unfit to keep, though
+/// the socket under it is quiet.
+#[test]
+fn extra_plaintext_behind_a_body_is_not_kept_for_the_next_request() {
+    // The head is read 8,192 bytes at a time: the response fills that exactly.
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: ";
+    let length = 8192 - head.len() - "0000\r\n\r\n".len();
+    let mut response = format!("{head}{length}\r\n\r\n").into_bytes();
+    response.resize(8192, b'y');
+    response.extend_from_slice(b"EXTRA");
+    let server = tls_server(response, false, true);
+    let client = Client::new(trusting()).unwrap();
+    for _ in 0..2 {
+        let answer = request(&client, "GET", &https(server.port), b"").unwrap();
+        assert_eq!(answer.2.len(), length);
+    }
+    let posted = request(&client, "POST", &https(server.port), b"x").unwrap();
+    assert_eq!(posted.2.len(), length);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 3);
+}
+
+/// Many tiny chunks cost time in proportion to their number.
+#[test]
+fn a_body_of_one_byte_chunks_is_read_in_linear_time() {
+    let chunks = LIMIT;
+    let mut response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    response.extend_from_slice(&b"1\r\na\r\n".repeat(chunks));
+    response.extend_from_slice(b"0\r\n\r\n");
+    let server = answering(&response, false);
+    let client = client();
+    let started = Instant::now();
+    let body = get(&client, &server).unwrap().2;
+    assert_eq!(body.len(), chunks);
+    // The connection is left clean.
+    assert_eq!(get(&client, &server).unwrap().2.len(), chunks);
+    // Moving the rest of a read for every chunk took twice this.
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_empty_body_of_a_method_that_takes_one_has_a_length_of_zero() {
+    let server = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false);
+    let client = client();
+    for method in ["POST", "PUT", "PATCH", "GET", "DELETE", "HEAD", "OPTIONS"] {
+        request(&client, method, &server.url(), b"").unwrap();
+        let sent = server.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            sent.contains("\r\ncontent-length: 0\r\n"),
+            matches!(method, "POST" | "PUT" | "PATCH"),
+            "{sent:?}"
+        );
+    }
+}
+
+#[test]
+fn a_certificate_for_another_name_is_refused_direct_and_through_connect() {
+    let config = tls_config();
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+            while tls.is_handshaking() && tls.complete_io(&mut stream).is_ok() {}
+        }
+    });
+    let client = Client::new(trusting()).unwrap();
+    let url = Url::parse(&format!("https://[::1]:{port}/")).unwrap();
+    let error = request(&client, "GET", &url, b"").unwrap_err();
+    assert!(error.to_string().contains("certificate"), "{error}");
+
+    let target = tls_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        false,
+        true,
+    );
+    let proxy = tunnelling(target.port, b"");
+    let client = Client::new(through(format!("127.0.0.1:{}", proxy.port))).unwrap();
+    let url = Url::parse("https://elsewhere.invalid/").unwrap();
+    let error = request(&client, "GET", &url, b"").unwrap_err();
+    assert!(error.to_string().contains("certificate"), "{error}");
+    assert!(target.requests.lock().unwrap().is_empty());
+}
+
+/// A proxy that answers CONNECT with a 200, `extra` in the same write, and then carries bytes.
+fn tunnelling(target: u16, extra: &'static [u8]) -> Server {
+    serve(move |mut stream, requests| {
+        let connect = read_request(&mut stream).unwrap();
+        requests.lock().unwrap().push(connect);
+        let mut server = TcpStream::connect(("127.0.0.1", target)).unwrap();
+        let mut answer = b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec();
+        answer.extend_from_slice(extra);
+        stream.write_all(&answer).unwrap();
+        let (mut up, mut down) = (stream.try_clone().unwrap(), server.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut up, &mut down));
+        let _ = std::io::copy(&mut server, &mut stream);
+    })
+}
+
+#[test]
+fn a_connect_proxy_that_answers_wrongly_ends_the_request() {
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
+    let target = tls_server(ok, false, true);
+    let via = |port: u16| Client::new(through(format!("127.0.0.1:{port}"))).unwrap();
+
+    // Bytes behind the reply are the tunnel's: TLS reads them, and these are not TLS.
+    let proxy = tunnelling(target.port, b"not a TLS record");
+    let started = Instant::now();
+    let error = request(&via(proxy.port), "GET", &https(target.port), b"").unwrap_err();
+    assert!(error.to_string().contains("TLS"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let mut head = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
+    head.extend(vec![b'a'; 20_000]);
+    head.extend_from_slice(b"\r\n\r\n");
+    let proxy = answering(&head, false);
+    let error = request(&via(proxy.port), "GET", &https(target.port), b"").unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
+
+    let silent = serve(|mut stream, _| {
+        read_request(&mut stream);
+        std::thread::sleep(Duration::from_secs(20));
+    });
+    let client = via(silent.port);
+    let url = https(target.port);
+    let request = Request {
+        method: "GET",
+        url: &url,
+        headers: &[],
+        body: b"",
+    };
+    let started = Instant::now();
+    let control = Control {
+        deadline: started + Duration::from_millis(300),
+        cancelled: &never,
+    };
+    assert_eq!(client.send(&request, control).unwrap_err(), Error::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn a_truncated_chunked_body_over_tls_is_an_error() {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let client = Client::new(trusting()).unwrap();
+    for body in ["5\r\nhel", "5\r\nhello\r\n", "5\r\nhello\r\n0\r\n"] {
+        for clean in [true, false] {
+            let response = format!("{head}{body}").into_bytes();
+            let server = tls_server(response, true, clean);
+            assert!(
+                request(&client, "GET", &https(server.port), b"").is_err(),
+                "{body:?} {clean}"
+            );
+        }
+    }
+}

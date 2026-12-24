@@ -200,8 +200,11 @@ impl Proxies {
             return self.no_networks.iter().any(|n| n.contains(address));
         }
         let host = host.to_ascii_lowercase();
+        // A trailing dot names the same host.
+        let host = host.strip_suffix('.').unwrap_or(&host);
         self.no_domains.iter().any(|domain| {
-            let bare = domain.strip_prefix('.').unwrap_or(domain);
+            let bare = domain.strip_suffix('.').unwrap_or(domain);
+            let bare = bare.strip_prefix('.').unwrap_or(bare);
             domain == "*"
                 || host == bare
                 || host
@@ -278,6 +281,27 @@ mod tests {
         }
         let every = proxies(&[("HTTP_PROXY", "p:1"), ("no_proxy", "*")]);
         assert_eq!(via(&every, "http://any/"), None);
+    }
+
+    #[test]
+    fn no_proxy_ignores_a_trailing_dot_and_case_and_takes_ipv6_networks() {
+        let set = proxies(&[
+            ("HTTPS_PROXY", "p:1"),
+            ("NO_PROXY", "Internal.Corp,dotted.example.,fd00::/8"),
+        ]);
+        for direct in [
+            "https://internal.corp./",
+            "https://INTERNAL.corp/",
+            "https://a.Internal.CORP./",
+            "https://dotted.example/",
+            "https://x.dotted.example./",
+            "https://[fd12::1]/",
+        ] {
+            assert_eq!(via(&set, direct), None, "{direct}");
+        }
+        for proxied in ["https://[fe80::1]/", "https://internal.corp.evil./"] {
+            assert!(via(&set, proxied).is_some(), "{proxied}");
+        }
     }
 
     #[test]

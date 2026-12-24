@@ -16,6 +16,11 @@ use std::time::Duration;
 
 pub(crate) trait Transport: Read + Write + Send {
     fn tcp(&self) -> &TcpStream;
+
+    /// Whether nothing already taken from the socket is waiting to be read.
+    fn drained(&mut self) -> bool {
+        true
+    }
 }
 
 /// Whether sockets are polled rather than given timeouts.
@@ -146,7 +151,11 @@ impl Tls {
 }
 
 impl Read for Tls {
+    /// Receives at most one batch from the transport. A batch that holds no plaintext (part of a
+    /// record, or a record that is only TLS's own) is reported as `WouldBlock`, so that a peer
+    /// that keeps sending them cannot keep the caller from its deadline.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut received = false;
         loop {
             match self.connection.reader().read(buffer) {
                 // Nothing decrypted is waiting. A connection cut without `close_notify` is an
@@ -160,7 +169,11 @@ impl Read for Tls {
                     _ => {}
                 }
             }
+            if received {
+                return Err(ErrorKind::WouldBlock.into());
+            }
             self.receive_tls()?;
+            received = true;
         }
     }
 }
@@ -186,10 +199,63 @@ impl Transport for Tls {
     fn tcp(&self) -> &TcpStream {
         self.inner.tcp()
     }
+
+    fn drained(&mut self) -> bool {
+        matches!(
+            self.connection.reader().read(&mut [0]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock
+        ) && self.inner.drained()
+    }
 }
 
 impl Transport for Box<dyn Transport> {
     fn tcp(&self) -> &TcpStream {
         (**self).tcp()
+    }
+
+    fn drained(&mut self) -> bool {
+        (**self).drained()
+    }
+}
+
+/// A transport with bytes already read from it, which are read again first.
+pub(crate) struct Prefixed {
+    pub(crate) first: io::Cursor<Vec<u8>>,
+    pub(crate) inner: Box<dyn Transport>,
+}
+
+impl Prefixed {
+    fn spent(&self) -> bool {
+        self.first.position() == self.first.get_ref().len() as u64
+    }
+}
+
+impl Read for Prefixed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.spent() {
+            self.inner.read(buffer)
+        } else {
+            self.first.read(buffer)
+        }
+    }
+}
+
+impl Write for Prefixed {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.inner.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Transport for Prefixed {
+    fn tcp(&self) -> &TcpStream {
+        self.inner.tcp()
+    }
+
+    fn drained(&mut self) -> bool {
+        self.spent() && self.inner.drained()
     }
 }

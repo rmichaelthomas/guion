@@ -128,7 +128,7 @@ pub(crate) fn exchange(
 
 /// Where the head at the start of `bytes` ends: after the first empty line. Lines may end in CRLF
 /// or in LF alone.
-fn head_end(bytes: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn head_end(bytes: &[u8], from: usize) -> Option<usize> {
     let mut at = from;
     while let Some(found) = bytes.get(at..)?.iter().position(|&b| b == b'\n') {
         let next = at + found + 1;
@@ -395,6 +395,7 @@ impl<'c> Response<'c> {
             .ok_or_else(|| failed("the body has been read"))?;
         let mut body = Body {
             connection: &mut connection,
+            at: 0,
             out: Vec::new(),
             limit,
             control: self.control,
@@ -410,6 +411,7 @@ impl<'c> Response<'c> {
             Framing::Chunked => body.chunked()?,
             Framing::Close => body.until_closed()?,
         }
+        body.compact();
         let out = body.out;
         if framing != Framing::Close && self.reusable && connection.buffer.is_empty() {
             self.pool.keep(&self.key, connection);
@@ -435,6 +437,9 @@ impl Drop for Response<'_> {
 
 struct Body<'a, 'c> {
     connection: &'a mut Connection,
+    /// How much of the connection's buffer has been used. It is dropped from the front once for
+    /// each read of the socket, not once for each chunk in what was read.
+    at: usize,
     out: Vec<u8>,
     limit: usize,
     control: Control<'c>,
@@ -445,12 +450,25 @@ impl Body<'_, '_> {
         if count > self.limit - self.out.len() {
             return Err(Error::TooLarge);
         }
-        self.out.extend(self.connection.buffer.drain(..count));
+        self.out
+            .extend_from_slice(&self.connection.buffer[self.at..self.at + count]);
+        self.at += count;
         Ok(())
+    }
+
+    /// What has been read and not used.
+    fn unused(&self) -> &[u8] {
+        &self.connection.buffer[self.at..]
+    }
+
+    fn compact(&mut self) {
+        self.connection.buffer.drain(..self.at);
+        self.at = 0;
     }
 
     /// Reads more into the empty or partial buffer; `false` at the end of the stream.
     fn fill(&mut self) -> Result<bool, Error> {
+        self.compact();
         let start = self.connection.buffer.len();
         self.connection.buffer.resize(start + READ, 0);
         let count = read_some(
@@ -468,8 +486,7 @@ impl Body<'_, '_> {
         let mut left = length;
         loop {
             let take = self
-                .connection
-                .buffer
+                .unused()
                 .len()
                 .min(left.try_into().unwrap_or(usize::MAX));
             self.push(take)?;
@@ -485,7 +502,7 @@ impl Body<'_, '_> {
 
     fn until_closed(&mut self) -> Result<(), Error> {
         loop {
-            self.push(self.connection.buffer.len())?;
+            self.push(self.unused().len())?;
             if !self.fill()? {
                 return Ok(());
             }
@@ -496,19 +513,16 @@ impl Body<'_, '_> {
     fn line(&mut self, most: usize) -> Result<Vec<u8>, Error> {
         let mut scanned = 0;
         loop {
-            if let Some(found) = self.connection.buffer[scanned..]
-                .iter()
-                .position(|&b| b == b'\n')
-            {
+            if let Some(found) = self.unused()[scanned..].iter().position(|&b| b == b'\n') {
                 let end = scanned + found;
-                if end > most || end == 0 || self.connection.buffer[end - 1] != b'\r' {
+                if end > most || end == 0 || self.unused()[end - 1] != b'\r' {
                     return Err(failed("invalid chunked body"));
                 }
-                let line = self.connection.buffer[..end - 1].to_vec();
-                self.connection.buffer.drain(..=end);
+                let line = self.unused()[..end - 1].to_vec();
+                self.at += end + 1;
                 return Ok(line);
             }
-            scanned = self.connection.buffer.len();
+            scanned = self.unused().len();
             if scanned > most {
                 return Err(failed("invalid chunked body"));
             }

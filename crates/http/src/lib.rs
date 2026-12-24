@@ -262,7 +262,9 @@ fn head(request: &Request<'_>, proxy: Option<&proxy::Proxy>) -> Result<Vec<u8>, 
         }
     }
     head.push_str(&format!("host: {}\r\n", url.authority_host()));
-    if !request.body.is_empty() {
+    // These methods give a body meaning, so its length is said when it is empty too (RFC 9110
+    // section 8.6).
+    if !request.body.is_empty() || matches!(request.method, "POST" | "PUT" | "PATCH") {
         head.push_str(&format!("content-length: {}\r\n", request.body.len()));
     }
     head.push_str("\r\n");
