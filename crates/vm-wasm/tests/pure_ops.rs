@@ -1658,6 +1658,36 @@ fn main() -> Int:
     );
 }
 
+/// The column kernels of `frames` (format 118, codes 58 to 61) answer in the browser VM as
+/// native does.
+#[test]
+fn browser_column_kernels_match_native() {
+    agree(
+        "frames-column-kernels",
+        r##"import "std:types"
+
+fn transcript() -> Text:
+    let values = array_f64([2.5, 0.5, 4.0, 1.0])
+    let found = native_moments(values)
+    var out = float_to_text(array_get(found, 0)) + " " + float_to_text(array_get(found, 4)) + " " + float_to_text(array_get(found, 5))
+    set out = out + "|" + float_to_text(array_get(native_round_even(values, 1.0, true), 0))
+    set out = out + "|" + float_to_text(array_sum(native_running_extreme(values, array_bool_full([4], true), true)))
+    let body = bytes_from_text("abcdefgh")
+    let parts = native_arrow_column([body], array_i64([0, 1, 0, -1, 0, 0, 0, 8, 0, 0]), 0, 1000)
+    set out = out + "|" + int_to_text(array_size(parts.ints))
+    let short = native_arrow_column([body], array_i64([0, 2, 0, -1, 0, 0, 0, 8, 0, 0]), 0, 1000)
+    if not short.ok:
+        set out = out + "|refused"
+    return out
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["2 0.5 4|2|13|1|refused"],
+    );
+}
+
 /// The native worksheet and shared-strings scans of `frames` (format 118) are pure, so the browser
 /// VM answers as native does.
 #[test]

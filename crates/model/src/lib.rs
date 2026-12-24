@@ -2224,7 +2224,14 @@ mod tests {
 
     #[test]
     fn workbook_scans_are_gated_on_format_118() {
-        for function in [FramesFunction::XlsxSheet, FramesFunction::XlsxSharedStrings] {
+        for function in [
+            FramesFunction::XlsxSheet,
+            FramesFunction::XlsxSharedStrings,
+            FramesFunction::Moments,
+            FramesFunction::RoundEven,
+            FramesFunction::RunningExtreme,
+            FramesFunction::ArrowColumn,
+        ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
             assert_eq!(
@@ -7438,6 +7445,25 @@ pub enum FramesFunction {
     /// `(data: Bytes, limits: List[Int])` -> `Result[List[Text], StdError]` (format 118): the
     /// strings of an `.xlsx` shared-strings part, in order. Pure.
     XlsxSharedStrings,
+    /// `(values: Array[f64])` -> `Array[f64]` (format 118): the mean, then the sums of the squares,
+    /// cubes and fourth powers of the deviations from it, then the smallest and largest value; all
+    /// zero for no values. The sums are added in the order `array_sum` adds. Pure.
+    Moments,
+    /// `(values: Array[f64], scale: Float64, up: Bool)` -> `Array[f64]` (format 118): numpy's `round`:
+    /// with `up` the halves-to-even of `value * scale` divided by `scale`, else that of
+    /// `value / scale` multiplied by it; a zero from a negative value keeps its sign. Pure.
+    RoundEven,
+    /// `(values: Array[f64], valid: Array[bool], largest: Bool)` -> `Array[f64]` (format 118): at each
+    /// valid row the largest (or smallest) valid value up to that row, a later tie taking the place of
+    /// an earlier one; 0 at a row that is not valid. Pure.
+    RunningExtreme,
+    /// `(bodies: List[Bytes], plan: Array[i64], kind: Int, limit: Int)` -> `ColumnParts` (format 118): one
+    /// column of an Arrow IPC file from the buffers of all its record batches. `plan` holds ten numbers
+    /// for each batch: the body, the rows, the nulls, the codec (-1 none, 0 LZ4, 1 Zstandard) and the
+    /// offset and length of the validity, value or offset, and data buffers. `kind` is 0 int64, 1
+    /// float64, 2 bool, 3 utf8, 4 large utf8; `limit` is the most one buffer may unpack to. `ok` is
+    /// false for anything wrong or over a limit. Pure.
+    ArrowColumn,
 }
 
 impl FramesFunction {
@@ -7500,14 +7526,17 @@ impl FramesFunction {
             | FramesFunction::FileCreatePiece
             | FramesFunction::FileFinishPiece
             | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
-            FramesFunction::XlsxSheet | FramesFunction::XlsxSharedStrings => {
-                Self::XLSX_FIRST_FORMAT
-            }
+            FramesFunction::XlsxSheet
+            | FramesFunction::XlsxSharedStrings
+            | FramesFunction::ArrowColumn
+            | FramesFunction::RunningExtreme
+            | FramesFunction::RoundEven
+            | FramesFunction::Moments => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 58] = [
+    pub const ALL: [FramesFunction; 62] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7566,6 +7595,10 @@ impl FramesFunction {
         FramesFunction::PickleTextsRange,
         FramesFunction::XlsxSheet,
         FramesFunction::XlsxSharedStrings,
+        FramesFunction::Moments,
+        FramesFunction::RoundEven,
+        FramesFunction::RunningExtreme,
+        FramesFunction::ArrowColumn,
     ];
 
     pub fn code(self) -> u8 {
@@ -7636,6 +7669,10 @@ impl FramesFunction {
             FramesFunction::PickleTextsRange => "PickleTextsRange",
             FramesFunction::XlsxSheet => "XlsxSheet",
             FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
+            FramesFunction::ArrowColumn => "ArrowColumn",
+            FramesFunction::RunningExtreme => "RunningExtreme",
+            FramesFunction::RoundEven => "RoundEven",
+            FramesFunction::Moments => "Moments",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7698,6 +7735,10 @@ impl FramesFunction {
                 | FramesFunction::LzfDecompress
                 | FramesFunction::XlsxSheet
                 | FramesFunction::XlsxSharedStrings
+                | FramesFunction::ArrowColumn
+                | FramesFunction::RunningExtreme
+                | FramesFunction::RoundEven
+                | FramesFunction::Moments
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7710,6 +7751,21 @@ impl FramesFunction {
         let reader = Type::NativeResource("FileReader".into());
         let keys = Type::Record("ParquetKeys".into());
         match self {
+            FramesFunction::ArrowColumn => vec![
+                Type::List(Box::new(Type::Bytes)),
+                Type::Array(ElementType::I64),
+                Type::Int,
+                Type::Int,
+            ],
+            FramesFunction::RunningExtreme => vec![
+                Type::Array(ElementType::F64),
+                Type::Array(ElementType::Bool),
+                Type::Bool,
+            ],
+            FramesFunction::RoundEven => {
+                vec![Type::Array(ElementType::F64), Type::Float64, Type::Bool]
+            }
+            FramesFunction::Moments => vec![Type::Array(ElementType::F64)],
             FramesFunction::TimeLocalDatetime | FramesFunction::TimeZoneOffset => {
                 vec![instant, Type::Text]
             }
@@ -7946,6 +8002,10 @@ impl FramesFunction {
                 Box::new(Type::Record("XlsxCells".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
+            FramesFunction::Moments => Type::Array(ElementType::F64),
+            FramesFunction::RoundEven => Type::Array(ElementType::F64),
+            FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
+            FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
             FramesFunction::RuntimeLimit => Type::Int,
             FramesFunction::BytesGather => Type::Result(
                 Box::new(Type::Bytes),
@@ -9650,7 +9710,7 @@ impl Artifact {
         {
             return Err(ArtifactError::new(
                 "E_ARTIFACT_VERSION",
-                "the frames package's workbook scans require artifact format 118",
+                "the frames package's workbook scans and column kernels require artifact format 118",
             ));
         }
         if self.format_version < FramesFunction::IO_FIRST_FORMAT && artifact_uses_frames_io(self) {

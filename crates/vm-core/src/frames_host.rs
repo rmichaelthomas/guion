@@ -351,6 +351,12 @@ pub fn run_frames(
             budget,
             span,
         )?,
+        FramesFunction::Moments => crate::frames_kernels::moments(&operands, budget, span)?,
+        FramesFunction::RoundEven => crate::frames_kernels::round_even(&operands, budget, span)?,
+        FramesFunction::RunningExtreme => {
+            crate::frames_kernels::running_extreme(&operands, budget, span)?
+        }
+        FramesFunction::ArrowColumn => crate::frames_arrow::arrow_column(&operands, budget, span)?,
         FramesFunction::BytesGather => crate::frames_text::bytes_gather(&operands, budget, span)?,
         FramesFunction::BytesTextColumn => {
             crate::frames_text::bytes_text_column(&operands, budget, span)?

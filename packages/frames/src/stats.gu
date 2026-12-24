@@ -155,6 +155,14 @@ pub fn column_dense_codes(column: Column) -> Result[Array[i64], StdError]:
             set width = array_max(right) + 2
         let composite = array_add(array_mul_scalar(array_add_scalar(left, 1), width), array_add_scalar(right, 1))
         return Ok(codes_over_valid(composite, valid))
+    # With nothing missing the codes are the factorize of the values, with no uniques to build.
+    if column_missing(column) == 0 and column_len(column) > 0:
+        if kind == "f64":
+            return Ok(array_factorize(column_floats(column)))
+        if kind == "i64":
+            return Ok(array_factorize(column_ints(column)))
+        if kind == "text":
+            return Ok(array_factorize(column_codes(column)))
     let done = column_factorize(column, false)?
     return Ok(column_ints(done.codes))
 
@@ -292,12 +300,14 @@ pub fn column_quantiles(column: Column, qs: List[Float64], interpolation: Text) 
     for q in qs:
         if q < 0.0 or q > 1.0:
             return Err(frame_error("E_FRAME_VALUE", "quantile " + float_to_text(q) + " is outside 0 to 1"))
-        if array_size(values) == 0:
+        set present = list_push(present, array_size(values) > 0)
+    if array_size(values) == 0:
+        for q in qs:
             set results = list_push(results, 0.0)
-            set present = list_push(present, false)
-        else:
-            set results = list_push(results, reduce_quantile(values, q, interpolation)?)
-            set present = list_push(present, true)
+    else if len(qs) > 0:
+        if interpolation != "linear" and interpolation != "lower" and interpolation != "higher" and interpolation != "midpoint" and interpolation != "nearest":
+            return Err(value_error("interpolation must be linear, lower, higher, midpoint or nearest, not `" + interpolation + "`"))
+        set results = quantiles_of(values, qs, interpolation)
     let kind = column_kind(column)
     if kind_is_counting(kind):
         var ticks: List[Int] = []
@@ -745,6 +755,21 @@ pub fn column_median_scalar(column: Column) -> Result[Scalar, StdError]:
 
 # ---- STAT-16: between ---------------------------------------------------------------------------------------------------
 
+fn number_of(scalar: Scalar) -> Float64:
+    if scalar.kind == "i64":
+        return int_to_float(scalar.int)
+    return scalar.float
+
+# Which present values lie between two numbers.
+fn numbers_between(values: Array[f64], low: Float64, low_closed: Bool, high: Float64, high_closed: Bool, valid: Array[bool]) -> Array[bool]:
+    var lower = array_gt_scalar(values, low)
+    if low_closed:
+        set lower = array_ge_scalar(values, low)
+    var upper = array_lt_scalar(values, high)
+    if high_closed:
+        set upper = array_le_scalar(values, high)
+    return array_and(array_and(lower, upper), valid)
+
 # `Series.between(left, right, inclusive)`: whether each value lies between `low` and `high`; `inclusive` is
 # `both`, `neither`, `left` or `right`. Works on every kind that compares (numbers, text, timestamp, date,
 # duration, decimal, ordered category); a missing value gives a missing result.
@@ -758,6 +783,8 @@ pub fn column_between_with(column: Column, low: Scalar, high: Scalar, inclusive:
     if inclusive == "both" or inclusive == "right":
         set high_op = "<="
     let rows = column_len(column)
+    if column_kind(column) == "f64" and (low.kind == "f64" or low.kind == "i64") and (high.kind == "f64" or high.kind == "i64"):
+        return Ok(column_from_bool(column_name(column), numbers_between(column_floats(column), number_of(low), low_op == ">=", number_of(high), high_op == "<=", column_valid(column)), column_valid(column)))
     let lower = column_compare_columns(column, low_op, column_full(column_name(column), low, rows)?)?
     let upper = column_compare_columns(column, high_op, column_full(column_name(column), high, rows)?)?
     return Ok(column_from_bool(column_name(column), array_and(lower, upper), column_valid(column)))
@@ -800,6 +827,14 @@ pub fn column_drop_duplicates(column: Column, keep: Text) -> Result[Column, StdE
 # are missing, or `fill` when given. The kind is kept.
 pub fn column_shift(column: Column, periods: Int, fill: Option[Scalar]) -> Result[Column, StdError]:
     let rows = column_len(column)
+    let kind = column_kind(column)
+    if (kind == "f64" or kind == "i64") and periods != 0 and periods > -rows and periods < rows:
+        # A plain number column moves as two slices, with no row indices to build.
+        match fill:
+            None:
+                return Ok(shifted_numbers(column, periods))
+            Some(value):
+                let nothing = 0
     let at = array_i64_range(0, rows, 1)
     let source = array_sub_scalar(at, periods)
     let inside = array_and(array_ge_scalar(source, 0), array_lt_scalar(source, rows))
@@ -810,6 +845,36 @@ pub fn column_shift(column: Column, periods: Int, fill: Option[Scalar]) -> Resul
             return Ok(column_rename(column_fill_column(shifted, constant)?, column_name(column)))
         None:
             return Ok(shifted)
+
+# An `f64` or `i64` column moved by `periods` rows (not 0, and less than its length either way).
+fn shifted_numbers(column: Column, periods: Int) -> Column:
+    let rows = column_len(column)
+    var gap = periods
+    var start = 0
+    var end = rows - periods
+    if periods < 0:
+        set gap = -periods
+        set start = gap
+        set end = rows
+    let empty = array_bool_zeros([gap])
+    let kept = array_slice(column_valid(column), start, end)
+    var valid = array_concat([empty, kept])
+    if periods < 0:
+        set valid = array_concat([kept, empty])
+    var made = column
+    if column_kind(column) == "f64":
+        let moved = array_slice(column_floats(column), start, end)
+        var values = array_concat([array_f64_zeros([gap]), moved])
+        if periods < 0:
+            set values = array_concat([moved, array_f64_zeros([gap])])
+        set made = column_from_f64(column_name(column), values, valid)
+    else:
+        let moved = array_slice(column_ints(column), start, end)
+        var values = array_concat([array_i64_zeros([gap]), moved])
+        if periods < 0:
+            set values = array_concat([moved, array_i64_zeros([gap])])
+        set made = column_from_i64(column_name(column), values, valid)
+    return column_with_meta_map(made, column_meta(column))
 
 # `Series.diff(periods)`: each value minus the one `periods` rows before (a timestamp gives a duration; a `bool`
 # column gives whether the value differs from that one). The rows with no earlier value are missing.

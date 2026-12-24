@@ -755,19 +755,6 @@ pub fn column_abs(column: Column) -> Result[Column, StdError]:
 fn keep_unit(made: Column, source: Column) -> Column:
     return column_with_meta_map(made, column_meta(source))
 
-fn rint(values: Array[f64]) -> Array[f64]:
-    let low = array_floor(values)
-    let gap = array_sub(values, low)
-    let half_of_low = array_floor(array_div_scalar(low, 2.0))
-    let odd = array_ne(array_sub(low, array_mul_scalar(half_of_low, 2.0)), array_f64_zeros([array_size(values)]))
-    let up = array_or(array_gt_scalar(gap, 0.5), array_and(array_eq_scalar(gap, 0.5), odd))
-    return array_where(up, array_add_scalar(low, 1.0), low)
-
-# A zero that came from a negative number keeps its minus sign, as numpy's `round`.
-fn keep_sign(before: Array[f64], after: Array[f64]) -> Array[f64]:
-    let negative_zero = array_and(array_lt_scalar(before, 0.0), array_eq_scalar(after, 0.0))
-    return array_where(negative_zero, array_neg(after), after)
-
 # `round(decimals)`: halves go to the even neighbour, as numpy. Negative `decimals` round integers
 # to tens, hundreds, and so on. A decimal column keeps its type.
 pub fn column_round(column: Column, decimals: Int) -> Result[Column, StdError]:
@@ -811,16 +798,10 @@ pub fn column_round(column: Column, decimals: Int) -> Result[Column, StdError]:
     while step < decimals and step < 300:
         set scale = scale * 10.0
         set step = step + 1
-    while step > decimals and step > -300 and decimals < 0:
-        set step = step - 1
-    if decimals >= 0:
-        return Ok(pack_float(column_name(column), kind, keep_sign(values, array_div_scalar(rint(array_mul_scalar(values, scale)), scale)), column_valid(column)))
-    var divisor = 1.0
-    var count = 0
-    while count < -decimals and count < 300:
-        set divisor = divisor * 10.0
-        set count = count + 1
-    return Ok(pack_float(column_name(column), kind, keep_sign(values, array_mul_scalar(rint(array_div_scalar(values, divisor)), divisor)), column_valid(column)))
+    while step < -decimals and step < 300:
+        set scale = scale * 10.0
+        set step = step + 1
+    return Ok(pack_float(column_name(column), kind, native_round_even(values, scale, decimals >= 0), column_valid(column)))
 
 # `clip(lower, upper)`: an end of `None` is unbounded. An integer column with whole-number bounds stays
 # integer; otherwise the result is `f64`.

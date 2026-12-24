@@ -883,6 +883,37 @@ fn xl_exact_int(text: Text) -> Int:
 fn xl_kind_count(kinds: Array[i64], kind: Int) -> Int:
     return array_count(array_eq_scalar(kinds, kind))
 
+# A column whose cells are serial dates (kind 4) or blank, built with array operations as `xl_serial_micros` builds each
+# cell; `None` when it mixes dates and times of day, or has no date in range.
+fn xl_serial_column(name: Text, codes: Array[i64], values: Array[f64], date1904: Bool) -> Result[Option[Column], StdError]:
+    let rows = array_size(codes)
+    let none = array_f64_zeros([rows])
+    var offset = 25569
+    var low = -10000000.0
+    var high = 2958466.0
+    if date1904:
+        set offset = 24107
+        set high = 2957004.0
+    let in_range = array_and(array_gt_scalar(values, low), array_lt_scalar(values, high))
+    let valid = array_and(array_eq_scalar(codes, 4), in_range)
+    if not array_any(valid):
+        return Ok(None)
+    let serial = array_where(valid, values, none)
+    let whole = array_floor(serial)
+    let millis = array_to_i64(array_round(array_mul_scalar(array_sub(serial, whole), 86400000.0)))
+    let time_only = array_and(valid, array_and(array_and(array_ge_scalar(serial, 0.0), array_lt_scalar(serial, 1.0)), array_lt_scalar(millis, 86400000)))
+    let of_day = array_mul_scalar(millis, 1000)
+    if array_any(time_only):
+        if not array_all(array_or(time_only, array_not(valid))):
+            return Ok(None)
+        return Ok(Some(column_from_micros_of_day(name, array_where(valid, of_day, array_i64_zeros([rows])), valid)?))
+    var days = array_to_i64(whole)
+    if not date1904:
+        let early = array_and(array_gt_scalar(serial, 0.0), array_lt_scalar(serial, 60.0))
+        set days = array_where(early, array_add_scalar(days, 1), days)
+    let micros = array_add(array_mul_scalar(array_sub_scalar(days, offset), 86400000000), of_day)
+    return Ok(Some(column_from_timestamp(name, array_where(valid, micros, array_i64_zeros([rows])), valid)))
+
 # One column from the cells of one grid column.
 fn xl_build_column(name: Text, kinds: Array[u8], values: Array[f64], strings: List[Text], date1904: Bool, comment: Text, rules: CellRules) -> Result[Column, StdError]:
     let rows = array_size(kinds)
@@ -905,14 +936,8 @@ fn xl_build_column(name: Text, kinds: Array[u8], values: Array[f64], strings: Li
     if forced == "" and texts == 0 and blanks < rows:
         if numbers > 0 and flags > 0 and numbers + flags == rows - blanks:
             # Numbers and Booleans in one column: pandas' parser turns the Booleans into 1 and 0.
-            let flag_cells = array_eq_scalar(codes, 3)
-            var number_kinds: List[Int] = array_to_list(codes)
-            var at = 0
-            while at < rows:
-                if array_get(flag_cells, at):
-                    set number_kinds = list_set(number_kinds, at, 1)
-                set at = at + 1
-            return xl_build_column(name, array_u8(number_kinds), values, strings, date1904, comment, rules)
+            let number_kinds = array_where(array_eq_scalar(codes, 3), array_i64_full([rows], 1), codes)
+            return xl_build_column(name, array_to_u8(number_kinds), values, strings, date1904, comment, rules)
         if numbers == rows - blanks:
             if exact_ints == 0 and exact_floats == 0:
                 # Every cell that is not blank is a plain number (a blank one holds 0.0).
@@ -962,29 +987,21 @@ fn xl_build_column(name: Text, kinds: Array[u8], values: Array[f64], strings: Li
                 # Whole numbers with gaps stay `i64` with missing values (the delimited-file and JSON readers do the same).
                 return Ok(column_from_i64(name, array_i64(ints), array_bool(valid)))
             return Ok(column_from_f64(name, array_f64(floats), array_bool(valid)))
+        if flags == rows - blanks:
+            let there = array_eq_scalar(codes, 3)
+            let items = array_and(there, array_gt_scalar(values, 0.5))
+            if blanks > 0:
+                return Ok(column_from_f64(name, array_to_f64(array_to_i64(items)), there))
+            return Ok(column_from_bool(name, items, there))
+        # A column of serial numbers under a date format (and blank cells), all dates or all times of day.
+        if dates == rows - blanks and xl_kind_count(codes, 4) == dates and blanks < rows:
+            match xl_serial_column(name, codes, values, date1904)?:
+                Some(found):
+                    return Ok(found)
+                None:
+                    let mixed = 0
         let cell_kinds = array_to_list(codes)
         let cell_values = array_to_list(values)
-        if flags == rows - blanks and blanks > 0:
-            var flag_numbers: List[Float64] = []
-            var flag_present: List[Bool] = []
-            var flag_at = 0
-            while flag_at < rows:
-                if cell_kinds[flag_at] == 3 and cell_values[flag_at] > 0.5:
-                    set flag_numbers = list_push(flag_numbers, 1.0)
-                else:
-                    set flag_numbers = list_push(flag_numbers, 0.0)
-                set flag_present = list_push(flag_present, cell_kinds[flag_at] == 3)
-                set flag_at = flag_at + 1
-            return Ok(column_from_f64(name, array_f64(flag_numbers), array_bool(flag_present)))
-        if flags == rows - blanks:
-            var items: List[Bool] = []
-            var valid: List[Bool] = []
-            var at = 0
-            while at < rows:
-                set items = list_push(items, cell_kinds[at] == 3 and cell_values[at] > 0.5)
-                set valid = list_push(valid, cell_kinds[at] == 3)
-                set at = at + 1
-            return Ok(column_from_bool(name, array_bool(items), array_bool(valid)))
         if dates == rows - blanks:
             var micros: List[Int] = []
             var subs: List[Int] = []

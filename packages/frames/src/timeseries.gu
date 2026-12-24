@@ -292,7 +292,8 @@ pub fn frame_resample_with(frame: Frame, time_name: Text, rule: Text, aggs: List
         set ordered = frame_take(frame, rows_in_order)
         set times = array_take(axis.wall, rows_in_order)
     let plan = plan_bins(times, offset, options.closed, options.label, options.origin, shift, bin_anchors(time, times, offset)?)?
-    let whole = array_min(plan.codes) >= 0 and array_max(plan.codes) < plan.bins
+    # The times are in order, so the bins of the rows are too: the ends say whether every row has one.
+    let whole = array_get(plan.codes, 0) >= 0 and array_get(plan.codes, array_size(plan.codes) - 1) < plan.bins
     var valid_rows = array_bool_zeros([0])
     var codes = plan.codes
     if not whole:

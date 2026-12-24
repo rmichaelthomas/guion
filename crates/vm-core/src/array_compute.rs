@@ -413,6 +413,42 @@ fn zip_with<A: Element, B: Element, R: Element>(
     finish(shape, out)
 }
 
+/// `zip_with` for an operation that cannot fail (comparisons and boolean logic). With no error
+/// to test for after each element the loop is one the compiler vectorizes, and a large result is
+/// filled on several threads. Operands whose shapes need broadcasting go through `zip_with`.
+fn zip_pure<A: Element, R: Element>(
+    left: &ArrayValue,
+    right: &ArrayValue,
+    charge: &mut Charge<'_>,
+    what: &str,
+    f: impl Fn(A, A) -> R + Sync,
+) -> Result<Value, ArrayError> {
+    let a = A::items(&left.data);
+    let b = A::items(&right.data);
+    let same = left.shape == right.shape;
+    let scalar_right = !same && right.shape.is_empty();
+    if !same && !scalar_right {
+        return zip_with(left, right, charge, what, |x: A, y: A| Ok(f(x, y)));
+    }
+    charge(array_bytes(R::TYPE, left.shape.len(), a.len()))?;
+    let out = collect_chunks::<R, ()>(a.len(), threads_for_elements(a.len()), |offset, chunk| {
+        if same {
+            let end = offset + chunk.len();
+            for ((slot, x), y) in chunk.iter_mut().zip(&a[offset..end]).zip(&b[offset..end]) {
+                slot.write(f(*x, *y));
+            }
+        } else {
+            let y = b[0];
+            for (slot, x) in chunk.iter_mut().zip(&a[offset..]) {
+                slot.write(f(*x, y));
+            }
+        }
+        Ok(())
+    })
+    .expect("an operation that cannot fail");
+    finish(left.shape.clone(), out)
+}
+
 fn map<A: Element, R: Element>(
     array: &ArrayValue,
     charge: &mut Charge<'_>,
@@ -737,16 +773,16 @@ fn compare<T: Element>(
         _ => array_arg(args, 1)?,
     };
     let name = function.static_guest_name();
-    let test: fn(&T, &T) -> bool = match function {
-        Eq | EqScalar => |x, y| x == y,
-        Ne | NeScalar => |x, y| x != y,
-        Lt | LtScalar => |x, y| x < y,
-        Le | LeScalar => |x, y| x <= y,
-        Gt | GtScalar => |x, y| x > y,
-        Ge | GeScalar => |x, y| x >= y,
+    // One call per operator, so each comparison is compiled into its own loop.
+    match function {
+        Eq | EqScalar => zip_pure(left, right, charge, name, |x: T, y: T| x == y),
+        Ne | NeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x != y),
+        Lt | LtScalar => zip_pure(left, right, charge, name, |x: T, y: T| x < y),
+        Le | LeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x <= y),
+        Gt | GtScalar => zip_pure(left, right, charge, name, |x: T, y: T| x > y),
+        Ge | GeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x >= y),
         _ => unreachable!("comparison dispatch"),
-    };
-    zip_with(left, right, charge, name, |x: T, y: T| Ok(test(&x, &y)))
+    }
 }
 
 fn math_function(function: ArrayFunction) -> Option<MathFunction> {
@@ -810,19 +846,19 @@ fn logic(
     let left = array_arg(args, 0)?;
     let items = bool::items(&left.data);
     match function {
-        And => zip_with(
+        And => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_and",
-            |x: bool, y: bool| Ok(x && y),
+            |x: bool, y: bool| x & y,
         ),
-        Or => zip_with(
+        Or => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_or",
-            |x: bool, y: bool| Ok(x || y),
+            |x: bool, y: bool| x | y,
         ),
         Not => map(left, charge, "array_not", |x: bool| Ok(!x)),
         Any => Ok(Value::Bool(items.iter().any(|item| *item))),
@@ -855,11 +891,19 @@ fn select<T: Element>(
         let flags = bool::items(&mask.data);
         let (a_items, b_items) = (T::items(&a.data), T::items(&b.data));
         charge(array_bytes(T::TYPE, a.shape.len(), flags.len()))?;
-        let out = flags
-            .iter()
-            .zip(a_items.iter().zip(b_items))
-            .map(|(flag, (x, y))| if *flag { *x } else { *y })
-            .collect();
+        let out = collect_chunks::<T, ()>(
+            flags.len(),
+            threads_for_elements(flags.len()),
+            |offset, chunk| {
+                let end = offset + chunk.len();
+                let pairs = a_items[offset..end].iter().zip(&b_items[offset..end]);
+                for ((slot, flag), (x, y)) in chunk.iter_mut().zip(&flags[offset..end]).zip(pairs) {
+                    slot.write(if *flag { *x } else { *y });
+                }
+                Ok(())
+            },
+        )
+        .expect("a selection cannot fail");
         return finish(a.shape.clone(), out);
     }
     let array = array_arg(args, 0)?;
@@ -2204,36 +2248,68 @@ fn rolling(
     if !quantile {
         let better = |new: f64, old: f64| if is_min { new <= old } else { new >= old };
         if monotone {
-            let mut deque: VecDeque<usize> = VecDeque::new();
-            let mut high = 0usize;
-            for row in 0..n {
-                while high < ends[row] {
-                    if present[high] != 0 {
-                        while let Some(back) = deque.back() {
-                            if better(values[high], values[*back]) {
-                                deque.pop_back();
-                            } else {
-                                break;
+            // The queue at any row is what sliding from that row's window start alone would hold,
+            // so chunks of rows slide on their own threads and give the values of one pass.
+            let slide = |offset: usize, values_out: &mut [f64], found_out: &mut [f64]| {
+                let mut deque: VecDeque<usize> = VecDeque::new();
+                let mut high = starts.get(offset).copied().unwrap_or(0);
+                for (at, (value, found)) in values_out.iter_mut().zip(found_out).enumerate() {
+                    let row = offset + at;
+                    while high < ends[row] {
+                        if present[high] != 0 {
+                            while let Some(back) = deque.back() {
+                                if better(values[high], values[*back]) {
+                                    deque.pop_back();
+                                } else {
+                                    break;
+                                }
                             }
+                            deque.push_back(high);
                         }
-                        deque.push_back(high);
+                        high += 1;
                     }
-                    high += 1;
-                }
-                while let Some(front) = deque.front() {
-                    if *front < starts[row] {
-                        deque.pop_front();
-                    } else {
-                        break;
+                    while let Some(front) = deque.front() {
+                        if *front < starts[row] {
+                            deque.pop_front();
+                        } else {
+                            break;
+                        }
+                    }
+                    let seen = counts[ends[row]] - counts[starts[row]];
+                    if seen > 0 && seen >= min_periods {
+                        if let Some(front) = deque.front() {
+                            *value = values[*front];
+                            *found = 1.0;
+                        }
                     }
                 }
-                let seen = counts[ends[row]] - counts[starts[row]];
-                if seen > 0 && seen >= min_periods {
-                    if let Some(front) = deque.front() {
-                        out[row] = values[*front];
-                        out[n + row] = 1.0;
-                    }
-                }
+            };
+            let threads = crate::parallel::threads_for_elements(n).min(16);
+            let chunk = n.div_ceil(threads.max(1)).max(1);
+            // Windows that are long beside a chunk would be read again by every thread.
+            let short = (0..n)
+                .step_by(chunk)
+                .all(|row| ends[row] - starts[row] <= chunk / 4);
+            let (values_out, found_out) = out.split_at_mut(n);
+            if threads > 1 && short {
+                let jobs: Vec<_> = values_out
+                    .chunks_mut(chunk)
+                    .zip(found_out.chunks_mut(chunk))
+                    .enumerate()
+                    .collect();
+                let jobs = std::sync::Mutex::new(jobs.into_iter());
+                crate::parallel::run_on_pool(threads, &|| loop {
+                    let job = jobs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next();
+                    let Some((index, (values_out, found_out))) = job else {
+                        return;
+                    };
+                    slide(index * chunk, values_out, found_out);
+                });
+            } else {
+                slide(0, values_out, found_out);
             }
         } else {
             for row in 0..n {
@@ -3851,5 +3927,56 @@ mod radix_tests {
         assert_apply_matches_reference(&b);
         let c: Vec<u32> = (0..5000).map(|_| ((next() % 200) as u32) << 16).collect();
         assert_apply_matches_reference(&c);
+    }
+}
+
+#[cfg(test)]
+mod rolling_tests {
+    use super::*;
+
+    fn array(data: ArrayData, len: usize) -> Value {
+        Value::Array(Shared::new(ArrayValue {
+            shape: vec![len],
+            data,
+        }))
+    }
+
+    /// Rows enough to slide on several threads give the extreme each window holds.
+    #[test]
+    fn a_long_rolling_extreme_is_that_of_each_window() {
+        let n = 400_000usize;
+        let values: Vec<f64> = (0..n).map(|row| ((row * 7919) % 10_007) as f64).collect();
+        let present: Vec<i64> = (0..n).map(|row| i64::from(row % 11 != 0)).collect();
+        for width in [1usize, 10, 997] {
+            let mut bounds: Vec<i64> = (0..n)
+                .map(|row| row.saturating_sub(width - 1) as i64)
+                .collect();
+            bounds.extend((0..n).map(|row| row as i64 + 1));
+            bounds.extend(&present);
+            let args = [
+                array(ArrayData::F64(values.clone()), n),
+                array(ArrayData::I64(bounds), 3 * n),
+                array(ArrayData::F64(vec![1.0]), 1),
+            ];
+            let out = rolling(ArrayFunction::RollingMax, &args, &mut |_| Ok(()))
+                .unwrap_or_else(|_| panic!("the rolling maximum"));
+            let Value::Array(out) = out else {
+                panic!("an array")
+            };
+            let ArrayData::F64(out) = &out.data else {
+                panic!("floats")
+            };
+            for row in (0..n).step_by(373) {
+                let from = row.saturating_sub(width - 1);
+                let best = (from..=row)
+                    .filter(|at| present[*at] != 0)
+                    .map(|at| values[at])
+                    .fold(None, |best: Option<f64>, v| {
+                        Some(best.map_or(v, |b| b.max(v)))
+                    });
+                assert_eq!(out[n + row], f64::from(u8::from(best.is_some())));
+                assert_eq!(out[row], best.unwrap_or(0.0));
+            }
+        }
     }
 }

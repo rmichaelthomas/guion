@@ -6127,6 +6127,45 @@
       "operation": "XlsxSharedStrings"
     },
     {
+      "name": "native_arrow_column",
+      "parameters": [
+        "List[Bytes]",
+        "Array[i64]",
+        "Int",
+        "Int"
+      ],
+      "result": "Record[ColumnParts]",
+      "operation": "ArrowColumn"
+    },
+    {
+      "name": "native_running_extreme",
+      "parameters": [
+        "Array[f64]",
+        "Array[bool]",
+        "Bool"
+      ],
+      "result": "Array[f64]",
+      "operation": "RunningExtreme"
+    },
+    {
+      "name": "native_round_even",
+      "parameters": [
+        "Array[f64]",
+        "Float64",
+        "Bool"
+      ],
+      "result": "Array[f64]",
+      "operation": "RoundEven"
+    },
+    {
+      "name": "native_moments",
+      "parameters": [
+        "Array[f64]"
+      ],
+      "result": "Array[f64]",
+      "operation": "Moments"
+    },
+    {
       "name": "native_runtime_limit",
       "parameters": [
         "Text"
