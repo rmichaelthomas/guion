@@ -1803,7 +1803,7 @@ pub fn pst_contact(pst: Pst, message: PstMessage) -> Option[VCard]:
     var kind = ""
     if len(photo) > 0:
         set kind = "image/jpeg"
-    var card = VCard("", "", name, ps_text(pst, bag, 14865), ps_text(pst, bag, 14854), ps_text(pst, bag, 14916), ps_text(pst, bag, 14917), ps_text(pst, bag, 14853), nicknames, emails, phones, addresses, organisation, text_trim(ps_text(pst, bag, 14871)), "", text_trim(message.plain), birthday, urls, photo, kind, "", "individual", [], [])
+    var card = VCard("", "", name, ps_text(pst, bag, 14865), ps_text(pst, bag, 14854), ps_text(pst, bag, 14916), ps_text(pst, bag, 14917), ps_text(pst, bag, 14853), nicknames, emails, phones, addresses, organisation, text_trim(ps_text(pst, bag, 14871)), "", text_trim(message.plain), birthday, urls, photo, kind, "", "individual", [], [], [])
     if card.name == "" and len(organisation) > 0:
         set card.name = organisation[0]
     if card.name == "" and len(emails) > 0:

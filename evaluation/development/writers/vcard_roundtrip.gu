@@ -1,0 +1,76 @@
+# Reads address books, writes every card as 4.0 and as 3.0, reads those and compares; then cards made
+# here with text that needs escaping, folding and quoting. One line for each card that did not come back
+# the same, then a count.
+import "std:vcard"
+import "std:text"
+
+# The version and the line breaks of kept lines are what was asked for, not part of the comparison.
+fn as_written(card: VCard, version: Text) -> VCard:
+    var next = card
+    set next.version = version
+    return next
+
+fn check(label: Text, cards: List[VCard]) -> Int:
+    var checked = 0
+    for version in ["4.0", "3.0"]:
+        match vcard_write(cards, version):
+            Err(problem):
+                print(label + " " + version + " not written: " + problem.message)
+            Ok(written):
+                for line in text_split(written, "\r\n"):
+                    if len(bytes_from_text(line)) > 75 and text_find(line, "QUOTED-PRINTABLE", 0) < 0:
+                        print(label + " " + version + " long line")
+                match vcard_parse(bytes_from_text(written), vcard_limits_default()):
+                    Err(problem):
+                        print(label + " " + version + " not read: " + problem.message)
+                    Ok(back):
+                        if len(back.cards) != len(cards) or len(back.unread) != 0:
+                            print(label + " " + version + " cards differ in number")
+                            continue
+                        for index in range(0, len(cards)):
+                            set checked = checked + 1
+                            if back.cards[index] != as_written(cards[index], version):
+                                print(label + " " + version + " differs")
+                                print(as_written(cards[index], version))
+                                print(back.cards[index])
+    return checked
+
+fn hard_cards() -> List[VCard]:
+    var card = vcard_new("Zoë Ünsal; the, \\ first\nsecond line with a long tail ✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓")
+    set card.family = "O;Neil\\"
+    set card.given = "Zoë"
+    set card.nicknames = ["a;b", "c,d", "e\nf"]
+    set card.emails = [VCardValue("zoe@x.example", ["home", "a;b", "say \"hi\" ^here"], true), VCardValue("z2@x.example", [], false)]
+    set card.phones = [VCardValue("+1 (555) 010-0000", ["cell"], false)]
+    set card.addresses = [VCardAddress("", "Flat 2; left", "1, Long Road", "Town", "", "AB1 2CD", "UK", ["work"], true)]
+    set card.organisation = ["Acme; Ltd", "R,D"]
+    set card.title = "Head: of things"
+    set card.role = "r"
+    set card.note = "line one\nline two\\n; , : \\"
+    set card.birthday = "--0412"
+    set card.urls = [VCardValue("https://x.example/a,b;c?d=1", [], false)]
+    set card.photo = bytes_from_text("not really a picture, but long enough to be folded over more than one line of the file")
+    set card.photo_type = "image/png"
+    set card.kind = "individual"
+    set card.categories = ["friends, close", "x"]
+    set card.uid = "urn:uuid:1234"
+    set card.unknown = ["X-THING", "IMPP"]
+    set card.other = ["X-THING;A=b:kept \\, as written and folded because it is much longer than a line is allowed to be, ✓✓✓✓", "IMPP:xmpp:z@x.example"]
+    var away = vcard_new("Photo Elsewhere")
+    set away.photo_url = "https://x.example/p.jpg"
+    return [card, away]
+
+fn main() -> Int:
+    var checked = check("made", hard_cards())
+    for path in args():
+        match read_bytes(path):
+            Err(problem):
+                print(path + " cannot be read")
+            Ok(data):
+                match vcard_parse(data, vcard_limits_default()):
+                    Err(problem):
+                        print(path + " not read: " + problem.message)
+                    Ok(found):
+                        set checked = checked + check(path, found.cards)
+    print(f"cards written and read back: {checked}")
+    return 0
