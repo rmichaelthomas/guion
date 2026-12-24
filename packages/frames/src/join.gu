@@ -517,8 +517,12 @@ fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, option
     let widen = options.how == "right" or options.how == "outer"
     var out: List[Column] = []
     var index_names: List[Text] = []
+    # Every left row once and in order (a left join on unique right keys): its columns are kept as they are.
+    let left_in_place = array_size(pairs.left) == left_rows and array_all(array_eq(pairs.left, array_i64_range(0, left_rows, 1)))
     for column in left_columns:
-        var made = gather(column, pairs.left)
+        var made = column
+        if not left_in_place:
+            set made = gather(column, pairs.left)
         var name = column_name(column)
         match map_get(partner, name):
             Some(other):
@@ -531,7 +535,9 @@ fn merge_assemble(left: Frame, right: Frame, plan: KeyPlan, pairs: Pairs, option
                         # every row comes from the right: pandas keeps the right key's unit
                         set made = column_as_unit(made, column_unit(other))?
                 else:
-                    set made = gather(merge_key_column(column, other, pairs, options.how, exact_merge)?, pairs.left)
+                    set made = merge_key_column(column, other, pairs, options.how, exact_merge)?
+                    if not left_in_place:
+                        set made = gather(made, pairs.left)
             None:
                 if list_contains(right_taken, name):
                     set name = name + options.suffix_left
