@@ -1302,7 +1302,7 @@ A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benc
 
 | Lane | Guion | pandas | Guion / pandas |
 |---|---|---|---|
-| xlsx read | 9,970 | 3,820 | 2.6 |
+| xlsx read | 719 | 3,980 | 0.18 |
 | xlsx write | 1,509 | 5,910 | 0.26 |
 | SQL read, 1,000,000 rows | 219 | 823 | 0.27 |
 | SQL write, 1,000,000 rows | 377 | 879 | 0.43 |
@@ -1310,7 +1310,7 @@ A 100,000-row, 10-column table as xlsx, XML and HTML, and the 1,000,000-row benc
 | HTML read (`read_html`) | 4,943 | 3,194 | 1.5 |
 | Parquet read with a filter | 39 | 15.0 | 2.6 |
 
-Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); Reading an xlsx sheet takes 9.7 s of which most is the event reader of the sheet's XML (about 2 million cells); it does not use the text-cell rule set for numbers.
+Text cells are read as typed columns by one native function (`native_text_parse_column`) that applies the delimited-file reader's rules, so a CSV file and the cells of an HTML table, an XML document or the clipboard agree on which texts are missing, how numbers and booleans are written and which kind a column has; the older reading in Guion (`cells_column_in_guion`) is kept for the rules the native one does not take (a fixed kind, extra boolean texts, dates), and `tests_cells_native.gu` compares the two over random columns. HTML pages are parsed by a native tokenizer and tree builder (`native_html_parse`); An xlsx sheet and its shared strings are scanned natively (`native_xlsx_sheet`, `native_xlsx_shared_strings`) into a dense grid that becomes columns with array kernels; the readings in Guion are kept, and `tests_xlsx_native.gu` compares the two over random and damaged parts. The xlsx read row was measured on its own, after the other rows.
 
 ### Differences from pandas
 

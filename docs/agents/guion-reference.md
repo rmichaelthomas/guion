@@ -727,6 +727,8 @@ native_unicode_segments(Text, Text) -> Result[List[Text], Record[StdError]]
 native_unicode_sort_key(Text, Text) -> Result[Bytes, Record[StdError]]
 native_unicode_version() -> Text
 native_unicode_width(Text) -> Int
+native_xlsx_shared_strings(Bytes, List[Int]) -> Result[List[Text], Record[StdError]]
+native_xlsx_sheet(Bytes, List[Int], List[Int], List[Text], Int) -> Result[Record[XlsxCells], Record[StdError]]
 native_xml_append_element(XmlDocument, Int, Text, Text, Text) -> Result[Int, Record[StdError]]
 native_xml_append_text(XmlDocument, Int, Text) -> Result[Int, Record[StdError]]
 native_xml_attribute(XmlDocument, Int, Text, Text) -> Option[Text]
@@ -2773,4 +2775,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:62042225b530be74a6effe5c35c4581e5480f49b1f562f311ff2b25b4976b300. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:e6fbb88ab80385507b7d93f622da47b6be9c0f98313b9aa65c18091c6a3a8ce8. Validated by `cargo xtask agent-reference --check`. -->

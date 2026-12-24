@@ -4,6 +4,7 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- Frames: reading `.xlsx` is several times faster. A sheet's XML and its shared strings are read by two native functions, `native_xlsx_sheet` and `native_xlsx_shared_strings` (Frames function codes 56 and 57, artifact format 118, run by the browser VM as well), with the same cells, errors and limit faults as the reading in Guion, which is kept and compared with them over random and damaged parts. The step from the cells to columns, which `.xls` and `.xlsb` share, uses array kernels.
 - New modules `std:imap` and `std:smtp`: reading mail from a server and handing mail to one, as state machines with no socket of their own. `std:mbox`, `std:vcard` and `std:pst`: mailbox files, contact files and Outlook's `.pst` and `.ost` files. All five are written in Guion, with no new instruction and no artifact format change. See the [reference](docs/reference.md).
 - `calendar_parse_full` in `std:calendar` gives an event's place, description, people, reminder and changed times, and names the events it cannot read instead of refusing the calendar.
 - `fs_read_range` in `std:fs` reads part of a file.

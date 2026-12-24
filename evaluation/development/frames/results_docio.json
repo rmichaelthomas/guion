@@ -3,9 +3,9 @@
   "runs": 3,
   "lanes": {
     "xlsx_read": {
-      "guion_ms": 9970.0,
-      "pandas_ms": 3819.681292050518,
-      "guion_over_pandas": 2.61016541373477,
+      "guion_ms": 719.0,
+      "pandas_ms": 3980.0,
+      "guion_over_pandas": 0.1806532663316583,
       "checksum": 50090494887.999
     },
     "xlsx_write": {
