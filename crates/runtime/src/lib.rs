@@ -6085,7 +6085,7 @@ impl Instance {
 
     fn shared_http_client(&mut self, span: Span) -> Result<Arc<HostHttpClient>, RuntimeError> {
         if self.http.is_none() {
-            let client = HostHttpClient::new(self.policy.max_parallelism)
+            let client = HostHttpClient::new()
                 .map_err(|error| RuntimeError::new("R_HTTP_CLIENT", error, span))?;
             self.http = Some(Arc::new(client));
         }
@@ -14951,7 +14951,7 @@ unsafe extern "C" fn native_print(arena: *mut NativeListArena, value: i64, kind:
 }
 
 fn http_effect_target(method: &str, url: &str) -> String {
-    let host = reqwest::Url::parse(url)
+    let host = guion_http::Url::parse(url)
         .ok()
         .and_then(|url| {
             let host = url.host_str()?;

@@ -28,6 +28,7 @@ mod scratch;
 mod source_run_cache;
 mod templates;
 mod terms;
+mod web;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: pool_alloc::PoolAllocator = pool_alloc::PoolAllocator;
@@ -3217,7 +3218,7 @@ fn library_literal_hosts(
                     .iter()
                     .any(|scheme| text.starts_with(scheme))
                 {
-                    reqwest::Url::parse(text)
+                    guion_http::Url::parse(text)
                         .ok()
                         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
                 } else {
