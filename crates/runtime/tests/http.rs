@@ -1420,9 +1420,12 @@ fn a_redirect_to_the_dotted_name_or_to_credentials_is_not_followed() {
         ("http://localhost.:{port}/next", "changed origin"),
         (
             "http://user:secret@localhost:{port}/next",
-            "R_HTTP_REDIRECT",
+            "redirect URL carries credentials",
         ),
-        ("http://user@localhost:{port}/next", "R_HTTP_REDIRECT"),
+        (
+            "http://user@localhost:{port}/next",
+            "redirect URL carries credentials",
+        ),
     ] {
         let (port, requests) = serve_recording(move |port| {
             let location = location.replace("{port}", &port.to_string());
