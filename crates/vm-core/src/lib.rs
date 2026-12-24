@@ -2110,7 +2110,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         instruction.span,
                     )
                 })?;
-                let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
+                let entry = match (values.get_text(&key), nested_key.as_deref()) {
                     (Some(Value::Record(name, fields)), None) => Some((name, fields)),
                     (Some(Value::Map(inner)), Some(inner_key)) => match inner.get(inner_key) {
                         Some(Value::Record(name, fields)) => Some((name, fields)),
@@ -2211,7 +2211,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                     return Err(error);
                 }
-                let entry = match (values.get(key.as_ref()), nested_key.as_deref()) {
+                let entry = match (values.get_text(&key), nested_key.as_deref()) {
                     (Some(Value::Record(name, fields)), None) => Some((name, fields)),
                     (Some(Value::Map(inner)), Some(inner_key)) => match inner.get(inner_key) {
                         Some(Value::Record(name, fields)) => Some((name, fields)),
@@ -2277,7 +2277,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     let (record_fields_shared, record_field_count) = if let Some(inner_key) =
                         nested_key.as_deref()
                     {
-                        let Some(Value::Map(inner)) = items.get(key.as_ref()) else {
+                        let Some(Value::Map(inner)) = items.get_text(&key) else {
                             return Err(RuntimeError::new(
                                 "R_MAP_KEY",
                                 format!("map_record_set key `{key}` is missing or is not a Map"),
@@ -2303,7 +2303,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         }
                         (map_shared || inner_will_copy || fields_shared, fields.len())
                     } else {
-                        let Some(Value::Record(_, fields)) = items.get(key.as_ref()) else {
+                        let Some(Value::Record(_, fields)) = items.get_text(&key) else {
                             return Err(RuntimeError::new(
                                 "R_MAP_KEY",
                                 format!("map_record_set key `{key}` is missing or is not a record"),
@@ -2352,7 +2352,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 let mut map_copy_bytes = map_clone_allocation(values.as_ref(), None, &Value::Unit);
                 let mut record_fields = None;
                 if let Some(inner_key) = nested_key.as_deref() {
-                    let Some(Value::Map(inner)) = values.get(key.as_ref()) else {
+                    let Some(Value::Map(inner)) = values.get_text(&key) else {
                         unreachable!("map_record_set target was checked before mutation")
                     };
                     let Some(Value::Record(_, fields)) = inner.get(inner_key) else {
@@ -2364,7 +2364,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         &Value::Unit,
                     ));
                     record_fields = Some(fields.len());
-                } else if let Some(Value::Record(_, fields)) = values.get(key.as_ref()) {
+                } else if let Some(Value::Record(_, fields)) = values.get_text(&key) {
                     record_fields = Some(fields.len());
                 }
                 let record_copy_bytes = record_fields.map_or(0, |count| {
@@ -2459,7 +2459,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         .map(|(parent_slot, parent_key)| (child_slot, parent_slot, parent_key))
                     })
                 {
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     if !contains_key && values.len() >= limits.max_collection_items {
                         return Err(RuntimeError::new(
                             "R_COLLECTION_LIMIT",
@@ -2540,7 +2540,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 if let Some((parent_slot, parent_key)) =
                     unique_nested_map_update_target(&f.code, ip, &stack, &locals, &values)
                 {
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     if !contains_key && values.len() >= limits.max_collection_items {
                         return Err(RuntimeError::new(
                             "R_COLLECTION_LIMIT",
@@ -2686,8 +2686,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                     push_stack!(Value::Map(Shared::clone(items)));
                     continue;
                 }
-                if !values.contains_key(key.as_ref()) && values.len() >= limits.max_collection_items
-                {
+                if !values.contains_text(&key) && values.len() >= limits.max_collection_items {
                     return Err(RuntimeError::new(
                         "R_COLLECTION_LIMIT",
                         "map exceeds the configured item limit",
@@ -2703,7 +2702,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                 }
                 if Shared::strong_count(&values) == 1 {
                     // Sole owner: update in place, charging only what a unique map is charged.
-                    let contains_key = values.contains_key(key.as_ref());
+                    let contains_key = values.contains_text(&key);
                     let allocation = if contains_key {
                         0
                     } else {
@@ -2759,7 +2758,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         ));
                     }
                 };
-                push_stack!(Value::Bool(values.contains_key(key.as_ref())));
+                push_stack!(Value::Bool(values.contains_text(&key)));
             }
             Op::Length => {
                 let len = match pop!() {
@@ -3670,7 +3669,7 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         push_stack!(value);
                     }
                     (Value::Map(items), Value::Text(key)) => {
-                        let value = items.get(key.as_ref()).cloned().ok_or_else(|| {
+                        let value = items.get_text(&key).cloned().ok_or_else(|| {
                             RuntimeError::new(
                                 "R_MAP_KEY_MISSING",
                                 format!("map has no key `{key}`"),
@@ -6862,7 +6861,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
 
 #[inline]
 fn replace_map_value(values: &mut TextMap, key: &SharedText, value: Value) {
-    if let Some(existing_value) = values.get_mut(key) {
+    if let Some(existing_value) = values.get_text_mut(key) {
         *existing_value = value;
     } else {
         values.insert(SharedText::clone(key), value);
@@ -7061,12 +7060,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 item_count: items.len(),
                 oversized_integer: false,
                 allocation_bytes: size_of::<SharedJson>()
-                    .saturating_add(size_of::<Vec<Shared<SharedJson>>>())
-                    .saturating_add(
-                        items
-                            .capacity()
-                            .saturating_mul(size_of::<Shared<SharedJson>>()),
-                    ),
+                    .saturating_add(json_array_bytes(items.capacity())),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for item in items.iter() {
@@ -7083,8 +7077,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 depth: 1,
                 item_count: items.len(),
                 oversized_integer: false,
-                allocation_bytes: size_of::<SharedJson>()
-                    .saturating_add(size_of::<guion_json::Members<String, Shared<SharedJson>>>()),
+                allocation_bytes: size_of::<SharedJson>().saturating_add(json_object_bytes()),
                 encoded_len: 2usize.saturating_add(items.len().saturating_sub(1)),
             };
             for (key, child_value) in items.iter() {
@@ -7094,8 +7087,7 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
                 metrics.oversized_integer |= child.oversized_integer;
                 metrics.allocation_bytes = metrics
                     .allocation_bytes
-                    .saturating_add(size_of::<String>() + key.len())
-                    .saturating_add(size_of::<Shared<SharedJson>>() * 3);
+                    .saturating_add(json_member_bytes(key));
                 metrics.encoded_len = metrics
                     .encoded_len
                     .saturating_add(encoded_json_string_len(key))
@@ -7105,6 +7097,39 @@ pub fn shared_json_metrics(value: &SharedJson, max_integer_digits: usize) -> Jso
             metrics
         }
     }
+}
+
+/// What a shared JSON array is charged beyond its node: the list and its slots. These charges are
+/// the language's accounting and stay as they are whatever the value's layout.
+#[inline]
+pub(crate) fn json_array_bytes(capacity: usize) -> usize {
+    size_of::<Vec<Shared<SharedJson>>>()
+        .saturating_add(capacity.saturating_mul(size_of::<Shared<SharedJson>>()))
+}
+
+/// What a shared JSON object is charged beyond its node, without its members.
+#[inline]
+pub(crate) fn json_object_bytes() -> usize {
+    size_of::<guion_json::Members<String, Shared<SharedJson>>>()
+}
+
+/// What one member of a shared JSON object is charged beyond its value.
+#[inline]
+pub(crate) fn json_member_bytes(key: &str) -> usize {
+    (size_of::<String>() + key.len()).saturating_add(size_of::<Shared<SharedJson>>() * 3)
+}
+
+/// [`finish_shared_json`] for a value measured while it was built.
+pub fn finish_measured_json(
+    value: SharedJson,
+    metrics: &JsonMetrics,
+    limits: &VmLimits,
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    validate_json_metrics(metrics, limits, span)?;
+    charge_allocation(budget, metrics.allocation_bytes, span)?;
+    Ok(Value::Json(Shared::new(value)))
 }
 
 pub fn finish_shared_json(

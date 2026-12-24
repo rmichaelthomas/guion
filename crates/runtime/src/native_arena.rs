@@ -694,21 +694,12 @@ pub(crate) struct NativeRecordLookup {
     /// Per function, which operands of each text concatenation are temporaries no one else
     /// holds (see `native_backend::text_temporary_operands`); computed on first use.
     text_plans: Vec<std::sync::OnceLock<Vec<u8>>>,
-    /// Which functions are made into values, computed on first use.
-    value_targets: std::sync::OnceLock<Vec<usize>>,
     /// Per function, which operands end with the instruction they are given to
     /// (`native_backend::released_operands`); computed on first use.
     released_plans: Vec<std::sync::OnceLock<Vec<u8>>>,
 }
 
 impl NativeRecordLookup {
-    fn is_value_target(&self, function: usize) -> bool {
-        self.value_targets
-            .get_or_init(|| native_backend::function_value_targets(&self.artifact.functions))
-            .binary_search(&function)
-            .is_ok()
-    }
-
     fn new(artifact: Arc<Artifact>) -> Self {
         let records = &artifact.records;
         let mut by_name = HashMap::with_capacity(records.len());
@@ -730,7 +721,6 @@ impl NativeRecordLookup {
             artifact,
             by_name,
             array_plans,
-            value_targets: std::sync::OnceLock::new(),
             text_plans,
             released_plans,
         }
@@ -4606,19 +4596,14 @@ impl NativeListArena {
                 // `return a + b` lets the function's names for `a` go first, so the interpreter
                 // extends a growable text that nothing else holds and charges only `b`; who
                 // else holds it cannot be told here, so the interpreter makes that one. What it
-                // makes where it cannot extend is growable. A call through a function value
-                // lets nothing go, so a function made into one always copies.
+                // makes where it cannot extend is growable.
                 let returned = runtime
                     .artifact
                     .functions
                     .get(usize::try_from(request.function_index).ok()?)?
                     .code
                     .get(usize::try_from(request.instruction_index).ok()? + 1)
-                    .is_some_and(|next| matches!(next.op, Op::Return))
-                    && !self
-                        .record_lookup
-                        .as_ref()?
-                        .is_value_target(usize::try_from(request.function_index).ok()?);
+                    .is_some_and(|next| matches!(next.op, Op::Return));
                 if returned && left.appends_in_place() {
                     return None;
                 }
@@ -5428,7 +5413,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                let value = map.get(key.as_ref())?.clone();
+                let value = map.get_text(key)?.clone();
                 if !self.charge(cloned_value_allocation(&value)) {
                     return None;
                 }
@@ -5520,7 +5505,7 @@ impl NativeListArena {
                 {
                     if let Some(existing) = place
                         .and_then(|place| self.sole_map_mut(place))
-                        .and_then(|map| map.get_mut(&key))
+                        .and_then(|map| map.get_text_mut(&key))
                     {
                         *existing = value;
                         return Some(map_handle);
@@ -5532,7 +5517,7 @@ impl NativeListArena {
                     else {
                         return None;
                     };
-                    let contains_key = map.contains_key(&key);
+                    let contains_key = map.contains_text(&key);
                     let clone_allocation = if sole {
                         if contains_key {
                             0
@@ -5574,7 +5559,7 @@ impl NativeListArena {
                     return None;
                 };
                 let mut updated = map.as_ref().clone();
-                if let Some(existing) = updated.get_mut(&key) {
+                if let Some(existing) = updated.get_text_mut(&key) {
                     *existing = value;
                 } else {
                     updated.insert(key, value);
@@ -5803,7 +5788,7 @@ impl NativeListArena {
                 else {
                     return None;
                 };
-                return Some(i64::from(map.contains_key(key.as_ref())));
+                return Some(i64::from(map.contains_text(key)));
             }
             Op::JsonText => {
                 if arguments.len() != 1 || argument_tags != [4] || result_tag != 4 {
@@ -6782,7 +6767,7 @@ impl NativeListArena {
                     .runtime_profile
                     .as_ref()
                     .map(|_| Instant::now());
-                let parsed = parse_unique_shared_json(source);
+                let parsed = parse_unique_measured_json(source, runtime.limits.max_integer_digits);
                 if let (Some(profile), Some(started)) =
                     (&runtime.budget.runtime_profile, parse_started)
                 {
@@ -6791,10 +6776,11 @@ impl NativeListArena {
                     );
                 }
                 match parsed {
-                    Ok(value) => {
+                    Ok((value, metrics)) => {
                         let tally = runtime.budget.begin_tally();
-                        let parsed = finish_shared_json(
+                        let parsed = finish_measured_json(
                             value,
+                            &metrics,
                             &runtime.limits,
                             runtime.budget.as_ref(),
                             span,

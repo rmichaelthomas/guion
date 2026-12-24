@@ -6,7 +6,8 @@
 
 mod sort_support;
 
-use sort_support::{build_artifact, policy, same_tiers};
+use guion_runtime::HostPolicy;
+use sort_support::{build_artifact, policy, same_tiers, smallest, with_allocation, with_steps};
 
 /// Loops whose work is value bridges are left to the interpreter, which is faster at them. These
 /// tests compare the machine code for them all the same.
@@ -213,18 +214,26 @@ fn main() -> Int:
     }
 }
 
-/// `return a + b` extends `a` in place only where the interpreter does: a call through a
-/// function value lets go of nothing, a direct `set s = f(s)` does.
+/// `return a + b` extends `a` in place where nothing else holds it. Through a function value
+/// that depends on whether the caller still holds the argument, so the two tiers must charge the
+/// same for a held text and for a temporary one.
 #[cfg(feature = "jit")]
 #[test]
 fn a_returned_concatenation_is_charged_as_the_interpreter_charges_it() {
-    for (label, call) in [
-        ("through-a-value", "f(s, i)"),
-        ("direct", "add(add(\"\", i) + s, i)"),
+    for (label, call, native) in [
+        ("held-through-a-value", "f(s, i)", false),
+        ("temporary-through-a-value", "s + f(grown(40), i)", false),
+        ("direct", "add(add(\"\", i) + s, i)", false),
     ] {
         let source = format!(
             "fn add(a: Text, b: Int) -> Text:
     return a + \"ab\"
+
+fn grown(n: Int) -> Text:
+    var t = \"\"
+    for i in range(0, n):
+        set t = t + \"x\"
+    return t
 
 fn main() -> Int:
     let f = add
@@ -237,8 +246,14 @@ fn main() -> Int:
     return 0
 "
         );
-        // Only the call through a value is sure to run in machine code.
         compile_value_bound_loops();
-        same_tiers(label, &source, label == "through-a-value").unwrap();
+        same_tiers(label, &source, native).unwrap();
+        for make in [&with_allocation as &dyn Fn(u64) -> HostPolicy, &with_steps] {
+            assert_eq!(
+                smallest(true, &source, make, 1 << 26),
+                smallest(false, &source, make, 1 << 26),
+                "{label}"
+            );
+        }
     }
 }

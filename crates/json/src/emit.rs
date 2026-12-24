@@ -588,7 +588,7 @@ impl Emitter for ValueEmitter {
     }
 
     fn number_text(&mut self, text: &str) {
-        self.push(Value::Number(Number::from_text(text.to_owned())));
+        self.push(Value::Number(Number::from_text(text)));
     }
 
     fn string(&mut self, text: &str) {

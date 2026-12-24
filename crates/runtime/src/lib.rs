@@ -10,10 +10,11 @@ use guion_vm_core::ordering::{
 pub use guion_vm_core::CancellationToken;
 use guion_vm_core::{
     build_register_programs, charge_allocation, check_call_depth, cloned_value_allocation,
-    finish_json_value, finish_shared_json, host_function_name, map_clone_allocation, new_vm_frame,
-    opcode_profile_name, shared_json_push_local_allocation, shared_json_set_local_allocation,
-    value_matches, verify, Budget, FrameStart, HostCallAnswer, HostOpContext, OutputStream,
-    RegisterPrograms, RuntimeProfileCounters, VmFrame, VmHost, VmLimits,
+    finish_json_value, finish_measured_json, host_function_name, map_clone_allocation,
+    new_vm_frame, opcode_profile_name, shared_json_push_local_allocation,
+    shared_json_set_local_allocation, value_matches, verify, Budget, FrameStart, HostCallAnswer,
+    HostOpContext, OutputStream, RegisterPrograms, RuntimeProfileCounters, VmFrame, VmHost,
+    VmLimits,
 };
 pub use guion_vm_core::{live_memory, set_live_memory_probe};
 use std::{

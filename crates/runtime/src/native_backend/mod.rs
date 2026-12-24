@@ -6645,6 +6645,7 @@ fn native_eligibility_report(
         })
         .collect();
     let (value_users, value_bound) = value_bound_functions(&artifact.functions);
+    let value_targets = function_value_targets(&artifact.functions);
     let mut rejected: Vec<Option<NativeFunctionRejectionProfile>> = artifact
         .functions
         .iter()
@@ -6707,6 +6708,15 @@ fn native_eligibility_report(
                     name: function.name.clone(),
                     reason_code: "function_too_large".into(),
                     reason: "the function is too long, with too many locals or calls or too deep a stack, to be analysed for machine code".into(),
+                    blocking_instruction: None,
+                    blocking_callee: None,
+                });
+            }
+            if value_targets.binary_search(&index).is_ok() && returns_an_extension(function) {
+                return Some(NativeFunctionRejectionProfile {
+                    name: function.name.clone(),
+                    reason_code: "text_return_through_value".into(),
+                    reason: "a call through a function value may or may not hold the text this returns an extension of, which decides what the extension is charged, and only the interpreter can tell".into(),
                     blocking_instruction: None,
                     blocking_callee: None,
                 });
@@ -6884,6 +6894,20 @@ fn value_bound_instruction(function: &Function, users: &[bool]) -> Option<String
                         target + offset,
                         body[offset].op
                     )
+                })
+        })
+}
+
+/// Whether `function` returns a concatenation whose left side is not a constant. The
+/// interpreter lets the function's names go before making it, so it extends that side in place
+/// when nothing else holds it.
+fn returns_an_extension(function: &Function) -> bool {
+    function.result == Type::Text
+        && function.code.windows(2).enumerate().any(|(at, pair)| {
+            matches!((&pair[0].op, &pair[1].op), (Op::Add, Op::Return))
+                && !at.checked_sub(2).is_some_and(|left| {
+                    matches!(function.code[left].op, Op::Const(_))
+                        && matches!(function.code[at - 1].op, Op::Load(_) | Op::Const(_))
                 })
         })
 }
@@ -7350,7 +7374,7 @@ fn native_fn_type_ok(ty: &Type, records: &[guion_model::RecordDefinition]) -> bo
 
 /// Every function some `MakeFn` or `MakeClosure` names: the only functions a function value can
 /// call.
-pub(crate) fn function_value_targets(functions: &[Function]) -> Vec<usize> {
+fn function_value_targets(functions: &[Function]) -> Vec<usize> {
     let mut targets: Vec<usize> = functions
         .iter()
         .flat_map(|function| function.code.iter())

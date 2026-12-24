@@ -1338,19 +1338,8 @@ pub(super) fn run_registers<H: VmHost>(
         limits,
         depth,
     } = run;
-    // The hash of the last map key. Python keeps a string's hash in the string; a program
-    // tends to look one key up in several maps in a row, so this gets most of the same gain.
-    let mut last_key: Option<(SharedText, u64)> = None;
     loop {
         let instruction = &program.code[pc];
-        let mut key_hash = |key: &SharedText| match &last_key {
-            Some((last, hash)) if SharedText::ptr_eq(last, key) => *hash,
-            _ => {
-                let hash = TextMap::hash_key(key);
-                last_key = Some((SharedText::clone(key), hash));
-                hash
-            }
-        };
 
         macro_rules! exit {
             () => {{
@@ -1647,9 +1636,7 @@ pub(super) fn run_registers<H: VmHost>(
             Kind::GreaterEqual => compare!(i64::ge, f64::ge, |left, right| left >= right),
             Kind::Index => {
                 let item = match (read!(instruction.a), read!(instruction.b)) {
-                    (Value::Map(items), Value::Text(key)) => {
-                        items.get_hashed(key_hash(key), key.as_ref())
-                    }
+                    (Value::Map(items), Value::Text(key)) => items.get_text(key),
                     (Value::List(items), Value::Int(position)) => position
                         .small()
                         .and_then(|position| usize::try_from(position).ok())
@@ -1677,7 +1664,7 @@ pub(super) fn run_registers<H: VmHost>(
                 else {
                     exit!()
                 };
-                let value = items.get_hashed(key_hash(key), key.as_ref()).is_some();
+                let value = items.get_text(key).is_some();
                 commit!(0);
                 finish_bool!(value)
             }
@@ -1705,9 +1692,7 @@ pub(super) fn run_registers<H: VmHost>(
                         Some(Value::Text(key)) if key.len() <= limits.max_text_bytes => key,
                         _ => leave!(),
                     };
-                    let hash = key_hash(key);
-                    Shared::get_mut(&mut map)
-                        .and_then(|entries| entries.get_mut_hashed(hash, key.as_ref()))
+                    Shared::get_mut(&mut map).and_then(|entries| entries.get_text_mut(key))
                 };
                 let Some(existing) = existing else { leave!() };
                 let within_limits = match read_operand(program, locals, stack, instruction.c) {
@@ -1758,7 +1743,7 @@ pub(super) fn run_registers<H: VmHost>(
                 let Value::Text(key) = read!(instruction.b) else {
                     exit!()
                 };
-                let hash = key_hash(key);
+                let hash = key.key_hash();
                 if !add_to_map_entry(
                     program,
                     instruction,
