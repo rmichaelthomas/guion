@@ -59,12 +59,6 @@ mod constant_host;
 pub use constant_host::ConstantHost;
 pub mod csv_table;
 pub mod data;
-#[allow(
-    clippy::needless_range_loop,
-    clippy::manual_memcpy,
-    clippy::too_many_arguments,
-    clippy::type_complexity
-)]
 pub use guion_deflate as deflate;
 mod frames_hdf;
 mod frames_hdf_pack;
@@ -99,6 +93,7 @@ pub mod ordering;
 pub mod parallel;
 pub use parallel::run_on_pool;
 pub mod calendar_host;
+pub mod document_host;
 pub mod html_host;
 mod register;
 pub mod services;
@@ -5895,6 +5890,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Regex(function) => function.op_name(),
         Op::Xml(function) => function.op_name(),
         Op::Html(function) => function.op_name(),
+        Op::Document(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
         Op::Parquet(function) => function.op_name(),
         Op::Frames(function) => function.op_name(),

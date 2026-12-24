@@ -11017,6 +11017,34 @@
       }
     },
     {
+      "id": "opcode-document",
+      "kind": "opcode",
+      "name": "Document",
+      "owner_task": 5,
+      "source": "crates/model/src/lib.rs::Op",
+      "compiler_status": {
+        "bootstrap": "implemented_current_subset",
+        "self_hosted": "implemented_current_subset"
+      },
+      "coverage": {
+        "positive": {
+          "case_id": "opcode-document.positive",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "negative": {
+          "case_id": "opcode-document.negative",
+          "state": "implemented",
+          "owner_task": 5
+        },
+        "interaction": {
+          "case_id": "opcode-document.interaction",
+          "state": "implemented",
+          "owner_task": 5
+        }
+      }
+    },
+    {
       "id": "opcode-charset",
       "kind": "opcode",
       "name": "Charset",

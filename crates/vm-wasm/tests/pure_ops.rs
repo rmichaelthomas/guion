@@ -2277,3 +2277,44 @@ fn main() -> Int:
         ],
     )
 }
+
+#[test]
+fn browser_pdf_reading_matches_native() {
+    agree(
+        "pdf-read",
+        r#"import "std:pdf"
+
+fn build() -> Result[Bytes, StdError]:
+    var w = pdf_new()
+    let font = pdf_alloc(w)
+    set w = pdf_set(font.writer, font.number, "<</Type /Font /Subtype /Type1 /BaseFont /Times-Roman>>")?
+    let stream = pdf_alloc(w)
+    set w = pdf_set_stream(stream.writer, stream.number, "", bytes_from_text("BT /F1 12 Tf 72 700 Td (first line) Tj 0 -14 Td (second) Tj ET"), true)?
+    let page = pdf_alloc(w)
+    let pages = pdf_alloc(page.writer)
+    set w = pdf_set(pages.writer, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 200 800] /Contents {pdf_ref(stream.number)} /Resources <</Font <</F1 {pdf_ref(font.number)}>>>>>>")?
+    set w = pdf_set(w, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>")?
+    let catalog = pdf_alloc(w)
+    set w = pdf_set(catalog.writer, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)}>>")?
+    let file = pdf_finish(w, catalog.number, 0, bytes_from_text("0123456789abcdef"))?
+    return Ok(file.bytes)
+
+fn problem() -> Text:
+    match pdf_info(bytes_from_text("junk")):
+        Err(e):
+            return e.code
+        Ok(c):
+            return c.version
+
+fn transcript() -> Text:
+    let data = unwrap(build())
+    let runs = unwrap(pdf_page_runs(data, 1))
+    return f"{unwrap(pdf_page_texts(data))}|{runs[1].y}|{runs[0].font}|{problem()}"
+
+fn main() -> Int:
+    return 0
+"#,
+        "transcript",
+        &["first line\nsecond", "|686|Times-Roman|E_PDF_READ"],
+    )
+}

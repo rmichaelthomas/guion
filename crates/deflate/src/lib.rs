@@ -3,6 +3,13 @@
 //! levels 0 to 9 on zlib's strategy. Everything here is safe Rust, with no outside library, and
 //! the same code serves `std:compress`, HTTP bodies, Parquet pages and zip archives.
 
+#![allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::too_many_arguments,
+    clippy::type_complexity
+)]
+
 pub mod crc;
 mod encode;
 mod failure;
@@ -480,6 +487,24 @@ pub fn inflate_gzip(data: &[u8], limit: u64) -> Result<Vec<u8>, CompressFailure>
     }
     inf.out.truncate(inf.op);
     Ok(inf.out)
+}
+
+/// Inflates what it can of a zlib stream (or a raw deflate stream without the header), ignoring
+/// the checksum, a cut-off end and bytes after it: for readers of damaged files. The flag is true
+/// when the output would pass `limit`.
+pub fn inflate_lenient(data: &[u8], limit: u64) -> (Vec<u8>, bool) {
+    let header = match frame::parse_zlib_header(data) {
+        Ok(Some(n)) => n,
+        _ => 0,
+    };
+    let mut inf = Inflater::new();
+    inf.reserve_to(initial_size(None, data.len(), limit));
+    let over = matches!(
+        inflate_stream(&mut inf, &data[header..], limit, "zlib"),
+        Err(error) if error.code == "E_COMPRESS_LIMIT"
+    );
+    inf.out.truncate(inf.op);
+    (inf.out, over)
 }
 
 /// Inflates in memory in the given format.

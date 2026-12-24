@@ -6,8 +6,9 @@ import "std:math"
 import "std:text"
 import "std:xml"
 
-# std:pdf: a PDF 2.0 writer (ISO 32000-2:2020) and a narrow reader for incremental updates and
-# signatures. Written in Guion over std:compress; no artifact format.
+# std:pdf: a PDF 2.0 writer (ISO 32000-2:2020), a reader for what a PDF says (its text with
+# positions, pages, outline and metadata; artifact format 118), and a reader for incremental
+# updates and signatures. The writer and the signature reader are written in Guion over std:compress.
 #
 # ---- Writing -------------------------------------------------------------------------------------
 #
@@ -60,16 +61,50 @@ import "std:xml"
 #
 # ---- Reading -------------------------------------------------------------------------------------
 #
-# pdf_revisions(bytes) lists the byte length of each revision: the offset just past each `%%EOF` and
-# its end-of-line marker, in file order. pdf_signatures(bytes) lists every signature dictionary's
-# /ByteRange, /Contents (the DER, trailing zero padding removed) and /SubFilter, found by scanning the
-# file for /ByteRange; signature dictionaries inside compressed object streams are not found. Nothing
-# else is parsed: no content, no rendering.
+# What a file says. pdf_info(data) gives the version, the page sizes, the document information, the
+# XMP packet and the outline, and reads no page content. pdf_page_texts(data) gives the text of
+# every page, pdf_page_text(data, page) of one (pages are counted from 1), and pdf_page_runs(data,
+# page) the positioned runs of one page, so a caller can rebuild lines and tables. pdf_read(data,
+# options) asks for any of this at once; the other functions call it.
+#
+# Reading order. Glyphs on one baseline make a line; a gap between glyphs makes a space; lines read
+# from top to bottom. Where two or more columns of running text stand side by side, each column is
+# read before the next, and a heading across them divides them. Cells of a table are not columns: a
+# row of a table is one line. Text set at a quarter turn follows the upright text. Hyphenation is
+# left as written, ligatures and Arabic presentation forms become their letters, and right-to-left
+# runs are put in reading order by the runs of each line (not the whole of UAX #9).
+# Marked content with ActualText gives that text.
+#
+# Runs. A PdfRun is a stretch of one line in one font and size: x and y are its start on the
+# baseline, in points from the lower left corner of the page as shown (its crop box, rotation
+# applied); width is its length along the baseline, size the font size as it appears, and font the
+# font's name without a subset tag.
+#
+# Text comes from a font's ToUnicode map, its encoding and glyph names, the predefined CJK CMaps,
+# or the embedded TrueType, CFF or Type 1 program. A glyph nothing names is U+FFFD in a composite
+# font and nothing in a simple one. A scanned page with no text layer has no text: there is no OCR.
+#
+# Damaged files are read as far as they can be: a broken cross-reference table is rebuilt by
+# scanning the file. A file encrypted with the standard security handler (revisions 2 to 6) and an
+# empty user password reads as usual; one that needs a password is E_PDF_PASSWORD until
+# options.password gives the user or the owner password. Other handlers are E_PDF_UNSUPPORTED.
+#
+# Limits (PdfLimits; pdf_limits_default gives the values in brackets): max_bytes the file [512 MiB],
+# max_decoded_bytes all streams decoded in one read [1 GiB, and never more than the allocation
+# limit], max_objects [2,000,000], max_pages [100,000], max_glyphs [10,000,000] and max_text_bytes
+# the text returned [128 MiB]. Over a limit is E_PDF_LIMIT.
+#
+# Revisions and signatures. pdf_revisions(bytes) lists the byte length of each revision: the offset
+# just past each `%%EOF` and its end-of-line marker, in file order. pdf_signatures(bytes) lists every
+# signature dictionary's /ByteRange, /Contents (the DER, trailing zero padding removed) and
+# /SubFilter, found by scanning the file for /ByteRange; signature dictionaries inside compressed
+# object streams are not found.
 #
 # Errors: E_PDF_ARGUMENT (an object number not allocated, a slot or capacity that is out of range, a
 # slot content with a line break or too long), E_PDF_IMAGE (an image this module does not read:
 # interlaced PNG, 16-bit PNG with alpha, a JPEG with no frame header), E_PDF_SIGNATURE (no signature
-# placeholder, or DER larger than the hole) and E_PDF_READ (bytes the reader cannot follow).
+# placeholder, or DER larger than the hole), E_PDF_READ (bytes the reader cannot follow),
+# E_PDF_PASSWORD, E_PDF_UNSUPPORTED and E_PDF_LIMIT.
 
 pub record PdfObject:
     present: Bool
@@ -143,6 +178,60 @@ pub record PdfStructure:
 pub record PdfGlyphText:
     glyph: Int
     text: Text
+
+pub record PdfRun:
+    text: Text
+    x: Float64
+    y: Float64
+    width: Float64
+    size: Float64
+    font: Text
+
+pub record PdfPageContent:
+    number: Int
+    # The size of the page as shown, in points.
+    width: Float64
+    height: Float64
+    rotation: Int
+    text: Text
+    runs: List[PdfRun]
+
+pub record PdfBookmark:
+    title: Text
+    # 1 for the top level.
+    level: Int
+    # 0 when the bookmark leads to no page of this file.
+    page: Int
+
+pub record PdfContent:
+    version: Text
+    encrypted: Bool
+    page_count: Int
+    pages: List[PdfPageContent]
+    # The document information dictionary: Title, Author, Subject, Keywords, Creator, Producer,
+    # CreationDate, ModDate and any other text entry, as written.
+    info: Map[Text, Text]
+    # The XMP metadata packet, or "".
+    xmp: Text
+    outline: List[PdfBookmark]
+
+pub record PdfLimits:
+    max_bytes: Int
+    max_decoded_bytes: Int
+    max_objects: Int
+    max_pages: Int
+    max_glyphs: Int
+    max_text_bytes: Int
+
+pub record PdfReadOptions:
+    password: Text
+    text: Bool
+    runs: Bool
+    outline: Bool
+    # The first page to read, counted from 1, and how many (0 for all that follow).
+    first_page: Int
+    page_count: Int
+    limits: PdfLimits
 
 # ---- Syntax helpers -------------------------------------------------------------------------------
 
@@ -1078,3 +1167,51 @@ pub fn pdf_signatures(data: Bytes) -> Result[List[PdfSignature], StdError]:
         set out = list_push(out, PdfSignature(nums, bytes_slice(der, 0, used), sub))
         set at = find_from(data, key, at + 1)
     return Ok(out)
+
+# ---- What a file says -----------------------------------------------------------------------------
+
+pub fn pdf_limits_default() -> PdfLimits:
+    return PdfLimits(536870912, 1073741824, 2000000, 100000, 10000000, 134217728)
+
+# Text and outline of every page, no runs.
+pub fn pdf_read_options_default() -> PdfReadOptions:
+    return PdfReadOptions("", true, false, true, 1, 0, pdf_limits_default())
+
+pub fn pdf_read(data: Bytes, options: PdfReadOptions) -> Result[PdfContent, StdError]:
+    if options.first_page < 1 or options.page_count < 0:
+        return Err(std_error("E_PDF_ARGUMENT", "pages are counted from 1"))
+    var parts = 0
+    if options.text:
+        set parts = parts + 1
+    if options.runs:
+        set parts = parts + 2
+    if options.outline:
+        set parts = parts + 4
+    let limits = options.limits
+    let bounds = [limits.max_bytes, limits.max_decoded_bytes, limits.max_objects, limits.max_pages, limits.max_glyphs, limits.max_text_bytes]
+    return native_pdf_read(data, options.password, parts, options.first_page - 1, options.page_count, bounds)
+
+# Page sizes, information, XMP and outline, without reading any page's content.
+pub fn pdf_info(data: Bytes, password: Text = "") -> Result[PdfContent, StdError]:
+    return pdf_read(data, PdfReadOptions(password, false, false, true, 1, 0, pdf_limits_default()))
+
+pub fn pdf_page_texts(data: Bytes, password: Text = "") -> Result[List[Text], StdError]:
+    let content = pdf_read(data, PdfReadOptions(password, true, false, false, 1, 0, pdf_limits_default()))?
+    var out: List[Text] = []
+    for page in content.pages:
+        set out = list_push(out, page.text)
+    return Ok(out)
+
+fn pdf_one_page(data: Bytes, page: Int, password: Text, runs: Bool) -> Result[PdfPageContent, StdError]:
+    let content = pdf_read(data, PdfReadOptions(password, true, runs, false, page, 1, pdf_limits_default()))?
+    if len(content.pages) == 0:
+        return Err(std_error("E_PDF_ARGUMENT", f"page {page} is not one of the file's {content.page_count} pages"))
+    return Ok(content.pages[0])
+
+pub fn pdf_page_text(data: Bytes, page: Int, password: Text = "") -> Result[Text, StdError]:
+    let found = pdf_one_page(data, page, password, false)?
+    return Ok(found.text)
+
+pub fn pdf_page_runs(data: Bytes, page: Int, password: Text = "") -> Result[List[PdfRun], StdError]:
+    let found = pdf_one_page(data, page, password, true)?
+    return Ok(found.runs)

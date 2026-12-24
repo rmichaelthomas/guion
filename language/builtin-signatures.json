@@ -6486,6 +6486,19 @@
       ],
       "result": "Text",
       "operation": "HtmlEncode"
+    },
+    {
+      "name": "native_pdf_read",
+      "parameters": [
+        "Bytes",
+        "Text",
+        "Int",
+        "Int",
+        "Int",
+        "List[Int]"
+      ],
+      "result": "Result[Record[PdfContent], Record[StdError]]",
+      "operation": "PdfRead"
     }
   ]
 }

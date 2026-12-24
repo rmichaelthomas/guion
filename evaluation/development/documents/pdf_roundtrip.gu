@@ -1,0 +1,77 @@
+# Builds PDFs with std:pdf's writer and reads them back with its reader: a standard font, an
+# embedded TrueType font with a ToUnicode map, and the same font without one (the reader then
+# goes by the font program's own cmap). The argument is a TrueType file.
+import "std:pdf"
+import "std:font"
+import "std:text"
+
+fn page_of(w: PdfWriter, font_number: Int, content: Text, title: Text) -> Result[Bytes, StdError]:
+    var next = w
+    let stream = pdf_alloc(next)
+    set next = pdf_set_stream(stream.writer, stream.number, "", bytes_from_text(content), true)?
+    let page = pdf_alloc(next)
+    let pages = pdf_alloc(page.writer)
+    set next = pdf_set(pages.writer, page.number, f"<</Type /Page /Parent {pdf_ref(pages.number)} /MediaBox [0 0 612 792] /Contents {pdf_ref(stream.number)} /Resources <</Font <</F1 {pdf_ref(font_number)}>>>>>>")?
+    set next = pdf_set(next, pages.number, f"<</Type /Pages /Kids [{pdf_ref(page.number)}] /Count 1>>")?
+    let catalog = pdf_alloc(next)
+    set next = pdf_set(catalog.writer, catalog.number, f"<</Type /Catalog /Pages {pdf_ref(pages.number)}>>")?
+    let info = pdf_alloc(next)
+    let title_text = pdf_text_string(title)
+    set next = pdf_set(info.writer, info.number, f"<</Title {title_text}>>")?
+    let file = pdf_finish(next, catalog.number, info.number, bytes_from_text("0123456789abcdef"))?
+    return Ok(file.bytes)
+
+fn standard() -> Result[Bytes, StdError]:
+    let font = pdf_alloc(pdf_new())
+    let w = pdf_set(font.writer, font.number, "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>")?
+    return page_of(w, font.number, "BT /F1 12 Tf 72 720 Td (Hello from Guion) Tj 0 -20 Td [(Second) -300 (line)] TJ ET", "Tést")
+
+fn embedded(data: Bytes, words: Text, mapped: Bool) -> Result[Bytes, StdError]:
+    let font = font_read(data)?
+    let cmap = font_cmap(font)?
+    var widths: Map[Text, Int] = {}
+    var to_unicode: List[PdfGlyphText] = []
+    var shown: List[Int] = []
+    for scalar in pdf_scalars(words):
+        let glyph = cmap[int_to_text(scalar)]
+        set widths = map_set(widths, int_to_text(glyph), 500)
+        if mapped:
+            let one = text_from_bytes_lossy(bytes_from_ints([scalar]))
+            set to_unicode = list_push(to_unicode, PdfGlyphText(glyph, one))
+        set shown = list_push(shown, glyph // 256)
+        set shown = list_push(shown, glyph % 256)
+    let added = pdf_add_font(pdf_new(), data, "Fixture", widths, 1000, 800, -200, 700, [0, -200, 1000, 800], to_unicode)?
+    let hex = pdf_hex(bytes_from_ints(shown))
+    return page_of(added.writer, added.number, f"BT /F1 20 Tf 72 700 Td {hex} Tj ET", "embedded")
+
+fn show(label: Text, data: Bytes) -> Result[Int, StdError]:
+    let content = pdf_info(data)?
+    print(f"{label}: {content.version} {content.page_count} {content.pages[0].width} {content.info}")
+    print(pdf_page_text(data, 1)?)
+    for run in pdf_page_runs(data, 1)?:
+        print(f"{run.x} {run.y} {run.width} {run.size} {run.font} [{run.text}]")
+    return Ok(0)
+
+fn run(path: Text) -> Result[Int, StdError]:
+    let _a = show("standard", standard()?)?
+    match read_bytes(path):
+        Err(problem):
+            print("the font cannot be read")
+        Ok(font):
+            let words = "CAB BAC"
+            let _b = show("to-unicode", embedded(font, words, true)?)?
+            let _c = show("cmap", embedded(font, words, false)?)?
+    match pdf_page_text(bytes_from_text("junk"), 1):
+        Err(problem):
+            print(problem.code)
+        Ok(found):
+            print(found)
+    return Ok(0)
+
+fn main() -> Int:
+    match run(args()[0]):
+        Ok(n):
+            return n
+        Err(problem):
+            print(problem.code + " " + problem.message)
+            return 1

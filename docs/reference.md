@@ -211,6 +211,21 @@ plain: The notes are attached.
 
 `std:html` (artifact format 118) reads HTML by the HTML Standard's parser, on Guion's own tokenizer and tree builder, and never runs a script. `html_parse(bytes)` finds the encoding as a browser does; `html_parse_text` and `html_parse_fragment(source, context)` take text. An `HtmlDocument` is a value and `HtmlNode` an id into it: `html_root`, `html_kind`, `html_name`, `html_attribute`, `html_children`, `html_parent`, `html_text` (`textContent`), `html_elements_by_tag`, `html_element_by_id`, `html_elements_by_class`, and `html_select`, `html_select_first` and `html_matches` for type, id, class and attribute selectors with the descendant, `>`, `+` and `~` combinators. `html_set_attribute`, `html_remove_attribute`, `html_append_element`, `html_insert_element_before`, `html_append_text`, `html_set_text` and `html_remove` give a new document; `html_render`, `html_render_node` and `html_inner_html` write it. `html_to_text(source)` is the text a person sees, as `innerText` (`html_to_text_with` can show link addresses and mark quotations). `html_decode_entities`, `html_decode_attribute`, `html_encode_entities`, `html_escape_text` and `html_escape_attribute` work on text. `html_sanitize(source)` keeps only the elements, attributes and URL schemes of an `HtmlPolicy` (`html_policy_default`, `html_sanitize_with`), never scripts, event handlers or `javascript:` URLs, holds back remote images and lists them, and says what it removed. Input over `HtmlLimits` (64 MiB, 512 deep, 2,000,000 nodes, 1,024 attributes) is `E_HTML_LIMIT`; other errors are `E_HTML_NODE`, `E_HTML_EDIT` and `E_HTML_SELECTOR`.
 
+`std:pdf` reads what a PDF says as well as writing one (reading: artifact format 118), on Guion's own reader (`crates/pdf`). `pdf_info(data)` gives the version, page count and sizes, the document information, the XMP packet and the outline; `pdf_page_texts(data)` and `pdf_page_text(data, page)` give text in reading order; `pdf_page_runs(data, page)` gives runs with their position, size and font so a caller can rebuild lines and tables; `pdf_read(data, options)` takes a password, a page range and `PdfLimits`. It reads cross-reference tables and streams, object streams and incremental updates, rebuilds a broken table by scanning, decodes the Flate, LZW, ASCII85, ASCIIHex and RunLength filters, and opens files of the standard security handler (RC4 and AES, revisions 2 to 6). A scanned page has no text: there is no OCR. Errors are `E_PDF_READ`, `E_PDF_PASSWORD`, `E_PDF_UNSUPPORTED` and `E_PDF_LIMIT`. It needs no grant and runs in the browser VM.
+
+```guion
+import "std:pdf"
+
+fn main() -> Int:
+    match read_bytes("statement.pdf"):
+        Err(problem):
+            print("cannot read the file")
+        Ok(data):
+            for text in unwrap(pdf_page_texts(data)):
+                print(text)
+    return 0
+```
+
 ```guion
 import "std:html"
 
