@@ -21,8 +21,16 @@ const MAX_SCHEMA_DEPTH: usize = 64;
 // ---- sources ----------------------------------------------------------------------------
 
 pub enum Source<'a> {
-    File { file: File, len: u64 },
+    File {
+        file: File,
+        len: u64,
+    },
     Bytes(&'a [u8]),
+    /// A file several threads read at once, each at its own positions.
+    Shared {
+        file: &'a File,
+        len: u64,
+    },
 }
 
 impl<'a> Source<'a> {
@@ -49,7 +57,7 @@ impl<'a> Source<'a> {
 
     pub fn len(&self) -> u64 {
         match self {
-            Source::File { len, .. } => *len,
+            Source::File { len, .. } | Source::Shared { len, .. } => *len,
             Source::Bytes(bytes) => bytes.len() as u64,
         }
     }
@@ -67,8 +75,39 @@ impl<'a> Source<'a> {
                 file.read_exact(&mut buffer)?;
                 Ok(Cow::Owned(buffer))
             }
+            Source::Shared { file, .. } => {
+                let mut buffer = vec![0u8; length];
+                read_at(file, &mut buffer, offset)?;
+                Ok(Cow::Owned(buffer))
+            }
         }
     }
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buffer.is_empty() {
+        match file.seek_read(buffer, offset)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            read => {
+                buffer = &mut buffer[read..];
+                offset += read as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at(mut file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buffer)
 }
 
 /// A file's footer, and what is known of its encryption.
@@ -2161,6 +2200,99 @@ pub fn read_columns_groups(
     read_columns_in(source, names, Some(groups), meter, keys)
 }
 
+/// Rows below which the columns are decoded one after another.
+const PARALLEL_DECODE_MIN_ROWS: usize = 1 << 16;
+
+/// What a decoding thread asks of the thread that holds the run's meter.
+enum Asked {
+    Charge(usize, std::sync::mpsc::Sender<bool>),
+    Release(usize),
+}
+
+/// Decodes `jobs` (a builder and the chunks of its column, one for each row group) on up to
+/// `threads` threads, each with its own handle on the file; `false` when any of them failed,
+/// with what they had charged given back. The calling thread makes every charge for them.
+fn decode_in_parallel(
+    file: &File,
+    len: u64,
+    jobs: Vec<(&mut Builder, Vec<Chunk<'_>>)>,
+    threads: usize,
+    meter: &mut Meter<'_>,
+) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Mutex, PoisonError};
+    let failed = AtomicBool::new(false);
+    let decompress_limit = meter.decompress_limit;
+    let queue = Mutex::new(jobs.into_iter());
+    let (asks, asked) = mpsc::channel::<Asked>();
+    let mut charged = 0usize;
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let asks = asks.clone();
+            let (failed, queue) = (&failed, &queue);
+            scope.spawn(move || {
+                let (reply, answer) = mpsc::channel();
+                let mut charge = |bytes: usize| {
+                    asks.send(Asked::Charge(bytes, reply.clone())).is_ok()
+                        && answer.recv().unwrap_or(false)
+                };
+                let mut release = |bytes: usize| {
+                    let _ = asks.send(Asked::Release(bytes));
+                };
+                // No read-ahead: the threads are already busy, one with each column.
+                let mut try_charge = |_: usize| false;
+                let cancelled = || failed.load(Ordering::Relaxed);
+                let mut meter = Meter {
+                    charge: &mut charge,
+                    release: &mut release,
+                    try_charge: &mut try_charge,
+                    workers: 1,
+                    cancelled: &cancelled,
+                    decompress_limit,
+                };
+                loop {
+                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some((builder, chunks)) = next else {
+                        return;
+                    };
+                    for chunk in &chunks {
+                        // Positioned reads, so that the threads can share one open file.
+                        let mut source = Source::Shared { file, len };
+                        if failed.load(Ordering::Relaxed)
+                            || read_chunk(&mut source, chunk, builder, &mut meter, &mut None)
+                                .is_err()
+                        {
+                            failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        drop(asks);
+        for ask in &asked {
+            match ask {
+                Asked::Charge(bytes, reply) => {
+                    let taken = !(meter.cancelled)() && (meter.charge)(bytes);
+                    if taken {
+                        charged = charged.saturating_add(bytes);
+                    }
+                    let _ = reply.send(taken);
+                }
+                Asked::Release(bytes) => {
+                    charged = charged.saturating_sub(bytes);
+                    meter.give(bytes);
+                }
+            }
+        }
+    });
+    let failed = failed.into_inner();
+    if failed {
+        meter.give(charged);
+    }
+    !failed
+}
+
 fn read_columns_in(
     source: &mut Source<'_>,
     names: &[String],
@@ -2276,29 +2408,33 @@ fn read_columns_in(
     let total_rows = usize::try_from(meta.num_rows)
         .map_err(|_| Failure::format("the footer has a negative row count"))?;
     let pandas = pandas_info(&meta);
-    let mut builders: Vec<Option<Builder>> = Vec::with_capacity(selected.len());
-    for (position, &index) in selected.iter().enumerate() {
-        let Some(conv) = conversions[position] else {
-            builders.push(None);
-            continue;
-        };
-        let kind = conv.kind();
-        let bytes = total_rows.saturating_mul(Builder::bytes_per_row(kind) + VALID_BYTES);
-        meter.take(bytes)?;
-        let mut builder = Builder::new(&layout.tops[index].name, kind, total_rows);
-        builder.unit = conv.unit_code();
-        if conv == Conv::Signed64 {
-            if let Some(unit) = arrow_duration(
-                &pandas,
-                &layout.tops[index].name,
-                0,
-                layout.tops[index].leaves.len(),
-            ) {
-                builder.unit = unit;
+    let new_builders = |meter: &mut Meter<'_>| -> Result<Vec<Option<Builder>>, Failure> {
+        let mut builders: Vec<Option<Builder>> = Vec::with_capacity(selected.len());
+        for (position, &index) in selected.iter().enumerate() {
+            let Some(conv) = conversions[position] else {
+                builders.push(None);
+                continue;
+            };
+            let kind = conv.kind();
+            let bytes = total_rows.saturating_mul(Builder::bytes_per_row(kind) + VALID_BYTES);
+            meter.take(bytes)?;
+            let mut builder = Builder::new(&layout.tops[index].name, kind, total_rows);
+            builder.unit = conv.unit_code();
+            if conv == Conv::Signed64 {
+                if let Some(unit) = arrow_duration(
+                    &pandas,
+                    &layout.tops[index].name,
+                    0,
+                    layout.tops[index].leaves.len(),
+                ) {
+                    builder.unit = unit;
+                }
             }
+            builders.push(Some(builder));
         }
-        builders.push(Some(builder));
-    }
+        Ok(builders)
+    };
+    let mut builders = new_builders(meter)?;
     // Threads for decompressing pages, started on first use and ended with the read.
     let mut pool: Option<Pool> = None;
     let categorical: Vec<bool> = selected
@@ -2309,27 +2445,52 @@ fn read_columns_in(
                 .contains(layout.tops[index].name.as_str())
         })
         .collect();
-    for group in &meta.row_groups {
-        let rows = group.num_rows as usize;
-        for (position, &index) in selected.iter().enumerate() {
-            let (Some(conv), Some(builder)) = (conversions[position], builders[position].as_mut())
-            else {
-                continue;
-            };
-            let top = &layout.tops[index];
-            let leaf = &layout.leaves[top.leaves.start];
-            let chunk_meta = group.columns[top.leaves.start]
-                .meta
-                .as_ref()
-                .expect("checked above");
-            let chunk = Chunk {
-                leaf,
-                conv,
-                meta: chunk_meta,
-                rows,
-                categories: categorical[position],
-            };
-            read_chunk(source, &chunk, builder, meter, &mut pool)?;
+    let flat = conversions.iter().filter(|conv| conv.is_some()).count();
+    let mut done = false;
+    if let Source::File { file, len } = source {
+        if meter.workers > 1 && flat > 1 && total_rows >= PARALLEL_DECODE_MIN_ROWS {
+            let jobs = builders
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(position, builder)| {
+                    let conv = conversions[position]?;
+                    let chunks = meta
+                        .row_groups
+                        .iter()
+                        .map(|group| {
+                            let index = selected[position];
+                            chunk_of(&layout, index, &categorical, position, group, conv)
+                        })
+                        .collect();
+                    Some((builder.as_mut()?, chunks))
+                })
+                .collect();
+            done = decode_in_parallel(file, *len, jobs, meter.workers.min(flat), meter);
+            if !done {
+                // What the builders held goes back with them, and the read starts over on
+                // one thread, which words the error.
+                meter.check_cancelled()?;
+                meter.give(builder_bytes(&builders, total_rows));
+                builders = new_builders(meter)?;
+            }
+        }
+    }
+    if !done {
+        for group in &meta.row_groups {
+            for (position, builder) in builders.iter_mut().enumerate() {
+                let (Some(conv), Some(builder)) = (conversions[position], builder.as_mut()) else {
+                    continue;
+                };
+                let chunk = chunk_of(
+                    &layout,
+                    selected[position],
+                    &categorical,
+                    position,
+                    group,
+                    conv,
+                );
+                read_chunk(source, &chunk, builder, meter, &mut pool)?;
+            }
         }
     }
     drop(pool);
@@ -2358,6 +2519,37 @@ fn read_columns_in(
         }
     }
     Ok(columns)
+}
+
+/// The stored chunk of the selected flat column `position` (top-level column `index`) in `group`.
+fn chunk_of<'a>(
+    layout: &'a Layout,
+    index: usize,
+    categorical: &[bool],
+    position: usize,
+    group: &'a md::RowGroup,
+    conv: Conv,
+) -> Chunk<'a> {
+    let top = &layout.tops[index];
+    Chunk {
+        leaf: &layout.leaves[top.leaves.start],
+        conv,
+        meta: group.columns[top.leaves.start]
+            .meta
+            .as_ref()
+            .expect("checked above"),
+        rows: group.num_rows as usize,
+        categories: categorical[position],
+    }
+}
+
+/// What [`Builder`]s were charged when they were made.
+fn builder_bytes(builders: &[Option<Builder>], rows: usize) -> usize {
+    builders
+        .iter()
+        .flatten()
+        .map(|builder| rows.saturating_mul(Builder::bytes_per_row(builder.kind) + VALID_BYTES))
+        .sum()
 }
 
 /// What the file's `pandas` metadata says about its columns, read once for the whole file (a wide file asks about
