@@ -46,6 +46,9 @@ pub record CalendarFullEvent:
     excluded: List[CalendarTime]
     added: List[CalendarTime]
     instance: Option[CalendarTime]
+    # The event's other property lines, unfolded and as written (SEQUENCE, CATEGORIES, X- properties):
+    # calendar_write writes them again.
+    other: List[Text]
 
 pub record CalendarUnread:
     uid: Text
@@ -58,6 +61,8 @@ pub record CalendarFull:
     name: Text
     events: List[CalendarFullEvent]
     unread: List[CalendarUnread]
+    # Each VTIMEZONE the calendar defines, its lines unfolded: calendar_write writes it again.
+    zones: List[Text]
 
 # One property line: its name in upper case, its parameters as written, and its value.
 record CalLine:
@@ -144,7 +149,11 @@ fn cal_parameter(parameters: Text, name: Text) -> Text:
         return text_slice(parameters, start, end)
     return ""
 
-fn cal_text(value: Text) -> Text:
+# A property's text: its escapes undone, and a stray carriage return read as a line break.
+fn cal_text(given: Text) -> Text:
+    var value = given
+    if text_find(value, "\r", 0) >= 0:
+        set value = text_replace(value, "\r", "\n")
     if text_find(value, "\\", 0) < 0:
         return value
     var out: List[Text] = []
@@ -162,6 +171,35 @@ fn cal_text(value: Text) -> Text:
         else:
             set out = list_push(out, next)
         set at = slash + 2
+    return text_join(out, "")
+
+# RFC 6868: in a parameter value ^n is a line break, ^' a double quote and ^^ a circumflex.
+fn cal_circumflex(given: Text) -> Text:
+    var value = given
+    if text_find(value, "\r", 0) >= 0:
+        set value = text_replace(value, "\r", "\n")
+    if text_find(value, "^", 0) < 0:
+        return value
+    var out: List[Text] = []
+    var at = 0
+    let size = len(value)
+    while at < size:
+        let mark = text_find(value, "^", at)
+        if mark < 0 or mark + 1 >= size:
+            set out = list_push(out, text_slice(value, at, size))
+            break
+        set out = list_push(out, text_slice(value, at, mark))
+        let next = text_slice(value, mark + 1, mark + 2)
+        set at = mark + 2
+        if next == "n":
+            set out = list_push(out, "\n")
+        else if next == "'":
+            set out = list_push(out, "\"")
+        else if next == "^":
+            set out = list_push(out, "^")
+        else:
+            set out = list_push(out, "^")
+            set at = mark + 1
     return text_join(out, "")
 
 fn cal_first(lines: List[CalLine], name: Text) -> Option[CalLine]:
@@ -189,7 +227,7 @@ fn cal_person(line: CalLine) -> CalendarPerson:
     var address = text_trim(line.value)
     if text_lower(text_slice(address + "       ", 0, 7)) == "mailto:":
         set address = text_slice(address, 7, len(address))
-    return CalendarPerson(cal_parameter(line.parameters, "CN"), address, text_upper(cal_parameter(line.parameters, "PARTSTAT")))
+    return CalendarPerson(cal_circumflex(cal_parameter(line.parameters, "CN")), address, text_upper(cal_parameter(line.parameters, "PARTSTAT")))
 
 # A DURATION (RFC 5545 section 3.3.6) in seconds.
 fn cal_duration(value: Text) -> Option[Int]:
@@ -444,7 +482,14 @@ fn cal_full(block: CalBlock, source: CalSource, found: List[CalendarEvent], at: 
     for line in block.lines:
         if line.name == "ATTENDEE":
             set attendees = list_push(attendees, cal_person(line))
-    return CalendarFullEvent(event, cal_first_text(block.lines, "LOCATION"), cal_first_text(block.lines, "DESCRIPTION"), cal_first_text(block.lines, "URL"), organiser, attendees, cal_alarm(block, event), excluded, added, instance)
+    var cleaned = event
+    set cleaned.uid = text_replace(event.uid, "\r", "\n")
+    set cleaned.summary = text_replace(event.summary, "\r", "\n")
+    var other: List[Text] = []
+    for line in block.lines:
+        if line.name != "" and not list_contains(["UID", "DTSTAMP", "SUMMARY", "STATUS", "RRULE", "DTSTART", "DTEND", "DURATION", "LOCATION", "DESCRIPTION", "URL", "ORGANIZER", "ATTENDEE", "EXDATE", "RDATE", "RECURRENCE-ID", "BEGIN", "END"], line.name):
+            set other = list_push(other, line.name + line.parameters + ":" + line.value)
+    return CalendarFullEvent(cleaned, cal_first_text(block.lines, "LOCATION"), cal_first_text(block.lines, "DESCRIPTION"), cal_first_text(block.lines, "URL"), organiser, attendees, cal_alarm(block, event), excluded, added, instance, other)
 
 pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]:
     # Folded lines are joined: a line break and one space or tab is nothing.
@@ -454,6 +499,7 @@ pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[Cal
     var named = false
     var zone = floating_zone
     var zones: List[Text] = []
+    var zone_blocks: List[Text] = []
     var zone_lines: List[Text] = []
     var blocks: List[CalBlock] = []
     var lines: List[CalLine] = []
@@ -499,6 +545,7 @@ pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[Cal
                     # One that is not closed as it should be would swallow the events after it.
                     if closed == kind:
                         set zones = list_concat(zones, zone_lines)
+                        set zone_blocks = list_push(zone_blocks, text_join(zone_lines, ""))
                     set zone_depth = -1
                 set open = list_slice(open, 0, len(open) - 1)
                 if closed == kind:
@@ -537,4 +584,577 @@ pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[Cal
         set events = list_concat(events, read.events)
         set unread = list_concat(unread, read.unread)
         set first = last
-    return Ok(CalendarFull(name, events, unread))
+    return Ok(CalendarFull(name, events, unread, zone_blocks))
+
+# ---- writing ------------------------------------------------------------------------------------
+#
+# calendar_write gives the iCalendar text (RFC 5545) of a CalendarFull, so that calendar_parse_full of it
+# gives the same events: lines folded at 75 octets between characters, text escaped, parameters quoted
+# (with RFC 6868 for quotes and line breaks in a name), dates as DATE, times as UTC or with their TZID,
+# and a VTIMEZONE for every TZID used: the calendar's own when it had one, else one made from Guion's time
+# zone database, covering the years the events use. Events are what calendar_parse_full models, so no
+# VTODO, VJOURNAL or VFREEBUSY is written; `unread` is not written. `stamp` is the DTSTAMP of every event
+# (usually the time now); `method` is METHOD when not "". E_ICAL_TZID names a time zone there is no
+# definition of; E_ICAL_VALUE a value that cannot be written (a line break in an address or a rule, or a
+# time without a date or time).
+
+# A calendar holding `events`, for calendar_write.
+pub fn calendar_new(events: List[CalendarFullEvent], name: Text = "") -> CalendarFull:
+    return CalendarFull(name, events, [], [])
+
+# A whole day.
+pub fn calendar_on(day: Date) -> CalendarTime:
+    return CalendarTime(Some(day), None)
+
+# A clock time in a zone ("UTC" or an IANA name).
+pub fn calendar_at(local: LocalDateTime, zone: Text) -> Result[CalendarTime, TimeError]:
+    return Ok(CalendarTime(None, Some(resolve_local(local, zone)?)))
+
+# An event from a start to an end (both days or both clock times), with nothing else set.
+pub fn calendar_event(uid: Text, summary: Text, start: CalendarTime, end: CalendarTime) -> CalendarFullEvent:
+    let all_day = is_some(start.date)
+    let event = CalendarEvent(uid, summary, start.resolution, end.resolution, start.date, end.date, "CONFIRMED", all_day, None)
+    return CalendarFullEvent(event, "", "", "", None, [], None, [], [], None, [])
+
+fn cal_pad(number: Int, width: Int) -> Text:
+    var digits = int_to_text(number)
+    while len(digits) < width:
+        set digits = "0" + digits
+    return digits
+
+fn cal_date_stamp(date: Date) -> Text:
+    return cal_pad(date.year, 4) + cal_pad(date.month, 2) + cal_pad(date.day, 2)
+
+fn cal_clock_stamp(at: LocalDateTime) -> Text:
+    return cal_pad(at.year, 4) + cal_pad(at.month, 2) + cal_pad(at.day, 2) + "T" + cal_pad(at.hour, 2) + cal_pad(at.minute, 2) + cal_pad(at.second, 2)
+
+# A content line folded at 75 octets, never inside a character.
+fn cal_fold(line: Text) -> Text:
+    let size = len(bytes_from_text(line))
+    if size <= 75:
+        return line + "\r\n"
+    var out: List[Text] = []
+    var used = 0
+    for character in text_chars(line):
+        let width = len(bytes_from_text(character))
+        if used + width > 75:
+            set out = list_push(out, "\r\n ")
+            set used = 1
+        set out = list_push(out, character)
+        set used = used + width
+    return text_join(out, "") + "\r\n"
+
+fn cal_escape(value: Text) -> Text:
+    var out = text_replace(value, "\\", "\\\\")
+    set out = text_replace(text_replace(out, ";", "\\;"), ",", "\\,")
+    set out = text_replace(text_replace(out, "\r\n", "\n"), "\r", "\n")
+    return text_replace(out, "\n", "\\n")
+
+fn cal_checked(value: Text) -> Result[Text, StdError]:
+    if text_find(value, "\r", 0) >= 0 or text_find(value, "\n", 0) >= 0 or text_find(value, "\u{0}", 0) >= 0:
+        return Err(cal_error("E_ICAL_VALUE", "a value that is not text holds a line break"))
+    return Ok(value)
+
+# A parameter value: RFC 6868 for what quoting cannot hold, quoted when it has a separator.
+fn cal_quoted(value: Text) -> Text:
+    var out = text_replace(value, "^", "^^")
+    set out = text_replace(text_replace(out, "\r\n", "\n"), "\r", "\n")
+    set out = text_replace(text_replace(out, "\n", "^n"), "\"", "^'")
+    if text_find(out, ":", 0) >= 0 or text_find(out, ";", 0) >= 0 or text_find(out, ",", 0) >= 0:
+        return "\"" + out + "\""
+    return out
+
+# `name` with a date or time: VALUE=DATE, a Z, or a TZID.
+fn cal_time_line(name: Text, time: CalendarTime) -> Result[Text, StdError]:
+    match time.date:
+        Some(date):
+            return Ok(name + ";VALUE=DATE:" + cal_date_stamp(date))
+        None:
+            pass
+    match time.resolution:
+        Some(resolution):
+            if resolution.timezone == "UTC":
+                return Ok(name + ":" + cal_clock_stamp(resolution.local) + "Z")
+            let zone = cal_checked(resolution.timezone)?
+            if text_find(zone, "\"", 0) >= 0:
+                return Err(cal_error("E_ICAL_VALUE", "a time zone name holds a quote"))
+            var shown = zone
+            if text_find(zone, ":", 0) >= 0 or text_find(zone, ";", 0) >= 0 or text_find(zone, ",", 0) >= 0:
+                set shown = "\"" + zone + "\""
+            return Ok(name + ";TZID=" + shown + ":" + cal_clock_stamp(resolution.local))
+        None:
+            return Err(cal_error("E_ICAL_VALUE", name + " has no date and no time"))
+
+fn cal_person_line(name: Text, person: CalendarPerson, with_answer: Bool) -> Result[Text, StdError]:
+    var line = name
+    if person.name != "":
+        set line = line + ";CN=" + cal_quoted(person.name)
+    if with_answer and person.answer != "":
+        let answer = cal_checked(person.answer)?
+        set line = line + ";PARTSTAT=" + cal_quoted(answer)
+    var address = cal_checked(person.address)?
+    if text_find(address, ":", 0) < 0:
+        set address = "mailto:" + address
+    return Ok(line + ":" + address)
+
+fn cal_written_event(full: CalendarFullEvent, stamp: Instant) -> Result[List[Text], StdError]:
+    let event = full.event
+    var lines: List[Text] = ["BEGIN:VEVENT"]
+    if event.uid != "":
+        set lines = list_push(lines, "UID:" + cal_escape(event.uid))
+    set lines = list_push(lines, "DTSTAMP:" + cal_clock_stamp(utc_datetime(stamp)) + "Z")
+    let start = CalendarTime(event.start_date, event.start_resolution)
+    set lines = list_push(lines, cal_time_line("DTSTART", start)?)
+    var same = false
+    match event.start_date:
+        Some(first):
+            match event.end_date:
+                Some(last):
+                    set same = cal_date_stamp(first) == cal_date_stamp(last)
+                None:
+                    set same = true
+        None:
+            match event.start_resolution:
+                Some(first):
+                    match event.end_resolution:
+                        Some(last):
+                            set same = first.timezone == last.timezone and cal_clock_stamp(first.local) == cal_clock_stamp(last.local)
+                        None:
+                            set same = true
+                None:
+                    set same = true
+    if not same:
+        set lines = list_push(lines, cal_time_line("DTEND", CalendarTime(event.end_date, event.end_resolution))?)
+    if event.summary != "":
+        set lines = list_push(lines, "SUMMARY:" + cal_escape(event.summary))
+    if event.status != "":
+        set lines = list_push(lines, "STATUS:" + cal_checked(event.status)?)
+    match event.recurrence_rule:
+        Some(rule):
+            set lines = list_push(lines, "RRULE:" + cal_checked(rule)?)
+        None:
+            pass
+    for pair in [["LOCATION", full.location], ["DESCRIPTION", full.description]]:
+        if pair[1] != "":
+            set lines = list_push(lines, pair[0] + ":" + cal_escape(pair[1]))
+    if full.url != "":
+        set lines = list_push(lines, "URL:" + text_replace(cal_checked(full.url)?, "\\", "\\\\"))
+    match full.organiser:
+        Some(person):
+            set lines = list_push(lines, cal_person_line("ORGANIZER", person, false)?)
+        None:
+            pass
+    for person in full.attendees:
+        set lines = list_push(lines, cal_person_line("ATTENDEE", person, true)?)
+    for line in full.other:
+        let kept = cal_checked(line)?
+        let name = cal_line(kept).name
+        if name == "" or name == "BEGIN" or name == "END" or text_starts_with(kept, " ") or text_starts_with(kept, "\t"):
+            return Err(cal_error("E_ICAL_VALUE", "a kept line is not a property"))
+        set lines = list_push(lines, kept)
+    for time in full.excluded:
+        set lines = list_push(lines, cal_time_line("EXDATE", time)?)
+    for time in full.added:
+        set lines = list_push(lines, cal_time_line("RDATE", time)?)
+    match full.instance:
+        Some(time):
+            set lines = list_push(lines, cal_time_line("RECURRENCE-ID", time)?)
+        None:
+            pass
+    match full.alarm_before:
+        Some(seconds):
+            if seconds < 0:
+                return Err(cal_error("E_ICAL_VALUE", "an alarm cannot be after the start"))
+            var trigger = "TRIGGER:-PT" + int_to_text(seconds) + "S"
+            if seconds == 0:
+                set trigger = "TRIGGER:PT0S"
+            set lines = list_concat(lines, ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + cal_escape(event.summary), trigger, "END:VALARM"])
+        None:
+            pass
+    return Ok(list_push(lines, "END:VEVENT"))
+
+# ---- the time zones a written calendar defines --------------------------------------------------
+
+# What a time zone has to be defined for: the years of the values that name it, and, when a rule repeats
+# without an UNTIL, the years from which and to which such rules start.
+record CalSpan:
+    zone: Text
+    years: Map[Int, Bool]
+    open_from: Int
+    open_to: Int
+
+# One change of offset.
+record CalChange:
+    at: Int
+    before: Int
+    after: Int
+
+fn cal_until_year(rule: Text) -> Int:
+    let at = text_find(rule, "UNTIL=", 0)
+    if at < 0 or at + 10 > len(rule):
+        return 0
+    match text_parse_integer(text_slice(rule, at + 6, at + 10)):
+        Ok(year):
+            return year
+        Err(problem):
+            return 0
+
+fn cal_spans(events: List[CalendarFullEvent]) -> List[CalSpan]:
+    var spans: List[CalSpan] = []
+    var at: Map[Text, Int] = {}
+    for full in events:
+        var until = 0
+        var open = false
+        match full.event.recurrence_rule:
+            Some(rule):
+                set until = cal_until_year(rule)
+                set open = until == 0
+            None:
+                pass
+        var times: List[CalendarTime] = [CalendarTime(full.event.start_date, full.event.start_resolution), CalendarTime(full.event.end_date, full.event.end_resolution)]
+        set times = list_concat(list_concat(times, full.excluded), full.added)
+        match full.instance:
+            Some(time):
+                set times = list_push(times, time)
+            None:
+                pass
+        for time in times:
+            match time.resolution:
+                Some(resolution):
+                    let zone = resolution.timezone
+                    if zone == "UTC":
+                        continue
+                    let year = resolution.local.year
+                    var index = -1
+                    match map_get(at, zone):
+                        Some(found):
+                            set index = found
+                        None:
+                            set index = len(spans)
+                            set at = map_set(at, zone, index)
+                            let empty: Map[Int, Bool] = {}
+                            set spans = list_push(spans, CalSpan(zone, empty, 0, 0))
+                    var span = spans[index]
+                    set span.years = map_set(span.years, year, true)
+                    # A rule's own years, at most 300 of them.
+                    var other = year + 1
+                    while other <= until and other <= year + 300:
+                        set span.years = map_set(span.years, other, true)
+                        set other = other + 1
+                    if open:
+                        if span.open_from == 0 or year < span.open_from:
+                            set span.open_from = year
+                        if year > span.open_to:
+                            set span.open_to = year
+                    set spans = list_set(spans, index, span)
+                None:
+                    pass
+    return spans
+
+# The name the time zone database has for a TZID: itself, or what follows a program's prefix.
+fn cal_zone_name(tzid: Text) -> Option[Text]:
+    var name = tzid
+    while true:
+        match time_zone_offset(Instant(0), name):
+            Ok(offset):
+                return Some(name)
+            Err(problem):
+                pass
+        if not text_starts_with(tzid, "/"):
+            return None
+        let slash = text_find(name, "/", 0)
+        if slash < 0:
+            return None
+        set name = text_slice(name, slash + 1, len(name))
+    return None
+
+fn cal_offset_at(zone: Text, seconds: Int) -> Int:
+    match time_zone_offset(Instant(seconds * 1000000), zone):
+        Ok(offset):
+            return offset
+        Err(problem):
+            return 0
+
+fn cal_changes(zone: Text, first_year: Int, last_year: Int) -> List[CalChange]:
+    var out: List[CalChange] = []
+    var at = cal_days(first_year, 1, 1) * 86400
+    let end = cal_days(last_year + 1, 1, 1) * 86400
+    var offset = cal_offset_at(zone, at)
+    while at < end:
+        let next = at + 86400
+        let found = cal_offset_at(zone, next)
+        if found != offset:
+            var low = at
+            var high = next
+            while high - low > 1:
+                let middle = (low + high) // 2
+                if cal_offset_at(zone, middle) == offset:
+                    set low = middle
+                else:
+                    set high = middle
+            let after = cal_offset_at(zone, high)
+            set out = list_push(out, CalChange(high, offset, after))
+            set offset = after
+            # Two changes within one day are both seen.
+            set at = high
+            continue
+        set at = next
+    return out
+
+fn cal_offset_text(offset: Int) -> Text:
+    var sign = "+"
+    var size = offset
+    if offset < 0:
+        set sign = "-"
+        set size = -offset
+    var out = sign + cal_pad(size // 3600, 2) + cal_pad(size % 3600 // 60, 2)
+    if size % 60 != 0:
+        set out = out + cal_pad(size % 60, 2)
+    return out
+
+# The local time of a change, in the offset it starts from.
+fn cal_change_stamp(seconds: Int) -> Text:
+    return cal_clock_stamp(utc_datetime(Instant(seconds * 1000000)))
+
+fn cal_observance(before: Int, after: Int, start: Int, rest: List[Int], rule: Text) -> List[Text]:
+    var kind = "STANDARD"
+    if after > before:
+        set kind = "DAYLIGHT"
+    var lines: List[Text] = ["BEGIN:" + kind, "DTSTART:" + cal_change_stamp(start), "TZOFFSETFROM:" + cal_offset_text(before), "TZOFFSETTO:" + cal_offset_text(after)]
+    for local in rest:
+        set lines = list_push(lines, "RDATE:" + cal_change_stamp(local))
+    if rule != "":
+        set lines = list_push(lines, "RRULE:" + rule)
+    return list_push(lines, "END:" + kind)
+
+# The part of a change that a yearly rule repeats: weekday, clock time and the two offsets.
+fn cal_shape(change: CalChange) -> Text:
+    let local = change.at + change.before
+    return int_to_text((local // 86400 + 3) % 7) + " " + int_to_text(local % 86400) + " " + int_to_text(change.before) + " " + int_to_text(change.after)
+
+fn cal_month_length(year: Int, month: Int) -> Int:
+    if month == 12:
+        return 31
+    return cal_days(year, month + 1, 1) - cal_days(year, month, 1)
+
+fn cal_date_of(change: CalChange) -> Date:
+    return cal_date((change.at + change.before) // 86400)
+
+fn cal_year_of(change: CalChange) -> Int:
+    return cal_date_of(change).year
+
+# The days from `low` through the six after it, as a rule lists them.
+fn cal_week_of_days(low: Int) -> Text:
+    var days: List[Text] = []
+    for day in range(low, low + 7):
+        set days = list_push(days, int_to_text(day))
+    return text_join(days, ",")
+
+# The yearly rule that gives the dates of `changes` (one a year), or "": the nth or last weekday of a
+# month; else the weekday among seven days of a month; else, across a month's end, among seven days
+# counted from the end of the year.
+fn cal_rule_for(changes: List[CalChange]) -> Text:
+    let first = changes[0]
+    let month = cal_date_of(first).month
+    let weekday = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"][((first.at + first.before) // 86400 + 3) % 7]
+    var one_month = true
+    var from_start = true
+    var from_end = true
+    var least = 31
+    var most = 1
+    var least_of_year = 0
+    var most_of_year = -366
+    let first_date = cal_date_of(first)
+    let first_length = cal_month_length(first_date.year, first_date.month)
+    for change in changes:
+        let date = cal_date_of(change)
+        let length = cal_month_length(date.year, date.month)
+        if date.month != month:
+            set one_month = false
+        if (date.day - 1) // 7 != (first_date.day - 1) // 7:
+            set from_start = false
+        if (length - date.day) // 7 != (first_length - first_date.day) // 7:
+            set from_end = false
+        if date.day < least:
+            set least = date.day
+        if date.day > most:
+            set most = date.day
+        let of_year = (change.at + change.before) // 86400 - cal_days(date.year + 1, 1, 1)
+        if of_year < least_of_year:
+            set least_of_year = of_year
+        if of_year > most_of_year:
+            set most_of_year = of_year
+        if date.month < 3:
+            set least_of_year = -1000
+    let start = "FREQ=YEARLY;BYMONTH=" + int_to_text(month)
+    if one_month and from_end and (first_length - first_date.day) // 7 == 0:
+        return start + ";BYDAY=-1" + weekday
+    if one_month and from_start:
+        return start + ";BYDAY=" + int_to_text((first_date.day - 1) // 7 + 1) + weekday
+    if one_month and from_end:
+        return start + ";BYDAY=" + int_to_text(-((first_length - first_date.day) // 7 + 1)) + weekday
+    if one_month and most - least <= 6:
+        return start + ";BYMONTHDAY=" + cal_week_of_days(least) + ";BYDAY=" + weekday
+    if least_of_year > -300 and most_of_year - least_of_year <= 6:
+        return "FREQ=YEARLY;BYYEARDAY=" + cal_week_of_days(least_of_year) + ";BYDAY=" + weekday
+    return ""
+
+fn cal_listed(changes: List[CalChange]) -> List[Text]:
+    var lines: List[Text] = []
+    var order: List[Text] = []
+    var groups: Map[Text, List[Int]] = {}
+    for change in changes:
+        let key = int_to_text(change.before) + " " + int_to_text(change.after)
+        let local = change.at + change.before
+        match map_get(groups, key):
+            Some(found):
+                set groups = map_set(groups, key, list_push(found, local))
+            None:
+                set order = list_push(order, key)
+                set groups = map_set(groups, key, [local])
+    for key in order:
+        let parts = text_split(key, " ")
+        let before = unwrap(text_parse_integer(parts[0]))
+        let after = unwrap(text_parse_integer(parts[1]))
+        let locals = groups[key]
+        set lines = list_concat(lines, cal_observance(before, after, locals[0], list_slice(locals, 1, len(locals)), ""))
+    return lines
+
+# The two rules that repeat from `year` on, when the changes of every year of `changes` from it follow
+# them; an empty list when the zone does not repeat that way.
+fn cal_rules(changes: List[CalChange], year: Int, years: Int) -> List[Text]:
+    var this_year: List[CalChange] = []
+    for change in changes:
+        if cal_year_of(change) == year:
+            set this_year = list_push(this_year, change)
+    if len(this_year) != 2:
+        return []
+    var lines: List[Text] = []
+    for first in this_year:
+        let shape = cal_shape(first)
+        var same: List[CalChange] = []
+        for change in changes:
+            if cal_year_of(change) >= year and cal_shape(change) == shape:
+                set same = list_push(same, change)
+        if len(same) != years:
+            return []
+        for index in range(0, len(same)):
+            if cal_year_of(same[index]) != year + index:
+                return []
+        let rule = cal_rule_for(same)
+        if rule == "":
+            return []
+        set lines = list_concat(lines, cal_observance(first.before, first.after, first.at + first.before, [], rule))
+    return lines
+
+# The changes of offset in each run of consecutive years, in order. Where the offset differs from the one
+# the run before left, a change is written at the run's start.
+fn cal_year_changes(name: Text, years: List[Int]) -> List[CalChange]:
+    var out: List[CalChange] = []
+    var at = 0
+    var offset = 0
+    while at < len(years):
+        var end = at
+        while end + 1 < len(years) and years[end + 1] == years[end] + 1:
+            set end = end + 1
+        let start = cal_days(years[at], 1, 1) * 86400
+        let here = cal_offset_at(name, start)
+        if at > 0 and here != offset:
+            set out = list_push(out, CalChange(start, offset, here))
+        let found = cal_changes(name, years[at], years[end])
+        set out = list_concat(out, found)
+        set offset = here
+        if len(found) > 0:
+            set offset = found[len(found) - 1].after
+        set at = end + 1
+    return out
+
+# Each year of `needed` with the one before and after it, in order, from year 1 to `limit`.
+fn cal_around(needed: Map[Int, Bool], limit: Int) -> List[Int]:
+    var years: Map[Int, Bool] = {}
+    for year in needed:
+        for near in range(year - 1, year + 2):
+            if near >= 1 and near <= limit:
+                set years = map_set(years, near, true)
+    return sort(map_keys(years))
+
+# The VTIMEZONE of a zone of the database for the years a calendar needs.
+fn cal_zone_block(span: CalSpan, name: Text) -> List[Text]:
+    var needed = span.years
+    var limit = 2582
+    # From `tail` on, a zone that keeps two changes a year is written as two yearly rules.
+    var tail = 0
+    if span.open_from > 0:
+        set tail = span.open_to + 1
+        if tail < 2030:
+            set tail = 2030
+        if tail - span.open_from > 300:
+            set tail = span.open_from + 300
+        for year in range(span.open_from, tail):
+            set needed = map_set(needed, year, true)
+    var rules: List[Text] = []
+    if tail > 0 and tail <= 2500:
+        # Some zones follow no rule for some decades (changes set by the Islamic calendar) and one after:
+        # the years before it are listed. The calendar's weekdays and dates line up again every 28 years.
+        for later in [tail, 2090]:
+            if later < tail or len(rules) > 0:
+                continue
+            set rules = cal_rules(cal_changes(name, later, later + 29), later, 30)
+            if len(rules) > 0:
+                for year in range(tail, later):
+                    set needed = map_set(needed, year, true)
+                set limit = later - 1
+        if len(rules) == 0:
+            for year in range(tail, tail + 50):
+                set needed = map_set(needed, year, true)
+    let years = cal_around(needed, limit)
+    var lines: List[Text] = ["BEGIN:VTIMEZONE", "TZID:" + span.zone]
+    var first = tail
+    if len(years) > 0:
+        set first = years[0]
+    let start = cal_days(first, 1, 1) * 86400
+    let offset = cal_offset_at(name, start)
+    set lines = list_concat(lines, cal_observance(offset, offset, start, [], ""))
+    set lines = list_concat(lines, cal_listed(cal_year_changes(name, years)))
+    set lines = list_concat(lines, rules)
+    return list_push(lines, "END:VTIMEZONE")
+
+# The calendar's own definition of a TZID, or an empty list.
+fn cal_own_zone(zones: List[Text], tzid: Text) -> List[Text]:
+    for block in zones:
+        var lines: List[Text] = []
+        var found = false
+        for raw in text_split(block, "\r\n"):
+            if raw == "":
+                continue
+            set lines = list_push(lines, raw)
+            let line = cal_line(raw)
+            if line.name == "TZID" and line.value == tzid:
+                set found = true
+        if found:
+            return lines
+    return []
+
+pub fn calendar_write(calendar: CalendarFull, stamp: Instant, method: Text = "", product: Text = "-//Guion//std:calendar//EN") -> Result[Text, StdError]:
+    var lines: List[Text] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:" + cal_escape(product)]
+    if method != "":
+        set lines = list_push(lines, "METHOD:" + cal_checked(method)?)
+    if calendar.name != "":
+        set lines = list_push(lines, "X-WR-CALNAME:" + cal_escape(calendar.name))
+    for span in cal_spans(calendar.events):
+        let own = cal_own_zone(calendar.zones, span.zone)
+        if len(own) > 0:
+            set lines = list_concat(lines, own)
+            continue
+        match cal_zone_name(span.zone):
+            Some(name):
+                set lines = list_concat(lines, cal_zone_block(span, name))
+            None:
+                return Err(cal_error("E_ICAL_TZID", "there is no definition of the time zone " + span.zone))
+    for event in calendar.events:
+        set lines = list_concat(lines, cal_written_event(event, stamp)?)
+    set lines = list_push(lines, "END:VCALENDAR")
+    var out: List[Text] = []
+    for line in lines:
+        set out = list_push(out, cal_fold(line))
+    return Ok(text_join(out, ""))

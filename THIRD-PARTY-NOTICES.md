@@ -104,4 +104,6 @@ Guion's deflate, zlib and gzip (`crates/vm-core/src/deflate/`), zip (`crates/run
 
 For a distributed archive, use the notices shipped inside that exact target archive. A source-tree inventory or a lockfile alone is not a substitute for the license files in the archive.
 
+The files under `crates/html/tests/fixtures/html5lib` are test cases of the html5lib-tests project (MIT License, reproduced beside them). They are not part of any Guion build.
+
 The Outlook files in `evaluation/development/mail/pst` are test samples from Microsoft's PST File Format SDK (Apache License 2.0, reproduced beside them). They are not part of any Guion build.

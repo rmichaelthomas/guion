@@ -189,8 +189,9 @@ Every operation the portable host does not implement fails the same way, and eac
 | Randomness | `crypto_random_bytes` and the wrappers on it (`crypto_random_hex`, `crypto_random_base64url`, `crypto_tlock_encrypt`, `mime_new_message_id`) | No entropy source. Pass bytes in from `crypto.getRandomValues`. |
 | Process | `args`, `args_from`, `env`, standard input (`stdin_read_line`, `stdin_read_all`), standard error (`eprint`), `process_run`, `process_start` and its readers and writers, `process_pid`, `process_signal_poll` | A page has no command line, environment, standard streams or child processes. `process_stop_requested` runs and is false, and `core_count` is 1. |
 | Logging | `log_append`, `log_default_level` | The log is a file whose level comes from `guion.toml`, which a page does not have. |
-| Calendar and zones | `time_resolve_local` and `calendar_parse` | They use the native C timezone and iCalendar libraries, which are not in the wasm module. `time_zone_data_version` runs. |
 | Python | calls into Python (`python-interop`) | There is no Python in a page. |
+
+`std:html`, `std:vcard`, `std:calendar` (reading and writing), `resolve_local` and the date functions of `std:time` need no host and run in the browser VM.
 
 `std:xml` (all but `xml_reader_file`), the text encodings of `std:encoding` and `std:mime` (all but `mime_new_message_id`) need no host and run in the browser VM to the same results as native; a test compares the two.
 

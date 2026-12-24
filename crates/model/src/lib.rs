@@ -128,10 +128,10 @@ mod tests {
     use super::{
         ArchiveFunction, Artifact, BigInt, BrotliFunction, BuildMetadata, Bzip2Function,
         CharsetFunction, CodecFunction, CryptoFunction, DeflateFunction, ExternalFunction,
-        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, Instruction,
-        JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity, ParquetFunction,
-        ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span, TlsFunction, Type, Value,
-        XmlFunction, XzFunction, ZstdFunction,
+        ExternalKind, FileErrorValue, FramesFunction, FsFunction, Function, HtmlFunction,
+        Instruction, JsonErrorValue, ListFunction, NetFunction, Op, PackageIdentity,
+        ParquetFunction, ProcessFunction, RegexFunction, ResourceLimits, SharedJson, Span,
+        TlsFunction, Type, Value, XmlFunction, XzFunction, ZstdFunction,
     };
 
     #[test]
@@ -1898,6 +1898,17 @@ mod tests {
             }
         }
         assert_eq!(seen, FramesFunction::ALL.len());
+    }
+
+    #[test]
+    fn the_html_operations_are_gated_on_format_118() {
+        for function in HtmlFunction::ALL {
+            assert_eq!(
+                HtmlFunction::from_op_name(function.op_name()),
+                Some(function)
+            );
+            assert_gated(Op::Html(function), 118);
+        }
     }
 
     #[test]
@@ -8645,6 +8656,8 @@ pub enum Op {
     Regex(RegexFunction),
     /// `std:xml` (format 105).
     Xml(XmlFunction),
+    /// `std:html` (format 118).
+    Html(HtmlFunction),
     /// Legacy text decoding and quoted-printable (format 105).
     Charset(CharsetFunction),
     /// `std:parquet` with keys and nested columns (format 112).
@@ -8861,6 +8874,101 @@ pub struct ExternalFunction {
     pub parameter_names: Vec<String>,
     pub parameters: Vec<Type>,
     pub result: Type,
+}
+
+/// The first artifact format with `Op::Html`.
+pub const HTML_FIRST_FORMAT: u32 = 118;
+
+/// `std:html` operations behind `Op::Html` (artifact format 118, written in group 25 of tag 254), run
+/// by `guion-html`. All are pure. Codes are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlFunction {
+    /// `(source: Bytes, context: Text, sniff: Bool, limits: List[Int])` ->
+    /// `Result[Record[HtmlDocument], Record[StdError]]`: a document, or with a context element the
+    /// fragment `innerHTML` would read.
+    Read,
+    /// `(source: Text, context: Text, links: Bool, images: Bool, bullet: Text, quote: Text)` ->
+    /// `Result[Text, Record[StdError]]`: the page as plain text.
+    InnerText,
+    /// `(source: Text, elements: List[Text], attributes: List[Text], schemes: List[Text],
+    /// data_images: Bool, remote_images: Bool, styles: Bool)` ->
+    /// `Result[Record[HtmlSanitized], Record[StdError]]`.
+    Sanitize,
+    /// `(text: Text, in_attribute: Bool)` -> `Text`: character references replaced.
+    Decode,
+    /// `(text: Text)` -> `Text`: written in ASCII with character references.
+    Encode,
+}
+
+impl HtmlFunction {
+    pub const ALL: [Self; 5] = [
+        Self::Read,
+        Self::InnerText,
+        Self::Sanitize,
+        Self::Decode,
+        Self::Encode,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(code)).copied()
+    }
+
+    pub fn op_name(self) -> &'static str {
+        match self {
+            Self::Read => "HtmlRead",
+            Self::InnerText => "HtmlInnerText",
+            Self::Sanitize => "HtmlSanitize",
+            Self::Decode => "HtmlDecode",
+            Self::Encode => "HtmlEncode",
+        }
+    }
+
+    pub fn from_op_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|function| function.op_name() == name)
+    }
+
+    /// The operand types, in push order.
+    pub fn operand_types(self) -> Vec<Type> {
+        let (t, b) = (Type::Text, Type::Bool);
+        let texts = Type::List(Box::new(Type::Text));
+        match self {
+            Self::Read => vec![Type::Bytes, t, b, Type::List(Box::new(Type::Int))],
+            Self::InnerText => vec![t.clone(), t.clone(), b.clone(), b, t.clone(), t],
+            Self::Sanitize => vec![
+                t,
+                texts.clone(),
+                texts.clone(),
+                texts,
+                b.clone(),
+                b.clone(),
+                b,
+            ],
+            Self::Decode => vec![t, b],
+            Self::Encode => vec![t],
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        self.operand_types().len()
+    }
+
+    /// The type the function pushes.
+    pub fn result_type(self) -> Type {
+        let fallible =
+            |ok: Type| Type::Result(Box::new(ok), Box::new(Type::Record("StdError".into())));
+        match self {
+            Self::Read => fallible(Type::Record("HtmlDocument".into())),
+            Self::InnerText => fallible(Type::Text),
+            Self::Sanitize => fallible(Type::Record("HtmlSanitized".into())),
+            Self::Decode | Self::Encode => Type::Text,
+        }
+    }
 }
 
 /// The first artifact format with `Op::Show`, `Op::Format`, `Op::AssertFail` and enum variants.
@@ -9457,6 +9565,16 @@ impl Artifact {
                 "E_ARTIFACT_VERSION",
                 "data labels on record fields (`labelled`) require artifact format 106",
             ));
+        }
+        if self.format_version < HTML_FIRST_FORMAT
+            && self.functions.iter().any(|function| {
+                function
+                    .code
+                    .iter()
+                    .any(|instruction| matches!(instruction.op, Op::Html(_)))
+            })
+        {
+            return Err(ArtifactError::new("E_ARTIFACT_VERSION", HTML_REQUIRES_118));
         }
         if self.format_version < SHOW_FIRST_FORMAT
             && self.functions.iter().any(|function| {
@@ -10108,6 +10226,11 @@ impl Artifact {
                     }
                     Op::Fs(function) => {
                         w.u8(183);
+                        w.u8(function.code());
+                    }
+                    Op::Html(function) => {
+                        w.u8(254);
+                        w.u8(25);
                         w.u8(function.code());
                     }
                     Op::Xml(function) => {
@@ -11400,6 +11523,22 @@ impl Artifact {
                                         ),
                                     )
                                 })?)
+                            }
+                            25 if format_version >= HTML_FIRST_FORMAT => {
+                                Op::Html(HtmlFunction::from_code(code).ok_or_else(|| {
+                                    ArtifactError::new(
+                                        "E_ARTIFACT_ENCODING",
+                                        format!(
+                                            "HTML instruction has unknown function code {code}"
+                                        ),
+                                    )
+                                })?)
+                            }
+                            25 => {
+                                return Err(ArtifactError::new(
+                                    "E_ARTIFACT_VERSION",
+                                    HTML_REQUIRES_118,
+                                ));
                             }
                             19 if format_version >= SHOW_FIRST_FORMAT && code == 0 => {
                                 Op::Format(r.string()?)
@@ -12701,6 +12840,8 @@ fn artifact_uses_parquet_keyed(artifact: &Artifact) -> bool {
             .any(|instruction| matches!(instruction.op, Op::Parquet(_)))
     })
 }
+
+const HTML_REQUIRES_118: &str = "std:html (html_parse and the rest) requires artifact format 118";
 
 const XML_CHARSET_REQUIRES_105: &str = "std:xml (xml_parse and the rest), encoding_decode, encoding_decode_strict, encoding_name, quoted_printable_decode and quoted_printable_encode require artifact format 105";
 

@@ -26,6 +26,12 @@ The rename is a pre-1.0 transition. The current CLI retains read compatibility f
 
 This compatibility is a migration aid, not a guarantee that old names will remain supported through 1.0. New projects and new outputs use Guion names. A Guion project may continue to contain a legacy-named manifest while it is being migrated; avoid creating both old and new manifest or lock files in the same project, because that makes project identity ambiguous.
 
+## Moving from 0.16.0 to the next release
+
+A program that builds a `VCard`, `CalendarFull` or `CalendarFullEvent` with its constructor needs the new fields (`VCard.other`, `CalendarFull.zones`, `CalendarFullEvent.other`, each a list, `[]` for none); these readers' records are otherwise unchanged. New names in `std:time`, `std:calendar` and `std:vcard` can be shadowed by a program's own functions.
+
+- **Artifact format 118.** The runtime reads formats 14 through 118 and writes 118. It adds the instructions of `std:html`. An older runtime refuses a format 118 artifact with `E_ARTIFACT_VERSION`; older artifacts load as before.
+
 ## Moving from 0.15.0 to 0.16.0
 
 Nothing is removed or renamed, and no word is newly reserved. Programs written for 0.15.0 compile unchanged. Two outputs differ for a program built on this runtime: an enum value prints as it is written (`Circle(3)`, not `Shape(0, 3)`), and the message of a failed `assert` of a comparison goes on with the `left:` and `right:` values. A function of your own with the name of a new built-in (`to_text`, `list_insert`, `set_of` and the others) is still the one your program calls. `frames` 0.6.1 works on 0.15.0 and later.

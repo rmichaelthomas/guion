@@ -75,8 +75,6 @@ mod frames_sas;
 mod frames_text;
 mod frames_xlsx;
 pub use frames_text::pickle_texts_in;
-mod html_entities;
-mod html_tree;
 pub mod lz4;
 pub mod lz4_frame;
 #[allow(
@@ -100,6 +98,8 @@ mod matmul;
 pub mod ordering;
 pub mod parallel;
 pub use parallel::run_on_pool;
+pub mod calendar_host;
+pub mod html_host;
 mod register;
 pub mod services;
 pub mod toml_json;
@@ -5894,6 +5894,7 @@ pub fn opcode_profile_name(op: &Op) -> &'static str {
         Op::Fs(function) => function.op_name(),
         Op::Regex(function) => function.op_name(),
         Op::Xml(function) => function.op_name(),
+        Op::Html(function) => function.op_name(),
         Op::Charset(function) => function.op_name(),
         Op::Parquet(function) => function.op_name(),
         Op::Frames(function) => function.op_name(),

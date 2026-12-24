@@ -236,10 +236,10 @@ fn numeric_reference(code: u32) -> Option<char> {
 
 /// The value of a name written with its `;` (`amp;`) or, for the legacy names, without it.
 fn named(name: &str) -> Option<&'static str> {
-    crate::html_entities::ENTITIES
+    crate::entities::ENTITIES
         .binary_search_by(|(known, _)| (*known).cmp(name))
         .ok()
-        .map(|at| crate::html_entities::ENTITIES[at].1)
+        .map(|at| crate::entities::ENTITIES[at].1)
 }
 
 /// The text with its character references replaced (the HTML Standard's names, and numbers with or without

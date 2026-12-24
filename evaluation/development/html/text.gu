@@ -1,0 +1,49 @@
+# What html_to_text gives for the shapes a mail has, each against the expected text. The oracle is the
+# HTML Standard's "rendered text collection steps" (innerText: one line break around a block, two around
+# a paragraph, a tab between cells, a line per row, br, pre as written, white space collapsed, what is
+# not rendered left out), with the blank line a browser's copy also puts around headings, lists, tables
+# and quotations, and its bullets and numbers. Each expectation was worked out from those rules by hand.
+import "std:html"
+import "std:text"
+
+fn cases() -> List[List[Text]]:
+    return [
+        ["<p>One</p><p>Two</p>", "One\n\nTwo"],
+        ["<div>a</div><div>b</div>", "a\nb"],
+        ["a<br>b<br><br>c", "a\nb\n\nc"],
+        ["  a \n\t <b> b </b>  c  ", "a b c"],
+        ["x<span>y</span>z <i>w</i> v", "xyz w v"],
+        ["<h1>Title</h1>Body", "Title\n\nBody"],
+        ["<ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>", "• a\n• b\n  • c"],
+        ["<ol start=3><li>a</li><li>b</li></ol>", "3. a\n4. b"],
+        ["<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td></td></tr><tr><td>2</td><td>3</td></tr></table>", "a\tb\n1\n2\t3"],
+        ["<pre>  two\n   three</pre>after", "  two\n   three\n\nafter"],
+        ["<head><title>t</title><style>p{}</style></head><body><script>x()</script><noscript>n</noscript><template>t</template>shown", "shown"],
+        ["a<div hidden>h</div><span style='display: none'>n</span><p style='VISIBILITY:hidden'>v</p>b", "ab"],
+        ["<a href='https://x.example/p'>here</a>", "here"],
+        ["&amp; &lt;tag&gt; &nbsp;&eacute;&#x1F600;&notin;&noti", "& <tag> \u{a0}é😀∉¬i"],
+        ["<!-- c -->a<!doctype x>b", "ab"],
+        ["<img src=x alt='A picture'> and <img src=y>", "A picture and"],
+        ["<blockquote><p>quoted</p></blockquote>mine", "quoted\n\nmine"],
+        ["", ""]
+    ]
+
+fn main() -> Int:
+    var wrong = 0
+    for case in cases():
+        let got = unwrap(html_to_text(case[0]))
+        if got != case[1]:
+            set wrong = wrong + 1
+            print(case[0] + " gave " + text_replace(got, "\n", "|") + ", not " + text_replace(case[1], "\n", "|"))
+    # The options: a link's address, no alt text, a list marker and a mark for quotations.
+    var options = html_text_options_default()
+    set options.links = true
+    set options.images = false
+    set options.bullet = "- "
+    set options.quote = "> "
+    let asked = unwrap(html_to_text_with("<a href='https://x.example/'>here</a> <img alt=no><ul><li>a</li></ul><blockquote>q<blockquote>r</blockquote></blockquote>", options))
+    if asked != "here (https://x.example/)\n\n- a\n\n> q\n\n> > r":
+        set wrong = wrong + 1
+        print("options gave " + text_replace(asked, "\n", "|"))
+    print(f"cases: {len(cases())}; wrong: {wrong}")
+    return 0

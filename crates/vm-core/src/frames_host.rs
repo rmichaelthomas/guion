@@ -303,14 +303,14 @@ pub fn run_frames(
             };
             // What the tree takes is charged as it grows, 4,096 nodes at a time, and the page's text twice at the
             // start. A page that needs more is an `Err`, not a fault.
-            let node_cap = limits.max_collection_items.min(crate::html_tree::MAX_NODES);
+            let node_cap = limits.max_collection_items.min(guion_html::lxml::MAX_NODES);
             if !budget.allocate(data.len().saturating_mul(2)) {
                 return Ok(Value::ResultErr(Box::new(entropy_error_value(
                     "E_HTML_LIMIT",
                     "the page needs more memory than the allocation limit allows".to_owned(),
                 ))));
             }
-            match crate::html_tree::parse(data, node_cap, &mut |bytes| budget.allocate(bytes)) {
+            match guion_html::lxml::parse(data, node_cap, &mut |bytes| budget.allocate(bytes)) {
                 Ok(tree) => {
                     let ints = |items: Vec<i64>| {
                         Value::from_list_items(items.into_iter().map(int_value).collect())
