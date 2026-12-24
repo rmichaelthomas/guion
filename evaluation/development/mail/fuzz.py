@@ -134,12 +134,12 @@ with tempfile.TemporaryDirectory() as work:
     os.mkdir(work + "/in"); count = 60 if kind == "pst" else 200
     while time.time() < end:
         for i in range(count): open(f"{work}/in/{i}", "wb").write(make())
-        command = ["/usr/bin/time", "-l", guion, "run"] + (["play.gu", "once"] if kind in ("imap", "smtp") else ["fuzz.gu", kind]) + ["in", str(count)]
+        command = [guion, "run"] + (["play.gu", "once"] if kind in ("imap", "smtp") else ["fuzz.gu", kind]) + ["in", str(count)]
         began = time.time()
         try: out = subprocess.run(command, cwd=work, capture_output=True, preexec_fn=limit, timeout=300)
         except subprocess.TimeoutExpired as slow:
             print("TOO SLOW after", (slow.stdout or b"").splitlines()[-1:]); shutil.copytree(work + "/in", f"{os.getcwd()}/fuzz-{kind}-{seed}-slow"); sys.exit(1)
-        lines = out.stdout.decode("utf-8", "replace").splitlines(); memory = int(re.search(rb"(\d+)\s+maximum resident", out.stderr).group(1)); worst = max(worst, memory)
+        lines = out.stdout.decode("utf-8", "replace").splitlines(); memory = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == "darwin" else 1024); worst = max(worst, memory)
         for l in lines:
             if not l.startswith("in/"): key = l if re.match(r"[EM][_I]", l) else "read"; codes[key] = codes.get(key, 0) + 1
         bad = next((l for l in lines if l.startswith("DIFFERS")), None)
