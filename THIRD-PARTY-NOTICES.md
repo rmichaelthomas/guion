@@ -68,7 +68,7 @@ SPDX-License-Identifier: Unicode-3.0
 
 ### Compression and archives
 
-Guion's deflate, zlib and gzip (`crates/vm-core/src/deflate/`), zip (`crates/runtime/src/zip/`) and tar (`crates/runtime/src/tar/`) are written in Rust in this tree, with no dependency. The deflate encoder follows the algorithms of zlib 1.3 (Jean-loup Gailly and Mark Adler; the zlib License, https://zlib.net/zlib_license.html): its configuration table, its lazy and fast matchers, and its block-type choice by exact cost. The zlib License permits use, modification and redistribution with the notice kept; the code here is a new implementation in Rust, not a copy of zlib's C source. `std:compress` and `std:tar` no longer link `flate2` (with `miniz_oxide`, `adler2`, `simd-adler32` and `crc32fast`) or `tar` (with `filetime`); they were removed from `Cargo.lock`.
+Guion's deflate, zlib and gzip (`crates/deflate/`), zip (`crates/runtime/src/zip/`) and tar (`crates/runtime/src/tar/`) are written in Rust in this tree, with no dependency. The deflate encoder follows the algorithms of zlib 1.3 (Jean-loup Gailly and Mark Adler; the zlib License, https://zlib.net/zlib_license.html): its configuration table, its lazy and fast matchers, and its block-type choice by exact cost. The zlib License permits use, modification and redistribution with the notice kept; the code here is a new implementation in Rust, not a copy of zlib's C source. `std:compress` and `std:tar` no longer link `flate2` (with `miniz_oxide`, `adler2`, `simd-adler32` and `crc32fast`) or `tar` (with `filetime`); they were removed from `Cargo.lock`.
 
 ### Cryptography
 

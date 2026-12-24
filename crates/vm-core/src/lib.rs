@@ -65,7 +65,7 @@ pub mod data;
     clippy::too_many_arguments,
     clippy::type_complexity
 )]
-pub mod deflate;
+pub use guion_deflate as deflate;
 mod frames_hdf;
 mod frames_hdf_pack;
 pub mod frames_host;

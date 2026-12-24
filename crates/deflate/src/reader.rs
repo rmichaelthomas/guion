@@ -6,7 +6,7 @@
 use super::crc::{adler32_update, crc32_update};
 use super::frame::{self, Format};
 use super::inflate::{Inflater, Status};
-use crate::compress::{failure, inflate_failure, limit_failure, CompressFailure};
+use crate::{failure, inflate_failure, limit_failure, CompressFailure};
 use std::io::{self, Read};
 
 const INPUT_BUFFER: usize = 1 << 17;

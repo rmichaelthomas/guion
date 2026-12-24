@@ -1,0 +1,6 @@
+[package]
+name = "guion-deflate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Guion's own deflate (RFC 1951) with the zlib and gzip frames: decoder and encoder."

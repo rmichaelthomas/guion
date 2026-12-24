@@ -5,16 +5,19 @@
 
 pub mod crc;
 mod encode;
+mod failure;
 pub mod frame;
 mod inflate;
 pub mod reader;
 mod tables;
 
 pub use crc::{adler32, adler32_update, crc32, crc32_update};
+pub use failure::{
+    failure, failure_in, inflate_failure, limit_failure, take_ceiling_reached, CompressFailure,
+};
 pub use frame::Format;
 pub use reader::InflateReader;
 
-use crate::compress::{failure, limit_failure, CompressFailure};
 use encode::Deflater;
 use inflate::{Inflater, Status, OUT_SLACK};
 

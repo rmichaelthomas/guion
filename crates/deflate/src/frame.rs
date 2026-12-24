@@ -2,7 +2,7 @@
 //! trailers, and the typed failures every reader of them shares.
 
 use super::crc::crc32;
-use crate::compress::{failure, CompressFailure};
+use crate::{failure, CompressFailure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
