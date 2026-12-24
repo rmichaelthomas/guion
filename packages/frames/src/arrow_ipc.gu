@@ -1940,7 +1940,15 @@ fn ar_whole_columns(fields: List[ArField], picked: List[Bool], bodies: List[Byte
     return Ok(Some(columns))
 
 fn ar_read(data: Bytes, wanted: List[Text], use_pandas: Bool) -> Result[Frame, StdError]:
-    return ar_read_src(data, wanted, use_pandas, "", -1, true)
+    return ar_read_either(data, wanted, use_pandas, "", -1)
+
+# A read by whole columns that fails is made again batch by batch, which words the error of the first thing that is wrong.
+fn ar_read_either(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, total: Int) -> Result[Frame, StdError]:
+    match ar_read_src(data, wanted, use_pandas, path, total, true):
+        Ok(frame):
+            return Ok(frame)
+        Err(problem):
+            return ar_read_src(data, wanted, use_pandas, path, total, false)
 
 # `ar_read` of the bytes `data`; when `total` is not -1 the file at `path` (of `total` bytes) is taken by ranges and `data` is its
 # first bytes: the footer, each message and the buffers of the columns asked for are read as they are needed.
@@ -2773,7 +2781,7 @@ fn ar_read_ranged(path: Text, size: Int, columns: List[Text]) -> Result[Frame, S
     if head_size > size:
         set head_size = size
     let head = source_read_span(path, size, 0, head_size)?
-    match ar_read_src(head, columns, true, path, size, true):
+    match ar_read_either(head, columns, true, path, size):
         Ok(frame):
             return Ok(frame)
         Err(problem):
