@@ -399,7 +399,7 @@ impl<'c> Response<'c> {
                 body.exactly(length)?;
             }
             Framing::Chunked => body.chunked()?,
-            Framing::Close => body.to_end()?,
+            Framing::Close => body.until_closed()?,
         }
         let out = body.out;
         if framing != Framing::Close && self.reusable && connection.buffer.is_empty() {
@@ -474,7 +474,7 @@ impl Body<'_, '_> {
         }
     }
 
-    fn to_end(&mut self) -> Result<(), Error> {
+    fn until_closed(&mut self) -> Result<(), Error> {
         loop {
             self.push(self.connection.buffer.len())?;
             if !self.fill()? {
