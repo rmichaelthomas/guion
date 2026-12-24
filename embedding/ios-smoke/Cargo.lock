@@ -740,6 +740,13 @@ name = "guion-encodings"
 version = "0.16.0"
 
 [[package]]
+name = "guion-html"
+version = "0.16.0"
+dependencies = [
+ "guion-encodings",
+]
+
+[[package]]
 name = "guion-ical"
 version = "0.16.0"
 dependencies = [
@@ -814,6 +821,8 @@ dependencies = [
  "guion-bytes-search",
  "guion-crypto",
  "guion-encodings",
+ "guion-html",
+ "guion-ical",
  "guion-json",
  "guion-model",
  "guion-regex",
