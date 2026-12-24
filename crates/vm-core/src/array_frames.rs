@@ -4,6 +4,8 @@
 //! what the package's Guion code gave for the same input; the package keeps that code in its
 //! tests and compares the two on random data.
 
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
 use guion_model::{ArrayFunction, ArrayValue, ElementType, Value};
 
 use crate::array::{ArrayError, Charge, Element};
@@ -663,6 +665,136 @@ pub(crate) fn merge_index<T: Element>(
 
 // ---- a faster factorize --------------------------------------------------------------------
 
+const PARALLEL_FACTORIZE_MIN_ROWS: usize = 1 << 18;
+const FACTORIZE_PARTITIONS: usize = 16;
+
+/// The 64 bits an element is grouped by: integers by value, floats by value with `-0.0` equal
+/// to `0.0`.
+fn group_key<T: Element>(item: T) -> u64 {
+    match item.to_int() {
+        Some(int) => int as u64,
+        None => (item.to_f64() + 0.0).to_bits(),
+    }
+}
+
+/// Whether more than a quarter of an even sample of 4,096 elements are distinct.
+fn many_distinct<T: Element>(items: &[T]) -> bool {
+    const SAMPLE: usize = 4096;
+    let step = (items.len() / SAMPLE).max(1);
+    let mut seen: Vec<u64> = items
+        .iter()
+        .step_by(step)
+        .take(SAMPLE)
+        .map(|item| group_key(*item))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    seen.len() > SAMPLE / 4
+}
+
+/// `factorize_keys` with the keys split by hash into partitions, each with a table of its own
+/// on a thread of the pool. A partition records for each of its rows the first row holding the
+/// same key; one pass over those then numbers the keys in order of first appearance, so the
+/// codes are those of the one-table loop.
+fn factorize_partitioned<T: Element>(
+    items: &[T],
+    threads: usize,
+    charge: &mut Charge<'_>,
+    held: &mut usize,
+) -> Result<Vec<i64>, ArrayError> {
+    let mut keys: Vec<u64> = vec![0; items.len()];
+    crate::parallel::for_each_chunk_mut::<u64, ()>(&mut keys, threads, |offset, chunk| {
+        for (slot, item) in chunk.iter_mut().zip(&items[offset..]) {
+            *slot = group_key(*item);
+        }
+        Ok(())
+    })
+    .expect("keys cannot fail");
+    let first: Vec<AtomicU32> = std::iter::repeat_with(|| AtomicU32::new(0))
+        .take(items.len())
+        .collect();
+    let next = AtomicUsize::new(0);
+    crate::parallel::run_on_pool(threads, &|| loop {
+        let partition = next.fetch_add(1, Ordering::Relaxed);
+        if partition >= FACTORIZE_PARTITIONS {
+            return;
+        }
+        let mut table = FirstRows::new();
+        for (row, key) in keys.iter().enumerate() {
+            let hash = spread(*key);
+            // The partition comes from the top bits of the hash, the slot from the low ones.
+            if hash >> (usize::BITS - FACTORIZE_PARTITIONS.trailing_zeros()) == partition {
+                first[row].store(table.first_row(*key, hash, row as u32), Ordering::Relaxed);
+            }
+        }
+    });
+    drop(keys);
+    let mut out: Vec<i64> = Vec::with_capacity(items.len());
+    let mut distinct = 0i64;
+    for (row, found) in first.iter().enumerate() {
+        let found = found.load(Ordering::Relaxed) as usize;
+        if found == row {
+            out.push(distinct);
+            distinct += 1;
+        } else {
+            out.push(out[found]);
+        }
+    }
+    // The same charge for the table as the one-table loop makes.
+    hold(charge, held, (distinct as usize).div_ceil(4096) * 4096 * 48)?;
+    Ok(out)
+}
+
+/// An open-addressing table from a key to the first row that holds it, the key and row side by
+/// side so that a probe reads one cache line.
+struct FirstRows {
+    slots: Vec<(u64, u32)>,
+    len: usize,
+}
+
+impl FirstRows {
+    fn new() -> Self {
+        FirstRows {
+            slots: vec![(0, EMPTY); 1024],
+            len: 0,
+        }
+    }
+
+    fn first_row(&mut self, key: u64, hash: usize, row: u32) -> u32 {
+        let mask = self.slots.len() - 1;
+        let mut at = hash & mask;
+        loop {
+            let (held, first) = self.slots[at];
+            if first == EMPTY {
+                self.slots[at] = (key, row);
+                self.len += 1;
+                if self.len * 2 > mask {
+                    self.grow();
+                }
+                return row;
+            }
+            if held == key {
+                return first;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn grow(&mut self) {
+        let size = self.slots.len() * 2;
+        let old = std::mem::replace(&mut self.slots, vec![(0, EMPTY); size]);
+        for (key, row) in old {
+            if row != EMPTY {
+                let mut at = spread(key) & (size - 1);
+                while self.slots[at].1 != EMPTY {
+                    at = (at + 1) & (size - 1);
+                }
+                self.slots[at] = (key, row);
+            }
+        }
+    }
+}
+
 /// The code of each element in order of first appearance; floats equal by value with `-0.0`
 /// equal to `0.0`. Charges the table in blocks as keys are added.
 pub(crate) fn factorize_keys<T: Element>(
@@ -670,6 +802,18 @@ pub(crate) fn factorize_keys<T: Element>(
     charge: &mut Charge<'_>,
     held: &mut usize,
 ) -> Result<Vec<i64>, ArrayError> {
+    let threads = crate::parallel::threads_for_elements(items.len()).min(FACTORIZE_PARTITIONS);
+    // Partitioning pays when the table is too large for the cache: many distinct keys among
+    // many rows. The transient arrays it needs are charged first; a run without the room for
+    // them takes the one-table loop below.
+    if threads > 1
+        && items.len() >= PARALLEL_FACTORIZE_MIN_ROWS
+        && items.len() < EMPTY as usize
+        && many_distinct(items)
+        && hold(charge, held, items.len().saturating_mul(12)).is_ok()
+    {
+        return factorize_partitioned(items, threads, charge, held);
+    }
     let mut keys: Vec<u64> = vec![0; 1024];
     let mut slots: Vec<u32> = vec![EMPTY; 1024];
     let mut mask = 1023usize;
@@ -724,4 +868,62 @@ pub(crate) fn factorize_keys<T: Element>(
         out.push(code);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod factorize_tests {
+    use super::*;
+    use crate::parallel::with_forced_threads;
+
+    fn codes<T: Element>(items: &[T], threads: usize) -> (Vec<i64>, usize) {
+        let mut charged = 0usize;
+        let mut charge = |bytes: usize| {
+            charged += bytes;
+            Ok(())
+        };
+        let mut held = 0;
+        let out = with_forced_threads(threads, || factorize_keys(items, &mut charge, &mut held))
+            .expect("factorize");
+        (out, charged)
+    }
+
+    #[test]
+    fn partitioned_codes_are_those_of_one_table() {
+        let mut state = 7u64;
+        for spread_of in [u64::MAX, 100_000, 400_000, 7] {
+            let items: Vec<i64> = (0..600_000)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    ((state >> 7) % spread_of) as i64
+                })
+                .collect();
+            assert_eq!(codes(&items, 1).0, codes(&items, 8).0);
+        }
+        let floats: Vec<f64> = (0..600_000)
+            .map(|at| match at % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                _ => at as f64 / 3.0,
+            })
+            .collect();
+        assert_eq!(codes(&floats, 1).0, codes(&floats, 8).0);
+    }
+
+    #[test]
+    fn partitioned_factorize_falls_back_when_its_arrays_do_not_fit() {
+        let items: Vec<i64> = (0..600_000).collect();
+        let mut held = 0;
+        let mut charge = |bytes: usize| {
+            if bytes == items.len() * 12 {
+                Err(("R_ALLOCATION_LIMIT", "no room".to_string()))
+            } else {
+                Ok(())
+            }
+        };
+        let out = with_forced_threads(8, || factorize_keys(&items, &mut charge, &mut held))
+            .expect("factorize");
+        assert_eq!(out, items);
+    }
 }

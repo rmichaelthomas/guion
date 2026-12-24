@@ -125,6 +125,8 @@ fn running_extreme(column: Column, largest: Bool, skipna: Bool) -> Result[Column
     let valid = column_valid(column)
     if rows == 0 or not array_any(valid):
         return Ok(column_take_or_missing(column, array_i64_full([rows], -1)))
+    if column_kind(column) == "f64" and (skipna or column_missing(column) == 0):
+        return Ok(column_with_meta_map(column_from_f64(column_name(column), native_running_extreme(column_floats(column), valid, largest), valid), column_meta(column)))
     # A missing row is given the first present value, which cannot change a running extreme, so the
     # kernel can run over the whole array. A row that sets or ties the extreme is where the answer
     # moves to; every later present row takes the answer from the last such row.

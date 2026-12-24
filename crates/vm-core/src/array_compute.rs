@@ -413,6 +413,42 @@ fn zip_with<A: Element, B: Element, R: Element>(
     finish(shape, out)
 }
 
+/// `zip_with` for an operation that cannot fail (comparisons and boolean logic). With no error
+/// to test for after each element the loop is one the compiler vectorizes, and a large result is
+/// filled on several threads. Operands whose shapes need broadcasting go through `zip_with`.
+fn zip_pure<A: Element, R: Element>(
+    left: &ArrayValue,
+    right: &ArrayValue,
+    charge: &mut Charge<'_>,
+    what: &str,
+    f: impl Fn(A, A) -> R + Sync,
+) -> Result<Value, ArrayError> {
+    let a = A::items(&left.data);
+    let b = A::items(&right.data);
+    let same = left.shape == right.shape;
+    let scalar_right = !same && right.shape.is_empty();
+    if !same && !scalar_right {
+        return zip_with(left, right, charge, what, |x: A, y: A| Ok(f(x, y)));
+    }
+    charge(array_bytes(R::TYPE, left.shape.len(), a.len()))?;
+    let out = collect_chunks::<R, ()>(a.len(), threads_for_elements(a.len()), |offset, chunk| {
+        if same {
+            let end = offset + chunk.len();
+            for ((slot, x), y) in chunk.iter_mut().zip(&a[offset..end]).zip(&b[offset..end]) {
+                slot.write(f(*x, *y));
+            }
+        } else {
+            let y = b[0];
+            for (slot, x) in chunk.iter_mut().zip(&a[offset..]) {
+                slot.write(f(*x, y));
+            }
+        }
+        Ok(())
+    })
+    .expect("an operation that cannot fail");
+    finish(left.shape.clone(), out)
+}
+
 fn map<A: Element, R: Element>(
     array: &ArrayValue,
     charge: &mut Charge<'_>,
@@ -737,16 +773,16 @@ fn compare<T: Element>(
         _ => array_arg(args, 1)?,
     };
     let name = function.static_guest_name();
-    let test: fn(&T, &T) -> bool = match function {
-        Eq | EqScalar => |x, y| x == y,
-        Ne | NeScalar => |x, y| x != y,
-        Lt | LtScalar => |x, y| x < y,
-        Le | LeScalar => |x, y| x <= y,
-        Gt | GtScalar => |x, y| x > y,
-        Ge | GeScalar => |x, y| x >= y,
+    // One call per operator, so each comparison is compiled into its own loop.
+    match function {
+        Eq | EqScalar => zip_pure(left, right, charge, name, |x: T, y: T| x == y),
+        Ne | NeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x != y),
+        Lt | LtScalar => zip_pure(left, right, charge, name, |x: T, y: T| x < y),
+        Le | LeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x <= y),
+        Gt | GtScalar => zip_pure(left, right, charge, name, |x: T, y: T| x > y),
+        Ge | GeScalar => zip_pure(left, right, charge, name, |x: T, y: T| x >= y),
         _ => unreachable!("comparison dispatch"),
-    };
-    zip_with(left, right, charge, name, |x: T, y: T| Ok(test(&x, &y)))
+    }
 }
 
 fn math_function(function: ArrayFunction) -> Option<MathFunction> {
@@ -810,19 +846,19 @@ fn logic(
     let left = array_arg(args, 0)?;
     let items = bool::items(&left.data);
     match function {
-        And => zip_with(
+        And => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_and",
-            |x: bool, y: bool| Ok(x && y),
+            |x: bool, y: bool| x & y,
         ),
-        Or => zip_with(
+        Or => zip_pure(
             left,
             array_arg(args, 1)?,
             charge,
             "array_or",
-            |x: bool, y: bool| Ok(x || y),
+            |x: bool, y: bool| x | y,
         ),
         Not => map(left, charge, "array_not", |x: bool| Ok(!x)),
         Any => Ok(Value::Bool(items.iter().any(|item| *item))),
@@ -855,11 +891,19 @@ fn select<T: Element>(
         let flags = bool::items(&mask.data);
         let (a_items, b_items) = (T::items(&a.data), T::items(&b.data));
         charge(array_bytes(T::TYPE, a.shape.len(), flags.len()))?;
-        let out = flags
-            .iter()
-            .zip(a_items.iter().zip(b_items))
-            .map(|(flag, (x, y))| if *flag { *x } else { *y })
-            .collect();
+        let out = collect_chunks::<T, ()>(
+            flags.len(),
+            threads_for_elements(flags.len()),
+            |offset, chunk| {
+                let end = offset + chunk.len();
+                let pairs = a_items[offset..end].iter().zip(&b_items[offset..end]);
+                for ((slot, flag), (x, y)) in chunk.iter_mut().zip(&flags[offset..end]).zip(pairs) {
+                    slot.write(if *flag { *x } else { *y });
+                }
+                Ok(())
+            },
+        )
+        .expect("a selection cannot fail");
         return finish(a.shape.clone(), out);
     }
     let array = array_arg(args, 0)?;

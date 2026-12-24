@@ -7427,6 +7427,18 @@ pub enum FramesFunction {
     /// `(data: Bytes, limits: List[Int])` -> `Result[List[Text], StdError]` (format 118): the
     /// strings of an `.xlsx` shared-strings part, in order. Pure.
     XlsxSharedStrings,
+    /// `(values: Array[f64])` -> `Array[f64]` (format 118): the mean, then the sums of the squares,
+    /// cubes and fourth powers of the deviations from it, then the smallest and largest value; all
+    /// zero for no values. The sums are added in the order `array_sum` adds. Pure.
+    Moments,
+    /// `(values: Array[f64], scale: Float64, up: Bool)` -> `Array[f64]` (format 118): numpy's `round`:
+    /// with `up` the halves-to-even of `value * scale` divided by `scale`, else that of
+    /// `value / scale` multiplied by it; a zero from a negative value keeps its sign. Pure.
+    RoundEven,
+    /// `(values: Array[f64], valid: Array[bool], largest: Bool)` -> `Array[f64]` (format 118): at each
+    /// valid row the largest (or smallest) valid value up to that row, a later tie taking the place of
+    /// an earlier one; 0 at a row that is not valid. Pure.
+    RunningExtreme,
 }
 
 impl FramesFunction {
@@ -7489,14 +7501,16 @@ impl FramesFunction {
             | FramesFunction::FileCreatePiece
             | FramesFunction::FileFinishPiece
             | FramesFunction::PickleTextsRange => Self::HDF_FIRST_FORMAT,
-            FramesFunction::XlsxSheet | FramesFunction::XlsxSharedStrings => {
-                Self::XLSX_FIRST_FORMAT
-            }
+            FramesFunction::XlsxSheet
+            | FramesFunction::XlsxSharedStrings
+            | FramesFunction::RunningExtreme
+            | FramesFunction::RoundEven
+            | FramesFunction::Moments => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 58] = [
+    pub const ALL: [FramesFunction; 61] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7555,6 +7569,9 @@ impl FramesFunction {
         FramesFunction::PickleTextsRange,
         FramesFunction::XlsxSheet,
         FramesFunction::XlsxSharedStrings,
+        FramesFunction::Moments,
+        FramesFunction::RoundEven,
+        FramesFunction::RunningExtreme,
     ];
 
     pub fn code(self) -> u8 {
@@ -7625,6 +7642,9 @@ impl FramesFunction {
             FramesFunction::PickleTextsRange => "PickleTextsRange",
             FramesFunction::XlsxSheet => "XlsxSheet",
             FramesFunction::XlsxSharedStrings => "XlsxSharedStrings",
+            FramesFunction::RunningExtreme => "RunningExtreme",
+            FramesFunction::RoundEven => "RoundEven",
+            FramesFunction::Moments => "Moments",
             FramesFunction::BytesTextColumn => "BytesTextColumn",
             FramesFunction::SasExpand => "SasExpand",
             FramesFunction::SasPages => "SasPages",
@@ -7687,6 +7707,9 @@ impl FramesFunction {
                 | FramesFunction::LzfDecompress
                 | FramesFunction::XlsxSheet
                 | FramesFunction::XlsxSharedStrings
+                | FramesFunction::RunningExtreme
+                | FramesFunction::RoundEven
+                | FramesFunction::Moments
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -7699,6 +7722,15 @@ impl FramesFunction {
         let reader = Type::NativeResource("FileReader".into());
         let keys = Type::Record("ParquetKeys".into());
         match self {
+            FramesFunction::RunningExtreme => vec![
+                Type::Array(ElementType::F64),
+                Type::Array(ElementType::Bool),
+                Type::Bool,
+            ],
+            FramesFunction::RoundEven => {
+                vec![Type::Array(ElementType::F64), Type::Float64, Type::Bool]
+            }
+            FramesFunction::Moments => vec![Type::Array(ElementType::F64)],
             FramesFunction::TimeLocalDatetime | FramesFunction::TimeZoneOffset => {
                 vec![instant, Type::Text]
             }
@@ -7935,6 +7967,9 @@ impl FramesFunction {
                 Box::new(Type::Record("XlsxCells".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
+            FramesFunction::Moments => Type::Array(ElementType::F64),
+            FramesFunction::RoundEven => Type::Array(ElementType::F64),
+            FramesFunction::RunningExtreme => Type::Array(ElementType::F64),
             FramesFunction::RuntimeLimit => Type::Int,
             FramesFunction::BytesGather => Type::Result(
                 Box::new(Type::Bytes),
