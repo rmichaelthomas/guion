@@ -1,5 +1,5 @@
-//! Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded here, with
-//! header-only probing of those, WebP, HEIC and AVIF.
+//! Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded here, WebP
+//! decoded, and header-only probing of all of those, HEIC and AVIF.
 //!
 //! Every size a file states is checked against [`Limits`] before anything is allocated for it,
 //! and a damaged file is an error. There is no `unsafe` in this crate.
@@ -15,6 +15,7 @@ mod ops;
 mod png;
 mod probe;
 mod tiff;
+mod webp;
 
 pub use exif::{exif_tags, orientation as exif_orientation};
 pub use ops::Filter;
@@ -276,6 +277,8 @@ fn format_of(data: &[u8]) -> Option<&'static str> {
         Some("bmp")
     } else if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
         Some("tiff")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("webp")
     } else {
         None
     }
@@ -309,6 +312,13 @@ pub fn decode(data: &[u8], orient: bool, limits: &Limits) -> Result<Image, Error
             .into_iter()
             .next()
             .ok_or_else(|| Error::format("a TIFF with no picture"))?,
+        Some("webp") => {
+            webp::frames(data, limits, 1)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::format("a WebP with no picture"))?
+                .image
+        }
         _ => return Err(unread(data)),
     };
     if !orient {
@@ -322,11 +332,12 @@ pub fn decode(data: &[u8], orient: bool, limits: &Limits) -> Result<Image, Error
     ops::orient(image, turned, limits)
 }
 
-/// Every frame of a GIF or an animated PNG as it shows, every page of a TIFF, or the one picture.
+/// Every frame of a GIF, an animated PNG or an animated WebP as it shows, every page of a TIFF, or the one picture.
 pub fn frames(data: &[u8], limits: &Limits) -> Result<Vec<Frame>, Error> {
     match format_of(data) {
         Some("gif") => gif::frames(data, limits, limits.max_frames),
         Some("png") => png::frames(data, limits),
+        Some("webp") => webp::frames(data, limits, limits.max_frames),
         Some("tiff") => Ok(tiff::pages(data, limits, limits.max_frames)?
             .into_iter()
             .map(|image| Frame { image, delay_ms: 0 })
@@ -349,6 +360,7 @@ pub fn metadata(data: &[u8], limits: &Limits) -> Result<Metadata, Error> {
         Some("gif") => gif::metadata(data, &mut out),
         Some("bmp") => bmp::metadata(data, &mut out),
         Some("tiff") => {}
+        Some("webp") => webp::metadata(data, &mut out),
         _ => return Err(unread(data)),
     }
     out.exif = exif::exif_tags(data);

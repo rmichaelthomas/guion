@@ -1,5 +1,6 @@
-# Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, with the header of
-# those, WebP, HEIC and AVIF read without decoding (artifact format 118; pure, and the same in
+# Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, and WebP (lossy,
+# lossless, alpha and animated) decoded, with the header of all of those, HEIC and AVIF read
+# without decoding (artifact format 118; pure, and the same in
 # the browser VM).
 #
 # An `Image` is its size, its `layout` and its `pixels`, rows from the top without padding. The
@@ -8,9 +9,9 @@
 # becomes "rgb8" or "rgba8", and fewer than 8 bits become 8.
 #
 # JPEG decodes baseline, extended and progressive Huffman files to the same pixels as
-# libjpeg-turbo's default ("islow") decoder. It writes baseline files. GIF frames, and APNG
-# frames, are each the whole picture as it shows. A TIFF's pages are its frames. WebP, HEIC and
-# AVIF are recognised but not decoded.
+# libjpeg-turbo's default ("islow") decoder. It writes baseline files. GIF, APNG and WebP
+# frames are each the whole picture as it shows. A TIFF's pages are its frames. WebP decodes to
+# the same pixels as libwebp. HEIC and AVIF are recognised but not decoded.
 #
 # Errors: E_IMAGE_FORMAT (damaged), E_IMAGE_UNSUPPORTED (another kind of picture),
 # E_IMAGE_ARGUMENT (an argument out of range, or pixels that do not fit a size) and
@@ -68,7 +69,7 @@ pub fn image_decode(data: Bytes, orient: Bool = false, max_pixels: Int = 0) -> R
     let frames = native_image_read(data, parts, max_pixels)?
     return Ok(frames[0].image)
 
-# Every frame of a GIF or an animated PNG, every page of a TIFF, or the one picture.
+# Every frame of a GIF, an animated PNG or an animated WebP, every page of a TIFF, or the one picture.
 pub fn image_decode_frames(data: Bytes, max_pixels: Int = 0) -> Result[List[ImageFrame], StdError]:
     return native_image_read(data, 2, max_pixels)
 

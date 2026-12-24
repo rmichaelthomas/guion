@@ -132,7 +132,7 @@ fn damaged_pictures_do_not_panic() {
     let each = 20_000 / seeds.len() + 1;
     for (n, seed) in seeds.iter().enumerate() {
         // The samples and the made files carry the formats other than PNG: give them more.
-        let each = if n < 13 || n >= seeds.len() - 7 {
+        let each = if n < 18 || n >= seeds.len() - 7 {
             each * 8
         } else {
             each

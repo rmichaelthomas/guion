@@ -11,3 +11,8 @@ packbits.tif 37 29 gray8 a3b997ca
 palette.tif 37 29 rgb8 980fac62
 palette.bmp 37 29 rgb8 92b48e0d
 bgrx.bmp 37 29 rgb8 99166cd1
+lossy.webp 37 29 rgb8 7ff08110
+alpha.webp 37 29 rgba8 c9940952
+lossless.webp 37 29 rgb8 ac72759a
+indexed.webp 37 29 rgb8 9a53373b
+moving.webp 37 29 rgba8 4db288ee

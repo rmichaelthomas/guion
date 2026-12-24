@@ -43,7 +43,7 @@ fn png_suite() {
 
 #[test]
 fn samples_from_pillow() {
-    assert_eq!(check("tests/samples"), 13);
+    assert_eq!(check("tests/samples"), 18);
 }
 
 fn picture(layout: Layout) -> Image {
