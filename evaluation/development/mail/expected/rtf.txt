@@ -1,0 +1,7 @@
+Some({\rtf1\ansi\ansicpg1252\pard hello world}
+)
+Some({\rtf1 WXYZWXYZWXYZWXYZWXYZ})
+PstText(café € 😀
+second	{x}
+bold, )
+PstText(, <p>При&nbsp;there</p>)

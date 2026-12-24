@@ -1,6 +1,540 @@
 import "std:types"
 pub import "std:http_types"
+import "std:text"
+import "std:time"
 
 # Timed endpoints retain exact/gap/fold results; callers choose any policy.
 pub fn calendar_parse(source: Text) -> Result[List[CalendarEvent], StdError]:
     return native_calendar_parse(source)
+
+# ---- the whole of an event ----------------------------------------------------------------------
+#
+# calendar_parse_full gives everything calendar_parse gives and what a person sees in an event: its
+# place, notes, organiser, people, first alarm, and the times a repeat leaves out, adds or moves.
+# It is written in Guion over calendar_parse, which reads every date and time zone here, so the two
+# agree. Where they differ, on purpose:
+#
+#   an event that cannot be read is named in `unread` and the others are still given;
+#   a time with no zone (a floating time) is read in `floating_zone`, else in the zone the calendar
+#   names for itself (X-WR-TIMEZONE), and is unread only when there is neither;
+#   an event with DURATION in place of DTEND has the end it says;
+#   an event without a UID has uid "";
+#   several VCALENDARs may follow one another, and the text may be longer than calendar_parse reads.
+
+# A day, or a moment with its zone. One of the two is Some.
+pub record CalendarTime:
+    date: Option[Date]
+    resolution: Option[TemporalResolution]
+
+pub record CalendarPerson:
+    name: Text
+    # The address without mailto:, as written.
+    address: Text
+    # PARTSTAT in upper case: ACCEPTED, DECLINED, TENTATIVE, NEEDS-ACTION ... or "".
+    answer: Text
+
+pub record CalendarFullEvent:
+    event: CalendarEvent
+    location: Text
+    description: Text
+    url: Text
+    organiser: Option[CalendarPerson]
+    attendees: List[CalendarPerson]
+    # Seconds before the start of the first alarm that is not after it.
+    alarm_before: Option[Int]
+    # EXDATE, RDATE and RECURRENCE-ID.
+    excluded: List[CalendarTime]
+    added: List[CalendarTime]
+    instance: Option[CalendarTime]
+
+pub record CalendarUnread:
+    uid: Text
+    summary: Text
+    code: Text
+    message: Text
+
+pub record CalendarFull:
+    # X-WR-CALNAME of the first calendar that has one.
+    name: Text
+    events: List[CalendarFullEvent]
+    unread: List[CalendarUnread]
+
+# One property line: its name in upper case, its parameters as written, and its value.
+record CalLine:
+    name: Text
+    parameters: Text
+    value: Text
+
+record CalBlock:
+    lines: List[CalLine]
+    # The TRIGGER lines of its alarms.
+    alarms: List[CalLine]
+
+# What is handed to calendar_parse for one event: the event itself, then one stand-in event for
+# each EXDATE, RDATE and RECURRENCE-ID value.
+record CalSource:
+    text: Text
+    count: Int
+    excluded: Int
+    added: Int
+    instance: Bool
+    duration: Option[Int]
+    has_uid: Bool
+
+fn cal_error(code: Text, message: Text) -> StdError:
+    return StdError(code, message, "", 0, 0)
+
+fn cal_line(line: Text) -> CalLine:
+    var colon = -1
+    var from = 0
+    # The first colon outside quotes ends the parameters.
+    while true:
+        let found = text_find(line, ":", from)
+        if found < 0:
+            break
+        let quotes = len(text_split(text_slice(line, 0, found), "\"")) - 1
+        if quotes % 2 == 0:
+            set colon = found
+            break
+        set from = found + 1
+    if colon < 0:
+        return CalLine("", "", "")
+    let head = text_slice(line, 0, colon)
+    let semi = text_find(head, ";", 0)
+    if semi < 0:
+        return CalLine(text_upper(text_trim(head)), "", text_slice(line, colon + 1, len(line)))
+    return CalLine(text_upper(text_trim(text_slice(head, 0, semi))), text_slice(head, semi, len(head)), text_slice(line, colon + 1, len(line)))
+
+# A date property is cut at its last colon: calendar programs write TZID=GMT+05:30 without quotes.
+fn cal_date_line(line: CalLine) -> CalLine:
+    let whole = line.parameters + ":" + line.value
+    var colon = 0
+    while true:
+        let found = text_find(whole, ":", colon + 1)
+        if found < 0:
+            break
+        set colon = found
+    return CalLine(line.name, text_slice(whole, 0, colon), text_slice(whole, colon + 1, len(whole)))
+
+fn cal_parameter(parameters: Text, name: Text) -> Text:
+    let wanted = ";" + name + "="
+    var from = 0
+    let upper = text_upper(parameters)
+    # Upper case can change the length of text outside ASCII; then only an exact name is looked for.
+    var searched = upper
+    if len(upper) != len(parameters):
+        set searched = parameters
+    while true:
+        let found = text_find(searched, wanted, from)
+        if found < 0:
+            return ""
+        let quotes = len(text_split(text_slice(parameters, 0, found), "\"")) - 1
+        if quotes % 2 == 1:
+            set from = found + 1
+            continue
+        let start = found + len(wanted)
+        if start < len(parameters) and text_slice(parameters, start, start + 1) == "\"":
+            let close = text_find(parameters, "\"", start + 1)
+            if close < 0:
+                return text_slice(parameters, start + 1, len(parameters))
+            return text_slice(parameters, start + 1, close)
+        let end = text_find(parameters, ";", start)
+        if end < 0:
+            return text_slice(parameters, start, len(parameters))
+        return text_slice(parameters, start, end)
+    return ""
+
+fn cal_text(value: Text) -> Text:
+    if text_find(value, "\\", 0) < 0:
+        return value
+    var out: List[Text] = []
+    var at = 0
+    let size = len(value)
+    while at < size:
+        let slash = text_find(value, "\\", at)
+        if slash < 0 or slash + 1 >= size:
+            set out = list_push(out, text_slice(value, at, size))
+            break
+        set out = list_push(out, text_slice(value, at, slash))
+        let next = text_slice(value, slash + 1, slash + 2)
+        if next == "n" or next == "N":
+            set out = list_push(out, "\n")
+        else:
+            set out = list_push(out, next)
+        set at = slash + 2
+    return text_join(out, "")
+
+fn cal_first(lines: List[CalLine], name: Text) -> Option[CalLine]:
+    for line in lines:
+        if line.name == name:
+            return Some(line)
+    return None
+
+# As cal_first, with a line without a name for none.
+fn cal_find(lines: List[CalLine], name: Text) -> CalLine:
+    match cal_first(lines, name):
+        Some(line):
+            return line
+        None:
+            return CalLine("", "", "")
+
+fn cal_first_text(lines: List[CalLine], name: Text) -> Text:
+    match cal_first(lines, name):
+        Some(line):
+            return cal_text(line.value)
+        None:
+            return ""
+
+fn cal_person(line: CalLine) -> CalendarPerson:
+    var address = text_trim(line.value)
+    if text_lower(text_slice(address + "       ", 0, 7)) == "mailto:":
+        set address = text_slice(address, 7, len(address))
+    return CalendarPerson(cal_parameter(line.parameters, "CN"), address, text_upper(cal_parameter(line.parameters, "PARTSTAT")))
+
+# A DURATION (RFC 5545 section 3.3.6) in seconds.
+fn cal_duration(value: Text) -> Option[Int]:
+    var text = text_upper(text_trim(value))
+    var sign = 1
+    if text_starts_with(text, "-"):
+        set sign = -1
+    if text_starts_with(text, "-") or text_starts_with(text, "+"):
+        set text = text_slice(text, 1, len(text))
+    if not text_starts_with(text, "P") or len(text) < 3:
+        return None
+    var total = 0
+    var number = -1
+    var timed = false
+    for character in text_chars(text_slice(text, 1, len(text))):
+        let digit = text_find("0123456789", character, 0)
+        if digit >= 0:
+            if number < 0:
+                set number = 0
+            set number = number * 10 + digit
+            if number > 1000000000:
+                return None
+            continue
+        if character == "T" and number < 0 and not timed:
+            set timed = true
+            continue
+        if number < 0:
+            return None
+        if character == "W" and not timed:
+            set total = total + number * 604800
+        else if character == "D" and not timed:
+            set total = total + number * 86400
+        else if character == "H" and timed:
+            set total = total + number * 3600
+        else if character == "M" and timed:
+            set total = total + number * 60
+        else if character == "S" and timed:
+            set total = total + number
+        else:
+            return None
+        set number = -1
+    if number >= 0:
+        return None
+    return Some(sign * total)
+
+# A DTSTART line that carries `value`, with the zone a floating time is read in.
+fn cal_when(name: Text, line: CalLine, value: Text, zone: Text) -> Text:
+    let clean = text_upper(text_trim(value))
+    let floating = text_find(clean, "T", 0) > 0 and not text_ends_with(clean, "Z") and cal_parameter(line.parameters, "TZID") == ""
+    var parameters = line.parameters
+    if text_upper(cal_parameter(parameters, "VALUE")) == "PERIOD":
+        set parameters = ""
+        let named = cal_parameter(line.parameters, "TZID")
+        if named != "":
+            set parameters = ";TZID=" + named
+    if floating and zone != "":
+        return name + ";TZID=" + zone + ":" + clean
+    return name + parameters + ":" + clean
+
+fn cal_values(lines: List[CalLine], name: Text, zone: Text) -> List[Text]:
+    var out: List[Text] = []
+    for line in lines:
+        if line.name == name:
+            let dated = cal_date_line(line)
+            for value in text_split(dated.value, ","):
+                if text_trim(value) != "":
+                    let slash = text_find(value, "/", 0)
+                    if slash > 0:
+                        set out = list_push(out, cal_when("DTSTART", dated, text_slice(value, 0, slash), zone))
+                    else:
+                        set out = list_push(out, cal_when("DTSTART", dated, value, zone))
+    return out
+
+fn cal_source(block: CalBlock, zone: Text) -> CalSource:
+    var out: List[Text] = ["BEGIN:VEVENT"]
+    let uid = text_trim(cal_find(block.lines, "UID").value)
+    if uid != "":
+        set out = list_push(out, "UID:" + uid)
+    else:
+        set out = list_push(out, "UID:none")
+    for name in ["SUMMARY", "STATUS", "RRULE"]:
+        let line = cal_find(block.lines, name)
+        if line.name != "":
+            set out = list_push(out, name + ":" + line.value)
+    for name in ["DTSTART", "DTEND"]:
+        let line = cal_find(block.lines, name)
+        if line.name != "":
+            let dated = cal_date_line(line)
+            set out = list_push(out, cal_when(name, dated, dated.value, zone))
+    var duration: Option[Int] = None
+    if cal_find(block.lines, "DTEND").name == "":
+        set duration = cal_duration(cal_find(block.lines, "DURATION").value)
+    set out = list_push(out, "END:VEVENT")
+    let excluded = cal_values(block.lines, "EXDATE", zone)
+    let added = cal_values(block.lines, "RDATE", zone)
+    let instances = cal_values(block.lines, "RECURRENCE-ID", zone)
+    var stand_ins = list_concat(excluded, added)
+    if len(instances) > 0:
+        set stand_ins = list_push(stand_ins, instances[0])
+    for line in stand_ins:
+        set out = list_push(out, "BEGIN:VEVENT")
+        set out = list_push(out, "UID:date")
+        set out = list_push(out, line)
+        set out = list_push(out, "END:VEVENT")
+    return CalSource(text_join(out, "\r\n") + "\r\n", 1 + len(stand_ins), len(excluded), len(added), len(instances) > 0, duration, uid != "")
+
+fn cal_time(event: CalendarEvent) -> CalendarTime:
+    return CalendarTime(event.start_date, event.start_resolution)
+
+fn cal_days(year: Int, month: Int, day: Int) -> Int:
+    # Days since 1970-01-01, proleptic Gregorian.
+    var y = year
+    if month <= 2:
+        set y = y - 1
+    let era = y // 400
+    let of_era = y - era * 400
+    let of_year = (153 * ((month + 9) % 12) + 2) // 5 + day - 1
+    return era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468
+
+fn cal_date(days: Int) -> Date:
+    let z = days + 719468
+    let era = z // 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    let doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    let mp = (5 * doy + 2) // 153
+    let day = doy - (153 * mp + 2) // 5 + 1
+    let month = (mp + 2) % 12 + 1
+    var year = yoe + era * 400
+    if month <= 2:
+        set year = year + 1
+    return Date(year, month, day)
+
+# The start moved on by DURATION: the end of an event that has no DTEND.
+fn cal_lengthen(event: CalendarEvent, seconds: Int) -> CalendarEvent:
+    var next = event
+    match event.start_date:
+        Some(date):
+            set next.end_date = Some(cal_date(cal_days(date.year, date.month, date.day) + seconds // 86400))
+        None:
+            set next.end_date = None
+    match event.start_resolution:
+        Some(start):
+            let local = start.local
+            let total = cal_days(local.year, local.month, local.day) * 86400 + local.hour * 3600 + local.minute * 60 + local.second + seconds
+            let date = cal_date(total // 86400)
+            let rest = total % 86400
+            var instants: List[Instant] = []
+            for instant in start.instants:
+                set instants = list_push(instants, Instant(instant.unix_microseconds + seconds * 1000000))
+            set next.end_resolution = Some(TemporalResolution(start.kind, LocalDateTime(date.year, date.month, date.day, rest // 3600, rest // 60 % 60, rest % 60, 0), start.timezone, instants))
+        None:
+            set next.end_resolution = None
+    return next
+
+# Seconds before the start of the first alarm listed that is not after it. An alarm set at a moment
+# counts when the start is one moment.
+fn cal_alarm(block: CalBlock, event: CalendarEvent) -> Option[Int]:
+    for trigger in block.alarms:
+        if text_upper(cal_parameter(trigger.parameters, "RELATED")) == "END":
+            continue
+        match cal_duration(trigger.value):
+            Some(seconds):
+                if seconds <= 0:
+                    return Some(0 - seconds)
+            None:
+                match event.start_resolution:
+                    Some(start):
+                        match calendar_parse("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:" + text_trim(trigger.value) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"):
+                            Ok(found):
+                                let before = cal_before(start, found)
+                                if before >= 0:
+                                    return Some(before)
+                            Err(problem):
+                                continue
+                    None:
+                        continue
+    return None
+
+fn cal_before(start: TemporalResolution, found: List[CalendarEvent]) -> Int:
+    if len(found) != 1 or len(start.instants) != 1:
+        return -1
+    match found[0].start_resolution:
+        Some(alarm):
+            if len(alarm.instants) != 1:
+                return -1
+            return (start.instants[0].unix_microseconds - alarm.instants[0].unix_microseconds) // 1000000
+        None:
+            return -1
+
+record CalRead:
+    events: List[CalendarFullEvent]
+    unread: List[CalendarUnread]
+
+fn cal_counted(text: Text, expected: Int) -> Result[List[CalendarEvent], StdError]:
+    let found = calendar_parse(text)?
+    if len(found) != expected:
+        return Err(cal_error("E_ICAL_PARSE", "an event is not closed where it should be"))
+    return Ok(found)
+
+# Reads events first..last, halving the group when one of them cannot be read.
+fn cal_read(blocks: List[CalBlock], sources: List[CalSource], zones: Text, first: Int, last: Int) -> CalRead:
+    var pieces: List[Text] = ["BEGIN:VCALENDAR\r\nVERSION:2.0\r\n", zones]
+    for index in range(first, last):
+        set pieces = list_push(pieces, sources[index].text)
+    set pieces = list_push(pieces, "END:VCALENDAR\r\n")
+    var expected = 0
+    for index in range(first, last):
+        set expected = expected + sources[index].count
+    match cal_counted(text_join(pieces, ""), expected):
+        Err(problem):
+            if last - first == 1:
+                let lines = blocks[first].lines
+                return CalRead([], [CalendarUnread(cal_first_text(lines, "UID"), cal_first_text(lines, "SUMMARY"), problem.code, problem.message)])
+            let middle = (first + last) // 2
+            let left = cal_read(blocks, sources, zones, first, middle)
+            let right = cal_read(blocks, sources, zones, middle, last)
+            return CalRead(list_concat(left.events, right.events), list_concat(left.unread, right.unread))
+        Ok(found):
+            var events: List[CalendarFullEvent] = []
+            var at = 0
+            for index in range(first, last):
+                set events = list_push(events, cal_full(blocks[index], sources[index], found, at))
+                set at = at + sources[index].count
+            return CalRead(events, [])
+
+fn cal_full(block: CalBlock, source: CalSource, found: List[CalendarEvent], at: Int) -> CalendarFullEvent:
+    var event = found[at]
+    if not source.has_uid:
+        set event.uid = ""
+    if is_some(source.duration):
+        let seconds = unwrap(source.duration)
+        if seconds >= 0:
+            set event = cal_lengthen(event, seconds)
+    var excluded: List[CalendarTime] = []
+    var added: List[CalendarTime] = []
+    var instance: Option[CalendarTime] = None
+    var next = at + 1
+    for index in range(0, source.excluded):
+        set excluded = list_push(excluded, cal_time(found[next + index]))
+    set next = next + source.excluded
+    for index in range(0, source.added):
+        set added = list_push(added, cal_time(found[next + index]))
+    set next = next + source.added
+    if source.instance:
+        set instance = Some(cal_time(found[next]))
+    var organiser: Option[CalendarPerson] = None
+    let organised = cal_find(block.lines, "ORGANIZER")
+    if organised.name != "":
+        set organiser = Some(cal_person(organised))
+    var attendees: List[CalendarPerson] = []
+    for line in block.lines:
+        if line.name == "ATTENDEE":
+            set attendees = list_push(attendees, cal_person(line))
+    return CalendarFullEvent(event, cal_first_text(block.lines, "LOCATION"), cal_first_text(block.lines, "DESCRIPTION"), cal_first_text(block.lines, "URL"), organiser, attendees, cal_alarm(block, event), excluded, added, instance)
+
+pub fn calendar_parse_full(source: Text, floating_zone: Text = "") -> Result[CalendarFull, StdError]:
+    # Folded lines are joined: a line break and one space or tab is nothing.
+    let plain = text_replace(source, "\r\n", "\n")
+    let unfolded = text_replace(text_replace(plain, "\n ", ""), "\n\t", "")
+    var name = ""
+    var named = false
+    var zone = floating_zone
+    var zones: List[Text] = []
+    var zone_lines: List[Text] = []
+    var blocks: List[CalBlock] = []
+    var lines: List[CalLine] = []
+    var alarms: List[CalLine] = []
+    # Components open now, innermost last.
+    var open: List[Text] = []
+    var event_depth = -1
+    var zone_depth = -1
+    var calendars = 0
+    for raw in text_split(unfolded, "\n"):
+        if text_trim(raw) == "":
+            continue
+        let line = cal_line(raw)
+        if line.name == "BEGIN":
+            let kind = text_upper(text_trim(line.value))
+            set open = list_push(open, kind)
+            if len(open) > 64:
+                return Err(cal_error("E_ICAL_LIMIT", "calendar components are nested too deeply"))
+            if kind == "VCALENDAR":
+                set calendars = calendars + 1
+            if kind == "VEVENT" and event_depth < 0:
+                set event_depth = len(open)
+                set lines = []
+                set alarms = []
+            if kind == "VTIMEZONE" and zone_depth < 0:
+                set zone_depth = len(open)
+                set zone_lines = []
+        if zone_depth >= 0:
+            set zone_lines = list_push(zone_lines, raw + "\r\n")
+        if line.name == "END":
+            let kind = text_upper(text_trim(line.value))
+            # An END nobody opened is let pass; one that closes an outer component closes the inner.
+            if not list_contains(open, kind):
+                continue
+            while len(open) > 0:
+                let closed = open[len(open) - 1]
+                if len(open) == event_depth:
+                    set blocks = list_push(blocks, CalBlock(lines, alarms))
+                    set event_depth = -1
+                    if len(blocks) > 1000000:
+                        return Err(cal_error("E_ICAL_LIMIT", "the calendar has more than 1000000 events"))
+                if len(open) == zone_depth:
+                    # One that is not closed as it should be would swallow the events after it.
+                    if closed == kind:
+                        set zones = list_concat(zones, zone_lines)
+                    set zone_depth = -1
+                set open = list_slice(open, 0, len(open) - 1)
+                if closed == kind:
+                    break
+            continue
+        if line.name == "BEGIN" or len(open) == 0:
+            continue
+        if event_depth == len(open):
+            set lines = list_push(lines, line)
+        else if event_depth >= 0:
+            if line.name == "TRIGGER" and open[len(open) - 1] == "VALARM":
+                set alarms = list_push(alarms, line)
+        else if len(open) == 1:
+            if line.name == "X-WR-CALNAME" and not named:
+                set name = cal_text(text_trim(line.value))
+                set named = true
+            if line.name == "X-WR-TIMEZONE" and zone == "":
+                set zone = text_trim(line.value)
+    if calendars == 0:
+        return Err(cal_error("E_ICAL_PARSE", "the text holds no VCALENDAR"))
+    var sources: List[CalSource] = []
+    for block in blocks:
+        set sources = list_push(sources, cal_source(block, zone))
+    let zone_text = text_join(zones, "")
+    var events: List[CalendarFullEvent] = []
+    var unread: List[CalendarUnread] = []
+    var first = 0
+    while first < len(blocks):
+        # A group is read in one go, so the calendar's own zones are read once for all of it.
+        var last = first + 1
+        var size = len(sources[first].text)
+        while last < len(blocks) and last - first < 500 and size < 1000000:
+            set size = size + len(sources[last].text)
+            set last = last + 1
+        let read = cal_read(blocks, sources, zone_text, first, last)
+        set events = list_concat(events, read.events)
+        set unread = list_concat(unread, read.unread)
+        set first = last
+    return Ok(CalendarFull(name, events, unread))

@@ -1,0 +1,64 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "server",
+  "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "u",
+  "p"
+ ],
+ [
+  "call",
+  "plain",
+  "u",
+  "p"
+ ],
+ [
+  "call",
+  "starttls"
+ ],
+ [
+  "server",
+  "g1 OK Begin TLS negotiation now\r\n* OK [CAPABILITY EVIL AUTH=PLAIN] injected\r\ng2 OK injected\r\n"
+ ],
+ [
+  "server",
+  "* CAPABILITY EVIL\r\n"
+ ],
+ [
+  "call",
+  "capability"
+ ],
+ [
+  "secured"
+ ],
+ [
+  "call",
+  "capability"
+ ],
+ [
+  "server",
+  "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\ng2 OK done\r\n"
+ ],
+ [
+  "call",
+  "plain",
+  "u",
+  "p"
+ ],
+ [
+  "server",
+  "+ \r\n"
+ ],
+ [
+  "server",
+  "g3 OK in\r\n"
+ ]
+]

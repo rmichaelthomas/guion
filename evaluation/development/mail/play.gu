@@ -1,0 +1,274 @@
+import "std:imap"
+import "std:smtp"
+import "std:text"
+import "std:encoding"
+
+# Plays a transcript through std:imap or std:smtp and prints what was sent and what happened.
+#
+#   guion run play.gu FILE ...
+#
+# A transcript is a JSON list of steps: ["call", name, argument ...], ["server", text],
+# ["bytes", base64] and ["secured"]. Each transcript is played whole, one byte at a time, and cut
+# after every byte of its server steps; a play that differs is named. What is sent is joined per
+# step, since it is spread over the reads.
+#
+#   guion run play.gu once DIRECTORY COUNT
+#
+# plays DIRECTORY/0 to DIRECTORY/COUNT-1 whole and one byte at a time, for fuzz.py: only an
+# answer that differs is printed.
+
+fn main() -> Int:
+    var same = 0
+    if args()[0] == "once":
+        for index in range(0, unwrap(text_parse_int(args()[2]))):
+            let path = args()[1] + "/" + int_to_text(index)
+            print(path)
+            let steps = unwrap(json_parse(unwrap(read_text(path))))
+            if play(steps, 0) != play(steps, -1):
+                print("DIFFERS " + path)
+        return 0
+    for path in args_from(0):
+        let steps = unwrap(json_parse(unwrap(read_text(path))))
+        let whole = play(steps, 0)
+        print("== " + path)
+        print(whole)
+        var longest = 1
+        for index in range(1, json_len(steps)):
+            let kind = json_as_text(json_index(json_index(steps, index), 0))
+            if kind == "server" or kind == "bytes":
+                let size = len(payload(json_index(steps, index)))
+                if size > longest:
+                    set longest = size
+        if play(steps, -1) != whole:
+            print("DIFFERS one byte at a time")
+        for split in range(1, longest):
+            if play(steps, split) == whole:
+                set same = same + 1
+            else:
+                print("DIFFERS cut after byte " + int_to_text(split))
+    print("splits that agree: " + int_to_text(same))
+    return 0
+
+fn play(steps: Json, split: Int) -> Text:
+    if json_as_text(json_index(json_index(steps, 0), 0)) == "smtp":
+        return play_smtp(steps, split)
+    return play_imap(steps, split)
+
+fn pieces(data: Bytes, split: Int) -> List[Bytes]:
+    if split == 0:
+        return [data]
+    if split > 0:
+        if split >= len(data):
+            return [data]
+        return [bytes_slice(data, 0, split), bytes_slice(data, split, len(data))]
+    var out: List[Bytes] = []
+    for at in range(0, len(data)):
+        set out = list_push(out, bytes_slice(data, at, at + 1))
+    return out
+
+fn payload(step: Json) -> Bytes:
+    let value = json_as_text(json_index(step, 1))
+    if json_as_text(json_index(step, 0)) == "bytes":
+        return unwrap(base64_decode(value))
+    return bytes_from_text(value)
+
+fn shown(data: Bytes) -> Text:
+    if len(data) > 400:
+        return int_to_text(len(data)) + " bytes"
+    return json_stringify(json_text(text_from_bytes_lossy(data)))
+
+fn words(step: Json, start: Int) -> List[Text]:
+    var out: List[Text] = []
+    for at in range(start, json_len(step)):
+        set out = list_push(out, json_as_text(json_index(step, at)))
+    return out
+
+fn numbers(step: Json, start: Int) -> List[Int]:
+    var out: List[Int] = []
+    for at in range(start, json_len(step)):
+        set out = list_push(out, json_as_int(json_index(step, at)))
+    return out
+
+fn ints(values: List[Int]) -> Text:
+    var out: List[Text] = []
+    for value in values:
+        set out = list_push(out, int_to_text(value))
+    return text_join(out, ",")
+
+fn show_imap(given: List[Text], events: List[ImapEvent]) -> List[Text]:
+    var out = given
+    for e in events:
+        var line = "  " + e.kind
+        if e.command != "":
+            set line = line + " command=" + e.command
+        if e.status != "":
+            set line = line + " status=" + e.status
+        if e.code != "":
+            set line = line + " code=" + e.code
+        if e.mailbox != "":
+            set line = line + " mailbox=" + e.mailbox + " (" + imap_mailbox_shown(e.mailbox) + ")"
+        if e.number >= 0:
+            set line = line + " number=" + int_to_text(e.number)
+        if e.uid >= 0:
+            set line = line + " uid=" + int_to_text(e.uid)
+        if e.size >= 0:
+            set line = line + " size=" + int_to_text(e.size)
+        if len(e.names) > 0:
+            set line = line + " names=" + text_join(e.names, "|")
+        if len(e.labels) > 0:
+            set line = line + " labels=" + text_join(e.labels, "|")
+        if e.kind == "search":
+            set line = line + " numbers=" + ints(e.numbers)
+        if e.has_data:
+            set line = line + " section=" + e.section + " data=" + shown(e.data)
+        if e.text != "":
+            set line = line + " text=" + e.text
+        set out = list_push(out, line)
+    return out
+
+fn call_imap(imap: Imap, step: Json) -> ImapStep:
+    let name = json_as_text(json_index(step, 1))
+    if name == "capability":
+        return imap_capability(imap)
+    if name == "noop":
+        return imap_noop(imap)
+    if name == "logout":
+        return imap_logout(imap)
+    if name == "id":
+        return imap_id(imap, words(step, 2))
+    if name == "starttls":
+        return imap_starttls(imap)
+    if name == "list":
+        return imap_list(imap)
+    if name == "idle":
+        return imap_idle(imap)
+    if name == "idle_done":
+        return imap_idle_done(imap)
+    if name == "sizes":
+        return imap_fetch_sizes(imap, numbers(step, 2))
+    if name == "headers":
+        return imap_fetch_headers(imap, numbers(step, 2))
+    if name == "messages":
+        return imap_fetch_messages(imap, numbers(step, 2))
+    if name == "uids":
+        let range = numbers(step, 2)
+        return imap_search_uids(imap, range[0], range[1])
+    if name == "since":
+        let day = numbers(step, 2)
+        return imap_search_since(imap, day[0], day[1], day[2])
+    let given = words(step, 2)
+    if name == "login":
+        return imap_login(imap, given[0], given[1])
+    if name == "plain":
+        return imap_authenticate_plain(imap, given[0], given[1])
+    if name == "examine":
+        return imap_examine(imap, given[0])
+    if name == "select":
+        return imap_select(imap, given[0])
+    if name == "address":
+        return imap_search_address(imap, given[0])
+    if name == "message_id":
+        return imap_search_message_id(imap, given[0])
+    if name == "append":
+        return imap_append(imap, given[0], list_slice(given, 2, len(given)), bytes_from_text(given[1]))
+    print("unknown call " + name)
+    return ImapStep(imap, bytes_from_text(""), [])
+
+fn play_imap(steps: Json, split: Int) -> Text:
+    var out: List[Text] = []
+    var imap = imap_new(ImapLimits(json_as_int(json_index(json_index(steps, 0), 1)), json_as_int(json_index(json_index(steps, 0), 2))))
+    for index in range(1, json_len(steps)):
+        let step = json_index(steps, index)
+        let kind = json_as_text(json_index(step, 0))
+        if kind == "secured":
+            set imap = imap_secured(imap)
+            set out = list_push(out, "secured")
+            continue
+        var sent: List[Bytes] = []
+        var events: List[ImapEvent] = []
+        if kind == "call":
+            set out = list_push(out, "call " + json_as_text(json_index(step, 1)))
+            let made = call_imap(imap, step)
+            set imap = made.imap
+            set sent = [made.send]
+            set events = made.events
+        else:
+            set out = list_push(out, "server")
+            for piece in pieces(payload(step), split):
+                let made = imap_receive(imap, piece)
+                set imap = made.imap
+                set sent = list_push(sent, made.send)
+                set events = list_concat(events, made.events)
+        let all = bytes_join(sent)
+        if len(all) > 0:
+            set out = list_push(out, "  > " + shown(all))
+        set out = show_imap(out, events)
+    set out = list_push(out, "state " + imap.state)
+    return text_join(out, "\n")
+
+fn show_smtp(given: List[Text], events: List[SmtpEvent]) -> List[Text]:
+    var out = given
+    for e in events:
+        var line = "  " + e.kind
+        if e.command != "":
+            set line = line + " command=" + e.command
+        if e.number != 0:
+            set line = line + " number=" + int_to_text(e.number)
+        if e.code != "":
+            set line = line + " code=" + e.code
+        if e.address != "":
+            set line = line + " address=" + e.address
+        if len(e.names) > 0:
+            set line = line + " names=" + text_join(e.names, "|")
+        if e.text != "":
+            set line = line + " text=" + e.text
+        set out = list_push(out, line)
+    return out
+
+fn call_smtp(smtp: Smtp, step: Json) -> SmtpStep:
+    let name = json_as_text(json_index(step, 1))
+    let given = words(step, 2)
+    if name == "hello":
+        return smtp_hello(smtp, given[0])
+    if name == "starttls":
+        return smtp_starttls(smtp)
+    if name == "login":
+        return smtp_login(smtp, given[0], given[1])
+    if name == "send":
+        return smtp_send(smtp, given[0], text_split(given[1], ","), bytes_from_text(given[2]))
+    if name == "quit":
+        return smtp_quit(smtp)
+    print("unknown call " + name)
+    return SmtpStep(smtp, bytes_from_text(""), [])
+
+fn play_smtp(steps: Json, split: Int) -> Text:
+    var out: List[Text] = []
+    var smtp = smtp_new(SmtpLimits(json_as_int(json_index(json_index(steps, 0), 1)), json_as_int(json_index(json_index(steps, 0), 2))))
+    for index in range(1, json_len(steps)):
+        let step = json_index(steps, index)
+        let kind = json_as_text(json_index(step, 0))
+        if kind == "secured":
+            set smtp = smtp_secured(smtp)
+            set out = list_push(out, "secured")
+            continue
+        var sent: List[Bytes] = []
+        var events: List[SmtpEvent] = []
+        if kind == "call":
+            set out = list_push(out, "call " + json_as_text(json_index(step, 1)))
+            let made = call_smtp(smtp, step)
+            set smtp = made.smtp
+            set sent = [made.send]
+            set events = made.events
+        else:
+            set out = list_push(out, "server")
+            for piece in pieces(payload(step), split):
+                let made = smtp_receive(smtp, piece)
+                set smtp = made.smtp
+                set sent = list_push(sent, made.send)
+                set events = list_concat(events, made.events)
+        let all = bytes_join(sent)
+        if len(all) > 0:
+            set out = list_push(out, "  > " + shown(all))
+        set out = show_smtp(out, events)
+        set out = list_push(out, "  state " + smtp_state(smtp))
+    return text_join(out, "\n")

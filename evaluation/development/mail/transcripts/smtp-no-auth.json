@@ -1,0 +1,33 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "220 hi\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "server",
+  "250 x\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "b"
+ ],
+ [
+  "call",
+  "starttls"
+ ]
+]

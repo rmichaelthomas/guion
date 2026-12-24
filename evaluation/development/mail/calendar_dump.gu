@@ -1,0 +1,12 @@
+import "std:calendar"
+fn main() -> Int:
+    match calendar_parse_full(unwrap(read_text(args()[0]))):
+        Ok(full):
+            print(full.name)
+            for e in full.events:
+                print(e)
+            for u in full.unread:
+                print(u)
+        Err(p):
+            print(p)
+    return 0

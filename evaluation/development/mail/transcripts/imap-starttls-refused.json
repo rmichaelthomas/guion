@@ -1,0 +1,25 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "server",
+  "* OK ready\r\n"
+ ],
+ [
+  "call",
+  "starttls"
+ ],
+ [
+  "server",
+  "g1 NO TLS not available\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "u",
+  "p"
+ ]
+]

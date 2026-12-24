@@ -1,0 +1,81 @@
+import "std:pst"
+import "std:mbox"
+import "std:calendar"
+import "std:mime"
+
+# guion run fuzz.gu KIND DIRECTORY COUNT: reads DIRECTORY/0 to DIRECTORY/COUNT-1 with one parser,
+# for fuzz.py. Each file's name is printed before it is read, so the last one printed is the one
+# that stopped the program.
+
+fn main() -> Int:
+    let kind = args()[0]
+    for index in range(0, unwrap(text_parse_int(args()[2]))):
+        let path = args()[1] + "/" + int_to_text(index)
+        print(path)
+        if kind == "pst":
+            outlook(path)
+        if kind == "mbox":
+            mailbox(path)
+        if kind == "vcard":
+            match vcard_parse(unwrap(read_bytes(path)), vcard_limits_default()):
+                Ok(cards):
+                    print(len(cards.cards))
+                Err(problem):
+                    print(problem.code)
+        if kind == "calendar":
+            match calendar_parse_full(text_from_bytes_lossy(unwrap(read_bytes(path))), "America/New_York"):
+                Ok(found):
+                    print(len(found.events))
+                Err(problem):
+                    print(problem.code)
+        if kind == "rtf":
+            match pst_rtf_unpack(unwrap(read_bytes(path)), 10000000):
+                Ok(text):
+                    print(len(pst_rtf_text(text).plain))
+                Err(problem):
+                    print(problem.code)
+            print(len(pst_rtf_text(unwrap(read_bytes(path))).html))
+    return 0
+
+fn outlook(path: Text) -> Unit:
+    match pst_open(path, PstLimits(20000000, 4000000, 4)):
+        Err(problem):
+            print(problem.code)
+        Ok(pst):
+            var read = 0
+            for folder in pst.folders:
+                for id in pst_items(pst, folder):
+                    match pst_message(pst, id):
+                        Ok(message):
+                            set read = read + 1
+                            match pst_message_mime(message):
+                                Ok(raw):
+                                    print(len(unwrap(mime_parse(raw, mime_limits_default())).defects))
+                                Err(problem):
+                                    print("MIME " + problem.code + " " + problem.message)
+                            print(is_some(pst_contact(pst, message)))
+                            print(is_some(pst_appointment(pst, message)))
+                        Err(problem):
+                            set read = read
+            print(read)
+
+fn mailbox(path: Text) -> Unit:
+    match mbox_open(path, MboxLimits(100000, 4096, "mboxrd")):
+        Err(problem):
+            print(problem.code)
+        Ok(opened):
+            var reader = opened
+            var count = 0
+            while true:
+                match mbox_next(reader):
+                    Err(problem):
+                        print(problem.code)
+                        break
+                    Ok(step):
+                        set reader = step.reader
+                        match step.message:
+                            None:
+                                break
+                            Some(message):
+                                set count = count + 1
+            print(count)

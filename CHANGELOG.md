@@ -4,6 +4,11 @@ Changes are recorded here. Two preview builds, v0.1.0-preview and v0.1.0-preview
 
 ## Unreleased
 
+- New modules `std:imap` and `std:smtp`: reading mail from a server and handing mail to one, as state machines with no socket of their own. `std:mbox`, `std:vcard` and `std:pst`: mailbox files, contact files and Outlook's `.pst` and `.ost` files. All five are written in Guion, with no new instruction and no artifact format change. See the [reference](docs/reference.md).
+- `calendar_parse_full` in `std:calendar` gives an event's place, description, people, reminder and changed times, and names the events it cannot read instead of refusing the calendar.
+- `fs_read_range` in `std:fs` reads part of a file.
+- The package names `imap`, `mbox`, `pst`, `smtp` and `vcard` are reserved in the registry for the standard library.
+
 ## 0.16.0 — 2026-12-23
 
 Artifact format 117; older artifacts still load, and programs written for 0.15.0 compile unchanged. In short: tuples, sets, slices, `in`, top-level constants, default and named arguments, `set xs[i] = v`, formats in f-text and values printed as they are written; `guion test` shows what a test prints; a crash and several cases of runaway memory are fixed; and programs that update lists and maps run faster. A few outputs and checks change: see [Moving from 0.15.0 to 0.16.0](docs/compatibility-and-migrations.md#moving-from-0150-to-0160). `frames` 0.6.1 reports a memory limit as one.

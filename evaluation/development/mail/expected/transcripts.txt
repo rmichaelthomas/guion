@@ -1,0 +1,872 @@
+== transcripts/imap-bare-lf-latin.json
+secured
+server
+  greeting status=OK text=caf�
+call noop
+  > "g1 NOOP\r\n"
+server
+  done command=noop status=OK text=fine
+state ready
+== transcripts/imap-broken-fetch.json
+secured
+server
+  greeting status=PREAUTH text=ready
+call messages
+  > "g1 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])\r\n"
+server
+  error code=E_IMAP_PROTOCOL text=an answer that cannot be read
+state failed
+== transcripts/imap-bye-later.json
+secured
+server
+  greeting status=OK text=hi
+server
+  bye text=Autologout; idle for too long
+call noop
+  refused code=E_IMAP_STATE text=the connection is closed
+state closed
+== transcripts/imap-bye.json
+server
+  bye status=BYE code=UNAVAILABLE text=Too many connections
+call noop
+  refused code=E_IMAP_STATE text=the connection is closed
+state closed
+== transcripts/imap-dovecot.json
+secured
+server
+  greeting status=OK code=CAPABILITY text=Dovecot ready.
+  capability names=IMAP4REV1|SASL-IR|LOGIN-REFERRALS|ID|ENABLE|IDLE|LITERAL+|AUTH=PLAIN
+call id
+  > "g1 ID (\"name\" \"MyMatters\")\r\n"
+server
+  id names=name|Dovecot
+  done command=id status=OK text=ID completed.
+call plain
+  > "g2 AUTHENTICATE PLAIN AHJvYkBleGFtcGxlLmNvbQBww6Qgc3M=\r\n"
+server
+  capability names=IMAP4REV1|SASL-IR|ID|ENABLE|IDLE|UIDPLUS|LITERAL+|SPECIAL-USE
+  done command=authenticate status=OK code=CAPABILITY text=Logged in
+call list
+  > "g3 LIST \"\" \"*\"\r\n"
+server
+  list mailbox=Sent (Sent) names=\hasnochildren|\unmarked|\sent text=.
+  list mailbox=Work.R&AOk-sum&AOk- (Work.Résumé) names=\haschildren text=.
+  list mailbox=INBOX (INBOX) names=\hasnochildren text=.
+  list mailbox=A & "B (A & "B) names=\noselect
+  done command=list status=OK text=List completed (0.001 + 0.000 secs).
+call examine
+  > "g4 EXAMINE \"INBOX\"\r\n"
+server
+  flags names=\Answered|\Flagged|\Deleted|\Seen|\Draft
+  note status=OK code=PERMANENTFLAGS text=Read-only mailbox.
+  exists number=3
+  recent number=0
+  uidvalidity number=1700000001
+  uidnext number=14
+  done command=examine status=OK code=READ-ONLY text=Examine completed.
+call uids
+  > "g5 UID SEARCH UID 14:*\r\n"
+server
+  search numbers=
+  done command=search status=OK text=Search completed.
+call uids
+  > "g6 UID SEARCH UID 10:*\r\n"
+server
+  search numbers=11,12,13
+  done command=search status=OK text=Search completed.
+call messages
+  > "g7 UID FETCH 11,12 (UID RFC822.SIZE BODY.PEEK[])\r\n"
+server
+  fetch number=1 uid=11 size=78 section= data="From: Jonah <jonah@example.com>\r\nSubject: Renewal\r\n\r\nLine {5}\r\n(paren \"quote\r\n"
+  fetch number=2 uid=12 size=0 section= data=""
+  fetch number=3 uid=13
+  done command=fetch status=OK text=Fetch completed.
+call headers
+  > "g8 UID FETCH 11 (UID RFC822.SIZE BODY.PEEK[HEADER])\r\n"
+server
+  fetch number=1 uid=11 size=9 section=HEADER data="Subject: \"a\\b\""
+  done command=fetch status=OK text=Fetch completed.
+call idle
+  > "g9 IDLE\r\n"
+server
+  idling
+server
+  exists number=4
+call list
+  refused code=E_IMAP_STATE text=the idle command has not been answered yet
+call idle_done
+  > "DONE\r\n"
+server
+  done command=idle status=OK text=Idle completed.
+call append
+  > "g10 APPEND \"Sent\" (\\Seen) {18+}\r\nSubject: x\r\n\r\nhi\r\n\r\n"
+server
+  done command=append status=OK code=APPENDUID number=1700000002 uid=44 text=Append completed.
+call logout
+  > "g11 LOGOUT\r\n"
+server
+  bye text=Logging out
+  done command=logout status=OK text=Logout completed.
+state closed
+== transcripts/imap-gmail-label-atoms.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=hi
+  capability names=IMAP4REV1|X-GM-EXT-1
+call sizes
+  > "g1 UID FETCH 1 (UID RFC822.SIZE FLAGS X-GM-LABELS)\r\n"
+server
+  fetch number=1 uid=1 size=9 labels=\Inbox|\Sent|Muy|&AOk-t
+  done command=fetch status=OK text=ok
+state ready
+== transcripts/imap-gmail-refused.json
+secured
+server
+  greeting status=OK text=Gimap ready
+call login
+  > "g1 LOGIN \"rob@gmail.com\" \"wrong\"\r\n"
+server
+  done command=login status=NO code=ALERT text=Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)
+call login
+  > "g2 LOGIN \"rob@gmail.com\" \"wrong\"\r\n"
+server
+  done command=login status=NO code=AUTHENTICATIONFAILED text=Invalid credentials (Failure)
+state ready
+== transcripts/imap-gmail.json
+secured
+server
+  greeting status=OK text=Gimap ready for requests from 192.0.2.1 a1mb1
+call capability
+  > "g1 CAPABILITY\r\n"
+server
+  capability names=IMAP4REV1|UNSELECT|IDLE|NAMESPACE|QUOTA|ID|XLIST|CHILDREN|X-GM-EXT-1|XYZZY|SASL-IR|AUTH=XOAUTH2|AUTH=PLAIN|AUTH=PLAIN-CLIENTTOKEN|AUTH=OAUTHBEARER
+  done command=capability status=OK text=Thats all she wrote! a1mb1
+call login
+  > "g2 LOGIN \"rob@gmail.com\" \"a\\\"b\\\\c\"\r\n"
+server
+  capability names=IMAP4REV1|UNSELECT|IDLE|NAMESPACE|QUOTA|ID|XLIST|CHILDREN|X-GM-EXT-1|UIDPLUS|COMPRESS=DEFLATE|ENABLE|MOVE|CONDSTORE|ESEARCH|UTF8=ACCEPT|LIST-EXTENDED|LIST-STATUS|LITERAL-|SPECIAL-USE|APPENDLIMIT=35651584
+  done command=login status=OK text=rob@gmail.com authenticated (Success)
+call capability
+  > "g3 CAPABILITY\r\n"
+server
+  capability names=IMAP4REV1|IDLE|X-GM-EXT-1|UIDPLUS|LITERAL-|SPECIAL-USE
+  done command=capability status=OK text=Success
+call list
+  > "g4 LIST \"\" \"*\"\r\n"
+server
+  list mailbox=[Gmail] ([Gmail]) names=\haschildren|\noselect text=/
+  list mailbox=[Gmail]/All Mail ([Gmail]/All Mail) names=\all|\hasnochildren text=/
+  list mailbox=[Gmail]/Sent Mail ([Gmail]/Sent Mail) names=\hasnochildren|\sent text=/
+  done command=list status=OK text=Success
+call examine
+  > "g5 EXAMINE \"[Gmail]/All Mail\"\r\n"
+server
+  flags names=\Answered|\Seen|$NotPhishing|$Phishing
+  note status=OK code=PERMANENTFLAGS text=Flags permitted.
+  uidvalidity number=11
+  exists number=2
+  note status=OK code=HIGHESTMODSEQ
+  done command=examine status=OK code=READ-ONLY text=[Gmail]/All Mail selected. (Success)
+call messages
+  > "g6 UID FETCH 7 (UID RFC822.SIZE BODY.PEEK[] X-GM-LABELS)\r\n"
+server
+  fetch number=2 uid=7 size=78 labels=\Important|\Sent|Studio lease|a(b"c|Plain section= data="From: Jonah <jonah@example.com>\r\nSubject: Renewal\r\n\r\nLine {5}\r\n(paren \"quote\r\n"
+  done command=fetch status=OK text=Success
+call sizes
+  > "g7 UID FETCH 7,8 (UID RFC822.SIZE FLAGS X-GM-LABELS)\r\n"
+server
+  fetch number=2 uid=7 size=100 names=\Seen
+  done command=fetch status=OK text=Success
+call since
+  > "g8 UID SEARCH SINCE 23-Dec-2026\r\n"
+server
+  search numbers=
+  done command=search status=OK text=SEARCH completed (Success)
+call message_id
+  > "g9 UID SEARCH HEADER Message-ID \"<abc@mail>\"\r\n"
+server
+  search numbers=3,5
+  done command=search status=OK text=SEARCH completed (Success)
+call address
+  > "g10 UID SEARCH OR FROM \"jonah@example.com\" OR TO \"jonah@example.com\" CC \"jonah@example.com\"\r\n"
+server
+  search numbers=1
+  search numbers=2
+  done command=search status=OK text=done
+state ready
+== transcripts/imap-huge-literal.json
+secured
+server
+  greeting status=PREAUTH text=ready
+call messages
+  > "g1 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])\r\n"
+server
+  error code=E_IMAP_LIMIT text=a literal is longer than 32 bytes
+state failed
+== transcripts/imap-icloud.json
+secured
+server
+  greeting status=OK code=CAPABILITY text=(2426B20-0f6e) p00-imapgate.mail.me.com
+  capability names=XAPPLEPUSHSERVICE|IMAP4|IMAP4REV1|SASL-IR|AUTH=ATOKEN|AUTH=PLAIN|AUTH=ATOKEN2|AUTH=XOAUTH2
+call plain
+  > "g1 AUTHENTICATE PLAIN AHJvYgBhYmNkLWVmZ2g=\r\n"
+server
+  done command=authenticate status=OK text=user rob logged in
+call capability
+  > "g2 CAPABILITY\r\n"
+server
+  capability names=XAPPLEPUSHSERVICE|IMAP4|IMAP4REV1|ACL|QUOTA|LITERAL+|NAMESPACE|UIDPLUS|CHILDREN|BINARY|UNSELECT|SORT|CATENATE|URLAUTH|LANGUAGE|ESEARCH|ESORT|THREAD=ORDEREDSUBJECT|THREAD=REFERENCES|CONDSTORE|ENABLE|CONTEXT=SEARCH|CONTEXT=SORT|WITHIN|SASL-IR|SEARCHRES|XSENDER|X-NETSCAPE|XSERVERINFO|X-SUN-SORT|ANNOTATE-EXPERIMENT-1|X-UNAUTHENTICATE|X-SUN-IMAP|X-ANNOTATEMORE|XUM1|ID|IDLE
+  done command=capability status=OK text=Completed
+call list
+  > "g3 LIST \"\" \"*\"\r\n"
+server
+  list mailbox=INBOX (INBOX) names=\hasnochildren text=/
+  list mailbox=Sent Messages (Sent Messages) names=\sent|\hasnochildren text=/
+  done command=list status=OK text=Completed
+state ready
+== transcripts/imap-idle-early.json
+secured
+server
+  greeting status=PREAUTH code=CAPABILITY text=ready
+  capability names=IMAP4REV1|IDLE
+call idle_done
+  refused code=E_IMAP_STATE text=the connection is not idling
+call idle
+  > "g1 IDLE\r\n"
+call idle_done
+server
+  > "DONE\r\n"
+  idling
+server
+  done command=idle status=OK text=done
+state ready
+== transcripts/imap-injection-login.json
+secured
+server
+  greeting status=OK text=ready
+call login
+  refused code=E_IMAP_ARGUMENT text=the user name or the password holds a character that cannot be sent
+call login
+  refused code=E_IMAP_ARGUMENT text=the user name or the password holds a character that cannot be sent
+call plain
+  refused code=E_IMAP_ARGUMENT text=the user name or the password holds a character that cannot be sent
+call list
+  refused code=E_IMAP_STATE text=not signed in
+state ready
+== transcripts/imap-injection.json
+secured
+server
+  greeting status=PREAUTH text=ready
+call examine
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call select
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call select
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call select
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call address
+  refused code=E_IMAP_ARGUMENT text=not an email address the server can look for
+call message_id
+  refused code=E_IMAP_ARGUMENT text=not a Message-ID the server can look for
+call append
+  refused code=E_IMAP_ARGUMENT text=a mailbox name is one line
+call append
+  refused code=E_IMAP_ARGUMENT text=a message has at least one byte and no NUL
+call append
+  refused code=E_IMAP_ARGUMENT text=not a flag: \Seen)  
+call append
+  refused code=E_IMAP_ARGUMENT text=not a flag: a b
+call id
+  refused code=E_IMAP_ARGUMENT text=an ID field is not a line of plain text
+call id
+  refused code=E_IMAP_ARGUMENT text=ID fields come in pairs, at most 30
+call uids
+  refused code=E_IMAP_ARGUMENT text=a UID range runs from 1 to 4294967295
+call uids
+  refused code=E_IMAP_ARGUMENT text=a UID range runs from 1 to 4294967295
+call messages
+  refused code=E_IMAP_ARGUMENT text=a fetch names 1 to 1000 UIDs
+call messages
+  refused code=E_IMAP_ARGUMENT text=a UID runs from 1 to 4294967295
+call since
+  refused code=E_IMAP_ARGUMENT text=not a date
+state ready
+== transcripts/imap-login-literal.json
+secured
+server
+  greeting status=OK text=ready
+call login
+  > "g1 LOGIN {2}\r\n"
+server
+  > "ü {2}\r\n"
+server
+  > "é\r\n"
+server
+  done command=login status=OK text=in
+call append
+  > "g2 APPEND \"Sent\" {3}\r\n"
+server
+  > "a\r\n\r\n"
+server
+  done command=append status=NO code=TRYCREATE text=no such mailbox
+call append
+  > "g3 APPEND \"Sent\" {3}\r\n"
+server
+  done command=append status=NO code=OVERQUOTA text=full
+call noop
+  > "g4 NOOP\r\n"
+server
+  done command=noop status=BAD text=what
+state ready
+== transcripts/imap-long-line.json
+secured
+server
+  greeting status=OK text=ready
+server
+  error code=E_IMAP_LIMIT text=a line is longer than 64 bytes
+server
+call noop
+  refused code=E_IMAP_STATE text=the connection is closed
+state failed
+== transcripts/imap-long-literal.json
+secured
+server
+  greeting status=PREAUTH text=ready
+call messages
+  > "g1 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])\r\n"
+server
+  error code=E_IMAP_LIMIT text=a literal is longer than 32 bytes
+state failed
+== transcripts/imap-long-split-line.json
+secured
+server
+  greeting status=PREAUTH text=ready
+server
+  error code=E_IMAP_LIMIT text=a line is longer than 64 bytes
+state failed
+== transcripts/imap-not-imap.json
+server
+  error code=E_IMAP_PROTOCOL text=the server did not greet as an IMAP server does
+state failed
+== transcripts/imap-out-of-turn.json
+secured
+server
+  greeting status=OK text=ready
+  note status=OK code=ALERT text=Read this
+  exists number=5
+server
+  error code=E_IMAP_PROTOCOL text=an answer to a command that was not sent
+call noop
+  refused code=E_IMAP_STATE text=the connection is closed
+state failed
+== transcripts/imap-preauth-clear.json
+server
+  error code=E_IMAP_TLS text=the server signs in before TLS
+call list
+  refused code=E_IMAP_STATE text=the connection is closed
+state failed
+== transcripts/imap-starttls-refused.json
+server
+  greeting status=OK text=ready
+call starttls
+  > "g1 STARTTLS\r\n"
+server
+  done command=starttls status=NO text=TLS not available
+call login
+  refused code=E_IMAP_TLS text=a password is not sent without TLS
+state ready
+== transcripts/imap-starttls.json
+server
+  greeting status=OK code=CAPABILITY text=ready
+  capability names=IMAP4REV1|STARTTLS|LOGINDISABLED
+call login
+  refused code=E_IMAP_TLS text=a password is not sent without TLS
+call plain
+  refused code=E_IMAP_TLS text=a password is not sent without TLS
+call starttls
+  > "g1 STARTTLS\r\n"
+server
+  done command=starttls status=OK text=Begin TLS negotiation now
+  secure
+server
+call capability
+  refused code=E_IMAP_STATE text=TLS has not started yet
+secured
+call capability
+  > "g2 CAPABILITY\r\n"
+server
+  capability names=IMAP4REV1|AUTH=PLAIN
+  done command=capability status=OK text=done
+call plain
+  > "g3 AUTHENTICATE PLAIN\r\n"
+server
+  > "AHUAcA==\r\n"
+server
+  done command=authenticate status=OK text=in
+state ready
+== transcripts/imap-two-literals.json
+secured
+server
+  greeting status=PREAUTH text=ready
+call messages
+  > "g1 UID FETCH 1 (UID RFC822.SIZE BODY.PEEK[])\r\n"
+server
+  error code=E_IMAP_LIMIT text=a literal is longer than 32 bytes
+state failed
+== transcripts/imap-wrong-tag.json
+secured
+server
+  greeting status=OK text=ready
+call noop
+  > "g1 NOOP\r\n"
+server
+  error code=E_IMAP_PROTOCOL text=an answer to a command that was not sent
+state failed
+== transcripts/smtp-busy.json
+server
+  closed text=No SMTP service here
+  state closed
+call hello
+  refused code=E_SMTP_STATE text=the connection is closed
+  state closed
+== transcripts/smtp-closing-after-message.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=30\r\n"
+  state ready
+server
+  > "RCPT TO:<b@x.com>\r\n"
+  state ready
+server
+  > "DATA\r\n"
+  state ready
+server
+  > "Subject: x\r\n\r\n..dot\r\n...two\r\nend\r\n.\r\n"
+  sending
+  state unanswered
+server
+  rejected command=message number=421 code=4.3.0 text=shutting down
+  closed code=4.3.0 text=shutting down
+  state closed
+== transcripts/smtp-gmail-refused.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call login
+  > "AUTH PLAIN AHUAYmFk\r\n"
+  state ready
+server
+  rejected command=login number=535 code=5.7.8 text=Username and Password not accepted. For more information, go to https://support.google.com/mail/?p=BadCredentials a1 - gsmtp
+  state ready
+== transcripts/smtp-gmail.json
+secured
+server
+  greeting text=smtp.gmail.com ESMTP a1 - gsmtp
+  state connected
+call hello
+  > "EHLO [127.0.0.1]\r\n"
+  state connected
+server
+  hello names=SIZE 35882577|8BITMIME|AUTH LOGIN PLAIN XOAUTH2 PLAIN-CLIENTTOKEN OAUTHBEARER XOAUTH|ENHANCEDSTATUSCODES|PIPELINING|CHUNKING|SMTPUTF8
+  state ready
+call login
+  > "AUTH PLAIN AHJvYkBnbWFpbC5jb20AcGFzcw==\r\n"
+  state ready
+server
+  signed_in
+  state ready
+call send
+  > "MAIL FROM:<rob@gmail.com> SIZE=30\r\n"
+  state ready
+server
+  > "RCPT TO:<a@x.com>\r\n"
+  state ready
+server
+  > "RCPT TO:<b@y.com>\r\n"
+  state ready
+server
+  > "DATA\r\n"
+  state ready
+server
+  > "Subject: x\r\n\r\n..dot\r\n...two\r\nend\r\n.\r\n"
+  sending
+  state unanswered
+server
+  accepted number=250 code=2.0.0 text=OK  1766500000 a1 - gsmtp
+  state ready
+call quit
+  > "QUIT\r\n"
+  state ready
+server
+  closed code=2.0.0 text=closing connection
+  state closed
+== transcripts/smtp-hello-refused.json
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  rejected command=hello number=550 text=no
+  state connected
+call starttls
+  refused code=E_SMTP_STATE text=say hello first
+  state connected
+== transcripts/smtp-icloud.json
+server
+  greeting text=iCloud SMTP - asmtp-p00
+  state connected
+call login
+  refused code=E_SMTP_TLS text=a password is not sent without TLS
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=PIPELINING|SIZE 28311552|STARTTLS
+  state ready
+call login
+  refused code=E_SMTP_TLS text=a password is not sent without TLS
+  state ready
+call starttls
+  > "STARTTLS\r\n"
+  state ready
+server
+  secure
+  state starttls
+server
+  state starttls
+call hello
+  refused code=E_SMTP_STATE text=TLS has not started yet
+  state starttls
+secured
+call login
+  refused code=E_SMTP_STATE text=say hello first, and sign in once
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 28311552|AUTH LOGIN PLAIN ATOKEN|8BITMIME
+  state ready
+call login
+  > "AUTH PLAIN AGEAYg==\r\n"
+  state ready
+server
+  signed_in
+  state ready
+== transcripts/smtp-injection.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  refused code=E_SMTP_ARGUMENT text=a computer's name is one word
+  state connected
+call hello
+  refused code=E_SMTP_ARGUMENT text=a computer's name is one word
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call login
+  refused code=E_SMTP_ARGUMENT text=the user name or the password holds a character that cannot be sent
+  state ready
+call login
+  refused code=E_SMTP_ARGUMENT text=the user name or the password holds a character that cannot be sent
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=not an email address: a@x>  RCPT
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=not an email address: b@x> NOTIFY=<c@x
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=not an email address: b@x 
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=not an email address: b
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=a message has at least one byte and no NUL
+  state ready
+call send
+  refused code=E_SMTP_ARGUMENT text=a message has at least one byte and no NUL
+  state ready
+== transcripts/smtp-login-only.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=AUTH LOGIN
+  state ready
+call login
+  > "AUTH LOGIN\r\n"
+  state ready
+server
+  > "dXNlcg==\r\n"
+  state ready
+server
+  > "cGFzcw==\r\n"
+  state ready
+server
+  signed_in
+  state ready
+== transcripts/smtp-long-line.json
+secured
+server
+  error code=E_SMTP_LIMIT text=a line is longer than 40 bytes
+  state failed
+call hello
+  refused code=E_SMTP_STATE text=the connection is closed
+  state failed
+== transcripts/smtp-long-reply.json
+secured
+server
+  error code=E_SMTP_LIMIT text=an answer is longer than 100 characters
+  state failed
+call hello
+  refused code=E_SMTP_STATE text=the connection is closed
+  state failed
+== transcripts/smtp-message-refused.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=30\r\n"
+  state ready
+server
+  > "RCPT TO:<b@x.com>\r\n"
+  state ready
+server
+  > "DATA\r\n"
+  state ready
+server
+  > "Subject: x\r\n\r\n..dot\r\n...two\r\nend\r\n.\r\n"
+  sending
+  state unanswered
+server
+  rejected command=message number=554 code=5.7.1 text=Looks like spam
+  state ready
+== transcripts/smtp-no-auth.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello
+  state ready
+call login
+  refused code=E_SMTP_AUTH text=the server does not offer to sign in
+  state ready
+call starttls
+  refused code=E_SMTP_STATE text=the connection is already under TLS
+  state ready
+== transcripts/smtp-nonsense-after-message.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=30\r\n"
+  state ready
+server
+  > "RCPT TO:<b@x.com>\r\n"
+  state ready
+server
+  > "DATA\r\n"
+  state ready
+server
+  > "Subject: x\r\n\r\n..dot\r\n...two\r\nend\r\n.\r\n"
+  sending
+  state unanswered
+server
+  error code=E_SMTP_PROTOCOL text=an answer that cannot be read
+  state unanswered
+server
+  state unanswered
+== transcripts/smtp-odd-challenge.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call login
+  > "AUTH PLAIN AHVzZXIAcGFzcw==\r\n"
+  state ready
+server
+  > "*\r\n"
+  state ready
+server
+  rejected command=login number=501 code=5.7.0 text=cancelled
+  state ready
+== transcripts/smtp-out-of-turn.json
+secured
+server
+  greeting text=hi
+  error code=E_SMTP_PROTOCOL text=an answer to a command that was not sent
+  state failed
+call hello
+  refused code=E_SMTP_STATE text=the connection is closed
+  state failed
+== transcripts/smtp-recipient-refused.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=30\r\n"
+  state ready
+server
+  > "RCPT TO:<b@x.com>\r\n"
+  state ready
+server
+  > "RCPT TO:<c@x.com>\r\n"
+  state ready
+server
+  > "RSET\r\n"
+  rejected command=to number=550 code=5.1.1 address=c@x.com text=No such user
+  state ready
+call quit
+  refused code=E_SMTP_STATE text=the last command has not been answered yet
+  state ready
+server
+  state ready
+call quit
+  > "QUIT\r\n"
+  state ready
+server
+  closed text=bye
+  state closed
+== transcripts/smtp-sender-refused.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=30\r\n"
+  state ready
+server
+  > "RSET\r\n"
+  rejected command=from number=530 code=5.7.0 text=Authentication required
+  state ready
+server
+  state ready
+== transcripts/smtp-size-and-utf8.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  refused code=E_SMTP_SIZE text=the server takes messages of at most 1000 bytes, and this one has 1001
+  state ready
+call send
+  > "MAIL FROM:<ü@x> SIZE=2 BODY=8BITMIME SMTPUTF8\r\n"
+  state ready
+server
+  > "RSET\r\n"
+  rejected command=from number=550 text=no
+  state ready
+server
+  state ready
+call hello
+  > "EHLO me\r\n"
+  state ready
+server
+  hello names=AUTH XOAUTH2
+  state ready
+call send
+  refused code=E_SMTP_UTF8 text=the server does not take addresses outside plain letters
+  state ready
+call login
+  refused code=E_SMTP_AUTH text=the server takes no password
+  state ready
+== transcripts/smtp-smuggling.json
+secured
+server
+  greeting text=hi
+  state connected
+call hello
+  > "EHLO me\r\n"
+  state connected
+server
+  hello names=SIZE 1000|8BITMIME|SMTPUTF8|ENHANCEDSTATUSCODES|AUTH PLAIN LOGIN
+  state ready
+call send
+  > "MAIL FROM:<a@x.com> SIZE=27\r\n"
+  state ready
+server
+  > "RCPT TO:<b@x.com>\r\n"
+  state ready
+server
+  > "DATA\r\n"
+  state ready
+server
+  > "..a\r\n..\r\nMAIL FROM:<e@x>\r\n..\r\nb\r\n.\r\n"
+  sending
+  state unanswered
+splits that agree: 3700

@@ -1,0 +1,17 @@
+import "std:pst"
+import "std:encoding"
+
+# Compressed and plain RTF, as Outlook keeps a body: the published examples, then text with
+# characters in every form, and RTF that Outlook made from HTML.
+
+fn main() -> Int:
+    # The two worked examples of [MS-OXRTFCP] section 4.
+    let one = unwrap(hex_decode("2d0000002b0000004c5a4675f1c5c7a703000a007263706731323542320af32068656c090020627705b06c647d0a800fa0"))
+    print(text_from_bytes(unwrap(pst_rtf_unpack(one, 1000))))
+    let two = unwrap(hex_decode("1a0000001c0000004c5a4675e2d44b51410004205758595a0d6e7d010eb0"))
+    print(text_from_bytes(unwrap(pst_rtf_unpack(two, 1000))))
+    let text = "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Arial;}}{\\*\\generator X;}\\f0 caf\\'e9 \\u8364? \\u-10179?\\u-8704?\\par second\\tab \\{x\\}\\line {\\b bold}}"
+    print(pst_rtf_text(bytes_from_text(text)))
+    let html = "{\\rtf1\\ansi\\ansicpg1251\\fromhtml1 \\deff0{\\fonttbl{\\f0 Arial;}}{\\*\\htmltag64 <p>}\\htmlrtf {\\htmlrtf0 \\'cf\\'f0\\'e8{\\*\\htmltag84 &nbsp;}\\htmlrtf \\'a0\\htmlrtf0 there\\htmlrtf\\par}\\htmlrtf0{\\*\\htmltag72 </p>}{\\*\\mhtmltag72 <no>}}"
+    print(pst_rtf_text(bytes_from_text(html)))
+    return 0

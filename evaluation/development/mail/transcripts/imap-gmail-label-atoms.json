@@ -1,0 +1,23 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* PREAUTH [CAPABILITY IMAP4rev1 X-GM-EXT-1] hi\r\n"
+ ],
+ [
+  "call",
+  "sizes",
+  1
+ ],
+ [
+  "server",
+  "* 1 FETCH (X-GM-LABELS (\\Inbox \\Sent Muy \"&AOk-t\") UID 1 RFC822.SIZE 9 FLAGS ())\r\ng1 OK ok\r\n"
+ ]
+]

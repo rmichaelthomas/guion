@@ -1,0 +1,15 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "server",
+  "* BYE [UNAVAILABLE] Too many connections\r\n"
+ ],
+ [
+  "call",
+  "noop"
+ ]
+]

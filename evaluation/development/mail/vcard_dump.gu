@@ -1,0 +1,43 @@
+import "std:vcard"
+
+# guion run vcard_dump.gu FILE: every card, field by field.
+
+fn values(name: Text, items: List[VCardValue]) -> Unit:
+    for item in items:
+        var line = "  " + name + " " + item.value
+        for kind in item.kinds:
+            set line = line + " [" + kind + "]"
+        if item.preferred:
+            set line = line + " *"
+        print(line)
+
+fn field(name: Text, value: Text) -> Unit:
+    if value != "":
+        print("  " + name + " " + value)
+
+fn main() -> Int:
+    match vcard_parse(unwrap(read_bytes(args()[0])), vcard_limits_default()):
+        Err(problem):
+            print("error " + problem.code)
+        Ok(found):
+            for card in found.cards:
+                print(card.version + " " + card.name)
+                print([card.prefix, card.given, card.additional, card.family, card.suffix])
+                values("email", card.emails)
+                values("phone", card.phones)
+                for address in card.addresses:
+                    print(address)
+                print(card.organisation)
+                field("title", card.title)
+                field("note", card.note)
+                field("birthday", card.birthday)
+                field("photo_url", card.photo_url)
+                field("kind", card.kind)
+                if len(card.photo) > 0:
+                    print("  photo " + int_to_text(len(card.photo)) + " " + card.photo_type)
+                values("url", card.urls)
+                print(card.unknown)
+                print(card.categories)
+            for problem in found.unread:
+                print("unread " + problem)
+    return 0

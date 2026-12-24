@@ -1,0 +1,6 @@
+{"password":false,"problems":[],"version":14}
+{"deleted":false,"folder":["Search Root"],"items":0,"kind":"mail","visible":false}
+{"deleted":true,"folder":["Deleted Items"],"items":0,"kind":"mail","visible":true}
+{"deleted":false,"folder":["Sample2"],"items":1,"kind":"mail","visible":true}
+{"attachments":["leah_thumper.jpg|93142|6cbde5154184f68a2ccefbe1a2d5520efd473576dc60e13665f5706080548f8e|"],"class":"IPM.Note","defects":[],"from":"Terry Mahaffey|terrymah@microsoft.com","headers":1098,"html":1701,"id":2097188,"message_id":"<B2FDDB8BE384C94794441DB4A7F3D8B804AE624B@TK5EX14MBXC114.redmond.corp.microsoft.com>","mime":130192,"plain":"With a sample attachment. It's my daughter and our puppy. Aren't they cute?\r\n\r\n","problems":[],"received":1268673127,"recipients":["to|Terry Mahaffey|terrymah@microsoft.com"],"sent":1268673125,"subject":"Here is a sample message","to":["terrymah@microsoft.com"]}
+items 1 unreadable 0

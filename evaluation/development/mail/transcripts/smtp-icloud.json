@@ -1,0 +1,77 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "server",
+  "220 iCloud SMTP - asmtp-p00\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "b"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "server",
+  "250-iCloud SMTP\r\n250-PIPELINING\r\n250-SIZE 28311552\r\n250 STARTTLS\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "b"
+ ],
+ [
+  "call",
+  "starttls"
+ ],
+ [
+  "server",
+  "220 2.0.0 Ready to start TLS\r\n250 AUTH PLAIN\r\n"
+ ],
+ [
+  "server",
+  "250 injected\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "secured"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "b"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "server",
+  "250-iCloud SMTP\r\n250-SIZE 28311552\r\n250-AUTH LOGIN PLAIN ATOKEN\r\n250 8BITMIME\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "a",
+  "b"
+ ],
+ [
+  "server",
+  "235 2.7.0 Authentication successful\r\n"
+ ]
+]

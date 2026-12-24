@@ -1,0 +1,34 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n"
+ ],
+ [
+  "call",
+  "idle_done"
+ ],
+ [
+  "call",
+  "idle"
+ ],
+ [
+  "call",
+  "idle_done"
+ ],
+ [
+  "server",
+  "+ idling\r\n"
+ ],
+ [
+  "server",
+  "g1 OK done\r\n"
+ ]
+]

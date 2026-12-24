@@ -1,0 +1,37 @@
+[
+ [
+  "smtp",
+  65536,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "220 hi\r\n"
+ ],
+ [
+  "call",
+  "hello",
+  "me"
+ ],
+ [
+  "server",
+  "250-mail.example.com\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250-SMTPUTF8\r\n250-ENHANCEDSTATUSCODES\r\n250 AUTH PLAIN LOGIN\r\n"
+ ],
+ [
+  "call",
+  "login",
+  "user",
+  "pass"
+ ],
+ [
+  "server",
+  "334 what\r\n"
+ ],
+ [
+  "server",
+  "501 5.7.0 cancelled\r\n"
+ ]
+]

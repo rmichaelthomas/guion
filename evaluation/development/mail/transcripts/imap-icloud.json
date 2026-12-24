@@ -1,0 +1,40 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "secured"
+ ],
+ [
+  "server",
+  "* OK [CAPABILITY XAPPLEPUSHSERVICE IMAP4 IMAP4rev1 SASL-IR AUTH=ATOKEN AUTH=PLAIN AUTH=ATOKEN2 AUTH=XOAUTH2] (2426B20-0f6e) p00-imapgate.mail.me.com\r\n"
+ ],
+ [
+  "call",
+  "plain",
+  "rob",
+  "abcd-efgh"
+ ],
+ [
+  "server",
+  "g1 OK user rob logged in\r\n"
+ ],
+ [
+  "call",
+  "capability"
+ ],
+ [
+  "server",
+  "* CAPABILITY XAPPLEPUSHSERVICE IMAP4 IMAP4rev1 ACL QUOTA LITERAL+ NAMESPACE UIDPLUS CHILDREN BINARY UNSELECT SORT CATENATE URLAUTH LANGUAGE ESEARCH ESORT THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE CONTEXT=SEARCH CONTEXT=SORT WITHIN SASL-IR SEARCHRES XSENDER X-NETSCAPE XSERVERINFO X-SUN-SORT ANNOTATE-EXPERIMENT-1 X-UNAUTHENTICATE X-SUN-IMAP X-ANNOTATEMORE XUM1 ID IDLE\r\ng2 OK Completed\r\n"
+ ],
+ [
+  "call",
+  "list"
+ ],
+ [
+  "server",
+  "* LIST (\\HasNoChildren) \"/\" INBOX\r\n* LIST (\\Sent \\HasNoChildren) \"/\" \"Sent Messages\"\r\ng3 OK Completed\r\n"
+ ]
+]

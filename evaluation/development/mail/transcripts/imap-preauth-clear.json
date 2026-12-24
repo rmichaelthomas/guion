@@ -1,0 +1,15 @@
+[
+ [
+  "imap",
+  1048576,
+  1048576
+ ],
+ [
+  "server",
+  "* PREAUTH ready\r\n"
+ ],
+ [
+  "call",
+  "list"
+ ]
+]

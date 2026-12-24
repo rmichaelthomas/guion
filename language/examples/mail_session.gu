@@ -1,0 +1,34 @@
+import "std:imap"
+import "std:text"
+import "std:vcard"
+
+# A talk with a mail server, without a network: std:imap says what to send and reads what came.
+# The caller owns the connection, so the same code works over any socket and in a test.
+
+fn answer(imap: Imap, text: Text) -> Imap:
+    let step = imap_receive(imap, bytes_from_text(text))
+    for event in step.events:
+        if event.kind == "fetch":
+            print("message " + int_to_text(event.uid) + ": " + int_to_text(len(event.data)) + " bytes")
+        else:
+            print(event.kind)
+    return step.imap
+
+fn say(step: ImapStep) -> Imap:
+    print("> " + text_trim(text_from_bytes_lossy(step.send)))
+    return step.imap
+
+fn main() -> Int:
+    var imap = imap_secured(imap_new(imap_limits_default()))
+    set imap = answer(imap, "* PREAUTH ready\r\n")
+    set imap = say(imap_fetch_messages(imap, [7]))
+    # The rest of a literal may come in any number of pieces.
+    set imap = answer(imap, "* 1 FETCH (UID 7 BODY[] {12}\r\nSubject: ")
+    set imap = answer(imap, "a\r\n)\r\ng1 OK done\r\n")
+    match vcard_parse(bytes_from_text("BEGIN:VCARD\nVERSION:3.0\nFN:Jonah Bell\nEMAIL:jonah@example.com\nEND:VCARD\n"), vcard_limits_default()):
+        Ok(found):
+            for card in found.cards:
+                print(card.name + " <" + card.emails[0].value + ">")
+        Err(problem):
+            print(problem.code)
+    return 0

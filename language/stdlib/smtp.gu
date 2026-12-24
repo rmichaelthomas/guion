@@ -1,0 +1,541 @@
+pub import "std:http_types"
+import "std:text"
+import "std:encoding"
+
+# std:smtp: mail submission as a state machine (written in Guion; no natives, no sockets).
+#
+# The shape is std:imap's: smtp_receive takes the bytes that arrived, and every function gives an
+# SmtpStep with the new state, the bytes to send and what happened. It speaks RFC 5321, and when the
+# server offers them RFC 3207 (STARTTLS), RFC 4954 (AUTH PLAIN and LOGIN), RFC 6531 (SMTPUTF8),
+# RFC 1870 (SIZE) and RFC 6152 (8BITMIME).
+#
+#   greeting -> smtp_hello -> [smtp_starttls -> TLS -> smtp_secured -> smtp_hello] -> smtp_login
+#            -> smtp_send -> smtp_quit
+#
+# smtp_send carries a whole message: MAIL, one RCPT for each address, DATA and the message. If the
+# server refuses the sender or any one address, nothing is sent to anybody.
+#
+# Whether the message went. From the step whose `send` holds the message's last bytes, smtp_state is
+# "unanswered": the server may or may not have it. The `accepted` event is the server saying that it
+# does. If the connection ends while the state is "unanswered", nobody can know from here, and the
+# message must not simply be sent again. In every earlier state it was not sent.
+#
+# Passwords. smtp_login sends nothing until the caller has said the connection is under TLS
+# (smtp_secured). What arrived in the clear before TLS is dropped.
+#
+# Events. `kind`, and the fields that kind has:
+#   greeting    the server is ready; text
+#   hello       names: what the server offers, in upper case ("SIZE 35882577", "AUTH PLAIN LOGIN")
+#   secure      STARTTLS was accepted: start TLS, then call smtp_secured
+#   signed_in   the password was accepted
+#   sending     the message's bytes are in this step's `send`; the state is now "unanswered"
+#   accepted    the server has taken the message; text
+#   rejected    the server said no: command (hello, starttls, login, from, to, data, message), number
+#               (its code), code (the enhanced code, such as 5.7.8), text, address (for to). The
+#               connection can still be used
+#   closed      the server closed the session (421, or after smtp_quit); text
+#   refused     the call was not made: code and text
+#   error       the connection can no longer be used: code and text
+#
+# Error codes: E_SMTP_LIMIT, E_SMTP_PROTOCOL, E_SMTP_ARGUMENT, E_SMTP_STATE, E_SMTP_TLS,
+# E_SMTP_SIZE (the message is larger than the server takes), E_SMTP_UTF8 (an address outside ASCII
+# on a server without SMTPUTF8), E_SMTP_AUTH (no way to sign in that this module speaks).
+
+pub record SmtpLimits:
+    max_line: Int
+    max_reply: Int
+
+pub record SmtpEvent:
+    kind: Text
+    command: Text
+    number: Int
+    code: Text
+    text: Text
+    address: Text
+    names: List[Text]
+
+pub record Smtp:
+    limits: SmtpLimits
+    # greeting, connected, starttls, ready, unanswered, closed, failed
+    state: Text
+    secure: Bool
+    signed_in: Bool
+    offers: List[Text]
+    # The command in flight, or "".
+    command: Text
+    secrets: List[Bytes]
+    recipients: List[Text]
+    at_recipient: Int
+    message: Bytes
+    parts: List[Bytes]
+    held: Int
+    reply: List[Text]
+    reply_size: Int
+
+pub record SmtpStep:
+    smtp: Smtp
+    send: Bytes
+    events: List[SmtpEvent]
+
+pub fn smtp_limits_default() -> SmtpLimits:
+    return SmtpLimits(65536, 1048576)
+
+fn sm_none() -> Bytes:
+    return bytes_from_text("")
+
+fn sm_event(kind: Text) -> SmtpEvent:
+    return SmtpEvent(kind, "", 0, "", "", "", [])
+
+fn sm_said(kind: Text, code: Text, text: Text) -> SmtpEvent:
+    return SmtpEvent(kind, "", 0, code, text, "", [])
+
+pub fn smtp_new(limits: SmtpLimits) -> Smtp:
+    return Smtp(limits, "greeting", false, false, [], "", [], [], 0, sm_none(), [], 0, [], 0)
+
+# The caller's word that the connection is under TLS. What was offered in the clear is forgotten:
+# say hello again.
+pub fn smtp_secured(smtp: Smtp) -> Smtp:
+    var next = smtp
+    set next.secure = true
+    set next.offers = []
+    set next.parts = []
+    set next.held = 0
+    set next.reply = []
+    set next.reply_size = 0
+    if next.state == "starttls" or next.state == "ready":
+        set next.state = "connected"
+    return next
+
+pub fn smtp_state(smtp: Smtp) -> Text:
+    return smtp.state
+
+# True from the step that carries the message's last bytes until the server answers.
+pub fn smtp_unanswered(smtp: Smtp) -> Bool:
+    return smtp.state == "unanswered"
+
+# What the server said after a keyword it offers: Some("35882577") for SIZE, Some("") for a keyword
+# alone.
+pub fn smtp_offer(smtp: Smtp, keyword: Text) -> Option[Text]:
+    let wanted = text_upper(keyword)
+    for offer in smtp.offers:
+        if offer == wanted:
+            return Some("")
+        if text_starts_with(offer, wanted + " "):
+            return Some(text_slice(offer, len(wanted) + 1, len(offer)))
+    return None
+
+fn sm_refuse(smtp: Smtp, code: Text, text: Text) -> SmtpStep:
+    return SmtpStep(smtp, sm_none(), [sm_said("refused", code, text)])
+
+fn sm_breaks(text: Text) -> Bool:
+    return text_find(text, "\r", 0) >= 0 or text_find(text, "\n", 0) >= 0 or text_find(text, "\u{0}", 0) >= 0
+
+fn sm_ascii(text: Text) -> Bool:
+    return len(bytes_from_text(text)) == len(text)
+
+fn sm_line(smtp: Smtp, command: Text, line: Text) -> SmtpStep:
+    var next = smtp
+    set next.command = command
+    return SmtpStep(next, bytes_from_text(line + "\r\n"), [])
+
+fn sm_blocked(smtp: Smtp) -> Text:
+    if smtp.state == "greeting":
+        return "the server has not greeted yet"
+    if smtp.state == "starttls":
+        return "TLS has not started yet"
+    if smtp.state == "closed" or smtp.state == "failed":
+        return "the connection is closed"
+    if smtp.command != "":
+        return "the last command has not been answered yet"
+    return ""
+
+# ---- commands -----------------------------------------------------------------------------------
+
+# EHLO. `name` is what this computer calls itself: a domain name or an address literal such as
+# [127.0.0.1].
+pub fn smtp_hello(smtp: Smtp, name: Text) -> SmtpStep:
+    let blocked = sm_blocked(smtp)
+    if blocked != "":
+        return sm_refuse(smtp, "E_SMTP_STATE", blocked)
+    if name == "" or sm_breaks(name) or not sm_ascii(name) or text_find(name, " ", 0) >= 0 or len(name) > 255:
+        return sm_refuse(smtp, "E_SMTP_ARGUMENT", "a computer's name is one word")
+    return sm_line(smtp, "hello", "EHLO " + name)
+
+pub fn smtp_starttls(smtp: Smtp) -> SmtpStep:
+    let blocked = sm_blocked(smtp)
+    if blocked != "":
+        return sm_refuse(smtp, "E_SMTP_STATE", blocked)
+    if smtp.secure:
+        return sm_refuse(smtp, "E_SMTP_STATE", "the connection is already under TLS")
+    if smtp.state != "ready":
+        return sm_refuse(smtp, "E_SMTP_STATE", "say hello first")
+    if not is_some(smtp_offer(smtp, "STARTTLS")):
+        return sm_refuse(smtp, "E_SMTP_TLS", "the server does not offer TLS")
+    return sm_line(smtp, "starttls", "STARTTLS")
+
+# Signs in with PLAIN, or with LOGIN when that is all the server takes.
+pub fn smtp_login(smtp: Smtp, user: Text, password: Text) -> SmtpStep:
+    let blocked = sm_blocked(smtp)
+    if blocked != "":
+        return sm_refuse(smtp, "E_SMTP_STATE", blocked)
+    if not smtp.secure:
+        return sm_refuse(smtp, "E_SMTP_TLS", "a password is not sent without TLS")
+    if smtp.state != "ready" or smtp.signed_in:
+        return sm_refuse(smtp, "E_SMTP_STATE", "say hello first, and sign in once")
+    if user == "" or sm_breaks(user) or sm_breaks(password):
+        return sm_refuse(smtp, "E_SMTP_ARGUMENT", "the user name or the password holds a character that cannot be sent")
+    match smtp_offer(smtp, "AUTH"):
+        None:
+            return sm_refuse(smtp, "E_SMTP_AUTH", "the server does not offer to sign in")
+        Some(ways):
+            let words = text_split(ways, " ")
+            if list_contains(words, "PLAIN"):
+                let secret = base64_encode(bytes_from_text("\u{0}" + user + "\u{0}" + password))
+                return sm_line(smtp, "login", "AUTH PLAIN " + secret)
+            if list_contains(words, "LOGIN"):
+                var step = sm_line(smtp, "login", "AUTH LOGIN")
+                set step.smtp.secrets = [bytes_from_text(base64_encode(bytes_from_text(user)) + "\r\n"), bytes_from_text(base64_encode(bytes_from_text(password)) + "\r\n")]
+                return step
+            return sm_refuse(smtp, "E_SMTP_AUTH", "the server takes no password")
+
+fn sm_address_ok(address: Text) -> Bool:
+    if sm_breaks(address) or len(address) > 320 or len(address) < 3:
+        return false
+    for character in ["<", ">", " ", "\t"]:
+        if text_find(address, character, 0) >= 0:
+            return false
+    let at = text_find(address, "@", 0)
+    return at > 0 and at < len(address) - 1
+
+# The message as DATA carries it: every line ends in CR LF (a lone CR or LF would let a message end
+# early on some servers and not on others), a line that starts with a dot has another before it, and
+# the closing dot follows.
+fn sm_dotted(message: Bytes) -> Bytes:
+    let cr = bytes_from_text("\r")
+    let lf = bytes_from_text("\n")
+    let crlf = bytes_from_text("\r\n")
+    var body = message
+    let lines = bytes_count(message, crlf)
+    if bytes_count(message, cr) != lines or bytes_count(message, lf) != lines:
+        set body = sm_swap(sm_swap(sm_swap(message, crlf, lf), cr, lf), lf, crlf)
+    var out = sm_swap(body, bytes_from_text("\r\n."), bytes_from_text("\r\n.."))
+    if len(out) > 0 and bytes_to_ints(bytes_slice(out, 0, 1))[0] == 46:
+        set out = bytes_join([bytes_from_text("."), out])
+    if len(out) >= 2 and bytes_slice(out, len(out) - 2, len(out)) == crlf:
+        return bytes_join([out, bytes_from_text(".\r\n")])
+    return bytes_join([out, bytes_from_text("\r\n.\r\n")])
+
+fn sm_swap(data: Bytes, needle: Bytes, other: Bytes) -> Bytes:
+    if bytes_find(data, needle, 0) < 0:
+        return data
+    var pieces: List[Bytes] = []
+    var at = 0
+    while true:
+        let found = bytes_find(data, needle, at)
+        if found < 0:
+            break
+        set pieces = list_push(pieces, bytes_slice(data, at, found))
+        set pieces = list_push(pieces, other)
+        set at = found + len(needle)
+    set pieces = list_push(pieces, bytes_slice(data, at, len(data)))
+    return bytes_join(pieces)
+
+fn sm_eight_bit(message: Bytes) -> Bool:
+    # Text that is all ASCII has as many characters as bytes.
+    match text_from_bytes(message):
+        Some(text):
+            return len(text) != len(message)
+        None:
+            return true
+
+# Sends one message from `sender` to every address in `recipients`. The message is a whole RFC 5322
+# message; a Bcc header in it would be seen, so leave it out and name those people here only.
+pub fn smtp_send(smtp: Smtp, sender: Text, recipients: List[Text], message: Bytes) -> SmtpStep:
+    let blocked = sm_blocked(smtp)
+    if blocked != "":
+        return sm_refuse(smtp, "E_SMTP_STATE", blocked)
+    if smtp.state != "ready":
+        return sm_refuse(smtp, "E_SMTP_STATE", "say hello first")
+    if len(recipients) == 0 or len(recipients) > 1000:
+        return sm_refuse(smtp, "E_SMTP_ARGUMENT", "a message goes to 1 to 1000 addresses")
+    var wide = not sm_ascii(sender)
+    for address in list_push(recipients, sender):
+        if not sm_address_ok(address):
+            return sm_refuse(smtp, "E_SMTP_ARGUMENT", "not an email address: " + text_replace(text_replace(address, "\r", " "), "\n", " "))
+        if not sm_ascii(address):
+            set wide = true
+    if len(message) == 0 or bytes_find(message, bytes_from_ints([0]), 0) >= 0:
+        return sm_refuse(smtp, "E_SMTP_ARGUMENT", "a message has at least one byte and no NUL")
+    if wide and not is_some(smtp_offer(smtp, "SMTPUTF8")):
+        return sm_refuse(smtp, "E_SMTP_UTF8", "the server does not take addresses outside plain letters")
+    let dotted = sm_dotted(message)
+    var line = "MAIL FROM:<" + sender + ">"
+    match smtp_offer(smtp, "SIZE"):
+        Some(limit):
+            match text_parse_int(limit):
+                Ok(most):
+                    if most > 0 and len(message) > most:
+                        return sm_refuse(smtp, "E_SMTP_SIZE", "the server takes messages of at most " + int_to_text(most) + " bytes, and this one has " + int_to_text(len(message)))
+                Err(problem):
+                    let ignored = problem
+            set line = line + " SIZE=" + int_to_text(len(message))
+        None:
+            let ignored = 0
+    if sm_eight_bit(message):
+        if is_some(smtp_offer(smtp, "8BITMIME")):
+            set line = line + " BODY=8BITMIME"
+    if wide:
+        set line = line + " SMTPUTF8"
+    var step = sm_line(smtp, "from", line)
+    set step.smtp.recipients = recipients
+    set step.smtp.at_recipient = 0
+    set step.smtp.message = dotted
+    return step
+
+pub fn smtp_quit(smtp: Smtp) -> SmtpStep:
+    let blocked = sm_blocked(smtp)
+    if blocked != "":
+        return sm_refuse(smtp, "E_SMTP_STATE", blocked)
+    return sm_line(smtp, "quit", "QUIT")
+
+# ---- receiving ----------------------------------------------------------------------------------
+
+fn sm_fail(smtp: Smtp, code: Text, text: Text, send: Bytes, events: List[SmtpEvent]) -> SmtpStep:
+    var next = sm_forget(smtp)
+    # A message whose fate is not known stays so: the state is what tells the caller.
+    if smtp.state != "unanswered":
+        set next.state = "failed"
+    set next.command = "failed"
+    return SmtpStep(next, send, list_push(events, sm_said("error", code, text)))
+
+fn sm_forget(smtp: Smtp) -> Smtp:
+    var next = smtp
+    set next.command = ""
+    set next.secrets = []
+    set next.recipients = []
+    set next.at_recipient = 0
+    set next.message = sm_none()
+    set next.reply = []
+    set next.reply_size = 0
+    return next
+
+# See im_hold in std:imap: few pieces, each byte copied a logarithmic number of times.
+fn sm_hold(parts: List[Bytes], data: Bytes) -> List[Bytes]:
+    if len(data) == 0:
+        return parts
+    var held = parts
+    var last = data
+    while len(held) > 0 and len(held[len(held) - 1]) <= len(last):
+        set last = bytes_join([held[len(held) - 1], last])
+        set held = list_slice(held, 0, len(held) - 1)
+    return list_push(held, last)
+
+pub fn smtp_receive(smtp: Smtp, data: Bytes) -> SmtpStep:
+    if smtp.state == "starttls" or smtp.state == "closed" or smtp.state == "failed" or smtp.command == "failed":
+        return SmtpStep(smtp, sm_none(), [])
+    var now = smtp
+    var sent: List[Bytes] = []
+    var events: List[SmtpEvent] = []
+    let newline = bytes_from_text("\n")
+    let size = len(data)
+    var at = 0
+    while at < size:
+        let found = bytes_find(data, newline, at)
+        var stop = size
+        if found >= 0:
+            set stop = found + 1
+        if now.held + stop - at > now.limits.max_line:
+            return sm_fail(now, "E_SMTP_LIMIT", "a line is longer than " + int_to_text(now.limits.max_line) + " bytes", bytes_join(sent), events)
+        set now.parts = sm_hold(now.parts, bytes_slice(data, at, stop))
+        set now.held = now.held + stop - at
+        set at = stop
+        if found < 0:
+            break
+        let line = sm_shown(bytes_join(now.parts))
+        set now.parts = []
+        set now.held = 0
+        set now.reply_size = now.reply_size + len(line)
+        if now.reply_size > now.limits.max_reply:
+            return sm_fail(now, "E_SMTP_LIMIT", "an answer is longer than " + int_to_text(now.limits.max_reply) + " characters", bytes_join(sent), events)
+        let number = sm_number(line)
+        if number < 200 or number > 599 or len(line) > 3 and text_find(" -", text_slice(line, 3, 4), 0) < 0:
+            return sm_fail(now, "E_SMTP_PROTOCOL", "an answer that cannot be read", bytes_join(sent), events)
+        set now.reply = list_push(now.reply, line)
+        if len(line) > 3 and text_slice(line, 3, 4) == "-":
+            continue
+        let reply = now.reply
+        set now.reply = []
+        set now.reply_size = 0
+        let step = sm_answer(now, number, reply)
+        set now = step.smtp
+        if len(step.send) > 0:
+            set sent = list_push(sent, step.send)
+        for event in step.events:
+            set events = list_push(events, event)
+        if now.state == "starttls" or now.state == "closed" or now.state == "failed" or now.command == "failed":
+            break
+    return SmtpStep(now, bytes_join(sent), events)
+
+fn sm_shown(raw: Bytes) -> Text:
+    let text = text_from_bytes_lossy(raw)
+    var end = len(text)
+    while end > 0 and (text_slice(text, end - 1, end) == "\n" or text_slice(text, end - 1, end) == "\r"):
+        set end = end - 1
+    return text_slice(text, 0, end)
+
+fn sm_number(line: Text) -> Int:
+    if len(line) < 3:
+        return -1
+    var value = 0
+    for character in text_chars(text_slice(line, 0, 3)):
+        let digit = text_find("0123456789", character, 0)
+        if digit < 0:
+            return -1
+        set value = value * 10 + digit
+    return value
+
+record SmtpWords:
+    code: Text
+    text: Text
+
+# An enhanced status code (RFC 3463) and the words of a reply, its lines joined with spaces.
+fn sm_words(reply: List[Text]) -> SmtpWords:
+    var code = ""
+    var words: List[Text] = []
+    for line in reply:
+        var rest = ""
+        if len(line) > 4:
+            set rest = text_trim(text_slice(line, 4, len(line)))
+        let space = text_find(rest, " ", 0)
+        var first = rest
+        if space > 0:
+            set first = text_slice(rest, 0, space)
+        if sm_enhanced(first):
+            set code = first
+            set rest = text_trim(text_slice(rest, len(first), len(rest)))
+        if rest != "":
+            set words = list_push(words, rest)
+    return SmtpWords(code, text_join(words, " "))
+
+fn sm_enhanced(word: Text) -> Bool:
+    let parts = text_split(word, ".")
+    if len(parts) != 3 or parts[0] != "2" and parts[0] != "4" and parts[0] != "5":
+        return false
+    for part in parts:
+        if part == "" or len(part) > 3:
+            return false
+        for character in text_chars(part):
+            if text_find("0123456789", character, 0) < 0:
+                return false
+    return true
+
+fn sm_rejected(smtp: Smtp, command: Text, number: Int, reply: List[Text], address: Text) -> SmtpEvent:
+    let words = sm_words(reply)
+    return SmtpEvent("rejected", command, number, words.code, words.text, address, [])
+
+fn sm_answer(smtp: Smtp, number: Int, reply: List[Text]) -> SmtpStep:
+    let words = sm_words(reply)
+    let command = smtp.command
+    if smtp.state == "greeting":
+        if number == 220:
+            var next = smtp
+            set next.state = "connected"
+            return SmtpStep(next, sm_none(), [sm_said("greeting", "", words.text)])
+        var next = smtp
+        set next.state = "closed"
+        return SmtpStep(next, sm_none(), [sm_said("closed", words.code, words.text)])
+    if number == 421:
+        # The service is closing. After the message this is an answer: it was not taken.
+        var next = sm_forget(smtp)
+        set next.state = "closed"
+        var events: List[SmtpEvent] = []
+        if command != "" and command != "quit" and command != "reset":
+            var where = command
+            if smtp.state == "unanswered":
+                set where = "message"
+            set events = list_push(events, sm_rejected(smtp, where, number, reply, ""))
+        return SmtpStep(next, sm_none(), list_push(events, sm_said("closed", words.code, words.text)))
+    if command == "":
+        return sm_fail(smtp, "E_SMTP_PROTOCOL", "an answer to a command that was not sent", sm_none(), [])
+    if command == "hello":
+        return sm_hello_answer(smtp, number, reply)
+    if command == "starttls":
+        var next = sm_forget(smtp)
+        if number == 220:
+            set next.state = "starttls"
+            set next.offers = []
+            return SmtpStep(next, sm_none(), [sm_event("secure")])
+        return SmtpStep(next, sm_none(), [sm_rejected(smtp, "starttls", number, reply, "")])
+    if command == "login":
+        if number == 334 and len(smtp.secrets) > 0:
+            var next = smtp
+            set next.secrets = list_slice(smtp.secrets, 1, len(smtp.secrets))
+            return SmtpStep(next, smtp.secrets[0], [])
+        if number == 334:
+            # A challenge nobody expects: RFC 4954 ends the exchange with a lone star.
+            return SmtpStep(smtp, bytes_from_text("*\r\n"), [])
+        var next = sm_forget(smtp)
+        if number == 235:
+            set next.signed_in = true
+            return SmtpStep(next, sm_none(), [sm_event("signed_in")])
+        return SmtpStep(next, sm_none(), [sm_rejected(smtp, "login", number, reply, "")])
+    if command == "from" or command == "to" or command == "data" or command == "message":
+        return sm_carry(smtp, number, reply)
+    if command == "reset":
+        return SmtpStep(sm_forget(smtp), sm_none(), [])
+    var next = sm_forget(smtp)
+    set next.state = "closed"
+    return SmtpStep(next, sm_none(), [sm_said("closed", words.code, words.text)])
+
+fn sm_hello_answer(smtp: Smtp, number: Int, reply: List[Text]) -> SmtpStep:
+    var next = sm_forget(smtp)
+    if number != 250:
+        return SmtpStep(next, sm_none(), [sm_rejected(smtp, "hello", number, reply, "")])
+    var offers: List[Text] = []
+    var index = 1
+    while index < len(reply):
+        # Some old servers write AUTH=PLAIN.
+        let offer = text_upper(text_trim(text_slice(reply[index] + "    ", 4, len(reply[index]) + 4)))
+        if text_starts_with(offer, "AUTH="):
+            set offers = list_push(offers, "AUTH " + text_slice(offer, 5, len(offer)))
+        else if offer != "":
+            set offers = list_push(offers, offer)
+        set index = index + 1
+    set next.offers = offers
+    set next.state = "ready"
+    var event = sm_event("hello")
+    set event.names = offers
+    return SmtpStep(next, sm_none(), [event])
+
+fn sm_carry(smtp: Smtp, number: Int, reply: List[Text]) -> SmtpStep:
+    let good = number >= 200 and number < 300
+    if smtp.command == "from" and good or smtp.command == "to" and good and smtp.at_recipient < len(smtp.recipients):
+        var step = sm_line(smtp, "to", "RCPT TO:<" + smtp.recipients[smtp.at_recipient] + ">")
+        set step.smtp.at_recipient = smtp.at_recipient + 1
+        return step
+    if smtp.command == "to" and good:
+        return sm_line(smtp, "data", "DATA")
+    if smtp.command == "data" and number == 354:
+        var next = smtp
+        let message = smtp.message
+        set next.command = "message"
+        set next.message = sm_none()
+        set next.state = "unanswered"
+        return SmtpStep(next, message, [sm_event("sending")])
+    if smtp.command == "message":
+        var next = sm_forget(smtp)
+        set next.state = "ready"
+        if good:
+            let words = sm_words(reply)
+            var event = sm_said("accepted", words.code, words.text)
+            set event.number = number
+            return SmtpStep(next, sm_none(), [event])
+        return SmtpStep(next, sm_none(), [sm_rejected(smtp, "message", number, reply, "")])
+    # No: the sender, an address or DATA was refused. Nothing went to anybody.
+    var address = ""
+    if smtp.command == "to":
+        set address = smtp.recipients[smtp.at_recipient - 1]
+    let event = sm_rejected(smtp, smtp.command, number, reply, address)
+    var next = sm_forget(smtp)
+    set next.command = "reset"
+    return SmtpStep(next, bytes_from_text("RSET\r\n"), [event])

@@ -19,3 +19,9 @@ crates/unicode/src/generated/*.bin binary
 
 # The MIME corpus is read byte for byte (CRLF, bare LF and 8-bit bytes matter).
 evaluation/development/mime/corpus/** -text
+
+# The mail, address-book, calendar and Outlook samples are read byte for byte (CRLF and bare LF matter).
+evaluation/development/mail/samples/** -text
+evaluation/development/mail/expected/** -text
+evaluation/development/mail/transcripts/** -text
+*.pst binary
