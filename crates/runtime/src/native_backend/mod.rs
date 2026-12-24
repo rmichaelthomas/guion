@@ -547,6 +547,10 @@ pub(crate) fn native_frames_function(function: guion_model::FramesFunction) -> b
                 | guion_model::FramesFunction::BytesTextColumn
                 | guion_model::FramesFunction::SasExpand
                 | guion_model::FramesFunction::SasPages
+                | guion_model::FramesFunction::Moments
+                | guion_model::FramesFunction::RoundEven
+                | guion_model::FramesFunction::RunningExtreme
+                | guion_model::FramesFunction::ArrowColumn
         )
 }
 

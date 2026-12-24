@@ -197,3 +197,84 @@ fn native_array_kernels_charge_the_same_budget_as_the_vm() {
     );
     assert!(vm_error.contains("requested 8000064 more"), "{vm_error}");
 }
+
+#[test]
+fn frames_column_kernels_run_native() {
+    let scratch = Scratch::new("frames-kernels");
+    write(
+        &scratch,
+        r#"import "std:types.gu"
+
+fn moments(a: Array[f64]) -> Array[f64]:
+    return native_moments(a)
+
+fn rounded(a: Array[f64], scale: Float64, up: Bool) -> Array[f64]:
+    return native_round_even(a, scale, up)
+
+fn extreme(a: Array[f64], valid: Array[bool], largest: Bool) -> Array[f64]:
+    return native_running_extreme(a, valid, largest)
+
+fn arrow(bodies: List[Bytes], plan: Array[i64]) -> Bool:
+    let parts = native_arrow_column(bodies, plan, 0, 1024)
+    return parts.ok
+
+fn gathered(data: Bytes, reverse: Bool) -> Int:
+    match native_bytes_gather(data, 0, 2, 2, 2, reverse):
+        Ok(out):
+            return len(out)
+        Err(error):
+            return -1
+
+fn main() -> Unit:
+    let values = array_f64([2.5, 0.0, 1.5])
+    let valid = array_bool_full([3], true)
+    var i = 0
+    var total = 0.0
+    var bytes = 0
+    while i < 50:
+        set total = total + array_get(moments(values), 0) + array_get(rounded(values, 1.0, true), 0)
+        set total = total + array_get(extreme(values, valid, true), 2)
+        set bytes = bytes + gathered(bytes_from_text("abcd"), true)
+        if arrow([bytes_from_text("")], array_i64([0])):
+            set bytes = bytes + 1
+        set i = i + 1
+    print(total)
+    print(bytes)
+"#,
+    );
+    let native = native_report(&scratch);
+    let compiled: Vec<&str> = native["compiled_functions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|entry| entry["name"].as_str().or_else(|| entry.as_str()))
+        .collect();
+    for name in ["moments", "rounded", "extreme", "arrow", "gathered"] {
+        assert!(
+            compiled.contains(&name),
+            "{name} did not compile to machine code: {}",
+            native["compile_profile"]["rejected_functions"]
+        );
+    }
+    assert_eq!(native["deoptimizations"], 0, "a kernel left machine code");
+    let output = guion(&scratch, &["run", "main.gu"]);
+    assert_eq!(stdout_of(&output), stdout_of(&vm_run(&scratch)));
+}
+
+/// A two-dimensional transpose large enough to be split among threads puts every element where
+/// `array_get` expects it.
+#[test]
+fn a_large_transpose_moves_every_element() {
+    let scratch = Scratch::new("transpose");
+    write(
+        &scratch,
+        "fn main() -> Unit:\n    let rows = 100003\n    let flat = array_i64_range(0, rows * 3, 1)\n    let grid = array_reshape(flat, [rows, 3])\n    let turned = array_reshape(array_transpose(grid), [rows * 3])\n    var wrong = 0\n    var i = 0\n    while i < rows * 3:\n        if array_get(turned, i) != (i % rows) * 3 + i // rows:\n            set wrong = wrong + 1\n        set i = i + 1\n    print(wrong)\n    let back = array_transpose(array_transpose(grid))\n    print(array_sum(array_reshape(back, [rows * 3])))\n",
+    );
+    let output = guion(&scratch, &["run", "main.gu"]);
+    assert_eq!(
+        stdout_of(&output),
+        "0\n45002550036\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -3,6 +3,7 @@
 //! its element type: integers that do not fit raise `R_ARRAY_CONVERSION` or
 //! `R_ARRAY_OVERFLOW`, and floats are always finite.
 
+use crate::parallel::{for_each_chunk_mut, threads_for_elements};
 use guion_model::{
     shape_size, ArrayData, ArrayFunction, ArrayValue, BigInt, ElementType, Float64, Shared, Value,
     MAX_ARRAY_RANK,
@@ -695,6 +696,29 @@ fn transpose<T: Element>(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<
     let mut data = alloc::<T>(charge, rank, source.len())?;
     if rank <= 1 {
         data.extend_from_slice(source);
+        return new_array(out_shape, T::wrap(data));
+    }
+    if rank == 2 && !source.is_empty() {
+        // The output is `cols` runs of `rows` elements, each a column of the source.
+        let (rows, cols) = (shape[0], shape[1]);
+        let size = source.len();
+        let out = &mut data.spare_capacity_mut()[..size];
+        let filled: Result<(), std::convert::Infallible> =
+            for_each_chunk_mut(out, threads_for_elements(size), |offset, chunk| {
+                let (mut column, mut row) = (offset / rows, offset % rows);
+                for slot in chunk {
+                    slot.write(source[row * cols + column]);
+                    row += 1;
+                    if row == rows {
+                        row = 0;
+                        column += 1;
+                    }
+                }
+                Ok(())
+            });
+        let Ok(()) = filled;
+        // SAFETY: the chunks tile `0..size` and each closure call writes every slot of its chunk.
+        unsafe { data.set_len(size) };
         return new_array(out_shape, T::wrap(data));
     }
     // Source strides read in output-axis order.
