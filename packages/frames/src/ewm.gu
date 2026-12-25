@@ -236,10 +236,20 @@ fn ewm_kernel(column: Column, values: Array[f64], ok: Array[bool], spec: EwmSpec
     var gaps = array_f64_zeros([rows])
     if use_times:
         set gaps = array_concat([steps, array_f64_zeros([1])])
-    let aux = array_concat([array_to_f64(ok), gaps])
+    let every = array_all(ok)
+    var held = array_f64_full([rows], 1.0)
+    if not every:
+        set held = array_to_f64(ok)
+    let aux = array_concat([held, gaps])
     let params = array_f64([spec.alpha, flag(spec.adjust), flag(spec.ignore_na), int_to_float(spec.min_periods), int_to_float(mode), flag(bias), flag(use_times)])
     let raw = array_ewm(values, aux, params)
-    return column_from_f64(column_name(column), array_slice(raw, 0, rows), array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5))
+    # a sum or a mean of rows that are all there is there from the first row on
+    var there = array_bool_zeros([0])
+    if every and mode < 2 and spec.min_periods <= 1:
+        set there = array_bool_full([rows], true)
+    else:
+        set there = array_gt_scalar(array_slice(raw, rows, rows * 2), 0.5)
+    return column_from_f64(column_name(column), array_slice(raw, 0, rows), there)
 
 fn ewm_apply(column: Column, spec: EwmSpec, func: Text, steps: Array[f64], use_times: Bool) -> Result[Column, StdError]:
     let checked = require_spec(spec)?
