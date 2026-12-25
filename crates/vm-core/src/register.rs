@@ -1844,15 +1844,20 @@ pub(super) fn run_registers<H: VmHost>(
                         exit!();
                     }
                     let mut charge: usize = $own;
-                    for source in &program.charges
-                        [instruction.charges_start as usize..instruction.charges_end as usize]
-                    {
-                        let value = match *source {
-                            Src::Local(slot) => &locals[slot as usize],
-                            Src::Const(index) => &program.consts[index as usize],
-                            Src::Stack(_) => unreachable!("charges only name locals and constants"),
-                        };
-                        charge = charge.saturating_add(cloned_value_allocation_fast(value));
+                    // Most instructions have no pending `Load` to charge.
+                    if instruction.charges_start != instruction.charges_end {
+                        for source in &program.charges
+                            [instruction.charges_start as usize..instruction.charges_end as usize]
+                        {
+                            let value = match *source {
+                                Src::Local(slot) => &locals[slot as usize],
+                                Src::Const(index) => &program.consts[index as usize],
+                                Src::Stack(_) => {
+                                    unreachable!("charges only name locals and constants")
+                                }
+                            };
+                            charge = charge.saturating_add(cloned_value_allocation_fast(value));
+                        }
                     }
                     if charge != 0 && !budget.allocate(charge) {
                         exit!();

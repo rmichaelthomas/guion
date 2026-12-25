@@ -1261,7 +1261,7 @@ pub fn run_pure_instruction(
             };
             let result = toml.parse(&source).map(|handle| {
                 let (owner, id) = handle.parts();
-                Value::NativeResource(Box::new(NativeResourceValue::new(
+                Value::NativeResource(Shared::new(NativeResourceValue::new(
                     "TomlDocument",
                     owner,
                     id,
@@ -2474,7 +2474,7 @@ pub fn service_error_value(error: crate::services::ServiceError) -> Value {
 
 fn toml_document_value(handle: crate::services::TomlHandle) -> Value {
     let (owner, id) = handle.parts();
-    Value::NativeResource(Box::new(NativeResourceValue::new(
+    Value::NativeResource(Shared::new(NativeResourceValue::new(
         "TomlDocument",
         owner,
         id,

@@ -6276,7 +6276,7 @@ impl NativeListArena {
                     Ok(handle) => {
                         instance.finish_effect(effect, EffectOutcome::Returned);
                         let (owner, id) = handle.parts();
-                        Value::ResultOk(Box::new(Value::NativeResource(Box::new(
+                        Value::ResultOk(Box::new(Value::NativeResource(Shared::new(
                             NativeResourceValue::new("FileReader", owner, id),
                         ))))
                     }

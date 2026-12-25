@@ -239,6 +239,58 @@ impl guion_json::Builder for MeasuringBuilder {
 mod tests {
     use super::*;
 
+    /// A short key parsed twice is one text, a long key is a text of its own each time, and the
+    /// value is the one a parse that remembers nothing gives, for small and large objects.
+    #[test]
+    fn repeated_keys_are_one_text_and_the_value_is_unchanged() {
+        let first = repeated_key("status");
+        let again = repeated_key("status");
+        assert!(SharedText::ptr_eq(&first, &again));
+        assert_eq!(&*again, "status");
+        let long = "k".repeat(REPEATED_KEY_BYTES + 1);
+        assert!(!SharedText::ptr_eq(
+            &repeated_key(&long),
+            &repeated_key(&long)
+        ));
+        // Keys that land in one slot replace each other and stay right.
+        for round in 0..3 {
+            for n in 0..(REPEATED_KEYS * 4) {
+                let key = format!("key{n}");
+                assert_eq!(&*repeated_key(&key), key.as_str(), "round {round}");
+            }
+        }
+        let wide = format!(
+            "{{{}}}",
+            (0..40)
+                .map(|n| format!("\"k{}\":{n}", (n * 7) % 40))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        for source in [
+            "{\"status\":200,\"path\":\"/a\",\"status2\":{\"status\":1}}",
+            "{\"\":1,\"é\":2,\"a\\nb\":3}",
+            wide.as_str(),
+        ] {
+            for _ in 0..2 {
+                let (measured, _) = parse_unique_measured_json(source, 100).unwrap();
+                let plain = parse_unique_shared_json(source).unwrap();
+                assert!(measured == plain, "{source}");
+                assert_eq!(
+                    guion_json::to_string(&measured).unwrap(),
+                    guion_json::to_string(&plain).unwrap()
+                );
+                assert_eq!(
+                    guion_json::to_string(&guion_model::SharedJsonInOrder(&measured)).unwrap(),
+                    guion_json::to_string(&guion_model::SharedJsonInOrder(&plain)).unwrap()
+                );
+            }
+        }
+        assert!(matches!(
+            parse_unique_measured_json("{\"status\":1,\"status\":2}", 100),
+            Err(JsonDecodeError::DuplicateKey { .. })
+        ));
+    }
+
     /// The totals kept while parsing are the ones a walk of the finished value gives.
     #[test]
     fn a_value_measured_while_built_measures_as_walking_it_does() {

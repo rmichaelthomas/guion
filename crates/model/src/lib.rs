@@ -4068,6 +4068,11 @@ impl ShareAcrossThreads for RecordName {
     }
 }
 
+/// A handle holds no counted value: its kind's text is never counted.
+impl ShareAcrossThreads for NativeResourceValue {
+    fn share_across_threads(&self) {}
+}
+
 impl ShareAcrossThreads for SharedJson {
     fn share_across_threads(&self) {
         match self {
@@ -4141,11 +4146,11 @@ impl ShareAcrossThreads for Value {
             | Value::JsonError(_)
             | Value::FileError(_)
             | Value::HttpError(_)
-            | Value::NativeResource(_)
             | Value::Function(_)
             | Value::Task(_)
             | Value::Channel(_)
             | Value::Unit => {}
+            Value::NativeResource(resource) => resource.share_across_threads(),
         }
     }
 }
@@ -4885,7 +4890,9 @@ pub enum Value {
     JsonError(Box<JsonErrorValue>),
     FileError(Box<FileErrorValue>),
     HttpError(Box<HttpErrorValue>),
-    NativeResource(Box<NativeResourceValue>),
+    /// Shared, so that a copy of a handle, which every operation on a resource makes, is a
+    /// count and not an allocation.
+    NativeResource(Shared<NativeResourceValue>),
     Function(usize),
     /// A background task of a `together:` block: its index in the instance's task table (format 76).
     Task(usize),

@@ -8,9 +8,8 @@
 
 use guion_model::{
     Artifact, BigInt, CodecFunction, CryptoFunction, ExternalFunction, FileErrorValue, Float64,
-    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, NativeResourceValue, Op,
-    RegexFunction, RuntimeError, ShareAcrossThreads, Shared, SharedJson, SharedText, Span,
-    TaskErrorValue, TextMap, Type, Value,
+    FsFunction, HttpErrorValue, JsonErrorValue, MathFunction, Op, RegexFunction, RuntimeError,
+    ShareAcrossThreads, Shared, SharedJson, SharedText, Span, TaskErrorValue, TextMap, Type, Value,
 };
 use std::{
     cell::Cell,
@@ -6852,6 +6851,11 @@ pub fn cloned_value_allocation(value: &Value) -> usize {
         .saturating_add(cloned_payload_allocation(value))
 }
 
+/// What a copy of a resource handle is charged beside its kind's name. The charge is part of
+/// what a program can observe at an allocation limit, so it is a number of its own and not the
+/// size of the handle's layout.
+const NATIVE_RESOURCE_BYTES: usize = 40;
+
 #[inline]
 fn cloned_payload_allocation(value: &Value) -> usize {
     match value {
@@ -6878,7 +6882,7 @@ fn cloned_payload_allocation(value: &Value) -> usize {
             .saturating_add(error.message.len())
             .saturating_add(error.trace.len().saturating_mul(size_of::<Span>())),
         Value::NativeResource(resource) => {
-            size_of::<NativeResourceValue>().saturating_add(resource.kind().len())
+            NATIVE_RESOURCE_BYTES.saturating_add(resource.kind().len())
         }
         // Lists, maps, and JSON trees use shared immutable storage.
         Value::List(_) | Value::Float64List(_) | Value::Map(_) | Value::Json(_) => 0,

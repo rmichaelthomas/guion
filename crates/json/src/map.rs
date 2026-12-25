@@ -49,10 +49,13 @@ const SMALL_MEMBERS: usize = 16;
 const FIRST_ROOM: usize = 8;
 
 #[derive(Clone)]
+#[allow(clippy::box_collection)]
 enum Repr<K, V> {
     /// Sorted by key, at most `SMALL_MEMBERS` long.
     Small(Vec<(K, Slot<V>)>),
-    Large(BTreeMap<K, Slot<V>>),
+    /// Boxed, so that an object is no larger than the tree alone was: sizes of JSON values are
+    /// part of what a program is charged.
+    Large(Box<BTreeMap<K, Slot<V>>>),
 }
 
 impl<K: PartialEq, V: PartialEq> PartialEq for Members<K, V> {
@@ -391,7 +394,7 @@ impl<K: Ord, V> Members<K, V> {
                 }
                 Err(_) => {
                     let grown = std::mem::take(members).into_iter().collect();
-                    self.members = Repr::Large(grown);
+                    self.members = Repr::Large(Box::new(grown));
                 }
             }
         }
@@ -659,6 +662,17 @@ mod tests {
                 model.sorted.values().copied().collect::<Vec<_>>()
             );
         }
+    }
+
+    /// The object is as large as the sorted tree it used to be, and a value as large as it was.
+    #[test]
+    fn an_object_is_the_size_of_a_sorted_tree() {
+        assert_eq!(
+            std::mem::size_of::<Map<String, Value>>(),
+            std::mem::size_of::<BTreeMap<String, Slot<Value>>>()
+        );
+        assert_eq!(std::mem::size_of::<Map<String, Value>>(), 24);
+        assert_eq!(std::mem::size_of::<Value>(), 32);
     }
 
     /// An object that outgrew the small form equals one of the same members that never did.
