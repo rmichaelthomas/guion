@@ -11,32 +11,32 @@ Benchmarks of the `frames` package against pandas on a seeded 1,000,000-row CSV 
 
 ## Breadth operations
 
-The table was measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19), macOS 27.0.1 (arm64), with `guion 0.16.0 (artifact format 118)` built with `cargo build --release`; pandas 3.1.1 with NumPy 2.5.4 (no PyArrow, so pandas' default `str` dtype is its Python-backed one).
+The table was measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7), macOS 27.0.1 (arm64), with `guion 0.16.0 (artifact format 118)` built with `cargo build --release`; pandas 3.1.1 with NumPy 2.5.4 (no PyArrow, so pandas' default `str` dtype is its Python-backed one).
 
 Run with `python3 bench_breadth.py [path-to-pandas-python]` after `python3 generate.py`. Each lane of `programs_breadth/breadth.gu` and `programs_breadth/breadth_pd.py` times one call inside the process, after one warm-up call, on data already read: the median of 7 calls (3 for `column_parse_timestamp`, which is slow). The two programs run three times each, one after the other, and the table holds the median of the three medians; the three runs agree within 1 to 5 percent (`results_breadth.json` has every run). Each lane prints a checksum, and a Guion checksum must match pandas' to a relative 1e-6 or the run stops (sums of floats add in a different order). Every row `frame_write_jsonl` writes must parse to the same object, with the keys in the same order, as the row pandas' `to_json(orient="records", lines=True)` writes; 125 of the 1,000,000 lines differ as text, because Guion writes a float under 1e-4 in exponent form (`6.1e-05`) where pandas writes `0.000061`. The pandas lanes use the idiomatic call for each operation (`groupby(...).std()`, `merge(how="right")`, `drop_duplicates(subset=...)`, `pivot`, `melt`, `cumsum`, `rolling(10).mean()`, `value_counts`, `describe`, `str.contains(regex=False)`, `str.lower`, `to_datetime(format=...)`, `dt.year`, `dt.day_of_week`, `to_json`).
 
 | Operation | Notes | Guion ms | pandas ms | Guion / pandas |
 |---|---|---:|---:|---:|
-| `frame_group` `x:std` | 1,000 groups, sample std | 11 | 15.6 | 0.71 |
-| `frame_group` `x:var` | 1,000 groups | 11 | 15.6 | 0.71 |
-| `frame_group` `x:median` | 1,000 groups | 12 | 25.2 | 0.48 |
-| `frame_group` `x:nunique` | 1,000 groups, about 630,000 distinct floats | 57 | 57.2 | 1.00 |
-| `frame_join` `"right"` | rows to a 1,000-row lookup on `group` | 34 | 71.4 | 0.48 |
-| `frame_join` `"outer"` | same keys; sorted by key | 62 | 71.9 | 0.86 |
-| `frame_drop_duplicates` on `group`, `flag` | 2,000 rows kept | 19 | 21.4 | 0.89 |
-| `frame_drop_duplicates` on `x` | 628,869 rows kept (missing values equal) | 21 | 25.3 | 0.83 |
-| `frame_pivot` | 100,000 index values by 10 columns, 1,000,000 cells | 16 | 33.8 | 0.47 |
-| `frame_melt` `x`, `y` by `id` | 2,000,000 rows out | 7 | 11.1 | 0.63 |
-| `column_cumsum` of `y` |  | 2 | 5.6 | 0.36 |
-| `column_rolling_mean` of `y`, window 10 |  | 9 | 8.2 | 1.10 |
-| `column_value_counts` of `group` | 1,000 distinct values | 7 | 10.6 | 0.66 |
-| `frame_describe` | `id`, `x`, `y`; the `flag` column is not numeric | 18 | 49.5 | 0.36 |
-| `column_contains` `"G5"` | 1,000 distinct values | 0 | 8.5 | 0.00 |
-| `column_lower` | 1,000 distinct values | 7 | 12.5 | 0.56 |
-| `column_parse_timestamp`, `%Y-%m-%d %H:%M:%S` | 1,000,000 distinct values, 3 calls | 57 | 140.2 | 0.41 |
-| `column_year` | timestamp column | 3 | 4.7 | 0.64 |
-| `column_weekday` | timestamp column | 3 | 10.5 | 0.29 |
-| `frame_write_jsonl` | 5 columns, 68 MB file | 345 | 708.2 | 0.49 |
+| `frame_group` `x:std` | 1,000 groups, sample std | 11 | 15.4 | 0.72 |
+| `frame_group` `x:var` | 1,000 groups | 11 | 15.8 | 0.70 |
+| `frame_group` `x:median` | 1,000 groups | 12 | 25.8 | 0.46 |
+| `frame_group` `x:nunique` | 1,000 groups, about 630,000 distinct floats | 57 | 57.8 | 0.99 |
+| `frame_join` `"right"` | rows to a 1,000-row lookup on `group` | 34 | 64.5 | 0.53 |
+| `frame_join` `"outer"` | same keys; sorted by key | 62 | 63.8 | 0.97 |
+| `frame_drop_duplicates` on `group`, `flag` | 2,000 rows kept | 20 | 21.2 | 0.94 |
+| `frame_drop_duplicates` on `x` | 628,869 rows kept (missing values equal) | 26 | 26.5 | 0.98 |
+| `frame_pivot` | 100,000 index values by 10 columns, 1,000,000 cells | 14 | 34.0 | 0.41 |
+| `frame_melt` `x`, `y` by `id` | 2,000,000 rows out | 7 | 11.4 | 0.61 |
+| `column_cumsum` of `y` |  | 2 | 5.7 | 0.35 |
+| `column_rolling_mean` of `y`, window 10 |  | 8 | 8.5 | 0.94 |
+| `column_value_counts` of `group` | 1,000 distinct values | 7 | 10.8 | 0.65 |
+| `frame_describe` | `id`, `x`, `y`; the `flag` column is not numeric | 18 | 51.0 | 0.35 |
+| `column_contains` `"G5"` | 1,000 distinct values | 0 | 8.6 | 0.00 |
+| `column_lower` | 1,000 distinct values | 8 | 12.7 | 0.63 |
+| `column_parse_timestamp`, `%Y-%m-%d %H:%M:%S` | 1,000,000 distinct values, 3 calls | 57 | 143.2 | 0.40 |
+| `column_year` | timestamp column | 3 | 4.8 | 0.63 |
+| `column_weekday` | timestamp column | 3 | 10.8 | 0.28 |
+| `frame_write_jsonl` | 5 columns, 68 MB file | 340 | 719.0 | 0.47 |
 
 Reading the table:
 
@@ -48,19 +48,19 @@ The Guion lanes call the package as it is (`pkg:frames`, copied into `programs_b
 
 ## Parquet
 
-The table was measured 2026-12-24 at commit 30c072c5, Apple M1 Pro with other work running (load average 3 to 19). The codec table below it is older. Guion `guion 0.16.0 (artifact format 118)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
+The table was measured 2026-12-25 on the sixth round of speed work, Apple M1 Pro with other work running (load average 4 to 7). The codec table below it is older. Guion `guion 0.16.0 (artifact format 118)`, built with `cargo build --release`; pandas 3.1.1, NumPy 2.5.4, PyArrow 26.0.1, DuckDB 2.0.1 (`pip install -r requirements.txt`).
 
 Run `python3 generate.py` and then `python3 bench_parquet.py [path-to-pandas-python]`. `rows.csv` is converted to `programs_parquet/data/rows.parquet` with pyarrow (Snappy). Each lane times one call inside the process after one warm-up call: the median of 7 calls, the whole program run three times, the table holding the median of the three medians (the three agree within 4 percent; `results_parquet.json` has every run). Each lane prints a checksum (rows, the sum and count of `x`, the sum of `id`) and a Guion checksum must match pandas' to a relative 1e-9 or the run stops. The pandas lanes are `pandas.read_parquet(..., engine="pyarrow")`, `pandas.read_csv` and `DataFrame.to_parquet(..., engine="pyarrow")` (Snappy).
 
 | Operation | Guion ms | pandas ms | Guion / pandas |
 |---|---:|---:|---:|
 | `frame_read_parquet` (1,000,000 rows, 5 columns, Snappy) | 14 | 15 | 0.93 |
-| `frame_read_csv` (the same data) | 25 | 17 | 1.47 |
-| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 82 | 81 | 1.01 |
-| `frame_read_parquet` (the same file with zstd pages, level 3) | 20 | 16 | 1.25 |
-| `frame_write_parquet_with(..., "zstd")` (level 3; 15.4 MB against pandas' 16.2 MB) | 166 | 153 | 1.08 |
+| `frame_read_csv` (the same data) | 24 | 17 | 1.41 |
+| `frame_write_parquet` (Snappy; 20.9 MB against pandas' 22.1 MB) | 95 | 80 | 1.19 |
+| `frame_read_parquet` (the same file with zstd pages, level 3) | 19 | 16 | 1.19 |
+| `frame_write_parquet_with(..., "zstd")` (level 3; 15.4 MB against pandas' 16.2 MB) | 165 | 154 | 1.07 |
 
-`frame_read_parquet` takes 0.56 of `frame_read_csv` on the same data. The flat columns of a file of 65,536 rows or more are decoded one to a thread, on up to `[runtime] max_parallelism` threads, over positioned reads of one open file; the calling thread makes every charge to the allocation budget. A file of one column, a smaller one, an encrypted or nested column, or bytes already in memory decode on one thread, with the pages decompressed ahead as before.
+`frame_read_parquet` takes 0.58 of `frame_read_csv` on the same data. The flat columns of a file of 65,536 rows or more are decoded one to a thread, on up to `[runtime] max_parallelism` threads, over positioned reads of one open file; the calling thread makes every charge to the allocation budget. A file of one column, a smaller one, an encrypted or nested column, or bytes already in memory decode on one thread, with the pages decompressed ahead as before.
 
 Codecs on the 35.8 MB `rows.csv` (`programs_parquet/codecs.gu`, and `programs_parquet/codecs_pd.py` for the libraries pyarrow wraps), best of 3 calls:
 
