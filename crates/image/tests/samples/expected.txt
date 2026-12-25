@@ -23,3 +23,5 @@ twelve-arithmetic.jpg 37 29 rgb16 46058204
 fax-rle.tif 301 77 gray8 e5fb3eec
 fax-group3.tif 301 77 gray8 e5fb3eec
 fax-group4.tif 301 77 gray8 e5fb3eec
+partitions2.webp 96 80 rgb8 2bd50e87
+partitions8.webp 96 80 rgb8 2bd50e87

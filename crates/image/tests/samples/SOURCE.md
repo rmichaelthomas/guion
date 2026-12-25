@@ -6,3 +6,6 @@ the pixels `djpeg` gives, a 12-bit sample `v` taken as `v << 4 | v >> 8` in two 
 
 `fax-*.tif` are one bilevel picture written by Pillow and `tiffcp` in TIFF's compressions 2, 3 (two
 dimensions, fill bits, low bit first) and 4; the three CRC-32s are the same.
+
+`partitions*.webp` are lossy pictures of 2 and 8 token partitions, written through libwebp's
+`WebPConfig.partitions` (method 2); the CRC-32 is of the pixels libwebp reads.
