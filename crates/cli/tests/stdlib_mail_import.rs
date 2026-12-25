@@ -148,6 +148,7 @@ fn outlook_files_are_read_and_damage_is_named() {
         "submessage",
         "test_ansi",
         "test_unicode",
+        "made-items",
     ] {
         let file = format!("pst/{name}.pst");
         scratch.copy(&file);

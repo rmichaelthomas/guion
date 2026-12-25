@@ -1878,11 +1878,17 @@ fn ps_weekdays(bits: Int) -> List[Text]:
             set out = list_push(out, names[index])
     return out
 
-# AppointmentRecurrencePattern ([MS-OXOCAL] section 2.2.1.44.5).
-fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
-    var found = given
+# The rule a RecurrencePattern ([MS-OXOCAL] section 2.2.1.44.1) states.
+record PstRule:
+    rule: Text
+    excluded: List[Date]
+    # Where the pattern ends in the bytes it came in.
+    after: Int
+    regenerates: Bool
+
+fn ps_rule(data: Bytes) -> Option[PstRule]:
     if len(data) < 54:
-        return found
+        return None
     let frequency = ps_u16(data, 4)
     let pattern = ps_u16(data, 6)
     let period = ps_u32(data, 14)
@@ -1896,7 +1902,7 @@ fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
         set second = ps_u32(data, at)
         set at = at + 4
     if at + 16 > len(data):
-        return found
+        return None
     let end_kind = ps_u32(data, at)
     let times = ps_u32(data, at + 4)
     let week_start = ps_u32(data, at + 8)
@@ -1904,7 +1910,7 @@ fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
     let gone = ps_u32(data, at)
     set at = at + 4
     if at + gone * 4 + 4 > len(data):
-        return found
+        return None
     var excluded: List[Date] = []
     for index in range(0, gone):
         set excluded = list_push(excluded, ps_day(ps_u32(data, at + index * 4)))
@@ -1912,7 +1918,7 @@ fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
     let changed = ps_u32(data, at)
     set at = at + 4 + changed * 4
     if at + 8 > len(data):
-        return found
+        return None
     let begins = ps_civil(ps_u32(data, at))
     let ends = ps_civil(ps_u32(data, at + 4))
     set at = at + 8
@@ -1939,7 +1945,7 @@ fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
             set rule = list_push(rule, "BYMONTHDAY=" + int_to_text(first))
     else:
         # A repeat on another calendar: the first time is given, without the rule.
-        return found
+        return None
     if end_kind == 8226:
         set rule = list_push(rule, "COUNT=" + int_to_text(times))
     if end_kind == 8225:
@@ -1948,8 +1954,19 @@ fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
     for part in rule:
         if part != "":
             set kept = list_push(kept, part)
-    set found.recurrence_rule = text_join(kept, ";")
-    set found.excluded = excluded
+    return Some(PstRule(text_join(kept, ";"), excluded, at, ps_u32(data, 18) != 0))
+
+# AppointmentRecurrencePattern ([MS-OXOCAL] section 2.2.1.44.5).
+fn ps_repeat(given: PstAppointment, data: Bytes) -> PstAppointment:
+    var found = given
+    var at = 0
+    match ps_rule(data):
+        None:
+            return found
+        Some(read):
+            set found.recurrence_rule = read.rule
+            set found.excluded = read.excluded
+            set at = read.after
     # The times that were changed follow, in minutes of local time.
     if at + 18 > len(data):
         return found
@@ -1989,3 +2006,221 @@ fn ps_interval(count: Int) -> Text:
     if count <= 1:
         return ""
     return "INTERVAL=" + int_to_text(count)
+
+# ---- tasks, notes, journal entries and distribution lists ---------------------------------------
+
+fn ps_set_task() -> Text:
+    return "0320060000000000c000000000000046"
+
+fn ps_set_note() -> Text:
+    return "0e20060000000000c000000000000046"
+
+fn ps_set_log() -> Text:
+    return "0a20060000000000c000000000000046"
+
+fn ps_of_class(message: PstMessage, class_name: Text) -> Bool:
+    let held = text_lower(message.item_class)
+    return held == class_name or text_starts_with(held, class_name + ".")
+
+fn ps_named_time(pst: Pst, bag: PstProperties, set_name: Text, number: Int) -> Option[Instant]:
+    return ps_time(pst, bag, ps_named_id(bag, set_name, number))
+
+# A date Outlook keeps as that day's midnight marked as UTC.
+fn ps_named_day(pst: Pst, bag: PstProperties, set_name: Text, number: Int) -> Option[Date]:
+    match ps_named_time(pst, bag, set_name, number):
+        Some(moment):
+            let civil = utc_datetime(moment)
+            return Some(Date(civil.year, civil.month, civil.day))
+        None:
+            return None
+
+# A floating point property that is a part of one, as whole percent.
+fn ps_percent(pst: Pst, bag: PstProperties, id: Int) -> Int:
+    if ps_kind(bag, id) != 5:
+        return 0
+    match ps_value(pst, bag, id):
+        Ok(data):
+            # Not a number, or without end.
+            if len(data) != 8 or ps_byte(data, 7) % 128 == 127 and ps_byte(data, 6) >= 240:
+                return 0
+            let part = array_get(array_f64_from_bytes(data), 0)
+            if part >= 0.0 and part <= 1.0:
+                return float_to_int(part * 100.0 + 0.5)
+            return 0
+        Err(problem):
+            return 0
+
+pub record PstTask:
+    subject: Text
+    body: Text
+    due: Option[Date]
+    start: Option[Date]
+    completed: Option[Date]
+    # not started, in progress, completed, waiting or deferred.
+    status: Text
+    # 0 to 100.
+    percent_complete: Int
+    complete: Bool
+    # low, normal or high.
+    priority: Text
+    owner: Text
+    # When the reminder goes off, when it has one.
+    reminder: Option[Instant]
+    # RRULE's value (RFC 5545), or "" for a task that does not repeat or repeats on another
+    # calendar.
+    recurrence_rule: Text
+    # Whether the next one is counted from the day this one is completed.
+    regenerates: Bool
+    # The days of the repeat that were deleted or moved.
+    excluded: List[Date]
+    estimated_minutes: Int
+    actual_minutes: Int
+
+# A task (IPM.Task). None for any other item.
+pub fn pst_task(pst: Pst, message: PstMessage) -> Option[PstTask]:
+    if not ps_of_class(message, "ipm.task"):
+        return None
+    let bag = message.properties
+    let own = ps_set_task()
+    let common = ps_set_common()
+    let states = ["not started", "in progress", "completed", "waiting", "deferred"]
+    let state = ps_int(bag, ps_named_id(bag, own, 33025))
+    var status = "not started"
+    if state >= 0 and state < len(states):
+        set status = states[state]
+    var priority = "normal"
+    if ps_has(bag, 23) and ps_int(bag, 23) == 0:
+        set priority = "low"
+    else if ps_int(bag, 23) == 2:
+        set priority = "high"
+    var reminder: Option[Instant] = None
+    if ps_int(bag, ps_named_id(bag, common, 34051)) != 0:
+        set reminder = ps_named_time(pst, bag, common, 34050)
+    var task = PstTask(message.subject, message.plain, ps_named_day(pst, bag, own, 33029), ps_named_day(pst, bag, own, 33028), ps_named_day(pst, bag, own, 33039), status, ps_percent(pst, bag, ps_named_id(bag, own, 33026)), ps_int(bag, ps_named_id(bag, own, 33052)) != 0, priority, ps_named_text(pst, bag, own, 33055), reminder, "", false, [], ps_int(bag, ps_named_id(bag, own, 33041)), ps_int(bag, ps_named_id(bag, own, 33040)))
+    if ps_int(bag, ps_named_id(bag, own, 33062)) != 0:
+        match ps_value(pst, bag, ps_named_id(bag, own, 33046)):
+            Ok(data):
+                match ps_rule(data):
+                    Some(read):
+                        set task.recurrence_rule = read.rule
+                        set task.excluded = read.excluded
+                        set task.regenerates = read.regenerates
+                    None:
+                        set task.recurrence_rule = ""
+            Err(problem):
+                set task.recurrence_rule = ""
+    return Some(task)
+
+pub record PstNote:
+    subject: Text
+    body: Text
+    # blue, green, pink, yellow or white.
+    colour: Text
+    created: Option[Instant]
+    modified: Option[Instant]
+
+# A sticky note (IPM.StickyNote). None for any other item.
+pub fn pst_note(pst: Pst, message: PstMessage) -> Option[PstNote]:
+    if not ps_of_class(message, "ipm.stickynote"):
+        return None
+    let bag = message.properties
+    let id = ps_named_id(bag, ps_set_note(), 35584)
+    let colours = ["blue", "green", "pink", "yellow", "white"]
+    let held = ps_int(bag, id)
+    var colour = "yellow"
+    if ps_has(bag, id) and held >= 0 and held < len(colours):
+        set colour = colours[held]
+    return Some(PstNote(message.subject, message.plain, colour, ps_time(pst, bag, 12295), message.modified))
+
+pub record PstJournalEntry:
+    subject: Text
+    body: Text
+    # What it records, such as Phone call, Meeting or E-mail Message.
+    type_name: Text
+    start: Option[Instant]
+    end: Option[Instant]
+    minutes: Int
+    people: List[PstPerson]
+
+# A journal entry (IPM.Activity). None for any other item.
+pub fn pst_journal_entry(pst: Pst, message: PstMessage) -> Option[PstJournalEntry]:
+    if not ps_of_class(message, "ipm.activity"):
+        return None
+    let bag = message.properties
+    let own = ps_set_log()
+    let type_name = ps_first_text([ps_named_text(pst, bag, own, 34578), ps_named_text(pst, bag, own, 34560)])
+    return Some(PstJournalEntry(message.subject, message.plain, type_name, ps_named_time(pst, bag, own, 34566), ps_named_time(pst, bag, own, 34568), ps_int(bag, ps_named_id(bag, own, 34567)), message.recipients))
+
+pub record PstDistList:
+    name: Text
+    body: Text
+    # The members the list names with an address; `kind` is "".
+    members: List[PstPerson]
+    # How many members the list holds that could not be read.
+    unread: Int
+
+# The values of a property that holds several byte strings.
+fn ps_byte_strings(data: Bytes) -> List[Bytes]:
+    var out: List[Bytes] = []
+    if len(data) < 4:
+        return out
+    let count = ps_u32(data, 0)
+    if count < 0 or 4 + count * 4 > len(data):
+        return out
+    for index in range(0, count):
+        let start = ps_u32(data, 4 + index * 4)
+        var end = len(data)
+        if index + 1 < count:
+            set end = ps_u32(data, 8 + index * 4)
+        if start >= 4 and start <= end and end <= len(data):
+            set out = list_push(out, bytes_slice(data, start, end))
+        else:
+            set out = list_push(out, ps_none())
+    return out
+
+# A one-off entry id ([MS-OXCDATA] section 2.2.5.1): the name, the kind of address and the address.
+fn ps_one_off(data: Bytes) -> Option[PstPerson]:
+    if len(data) < 24 or bytes_slice(data, 4, 20) != bytes_from_ints([129, 43, 31, 164, 190, 163, 16, 25, 157, 110, 0, 221, 1, 15, 84, 2]):
+        return None
+    let wide = ps_u16(data, 22) // 32768 == 1
+    var parts: List[Text] = []
+    var at = 24
+    while len(parts) < 3 and at < len(data):
+        var end = at
+        if wide:
+            while end + 1 < len(data) and ps_u16(data, end) != 0:
+                set end = end + 2
+            set parts = list_push(parts, ps_decode(bytes_slice(data, at, end), "utf-16le"))
+            set at = end + 2
+        else:
+            while end < len(data) and ps_byte(data, end) != 0:
+                set end = end + 1
+            set parts = list_push(parts, ps_decode(bytes_slice(data, at, end), "windows-1252"))
+            set at = end + 1
+    if len(parts) < 3:
+        return None
+    var address = ""
+    if text_find(parts[2], "@", 0) > 0:
+        set address = parts[2]
+    return Some(PstPerson("", parts[0], address))
+
+# A distribution list (IPM.DistList). None for any other item.
+pub fn pst_dist_list(pst: Pst, message: PstMessage) -> Option[PstDistList]:
+    if not ps_of_class(message, "ipm.distlist"):
+        return None
+    let bag = message.properties
+    let own = ps_set_contact()
+    let name = ps_first_text([ps_named_text(pst, bag, own, 32851), message.subject])
+    var members: List[PstPerson] = []
+    var unread = 0
+    match ps_value(pst, bag, ps_named_id(bag, own, 32852)):
+        Ok(data):
+            for entry in ps_byte_strings(data):
+                match ps_one_off(entry):
+                    Some(person):
+                        set members = list_push(members, person)
+                    None:
+                        set unread = unread + 1
+        Err(problem):
+            set unread = 1
+    return Some(PstDistList(name, message.plain, members, unread))
