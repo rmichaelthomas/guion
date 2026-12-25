@@ -1710,17 +1710,37 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             }
                             // The budget counts the appended bytes, as a fresh concatenation
                             // counts its length, so it does not depend on how text grows.
-                            if SharedText::try_append(&mut x, &y) {
+                            // Near the limit the text grows by less than doubling.
+                            // A large piece is charged before the text grows to take it.
+                            let ahead =
+                                y.len() >= SharedText::SPARING_GROWTH_BYTES && x.appends_in_place();
+                            if ahead {
                                 charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
+                            }
+                            if SharedText::try_append_sparing(&mut x, &y, &|| budget.growth_spare())
+                            {
+                                if !ahead {
+                                    charge_allocation(budget.as_ref(), y.len(), instruction.span)?;
+                                }
                                 push_stack!(Value::Text(x));
                                 continue;
                             }
+                            if ahead {
+                                budget.refund_allocation(y.len());
+                            }
                         }
-                        Value::Text(if appending.is_some() {
+                        // Charged before it is made: a text that does not fit is refused
+                        // while only its operands exist.
+                        let bytes = size_of::<String>()
+                            .saturating_add(x.len())
+                            .saturating_add(y.len());
+                        charge_allocation(budget.as_ref(), bytes, instruction.span)?;
+                        push_stack!(Value::Text(if appending.is_some() {
                             SharedText::concat(&x, &y, TEXT_APPEND_MIN_CAPACITY, true)
                         } else {
                             SharedText::concat(&x, &y, 0, false)
-                        })
+                        }));
+                        continue;
                     }
                     _ => {
                         return Err(RuntimeError::new(
@@ -3851,7 +3871,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         if let Some(error) = stored_limit_error(&value, limits, instruction.span) {
                             return Err(error);
                         }
-                        Shared::make_mut(shared).push(value);
+                        let items = Shared::make_mut(shared);
+                        if items.len() == items.capacity() {
+                            limit_list_growth(items, budget.as_ref());
+                        }
+                        items.push(value);
                         push_stack!(list_value);
                         continue;
                     }
@@ -3864,7 +3888,11 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                         let Value::Float64(value) = value else {
                             unreachable!()
                         };
-                        Shared::make_mut(shared).push(value);
+                        let items = Shared::make_mut(shared);
+                        if items.len() == items.capacity() {
+                            limit_list_growth(items, budget.as_ref());
+                        }
+                        items.push(value);
                         push_stack!(list_value);
                         continue;
                     }
@@ -3945,6 +3973,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             ));
                         }
                         let shared = Shared::strong_count(items) > 1;
+                        let reserved = if !shared && items.capacity() == len {
+                            limit_list_growth(Shared::make_mut(items), budget.as_ref())
+                        } else {
+                            0
+                        };
+                        charge_allocation(budget.as_ref(), reserved, instruction.span)?;
                         let capacity = items.capacity();
                         let allocation = if shared || capacity == len {
                             let grown_capacity =
@@ -3974,6 +4008,12 @@ fn execute_vm_frame_with_forwarders<const PROFILED: bool, H: VmHost>(
                             ));
                         }
                         let shared = Shared::strong_count(items) > 1;
+                        let reserved = if !shared && items.capacity() == len {
+                            limit_list_growth(Shared::make_mut(items), budget.as_ref())
+                        } else {
+                            0
+                        };
+                        charge_allocation(budget.as_ref(), reserved, instruction.span)?;
                         let capacity = items.capacity();
                         let allocation = if shared || capacity == len {
                             let grown_capacity =
@@ -6160,6 +6200,23 @@ pub struct AllocationPool {
     kept: std::sync::Mutex<Vec<frames_packed::Kept>>,
     /// The bytes charged for `kept`.
     kept_bytes: AtomicUsize,
+    /// The bytes that may still be charged before the allowance is compared with the memory
+    /// the process holds (`check_live_memory`). `usize::MAX` where there is nothing to compare
+    /// with: no probe, or a worker's share.
+    unchecked: AtomicUsize,
+    /// Whether machine code is running under this allowance: its charges count down
+    /// `unchecked`.
+    measured: AtomicBool,
+    /// The bytes of the last charge that was refused, 0 when none was since it was last
+    /// cleared (`Budget::take_refused_bytes`).
+    last_refused: AtomicUsize,
+}
+
+/// The bytes charged between two comparisons of the allowance with the memory held: a 32nd of
+/// the limit, between 256 KiB and 4 MiB. What a charge leaves out (the spare room of a list
+/// that doubles, the room an allocator keeps) is found within this much charging.
+fn live_check_step(limit: usize) -> usize {
+    (limit / 32).clamp(256 * 1024, 4 * 1024 * 1024)
 }
 
 thread_local! {
@@ -6205,6 +6262,22 @@ pub fn set_live_memory_probe(probe: fn() -> usize) {
     let _ = LIVE_MEMORY_PROBE.set(probe);
 }
 
+static THREAD_MEMORY_RELEASE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Registers what a worker thread calls when a job of its ends, to hand the memory it freed
+/// to the other threads (an allocator that keeps free lists for each thread). Only the first
+/// registration counts.
+pub fn set_thread_memory_release(release: fn()) {
+    let _ = THREAD_MEMORY_RELEASE.set(release);
+}
+
+/// Hands on the memory this thread freed, where a release is registered.
+pub fn release_thread_memory() {
+    if let Some(release) = THREAD_MEMORY_RELEASE.get() {
+        release();
+    }
+}
+
 /// The memory the process holds, when a probe is registered.
 pub fn live_memory() -> Option<usize> {
     LIVE_MEMORY_PROBE.get().map(|probe| probe())
@@ -6229,12 +6302,20 @@ impl AllocationPool {
             share_only: AtomicBool::new(false),
             kept: std::sync::Mutex::new(Vec::new()),
             kept_bytes: AtomicUsize::new(0),
+            measured: AtomicBool::new(false),
+            last_refused: AtomicUsize::new(0),
+            unchecked: AtomicUsize::new(if LIVE_MEMORY_PROBE.get().is_some() {
+                live_check_step(limit)
+            } else {
+                usize::MAX
+            }),
         }
     }
 
     /// Makes this allowance a worker's share: see `share_only`.
     pub fn limit_to_share(&self) {
         self.share_only.store(true, Ordering::Relaxed);
+        self.unchecked.store(usize::MAX, Ordering::Relaxed);
     }
 
     /// Notes that a parallel call was made under this allowance.
@@ -6314,6 +6395,9 @@ impl AllocationPool {
                 return false;
             }
             self.remaining.store(left - bytes, Ordering::Relaxed);
+            if self.measured.load(Ordering::Relaxed) {
+                self.measure(bytes);
+            }
             return true;
         }
         self.remaining
@@ -6326,6 +6410,35 @@ impl AllocationPool {
     /// `take` without giving up anything kept for reuse.
     fn take_keeping(&self, bytes: usize, floor: usize) -> bool {
         self.try_take(bytes, floor) || self.refill_from_live_memory(bytes, floor)
+    }
+
+    /// Counts `bytes` charged while machine code runs, and every `live_check_step` of them
+    /// compares the allowance with the memory held (`check_live_memory`).
+    #[inline]
+    fn measure(&self, bytes: usize) {
+        let unchecked = self.unchecked.load(Ordering::Relaxed);
+        if bytes > unchecked {
+            self.check_live_memory();
+        } else {
+            self.unchecked.store(unchecked - bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Lowers the allowance to the limit minus the memory actually held, when the charges made
+    /// so far left more than that. Machine code charges what the interpreter would for the same
+    /// values and holds them in an arena that takes room of its own, so its charges fall short
+    /// of what it holds, and the process would hold more than the limit until the allowance ran
+    /// out.
+    #[cold]
+    fn check_live_memory(&self) {
+        let Some(held) = live_memory() else {
+            self.unchecked.store(usize::MAX, Ordering::Relaxed);
+            return;
+        };
+        self.remaining
+            .fetch_min(self.limit.saturating_sub(held), Ordering::Relaxed);
+        self.unchecked
+            .store(live_check_step(self.limit), Ordering::Relaxed);
     }
 
     /// Resets the allowance to the limit minus the memory actually held, then retries.
@@ -6566,6 +6679,23 @@ impl Budget {
         }
     }
 
+    /// Says whether machine code runs under this budget from now on, and returns what was
+    /// said before. While it does, its charges are compared with the memory held as they add
+    /// up, where a probe of it is registered. Turning it on forgets the last refused charge.
+    #[inline]
+    pub fn measure_charges(&self, on: bool) -> bool {
+        if on {
+            self.allocation.last_refused.store(0, Ordering::Relaxed);
+        }
+        self.allocation.measured.swap(on, Ordering::Relaxed)
+    }
+
+    /// The bytes of the last charge this budget refused since machine code was entered or
+    /// this was last called, and 0 when it refused none. It is forgotten.
+    pub fn take_refused_bytes(&self) -> usize {
+        self.allocation.last_refused.swap(0, Ordering::Relaxed)
+    }
+
     #[inline]
     pub fn allocate(&self, bytes: usize) -> bool {
         // A zero-byte charge never changes the remaining budget and always fits.
@@ -6575,6 +6705,7 @@ impl Budget {
         let allocated = self.allocation.take(bytes, self.allocation_floor);
         if !allocated {
             self.allocation.note_refusal();
+            self.allocation.last_refused.store(bytes, Ordering::Relaxed);
         }
         if allocated {
             if self.allocation.tallies.load(Ordering::Relaxed) != 0 {
@@ -6618,6 +6749,23 @@ impl Budget {
             // What is kept for reuse is given up when it is needed.
             .saturating_add(self.allocation.kept_bytes())
             .saturating_sub(self.allocation_floor)
+    }
+
+    /// The bytes this run may still hold by the memory the process holds now, when a probe is
+    /// registered: what a growth step is measured against before it is taken.
+    pub fn live_room(&self) -> Option<usize> {
+        live_memory().map(|held| {
+            self.allocation
+                .limit()
+                .saturating_sub(held)
+                .saturating_sub(self.allocation_floor)
+        })
+    }
+
+    /// The bytes a growing text or list may reserve beyond what it needs: half the room the
+    /// memory held leaves, or any number where no probe is registered.
+    pub fn growth_spare(&self) -> usize {
+        self.live_room().map_or(usize::MAX, |room| room / 2)
     }
 
     /// The most bytes an in-memory decompression may produce under this run: `ceiling`, and half of
@@ -6760,6 +6908,45 @@ pub fn allocation_limit_error(budget: &Budget, bytes: usize, span: Span) -> Runt
         ),
     };
     RuntimeError::new("R_ALLOCATION_LIMIT", message, span)
+}
+
+/// The size of list storage from which a push that must grow it looks at the memory held.
+pub const LIST_GROWTH_CHECK_BYTES: usize = 1024 * 1024;
+
+/// Before a push grows a full list of `LIST_GROWTH_CHECK_BYTES` or more: where the memory the
+/// process holds leaves less than twice the room that doubling takes, the list is given room
+/// for an eighth more items, or for as many as half the room left holds, and the push that
+/// follows finds room and does not double. Returns the bytes reserved, for the caller to
+/// charge. Where not even a sixty-fourth more fits, the list is left as it is, and the charge
+/// for doubling it meets the limit. Nothing happens where no probe of the memory held is
+/// registered.
+#[inline]
+pub fn limit_list_growth<T>(items: &mut Vec<T>, budget: &Budget) -> usize {
+    let bytes = items.capacity().saturating_mul(size_of::<T>());
+    if bytes >= LIST_GROWTH_CHECK_BYTES {
+        grow_list_within_room(items, budget, bytes)
+    } else {
+        0
+    }
+}
+
+#[cold]
+fn grow_list_within_room<T>(items: &mut Vec<T>, budget: &Budget, doubling: usize) -> usize {
+    let Some(room) = budget.live_room() else {
+        return 0;
+    };
+    if doubling <= room / 2 {
+        return 0;
+    }
+    let capacity = items.capacity();
+    let fitting = room / 2 / size_of::<T>().max(1);
+    let more = (capacity / 8).min(fitting);
+    if more < capacity / 64 {
+        return 0;
+    }
+    // A failure leaves the list as it is, and the push reports it.
+    let _ = items.try_reserve_exact(more);
+    (items.capacity() - capacity).saturating_mul(size_of::<T>())
 }
 
 /// The clone charge for the common values, without a call.

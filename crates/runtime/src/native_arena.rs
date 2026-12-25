@@ -330,6 +330,9 @@ pub(crate) struct NativeListArena {
     /// Set by a helper that declined for a reason that will hold on every later call (see
     /// `native_higher_order`), so the instance can keep the function out of machine code.
     pub(crate) decline_persists: bool,
+    /// The bytes of the charge that the memory limit refused the machine code that then gave
+    /// up, 0 when it refused none (see `Runtime::refused_growth_error`).
+    pub(crate) refused_growth: usize,
     /// Where the rows of the lists of rows this call was handed came from: the argument and the
     /// place in it. Empty unless the function may hand such rows back (see `native_rows`).
     pub(crate) entry_rows: std::collections::HashMap<
@@ -875,6 +878,7 @@ impl NativeListArena {
             row_copy_bytes: 0,
             array_sole_operands: 0,
             decline_persists: false,
+            refused_growth: 0,
             budget,
             profile,
             max_collection_items,
@@ -944,6 +948,7 @@ impl NativeListArena {
             record_lookup: _,
             host_error,
             decline_persists,
+            refused_growth,
             entry_lists_changed,
             entry_rows,
             rows_copied,
@@ -1020,6 +1025,7 @@ impl NativeListArena {
         runtime_context.clear();
         *host_error = None;
         *decline_persists = false;
+        *refused_growth = 0;
         *entry_lists_changed = false;
         if !entry_rows.is_empty() {
             entry_rows.clear();
@@ -1197,6 +1203,37 @@ impl NativeListArena {
         }
         self.charged_bytes = self.charged_bytes.saturating_add(bytes);
         true
+    }
+
+    /// After the charge for doubling a full list of `capacity` items was refused: where the
+    /// memory the process holds is measured and the list is large, the charge for an eighth
+    /// more items, or for as many as half the room left holds (`element` bytes each, as the
+    /// interpreter counts them), and that number of items when it was taken. `None` where the
+    /// list is small, no probe is registered, not a sixty-fourth more fits, or the charge is
+    /// refused too. It is the interpreter's `limit_list_growth`.
+    pub(crate) fn charge_reduced_growth(
+        &mut self,
+        capacity: usize,
+        element: usize,
+    ) -> Option<usize> {
+        if self.budget.is_null()
+            || capacity.saturating_mul(element) < guion_vm_core::LIST_GROWTH_CHECK_BYTES
+        {
+            return None;
+        }
+        // SAFETY: a non-null budget outlives the native invocation using this arena.
+        let room = unsafe { (*self.budget).live_room() }?;
+        let more = (capacity / 8).min(room / 2 / element.max(1));
+        if more == 0 || more < capacity / 64 {
+            return None;
+        }
+        if !self.charge(more.saturating_mul(element)) {
+            return None;
+        }
+        // The push goes on: the charge for doubling that was refused is forgotten.
+        // SAFETY: as above.
+        unsafe { (*self.budget).take_refused_bytes() };
+        Some(more)
     }
 
     pub(crate) fn retained_entries(&self) -> usize {
@@ -4607,17 +4644,25 @@ impl NativeListArena {
                 if returned && left.appends_in_place() {
                     return None;
                 }
+                // Room for the value first, so a store that cannot happen is never charged, and
+                // the charge before the text is made, so a text that does not fit is refused
+                // while only its operands exist.
+                self.values.try_reserve(1).ok()?;
+                if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
+                    return None;
+                }
+                let Value::Text(left) = self.bridge_handle_argument(arguments, tags, 0)? else {
+                    return None;
+                };
+                let Value::Text(right) = self.bridge_handle_argument(arguments, tags, 1)? else {
+                    return None;
+                };
                 // The interpreter's concatenation: one allocation of exactly the two lengths.
                 let text = if returned {
                     SharedText::concat(left, right, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
                 } else {
                     SharedText::concat(left, right, 0, false)
                 };
-                // Room for the value first, so a store that cannot happen is never charged.
-                self.values.try_reserve(1).ok()?;
-                if !self.charge(size_of::<String>().saturating_add(text_bytes)) {
-                    return None;
-                }
                 // An operand made just before for this concatenation alone (the digits of an
                 // f-text hole, an earlier piece of the same chain) is dead now. The interpreter
                 // frees it here; so does machine code, when it is the arena's last entry, so a
@@ -4891,10 +4936,20 @@ impl NativeListArena {
             if !self.charge_or_error(piece.len(), span) {
                 return None;
             }
+            // Near the limit the text grows by less than doubling.
+            let budget = self.budget;
+            let spare = || {
+                if budget.is_null() {
+                    usize::MAX
+                } else {
+                    // SAFETY: a non-null budget outlives the native invocation using this arena.
+                    unsafe { (*budget).growth_spare() }
+                }
+            };
             let Some(Value::Text(text)) = self.values.get_mut(own) else {
                 return None;
             };
-            if !SharedText::try_append(text, &piece) {
+            if !SharedText::try_append_sparing(text, &piece, &spare) {
                 return None;
             }
             drop(piece);
@@ -4903,6 +4958,11 @@ impl NativeListArena {
             }
             return Some(left);
         }
+        // Charged before it is made, as the interpreter charges it.
+        self.values.try_reserve(1).ok()?;
+        if !self.charge(size_of::<String>().saturating_add(total)) {
+            return None;
+        }
         let text = match self.bridge_handle_argument(arguments, tags, 0)? {
             Value::Text(text) => {
                 SharedText::concat(text, &piece, guion_vm_core::TEXT_APPEND_MIN_CAPACITY, true)
@@ -4910,10 +4970,6 @@ impl NativeListArena {
             _ => return None,
         };
         drop(piece);
-        self.values.try_reserve(1).ok()?;
-        if !self.charge(size_of::<String>().saturating_add(text.len())) {
-            return None;
-        }
         if temporaries & 2 != 0 {
             self.pop_last_value(right);
         }

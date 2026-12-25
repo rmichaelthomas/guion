@@ -1503,6 +1503,12 @@ impl NativeCode {
         // The common call is made straight from here, and the other is out of line with every
         // argument passed by value: batches make this call once per element, and a closure over
         // these locals would make the common call keep them in memory.
+        // What machine code charges is compared with the memory held as it adds up: its arena
+        // takes room the charges do not count.
+        // SAFETY: a non-null `budget` points to the live Budget for the whole call.
+        let measured_budget =
+            (!budget.is_null()).then(|| unsafe { &*(budget as *const guion_vm_core::Budget) });
+        let was_measured = measured_budget.is_some_and(|budget| budget.measure_charges(true));
         let status = if depth_limit > self.own_stack_above_limit || machine_stack::on_own_stack() {
             self.call_on_own_stack(
                 function,
@@ -1517,10 +1523,10 @@ impl NativeCode {
                 },
                 depth,
                 depth_limit,
-            )?
+            )
         } else {
             // SAFETY: `args` and `output` are live, properly aligned arrays for this call.
-            unsafe {
+            Some(unsafe {
                 function(
                     args.as_ptr(),
                     output_pointer,
@@ -1530,8 +1536,18 @@ impl NativeCode {
                     trace_pointer,
                     arena_pointer,
                 )
-            }
+            })
         };
+        if let Some(budget) = measured_budget {
+            budget.measure_charges(was_measured);
+            // A charge the limit refused is why the function gave up (see
+            // `Runtime::refused_growth_error`).
+            let refused = budget.take_refused_bytes();
+            if status == Some(1) {
+                arena.refused_growth = refused;
+            }
+        }
+        let status = status?;
         let output = &scratch.output;
         let unused_fuel = output[metadata_start + 4].max(0) as u64;
         if unused_fuel > 0 && !budget.is_null() && !fuel.keep_unused {

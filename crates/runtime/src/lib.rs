@@ -16,7 +16,7 @@ use guion_vm_core::{
     HostOpContext, OutputStream, RegisterPrograms, RuntimeProfileCounters, VmFrame, VmHost,
     VmLimits,
 };
-pub use guion_vm_core::{live_memory, set_live_memory_probe};
+pub use guion_vm_core::{live_memory, set_live_memory_probe, set_thread_memory_release};
 use std::{
     cmp::Ordering as CmpOrdering,
     collections::{BTreeMap, HashMap, HashSet},
@@ -7133,6 +7133,7 @@ impl Instance {
                         *count = count.saturating_add(1);
                     }
                 }
+                self.refused_growth_error(&outcome, native_arena, budget);
                 // A native failure ends the program, so what it printed first must still reach
                 // the output, as it does in the VM. A plain deoptimization replays instead.
                 if outcome.status >= 2 || native_arena.host_error.is_some() {
@@ -9162,6 +9163,7 @@ impl Instance {
         let Some(outcome) = batch.native.outcome(raw, batch.call_depth, arena, scratch) else {
             return general(self).map(Stepped::Value);
         };
+        self.refused_growth_error(&outcome, arena, budget);
         if outcome.status >= 2 || arena.host_error.is_some() {
             if let Err(error) = self.commit_native_output(arena) {
                 return Err(push_span(error));
@@ -9202,6 +9204,39 @@ impl Instance {
                 .map(Stepped::Value)
                 .map_err(push_span),
         }
+    }
+
+    /// A charge that the memory limit refused machine code becomes the limit's error here, where
+    /// the memory the process holds is measured: the interpreter would be refused the same charge
+    /// at the same instruction, and handing it the function's values first would hold every one
+    /// twice, in the arena's form and in the interpreter's, past the limit.
+    fn refused_growth_error(
+        &self,
+        outcome: &NativeOutcome,
+        native_arena: &mut NativeListArena,
+        budget: &Arc<Budget>,
+    ) {
+        let refused = std::mem::take(&mut native_arena.refused_growth);
+        if refused == 0
+            || outcome.status != 1
+            || native_arena.host_error.is_some()
+            || guion_vm_core::live_memory().is_none()
+        {
+            return;
+        }
+        let Some(instruction) = self
+            .artifact
+            .functions
+            .get(outcome.fault_function)
+            .and_then(|function| function.code.get(outcome.fault_ip))
+        else {
+            return;
+        };
+        native_arena.host_error = Some(guion_vm_core::allocation_limit_error(
+            budget,
+            refused,
+            instruction.span,
+        ));
     }
 
     /// What follows a native call that did not return a value: a deoptimization (the VM resumes
@@ -11415,8 +11450,16 @@ unsafe extern "C" fn native_list_push(
                 size_of::<Value>(),
                 descriptor.copy_on_write,
             );
+            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                return 0;
+                // Near the limit a large list grows by less than doubling.
+                let reduced = (!descriptor.copy_on_write)
+                    .then(|| arena.charge_reduced_growth(capacity, size_of::<Value>()))
+                    .flatten();
+                match reduced {
+                    Some(more) => spare = more,
+                    None => return 0,
+                }
             }
             if descriptor.copy_on_write {
                 // The copy the interpreter makes holds exactly the items, and the push grows it.
@@ -11437,6 +11480,10 @@ unsafe extern "C" fn native_list_push(
                 arena.int_storage.push(moved);
             }
             let storage = &mut arena.int_storage[descriptor.storage_id];
+            if spare != 0 {
+                // A failure leaves the list to grow as it does.
+                let _ = storage.try_reserve_exact(spare);
+            }
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();
@@ -11460,10 +11507,15 @@ unsafe extern "C" fn native_list_push(
                 }
             };
             // A list the interpreter holds as boxed values is charged for boxed values.
-            let bytes = if arena
+            let boxed = arena
                 .boxed_float_lists
-                .contains(&(list as *const NativeFloatList as usize))
-            {
+                .contains(&(list as *const NativeFloatList as usize));
+            let float_item = if boxed {
+                size_of::<Value>()
+            } else {
+                size_of::<Float64>()
+            };
+            let bytes = if boxed {
                 growth(
                     len,
                     capacity,
@@ -11480,8 +11532,16 @@ unsafe extern "C" fn native_list_push(
                     descriptor.copy_on_write,
                 )
             };
+            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                return 0;
+                // Near the limit a large list grows by less than doubling.
+                let reduced = (!descriptor.copy_on_write)
+                    .then(|| arena.charge_reduced_growth(capacity, float_item))
+                    .flatten();
+                match reduced {
+                    Some(more) => spare = more,
+                    None => return 0,
+                }
             }
             if descriptor.copy_on_write {
                 // The copy the interpreter makes holds exactly the items, and the push grows it.
@@ -11504,6 +11564,10 @@ unsafe extern "C" fn native_list_push(
                 arena.float_storage.push(moved);
             }
             let storage = &mut arena.float_storage[descriptor.storage_id];
+            if spare != 0 {
+                // A failure leaves the list to grow as it does.
+                let _ = storage.try_reserve_exact(spare);
+            }
             storage.push(item);
             descriptor.data = storage.as_mut_ptr().cast::<u64>();
             descriptor.len = storage.len();
@@ -11548,8 +11612,16 @@ unsafe extern "C" fn native_list_push(
                 size_of::<Value>(),
                 descriptor.copy_on_write,
             );
+            let mut spare = 0;
             if bytes != 0 && !arena.charge(bytes) {
-                return 0;
+                // Near the limit a large list grows by less than doubling.
+                let reduced = (!descriptor.copy_on_write)
+                    .then(|| arena.charge_reduced_growth(capacity, size_of::<Value>()))
+                    .flatten();
+                match reduced {
+                    Some(more) => spare = more,
+                    None => return 0,
+                }
             }
             let value = match record_index {
                 Some(record_index) => match arena.store_native_record_copy(value, record_index) {
@@ -11577,6 +11649,10 @@ unsafe extern "C" fn native_list_push(
                 arena.handle_storage.push(moved);
             }
             let storage = &mut arena.handle_storage[descriptor.storage_id];
+            if spare != 0 {
+                // A failure leaves the list to grow as it does.
+                let _ = storage.try_reserve_exact(spare);
+            }
             storage.push(value);
             descriptor.data = storage.as_mut_ptr();
             descriptor.len = storage.len();

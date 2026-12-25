@@ -3888,6 +3888,10 @@ impl SharedText {
         unsafe { self.0.as_ref() }
     }
 
+    /// The capacity from which a growing text asks how much it may reserve
+    /// (`try_append_sparing`).
+    pub const SPARING_GROWTH_BYTES: usize = 1024 * 1024;
+
     /// `left` followed by `right` in one allocation of at least `min_capacity` bytes. Growable
     /// text is extended in place by later appends while it is held in only one place.
     pub fn concat(left: &str, right: &str, min_capacity: usize, growable: bool) -> Self {
@@ -3996,6 +4000,13 @@ impl SharedText {
     /// Append `more` in place when the text is growable and no other value shares it,
     /// doubling the capacity when it runs out. Returns whether it appended.
     pub fn try_append(text: &mut Self, more: &str) -> bool {
+        Self::try_append_sparing(text, more, &|| usize::MAX)
+    }
+
+    /// `try_append`, where a text of `SPARING_GROWTH_BYTES` or more that must grow asks `spare`
+    /// how many bytes beyond what it needs it may reserve, and takes no more than that: near
+    /// a memory limit it grows by less than doubling.
+    pub fn try_append_sparing(text: &mut Self, more: &str, spare: &dyn Fn() -> usize) -> bool {
         let header = text.header();
         if header.capacity & TEXT_GROWABLE == 0 || !header.count.claim_unique() {
             return false;
@@ -4006,7 +4017,10 @@ impl SharedText {
             .checked_add(more.len())
             .expect("text length fits in memory");
         if needed > capacity {
-            let grown = needed.max(capacity.saturating_mul(2));
+            let mut grown = needed.max(capacity.saturating_mul(2));
+            if grown >= Self::SPARING_GROWTH_BYTES {
+                grown = grown.min(needed.saturating_add(spare()));
+            }
             let new_layout = Self::layout(grown);
             // SAFETY: the allocation was made with `layout(capacity)`, and no other value
             // shares it, so moving it cannot leave a dangling pointer.
@@ -15216,5 +15230,33 @@ mod key_hash_tests {
         assert_eq!(text.key_hash(), TextMap::hash_key("abc"));
         assert!(SharedText::try_append(&mut text, "d"));
         assert_eq!(text.key_hash(), TextMap::hash_key("abcd"));
+    }
+
+    /// A large text that must grow reserves what it is told it may and no more, a small one
+    /// doubles without asking, and the bytes are the same either way.
+    #[test]
+    fn shared_text_grows_by_what_it_may_spare() {
+        let piece = "0123456789abcdef".repeat(4096);
+        let mut text = SharedText::concat("", "", 16, true);
+        let asked = std::cell::Cell::new(0);
+        let spare = || {
+            asked.set(asked.get() + 1);
+            4096
+        };
+        let mut whole = String::new();
+        while whole.len() < 3 * SharedText::SPARING_GROWTH_BYTES {
+            let before = text.capacity();
+            assert!(SharedText::try_append_sparing(&mut text, &piece, &spare));
+            whole.push_str(&piece);
+            if text.capacity() != before && text.capacity() >= SharedText::SPARING_GROWTH_BYTES {
+                assert_eq!(text.capacity(), text.len() + 4096);
+            }
+        }
+        assert!(asked.get() > 0);
+        assert_eq!(&*text, whole.as_str());
+        // Told there is no room to spare, it takes exactly what it needs.
+        assert!(SharedText::try_append_sparing(&mut text, &piece, &|| 0));
+        assert_eq!(text.capacity(), text.len());
+        assert!(text.ends_with(piece.as_str()));
     }
 }
