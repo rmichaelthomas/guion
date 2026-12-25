@@ -623,6 +623,7 @@ native_orc_rle_decode(Bytes, Int, Int) -> Result[Array[i64], Record[StdError]]
 native_orc_rle_encode(Array[i64], Int) -> Bytes
 native_orc_spread_f64(Array[f64], Array[bool]) -> Result[Array[f64], Record[StdError]]
 native_orc_spread_i64(Array[i64], Array[bool]) -> Result[Array[i64], Record[StdError]]
+native_packed_text(Int, Bytes, Array[i64], Array[i64], List[Text], List[Int], Int) -> Result[Record[PackedTexts], Record[StdError]]
 native_parquet_read_columns(Text, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes(Bytes, List[Text]) -> Result[List[Record[ParquetColumn]], FileError]
 native_parquet_read_columns_bytes_keyed(Bytes, List[Text], Record[ParquetKeys]) -> Result[List[Record[ParquetColumn]], FileError]
@@ -2097,6 +2098,7 @@ E_DEFAULT_ARGUMENT
 E_DEFAULT_ORDER
 E_DEPENDENCY_INSTALL_FAILED
 E_DEPENDENCY_RESOLUTION_FAILED
+E_DICTIONARY
 E_DID_KEY
 E_DOCUMENT_ENCRYPTED
 E_DOCUMENT_FORMAT
@@ -2368,6 +2370,7 @@ E_RECORD_EMPTY
 E_RECORD_FIELD_DUPLICATE
 E_RECORD_NAME
 E_RECORD_UNCLOSED
+E_REGEX
 E_REGEX_FLAGS
 E_REGEX_INVALID
 E_REGEX_LIMIT
@@ -2912,4 +2915,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:c34d9675a1941b0afcf1ccd67296ef556e7d8fde7da99ea1713d2d2e861675cb. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:47ab29541cd8ba427305a962602a5fd59ed4584afda9655df0b431fb49f84eb6. Validated by `cargo xtask agent-reference --check`. -->

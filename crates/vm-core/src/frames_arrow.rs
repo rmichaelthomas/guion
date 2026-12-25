@@ -216,6 +216,132 @@ struct Parts {
     codes: Vec<i64>,
     dictionary: Vec<Value>,
     valid: Vec<bool>,
+    /// A text column held as offsets and bytes has these instead of codes and a dictionary.
+    offsets: Vec<i64>,
+    data: Vec<u8>,
+}
+
+/// Which form a text column takes (the tens of `kind`): a dictionary and codes; offsets and
+/// bytes when at least half of the first `SAMPLED_ROWS` rows are distinct texts and there are
+/// that many rows; offsets and bytes whenever they fit.
+const DICTIONARY_FORM: i64 = 0;
+const FORM_BY_RULE: i64 = 1;
+const PACKED_FORM: i64 = 2;
+const SAMPLED_ROWS: usize = 65_536;
+
+/// The offsets of a batch of text (checked) and its bytes.
+type BatchText<'a> = (Vec<i64>, std::borrow::Cow<'a, [u8]>);
+
+fn batch_text<'a>(batch: &Batch<'a>, wide: bool) -> Option<BatchText<'a>> {
+    let raw = batch.values.open()?;
+    let width = if wide { 8 } else { 4 };
+    let offsets: Vec<i64> = raw[..(batch.rows + 1) * width]
+        .chunks_exact(width)
+        .map(|chunk| {
+            if wide {
+                i64::from_le_bytes(chunk.try_into().expect("eight bytes"))
+            } else {
+                i64::from(i32::from_le_bytes(chunk.try_into().expect("four bytes")))
+            }
+        })
+        .collect();
+    if offsets[0] < 0 || offsets.windows(2).any(|pair| pair[1] < pair[0]) {
+        return None;
+    }
+    let data = batch.data.open()?;
+    if offsets[batch.rows] as u64 > data.len() as u64 {
+        return None;
+    }
+    Some((offsets, data))
+}
+
+/// Whether at least half of the first `SAMPLED_ROWS` rows of the column are distinct.
+fn mostly_distinct(batches: &[Batch<'_>], wide: bool) -> Option<bool> {
+    let mut seen = Dictionary::for_rows(SAMPLED_ROWS);
+    let mut sampled = 0;
+    for batch in batches {
+        if sampled >= SAMPLED_ROWS {
+            break;
+        }
+        if batch.rows == 0 {
+            continue;
+        }
+        let (offsets, data) = batch_text(batch, wide)?;
+        for row in 0..batch.rows.min(SAMPLED_ROWS - sampled) {
+            let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
+            // A missing row may hold anything, and counts as one text.
+            seen.code(std::str::from_utf8(piece).unwrap_or(""));
+            sampled += 1;
+        }
+    }
+    Some(seen.ends.len() * 2 >= sampled)
+}
+
+/// The column as offsets and bytes: the present rows' bytes end to end, a missing row empty.
+/// `Some(None)` when they are more than `limit`.
+#[allow(clippy::type_complexity)]
+fn packed_text(
+    batches: &[Batch<'_>],
+    wide: bool,
+    rows: usize,
+    valid: &mut [bool],
+    limit: u64,
+) -> Option<Option<(Vec<i64>, Vec<u8>)>> {
+    let kept: Mutex<Vec<(usize, Vec<i64>, Vec<u8>)>> = Mutex::new(Vec::new());
+    let jobs = batches.iter().zip(split(valid, batches)).collect();
+    let ok = for_each_batch(jobs, rows, |index, batch, valid| {
+        fill_valid(batch, valid)?;
+        if batch.rows == 0 {
+            return Some(());
+        }
+        let (offsets, data) = batch_text(batch, wide)?;
+        let mut ends = Vec::with_capacity(batch.rows);
+        let bytes = if valid.iter().all(|there| *there) {
+            let first = offsets[0];
+            let whole = &data[first as usize..offsets[batch.rows] as usize];
+            let text = std::str::from_utf8(whole).ok()?;
+            for &offset in &offsets[1..] {
+                if !text.is_char_boundary((offset - first) as usize) {
+                    return None;
+                }
+                ends.push(offset - first);
+            }
+            whole.to_vec()
+        } else {
+            let mut bytes = Vec::with_capacity((offsets[batch.rows] - offsets[0]) as usize);
+            for (row, &there) in valid.iter().enumerate() {
+                if there {
+                    let piece = &data[offsets[row] as usize..offsets[row + 1] as usize];
+                    std::str::from_utf8(piece).ok()?;
+                    bytes.extend_from_slice(piece);
+                }
+                ends.push(bytes.len() as i64);
+            }
+            bytes
+        };
+        kept.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((index, ends, bytes));
+        Some(())
+    });
+    if !ok {
+        return None;
+    }
+    let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
+    kept.sort_by_key(|(index, ..)| *index);
+    let total: usize = kept.iter().map(|(_, _, bytes)| bytes.len()).sum();
+    if total as u64 > limit {
+        return Some(None);
+    }
+    let mut offsets = Vec::with_capacity(rows + 1);
+    offsets.push(0i64);
+    let mut data = Vec::with_capacity(total);
+    for (_, ends, bytes) in kept {
+        let base = data.len() as i64;
+        offsets.extend(ends.iter().map(|end| base + end));
+        data.extend_from_slice(&bytes);
+    }
+    Some(Some((offsets, data)))
 }
 
 fn words(bytes: &[u8], rows: usize) -> impl Iterator<Item = [u8; 8]> + '_ {
@@ -224,7 +350,30 @@ fn words(bytes: &[u8], rows: usize) -> impl Iterator<Item = [u8; 8]> + '_ {
         .map(|chunk| chunk.try_into().expect("eight bytes"))
 }
 
-fn build(batches: &[Batch<'_>], kind: i64, rows: usize, budget: &Budget) -> Option<Parts> {
+fn build(
+    batches: &[Batch<'_>],
+    kind: i64,
+    rows: usize,
+    budget: &Budget,
+    form: i64,
+    limit: u64,
+) -> Option<Parts> {
+    if (kind == UTF8 || kind == LARGE_UTF8) && rows > 0 && form != DICTIONARY_FORM {
+        let wide = kind == LARGE_UTF8;
+        if form == PACKED_FORM
+            || (form == FORM_BY_RULE && rows >= SAMPLED_ROWS && mostly_distinct(batches, wide)?)
+        {
+            let mut valid = vec![true; rows];
+            if let Some((offsets, data)) = packed_text(batches, wide, rows, &mut valid, limit)? {
+                return Some(Parts {
+                    valid,
+                    offsets,
+                    data,
+                    ..Parts::default()
+                });
+            }
+        }
+    }
     let mut parts = Parts {
         valid: vec![true; rows],
         ..Parts::default()
@@ -358,25 +507,7 @@ fn text_codes(
     if batch.rows == 0 {
         return Some(dictionary);
     }
-    let raw = batch.values.open()?;
-    let width = if wide { 8 } else { 4 };
-    let offsets: Vec<i64> = raw[..(batch.rows + 1) * width]
-        .chunks_exact(width)
-        .map(|chunk| {
-            if wide {
-                i64::from_le_bytes(chunk.try_into().expect("eight bytes"))
-            } else {
-                i64::from(i32::from_le_bytes(chunk.try_into().expect("four bytes")))
-            }
-        })
-        .collect();
-    if offsets[0] < 0 || offsets.windows(2).any(|pair| pair[1] < pair[0]) {
-        return None;
-    }
-    let data = batch.data.open()?;
-    if offsets[batch.rows] as u64 > data.len() as u64 {
-        return None;
-    }
+    let (offsets, data) = batch_text(batch, wide)?;
     for (row, slot) in codes.iter_mut().enumerate() {
         if row % 4096 == 0 && budget.is_cancelled() {
             return None;
@@ -406,6 +537,7 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
         parts.valid
     };
     let present = valid.len();
+    let packed = (parts.offsets.len(),);
     Ok(Value::Record(
         "ColumnParts".into(),
         Shared::new(vec![
@@ -416,6 +548,8 @@ fn record(ok: bool, parts: Parts, span: Span) -> Result<Value, RuntimeError> {
             array(ArrayData::I64(parts.codes), sizes.3, span)?,
             Value::List(Shared::new(parts.dictionary)),
             array(ArrayData::Bool(valid), present, span)?,
+            array(ArrayData::I64(parts.offsets), packed.0, span)?,
+            Value::Bytes(parts.data.into()),
         ]),
     ))
 }
@@ -443,6 +577,11 @@ pub(crate) fn arrow_column(
         kind.to_i64().unwrap_or(-1),
         limit.to_i64().unwrap_or(0).max(0) as u64,
     );
+    let (form, kind) = if kind < 0 {
+        (DICTIONARY_FORM, kind)
+    } else {
+        (kind / 10, kind % 10)
+    };
     let Some(batches) = batches(bodies, plan, kind, limit) else {
         return record(false, Parts::default(), span);
     };
@@ -470,7 +609,7 @@ pub(crate) fn arrow_column(
     else {
         return record(false, Parts::default(), span);
     };
-    match build(&batches, kind, rows, budget) {
+    match build(&batches, kind, rows, budget, form, limit.min(1 << 26)) {
         Some(parts) => record(true, parts, span),
         None => record(false, Parts::default(), span),
     }
@@ -491,7 +630,7 @@ mod tests {
         let budget = Budget::new(u64::MAX, usize::MAX, crate::CancellationToken::new(), None);
         let found = batches(&bodies, plan, kind, 1 << 20)?;
         let rows = found.iter().map(|batch| batch.rows).sum();
-        build(&found, kind, rows, &budget).map(|_| rows)
+        build(&found, kind, rows, &budget, DICTIONARY_FORM, 1 << 20).map(|_| rows)
     }
 
     #[test]

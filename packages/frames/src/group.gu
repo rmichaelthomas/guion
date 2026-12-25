@@ -48,7 +48,9 @@ fn sort_key_i64(column: Column, ascending: Bool) -> Array[i64]:
     var values = column_ints(column)
     if column_kind(column) == "bool":
         set values = array_to_i64(column_flags(column))
-    if column_kind(column) == "text":
+    if column_packed(column):
+        set values = unwrap(column_packed_op(column, 13, [], [])).ints
+    else if column_kind(column) == "text":
         set values = array_take(text_ranks(column_dictionary(column)), column_codes(column))
     if ascending:
         return values

@@ -259,7 +259,12 @@ fn ranks(rows: &Rows<'_>) -> Vec<i64> {
 /// - 15 split on `texts[0]` at most `ints[0]` times (negative: every time): the pieces as the
 ///   column and each row's end among them in `ints` (one more than the rows, the first 0)
 ///
-/// For every operation but 11 and 14, `picks` is `present`.
+/// - 17 cells of text into a column: row `i` of `data` cut by `offsets`, its end trimmed by
+///   `ints[0]` (as `native_bytes_text_column` trims), read as UTF-8, or as ISO 8859-1 when
+///   `ints[1]` is 1. An `Err` when a cell is not UTF-8, or when `ints[2]` is 0 and the column is
+///   not mostly distinct (operation 16's rule): the caller reads it into a dictionary.
+///
+/// For every operation but 11, 14 and 17, `picks` is `present`.
 pub(crate) fn packed_text(
     operands: &[Value],
     budget: &Budget,
@@ -337,6 +342,62 @@ pub(crate) fn packed_text(
                 out.extend_from_slice(text.as_bytes());
             }
         })));
+    }
+
+    if op == 17 {
+        let (trim, latin1, always) = (number(0)?, number(1)? != 0, number(2)? != 0);
+        if offsets.is_empty()
+            || offsets[0] < 0
+            || offsets.windows(2).any(|pair| pair[1] < pair[0])
+            || offsets[offsets.len() - 1] as u64 > data.len() as u64
+        {
+            return Ok(range());
+        }
+        let count = offsets.len() - 1;
+        let cell = |row: usize| -> &[u8] {
+            let cell = &data[offsets[row] as usize..offsets[row + 1] as usize];
+            let keep = match trim {
+                1 => cell.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1),
+                2 => cell
+                    .iter()
+                    .rposition(|b| *b != 0 && *b != b' ')
+                    .map_or(0, |at| at + 1),
+                3 => cell.iter().position(|b| *b == 0).unwrap_or(cell.len()),
+                _ => cell.len(),
+            };
+            &cell[..keep]
+        };
+        if !always {
+            let sampled = count.min(SAMPLED_ROWS);
+            let mut seen = std::collections::HashSet::with_capacity(sampled);
+            for row in 0..sampled {
+                seen.insert(cell(row));
+            }
+            if seen.len() * 2 < sampled {
+                return Ok(refuse(
+                    "E_DICTIONARY",
+                    "the column repeats enough for a dictionary",
+                ));
+            }
+        }
+        let bad = std::sync::atomic::AtomicBool::new(false);
+        let made = make_texts(count, max, |row, out, _| {
+            let cell = cell(row);
+            if latin1 {
+                for &byte in cell {
+                    let mut scalar = [0u8; 4];
+                    out.extend_from_slice(char::from(byte).encode_utf8(&mut scalar).as_bytes());
+                }
+            } else if std::str::from_utf8(cell).is_ok() {
+                out.extend_from_slice(cell);
+            } else {
+                bad.store(true, Ordering::Relaxed);
+            }
+        });
+        if bad.into_inner() {
+            return Ok(refuse("E_ENCODING_INVALID", "a cell is not UTF-8"));
+        }
+        return Ok(texts_out(made));
     }
 
     let Ok(text) = std::str::from_utf8(data) else {

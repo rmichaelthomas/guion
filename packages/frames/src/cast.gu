@@ -123,6 +123,8 @@ fn to_text(column: Column) -> Column:
             set texts = list_push(texts, column_cell_text(column, row))
             set row = row + 1
     let built = column_text(column_name(column), texts)
+    if column_packed(built):
+        return column_with_valid(built, column_valid(column))
     return unwrap(column_from_codes(column_name(column), column_codes(built), column_dictionary(built), column_valid(column)))
 
 # The truthiness of one dictionary entry of a json column: false for `false`, `0`, `0.0`, `""`, `[]`

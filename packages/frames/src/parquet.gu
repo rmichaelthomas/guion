@@ -57,7 +57,7 @@ fn parquet_column_of(part: ParquetColumn) -> Result[Column, StdError]:
         return column_from_map(part.name, part.offsets, kids[0], kids[1], part.valid)
     if part.kind == "struct":
         return column_from_struct(part.name, parquet_columns_of(part.children)?, part.valid)
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # A timestamp part in the unit the file stores: `ints` are whole microseconds (rounded down) and `offsets` hold the unit code
 # (1 milliseconds, 3 nanoseconds; none for microseconds); for nanoseconds `codes` hold the nanoseconds below the microsecond.
@@ -207,6 +207,8 @@ fn parquet_parts_of(columns: List[Column]) -> List[ParquetColumn]:
 fn parquet_part_of(column: Column) -> ParquetColumn:
     if column.kind == "json":
         return parquet_part_of(column_json_to_text(column))
+    if column_packed(column):
+        return parquet_part_of(column_coded(column))
     var dictionary = column.dictionary
     if column.kind == "timestamp":
         match map_get(column_meta(column), "tz"):

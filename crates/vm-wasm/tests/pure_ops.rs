@@ -1801,6 +1801,27 @@ fn main() -> Int:
     );
 }
 
+/// The operations on a text column held as offsets and bytes (format 118) are pure, so the browser
+/// VM answers as native does, on its one thread.
+#[test]
+fn browser_packed_text_matches_native() {
+    agree(
+        "frames-packed-text",
+        r##"fn transcript() -> Text:
+    let none = array_i64_zeros([0])
+    let made = unwrap(native_packed_text(14, bytes_from_text(""), array_i64([0]), none, ["b-b", "é", "a-a"], [0], 1000))
+    let replaced = unwrap(native_packed_text(0, made.data, made.offsets, none, ["-", "/"], [-1], 1000))
+    let ranked = unwrap(native_packed_text(13, replaced.data, replaced.offsets, none, [], [], 1000))
+    return text_from_bytes_lossy(replaced.data) + "," + int_to_text(array_get(ranked.ints, 0)) + int_to_text(array_get(ranked.ints, 1)) + int_to_text(array_get(ranked.ints, 2))
+
+fn main() -> Int:
+    return 0
+"##,
+        "transcript",
+        &["b/béa/a,120"],
+    );
+}
+
 /// Text cells read as a typed column (the delimited-file reader's rules) and a tolerant HTML tree: both pure, so
 /// the browser VM answers as native does.
 #[test]

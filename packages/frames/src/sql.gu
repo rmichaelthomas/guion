@@ -267,7 +267,7 @@ fn sql_columns_frame(db: Db, query: Text, params: List[SqlValue]) -> Result[Opti
         else if part.kind == "f64":
             set built = list_push(built, column_from_f64(name, part.floats, part.valid))
         else:
-            set built = list_push(built, column_from_codes(name, part.codes, part.dictionary, part.valid)?)
+            set built = list_push(built, column_from_distinct(name, part.codes, part.dictionary, part.valid)?)
     return Ok(Some(frame_new(built)?))
 
 fn sql_query_rows(db: Db, query: Text, params: List[SqlValue]) -> Result[List[SqlRow], StdError]:

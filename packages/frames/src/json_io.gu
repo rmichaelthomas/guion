@@ -1065,7 +1065,7 @@ fn native_column(part: CsvColumn, nested: Bool) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # `records` and JSON lines read by the runtime in one pass over the bytes.
 fn native_frame(data: Bytes, o: JsonReadOptions, lines: Bool, path: Text) -> Result[Frame, StdError]:

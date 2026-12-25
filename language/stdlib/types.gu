@@ -43,7 +43,8 @@ pub record HtmlNodes:
 
 # One column built from the buffers of every record batch of an Arrow file (`native_arrow_column`): `ok` false means the
 # caller reads the file the long way; only the arrays of the column's kind have its length, and `valid` is empty when
-# every row is present.
+# every row is present. A text column is `codes` into `dictionary`, or for one of mostly distinct texts `offsets` and
+# `data` (the rows' bytes end to end) with the other two empty.
 pub record ColumnParts:
     ok: Bool
     ints: Array[i64]
@@ -52,6 +53,8 @@ pub record ColumnParts:
     codes: Array[i64]
     dictionary: List[Text]
     valid: Array[bool]
+    offsets: Array[i64]
+    data: Bytes
 
 # The cells of one worksheet, as the frames package's `read_excel` reads them (`native_xlsx_sheet`): the last row and
 # column that hold a cell (0 for none), the kind and value of every cell of that range a column at a time, and the strings

@@ -850,7 +850,7 @@ fn ar_indices(batch: ArBatch, field: ArField, index: Int, length: Int, valid: Ar
 fn ar_text_decoded(data: Bytes, offsets: Array[i64], valid: Array[bool], name: Text) -> Result[Column, StdError]:
     match native_bytes_text_column(data, offsets, "utf-8", 0):
         Ok(found):
-            return column_from_codes(name, found.codes, found.unique, valid)
+            return column_from_distinct(name, found.codes, found.unique, valid)
         Err(problem):
             if limit_error(problem):
                 return Err(problem)
@@ -874,7 +874,7 @@ fn ar_text_decoded(data: Bytes, offsets: Array[i64], valid: Array[bool], name: T
                         return Err(again)
                     return Err(ar_value_fail("column `" + name + "`: " + problem.message))
                 Ok(found):
-                    return column_from_codes(name, found.codes, found.unique, valid)
+                    return column_from_distinct(name, found.codes, found.unique, valid)
 
 # A column of strings or bytes from offsets and data.
 fn ar_binary_column(batch: ArBatch, field: ArField, length: Int, nulls: Int, b: Int, wide: Bool, text: Bool) -> Result[Column, StdError]:
@@ -1916,7 +1916,14 @@ fn ar_whole_columns(fields: List[ArField], picked: List[Bool], bodies: List[Byte
                 set plan = list_push(plan, batch[at])
                 set at = at + 1
         let kind = ar_whole_kind(field)
-        let parts = native_arrow_column(bodies, array_i64(plan), kind, limit)
+        var asked = kind
+        if kind == 3 or kind == 4:
+            # The tens say which form a text column takes: see `column_text_form`.
+            if column_text_form() == 0:
+                set asked = kind + 10
+            else if column_text_form() == 1:
+                set asked = kind + 20
+        let parts = native_arrow_column(bodies, array_i64(plan), asked, limit)
         if not parts.ok:
             return Ok(None)
         if field.code == 10:
@@ -1932,10 +1939,12 @@ fn ar_whole_columns(fields: List[ArField], picked: List[Bool], bodies: List[Byte
             set columns = list_push(columns, column_from_f64(field.name, parts.floats, parts.valid))
         else if kind == 2:
             set columns = list_push(columns, column_from_bool(field.name, parts.flags, parts.valid))
+        else if array_size(parts.offsets) > 0:
+            set columns = list_push(columns, column_packed_from(field.name, parts.offsets, parts.data, parts.valid))
         else if array_size(parts.codes) == 0:
             set columns = list_push(columns, column_from_codes(field.name, ar_no_ints(), [], ar_no_flags())?)
         else:
-            set columns = list_push(columns, column_from_codes(field.name, parts.codes, parts.dictionary, parts.valid)?)
+            set columns = list_push(columns, column_from_distinct(field.name, parts.codes, parts.dictionary, parts.valid)?)
         set slot = slot + 1
     return Ok(Some(columns))
 
@@ -2358,7 +2367,7 @@ fn ar_merge_texts(chunks: List[Column]) -> Result[Column, StdError]:
     var valid = ar_no_flags()
     if missing:
         set valid = array_concat(masks)
-    return column_from_codes(column_name(chunks[0]), array_concat(parts), uniques, valid)
+    return column_from_distinct(column_name(chunks[0]), array_concat(parts), uniques, valid)
 
 fn ar_all_epochs(count: Int) -> List[Int]:
     var out: List[Int] = []

@@ -96,7 +96,7 @@ pub record PackedTexts:
 
 # Which form new text columns take: 0 by the rule above, 1 offsets and bytes wherever they fit,
 # 2 the dictionary only. The tests run the package's suite with it at 1 and at 2.
-fn text_form() -> Int:
+pub fn column_text_form() -> Int:
     return 0
 
 # The most bytes a column held as offsets and bytes may have; a longer one keeps its dictionary.
@@ -127,9 +127,9 @@ pub fn column_packed_from(name: Text, offsets: Array[i64], data: Bytes, valid: A
     return Column(name, "text", no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, no_children(), no_meta())
 
 fn wants_packed(rows: Int, distinct: Int) -> Bool:
-    if text_form() == 1:
+    if column_text_form() == 1:
         return rows > 0
-    if text_form() == 2:
+    if column_text_form() == 2:
         return false
     return rows >= 65536 and distinct * 2 >= rows
 
@@ -189,8 +189,8 @@ pub fn column_packed_stack(columns: List[Column]) -> Option[Column]:
 pub fn column_from_text_bytes(name: Text, offsets: Array[i64], data: Bytes, valid: Array[bool]) -> Result[Column, StdError]:
     let made = column_packed_from(name, offsets, data, valid)
     let rows = array_size(offsets) - 1
-    var keep = text_form() == 1
-    if text_form() == 0 and rows >= 65536:
+    var keep = column_text_form() == 1
+    if column_text_form() == 0 and rows >= 65536:
         set keep = array_get(column_packed_op(made, 16, no_texts(), [])?.ints, 0) == 1
     if keep and rows > 0 and len(data) <= packed_limit():
         let checked = column_packed_op(made, 9, [""], [])?
@@ -198,6 +198,29 @@ pub fn column_from_text_bytes(name: Text, offsets: Array[i64], data: Bytes, vali
     let found = column_packed_op(made, 12, no_texts(), [])?
     let texts = native_bytes_text_column(found.data, found.offsets, "utf-8", 0)?
     return Ok(text_column(name, found.ints, texts.unique, valid))
+
+# A text column read from cells: row `i` is `data` cut by `offsets`, its end trimmed by `trim` as
+# `native_bytes_text_column` trims, in `encoding`. `None` when the column is to have a dictionary
+# (it repeats, it is short) or this reading does not take it (another encoding, a cell that is not
+# text): the caller reads it with `native_bytes_text_column`, which also says what is wrong.
+pub fn column_text_cells(name: Text, data: Bytes, offsets: Array[i64], trim: Int, encoding: Text) -> Option[Column]:
+    let rows = array_size(offsets) - 1
+    let form = column_text_form()
+    if form == 2 or rows <= 0 or (form == 0 and rows < 65536):
+        return None
+    var latin = 0
+    if encoding == "latin-1" or encoding == "latin1" or encoding == "iso-8859-1":
+        set latin = 1
+    else if encoding != "utf-8" and encoding != "utf8":
+        return None
+    var always = 0
+    if form == 1:
+        set always = 1
+    match native_packed_text(17, data, offsets, array_i64_zeros([0]), no_texts(), [trim, latin, always], packed_limit()):
+        Ok(made):
+            return Some(column_packed_from(name, made.offsets, made.data, no_flags()))
+        Err(problem):
+            return None
 
 # The column in dictionary form, whichever form it is in.
 pub fn column_coded(column: Column) -> Column:
@@ -270,8 +293,29 @@ pub fn column_from_codes(name: Text, codes: Array[i64], dictionary: List[Text], 
             return Err(frame_error("E_FRAME_SHAPE", "column `" + name + "` row " + int_to_text(row) + " has code " + int_to_text(array_get(codes, row)) + ", outside the dictionary of " + int_to_text(len(dictionary))))
     # A mask with every row present changes no code; one with a missing row puts code 0 there.
     if array_size(valid) != 0 and not array_all(valid):
-        return Ok(text_built(name, array_where(valid, codes, array_i64_zeros([count])), dictionary, valid))
-    return Ok(text_built(name, codes, dictionary, valid))
+        return Ok(text_column(name, array_where(valid, codes, array_i64_zeros([count])), dictionary, valid))
+    return Ok(text_column(name, codes, dictionary, valid))
+
+# Whether the dictionary of a column is exactly its present rows' distinct texts in order of first
+# appearance, which is what offsets and bytes give back.
+fn in_first_appearance(column: Column) -> Bool:
+    var present = column.codes
+    if array_size(column.valid) > 0:
+        set present = array_filter(column.codes, column.valid)
+    if array_size(present) == 0:
+        return len(column.dictionary) == 0
+    if array_max(present) + 1 != len(column.dictionary):
+        return false
+    return array_all(array_eq(array_factorize(present), present))
+
+# `column_from_codes` for what a reader found: the column takes offsets and bytes when its shape
+# calls for them and doing so loses nothing of the dictionary (an entry no row uses, or another
+# order, keeps it).
+pub fn column_from_distinct(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Result[Column, StdError]:
+    let made = column_from_codes(name, codes, dictionary, valid)?
+    if wants_packed(column_len(made), len(dictionary)) and in_first_appearance(made):
+        return Ok(text_built(name, made.codes, made.dictionary, made.valid))
+    return Ok(made)
 
 pub fn column_i64(name: Text, values: List[Int]) -> Column:
     return column_from_i64(name, array_i64(values), no_flags())

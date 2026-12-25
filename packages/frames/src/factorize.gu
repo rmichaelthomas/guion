@@ -42,6 +42,8 @@ pub fn column_factorize(column: Column, sort: Bool) -> Result[Factorized, StdErr
             set order = array_argsort(array_to_i64(column_flags(uniques)))
         else if kind == "category":
             set order = array_argsort(column_codes(uniques))
+        else if column_packed(uniques):
+            set order = array_argsort(unwrap(column_packed_op(uniques, 13, [], [])).ints)
         else if kind == "text" or kind == "json":
             var entries: List[Text] = []
             var item = 0

@@ -859,6 +859,14 @@ fn sas_text_column(name: Text, m: Bytes, rows: Int, rl: Int, offset: Int, width:
     var label = codec.label
     if codec.page != 0:
         set label = "latin-1"
+    else:
+        match column_text_cells(name, cells, bounds, 2, label):
+            Some(column):
+                if not blank_missing:
+                    return Ok(column)
+                return Ok(column_with_valid(column, array_gt_scalar(unwrap(column_packed_op(column, 5, [], [])).ints, 0)))
+            None:
+                let dictionary_form = true
     var found = native_bytes_text_column(cells, bounds, label, 2)?
     if codec.page != 0:
         set found = sas_remap(found, codec.page)?
