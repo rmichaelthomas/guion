@@ -57,6 +57,7 @@ fn int_of(value: &Value, span: Span) -> Result<i64, RuntimeError> {
 
 /// How many leading rows decide whether a column is mostly distinct.
 const SAMPLED_ROWS: usize = 65_536;
+const GLANCE_ROWS: usize = 4096;
 
 /// The rows of a packed column, checked.
 struct Rows<'a> {
@@ -493,25 +494,15 @@ pub(crate) fn packed_text(
             };
             &cell[..keep]
         };
-        if !always {
-            let sampled = count.min(SAMPLED_ROWS);
-            let mut seen = std::collections::HashSet::with_capacity(sampled);
-            let mut repeats = 0;
-            for row in 0..sampled {
-                // Once more than half are repeats, the column cannot be half distinct.
-                if !seen.insert(cell(row)) {
-                    repeats += 1;
-                    if repeats > sampled / 2 {
-                        break;
-                    }
-                }
-            }
-            if repeats > sampled / 2 {
-                return Ok(refuse(
-                    "E_DICTIONARY",
-                    "the column repeats enough for a dictionary",
-                ));
-            }
+        // A glance at the first rows leaves a column that repeats to the dictionary at once.
+        if !always
+            && !(crate::csv_table::mostly_distinct(count, GLANCE_ROWS, cell)
+                && crate::csv_table::mostly_distinct(count, SAMPLED_ROWS, cell))
+        {
+            return Ok(refuse(
+                "E_DICTIONARY",
+                "the column repeats enough for a dictionary",
+            ));
         }
         let bad = std::sync::atomic::AtomicBool::new(false);
         let made = make_texts(count, max, |row, out, _| {
