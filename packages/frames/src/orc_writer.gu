@@ -188,17 +188,22 @@ record OwFramed:
 fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed, StdError]:
     if codec == 0:
         return Ok(OwFramed(data, []))
-    var pieces: List[Bytes] = []
-    var starts: List[Int] = []
+    var raw: List[Bytes] = []
     var at = 0
-    var total = 0
     let size = len(data)
     while at < size:
         var stop = at + block
         if stop > size:
             set stop = size
-        let piece = bytes_slice(data, at, stop)
-        let packed = ow_compress_block(piece, codec, level)?
+        set raw = list_push(raw, bytes_slice(data, at, stop))
+        set at = at + block
+    let squeezed = ow_compress_blocks(raw, codec, level)?
+    var pieces: List[Bytes] = []
+    var starts: List[Int] = []
+    var total = 0
+    var k = 0
+    for piece in raw:
+        let packed = squeezed[k]
         set starts = list_push(starts, total)
         if codec == 3 or len(packed) >= len(piece):
             set pieces = list_push(pieces, ow_chunk_header(len(piece), true))
@@ -208,9 +213,36 @@ fn ow_frame(data: Bytes, codec: Int, level: Int, block: Int) -> Result[OwFramed,
             set pieces = list_push(pieces, ow_chunk_header(len(packed), false))
             set pieces = list_push(pieces, packed)
             set total = total + 3 + len(packed)
-        set at = at + block
+        set k = k + 1
     set starts = list_push(starts, total)
     return Ok(OwFramed(bytes_join(pieces), starts))
+
+record OwBlock:
+    piece: Bytes
+    codec: Int
+    level: Int
+
+fn ow_compress_one(b: OwBlock) -> Result[Bytes, StdError]:
+    return ow_compress_block(b.piece, b.codec, b.level)
+
+# Every block compressed. The blocks are independent, so zlib and Zstandard, which take most of the time of a write, share
+# them out over the threads; the bytes are the same as one after another.
+fn ow_compress_blocks(raw: List[Bytes], codec: Int, level: Int) -> Result[List[Bytes], StdError]:
+    var out: List[Bytes] = []
+    if len(raw) < 4 or (codec != 1 and codec != 5):
+        for piece in raw:
+            set out = list_push(out, ow_compress_block(piece, codec, level)?)
+        return Ok(out)
+    var blocks: List[OwBlock] = []
+    for piece in raw:
+        set blocks = list_push(blocks, OwBlock(piece, codec, level))
+    let made = parallel_map(blocks, ow_compress_one, 8)
+    if not is_ok(made):
+        let problem = error(made)
+        return Err(StdError(task_code(problem), task_message(problem), "", 0, 0))
+    for result in unwrap(made):
+        set out = list_push(out, result?)
+    return Ok(out)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Statistics
