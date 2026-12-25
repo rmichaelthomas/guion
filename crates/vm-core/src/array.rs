@@ -3,6 +3,7 @@
 //! its element type: integers that do not fit raise `R_ARRAY_CONVERSION` or
 //! `R_ARRAY_OVERFLOW`, and floats are always finite.
 
+use crate::parallel::{for_each_chunk_mut, threads_for_elements};
 use guion_model::{
     shape_size, ArrayData, ArrayFunction, ArrayValue, BigInt, ElementType, Float64, Shared, Value,
     MAX_ARRAY_RANK,
@@ -611,11 +612,23 @@ fn from_bytes<T: Element>(bytes: &[u8], charge: &mut Charge<'_>) -> Result<Value
             ),
         );
     }
-    let mut data = alloc::<T>(charge, 1, bytes.len() / width)?;
-    for chunk in bytes.chunks_exact(width) {
-        data.push(T::read_le(chunk)?);
-    }
-    new_array(vec![data.len()], T::wrap(data))
+    let count = bytes.len() / width;
+    let mut data = alloc::<T>(charge, 1, count)?;
+    // Chunks fail in index order, so the error is the first one a single pass would meet.
+    for_each_chunk_mut(
+        &mut data.spare_capacity_mut()[..count],
+        threads_for_elements(count),
+        |offset, chunk| {
+            let raw = bytes[offset * width..].chunks_exact(width);
+            for (slot, raw) in chunk.iter_mut().zip(raw) {
+                slot.write(T::read_le(raw)?);
+            }
+            Ok::<(), ArrayError>(())
+        },
+    )?;
+    // SAFETY: every chunk succeeded, so each of the `count` slots was written.
+    unsafe { data.set_len(count) };
+    new_array(vec![count], T::wrap(data))
 }
 
 fn to_bytes(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<Value, ArrayError> {
@@ -623,8 +636,18 @@ fn to_bytes(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<Value, ArrayE
     charge(std::mem::size_of::<Vec<u8>>().saturating_add(len))?;
     let mut out = Vec::with_capacity(len);
     with_element!(array.element(), T => {
-        for item in T::items(&array.data) {
-            item.write_le(&mut out);
+        let items = T::items(&array.data);
+        if cfg!(target_endian = "little") {
+            // SAFETY: every element type is a plain number or `bool`, without padding, so its
+            // memory is initialized bytes, and on this target they are its little-endian form.
+            let raw = unsafe {
+                std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items))
+            };
+            out.extend_from_slice(raw);
+        } else {
+            for item in items {
+                item.write_le(&mut out);
+            }
         }
     });
     Ok(Value::Bytes(Shared::new(out)))
@@ -695,6 +718,29 @@ fn transpose<T: Element>(array: &ArrayValue, charge: &mut Charge<'_>) -> Result<
     let mut data = alloc::<T>(charge, rank, source.len())?;
     if rank <= 1 {
         data.extend_from_slice(source);
+        return new_array(out_shape, T::wrap(data));
+    }
+    if rank == 2 && !source.is_empty() {
+        // The output is `cols` runs of `rows` elements, each a column of the source.
+        let (rows, cols) = (shape[0], shape[1]);
+        let size = source.len();
+        let out = &mut data.spare_capacity_mut()[..size];
+        let filled: Result<(), std::convert::Infallible> =
+            for_each_chunk_mut(out, threads_for_elements(size), |offset, chunk| {
+                let (mut column, mut row) = (offset / rows, offset % rows);
+                for slot in chunk {
+                    slot.write(source[row * cols + column]);
+                    row += 1;
+                    if row == rows {
+                        row = 0;
+                        column += 1;
+                    }
+                }
+                Ok(())
+            });
+        let Ok(()) = filled;
+        // SAFETY: the chunks tile `0..size` and each closure call writes every slot of its chunk.
+        unsafe { data.set_len(size) };
         return new_array(out_shape, T::wrap(data));
     }
     // Source strides read in output-axis order.
