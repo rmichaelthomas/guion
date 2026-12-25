@@ -216,6 +216,7 @@ pub(super) fn encode(
         "png" => still().and_then(|i| guion_image::encode_png(i, number(first.min(9)))),
         "jpeg" => still().and_then(|i| guion_image::encode_jpeg(i, number(first), second != 0)),
         "bmp" => still().and_then(|i| guion_image::encode_bmp(i, &limits)),
+        "webp" => still().and_then(|i| guion_image::encode_webp(i, &limits)),
         "gif" => {
             guion_image::encode_gif(&frames, u16::try_from(first).unwrap_or(u16::MAX), &limits)
         }

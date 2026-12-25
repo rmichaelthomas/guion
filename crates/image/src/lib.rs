@@ -404,6 +404,11 @@ pub fn metadata(data: &[u8], limits: &Limits) -> Result<Metadata, Error> {
     Ok(out)
 }
 
+/// A lossless WebP.
+pub fn encode_webp(image: &Image, limits: &Limits) -> Result<Vec<u8>, Error> {
+    webp::encode::encode(image, limits)
+}
+
 pub fn encode_png(image: &Image, level: u32) -> Result<Vec<u8>, Error> {
     png::encode(image, level)
 }

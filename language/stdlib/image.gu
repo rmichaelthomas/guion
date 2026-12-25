@@ -1,7 +1,6 @@
-# Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, and WebP (lossy,
-# lossless, alpha and animated) decoded, with the header of all of those, HEIC and AVIF read
-# without decoding (artifact format 118; pure, and the same in
-# the browser VM).
+# Still images: PNG (and APNG), JPEG, GIF, BMP and TIFF, decoded and encoded, WebP written
+# lossless and decoded (lossy, lossless, alpha and animated), with the header of all of those, HEIC
+# and AVIF read without decoding (artifact format 118; pure, and the same in the browser VM).
 #
 # An `Image` is its size, its `layout` and its `pixels`, rows from the top without padding. The
 # layouts are "gray8", "graya8", "rgb8", "rgba8", "gray16", "graya16", "rgb16", "rgba16" (16-bit
@@ -100,6 +99,10 @@ pub fn image_encode_gif(frames: List[ImageFrame], loops: Int = 0) -> Result[Byte
 # 24 bits, or 32 with alpha.
 pub fn image_encode_bmp(image: Image) -> Result[Bytes, StdError]:
     return native_image_encode([ImageFrame(image, 0)], "bmp", [0, 0])
+
+# Lossless: every pixel reads back as it was, at 8 bits a sample.
+pub fn image_encode_webp(image: Image) -> Result[Bytes, StdError]:
+    return native_image_encode([ImageFrame(image, 0)], "webp", [0, 0])
 
 # Each image as a page. With `compress` the pages are Deflate-compressed.
 pub fn image_encode_tiff(pages: List[Image], compress: Bool = true) -> Result[Bytes, StdError]:
