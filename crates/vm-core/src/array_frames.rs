@@ -65,25 +65,69 @@ pub(crate) fn fill_index(
     let cap = if limit >= 1 { limit } else { n as i128 + 1 };
     let forward = function == ArrayFunction::FfillIndex;
     let mut out = vec![-1i64; n];
-    let mut source = -1i64;
-    let mut run = 0i128;
-    for step in 0..n {
-        let at = if forward { step } else { n - 1 - step };
-        if valid[at] {
-            source = at as i64;
-            run = 0;
-            out[at] = source;
-        } else {
-            run += 1;
-            let position = at as i64;
-            let mut allowed = source >= 0 && run <= cap;
-            if allowed && area == 1 {
-                allowed = position > first && position < last;
-            } else if allowed && area == 2 {
-                allowed = position < first || position > last;
+    // Fills the rows from `base`, coming from the present row `source` (or none) with `run`
+    // missing rows between them.
+    let fill = |base: usize, part: &mut [i64], mut source: i64, mut run: i128| {
+        let len = part.len();
+        for step in 0..len {
+            let inside = if forward { step } else { len - 1 - step };
+            let at = base + inside;
+            if valid[at] {
+                source = at as i64;
+                run = 0;
+                part[inside] = source;
+            } else {
+                run += 1;
+                let position = at as i64;
+                let mut allowed = source >= 0 && run <= cap;
+                if allowed && area == 1 {
+                    allowed = position > first && position < last;
+                } else if allowed && area == 2 {
+                    allowed = position < first || position > last;
+                }
+                part[inside] = if allowed { source } else { -1 };
             }
-            out[at] = if allowed { source } else { -1 };
         }
+    };
+    let threads = crate::parallel::threads_for_elements(n);
+    if threads <= 1 {
+        fill(0, &mut out, -1, 0);
+    } else {
+        // Each part starts from what the rows before it (after it, filling backward) left:
+        // found in one pass over the parts in the direction of the fill.
+        let size = n.div_ceil(threads * 4).max(1);
+        let mut parts: Vec<_> = out.chunks_mut(size).enumerate().collect();
+        if !forward {
+            parts.reverse();
+        }
+        let (mut source, mut run) = (-1i64, 0i128);
+        let mut queued = Vec::with_capacity(parts.len());
+        for (index, part) in parts {
+            let base = index * size;
+            let rows = &valid[base..base + part.len()];
+            let len = rows.len();
+            queued.push((base, part, source, run));
+            let present = if forward {
+                rows.iter().rposition(|present| *present)
+            } else {
+                rows.iter().position(|present| *present)
+            };
+            match present {
+                Some(found) => {
+                    source = (base + found) as i64;
+                    run = if forward { len - 1 - found } else { found } as i128;
+                }
+                None => run += len as i128,
+            }
+        }
+        let queue = std::sync::Mutex::new(queued.into_iter());
+        crate::parallel::run_on_pool(threads, &|| loop {
+            let next = queue.lock().unwrap_or_else(|held| held.into_inner()).next();
+            let Some((base, part, source, run)) = next else {
+                return;
+            };
+            fill(base, part, source, run);
+        });
     }
     finish(vec![n], out)
 }
@@ -925,5 +969,41 @@ mod factorize_tests {
         let out = with_forced_threads(8, || factorize_keys(&items, &mut charge, &mut held))
             .expect("factorize");
         assert_eq!(out, items);
+    }
+}
+
+#[cfg(test)]
+mod fill_index_tests {
+    use super::*;
+
+    /// The picks are those of one thread, for every limit, area and direction.
+    #[test]
+    fn threads_do_not_change_the_fill() {
+        let n = 200_003;
+        let valid: Vec<bool> = (0..n)
+            .map(|row| row > 40 && row % 977 < 3 && !(60_000..150_000).contains(&row))
+            .collect();
+        let array = Value::Array(guion_model::Shared::new(ArrayValue {
+            shape: vec![n],
+            data: guion_model::ArrayData::Bool(valid),
+        }));
+        for function in [ArrayFunction::FfillIndex, ArrayFunction::BfillIndex] {
+            for limit in [0i64, 1, 5_000] {
+                for area in [0i64, 1, 2] {
+                    let args = [
+                        array.clone(),
+                        Value::Int(guion_model::BigInt::from_i64(limit)),
+                        Value::Int(guion_model::BigInt::from_i64(area)),
+                    ];
+                    let run = |threads| {
+                        crate::parallel::with_forced_threads(threads, || {
+                            let mut charge = |_: usize| Ok(());
+                            fill_index(function, &args, &mut charge).expect("fills")
+                        })
+                    };
+                    assert_eq!(run(1), run(7), "{function:?} {limit} {area}");
+                }
+            }
+        }
     }
 }
