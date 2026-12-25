@@ -456,6 +456,12 @@ pub fn column_from_distinct(name: Text, codes: Array[i64], dictionary: List[Text
         return Ok(text_built(name, made.codes, made.dictionary, made.valid))
     return Ok(made)
 
+# `column_from_distinct` for codes a native reader made: with no missing row they are inside the dictionary.
+pub fn column_from_native(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Result[Column, StdError]:
+    if array_size(valid) == 0 and not wants_packed(array_size(codes), len(dictionary)):
+        return Ok(text_column(name, codes, dictionary, valid))
+    return column_from_distinct(name, codes, dictionary, valid)
+
 pub fn column_i64(name: Text, values: List[Int]) -> Column:
     return column_from_i64(name, array_i64(values), no_flags())
 

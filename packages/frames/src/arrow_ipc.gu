@@ -625,16 +625,19 @@ fn ar_buffer_plain(batch: ArBatch, index: Int) -> Result[Bytes, StdError]:
 
 # The bytes a record batch holds once its buffers are unpacked: the lengths of the plain buffers and the sizes the packed ones say.
 fn ar_inflated_size(batch: ArBatch) -> Int:
+    return ar_inflated_size_at(batch, 0, len(batch.body))
+
+# The same for a batch whose body is the `body` bytes of `batch.body` from `base`.
+fn ar_inflated_size_at(batch: ArBatch, base: Int, body: Int) -> Int:
     var total = 0
     var index = 0
     let count = array_size(batch.bufs) // 2
-    let body = len(batch.body)
     while index < count:
         let offset = array_get(batch.bufs, 2 * index)
         let length = array_get(batch.bufs, 2 * index + 1)
         if offset >= 0 and length >= 0 and offset <= body and length <= body - offset:
             if batch.codec >= 0 and length >= 8:
-                let prefix = array_get(array_i64_from_bytes(bytes_slice(batch.body, offset, offset + 8)), 0)
+                let prefix = array_get(array_i64_from_bytes(bytes_slice(batch.body, base + offset, base + offset + 8)), 0)
                 if prefix > 0:
                     set total = total + prefix
                 else:
@@ -1860,6 +1863,12 @@ fn ar_whole_kind(field: ArField) -> Int:
         return 4
     return -1
 
+fn ar_all_picked(picked: List[Bool]) -> Bool:
+    for pick in picked:
+        if not pick:
+            return false
+    return true
+
 fn ar_all_whole(fields: List[ArField], picks: List[Int]) -> Bool:
     if len(picks) == 0:
         return false
@@ -1871,7 +1880,7 @@ fn ar_all_whole(fields: List[ArField], picks: List[Int]) -> Bool:
 # What `native_arrow_column` needs of one batch for each picked field, in the order of the fields: ten numbers for each
 # (the body, rows, nulls, codec, and the offset and length of its three buffers). An empty list is a batch that is not
 # as the schema says, which the batch-by-batch decoder words.
-fn ar_whole_plan(batch: ArBatch, fields: List[ArField], picked: List[Bool], body: Int, rows: Int) -> Result[List[Int], StdError]:
+fn ar_whole_plan(batch: ArBatch, fields: List[ArField], picked: List[Bool], body: Int, rows: Int, base: Int, size: Int) -> Result[List[Int], StdError]:
     var plan: List[Int] = []
     var current = ArPos(0, 0, 0)
     var index = 0
@@ -1889,7 +1898,12 @@ fn ar_whole_plan(batch: ArBatch, fields: List[ArField], picked: List[Bool], body
             var buffer = 0
             while buffer < 3:
                 if buffer < count:
-                    set plan = list_concat(plan, [array_get(batch.bufs, 2 * (current.buf + buffer)), array_get(batch.bufs, 2 * (current.buf + buffer) + 1)])
+                    let offset = array_get(batch.bufs, 2 * (current.buf + buffer))
+                    let extent = array_get(batch.bufs, 2 * (current.buf + buffer) + 1)
+                    # a buffer outside the body is for the batch-by-batch decoder to word
+                    if offset < 0 or extent < 0 or offset > size or extent > size - offset:
+                        return Ok([])
+                    set plan = list_concat(plan, [base + offset, extent])
                 else:
                     set plan = list_concat(plan, [0, 0])
                 set buffer = buffer + 1
@@ -1944,7 +1958,7 @@ fn ar_whole_columns(fields: List[ArField], picked: List[Bool], bodies: List[Byte
         else if array_size(parts.codes) == 0:
             set columns = list_push(columns, column_from_codes(field.name, ar_no_ints(), [], ar_no_flags())?)
         else:
-            set columns = list_push(columns, column_from_distinct(field.name, parts.codes, parts.dictionary, parts.valid)?)
+            set columns = list_push(columns, column_from_native(field.name, parts.codes, parts.dictionary, parts.valid)?)
         set slot = slot + 1
     return Ok(Some(columns))
 
@@ -2118,19 +2132,32 @@ fn ar_read_src(data: Bytes, wanted: List[Text], use_pandas: Bool, path: Text, to
                             if known.big_endian:
                                 set record_swaps = ar_swaps_of(known.fields)
                             var batch = ar_no_batch()
-                            if ranged:
+                            # A batch read by whole columns is used where it lies: in the bytes already held, or
+                            # in one read of its body when every column is wanted. Neither is copied again.
+                            var base = 0
+                            var held = 0 - 1
+                            if ranged and plain and message.body_len <= source_span_limit() and ar_all_picked(picked):
+                                set batch = ar_batch_with(source_read_span(path, total, message.body_start, message.body_len)?, message, message.header, record_swaps)?
+                                set held = message.body_len
+                            else if ranged:
                                 set batch = ar_batch_ranged(path, total, message, message.header, known.fields, picked, record_swaps)?
+                            else if plain:
+                                set batch = ar_batch_with(data, message, message.header, record_swaps)?
+                                set base = message.body_start
+                                set held = message.body_len
                             else:
                                 set batch = ar_batch_of(data, message, message.header, record_swaps)?
+                            if held < 0:
+                                set held = len(batch.body)
                             let batch_rows = arfb_int(message.fb, message.header, 0, 8, true, 0)
                             set zero_rows = zero_rows + batch_rows
-                            set inflated = inflated + ar_inflated_size(batch)
+                            set inflated = inflated + ar_inflated_size_at(batch, base, held)
                             if inflated > memory // 2:
                                 return Err(ar_fail("the buffers of the file hold " + int_to_text(inflated) + " bytes once unpacked, too much for the run's allocation limit (" + int_to_text(memory) + " bytes; raise allocation_limit_bytes in guion.toml [runtime])"))
                             if not batch.empty and array_size(batch.nodes) > 2 * size_all:
                                 return Err(ar_fail("a record batch with more nodes than the file has bytes"))
                             if plain:
-                                let plan = ar_whole_plan(batch, known.fields, picked, len(bodies), batch_rows)?
+                                let plan = ar_whole_plan(batch, known.fields, picked, len(bodies), batch_rows, base, held)?
                                 if len(plan) == 0:
                                     return ar_read_src(data, wanted, use_pandas, path, total, false)
                                 set plans = list_push(plans, plan)
