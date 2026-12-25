@@ -29,11 +29,12 @@ pub fn hw_text_heavy(c: Column) -> Bool:
     if column_kind(c) != "text" or column_len(c) == 0:
         return false
     var lens: List[Int] = []
-    for entry in column_dictionary(c):
+    let coded_c = column_coded(c)
+    for entry in column_dictionary(coded_c):
         set lens = list_push(lens, len(entry))
     if len(lens) == 0:
         return false
-    let codes = array_clip(column_codes(c), 0, len(lens) - 1)
+    let codes = array_clip(column_codes(coded_c), 0, len(lens) - 1)
     let sizes = array_take(array_i64(lens), codes)
     let present = column_valid(c)
     return array_sum(array_where(present, sizes, array_i64_full([column_len(c)], 0))) > hw_lazy_bytes()
@@ -538,7 +539,8 @@ pub fn hw_column(c: Column, opts: HdfWriteOptions) -> Result[HwCol, StdError]:
     return hw_column_with(c, opts, true)
 
 # `texts_as_cells` false: a text column's cells are not made as bytes of one width (a fixed frame keeps its texts as a pickle).
-pub fn hw_column_with(c: Column, opts: HdfWriteOptions, texts_as_cells: Bool) -> Result[HwCol, StdError]:
+pub fn hw_column_with(source: Column, opts: HdfWriteOptions, texts_as_cells: Bool) -> Result[HwCol, StdError]:
+    let c = column_coded(source)
     let kind = column_kind(c)
     let rows = column_len(c)
     let gaps = column_missing(c) > 0
@@ -1183,7 +1185,8 @@ fn hf_int_item(n: Int) -> Bytes:
     return w5_cat([hf_ints([138, 8]), w5_u(n, 8)])
 
 # The pickle fragments of a text column's cells, joined (a missing cell is NaN, as pandas keeps it).
-fn hf_text_body(c: Column) -> Result[Bytes, StdError]:
+fn hf_text_body(source: Column) -> Result[Bytes, StdError]:
+    let c = column_coded(source)
     let dictionary = column_dictionary(c)
     let rows = column_len(c)
     let valid = column_valid(c)
@@ -1296,7 +1299,8 @@ fn hf_text_make(c: Column, items: HfItems, a: Int, b: Int) -> fn() -> Result[Byt
     return made
 
 # The pickle of a text column as runs of bytes (the pieces `hf_object_pickle` joins), each made when the file is written.
-fn hf_text_runs(c: Column) -> Result[List[W5Lazy], StdError]:
+fn hf_text_runs(source: Column) -> Result[List[W5Lazy], StdError]:
+    let c = column_coded(source)
     let rows = column_len(c)
     let items = hf_items(column_dictionary(c))
     let d = len(column_dictionary(c))

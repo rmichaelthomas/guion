@@ -2248,6 +2248,7 @@ mod tests {
             FramesFunction::XmlRows,
             FramesFunction::HtmlTable,
             FramesFunction::ArrowText,
+            FramesFunction::PackedText,
         ] {
             assert_gated(Op::Frames(function), 118);
             assert_eq!(FramesFunction::from_code(function.code()), Some(function));
@@ -3819,17 +3820,23 @@ struct TextHeader {
     /// Capacity in bytes; the top bit marks text that appends may extend in place.
     capacity: usize,
     /// The number of Unicode scalars once counted, or `SCALARS_UNKNOWN`. Any thread that
-    /// counts stores the same number, so relaxed loads and stores suffice.
-    scalars: std::sync::atomic::AtomicUsize,
+    /// counts stores the same number, so relaxed loads and stores suffice. A count too large
+    /// for the field is never stored. It shares a word with `hash`, so that the header is four
+    /// words.
+    scalars: std::sync::atomic::AtomicU32,
     /// `TextMap::hash_key` of the bytes once computed, or `HASH_UNKNOWN`, cleared when an
     /// append changes them.
-    hash: std::sync::atomic::AtomicU64,
+    hash: std::sync::atomic::AtomicU32,
 }
 
 const TEXT_HEADER_BYTES: usize = std::mem::size_of::<TextHeader>();
 const TEXT_GROWABLE: usize = 1 << (usize::BITS - 1);
-const SCALARS_UNKNOWN: usize = usize::MAX;
-const HASH_UNKNOWN: u64 = 0;
+const SCALARS_UNKNOWN: u32 = u32::MAX;
+const HASH_UNKNOWN: u32 = 0;
+/// Every text pays for a longer header. With a fifth word, replacing a million 19-byte texts took
+/// a third longer. (A build with debug assertions also records the owning thread.)
+#[cfg(not(debug_assertions))]
+const _: () = assert!(TEXT_HEADER_BYTES <= 4 * std::mem::size_of::<u64>());
 
 // SAFETY: the bytes are mutated only through `&mut SharedText` while the count is one, and the
 // count follows the rules in the `shared` module.
@@ -3861,8 +3868,8 @@ impl SharedText {
                 count: HybridCount::new(),
                 len: text.len(),
                 capacity: capacity | if growable { TEXT_GROWABLE } else { 0 },
-                scalars: std::sync::atomic::AtomicUsize::new(SCALARS_UNKNOWN),
-                hash: std::sync::atomic::AtomicU64::new(HASH_UNKNOWN),
+                scalars: std::sync::atomic::AtomicU32::new(SCALARS_UNKNOWN),
+                hash: std::sync::atomic::AtomicU32::new(HASH_UNKNOWN),
             });
             std::ptr::copy_nonoverlapping(text.as_ptr(), raw.add(TEXT_HEADER_BYTES), text.len());
         }
@@ -3903,12 +3910,14 @@ impl SharedText {
             .scalars
             .load(std::sync::atomic::Ordering::Relaxed);
         if scalars != SCALARS_UNKNOWN {
-            return scalars;
+            return scalars as usize;
         }
         let scalars = self.chars().count();
-        self.header()
-            .scalars
-            .store(scalars, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(stored) = u32::try_from(scalars) {
+            self.header()
+                .scalars
+                .store(stored, std::sync::atomic::Ordering::Relaxed);
+        }
         scalars
     }
 
@@ -3921,12 +3930,13 @@ impl SharedText {
             .hash
             .load(std::sync::atomic::Ordering::Relaxed);
         if cached != HASH_UNKNOWN {
-            return cached;
+            return u64::from(cached);
         }
+        // `hash_key` is 32 bits wide, so nothing is lost.
         let hash = TextMap::hash_key(self);
         self.header()
             .hash
-            .store(hash, std::sync::atomic::Ordering::Relaxed);
+            .store(hash as u32, std::sync::atomic::Ordering::Relaxed);
         hash
     }
 
@@ -3952,9 +3962,14 @@ impl SharedText {
         // SAFETY: ASCII bytes are UTF-8.
         let text = unsafe { std::str::from_utf8_unchecked(bytes) };
         let made = Self::from(text);
-        made.header()
-            .scalars
-            .store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        // A length the count cannot hold stays unknown and is counted when it is asked for.
+        if let Ok(scalars) = u32::try_from(bytes.len()) {
+            if scalars != SCALARS_UNKNOWN {
+                made.header()
+                    .scalars
+                    .store(scalars, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         Some(made)
     }
 
@@ -4012,7 +4027,10 @@ impl SharedText {
             *(*text.0.as_ptr()).hash.get_mut() = HASH_UNKNOWN;
             let scalars = (*text.0.as_ptr()).scalars.get_mut();
             if *scalars != SCALARS_UNKNOWN {
-                *scalars += more.chars().count();
+                *scalars = u32::try_from(more.chars().count())
+                    .ok()
+                    .and_then(|more| scalars.checked_add(more))
+                    .unwrap_or(SCALARS_UNKNOWN);
             }
         }
         true
@@ -4697,13 +4715,14 @@ impl TextMap {
     }
 
     /// The hash of a key, valid for every map in this process. SipHash with a random key, as
-    /// in Python, so that input data cannot be crafted to collide.
+    /// in Python, so that input data cannot be crafted to collide. It is 32 bits wide, which a
+    /// text's header can remember beside its character count; a map compares keys that collide.
     #[inline]
     pub fn hash_key(key: &str) -> u64 {
         use std::hash::BuildHasher;
         static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> =
             std::sync::OnceLock::new();
-        STATE.get_or_init(Default::default).hash_one(key)
+        u64::from(STATE.get_or_init(Default::default).hash_one(key) as u32)
     }
 
     pub fn len(&self) -> usize {
@@ -7627,6 +7646,11 @@ pub enum FramesFunction {
     /// `Result[List[Bytes], StdError]` (format 118): the offsets and bytes of a text column as an
     /// Arrow file holds them. Pure.
     ArrowText,
+    /// `(op: Int, data: Bytes, offsets: Array[i64], picks: Array[i64], texts: List[Text],
+    /// ints: List[Int], max_bytes: Int)` -> `Result[PackedTexts, StdError]` (format 118): one
+    /// operation on a text column held as offsets and bytes, as the frames package keeps a column
+    /// of mostly distinct texts. Pure.
+    PackedText,
 }
 
 impl FramesFunction {
@@ -7697,12 +7721,13 @@ impl FramesFunction {
             | FramesFunction::Moments
             | FramesFunction::XmlRows
             | FramesFunction::HtmlTable
-            | FramesFunction::ArrowText => Self::XLSX_FIRST_FORMAT,
+            | FramesFunction::ArrowText
+            | FramesFunction::PackedText => Self::XLSX_FIRST_FORMAT,
             _ => Self::FIRST_FORMAT,
         }
     }
 
-    pub const ALL: [FramesFunction; 65] = [
+    pub const ALL: [FramesFunction; 66] = [
         FramesFunction::TimeLocalDatetime,
         FramesFunction::TimeZoneOffset,
         FramesFunction::TimeParseTimestamps,
@@ -7768,6 +7793,7 @@ impl FramesFunction {
         FramesFunction::XmlRows,
         FramesFunction::HtmlTable,
         FramesFunction::ArrowText,
+        FramesFunction::PackedText,
     ];
 
     pub fn code(self) -> u8 {
@@ -7842,6 +7868,7 @@ impl FramesFunction {
             FramesFunction::XmlRows => "XmlRows",
             FramesFunction::HtmlTable => "HtmlTable",
             FramesFunction::ArrowText => "ArrowText",
+            FramesFunction::PackedText => "PackedText",
             FramesFunction::RunningExtreme => "RunningExtreme",
             FramesFunction::RoundEven => "RoundEven",
             FramesFunction::Moments => "Moments",
@@ -7914,6 +7941,7 @@ impl FramesFunction {
                 | FramesFunction::XmlRows
                 | FramesFunction::HtmlTable
                 | FramesFunction::ArrowText
+                | FramesFunction::PackedText
                 | FramesFunction::PickleTexts
                 | FramesFunction::LzoCompress
                 | FramesFunction::BloscCompress
@@ -8016,6 +8044,15 @@ impl FramesFunction {
                 Type::List(Box::new(Type::Text)),
                 Type::Array(ElementType::I64),
                 Type::Array(ElementType::Bool),
+                Type::Int,
+            ],
+            FramesFunction::PackedText => vec![
+                Type::Int,
+                Type::Bytes,
+                Type::Array(ElementType::I64),
+                Type::Array(ElementType::I64),
+                Type::List(Box::new(Type::Text)),
+                Type::List(Box::new(Type::Int)),
                 Type::Int,
             ],
             FramesFunction::HtmlTable => {
@@ -8219,6 +8256,10 @@ impl FramesFunction {
             FramesFunction::ArrowColumn => Type::Record("ColumnParts".into()),
             FramesFunction::ArrowText => Type::Result(
                 Box::new(Type::List(Box::new(Type::Bytes))),
+                Box::new(Type::Record("StdError".into())),
+            ),
+            FramesFunction::PackedText => Type::Result(
+                Box::new(Type::Record("PackedTexts".into())),
                 Box::new(Type::Record("StdError".into())),
             ),
             FramesFunction::HtmlTable => Type::Result(

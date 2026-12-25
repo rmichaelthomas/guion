@@ -229,13 +229,24 @@ pub fn frame_key_column(frame: Frame, name: Text) -> Result[Column, StdError]:
     return Ok(column)
 
 fn merge_text(columns: List[Column]) -> Result[Column, StdError]:
+    var packed = false
+    for column in columns:
+        if column_packed(column):
+            set packed = true
+    if packed:
+        match column_packed_stack(columns):
+            Some(stacked):
+                return Ok(stacked)
+            None:
+                set packed = false
     var seen: Map[Text, Int] = {}
     var dictionary: List[Text] = []
     var parts: List[Array[i64]] = []
     var masks: List[Array[bool]] = []
     for column in columns:
         var mapping: List[Int] = []
-        for value in column_dictionary(column):
+        let coded_column = column_coded(column)
+        for value in column_dictionary(coded_column):
             match map_get(seen, value):
                 Some(code):
                     set mapping = list_push(mapping, code)
@@ -245,7 +256,7 @@ fn merge_text(columns: List[Column]) -> Result[Column, StdError]:
                     set dictionary = list_push(dictionary, value)
         if len(mapping) == 0:
             set mapping = list_push(mapping, 0)
-        set parts = list_push(parts, array_take(array_i64(mapping), column_codes(column)))
+        set parts = list_push(parts, array_take(array_i64(mapping), column_codes(coded_column)))
         set masks = list_push(masks, column_valid(column))
     return column_from_codes(column_name(columns[0]), array_concat(parts), dictionary, array_concat(masks))
 
@@ -549,7 +560,8 @@ pub fn frame_fill_bool(frame: Frame, name: Text, value: Bool) -> Result[Frame, S
 
 pub fn frame_fill_text(frame: Frame, name: Text, value: Text) -> Result[Frame, StdError]:
     let column = fillable(frame, name, "text")?
-    var dictionary = column_dictionary(column)
+    let coded_column = column_coded(column)
+    var dictionary = column_dictionary(coded_column)
     var code = -1
     var index = 0
     while index < len(dictionary):
@@ -559,7 +571,7 @@ pub fn frame_fill_text(frame: Frame, name: Text, value: Text) -> Result[Frame, S
     if code < 0:
         set code = len(dictionary)
         set dictionary = list_push(dictionary, value)
-    let filled = array_where(column_valid(column), column_codes(column), array_i64_full([frame.rows], code))
+    let filled = array_where(column_valid(column), column_codes(coded_column), array_i64_full([frame.rows], code))
     return frame_with_column(frame, column_from_codes(name, filled, dictionary, no_mask())?)
 
 # Whether two frames are equal: the same columns in the same order (name, kind, parameters and

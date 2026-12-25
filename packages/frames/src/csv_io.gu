@@ -160,7 +160,7 @@ fn column_of(part: CsvColumn) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 fn frame_of_parts(parts: List[CsvColumn], where: Text) -> Result[Frame, StdError]:
     var seen: Map[Text, Int] = {}
@@ -1126,11 +1126,18 @@ fn float_written(value: Float64, o: CsvWriteOptions) -> Result[Text, StdError]:
         set shown = text_replace_native(shown, ".", o.decimal)
     return Ok(shown)
 
-fn plan_of(column: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
+fn plan_of(raw: Column, o: CsvWriteOptions, special: List[Text], single: Bool, legacy_quote_empty: Bool) -> Result[CsvColumnPlan, StdError]:
     var entries: List[Text] = []
     var stamps: List[Text] = []
     var mode = 9
-    let kind = column_kind(column)
+    let kind = column_kind(raw)
+    # A text column of more distinct texts than a piece of the file has rows is written row by row (mode 6): its entries
+    # written ahead would be handed over whole with every piece. `stamps` says whether an empty text is quoted.
+    if kind == "text" and (column_packed(raw) or len(column_dictionary(raw)) > write_chunk_rows()):
+        if legacy_quote_empty:
+            set stamps = ["quote empty"]
+        return Ok(CsvColumnPlan(raw, 6, entries, stamps))
+    let column = column_coded(raw)
     if kind == "text":
         set mode = 1
         for entry in column_dictionary(column):
@@ -1197,6 +1204,12 @@ fn plan_cells(plan: CsvColumnPlan, from: Int, to: Int, o: CsvWriteOptions, speci
             set out = list_push(out, na_written)
         else if plan.mode == 1:
             set out = list_push(out, plan.entries[array_get(column.codes, row)])
+        else if plan.mode == 6:
+            let text = unwrap(column_get_text(column, row))
+            if text == "" and len(plan.stamps) > 0:
+                set out = list_push(out, o.quotechar + o.quotechar)
+            else:
+                set out = list_push(out, written_field(text, false, o, special, single)?)
         else if plan.mode == 2:
             if numeric_clash:
                 set out = list_push(out, written_field(int_to_text(array_get(column.ints, row)), true, o, special, single)?)

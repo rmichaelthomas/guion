@@ -226,7 +226,8 @@ fn iso_texts(column: Column, unit: Text) -> Result[List[Text], StdError]:
         set row = row + 1
     return Ok(out)
 
-fn json_plan(column: Column, o: JsonWriteOptions) -> Result[JsonPlan, StdError]:
+fn json_plan(raw: Column, o: JsonWriteOptions) -> Result[JsonPlan, StdError]:
+    let column = column_coded(raw)
     var entries: List[Text] = []
     var stamps: List[Text] = []
     var mode = 9
@@ -808,7 +809,8 @@ fn json_values_column(name: Text, values: List[Json], nested: Bool) -> Result[Co
     if kind == "bool":
         return Ok(column_from_bool(name, array_bool(flags), mask))
     let text = column_text(name, texts)
-    return column_from_codes(name, column_codes(text), column_dictionary(text), mask)
+    let coded_text = column_coded(text)
+    return column_from_codes(name, column_codes(coded_text), column_dictionary(coded_text), mask)
 
 fn json_list_column(name: Text, values: List[Json], nested: Bool) -> Result[Column, StdError]:
     var offsets: List[Int] = [0]
@@ -975,7 +977,8 @@ fn to_date_column(column: Column, o: JsonReadOptions) -> Column:
 fn numeric_text_column(column: Column) -> Column:
     if column_kind(column) != "text":
         return column
-    let entries = column_dictionary(column)
+    let coded_column = column_coded(column)
+    let entries = column_dictionary(coded_column)
     if len(entries) == 0 or contains_text(entries, ""):
         return column
     if column_missing(column) == column_len(column):
@@ -989,7 +992,7 @@ fn numeric_text_column(column: Column) -> Column:
     let numeric = unwrap(read)
     if column_missing(numeric) > 0:
         return column
-    let codes = column_codes(column)
+    let codes = column_codes(coded_column)
     if column_kind(numeric) == "i64":
         return column_from_i64(column_name(column), array_take(numeric.ints, codes), column.valid)
     if column_kind(numeric) == "f64":
@@ -1064,7 +1067,7 @@ fn native_column(part: CsvColumn, nested: Bool) -> Result[Column, StdError]:
         return Ok(column_from_f64(part.name, part.floats, part.valid))
     if part.kind == "bool":
         return Ok(column_from_bool(part.name, part.flags, part.valid))
-    return column_from_codes(part.name, part.codes, part.dictionary, part.valid)
+    return column_from_distinct(part.name, part.codes, part.dictionary, part.valid)
 
 # `records` and JSON lines read by the runtime in one pass over the bytes.
 fn native_frame(data: Bytes, o: JsonReadOptions, lines: Bool, path: Text) -> Result[Frame, StdError]:

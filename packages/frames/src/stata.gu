@@ -1838,7 +1838,8 @@ fn stw_encode(text: Text, utf8: Bool, column: Text) -> Result[Bytes, StdError]:
     return Ok(bytes_from_ints(out))
 
 # The texts of a column row by row, a missing row as "".
-fn stw_row_texts(column: Column) -> List[Text]:
+fn stw_row_texts(raw: Column) -> List[Text]:
+    let column = column_coded(raw)
     var out: List[Text] = []
     let count = column_len(column)
     let valid = column_valid(column)
@@ -1971,7 +1972,8 @@ fn stw_number_column(name: Text, num: StwNum, format: Text) -> StwColumn:
         return StwColumn(name, num.code, width, format, bytes_from_ints([]), st_no_texts(), false, [num], st_no_text())
     return StwColumn(name, num.code, width, format, stw_num_slice(num, 0, count), st_no_texts(), false, st_no_nums(), st_no_text())
 
-fn stw_text_column(column: Column, name: Text, version: Int, force_strl: Bool) -> Result[StwColumn, StdError]:
+fn stw_text_column(raw: Column, name: Text, version: Int, force_strl: Bool) -> Result[StwColumn, StdError]:
+    let column = column_coded(raw)
     let utf8 = version >= 118
     var limit = 244
     if version >= 117:

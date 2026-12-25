@@ -301,8 +301,9 @@ pub fn column_replace_map(column: Column, olds: List[Scalar], news: List[Scalar]
 pub fn column_replace_regex(column: Column, pattern: Text, repl: Text) -> Result[Column, StdError]:
     if column_kind(column) != "text" and column_kind(column) != "category":
         return Err(kind_failure(column, "text"))
+    let coded = column_coded(column)
     var table: List[Text] = []
-    for entry in column_dictionary(column):
+    for entry in coded.dictionary:
         match regex_sub(pattern, entry, repl, 0):
             Ok(done):
                 set table = list_push(table, done)
@@ -312,7 +313,7 @@ pub fn column_replace_regex(column: Column, pattern: Text, repl: Text) -> Result
     var row = 0
     while row < column_len(column):
         if array_get(column_valid(column), row):
-            set out = list_push(out, Some(table[array_get(column_codes(column), row)]))
+            set out = list_push(out, Some(table[array_get(coded.codes, row)]))
         else:
             set out = list_push(out, None)
         set row = row + 1

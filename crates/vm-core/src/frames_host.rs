@@ -295,6 +295,7 @@ pub fn run_frames(
             crate::frames_text::run_text(function, &operands, budget, span)?
         }
         FramesFunction::ArrowText => crate::frames_text::arrow_text(&operands, budget, span)?,
+        FramesFunction::PackedText => crate::frames_packed::packed_text(&operands, budget, span)?,
         FramesFunction::HtmlTable => {
             crate::frames_html_table::html_table(&operands, limits, budget, span)?
         }

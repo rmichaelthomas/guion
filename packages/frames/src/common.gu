@@ -113,7 +113,8 @@ pub fn column_lookup(values: Column, keys: Column) -> Array[i64]:
         set at = at + 1
     if column_kind(values) == "text" or column_kind(values) == "category" or column_kind(values) == "json":
         var found: List[Int] = []
-        for entry in column_dictionary(values):
+        let coded_values = column_coded(values)
+        for entry in column_dictionary(coded_values):
             match map_get(wanted, entry):
                 Some(position):
                     set found = list_push(found, position)
@@ -121,7 +122,7 @@ pub fn column_lookup(values: Column, keys: Column) -> Array[i64]:
                     set found = list_push(found, -1)
         if len(found) == 0:
             return array_i64_full([rows], -1)
-        let mapped = array_take(array_i64(found), column_codes(values))
+        let mapped = array_take(array_i64(found), column_codes(coded_values))
         if column_missing(values) == 0:
             return mapped
         return array_where(column_valid(values), mapped, array_i64_full([rows], -1))

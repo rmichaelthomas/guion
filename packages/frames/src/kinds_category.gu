@@ -140,9 +140,10 @@ fn rebuild(column: Column, codes: Array[i64], categories: Column, ordered: Bool,
 # with a list). The result has text categories.
 pub fn column_rename_categories(column: Column, names: List[Text]) -> Result[Column, StdError]:
     let checked = require_category(column)?
-    if len(names) != len(column_dictionary(column)):
-        return Err(value_error("rename_categories needs " + int_to_text(len(column_dictionary(column))) + " names, got " + int_to_text(len(names))))
-    return rebuild(column, column_codes(column), column_text("categories", names), is_ordered_meta(column), column_valid(column))
+    let coded_column = column_coded(column)
+    if len(names) != len(column_dictionary(coded_column)):
+        return Err(value_error("rename_categories needs " + int_to_text(len(column_dictionary(coded_column))) + " names, got " + int_to_text(len(names))))
+    return rebuild(column, column_codes(coded_column), column_text("categories", names), is_ordered_meta(column), column_valid(column))
 
 # `rename_categories` with a mapping from old label to new; a label not in the mapping stays.
 pub fn column_rename_categories_map(column: Column, mapping: Map[Text, Text]) -> Result[Column, StdError]:
@@ -209,10 +210,11 @@ fn kept_categories(column: Column, kept: List[Int]) -> Column:
 # `E_FRAME_VALUE`.
 pub fn column_reorder_categories(column: Column, order: List[Text], ordered: Bool) -> Result[Column, StdError]:
     let checked = require_category(column)?
-    if len(order) != len(column_dictionary(column)):
-        return Err(value_error("reorder_categories needs the same categories, " + int_to_text(len(column_dictionary(column))) + " of them"))
+    let coded_column = column_coded(column)
+    if len(order) != len(column_dictionary(coded_column)):
+        return Err(value_error("reorder_categories needs the same categories, " + int_to_text(len(column_dictionary(coded_column))) + " of them"))
     let kept = old_positions(column, order)?
-    let codes = recode(column, kept, column_codes(column))
+    let codes = recode(column, kept, column_codes(coded_column))
     return rebuild(column, array_clip(codes, 0, 1000000000), kept_categories(column, kept), ordered, column_valid(column))
 
 # `add_categories`: new categories after the old ones (text categories only).
@@ -220,10 +222,11 @@ pub fn column_add_categories(column: Column, added: List[Text]) -> Result[Column
     let checked = require_category(column)?
     if len(column_children(column)) > 0:
         return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` has categories that are not text; add_categories needs text categories"))
-    var names = column_dictionary(column)
+    let coded_column = column_coded(column)
+    var names = column_dictionary(coded_column)
     for label in added:
         set names = list_push(names, label)
-    return rebuild(column, column_codes(column), column_text("categories", names), is_ordered_meta(column), column_valid(column))
+    return rebuild(column, column_codes(coded_column), column_text("categories", names), is_ordered_meta(column), column_valid(column))
 
 # `remove_categories`: the rows holding a removed category become missing. A label that is not a
 # category is `E_FRAME_VALUE`.
@@ -232,28 +235,30 @@ pub fn column_remove_categories(column: Column, removed: List[Text]) -> Result[C
     let known = old_positions(column, removed)?
     var kept: List[Int] = []
     var at = 0
-    while at < len(column_dictionary(column)):
-        if not list_contains(removed, column_dictionary(column)[at]):
+    let coded_column = column_coded(column)
+    while at < len(column_dictionary(coded_column)):
+        if not list_contains(removed, column_dictionary(coded_column)[at]):
             set kept = list_push(kept, at)
         set at = at + 1
-    let codes = recode(column, kept, column_codes(column))
+    let codes = recode(column, kept, column_codes(coded_column))
     let valid = array_and(column_valid(column), array_ge_scalar(codes, 0))
     return rebuild(column, array_clip(codes, 0, 1000000000), kept_categories(column, kept), is_ordered_meta(column), valid)
 
 # `remove_unused_categories`.
 pub fn column_remove_unused_categories(column: Column) -> Result[Column, StdError]:
     let checked = require_category(column)?
-    let counts = array_count_by(column_codes(column), len(column_dictionary(column)))
+    let coded_column = column_coded(column)
+    let counts = array_count_by(column_codes(coded_column), len(column_dictionary(coded_column)))
     var used = counts
     if column_missing(column) > 0:
-        set used = array_count_by(array_filter(column_codes(column), column_valid(column)), len(column_dictionary(column)))
+        set used = array_count_by(array_filter(column_codes(coded_column), column_valid(column)), len(column_dictionary(coded_column)))
     var kept: List[Int] = []
     var at = 0
     while at < array_size(used):
         if array_get(used, at) > 0:
             set kept = list_push(kept, at)
         set at = at + 1
-    let codes = recode(column, kept, column_codes(column))
+    let codes = recode(column, kept, column_codes(coded_column))
     return rebuild(column, array_clip(codes, 0, 1000000000), kept_categories(column, kept), is_ordered_meta(column), column_valid(column))
 
 # `set_categories`: exactly `names` become the categories. With `rename` false a row keeps its label
@@ -264,9 +269,10 @@ pub fn column_set_categories(column: Column, names: List[Text], ordered: Bool, r
     if len(column_children(column)) > 0 and not rename:
         return Err(frame_error("E_FRAME_KIND", "column `" + column_name(column) + "` has categories that are not text; set_categories needs text categories"))
     if rename:
-        if len(names) < len(column_dictionary(column)):
-            return Err(value_error("set_categories with rename needs at least " + int_to_text(len(column_dictionary(column))) + " names"))
-        return rebuild(column, column_codes(column), column_text("categories", names), ordered, column_valid(column))
+        let coded_column = column_coded(column)
+        if len(names) < len(column_dictionary(coded_column)):
+            return Err(value_error("set_categories with rename needs at least " + int_to_text(len(column_dictionary(coded_column))) + " names"))
+        return rebuild(column, column_codes(coded_column), column_text("categories", names), ordered, column_valid(column))
     let wanted = position_map(names)
     var mapping: List[Int] = []
     for label in column_dictionary(column):

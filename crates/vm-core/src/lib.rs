@@ -67,6 +67,7 @@ mod frames_html_table;
 mod frames_json;
 mod frames_kernels;
 mod frames_orc;
+mod frames_packed;
 mod frames_sas;
 mod frames_text;
 mod frames_xlsx;

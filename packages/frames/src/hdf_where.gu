@@ -688,7 +688,8 @@ fn hdf_min_i64() -> Int:
 
 # The text a stored cell reads as: its own, or the table's `nan_rep` when missing.
 fn wh_text_mask(column: Column, op: Text, targets: List[Text], env: WhEnv) -> Result[Array[bool], StdError]:
-    let dictionary = column_dictionary(column)
+    let coded_column = column_coded(column)
+    let dictionary = column_dictionary(coded_column)
     let valid = column_valid(column)
     var per: List[Bool] = []
     for entry in dictionary:
@@ -709,7 +710,7 @@ fn wh_text_mask(column: Column, op: Text, targets: List[Text], env: WhEnv) -> Re
         set k = k + 1
     if missing_hit:
         set table = array_set(table, len(dictionary), true)
-    var codes = column_codes(column)
+    var codes = column_codes(coded_column)
     if array_size(valid) > 0:
         set codes = array_where(valid, codes, array_i64_full([array_size(codes)], len(dictionary)))
     return Ok(array_take(table, codes))
@@ -750,8 +751,9 @@ fn wh_compare(column: Column, op: Text, lit: WLit, env: WhEnv) -> Result[Array[b
     if kind == "category":
         if op != "==" and op != "!=":
             return Err(wh_fail("an unordered category can only be compared for equality"))
-        let labels = column_dictionary(column)
-        let codes = column_codes(column)
+        let coded_column = column_coded(column)
+        let labels = column_dictionary(coded_column)
+        let codes = column_codes(coded_column)
         var hit = array_bool_zeros([array_size(codes)])
         var wanted: List[WLit] = [lit]
         if lit.kind == "list":

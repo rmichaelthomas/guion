@@ -1,0 +1,214 @@
+import "src/lib.gu"
+import "src/arrow_ipc.gu"
+
+# A text column held as offsets and bytes against the same column held as a dictionary and codes: every operation gives
+# the same result, over random columns with missing rows, empty and repeated texts, characters of one to four bytes and
+# columns of no rows.
+
+fn next(seed: Int) -> Int:
+    return (seed * 1103515245 + 12345) % 2147483648
+
+fn pool() -> List[Text]:
+    return ["", "a", "A", "bb", " padded ", "é", "ÉCOLE", "Straße", "日本語", "𝄞 clef", "a-b-c", "-", "2024-01-31 10:00", "zz\ttab", "aaa"]
+
+# A column of `rows` rows in dictionary form, and the same column as offsets and bytes.
+fn pair(seed: Int, rows: Int) -> List[Column]:
+    var state = seed
+    var texts: List[Option[Text]] = []
+    var row = 0
+    while row < rows:
+        set state = next(state)
+        if (state // 65536) % 7 == 0:
+            set texts = list_push(texts, None)
+        else:
+            var text = pool()[(state // 1024) % len(pool())]
+            if (state // 65536) % 3 == 0:
+                set text = text + int_to_text(row)
+            set texts = list_push(texts, Some(text))
+        set row = row + 1
+    let coded = column_coded(column_text_opt("t", texts))
+    return [coded, unwrap(column_as_packed(coded))]
+
+fn same(coded: Column, packed: Column) -> Unit:
+    assert(column_kind(coded) == column_kind(packed))
+    assert(column_len(coded) == column_len(packed))
+    assert(column_equal(coded, packed))
+
+fn same_result(coded: Result[Column, StdError], packed: Result[Column, StdError]) -> Unit:
+    same(unwrap(coded), unwrap(packed))
+
+fn same_mask(coded: Result[Array[bool], StdError], packed: Result[Array[bool], StdError]) -> Unit:
+    let a = unwrap(coded)
+    let b = unwrap(packed)
+    assert(array_size(a) == array_size(b))
+    assert(array_size(a) == 0 or array_all(array_eq(a, b)))
+
+fn each(check: fn(Column, Column, Int) -> Unit) -> Unit:
+    var seed = 20261224
+    var round = 0
+    while round < 60:
+        set seed = next(seed)
+        var rows = (seed // 65536) % 40
+        if round == 0:
+            set rows = 0
+        let both = pair(seed, rows)
+        check(both[0], both[1], seed)
+        set round = round + 1
+
+fn check_forms(coded: Column, packed: Column, seed: Int) -> Unit:
+    assert(not column_packed(coded))
+    assert(column_packed(packed))
+    same(coded, packed)
+    same(coded, column_coded(packed))
+    var row = 0
+    while row < column_len(coded):
+        assert(column_get_text(coded, row) == column_get_text(packed, row))
+        assert(column_cell_text(coded, row) == column_cell_text(packed, row))
+        assert(column_json_cell(coded, row) == column_json_cell(packed, row))
+        set row = row + 1
+
+fn test_packed_text_reads_as_the_dictionary_form() -> Unit:
+    each(check_forms)
+
+fn check_rows(coded: Column, packed: Column, seed: Int) -> Unit:
+    let rows = column_len(coded)
+    var picks: List[Int] = []
+    var keep: List[Bool] = []
+    var state = seed
+    var at = 0
+    while at < rows + 3:
+        set state = next(state)
+        if rows > 0:
+            set picks = list_push(picks, (state // 65536) % (rows + 1) - 1)
+        else:
+            set picks = list_push(picks, -1)
+        set at = at + 1
+    set at = 0
+    while at < rows:
+        set state = next(state)
+        set keep = list_push(keep, (state // 65536) % 2 == 0)
+        set at = at + 1
+    let taken = column_take_or_missing(packed, array_i64(picks))
+    assert(column_packed(taken))
+    same(column_take_or_missing(coded, array_i64(picks)), taken)
+    let filtered = column_filter(packed, array_bool(keep))
+    assert(column_packed(filtered))
+    same(column_filter(coded, array_bool(keep)), filtered)
+    let tail = column_filter(packed, array_bool(keep))
+    let stacked = unwrap(column_packed_stack([coded, tail, packed]))
+    same(unwrap(frame_column(unwrap(frame_concat([unwrap(frame_new([coded])), unwrap(frame_new([column_coded(tail)])), unwrap(frame_new([coded]))])), "t")), stacked)
+
+fn test_packed_text_takes_filters_and_stacks_as_the_dictionary_form() -> Unit:
+    each(check_rows)
+
+fn check_rewrites(coded: Column, packed: Column, seed: Int) -> Unit:
+    for old in ["a", "-", "", "é", "aa", "not there"]:
+        for count in [-1, 0, 1, 2]:
+            same_result(column_replace_text(coded, old, "/", count), column_replace_text(packed, old, "/", count))
+    same_result(column_lower(coded), column_lower(packed))
+    same_result(column_upper(coded), column_upper(packed))
+    same_result(column_strip(coded), column_strip(packed))
+    same_result(column_text_len(coded), column_text_len(packed))
+    same_result(column_slice_text(coded, Some(1), Some(4), 1), column_slice_text(packed, Some(1), Some(4), 1))
+    same_result(column_slice_text(coded, Some(-3), None, 1), column_slice_text(packed, Some(-3), None, 1))
+    same_result(column_slice_text(coded, None, None, -1), column_slice_text(packed, None, None, -1))
+    same_result(column_slice_text(coded, None, Some(5), 2), column_slice_text(packed, None, Some(5), 2))
+    for sep in ["-", " ", "a", "", "é"]:
+        for limit in [-1, 0, 1]:
+            same_result(column_split(coded, sep, limit), column_split(packed, sep, limit))
+
+fn test_packed_text_rewrites_as_the_dictionary_form() -> Unit:
+    each(check_rewrites)
+
+fn check_tests(coded: Column, packed: Column, seed: Int) -> Unit:
+    for needle in ["a", "", "é", "-", "日", "clef", "zzz", "a-b-c"]:
+        same_mask(column_contains(coded, needle), column_contains(packed, needle))
+        same_mask(column_starts_with(coded, needle), column_starts_with(packed, needle))
+        same_mask(column_ends_with(coded, needle), column_ends_with(packed, needle))
+        same_mask(column_text_equals(coded, needle), column_text_equals(packed, needle))
+        for op in ["<", "<=", ">", ">=", "==", "!="]:
+            same_mask(column_compare_text(coded, op, needle), column_compare_text(packed, op, needle))
+    for pattern in ["a.", "^é", "[0-9]+$", "A", ""]:
+        for missing in [false, true]:
+            let options = TextOptions(true, true, 0, missing)
+            same_mask(column_contains_with(coded, pattern, options), column_contains_with(packed, pattern, options))
+            let plain = TextOptions(false, true, 0, missing)
+            same_mask(column_contains_with(coded, pattern, plain), column_contains_with(packed, pattern, plain))
+
+fn test_packed_text_masks_as_the_dictionary_form() -> Unit:
+    each(check_tests)
+
+fn check_order(coded: Column, packed: Column, seed: Int) -> Unit:
+    let other = pair(next(seed), column_len(coded))
+    for op in ["<", "<=", ">", ">=", "==", "!="]:
+        same_mask(column_compare_columns(coded, op, other[0]), column_compare_columns(packed, op, other[1]))
+        same_mask(column_compare_columns(coded, op, other[0]), column_compare_columns(coded, op, other[1]))
+    let left = unwrap(frame_new([coded, column_from_i64("i", array_i64_range(0, column_len(coded), 1), array_bool_zeros([0]))]))
+    let right = unwrap(frame_new([packed, column_from_i64("i", array_i64_range(0, column_len(coded), 1), array_bool_zeros([0]))]))
+    for ascending in [true, false]:
+        same(unwrap(frame_column(unwrap(frame_sort(left, ["t"], [ascending])), "i")), unwrap(frame_column(unwrap(frame_sort(right, ["t"], [ascending])), "i")))
+    let summed = unwrap(frame_group(left, ["t"], ["i:sum"]))
+    let again = unwrap(frame_group(right, ["t"], ["i:sum"]))
+    for column in frame_columns(summed):
+        same(column, unwrap(frame_column(again, column_name(column))))
+
+fn test_packed_text_compares_sorts_and_groups_as_the_dictionary_form() -> Unit:
+    each(check_order)
+
+# A column long enough and distinct enough takes offsets and bytes by itself, one that repeats keeps its dictionary.
+fn test_the_form_is_chosen_when_a_column_is_built() -> Unit:
+    var distinct: List[Text] = []
+    var repeated: List[Text] = []
+    var row = 0
+    while row < 70000:
+        set distinct = list_push(distinct, "row " + int_to_text(row))
+        set repeated = list_push(repeated, "row " + int_to_text(row % 100))
+        set row = row + 1
+    let many = column_text("t", distinct)
+    let few = column_text("t", repeated)
+    if column_text_form() == 0:
+        assert(column_packed(many))
+        assert(not column_packed(few))
+        assert(column_len(many) == 70000)
+        assert(column_get_text(many, 69999) == Some("row 69999"))
+        assert(len(column_dictionary(many)) == 70000)
+        assert(array_get(column_codes(many), 69999) == 69999)
+
+# A column of more distinct texts than a piece of a CSV file holds is written row by row, with the same text.
+fn test_csv_of_many_distinct_texts_is_written_as_a_few_are() -> Unit:
+    var values: List[Option[Text]] = []
+    var expected: List[Text] = [",t,n"]
+    var row = 0
+    while row < 45000:
+        var text = "row " + int_to_text(row)
+        var written = text
+        if row % 997 == 0:
+            set text = "a,\"b\" " + int_to_text(row)
+            set written = "\"a,\"\"b\"\" " + int_to_text(row) + "\""
+        if row % 1001 == 5:
+            set values = list_push(values, None)
+            set written = ""
+        else:
+            set values = list_push(values, Some(text))
+        set expected = list_push(expected, int_to_text(row) + "," + written + "," + int_to_text(row))
+        set row = row + 1
+    let column = column_text_opt("t", values)
+    let numbers = column_from_i64("n", array_i64_range(0, 45000, 1), array_bool_zeros([0]))
+    for one in [column_coded(column), unwrap(column_as_packed(column))]:
+        let made = unwrap(frame_to_csv_text(unwrap(frame_new([one, numbers])), csv_write_options()))
+        assert(made == text_join_native(expected, "\n") + "\n")
+
+fn check_arrow(coded: Column, packed: Column, seed: Int) -> Unit:
+    let a = unwrap(arrow_text_buffers(coded, true))
+    let b = unwrap(arrow_text_buffers(packed, true))
+    assert(a[0] == b[0])
+    assert(a[1] == b[1])
+    let filtered = column_with_valid(packed, array_bool_zeros([column_len(packed)]))
+    let none = column_with_valid(coded, array_bool_zeros([column_len(coded)]))
+    let c = unwrap(arrow_text_buffers(none, true))
+    let d = unwrap(arrow_text_buffers(filtered, true))
+    assert(c[0] == d[0])
+    assert(c[1] == d[1])
+
+fn test_packed_text_is_written_to_arrow_as_the_dictionary_form() -> Unit:
+    each(check_arrow)

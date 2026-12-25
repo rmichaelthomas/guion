@@ -228,11 +228,12 @@ pub fn column_isin_text(column: Column, values: List[Text]) -> Result[Array[bool
     for value in values:
         set wanted = map_set(wanted, value, 1)
     var hits: List[Bool] = []
-    for entry in column_dictionary(column):
+    let coded_column = column_coded(column)
+    for entry in column_dictionary(coded_column):
         set hits = list_push(hits, map_has(wanted, entry))
     if len(hits) == 0:
         return Ok(array_bool_zeros([column_len(column)]))
-    let found = array_take(array_bool(hits), column_codes(column))
+    let found = array_take(array_bool(hits), column_codes(coded_column))
     if column_missing(column) == 0:
         return Ok(found)
     return Ok(array_and(found, column_valid(column)))

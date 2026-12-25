@@ -1,0 +1,161 @@
+# Times each operation on a million-row frame whose `name` column holds distinct texts (the form held as offsets and
+# bytes): five timed calls after one warm-up. Run by ../bench_text_forms.py.
+import "pkg:frames/src/lib.gu"
+import "std:fs"
+
+fn main() -> Unit:
+    let frame = unwrap(frame_read_csv("data/hi.csv"))
+    let name = unwrap(frame_column(frame, "name"))
+    let other = unwrap(frame_select(frame_head(frame, 100000), ["name", "id"]))
+    var read_csv_round = 0
+    while read_csv_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_read_csv("data/hi.csv"))
+        let taken = unix_time_ms() - start
+        if read_csv_round > 0:
+            print("read_csv " + int_to_text(taken))
+        set read_csv_round = read_csv_round + 1
+    var read_feather_lz4_round = 0
+    while read_feather_lz4_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_read_feather("data/hi.lz4.feather"))
+        let taken = unix_time_ms() - start
+        if read_feather_lz4_round > 0:
+            print("read_feather_lz4 " + int_to_text(taken))
+        set read_feather_lz4_round = read_feather_lz4_round + 1
+    var read_feather_none_round = 0
+    while read_feather_none_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_read_feather("data/hi.none.feather"))
+        let taken = unix_time_ms() - start
+        if read_feather_none_round > 0:
+            print("read_feather_none " + int_to_text(taken))
+        set read_feather_none_round = read_feather_none_round + 1
+    var read_ipc_stream_round = 0
+    while read_ipc_stream_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_read_arrow_stream(unwrap(read_bytes("data/hi.arrows"))))
+        let taken = unix_time_ms() - start
+        if read_ipc_stream_round > 0:
+            print("read_ipc_stream " + int_to_text(taken))
+        set read_ipc_stream_round = read_ipc_stream_round + 1
+    var write_feather_lz4_round = 0
+    while write_feather_lz4_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_write_feather(frame, "data/o.feather", "lz4"))
+        let taken = unix_time_ms() - start
+        if write_feather_lz4_round > 0:
+            print("write_feather_lz4 " + int_to_text(taken))
+        set write_feather_lz4_round = write_feather_lz4_round + 1
+    var write_ipc_stream_round = 0
+    while write_ipc_stream_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_write_arrow_stream(frame))
+        let taken = unix_time_ms() - start
+        if write_ipc_stream_round > 0:
+            print("write_ipc_stream " + int_to_text(taken))
+        set write_ipc_stream_round = write_ipc_stream_round + 1
+    var write_csv_round = 0
+    while write_csv_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_write_csv(frame, "data/o.csv"))
+        let taken = unix_time_ms() - start
+        if write_csv_round > 0:
+            print("write_csv " + int_to_text(taken))
+        set write_csv_round = write_csv_round + 1
+    var replace_round = 0
+    while replace_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_replace_text(name, "-", "/", -1))
+        let taken = unix_time_ms() - start
+        if replace_round > 0:
+            print("replace " + int_to_text(taken))
+        set replace_round = replace_round + 1
+    var len_round = 0
+    while len_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_text_len(name))
+        let taken = unix_time_ms() - start
+        if len_round > 0:
+            print("len " + int_to_text(taken))
+        set len_round = len_round + 1
+    var slice_round = 0
+    while slice_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_slice_text(name, Some(5), Some(14), 1))
+        let taken = unix_time_ms() - start
+        if slice_round > 0:
+            print("slice " + int_to_text(taken))
+        set slice_round = slice_round + 1
+    var upper_round = 0
+    while upper_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_upper(name))
+        let taken = unix_time_ms() - start
+        if upper_round > 0:
+            print("upper " + int_to_text(taken))
+        set upper_round = upper_round + 1
+    var contains_round = 0
+    while contains_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_contains(name, "123"))
+        let taken = unix_time_ms() - start
+        if contains_round > 0:
+            print("contains " + int_to_text(taken))
+        set contains_round = contains_round + 1
+    var startswith_round = 0
+    while startswith_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_starts_with(name, "user-1"))
+        let taken = unix_time_ms() - start
+        if startswith_round > 0:
+            print("startswith " + int_to_text(taken))
+        set startswith_round = startswith_round + 1
+    var split_round = 0
+    while split_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_split(name, "-", -1))
+        let taken = unix_time_ms() - start
+        if split_round > 0:
+            print("split " + int_to_text(taken))
+        set split_round = split_round + 1
+    var equals_round = 0
+    while equals_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(column_compare_text(name, "==", "user-000000000-0"))
+        let taken = unix_time_ms() - start
+        if equals_round > 0:
+            print("equals " + int_to_text(taken))
+        set equals_round = equals_round + 1
+    var sort_round = 0
+    while sort_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_sort(frame, ["name"], [true]))
+        let taken = unix_time_ms() - start
+        if sort_round > 0:
+            print("sort " + int_to_text(taken))
+        set sort_round = sort_round + 1
+    var group_by_text_round = 0
+    while group_by_text_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_group(frame, ["name"], ["x:sum"]))
+        let taken = unix_time_ms() - start
+        if group_by_text_round > 0:
+            print("group_by_text " + int_to_text(taken))
+        set group_by_text_round = group_by_text_round + 1
+    var join_on_text_round = 0
+    while join_on_text_round < 6:
+        let start = unix_time_ms()
+        let done = unwrap(frame_join(frame, other, ["name"], "inner"))
+        let taken = unix_time_ms() - start
+        if join_on_text_round > 0:
+            print("join_on_text " + int_to_text(taken))
+        set join_on_text_round = join_on_text_round + 1
+    var filter_rows_round = 0
+    while filter_rows_round < 6:
+        let start = unix_time_ms()
+        let done = column_filter(name, array_gt_scalar(column_floats(unwrap(frame_column(frame, "x"))), 0.5))
+        let taken = unix_time_ms() - start
+        if filter_rows_round > 0:
+            print("filter_rows " + int_to_text(taken))
+        set filter_rows_round = filter_rows_round + 1

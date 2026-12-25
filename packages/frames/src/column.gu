@@ -77,6 +77,198 @@ fn tidy_valid(valid: Array[bool]) -> Array[bool]:
         return no_flags()
     return valid
 
+# ---- Text held as offsets and bytes -------------------------------------------------------------
+#
+# A `text` column has two forms. Most keep `codes` into a `dictionary` of the distinct texts. A
+# column of mostly distinct texts keeps every row's UTF-8 bytes in `data`, one after another, and
+# where each ends in `offsets` (one more offset than rows), with no codes and no dictionary: a
+# dictionary of a million distinct texts is a million texts to make and to look up, and buys
+# nothing. The form is chosen when a column is built from texts: offsets and bytes when it has at
+# least 65,536 rows and at least half of them are distinct (a reader, which has the bytes and no
+# dictionary, looks at the first 65,536 rows). `column_codes` and `column_dictionary` give the
+# dictionary form of either, made on demand, so nothing that uses them sees a difference.
+
+# What `native_packed_text` gives: a column as `offsets` and `data`, or numbers in `ints`.
+pub record PackedTexts:
+    offsets: Array[i64]
+    data: Bytes
+    ints: Array[i64]
+
+# Which form new text columns take: 0 by the rule above, 1 offsets and bytes wherever they fit,
+# 2 the dictionary only. The tests run the package's suite with it at 1 and at 2.
+pub fn column_text_form() -> Int:
+    return 0
+
+# The most bytes a column held as offsets and bytes may have; a longer one keeps its dictionary.
+fn packed_limit() -> Int:
+    let found = native_runtime_limit("file_bytes")
+    if found < 0 or found > 67108864:
+        return 67108864
+    return found
+
+# Whether a column is held as offsets and bytes.
+pub fn column_packed(column: Column) -> Bool:
+    return column.kind == "text" and array_size(column.offsets) > 0
+
+# One operation of `native_packed_text` on a column held as offsets and bytes. The operations
+# that rewrite each row or test it take the mask of present rows as `picks`.
+pub fn column_packed_op(column: Column, op: Int, texts: List[Text], ints: List[Int]) -> Result[PackedTexts, StdError]:
+    var picks = array_i64_zeros([0])
+    if array_size(column.valid) > 0:
+        set picks = array_to_i64(column.valid)
+    return native_packed_text(op, column.data, column.offsets, picks, texts, ints, packed_limit())
+
+# The offsets and bytes of a column held that way, a missing row empty (the offsets in `offsets`
+# and the bytes in `data`); `None` for a column in dictionary form.
+pub fn column_packed_parts(column: Column) -> Option[PackedTexts]:
+    if not column_packed(column):
+        return None
+    if column_missing(column) > 0:
+        let rows = array_size(column.offsets) - 1
+        let present = array_where(column.valid, array_i64_range(0, rows, 1), array_i64_full([rows], -1))
+        match native_packed_text(11, column.data, column.offsets, present, no_texts(), [], packed_limit()):
+            Ok(made):
+                return Some(made)
+            Err(problem):
+                return None
+    return Some(PackedTexts(column.offsets, column.data, array_i64_zeros([0])))
+
+# A column held as offsets and bytes from its parts, which the caller knows to be valid.
+pub fn column_packed_from(name: Text, offsets: Array[i64], data: Bytes, valid: Array[bool]) -> Column:
+    let first = array_get(offsets, 0)
+    let last = array_get(offsets, array_size(offsets) - 1)
+    if first != 0 or last != len(data):
+        return column_packed_from(name, array_add_scalar(offsets, -first), bytes_slice(data, first, last), valid)
+    return Column(name, "text", no_ints(), no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), offsets, data, no_children(), no_meta())
+
+fn wants_packed(rows: Int, distinct: Int) -> Bool:
+    if column_text_form() == 1:
+        return rows > 0
+    if column_text_form() == 2:
+        return false
+    return rows >= 65536 and distinct * 2 >= rows
+
+# A text column from codes known to be in range, in the form its shape calls for.
+fn text_built(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Column:
+    let rows = array_size(codes)
+    if not wants_packed(rows, len(dictionary)):
+        return text_column(name, codes, dictionary, valid)
+    var picks = codes
+    if array_size(valid) > 0:
+        set picks = array_where(valid, codes, array_i64_full([rows], -1))
+    match native_packed_text(14, no_data(), array_i64_zeros([1]), picks, dictionary, [1], packed_limit()):
+        Ok(made):
+            return column_packed_from(name, made.offsets, made.data, valid)
+        Err(problem):
+            return text_column(name, codes, dictionary, valid)
+
+# A `text` column as offsets and bytes, whichever form it is in; `None` when its bytes are more
+# than one value holds.
+pub fn column_as_packed(column: Column) -> Option[Column]:
+    if column_packed(column):
+        return Some(column)
+    let rows = array_size(column.codes)
+    var picks = column.codes
+    if array_size(column.valid) > 0:
+        set picks = array_where(column.valid, column.codes, array_i64_full([rows], -1))
+    match native_packed_text(14, no_data(), array_i64_zeros([1]), picks, column.dictionary, [1], packed_limit()):
+        Ok(made):
+            return Some(column_packed_from(column.name, made.offsets, made.data, column.valid))
+        Err(problem):
+            return None
+
+# The rows of the `text` columns one after another as one column held as offsets and bytes, named
+# like the first; `None` when the bytes are more than one value holds.
+pub fn column_packed_stack(columns: List[Column]) -> Option[Column]:
+    var offsets: List[Array[i64]] = [array_i64_zeros([1])]
+    var data: List[Bytes] = []
+    var masks: List[Array[bool]] = []
+    var held = 0
+    for column in columns:
+        match column_as_packed(column):
+            Some(part):
+                if held + len(part.data) > packed_limit():
+                    return None
+                let rows = array_size(part.offsets) - 1
+                set offsets = list_push(offsets, array_add_scalar(array_slice(part.offsets, 1, rows + 1), held))
+                set held = held + len(part.data)
+                set data = list_push(data, part.data)
+                set masks = list_push(masks, column_valid(part))
+            None:
+                return None
+    return Some(column_packed_from(columns[0].name, array_concat(offsets), bytes_join(data), array_concat(masks)))
+
+# A text column from the bytes of its rows, one after another, ending where `offsets` says
+# (one more offset than rows), in the form its shape calls for. The bytes of a missing row are
+# not looked at. Bytes that are not UTF-8, and offsets outside them, are an `Err`.
+pub fn column_from_text_bytes(name: Text, offsets: Array[i64], data: Bytes, valid: Array[bool]) -> Result[Column, StdError]:
+    let made = column_packed_from(name, offsets, data, valid)
+    let rows = array_size(offsets) - 1
+    var keep = column_text_form() == 1
+    if column_text_form() == 0 and rows >= 65536:
+        set keep = array_get(column_packed_op(made, 16, no_texts(), [])?.ints, 0) == 1
+    if keep and rows > 0 and len(data) <= packed_limit():
+        let checked = column_packed_op(made, 9, [""], [])?
+        return Ok(made)
+    let found = column_packed_op(made, 12, no_texts(), [])?
+    let texts = native_bytes_text_column(found.data, found.offsets, "utf-8", 0)?
+    return Ok(text_column(name, found.ints, texts.unique, valid))
+
+# A text column read from cells: row `i` is `data` cut by `offsets`, its end trimmed by `trim` as
+# `native_bytes_text_column` trims, in `encoding`. `None` when the column is to have a dictionary
+# (it repeats, it is short) or this reading does not take it (another encoding, a cell that is not
+# text): the caller reads it with `native_bytes_text_column`, which also says what is wrong.
+pub fn column_text_cells(name: Text, data: Bytes, offsets: Array[i64], trim: Int, encoding: Text) -> Option[Column]:
+    let rows = array_size(offsets) - 1
+    let form = column_text_form()
+    if form == 2 or rows <= 0 or (form == 0 and rows < 65536):
+        return None
+    var latin = 0
+    if encoding == "latin-1" or encoding == "latin1" or encoding == "iso-8859-1":
+        set latin = 1
+    else if encoding != "utf-8" and encoding != "utf8":
+        return None
+    var always = 0
+    if form == 1:
+        set always = 1
+    match native_packed_text(17, data, offsets, array_i64_zeros([0]), no_texts(), [trim, latin, always], packed_limit()):
+        Ok(made):
+            return Some(column_packed_from(name, made.offsets, made.data, no_flags()))
+        Err(problem):
+            return None
+
+# The column in dictionary form, whichever form it is in.
+pub fn column_coded(column: Column) -> Column:
+    if not column_packed(column):
+        return column
+    let found = unwrap(column_packed_op(column, 12, no_texts(), []))
+    let texts = unwrap(native_bytes_text_column(found.data, found.offsets, "utf-8", 0))
+    return Column(column.name, column.kind, column.ints, column.floats, column.flags, found.ints, texts.unique, column.valid, no_ints(), no_data(), column.children, column.meta)
+
+# The text at `row` of a `text`, `json` or `category` column that is present there.
+fn text_at(column: Column, row: Int) -> Text:
+    if column_packed(column):
+        return unwrap(text_from_bytes(bytes_slice(column.data, array_get(column.offsets, row), array_get(column.offsets, row + 1))))
+    return column.dictionary[array_get(column.codes, row)]
+
+# The rows `rows` of a column held as offsets and bytes; -1 gives a missing row.
+fn packed_take(column: Column, rows: Array[i64]) -> Column:
+    let count = array_size(rows)
+    let size = column_len(column)
+    var valid = array_ge_scalar(rows, 0)
+    if array_size(column.valid) > 0 and size > 0:
+        set valid = array_and(valid, array_take(column.valid, array_clip(rows, 0, size - 1)))
+    var picks = array_i64_zeros([0])
+    match native_packed_text(11, column.data, column.offsets, rows, no_texts(), [], packed_limit()):
+        Ok(made):
+            return Column(column.name, column.kind, column.ints, column.floats, column.flags, no_ints(), no_texts(), tidy_valid(valid), made.offsets, made.data, column.children, column.meta)
+        Err(problem):
+            # Rows repeated past what one value holds: the dictionary form has room.
+            let coded = column_coded(column)
+            if array_all(array_ge_scalar(rows, 0)):
+                return column_take(coded, rows)
+            return column_take_or_missing(coded, rows)
+
 pub fn column_from_i64(name: Text, values: Array[i64], valid: Array[bool]) -> Column:
     return Column(name, "i64", values, no_floats(), no_flags(), no_ints(), no_texts(), tidy_valid(valid), no_ints(), no_data(), no_children(), no_meta())
 
@@ -119,6 +311,27 @@ pub fn column_from_codes(name: Text, codes: Array[i64], dictionary: List[Text], 
         return Ok(text_column(name, array_where(valid, codes, array_i64_zeros([count])), dictionary, valid))
     return Ok(text_column(name, codes, dictionary, valid))
 
+# Whether the dictionary of a column is exactly its present rows' distinct texts in order of first
+# appearance, which is what offsets and bytes give back.
+fn in_first_appearance(column: Column) -> Bool:
+    var present = column.codes
+    if array_size(column.valid) > 0:
+        set present = array_filter(column.codes, column.valid)
+    if array_size(present) == 0:
+        return len(column.dictionary) == 0
+    if array_max(present) + 1 != len(column.dictionary):
+        return false
+    return array_all(array_eq(array_factorize(present), present))
+
+# `column_from_codes` for what a reader found: the column takes offsets and bytes when its shape
+# calls for them and doing so loses nothing of the dictionary (an entry no row uses, or another
+# order, keeps it).
+pub fn column_from_distinct(name: Text, codes: Array[i64], dictionary: List[Text], valid: Array[bool]) -> Result[Column, StdError]:
+    let made = column_from_codes(name, codes, dictionary, valid)?
+    if wants_packed(column_len(made), len(dictionary)) and in_first_appearance(made):
+        return Ok(text_built(name, made.codes, made.dictionary, made.valid))
+    return Ok(made)
+
 pub fn column_i64(name: Text, values: List[Int]) -> Column:
     return column_from_i64(name, array_i64(values), no_flags())
 
@@ -136,7 +349,7 @@ pub record TextMapping:
 
 pub fn column_text(name: Text, values: List[Text]) -> Column:
     let found = native_text_dictionary(values)
-    return text_column(name, found.codes, found.unique, no_flags())
+    return text_built(name, found.codes, found.unique, no_flags())
 
 # A text column of `valid`'s length from the text of each present row (`found` of the present rows, in row order),
 # a missing row code 0.
@@ -144,11 +357,11 @@ pub fn column_text_present(name: Text, found: TextMapping, valid: Array[bool]) -
     let rows = array_size(valid)
     let present = array_size(found.codes)
     if present == 0:
-        return text_column(name, array_i64_zeros([rows]), [], valid)
+        return text_built(name, array_i64_zeros([rows]), [], valid)
     if present == rows:
-        return text_column(name, found.codes, found.unique, valid)
+        return text_built(name, found.codes, found.unique, valid)
     let at = array_clip(array_sub(array_cumsum(array_to_i64(valid)), array_i64_full([rows], 1)), 0, present - 1)
-    return text_column(name, array_where(valid, array_take(found.codes, at), array_i64_zeros([rows])), found.unique, valid)
+    return text_built(name, array_where(valid, array_take(found.codes, at), array_i64_zeros([rows])), found.unique, valid)
 
 pub fn column_timestamp(name: Text, values: List[Instant]) -> Column:
     var micros: List[Int] = []
@@ -227,7 +440,7 @@ pub fn column_text_opt(name: Text, values: List[Option[Text]]) -> Column:
             None:
                 set codes = list_push(codes, 0)
                 set valid = list_push(valid, false)
-    return text_column(name, array_i64(codes), dictionary, array_bool(valid))
+    return text_built(name, array_i64(codes), dictionary, array_bool(valid))
 
 # A `json` column: each cell is a `Json` value (any mix of numbers, text, booleans, arrays and
 # objects), kept like a `text` column as codes into a dictionary of the values' canonical JSON
@@ -268,12 +481,13 @@ pub fn column_json(name: Text, values: List[Json]) -> Column:
 pub fn column_get_json(column: Column, row: Int) -> Option[Json]:
     if column.kind != "json" or not present(column, row):
         return None
-    return Some(unwrap(json_parse(column.dictionary[array_get(column.codes, row)])))
+    return Some(unwrap(json_parse(text_at(column, row))))
 
 # A dictionary-coded column (`text` or `json`) with the other of the two kinds' tag; the codes and
 # the dictionary are the same.
 pub fn column_retag_dictionary(column: Column, kind: Text) -> Column:
-    return Column(column.name, kind, column.ints, column.floats, column.flags, column.codes, column.dictionary, column.valid, column.offsets, column.data, column.children, column.meta)
+    let coded = column_coded(column)
+    return Column(coded.name, kind, coded.ints, coded.floats, coded.flags, coded.codes, coded.dictionary, coded.valid, coded.offsets, coded.data, coded.children, coded.meta)
 
 # The column as a `json` column: every cell as the `Json` value the cell's JSON text reads as
 # (a number, a boolean, a string, an array or an object; a timestamp as its ISO 8601 string, `bytes`
@@ -349,6 +563,8 @@ pub fn column_len(column: Column) -> Int:
     let width = kind_narrow_width(column.kind)
     if width > 0:
         return len(column.data) // width
+    if column_packed(column):
+        return array_size(column.offsets) - 1
     return array_size(column.codes)
 
 # The full missing-value mask: true where a value is present.
@@ -416,10 +632,17 @@ pub fn column_floats(column: Column) -> Array[f64]:
 pub fn column_flags(column: Column) -> Array[bool]:
     return column.flags
 
+# The codes of a `text` (or `category` or `json`) column into `column_dictionary`: the distinct
+# texts numbered in order of first appearance for a column held as offsets and bytes. Code that
+# wants both asks `column_coded` once.
 pub fn column_codes(column: Column) -> Array[i64]:
+    if column_packed(column):
+        return unwrap(column_packed_op(column, 12, no_texts(), [])).ints
     return column.codes
 
 pub fn column_dictionary(column: Column) -> List[Text]:
+    if column_packed(column):
+        return column_coded(column).dictionary
     return column.dictionary
 
 fn present(column: Column, row: Int) -> Bool:
@@ -477,7 +700,7 @@ pub fn column_get_bool(column: Column, row: Int) -> Option[Bool]:
 pub fn column_get_text(column: Column, row: Int) -> Option[Text]:
     if column.kind != "text" or not present(column, row):
         return no_text()
-    return some_text(column.dictionary[array_get(column.codes, row)])
+    return some_text(text_at(column, row))
 
 # The text of a float that always reads back as a float: `1` becomes `1.0`, and a magnitude of
 # 1e16 or more or (other than zero) under 1e-4 is in shortest exponent form (`1e+20`,
@@ -728,6 +951,8 @@ fn needs_rich_cell(column: Column) -> Bool:
     if column.meta != "":
         return true
     let kind = column.kind
+    if column_packed(column):
+        return true
     if kind == "i64" or kind == "f64" or kind == "bool" or kind == "text" or kind == "timestamp":
         return false
     return kind_stores_ints(kind) or kind_narrow_width(kind) > 0 or kind == "decimal"
@@ -756,7 +981,7 @@ fn rich_cell_text(column: Column, row: Int) -> Text:
         return "false"
     if kind_stores_ints(column.kind) or kind_narrow_width(column.kind) > 0 or column.kind == "decimal":
         return counted_cell_text(column, row)
-    return column.dictionary[array_get(column.codes, row)]
+    return text_at(column, row)
 
 fn joined(parts: List[Text]) -> Text:
     return text_join_native(parts, ", ")
@@ -800,7 +1025,7 @@ fn value_text(column: Column, row: Int, inner: Bool) -> Text:
     if column.kind == "sparse":
         return value_text(column.children[0], array_get(sparse_index(column), row), inner)
     if inner and column.kind == "text":
-        return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+        return json_stringify(json_text(text_at(column, row)))
     if needs_rich_cell(column):
         return rich_cell_text(column, row)
     return scalar_cell_text(column, row)
@@ -829,7 +1054,7 @@ pub fn column_json_cell(column: Column, row: Int) -> Text:
             return "true"
         return "false"
     if column.kind == "text":
-        return json_stringify(json_text(column.dictionary[array_get(column.codes, row)]))
+        return json_stringify(json_text(text_at(column, row)))
     if column.kind == "json":
         return column.dictionary[array_get(column.codes, row)]
     if column.kind == "timestamp":
@@ -872,7 +1097,7 @@ pub fn column_json_cell(column: Column, row: Int) -> Text:
         while at < array_get(column.offsets, row + 1):
             var key = value_text(keys, at, false)
             if keys.kind == "text":
-                set key = keys.dictionary[array_get(keys.codes, at)]
+                set key = text_at(keys, at)
             set parts = list_push(parts, json_stringify(json_text(key)) + ":" + column_json_cell(column.children[1], at))
             set at = at + 1
         return "{" + text_join_native(parts, ",") + "}"
@@ -1287,7 +1512,7 @@ fn restore(result: Column, source: Column) -> Column:
 # order. Another kind (a `category` keeps all its categories on purpose), and a column that uses every entry, come back
 # unchanged. Filtering and taking rows do this themselves when the dictionary has more than twice the entries in use.
 pub fn column_compact(column: Column) -> Column:
-    if column.kind != "text":
+    if column.kind != "text" or column_packed(column):
         return column
     let size = len(column.dictionary)
     if size == 0:
@@ -1344,6 +1569,8 @@ fn take_rows(column: Column, rows: Array[i64]) -> Column:
         return column_from_f64(column.name, array_take(column.floats, rows), take_mask(column.valid, rows))
     if column.kind == "bool":
         return column_from_bool(column.name, array_take(column.flags, rows), take_mask(column.valid, rows))
+    if column_packed(column):
+        return packed_take(column, rows)
     return text_column(column.name, array_take(column.codes, rows), column.dictionary, take_mask(column.valid, rows))
 
 fn take_or_missing_nested(column: Column, rows: Array[i64], found: Array[bool]) -> Column:
@@ -1381,6 +1608,8 @@ fn take_or_missing_rows(column: Column, rows: Array[i64]) -> Column:
         let safe = array_clip(rows, 0, column_len(column) - 1)
         let taken = column_take(column, safe)
         return column_with_valid(taken, array_and(found, column_valid(taken)))
+    if column_packed(column):
+        return packed_take(column, rows)
     let count = array_size(rows)
     if column_len(column) == 0:
         let valid = array_bool_zeros([count])
@@ -1421,6 +1650,8 @@ fn filter_rows(column: Column, mask: Array[bool]) -> Column:
         return column_from_f64(column.name, array_filter(column.floats, mask), filter_mask(column.valid, mask))
     if column.kind == "bool":
         return column_from_bool(column.name, array_filter(column.flags, mask), filter_mask(column.valid, mask))
+    if column_packed(column):
+        return packed_take(column, array_filter(array_i64_range(0, column_len(column), 1), mask))
     return text_column(column.name, array_filter(column.codes, mask), column.dictionary, filter_mask(column.valid, mask))
 
 fn kind_error(column: Column, wanted: Text) -> StdError:
@@ -1492,6 +1723,8 @@ pub fn column_compare_timestamp(column: Column, op: Text, value: Instant) -> Res
 pub fn column_text_equals(column: Column, value: Text) -> Result[Array[bool], StdError]:
     if column.kind != "text":
         return Err(kind_error(column, "text"))
+    if column_packed(column):
+        return Ok(array_ne_scalar(column_packed_op(column, 9, [value], [])?.ints, 0))
     var code = -1
     var index = 0
     while index < len(column.dictionary):
@@ -1660,10 +1893,14 @@ pub fn column_list_text(name: Text, rows: List[List[Text]]) -> Column:
 # The offsets of a `bytes`, `list` or `map` column (one more than there are rows); empty for
 # the other kinds.
 pub fn column_offsets(column: Column) -> Array[i64]:
+    if column.kind == "text":
+        return no_ints()
     return column.offsets
 
 # All the bytes of a `bytes` column, one value after another; empty for the other kinds.
 pub fn column_data(column: Column) -> Bytes:
+    if column.kind == "text":
+        return no_data()
     return column.data
 
 # The child columns: a `list`'s element column, a `map`'s keys and values, a `struct`'s fields;
@@ -1721,7 +1958,7 @@ fn element_equal(a: Column, i: Int, b: Column, j: Int) -> Bool:
     if a.kind == "bool":
         return array_get(a.flags, i) == array_get(b.flags, j)
     if a.kind == "text" or a.kind == "json" or a.kind == "category":
-        return a.dictionary[array_get(a.codes, i)] == b.dictionary[array_get(b.codes, j)]
+        return text_at(a, i) == text_at(b, j)
     if a.kind == "decimal" or kind_narrow_width(a.kind) > 0:
         return bytes_slice(a.data, i * data_width(a), (i + 1) * data_width(a)) == bytes_slice(b.data, j * data_width(b), (j + 1) * data_width(b))
     if a.kind == "sparse":
