@@ -401,13 +401,61 @@ impl Cff {
     }
 }
 
-/// The `dup code /name put` entries of a Type 1 font program's clear text.
+/// The `dup code /name put` entries of a Type 1 font program: of its clear text, or, when that
+/// names no encoding at all, of the part `eexec` encrypts.
 pub fn type1_encoding(data: &[u8]) -> HashMap<u8, String> {
-    let end = data
-        .windows(5)
-        .position(|w| w == b"eexec")
-        .unwrap_or(data.len().min(65_536));
-    let text = String::from_utf8_lossy(&data[..end]);
+    let end = data.windows(5).position(|w| w == b"eexec");
+    let clear = &data[..end.unwrap_or(data.len().min(65_536))];
+    let mut out = dup_entries(clear);
+    if out.is_empty() && !clear.windows(16).any(|w| w == b"StandardEncoding") {
+        if let Some(end) = end {
+            out = dup_entries(&decrypt_eexec(&data[end + 5..]));
+        }
+    }
+    out
+}
+
+/// The eexec encryption of the Type 1 font format, in binary or written in hexadecimal. Only
+/// the dictionary before the glyph outlines is wanted, so no more than 64 KiB is read.
+fn decrypt_eexec(data: &[u8]) -> Vec<u8> {
+    let start = data
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .unwrap_or(data.len());
+    let data = &data[start..(start + 131_072).min(data.len())];
+    let hexadecimal = data.len() >= 4 && data[..4].iter().all(u8::is_ascii_hexdigit);
+    let cipher: Vec<u8> = if hexadecimal {
+        let digits: Vec<u8> = data
+            .iter()
+            .filter_map(|&b| char::from(b).to_digit(16).map(|d| d as u8))
+            .collect();
+        digits.chunks_exact(2).map(|d| d[0] << 4 | d[1]).collect()
+    } else {
+        data.to_vec()
+    };
+    let mut key = 55_665u16;
+    let mut plain: Vec<u8> = cipher
+        .iter()
+        .map(|&c| {
+            let p = c ^ (key >> 8) as u8;
+            key = u16::from(c)
+                .wrapping_add(key)
+                .wrapping_mul(52_845)
+                .wrapping_add(22_719);
+            p
+        })
+        .collect();
+    plain.drain(..plain.len().min(4));
+    let end = plain
+        .windows(12)
+        .position(|w| w == b"/CharStrings")
+        .unwrap_or(plain.len());
+    plain.truncate(end);
+    plain
+}
+
+fn dup_entries(data: &[u8]) -> HashMap<u8, String> {
+    let text = String::from_utf8_lossy(data);
     let mut out = HashMap::new();
     let mut words = text.split_ascii_whitespace();
     while let Some(word) = words.next() {
@@ -425,3 +473,38 @@ pub fn type1_encoding(data: &[u8]) -> HashMap<u8, String> {
 
 /// The first 229 standard strings of CFF (Appendix A); the rest name expert glyphs and weights.
 const STANDARD_STRINGS: &str = ".notdef space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde exclamdown cent sterling fraction yen florin section currency quotesingle quotedblleft guillemotleft guilsinglleft guilsinglright fi fl endash dagger daggerdbl periodcentered paragraph bullet quotesinglbase quotedblbase quotedblright guillemotright ellipsis perthousand questiondown grave acute circumflex tilde macron breve dotaccent dieresis ring cedilla hungarumlaut ogonek caron emdash AE ordfeminine Lslash Oslash OE ordmasculine ae dotlessi lslash oslash oe germandbls onesuperior logicalnot mu trademark Eth onehalf plusminus Thorn onequarter divide brokenbar degree thorn threequarters twosuperior registered minus eth multiply threesuperior copyright Aacute Acircumflex Adieresis Agrave Aring Atilde Ccedilla Eacute Ecircumflex Edieresis Egrave Iacute Icircumflex Idieresis Igrave Ntilde Oacute Ocircumflex Odieresis Ograve Otilde Scaron Uacute Ucircumflex Udieresis Ugrave Yacute Ydieresis Zcaron aacute acircumflex adieresis agrave aring atilde ccedilla eacute ecircumflex edieresis egrave iacute icircumflex idieresis igrave ntilde oacute ocircumflex odieresis ograve otilde scaron uacute ucircumflex udieresis ugrave yacute ydieresis zcaron";
+
+#[cfg(test)]
+mod type1_tests {
+    use super::type1_encoding;
+
+    fn encrypt(plain: &[u8]) -> Vec<u8> {
+        let mut key = 55_665u16;
+        [b"abcd".as_slice(), plain]
+            .concat()
+            .iter()
+            .map(|&p| {
+                let c = p ^ (key >> 8) as u8;
+                key = u16::from(c)
+                    .wrapping_add(key)
+                    .wrapping_mul(52_845)
+                    .wrapping_add(22_719);
+                c
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_encoding_held_only_in_the_encrypted_part_is_read() {
+        let secret = encrypt(b"/Encoding 256 array dup 65 /alpha put dup 66 /beta put def");
+        let mut binary = b"%!PS-AdobeFont currentfile eexec\n".to_vec();
+        binary.extend_from_slice(&secret);
+        let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        let written = format!("%!PS-AdobeFont currentfile eexec\n{hex}");
+        for program in [binary, written.into_bytes()] {
+            let found = type1_encoding(&program);
+            assert_eq!(found.get(&65).map(String::as_str), Some("alpha"));
+            assert_eq!(found.get(&66).map(String::as_str), Some("beta"));
+        }
+    }
+}

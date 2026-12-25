@@ -2,6 +2,8 @@
 //! them, and each column reads from top to bottom. Text set at a quarter turn is read in its own
 //! direction after the upright text.
 
+use std::collections::HashMap;
+
 use crate::content::Placed;
 
 /// A stretch of one line in one font and size.
@@ -59,10 +61,76 @@ fn turned(x: f64, y: f64, quarter: usize) -> (f64, f64) {
     }
 }
 
-/// The text and runs of one page, in reading order. Glyphs are in display coordinates.
-pub fn read(glyphs: &[Placed]) -> (String, Vec<Run>) {
+/// The text and runs of one page, in reading order. Glyphs are in display coordinates. `blocks`
+/// is the order the document's structure tree gives this page's marked content, when it has one.
+pub fn read(glyphs: &[Placed], blocks: Option<&HashMap<i64, u32>>) -> (String, Vec<Run>) {
+    let glyphs = &accented(glyphs)[..];
     let mut text = String::new();
     let mut runs = Vec::new();
+    match blocks.and_then(|blocks| structured(glyphs, blocks)) {
+        Some(parts) => {
+            for part in parts {
+                lay_out(&part, &mut text, &mut runs);
+            }
+        }
+        None => lay_out(glyphs, &mut text, &mut runs),
+    }
+    (rejoined(&text), runs)
+}
+
+/// The glyphs of a page in the groups its structure tree reads them in, or `None` when the tree
+/// does not account for nearly all of the page. Content outside the tree (running heads, folios)
+/// comes before it when it is above all of it, after it otherwise.
+fn structured(glyphs: &[Placed], blocks: &HashMap<i64, u32>) -> Option<Vec<Vec<Placed>>> {
+    let block = |glyph: &Placed| blocks.get(&glyph.mcid).copied();
+    let visible = |glyph: &&Placed| !glyph.text.chars().all(char::is_whitespace);
+    let all = glyphs.iter().filter(visible).count();
+    let tagged = glyphs
+        .iter()
+        .filter(visible)
+        .filter(|g| block(g).is_some())
+        .count();
+    if all == 0 || tagged * 10 < all * 9 {
+        return None;
+    }
+    let top = glyphs
+        .iter()
+        .filter(|g| block(g).is_some())
+        .map(|g| g.y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut ranked: Vec<(u64, &Placed)> = glyphs
+        .iter()
+        .map(|glyph| {
+            let rank = match block(glyph) {
+                Some(block) => u64::from(block),
+                None if glyph.y > top => 0,
+                None => u64::MAX,
+            };
+            (rank, glyph)
+        })
+        .collect();
+    ranked.sort_by_key(|entry| entry.0);
+    let mut groups: Vec<Vec<Placed>> = Vec::new();
+    for group in ranked.chunk_by(|a, b| a.0 == b.0) {
+        let glyphs = group.iter().map(|entry| entry.1.clone());
+        // An element that carries on along the line the one before it ended on (a formula, a
+        // note mark) is laid out with it.
+        let (first, last) = (group[0].1, groups.last().and_then(|g| g.last()));
+        let carries_on = last.is_some_and(|last| {
+            let size = last.size.max(first.size).max(1.0);
+            (last.y - first.y).abs() <= 0.45 * size
+                && first.x >= last.end_x - 0.5 * size
+                && first.x - last.end_x <= 2.0 * size
+        });
+        match groups.last_mut() {
+            Some(open) if carries_on => open.extend(glyphs),
+            _ => groups.push(glyphs.collect()),
+        }
+    }
+    Some(groups)
+}
+
+fn lay_out(glyphs: &[Placed], text: &mut String, runs: &mut Vec<Run>) {
     for direction in [0, 1, 3, 2] {
         let items: Vec<Item> = glyphs
             .iter()
@@ -86,10 +154,115 @@ pub fn read(glyphs: &[Placed]) -> (String, Vec<Run>) {
         let all: Vec<usize> = (0..pieces.len()).collect();
         columns(&pieces, &items, all, 0, &mut order);
         for line in order {
-            write_line(&pieces, &items, &line, &mut text, &mut runs);
+            write_line(&pieces, &items, &line, text, runs);
         }
     }
-    (text, runs)
+}
+
+/// The combining mark a glyph drawn over a letter stands for.
+fn mark_of(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let (c, None) = (chars.next()?, chars.next()) else {
+        return None;
+    };
+    Some(match c {
+        '\u{300}'..='\u{36F}' => c,
+        '`' => '\u{300}',
+        '´' => '\u{301}',
+        'ˆ' => '\u{302}',
+        '˜' => '\u{303}',
+        '¯' => '\u{304}',
+        '˘' => '\u{306}',
+        '˙' => '\u{307}',
+        '¨' => '\u{308}',
+        '˚' => '\u{30A}',
+        '˝' => '\u{30B}',
+        'ˇ' => '\u{30C}',
+        _ => return None,
+    })
+}
+
+/// Accents and overstrikes set as glyphs of their own become part of the character they are
+/// drawn over, as in the text of a TeX document.
+fn accented(glyphs: &[Placed]) -> std::borrow::Cow<'_, [Placed]> {
+    let marks: Vec<(usize, char)> = glyphs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, glyph)| Some((at, mark_of(&glyph.text)?)))
+        .collect();
+    if marks.is_empty() {
+        return glyphs.into();
+    }
+    let mut out = glyphs.to_vec();
+    let mut taken = vec![false; out.len()];
+    for (at, mark) in marks {
+        let drawn = &glyphs[at];
+        let middle = (drawn.x + drawn.end_x) / 2.0;
+        // A mark is drawn next to its letter in the content: only those near it are looked at.
+        let near = at.saturating_sub(4)..(at + 5).min(glyphs.len());
+        let base = near
+            .filter(|&other| other != at && mark_of(&glyphs[other].text).is_none())
+            .find(|&other| {
+                let glyph = &glyphs[other];
+                let size = glyph.size.max(1.0);
+                quarter(glyph) == 0
+                    && middle >= glyph.x - 0.05 * size
+                    && middle <= glyph.end_x + 0.05 * size
+                    && (glyph.y - drawn.y).abs() <= 0.6 * size
+                    && !glyph.text.chars().all(char::is_whitespace)
+            });
+        if let Some(base) = base {
+            let mut joined = std::mem::take(&mut out[base].text);
+            joined.push(mark);
+            out[base].text =
+                guion_unicode::normalize::normalize(&joined, guion_unicode::normalize::Form::Nfc);
+            taken[at] = true;
+        }
+    }
+    let mut kept = taken.iter();
+    out.retain(|_| !kept.next().copied().unwrap_or(false));
+    out.into()
+}
+
+/// Words divided at the end of a line are put together again. The hyphen stays when the word
+/// is written with it elsewhere on the page, or is already a compound.
+fn rejoined(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = String::with_capacity(text.len());
+    let mut skip = 0;
+    for (number, line) in lines.iter().enumerate() {
+        let line = &line[std::mem::take(&mut skip)..];
+        if number > 0 {
+            out.push('\n');
+        }
+        let next = lines.get(number + 1).copied().unwrap_or("");
+        let soft = line.strip_suffix('\u{AD}');
+        let Some(stem) = soft.or_else(|| line.strip_suffix(['-', '\u{2010}'])) else {
+            out.push_str(line);
+            continue;
+        };
+        let head = stem.rsplit(' ').next().unwrap_or("");
+        let tail = next.split(' ').next().unwrap_or("");
+        let divided = head.chars().rev().take(2).filter(|c| c.is_lowercase()).count() == 2
+            && tail.chars().next().is_some_and(char::is_lowercase)
+            // The word after a hanging hyphen ("pre- and post-") is not the rest of it.
+            && !matches!(tail, "and" | "or" | "to");
+        if !divided {
+            out.push_str(line);
+            continue;
+        }
+        let rest = tail.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let compound = soft.is_none()
+            && (head.contains(['-', '\u{2010}']) || text.contains(&format!("{head}-{rest}")));
+        out.push_str(stem);
+        if compound {
+            out.push('-');
+        }
+        out.push_str(tail);
+        skip = tail.len() + usize::from(next.len() > tail.len());
+        // The rest of the next line may be empty: leave it out with its line break.
+    }
+    out
 }
 
 fn pieces(items: &[Item]) -> Vec<Piece> {

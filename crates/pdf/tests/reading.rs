@@ -323,3 +323,46 @@ fn damaged_files_are_an_error_or_a_result() {
     }
     assert_eq!(cases, 4100);
 }
+
+/// A one-page file with a content stream and Helvetica as F1; `more` follows as objects 6 on.
+fn page(catalog: &str, content: &str, more: &[&str]) -> Vec<u8> {
+    let body = stream("", content);
+    let mut objects = vec![
+        catalog,
+        "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+        "<</Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources <</Font <</F1 5 0 R>>>>>>",
+        &body,
+        "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>",
+    ];
+    objects.extend_from_slice(more);
+    file(&objects)
+}
+
+#[test]
+fn a_tagged_file_reads_in_the_order_of_its_structure() {
+    // The second paragraph is drawn first and higher on the page.
+    let content = "BT /F1 12 Tf /P <</MCID 0>> BDC 72 700 Td (second) Tj EMC \
+                   /P <</MCID 1>> BDC 0 -100 Td (first) Tj EMC ET";
+    let tree = [
+        "<</Type /StructTreeRoot /K [7 0 R 8 0 R]>>",
+        "<</Type /StructElem /S /P /Pg 3 0 R /K 1>>",
+        "<</Type /StructElem /S /P /Pg 3 0 R /K 0>>",
+    ];
+    let tagged = "<</Type /Catalog /Pages 2 0 R /MarkInfo <</Marked true>> /StructTreeRoot 6 0 R>>";
+    let document = open(&page(tagged, content, &tree)).unwrap();
+    assert_eq!(texts(&document), ["first\nsecond"]);
+    let plain = "<</Type /Catalog /Pages 2 0 R>>";
+    let document = open(&page(plain, content, &[])).unwrap();
+    assert_eq!(texts(&document), ["second\nfirst"]);
+}
+
+#[test]
+fn divided_words_and_drawn_accents_are_put_together() {
+    let content = "BT /F1 12 Tf 72 700 Td (A self-made exam-) Tj 0 -14 Td (ple of self-) Tj \
+                   0 -14 Td (made text.) Tj 0 -14 Td (e) Tj 0 0 Td (\\301) Tj ET";
+    let document = open(&page("<</Type /Catalog /Pages 2 0 R>>", content, &[])).unwrap();
+    assert_eq!(
+        texts(&document),
+        ["A self-made example\nof self-made\ntext.\n\u{e8}"]
+    );
+}
