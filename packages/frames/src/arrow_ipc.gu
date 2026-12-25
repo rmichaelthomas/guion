@@ -3214,15 +3214,39 @@ fn arw_text_parts(column: Column) -> Result[List[Bytes], StdError]:
                 return Err(ar_fail("column `" + column_name(column) + "`: " + problem.message))
     return Ok([array_to_bytes(offsets), expanded])
 
-fn arw_text(column: Column) -> Result[ArPiece, StdError]:
+# The offsets (32 bits each while the text ends within them, else 64) and bytes of a text column, made natively. What
+# the native function refuses is made again in Guion, which says what is wrong.
+fn arw_text_buffers(column: Column) -> Result[List[Bytes], StdError]:
+    var most = docio_limit("allocation_bytes") // 4
+    if docio_limit("file_bytes") < most:
+        set most = docio_limit("file_bytes")
+    match native_arrow_text(column_dictionary(column), column_codes(column), column_valid(column), most):
+        Ok(parts):
+            return Ok(parts)
+        Err(problem):
+            return arw_text_buffers_in_guion(column)
+
+fn arw_text_buffers_in_guion(column: Column) -> Result[List[Bytes], StdError]:
     let parts = arw_text_parts(column)?
-    let offsets = array_i64_from_bytes(parts[0])
-    match arw_offset_bytes(offsets):
+    match arw_offset_bytes(array_i64_from_bytes(parts[0])):
         Ok(narrow):
-            return Ok(ArPiece(arw_field(column_name(column), 5, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), narrow, parts[1]], []))
+            return Ok([narrow, parts[1]])
         Err(problem):
             let skip = 0
-    return Ok(ArPiece(arw_field(column_name(column), 20, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), parts[0], parts[1]], []))
+    return Ok(parts)
+
+# The offsets and bytes an Arrow writer gives a text column, natively or in Guion, which tests compare.
+pub fn arrow_text_buffers(column: Column, native: Bool) -> Result[List[Bytes], StdError]:
+    if native:
+        return arw_text_buffers(column)
+    return arw_text_buffers_in_guion(column)
+
+fn arw_text(column: Column) -> Result[ArPiece, StdError]:
+    let parts = arw_text_buffers(column)?
+    var code = 5
+    if len(parts[0]) != 4 * (column_len(column) + 1):
+        set code = 20
+    return Ok(ArPiece(arw_field(column_name(column), code, 0, 0, 0, false), [column_len(column), column_missing(column)], [arw_validity(column), parts[0], parts[1]], []))
 
 fn arw_with_children(piece: ArPiece, field: ArField) -> ArField:
     return ArField(field.name, field.nullable, field.code, field.a, field.b, field.c, field.signed, field.tz, field.dict_id, field.index_bits, field.index_signed, field.ordered, field.children, field.meta_keys, field.meta_values)

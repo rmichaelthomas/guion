@@ -751,6 +751,66 @@ fn bytes_error(code: &str, message: impl Into<String>) -> Value {
     crate::entropy_error_value(code, message.into())
 }
 
+/// `native_arrow_text`: the offsets and bytes of a text column, `(dictionary: List[Text],
+/// codes: Array[i64], valid: Array[bool], max_bytes: Int)` to `Result[List[Bytes], StdError]`.
+/// A missing row is empty. The offsets are little-endian, 32 bits each when the text ends within
+/// them and 64 bits each otherwise. A column past `max_bytes`, or with a code outside the
+/// dictionary, is an `Err`: the caller reads it the long way, which says why.
+pub(crate) fn arrow_text(
+    operands: &[Value],
+    budget: &Budget,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let entries = entries_of(&operands[0], span)?;
+    let (Value::Array(codes), Value::Array(valid)) = (&operands[1], &operands[2]) else {
+        return Err(invalid("expected Array", span));
+    };
+    let (ArrayData::I64(codes), ArrayData::Bool(valid)) = (&codes.data, &valid.data) else {
+        return Err(invalid("expected Array[i64] and Array[bool]", span));
+    };
+    let max = int_arg(&operands[3], span)?.max(0) as u64;
+    if valid.len() != codes.len() {
+        return Err(invalid("the codes and the mask differ in length", span));
+    }
+    let refuse =
+        |code: &str, message: &str| Ok(Value::ResultErr(Box::new(bytes_error(code, message))));
+    let mut total: u64 = 0;
+    for (&code, &present) in codes.iter().zip(valid.iter()) {
+        if present && !entries.is_empty() {
+            let Some(entry) = usize::try_from(code).ok().and_then(|at| entries.get(at)) else {
+                return refuse("E_BYTES_RANGE", "a code is outside the entries");
+            };
+            total = total.saturating_add(entry.len() as u64);
+        }
+    }
+    let narrow = total <= i32::MAX as u64;
+    let width = if narrow { 4 } else { 8 };
+    let held = total.saturating_add((codes.len() as u64 + 1) * width);
+    if total > max || !usize::try_from(held).is_ok_and(|held| budget.allocate(held)) {
+        return refuse("E_BYTES_LIMIT", "the column holds too much text");
+    }
+    let mut data = Vec::with_capacity(total as usize);
+    let mut offsets = Vec::with_capacity((codes.len() + 1) * width as usize);
+    let push = |offsets: &mut Vec<u8>, end: usize| {
+        if narrow {
+            offsets.extend_from_slice(&(end as u32).to_le_bytes());
+        } else {
+            offsets.extend_from_slice(&(end as u64).to_le_bytes());
+        }
+    };
+    push(&mut offsets, 0);
+    for (&code, &present) in codes.iter().zip(valid.iter()) {
+        if present && !entries.is_empty() {
+            data.extend_from_slice(entries[code as usize].as_bytes());
+        }
+        push(&mut offsets, data.len());
+    }
+    Ok(Value::ResultOk(Box::new(Value::List(Shared::new(vec![
+        Value::Bytes(offsets.into()),
+        Value::Bytes(data.into()),
+    ])))))
+}
+
 /// `native_bytes_expand`: the bytes between successive offsets for each code, one after another.
 pub(crate) fn bytes_expand(
     operands: &[Value],

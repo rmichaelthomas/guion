@@ -102,6 +102,7 @@ fn guion_test_with_no_path_runs_every_tests_file_in_name_order() {
     let expected = [
         ("tests.gu", 1466),
         ("tests_arrow.gu", 232),
+        ("tests_arrow_text_native.gu", 2),
         ("tests_arrow_big.gu", 2),
         ("tests_arrow_big_file.gu", 1),
         ("tests_arrow_options.gu", 348),

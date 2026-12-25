@@ -6136,6 +6136,17 @@
       "operation": "XlsxSheet"
     },
     {
+      "name": "native_arrow_text",
+      "parameters": [
+        "List[Text]",
+        "Array[i64]",
+        "Array[bool]",
+        "Int"
+      ],
+      "result": "Result[List[Bytes], Record[StdError]]",
+      "operation": "ArrowText"
+    },
+    {
       "name": "native_html_table",
       "parameters": [
         "List[Text]",

@@ -429,6 +429,7 @@ native_archive_zip_pack_method(List[Text], List[Bytes], List[Int], List[Int], Li
 native_archive_zip_read_entry_bytes(Bytes, Text, Int, Text) -> Result[Bytes, Record[StdError]]
 native_archive_zip_safe_path(Text) -> Result[Text, Record[StdError]]
 native_arrow_column(List[Bytes], Array[i64], Int, Int) -> Record[ColumnParts]
+native_arrow_text(List[Text], Array[i64], Array[bool], Int) -> Result[List[Bytes], Record[StdError]]
 native_base64_decode(Text) -> Option[Bytes]
 native_base64_encode(Bytes) -> Text
 native_base64url_decode(Text) -> Option[Bytes]
@@ -2911,4 +2912,4 @@ fn main() -> Int:
 - [Host API and effects](../../language/host-api.md)
 - [Agent recipes](recipes.md)
 
-<!-- Generated reference content digest: sha256:f40b6919828eb494dceb1f4b1f90600f0a178b38cb6aa1511df5c8f307e5449c. Validated by `cargo xtask agent-reference --check`. -->
+<!-- Generated reference content digest: sha256:c34d9675a1941b0afcf1ccd67296ef556e7d8fde7da99ea1713d2d2e861675cb. Validated by `cargo xtask agent-reference --check`. -->
